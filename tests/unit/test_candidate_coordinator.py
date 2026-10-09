@@ -125,12 +125,18 @@ def queue_candidate(
     *service_ids: str,
     capability_id: str | None = None,
     authorization_payload: bytes | None = None,
+    effective_preservation_mode: str | None = None,
+    preservation_mode_source: str | None = None,
+    candidate_review_mode: str | None = None,
 ):
     job = store.create_job(
         job_id,
         actor_id="actor-1",
         idempotency_key=f"submit-{job_id}",
         request_sha256=hashlib.sha256(job_id.encode()).hexdigest(),
+        effective_preservation_mode=effective_preservation_mode,
+        preservation_mode_source=preservation_mode_source,
+        candidate_review_mode=candidate_review_mode,
         deadline_at=datetime.now(UTC) + timedelta(minutes=2),
     )[0]
     for state in (
@@ -1019,7 +1025,12 @@ async def test_r3_final_count_keys_on_the_shared_content_predicate(
     )
     outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
     if not requires_count:
-        assert outcome.state is CorrectionJobState.COMPLETED
+        if payload == _authorization_payload("sdxl", "global", region_kind="global"):
+            # A minimal authorization/result double cannot establish bound structure.
+            assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+            assert outcome.reason_code == "global_structure_evidence_unbound"
+        else:
+            assert outcome.state is CorrectionJobState.COMPLETED
         return
     assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
     assert outcome.reason_code == PLACEMENT_FINAL_COUNT_REQUIRED

@@ -1,0 +1,38 @@
+{
+  "argv": [
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage\\.tmp\\r3-stage-flux-merge\\probe\\test_cpu_streaming.py::test_generation_listener_binds_selected_tf32_policy",
+    "-n",
+    "0",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/probe/src",
+    "-o",
+    "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/probe-cache",
+    "--basetemp",
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage\\.tmp\\r3-stage-flux-merge\\pytest-binding-probe"
+  ],
+  "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage",
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage\\src\\image_correction\\__init__.py",
+  "environment": {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/probe/src",
+    "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/temp",
+    "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/temp",
+    "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/hypothesis",
+    "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-flux-merge/ruff-cache",
+    "MYPYPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/src"
+  },
+  "child_env_adjustment": "ANTHROPIC_* removed by name only without inspecting/logging values",
+  "pid": 16984,
+  "exit_code": 1,
+  "descendants_remaining": 0,
+  "seconds": 3.77
+}

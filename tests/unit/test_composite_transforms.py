@@ -147,7 +147,10 @@ def _strategy(
 
 def _profile(strategy: PreservationStrategy) -> TechnicalVerificationProfile:
     return TechnicalVerificationProfile(
-        max_candidate_bytes=BYTE_BOUND, max_image_pixels=PIXELS, preservation=strategy
+        outside_support_mode="gate",
+        max_candidate_bytes=BYTE_BOUND,
+        max_image_pixels=PIXELS,
+        preservation=strategy,
     )
 
 
@@ -812,6 +815,7 @@ def test_technical_verifier_guards_the_sent_mask(large_source: bytes) -> None:
         )
     native = PipelineTechnicalVerifier(
         TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND,
             max_image_pixels=PIXELS,
             preservation=NATIVE_ONLY_PRESERVATION,

@@ -144,6 +144,7 @@ def qwen_dispatch(
         close=lambda: None, segment=lambda _: None
     )
     executor._technical_profile = TechnicalVerificationProfile(
+        outside_support_mode="gate",
         max_candidate_bytes=1_000_000,
         max_image_pixels=2048**2,
         preservation=NATIVE_ONLY_PRESERVATION,

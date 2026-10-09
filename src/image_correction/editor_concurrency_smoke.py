@@ -958,6 +958,8 @@ def _build_report(
 
 # Artifact-bound: every module whose bytes the service concurrency evidence binds.
 SERVICE_IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
     "qwen_prompt_contract.py",

@@ -159,6 +159,8 @@ class Flux2BackendConfig:
     max_total_reference_pixels: int = 1
 
     safetensors_package_json: str | None = None
+    generation_settings_json: str | None = None
+    global_edit_settings_json: str | None = None
 
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
@@ -188,10 +190,31 @@ class Flux2BackendConfig:
         if type(self.allow_tf32) is not bool:
             raise ValueError("FLUX allow_tf32 must be a strict boolean")
         editor_compute_bytes(self.dtype)
-        if self.device != "cuda":
+        generation_float32 = False
+        if self.generation_settings_json is not None:
+            from .image_generation import parse_generation_settings
+
+            generation_policy = parse_generation_settings(self.generation_settings_json)
+            generation_float32 = (
+                generation_policy.mode != "disabled" and generation_policy.precision == "float32"
+            )
+        if self.global_edit_settings_json is not None:
+            from .flux2_operations import parse_global_edit_settings
+
+            generation_float32 |= (
+                parse_global_edit_settings(self.global_edit_settings_json).mode != "disabled"
+                and self.dtype == "float32"
+            )
+        if (
+            self.device not in {"cpu", "cuda"}
+            or self.dtype not in {"bfloat16", "float32"}
+            or (self.device == "cpu" and not (generation_float32 and self.dtype == "float32"))
+        ):
             raise ValueError("FLUX device or dtype is invalid")
-        if type(self.gpu_id) is not int or self.gpu_id < 0:
+        if self.device == "cuda" and (type(self.gpu_id) is not int or self.gpu_id < 0):
             raise ValueError("CUDA FLUX requires a non-negative GPU ID")
+        if self.device == "cpu" and self.gpu_id is not None:
+            raise ValueError("CPU FLUX cannot select a GPU ID")
         for value in (
             self.source_min_side,
             self.source_max_side,
@@ -472,6 +495,7 @@ class Flux2KleinNativeMaskBackend:
         try:
             loader = self.pipeline_loader or _load_pinned_weellm_pipeline
             pipeline, torch = loader(self.config)
+            self._pipeline, self._torch = pipeline, torch
             _validate_native_inpaint_call(
                 pipeline, require_references=self.config.reference_evaluation_enabled
             )
@@ -480,6 +504,7 @@ class Flux2KleinNativeMaskBackend:
             self._torch = torch
             return pipeline, torch
         except LocalEditorError:
+            self.unload()
             raise
         except Exception as error:
             from .resources import TorchPrecisionError
@@ -830,14 +855,20 @@ def _bounded_tensors(value: Any, torch: ModuleType) -> tuple[Any, ...]:
     return tuple(tensors)
 
 
-def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, ModuleType]:
+def _load_pinned_weellm_pipeline(
+    config: Flux2BackendConfig, *, pipeline_name: str = "Flux2KleinInpaintPipeline"
+) -> tuple[Any, ModuleType]:
     """Build the source-verified inpaint class with WeeLLM-streamed GGUF components."""
 
     tf32_environment(config.allow_tf32)
     if config.safetensors_package_json is not None:
         from .editor_safetensors import load_safetensors_pipeline
 
-        return load_safetensors_pipeline(config, "flux2_klein_native_mask")
+        if pipeline_name == "Flux2KleinInpaintPipeline":
+            return load_safetensors_pipeline(config, "flux2_klein_native_mask")
+        return load_safetensors_pipeline(
+            config, "flux2_klein_native_mask", pipeline_name=pipeline_name
+        )
 
     if any(
         os.environ.get(name) != "1"
@@ -871,13 +902,16 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
         raise LocalEditorError(
             "unsupported_runtime", "Imported WeeLLM is not the verified distribution."
         )
-    pipeline_class = getattr(diffusers, "Flux2KleinInpaintPipeline", None)
+    pipeline_class = getattr(diffusers, pipeline_name, None)
     if pipeline_class is None:
         raise LocalEditorError("unsupported_runtime", "Native FLUX inpaint class is unavailable.")
-    _validate_native_inpaint_call(
-        pipeline_class.__new__(pipeline_class),
-        require_references=config.reference_evaluation_enabled,
-    )
+    if pipeline_name == "Flux2KleinInpaintPipeline":
+        _validate_native_inpaint_call(
+            pipeline_class.__new__(pipeline_class),
+            require_references=config.reference_evaluation_enabled,
+        )
+    elif pipeline_name != "Flux2KleinPipeline":
+        raise LocalEditorError("unsupported_runtime", "FLUX pipeline is unsupported.")
     base = getattr(weellm, "WeeImageToImagePipeline", None)
     if not isinstance(base, type):
         raise LocalEditorError("unsupported_runtime", "WeeLLM image pipeline is unavailable.")
@@ -892,7 +926,7 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
 
         @classmethod
         def _get_diffusers_pipeline_class(cls, _index: dict[str, object]) -> str:
-            return "Flux2KleinInpaintPipeline"
+            return pipeline_name
 
     device = f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu"
     with torch_tf32_scope(torch, config.allow_tf32):
@@ -909,24 +943,33 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
             is_distilled=True,
         )
         pipeline = getattr(wrapper, "_pipeline", None)
-        if pipeline is None or pipeline.__class__.__name__ != "Flux2KleinInpaintPipeline":
-            raise LocalEditorError(
-                "unsupported_runtime", "WeeLLM did not construct native inpainting."
-            )
-        _verify_flux2_klein_gguf_coverage(pipeline, config.transformer_gguf_path)
-        _validate_native_inpaint_call(
-            pipeline, require_references=config.reference_evaluation_enabled
-        )
-        vae = getattr(pipeline, "vae", None)
-        for enabled, enable_name, disable_name in (
-            (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
-            (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
-        ):
-            method = getattr(vae, enable_name if enabled else disable_name, None)
-            if not callable(method):
-                raise LocalEditorError("unsupported_runtime", "FLUX VAE controls are unavailable.")
-            method()
-        return pipeline, torch
+        try:
+            if pipeline is None or pipeline.__class__.__name__ != pipeline_name:
+                raise LocalEditorError(
+                    "unsupported_runtime", "WeeLLM did not construct native inpainting."
+                )
+            _verify_flux2_klein_gguf_coverage(pipeline, config.transformer_gguf_path)
+            if pipeline_name == "Flux2KleinInpaintPipeline":
+                _validate_native_inpaint_call(
+                    pipeline, require_references=config.reference_evaluation_enabled
+                )
+            vae = getattr(pipeline, "vae", None)
+            for enabled, enable_name, disable_name in (
+                (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
+                (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
+            ):
+                method = getattr(vae, enable_name if enabled else disable_name, None)
+                if not callable(method):
+                    raise LocalEditorError(
+                        "unsupported_runtime", "FLUX VAE controls are unavailable."
+                    )
+                method()
+            return pipeline, torch
+        except BaseException:
+            owner = Flux2KleinNativeMaskBackend(config)
+            owner._pipeline, owner._torch = pipeline, torch
+            owner.unload()
+            raise
 
 
 def _verify_flux2_klein_gguf_coverage(pipeline: Any, gguf_path: Path) -> None:

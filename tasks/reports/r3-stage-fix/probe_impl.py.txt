@@ -1,0 +1,6 @@
+"""Probe: which source files the generation/global-edit implementation digest hashes."""
+
+from image_correction import image_generation
+
+names = sorted(path.stem for path in image_generation.implementation_files())
+print("editor_safetensors" in names, "flux2_image_backend" in names, len(names))

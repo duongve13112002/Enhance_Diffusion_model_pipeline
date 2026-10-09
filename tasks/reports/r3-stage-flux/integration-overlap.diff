@@ -1,0 +1,2291 @@
+diff --git a/configs/README.md b/configs/README.md
+index 6637859..4ecbfac 100644
+--- a/configs/README.md
++++ b/configs/README.md
+@@ -147,7 +147,7 @@ For managed SAM, `worker_max_response_bytes` is a separate aggregate mask/candid
+ 
+ `max_image_pixels` bounds declared and container source dimensions before inference. Managed profiles and the external-client example use 16,777,216 pixels. The API parent, direct managed-service admission, external client and live smoke all enforce the same cap. Wire-facing validation reads lazy format/size headers and at most 256 KiB of already-parsed EXIF bytes to apply orientation; it must not load, copy or transpose untrusted image pixels. Full decode belongs to the bounded transient worker or the explicitly configured external service.
+ 
+-`pixel_exact` and `semantic` are user-selectable preservation policies. On a `native_only` route, `pixel_exact` requires editor-specific evidence and returns unsupported/review when that is unavailable. On a `deterministic_composite` route, only the verified, provenance-visible composite final can meet it. Hidden source-pixel reinsertion is never permitted. Reference asset paste and generated-region reinsertion remain exactly false.
++`pixel_exact` and `semantic` are user-selectable preservation policies. Runtime policy blocks require explicit `preservation_mode` and `allow_global_edit`; committed correction profiles select `semantic`. Dev/H200 select global permission; admission still requires the request flag and an untargeted GL scene-wide requirement. Per-route `technical_verification` requires `outside_support_mode` (quoted `'off'` or `report`) and the finite ratio. Uncalibrated `gate` refuses. See [scope and AUTO-MODE contract](../docs/note/R3-semantic-default.md). On a `native_only` route, `pixel_exact` requires editor-specific evidence and returns unsupported/review when that is unavailable. On a `deterministic_composite` route, only the verified, provenance-visible composite final can meet it. Hidden source-pixel reinsertion is never permitted. Reference asset paste and generated-region reinsertion remain exactly false.
+ 
+ Every profile with a `correction` section declares `correction.preservation`: exactly one entry per route in `correction.technical_verification`. Each entry sets five keys:
+ 
+@@ -364,3 +364,43 @@ The bounded smoke command is `python scripts/claude_vlm_smoke.py --project-root
+ Qwen generation settings are explicit under local `images_generations` and root `generation`. Checked-in modes are disabled; external extension maps remain empty until runtime-specific evidence exists. Explicit `generation.server_fixed_fields` binds fields fixed by an external server to their exact configured policy values; overrides refuse. Managed profiles declare `[]`; external templates declare `[precision]` pending effective-value qualification. See [N072](../docs/note/N072-qwen21-images-generations.md).
+ 
+ SQLite store/ledger owners require explicit driver, minimum version and accepted-risk reason (or null). Shipped profiles select pysqlite3 / 3.51.3 / null. See [policy and part-2 gate](../docs/note/sqlite-driver-part1.md).
++
++The Claude ledger declares these as `claude.ledger.sqlite_driver`, `sqlite_minimum_version` and `sqlite_accepted_risk`; missing fields refuse configuration. Its selected driver owns every connection and DB-API error type. Operational driver changes retain the existing budget hash and spend/error history. See [the residuals audit](../tasks/R3_INTEGRATION_TASK.md#residuals-round-a1-2026-10-09).
++
++## Explicit Torch precision (decision 179)
++
++| Configuration | Declared profile default | Validation / behavior |
++|---|---|---|
++| editor.local.dtype and editor.local_services.<id>.dtype | Existing profile values; FLUX/Qwen bfloat16 | SDXL float16/bfloat16/float32; FLUX/Qwen bfloat16/float32, float16 refused as not source-qualified. CPU SDXL requires float32. No automatic dtype substitution. |
++| editor.local.weights_variant and editor.local_services.<id>.weights_variant | fp16 for SDXL; null for other backends | SDXL fp16 or none, required explicitly. none means no filename variant. It must equal manifest weights_variant; no mapping from dtype, inference from a filename, fallback or checkpoint substitution. |
++| editor.local.artifact_manifest_sha256 and editor.local_services.<id>.artifact_manifest_sha256 | Reviewed SDXL variant-metadata manifest digest; null for others | Lowercase SHA-256 binds the configured manifest (artifact_manifest_path); complete exact file closure, casing, sizes and hashes verified before load. The existing fp16 file hashes remain unchanged. A none selection requires its own complete pinned local manifest/files. |
++| segmentation.allow_tf32 | false | Strict boolean; the owned worker establishes cuDNN conv/rnn once from configuration and verifies them. Per-operation scopes write/read/restore only CUDA matmul. External segmentation cannot select a local true policy. |
++| editor.local.allow_tf32 and editor.local_services.<id>.allow_tf32 | false | Same semantics; external bindings cannot select local true. The selected listener and qualification parents initialize before model-class preflight; compute children initialize separately. Candidate provenance contains observed flags and process ownership. |
++| knowledge.embedding.allow_tf32 | false | Same semantics for managed Qwen/Gemma. Other providers cannot select local true. Embedding dtype defaults remain unchanged; Gemma float16 still refuses. |
++
++Changing precision or artifact selection invalidates bound qualification configuration hashes.
++F32 requires a fitting configured RAM/VRAM envelope; safetensors counts four bytes per
++floating parameter, GGUF F32 conservatively counts the expanded full component closure
++plus the configured reserve. Same-policy scopes may overlap under `allow_tf32: false`.
++Under `true`, a process refuses an overlapping scope (it does not queue it) because the independent legacy
++matmul selector becomes unobservable during a scope. Managed embedding therefore
++requires `knowledge.embedding.worker_count: 1` when `allow_tf32: true`; larger values
++are refused at validation/startup with `unsupported_precision_topology`. One worker
++still accepts concurrent requests and micro-batches them. Multiple embedding workers
++remain supported under `false`. One owned process accepts only one policy for its
++entire lifetime.
++
++| Managed embedding configuration | Supported in-process topology |
++|---|---|
++| `knowledge.embedding.allow_tf32: false` | Validated `worker_count`/`device_ids`, including multiple workers. |
++| `knowledge.embedding.allow_tf32: true` | `worker_count: 1`; multiple workers refuse with `unsupported_precision_topology`. Concurrent admission and one-worker micro-batching remain supported. |
++Mixed hosted policies refuse before Torch/model loading; use independent owned workers
++for different policies. Library processes without verified startup refuse with
++`unsupported_precision_baseline`. SDXL retains Diffusers'
++documented VAE force_upcast behavior, without replacing its VAE or modifying settings.
++See [N065](../docs/note/N065-explicit-model-precision.md) for source evidence and limits.
++
++Managed Images Edit responses disclose the observed policy and compute/cast metadata in
++`x_torch_execution_precision`. Managed embedding run identities require `allow_tf32`
++even when false; older missing-field identities are unqualified. Both false and true
++identity digests need fresh threshold and role evidence.
+diff --git a/configs/dev.yaml b/configs/dev.yaml
+index 0874d74..b2c137a 100644
+--- a/configs/dev.yaml
++++ b/configs/dev.yaml
+@@ -124,6 +124,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -511,6 +512,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -650,6 +654,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 64
+       source_max_side: 1536
+       source_max_pixels: 1572864
+@@ -791,6 +798,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 256
+       # R2 WP12-B2 (user decisions 28, 50 and 53): 1536x1024 is the largest size at which a
+       # two-request batch runs without memory thrash on the 8 GB profile. 2048x2048 passed
+@@ -981,6 +991,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 256
+       # R2 WP12-B2b decision 56: a separate listener that serves 2048x2048 one request
+       # at a time. A batch of two thrashed at this size on the 8 GB profile (WP12-B2),
+@@ -1385,6 +1398,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -1532,9 +1546,11 @@ policy:
+   allow_cloud: false
+   allow_pose_change: false
+   allow_layout_change: false
+-  allow_global_edit: false
++  allow_global_edit: true
+   placement_approval: review_required
+-  preservation_mode: pixel_exact
++  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
++  # Missing structural evidence completes unverified; these invariants have no threshold.
++  preservation_mode: semantic
+   require_same_size: true
+   reference_asset_paste: false
+   generated_region_reinsert: false
+@@ -1622,6 +1638,7 @@ correction:
+     flux2-klein-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -1630,6 +1647,7 @@ correction:
+     sdxl-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -1638,6 +1656,7 @@ correction:
+     qwen-image-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -1728,6 +1747,11 @@ correction:
+     retention_sweep_interval_seconds: 1.0
+     expiry_safety_margin_seconds: 1.0
+     use_lease_ttl_seconds: 300.0
++    multipass:
++      enabled: false
++      max_passes: 2
++      object_overflow_policy: refuse
++      pass_timeout_seconds: 60.0
+     knowledge: null
+ 
+ # Claude production option; enable only with policy.allow_cloud and explicit roles.
+@@ -1757,6 +1781,9 @@ claude:
+   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
+   ledger:
+     path: ./runs/claude-provider/call-ledger.sqlite3
++    sqlite_driver: pysqlite3
++    sqlite_minimum_version: 3.51.3
++    sqlite_accepted_risk: null
+     busy_timeout_ms: 5000
+     max_successful_calls: 60
+     max_api_errors: 20
+diff --git a/configs/flux2-klein-native-mask.example.yaml b/configs/flux2-klein-native-mask.example.yaml
+index b088170..99745dc 100644
+--- a/configs/flux2-klein-native-mask.example.yaml
++++ b/configs/flux2-klein-native-mask.example.yaml
+@@ -1,5 +1,6 @@
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+@@ -219,6 +220,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: bfloat16
++    allow_tf32: false
++    weights_variant: null
++    artifact_manifest_sha256: null
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -419,3 +423,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/linux-h200.yaml b/configs/linux-h200.yaml
+index 8403596..b5192e6 100644
+--- a/configs/linux-h200.yaml
++++ b/configs/linux-h200.yaml
+@@ -116,6 +116,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -270,6 +271,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: bfloat16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 2048
+     source_max_pixels: 4194304
+@@ -464,6 +468,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: bfloat16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -691,6 +696,7 @@ correction:
+     sdxl-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -741,6 +747,11 @@ correction:
+     retention_sweep_interval_seconds: 1.0
+     expiry_safety_margin_seconds: 1.0
+     use_lease_ttl_seconds: 300.0
++    multipass:
++      enabled: false
++      max_passes: 2
++      object_overflow_policy: refuse
++      pass_timeout_seconds: 60.0
+     knowledge: null
+ # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+ vlm_diagnostic: null
+@@ -748,6 +759,10 @@ vlm_diagnostic: null
+ # The 60 s call and one repair fit this profile's 600 s planning stage. These are
+ # configured limits, not measured H200 qualification or placement quality evidence.
+ policy:
++  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
++  # Missing structural evidence completes unverified; these invariants have no threshold.
++  preservation_mode: semantic
++  allow_global_edit: true
+   placement_approval: review_required
+ placement_planning:
+   enabled: true
+@@ -821,6 +836,9 @@ claude:
+   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
+   ledger:
+     path: ./runs/claude-provider/call-ledger.sqlite3
++    sqlite_driver: pysqlite3
++    sqlite_minimum_version: 3.51.3
++    sqlite_accepted_risk: null
+     busy_timeout_ms: 5000
+     max_successful_calls: 60
+     max_api_errors: 20
+diff --git a/configs/r1-c06-three-route-evaluation.example.yaml b/configs/r1-c06-three-route-evaluation.example.yaml
+index e45c2c8..62132ed 100644
+--- a/configs/r1-c06-three-route-evaluation.example.yaml
++++ b/configs/r1-c06-three-route-evaluation.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -233,6 +234,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -368,6 +372,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 64
+       source_max_side: 1536
+       source_max_pixels: 1572864
+@@ -581,6 +588,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -820,6 +828,7 @@ correction:
+     sdxl:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -828,6 +837,7 @@ correction:
+     flux2-klein:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -836,6 +846,7 @@ correction:
+     gemini-c06:
+       max_candidate_bytes: 16777216
+       max_image_pixels: 4194304
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -906,6 +917,11 @@ correction:
+     retention_sweep_interval_seconds: 1.0
+     expiry_safety_margin_seconds: 1.0
+     use_lease_ttl_seconds: 300.0
++    multipass:
++      enabled: false
++      max_passes: 2
++      object_overflow_policy: refuse
++      pass_timeout_seconds: 60.0
+     knowledge: null
+ # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+ vlm_diagnostic: null
+diff --git a/configs/r1-private-flux-evaluation.example.yaml b/configs/r1-private-flux-evaluation.example.yaml
+index 6e6d427..434b1f2 100644
+--- a/configs/r1-private-flux-evaluation.example.yaml
++++ b/configs/r1-private-flux-evaluation.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -306,6 +307,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -445,6 +449,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 64
+       # R2 WP12-B2 (decision 4): three ordered references at 1536x1024.
+       source_max_side: 1536
+@@ -657,6 +664,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -897,6 +905,7 @@ correction:
+     flux2-klein-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -948,6 +957,11 @@ correction:
+     retention_sweep_interval_seconds: 1.0
+     expiry_safety_margin_seconds: 1.0
+     use_lease_ttl_seconds: 300.0
++    multipass:
++      enabled: false
++      max_passes: 2
++      object_overflow_policy: refuse
++      pass_timeout_seconds: 60.0
+     knowledge: null
+ # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+ vlm_diagnostic: null
+diff --git a/src/image_correction/config.py b/src/image_correction/config.py
+index 5eca14e..7b4f232 100644
+--- a/src/image_correction/config.py
++++ b/src/image_correction/config.py
+@@ -90,6 +90,9 @@ from .vlm_runtime import (
+ )
+ 
+ MAX_CONFIG_BYTES = 262_144
++# Safety-bound: cap YAML container nesting, including paths through aliases,
++# before recursive composition/construction; JSON guards do not protect YAML.
++MAX_CONFIG_DEPTH = 64
+ # Safety-bound maximum for configured correction execution deadlines. Keep the
+ # existing profile ceiling and share it with the API; defaults remain profile-owned.
+ MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
+@@ -174,7 +177,7 @@ SDXL_INPAINT_MODEL_SNAPSHOT_PATH = (
+     "./models/editors/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e"
+ )
+ SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256 = (
+-    "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
++    "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+ )
+ # Safety-bound parser limit on an SDXL negative prompt before tokenization (R3-A1).
+ # Both pinned CLIP tokenizers accept 77 tokens; the worker counts the real tokens
+@@ -301,6 +304,103 @@ SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS = 600.0
+ EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
+ 
+ 
++class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
++    """Reject duplicates before schema validation, including mappings used by aliases."""
++
++    def compose_node(self, parent: Any, index: Any) -> Any:
++        container = isinstance(self.peek_event(), (yaml.MappingStartEvent, yaml.SequenceStartEvent))
++        depth = getattr(self, "_config_depth", 0) + int(container)
++        if depth > MAX_CONFIG_DEPTH:
++            raise yaml.constructor.ConstructorError(
++                None, None, "configuration depth exceeded", None
++            )
++        self._config_depth = depth
++        try:
++            return super().compose_node(parent, index)
++        finally:
++            self._config_depth = depth - int(container)
++
++    def get_single_node(self) -> Any:
++        root = super().get_single_node()
++        if root is None:
++            return root
++        # Aliases can form a deeper graph than their physical nesting (or a cycle).
++        # Memoized postorder visits each node once, before any constructor runs.
++        depths: dict[int, int] = {}
++        active: set[int] = set()
++        stack = [(root, False)]
++        while stack:
++            node, leaving = stack.pop()
++            identity = id(node)
++            if identity in depths:
++                continue
++            children = (
++                [child for pair in node.value for child in pair]
++                if node.id == "mapping"
++                else node.value
++                if node.id == "sequence"
++                else []
++            )
++            if leaving:
++                depth = int(node.id in {"mapping", "sequence"}) + max(
++                    (depths[id(child)] for child in children), default=0
++                )
++                if depth > MAX_CONFIG_DEPTH:
++                    raise yaml.constructor.ConstructorError(
++                        None, None, "configuration depth exceeded", node.start_mark
++                    )
++                depths[identity] = depth
++                active.remove(identity)
++            else:
++                if identity in active:
++                    raise yaml.constructor.ConstructorError(
++                        None, None, "recursive configuration alias", node.start_mark
++                    )
++                active.add(identity)
++                stack.append((node, True))
++                stack.extend((child, False) for child in children)
++        return root
++
++    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
++        # Inspect physical keys before merge flattening, then inspect expanded keys too.
++        keys = [
++            self.construct_object(key, deep=deep)
++            for key, _ in node.value
++            if key.tag != "tag:yaml.org,2002:merge"
++        ]
++        try:
++            unique = set(keys)
++        except TypeError as error:
++            raise yaml.constructor.ConstructorError(
++                None, None, "unhashable configuration key", node.start_mark
++            ) from error
++        if len(keys) != len(unique):
++            raise yaml.constructor.ConstructorError(
++                None, None, "duplicate configuration key", node.start_mark
++            )
++        self.flatten_mapping(node)
++        # Preserve established YAML merge overrides for unrelated settings. Precision
++        # selections must have one source even when inherited through a merge.
++        precision_keys = {
++            "dtype",
++            "allow_tf32",
++            "weights_variant",
++            "artifact_manifest_path",
++            "artifact_manifest_sha256",
++        }
++        keys = [
++            self.construct_object(key, deep=deep)
++            for key, _ in node.value
++            if key.tag == "tag:yaml.org,2002:str" and key.value in precision_keys
++        ]
++        if len(keys) != len(set(keys)):
++            raise yaml.constructor.ConstructorError(
++                None, None, "duplicate or conflicting configuration key", node.start_mark
++            )
++        result: dict[Any, Any] = super().construct_mapping(node, deep=deep)
++        return result
++
++
+ class ConfigurationError(ValueError):
+     """Raised when configuration cannot be loaded without changing its meaning."""
+ 
+@@ -1283,6 +1383,7 @@ class SegmentationSettings(FrozenConfigModel):
+     offline_only_startup: Literal[True] = True
+     device: Literal["cpu", "cuda"] | None = "cuda"
+     dtype: Literal["float32", "float16", "bfloat16"] | None = "bfloat16"
++    allow_tf32: StrictBool
+     attention_backend: Literal["sdpa", "eager"] | None = "sdpa"
+     instance_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
+     mask_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
+@@ -1495,6 +1596,8 @@ class SegmentationSettings(FrozenConfigModel):
+                 raise ValueError("external segmentation cannot claim local artifacts")
+             if any(value is not None for value in local_execution):
+                 raise ValueError("external segmentation cannot claim local execution settings")
++            if self.allow_tf32:
++                raise ValueError("external segmentation cannot select local allow_tf32")
+             if self.service is not None:
+                 raise ValueError("external segmentation cannot claim a managed service runner")
+             if self.gpu_sharing is not None:
+@@ -1841,6 +1944,9 @@ class LocalEditorSettings(FrozenConfigModel):
+     mask_white_means_edit: Literal[True] = True
+     device: Literal["cpu", "cuda"] | None = "cuda"
+     dtype: Literal["float32", "float16", "bfloat16"] | None = None
++    allow_tf32: StrictBool = False
++    weights_variant: Literal["fp16", "none"] | None = None
++    artifact_manifest_sha256: str | None = None
+     source_min_side: StrictInt | None = Field(default=64, ge=8, le=8_192)
+     source_max_side: StrictInt | None = Field(default=1_536, ge=8, le=EDITOR_SOURCE_MAX_SIDE_LIMIT)
+     source_max_pixels: StrictInt | None = Field(
+@@ -2379,14 +2485,17 @@ class LocalEditorSettings(FrozenConfigModel):
+                 self.guidance_scale is None or self.strength is None
+             ):
+                 raise ValueError("managed local editor requires guidance and strength settings")
++            if self.backend != "sdxl_inpainting" and (
++                self.weights_variant is not None or self.artifact_manifest_sha256 is not None
++            ):
++                raise ValueError("SDXL variant and manifest digest belong only to SDXL")
+             if self.backend == "sdxl_inpainting":
+                 if (
+-                    local_artifacts[:3]
+-                    != (
+-                        SDXL_INPAINT_REPOSITORY,
+-                        SDXL_INPAINT_REVISION,
+-                        SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+-                    )
++                    local_artifacts[:2] != (SDXL_INPAINT_REPOSITORY, SDXL_INPAINT_REVISION)
++                    or self.artifact_manifest_path is None
++                    or self.weights_variant is None
++                    or self.artifact_manifest_sha256 is None
++                    or not re.fullmatch(r"[0-9a-f]{64}", self.artifact_manifest_sha256)
+                     or self.model_snapshot_path is None
+                     or any(value is not None for value in flux_artifacts)
+                     or any(value is not None for value in package_identity)
+@@ -2473,26 +2582,23 @@ class LocalEditorSettings(FrozenConfigModel):
+                 )
+             if self.backend == "flux2_klein_native_mask" and (
+                 self.device != "cuda"
+-                or self.dtype != "bfloat16"
++                or self.dtype not in {"bfloat16", "float32"}
+                 or self.gpu_count == 0
+                 or self.source_size_multiple != 16
+             ):
+-                raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
++                raise ValueError(
++                    "FLUX compute dtype requires CUDA and bfloat16 or float32; "
++                    "float16 is not source-qualified; geometry/offload must match its profile"
++                )
+             if self.backend == "qwen_image_2_1" and (
+                 self.device != "cuda"
+-                or (
+-                    self.dtype != "bfloat16"
+-                    and not (
+-                        self.images_generations is not None
+-                        and self.images_generations.mode != "disabled"
+-                        and self.dtype == "float32"
+-                    )
+-                )
++                or self.dtype not in {"bfloat16", "float32"}
+                 or self.gpu_count == 0
+                 or self.source_size_multiple != 32
+             ):
+                 raise ValueError(
+-                    "Qwen-Image-2.1 editor dtype, geometry, or offload policy is unsupported"
++                    "Qwen-Image-2.1 compute dtype requires CUDA and bfloat16 or float32; "
++                    "float16 is not source-qualified; geometry/offload must match its profile"
+                 )
+             if any(value is None for value in local_execution):
+                 raise ValueError("managed local editor requires local execution settings")
+@@ -2586,6 +2692,12 @@ class LocalEditorSettings(FrozenConfigModel):
+                 )
+             ):
+                 raise ValueError("external editor cannot claim local artifacts or execution")
++            if (
++                self.allow_tf32
++                or self.weights_variant is not None
++                or self.artifact_manifest_sha256 is not None
++            ):
++                raise ValueError("external editor cannot select local precision policy")
+         for revision in (
+             self.artifact_revision,
+             self.transformer_artifact_revision,
+@@ -3760,6 +3872,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+     allow_download: StrictBool | None
+     device_ids: tuple[str, ...] | None
+     dtype: Literal["float32", "float16", "bfloat16"] | None
++    allow_tf32: StrictBool = False
+     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
+     max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
+     worker_count: StrictInt | None = Field(default=None, ge=1, le=64)
+@@ -3821,6 +3934,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+ 
+     @model_validator(mode="after")
+     def validate_provider(self) -> KnowledgeEmbeddingSettings:
++        if self.provider != "managed_local" and self.allow_tf32:
++            raise ValueError("only managed embedding selects local allow_tf32")
+         managed = (
+             self.revision,
+             self.snapshot_path,
+@@ -3879,6 +3994,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+                 raise ValueError("managed embedding must be offline and unload when idle")
+             assert self.device_ids is not None
+             assert self.worker_count is not None
++            from .resources import validate_inprocess_embedding_precision
++
++            validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
+             if len(self.device_ids) != len(set(self.device_ids)):
+                 raise ValueError("managed embedding device IDs must be unique")
+             if self.worker_count != len(self.device_ids):
+@@ -4060,6 +4178,100 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
+         return self
+ 
+ 
++class DinoApiSettings(FrozenConfigModel):
++    """Standalone DINO listener; shared TLS and receiver-key policy."""
++
++    bind_host: str = Field(min_length=1, max_length=253)
++    port: StrictInt = Field(ge=1, le=65_535)
++    allow_remote_bind: StrictBool
++    inbound_api_key_file: str | None
++    tls: ServiceTlsSettings
++    max_request_bytes: StrictInt = Field(ge=1, le=268_435_456)
++    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
++    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
++    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
++    server_workers: Literal[1]
++    server_backlog: StrictInt = Field(ge=16, le=65_535)
++    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
++    server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
++    access_log_enabled: StrictBool
++    proxy_headers_enabled: StrictBool
++    server_header_enabled: StrictBool
++
++    @field_validator("server_workers", mode="before")
++    @classmethod
++    def strict_worker_process(cls, value: object) -> object:
++        if type(value) is not int:
++            raise ValueError("DINO requires exactly one integer server process")
++        return value
++
++    @model_validator(mode="after")
++    def validate_boundary(self) -> DinoApiSettings:
++        validate_service_listener(
++            label="DINO API",
++            bind_host=self.bind_host,
++            allow_remote_bind=self.allow_remote_bind,
++            tls=self.tls,
++            inbound_api_key_file=self.inbound_api_key_file,
++            proxy_headers_enabled=self.proxy_headers_enabled,
++        )
++        if not math.isfinite(self.cleanup_timeout_seconds):
++            raise ValueError("DINO cleanup timeout must be finite")
++        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
++            raise ValueError("DINO shutdown must cover cleanup")
++        return self
++
++
++class DinoSettings(FrozenConfigModel):
++    """Structural DINO profile DTO; semantic validation belongs to its owned loader."""
++
++    family: Literal["dinov2", "dinov3"]
++    model_variant: Literal[
++        "small", "base", "large", "giant", "vits16", "vits16plus", "vitb16", "vitl16"
++    ]
++    model: str
++    revision: str
++    dimensions: StrictInt = Field(ge=1, le=1536)
++    modalities: tuple[Literal["image"], ...]
++    snapshot_path: str = Field(min_length=1, max_length=512)
++    manifest_sha256: str
++    dtype: Literal["float32", "bfloat16", "float16"]
++    fp16_proven_safe: StrictBool
++    fp16_evidence_path: str | None
++    fp16_evidence_sha256: str | None
++    allow_tf32: StrictBool
++    attention_implementation: Literal["eager", "sdpa", "flash_attention_2", "flex_attention"]
++    pooling_mode: Literal["cls", "mean"]
++    norm_epsilon: StrictFloat = Field(gt=0.0, le=0.01)
++    output_format: Literal["pooled", "patch_tokens"]
++    preprocessing_mode: Literal["processor", "native"]
++    rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
++    rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
++    device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
++    worker_count: StrictInt = Field(ge=1, le=64)
++    cpu_threads: StrictInt = Field(ge=1, le=128)
++    max_batch_size: StrictInt = Field(ge=1, le=64)
++    batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
++    max_queue_depth: StrictInt = Field(ge=2, le=4096)
++    max_images_per_request: StrictInt = Field(ge=1, le=64)
++    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
++    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
++    idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=0.0)
++    unload_when_idle: StrictBool
++    max_ram_bytes: StrictInt = Field(ge=1)
++    max_staging_bytes_per_worker: StrictInt = Field(ge=1)
++    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
++    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
++    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
++    max_patch_tokens: StrictInt = Field(ge=1, le=65_536)
++    max_image_bytes: StrictInt = Field(ge=1, le=268_435_456)
++    allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
++    cache_path: str = Field(min_length=1, max_length=512)
++    temp_path: str = Field(min_length=1, max_length=512)
++    gpu_sharing: GpuSharingSettings | None
++    api: DinoApiSettings
++
++
+ class KnowledgeCurationLimits(FrozenConfigModel):
+     max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
+     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
+@@ -4470,11 +4682,20 @@ class PolicySettings(FrozenConfigModel):
+     allow_layout_change: StrictBool = False
+     allow_global_edit: StrictBool = False
+     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
+-    preservation_mode: Literal["pixel_exact", "semantic"] = "pixel_exact"
++    preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
+     require_same_size: StrictBool = True
+     reference_asset_paste: Literal[False] = False
+     generated_region_reinsert: Literal[False] = False
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def require_explicit_preservation_permissions(cls, value: object) -> object:
++        if isinstance(value, dict):
++            for key in ("preservation_mode", "allow_global_edit"):
++                if key not in value:
++                    raise ValueError(f"policy.{key} is required explicitly")
++        return value
++
+     @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
+     @classmethod
+     def require_exact_false(cls, value: object) -> object:
+@@ -4678,6 +4899,7 @@ MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
+ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
+     max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
+     max_image_pixels: StrictInt = Field(ge=1, le=MAX_TECHNICAL_IMAGE_PIXELS)
++    outside_support_mode: Literal["off", "report", "gate"]
+     max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
+     max_protected_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
+     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
+@@ -4686,6 +4908,11 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
+ 
+     @model_validator(mode="after")
+     def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
++        if self.outside_support_mode == "gate":
++            raise ValueError(
++                "outside_support_mode: gate requires calibration; "
++                "no calibrated profile is available"
++            )
+         if not math.isfinite(
+             self.max_outside_support_change_ratio + self.max_protected_change_ratio
+         ):
+@@ -4944,6 +5171,16 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
+         return self
+ 
+ 
++class CorrectionReferenceMultipassSettings(FrozenConfigModel):
++    """Required object-pass policy, with no operational source defaults."""
++
++    enabled: StrictBool
++    # Protocol-bound inventory bound, matching the maximum reference inventory.
++    max_passes: StrictInt = Field(ge=1, le=64)
++    object_overflow_policy: Literal["refuse", "subset_non_mandatory"]
++    pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
++
++
+ class CorrectionReferenceSettings(FrozenConfigModel):
+     """Automatic reference retrieval in correction (R3-A3, decisions 155-157).
+ 
+@@ -4992,6 +5229,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
+         gt=0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS, allow_inf_nan=False
+     )
+     knowledge: CorrectionReferenceKnowledgeSettings | None
++    multipass: CorrectionReferenceMultipassSettings
+ 
+     @model_validator(mode="before")
+     @classmethod
+@@ -5024,7 +5262,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
+ def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
+     """Omit an absent or ``off`` reference block from dumps (configuration digest)."""
+ 
+-    return value is None or value.mode == "off"
++    return value is None or (value.mode == "off" and not value.multipass.enabled)
+ 
+ 
+ class CorrectionSettings(FrozenConfigModel):
+@@ -5042,6 +5280,22 @@ class CorrectionSettings(FrozenConfigModel):
+         default=None, exclude_if=_omit_off_references
+     )
+ 
++    @model_validator(mode="after")
++    def validate_multipass_deadlines(self) -> CorrectionSettings:
++        if self.references is not None and self.references.multipass.enabled:
++            multipass = self.references.multipass
++            # Reserve one pass-sized final verification window and owned cleanup.
++            required = (
++                self.service.support_timeout_seconds
++                + 2 * multipass.max_passes * multipass.pass_timeout_seconds
++                + self.service.cleanup_timeout_seconds
++            )
++            if required > self.service.candidate_timeout_seconds:
++                raise ValueError(
++                    "multipass passes and final verification cannot fit candidate deadline"
++                )
++        return self
++
+     @model_validator(mode="before")
+     @classmethod
+     def require_explicit_profile(cls, value: object) -> object:
+@@ -5093,7 +5347,9 @@ class CorrectionSettings(FrozenConfigModel):
+         return self
+ 
+ 
+-ServiceProfileKind = Literal["sam3", "editor", "vlm", "knowledge", "embedding", "correction"]
++ServiceProfileKind = Literal[
++    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino"
++]
+ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
+     "sam3",
+     "editor",
+@@ -5101,6 +5357,7 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
+     "knowledge",
+     "embedding",
+     "correction",
++    "dino",
+ )
+ # Top-level keys every standalone profile may declare: identity plus common paths and
+ # model-setup policy. The project has no separate logging section.
+@@ -5126,6 +5383,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
+         "vlm": frozenset({"vision"}),
+         "knowledge": frozenset({"knowledge"}),
+         "embedding": frozenset({"knowledge"}),
++        "dino": frozenset({"dino"}),
+         "correction": frozenset(
+             {
+                 "correction",
+@@ -5484,8 +5742,9 @@ class RuntimeSettings(FrozenConfigModel):
+         default=None, exclude_if=lambda value: value is None
+     )
+     knowledge: KnowledgeSettings | None = None
++    dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+     retrieval: RetrievalSettings = RetrievalSettings()
+-    policy: PolicySettings = PolicySettings()
++    policy: PolicySettings = PolicySettings(preservation_mode="semantic", allow_global_edit=False)
+     execution: ExecutionSettings = ExecutionSettings()
+     correction: CorrectionSettings | None = None
+     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
+@@ -5619,6 +5878,8 @@ class RuntimeSettings(FrozenConfigModel):
+                 listeners.append(self.knowledge.embedding_service)
+         if self.correction is not None:
+             listeners.append(self.correction.service)
++        if self.dino is not None:
++            listeners.append(self.dino.api)
+         for listener in listeners:
+             if not getattr(listener, "enabled", True):
+                 continue
+@@ -5759,7 +6020,10 @@ class RuntimeSettings(FrozenConfigModel):
+     @model_validator(mode="after")
+     def validate_standalone_roles(self) -> RuntimeSettings:
+         kind = self.service_profile
+-        if kind == "sam3":
++        if kind == "dino":
++            if self.dino is None:
++                raise ValueError("DINO service requires its explicit settings")
++        elif kind == "sam3":
+             if self.require_segmentation().deployment_mode != "managed_local":
+                 raise ValueError("a SAM 3 service profile must own a managed segmentation")
+         elif kind == "editor":
+@@ -6340,6 +6604,11 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
+     payload = settings.model_dump(mode="json")
+     if settings.correction is not None:
+         payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
++        references = settings.correction.references
++        if references is not None and not references.multipass.enabled:
++            block = payload["correction"].get("references")
++            if block is not None:
++                block.pop("multipass", None)
+     return payload
+ 
+ 
+@@ -6470,6 +6739,21 @@ def resolve_runtime_settings(
+     """Resolve every managed location against one explicit project root."""
+ 
+     project_paths = ProjectPaths(Path(project_root))
++    if settings.dino is not None:
++        # Resolve links/junctions as part of configuration loading, before any worker.
++        for name, directories in (
++            ("snapshot_path", {"models"}),
++            ("cache_path", {".cache"}),
++            ("temp_path", {".tmp"}),
++            ("fp16_evidence_path", {"runs"}),
++        ):
++            value = getattr(settings.dino, name)
++            if value is not None:
++                path = project_paths.resolve(value, approved_directories=directories)
++                if name == "snapshot_path" and not path.is_relative_to(
++                    project_paths.root / "models" / "n4"
++                ):
++                    raise ConfigurationError("DINO snapshot must resolve inside models/n4")
+     # Reparse durable field values: model_construct and model_copy(update=...) bypass
+     # Pydantic validators and cannot grant the temporary credential mode.
+     if settings.loopback_test_security is not None:
+@@ -6843,11 +7127,35 @@ def load_runtime_settings(
+             encoded = handle.read(MAX_CONFIG_BYTES + 1)
+         if len(encoded) > MAX_CONFIG_BYTES:
+             raise ConfigurationError("configuration exceeds the size limit")
+-        raw = yaml.safe_load(encoded.decode("utf-8"))
++        raw = yaml.load(encoded.decode("utf-8"), Loader=UniqueKeySafeLoader)
+     except (OSError, ProjectPathError, UnicodeError, yaml.YAMLError) as error:
+         raise ConfigurationError("configuration could not be loaded") from error
+     if not isinstance(raw, dict):
+         raise ConfigurationError("configuration root must be a mapping")
++    # Correction permissions and preservation may never be selected by omission.
++    if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
++        policy_profile = raw.get("policy")
++        for key in ("preservation_mode", "allow_global_edit"):
++            if not isinstance(policy_profile, dict) or key not in policy_profile:
++                raise ConfigurationError(
++                    f"policy.{key} is required explicitly in every policy profile"
++                )
++    correction_profile = raw.get("correction")
++    if isinstance(correction_profile, dict):
++        technical = correction_profile.get("technical_verification")
++        if isinstance(technical, dict):
++            for route, profile in technical.items():
++                for key in ("outside_support_mode", "max_outside_support_change_ratio"):
++                    if not isinstance(profile, dict) or key not in profile:
++                        raise ConfigurationError(
++                            f"correction.technical_verification.{route}.{key} "
++                            "is required explicitly"
++                        )
++                if profile["outside_support_mode"] == "gate":
++                    raise ConfigurationError(
++                        f"correction.technical_verification.{route}.outside_support_mode: "
++                        "gate requires calibration; no calibrated profile is available"
++                    )
+     # R2 WP12-A1: every YAML profile states whether it is a full single-host profile
+     # (null) or one standalone service, and a full profile states its SAM 3 binding.
+     # Omission would otherwise silently select the full-profile composition.
+diff --git a/src/image_correction/editor_concurrency_smoke.py b/src/image_correction/editor_concurrency_smoke.py
+index f80a972..ec47530 100644
+--- a/src/image_correction/editor_concurrency_smoke.py
++++ b/src/image_correction/editor_concurrency_smoke.py
+@@ -22,7 +22,6 @@ from .concurrency import (
+     qualification_failed_check,
+ )
+ from .config import (
+-    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+     ResolvedRuntimeSettings,
+     loopback_test_security_identity,
+ )
+@@ -352,6 +351,9 @@ def run_sdxl_editor_service_concurrency_smoke(
+         raise EditorServiceConcurrencyError(
+             "service qualification requires CUDA batch capacity two"
+         )
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((local.allow_tf32,), "editor_qualification")
+     editor_resource_envelope_from_settings(
+         resolved,
+         resource_inventory_probe=resource_inventory_probe,
+@@ -386,18 +388,15 @@ def run_sdxl_editor_service_concurrency_smoke(
+     base_report = _validate_json(base_raw, SdxlQualificationReport)
+     base_sha256 = _sha256(base_raw)
+     configured_snapshot = getattr(local, "model_snapshot_path", None)
+-    if getattr(local, "backend", None) != "sdxl_inpainting" or configured_snapshot in (
+-        None,
+-        SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+-    ):
+-        snapshot_path = verify_sdxl_inpaint_snapshot(paths)
+-    else:
+-        if not isinstance(configured_snapshot, (str, Path)):
+-            raise EditorServiceConcurrencyError("SDXL snapshot path is invalid")
+-        snapshot_path = verify_sdxl_inpaint_snapshot(
+-            paths,
+-            snapshot_path=configured_snapshot,
+-        )
++    if not isinstance(configured_snapshot, (str, Path)):
++        raise EditorServiceConcurrencyError("SDXL snapshot path is invalid")
++    snapshot_path = verify_sdxl_inpaint_snapshot(
++        paths,
++        snapshot_path=configured_snapshot,
++        weights_variant=local.weights_variant,
++        manifest_path=local.artifact_manifest_path,
++        manifest_sha256=local.artifact_manifest_sha256,
++    )
+     backend = _backend_config(paths.root, snapshot_path, local)
+     source_path = resolve_project_path(
+         paths.root,
+@@ -976,6 +975,7 @@ SERVICE_IMPLEMENTATION_FILES = (
+     "editor_worker_protocol.py",
+     "local_editor.py",
+     "json_depth.py",
++    "resources.py",
+ )
+ 
+ 
+diff --git a/src/image_correction/editor_process.py b/src/image_correction/editor_process.py
+index 9c8b33b..c66ccea 100644
+--- a/src/image_correction/editor_process.py
++++ b/src/image_correction/editor_process.py
+@@ -326,7 +326,10 @@ def project_editor_python(root: Path) -> Path:
+     values = {key.strip(): value.strip() for key, value in values.items()}
+     executable = directory / executable_name
+     if values.get("include-system-site-packages") != "false" or not executable.is_file():
+-        raise LocalEditorError("setup_required", "Local editor requires the project .venv.")
++        raise LocalEditorError(
++            "setup_required",
++            "Local editor requires the project .venv.",
++        )
+     return executable
+ 
+ 
+@@ -813,6 +816,7 @@ class EditorProcessAdapter:
+                         not in {
+                             "out_of_memory",
+                             "setup_required",
++                            "unsupported_precision_baseline",
+                             "runtime_failed",
+                             "deadline_exceeded",
+                             "unsupported_runtime",
+diff --git a/src/image_correction/editor_safetensors.py b/src/image_correction/editor_safetensors.py
+index 75d06da..1ca2b2e 100644
+--- a/src/image_correction/editor_safetensors.py
++++ b/src/image_correction/editor_safetensors.py
+@@ -69,6 +69,12 @@ from .qwen21_artifacts import (
+     MAX_TENSOR_RANK,
+     TensorHeader,
+ )
++from .resources import (
++    editor_compute_bytes,
++    tf32_environment,
++    torch_tf32_scope,
++    validate_device_dtype,
++)
+ from .runtime_pins import DIFFUSERS_RUNTIME_LABEL, verify_pinned_diffusers
+ 
+ # Protocol-bound provider label; runtime and class names bind the pinned adapter APIs.
+@@ -110,6 +116,7 @@ class SafetensorsPackageProof:
+     snapshot: Path
+     transformer: Path | None
+     materialized_weight_bytes: int
++    stored_dtypes: tuple[str, ...]
+ 
+ 
+ class _SerializedShapes(dict[str, tuple[int, ...]]):
+@@ -615,7 +622,9 @@ def safetensors_descriptor(
+     backend: str,
+     manifest: ArtifactManifest,
+     required_key_count: int,
++    dtype: str,
+ ) -> ModelPackageDescriptor:
++    editor_compute_bytes(dtype)
+     flux = backend == "flux2_klein_native_mask"
+     companions = (
+         frozenset(CompanionRole)
+@@ -633,7 +642,7 @@ def safetensors_descriptor(
+             layout=PackageLayout(selection.layout),
+             primary_format=WeightFormat.SAFETENSORS,
+             quantization_profile="bfloat16",
+-            compute_dtype=Quantization.BFLOAT16,
++            compute_dtype=Quantization(dtype),
+             source_key_convention=KeyConvention(selection.source_key_convention),
+         ),
+         required_companions=companions,
+@@ -667,7 +676,9 @@ def preflight_safetensors_package(
+     root: Path,
+     selection: SafetensorsEditorPackageSettings,
+     backend: str,
++    dtype: str,
+ ) -> SafetensorsPackageProof:
++    width = editor_compute_bytes(dtype)
+     if backend not in _CLASSES:
+         raise EditorModelPackageError(
+             PreflightCode.UNSUPPORTED_COMBINATION, "Unsupported editor identity."
+@@ -845,7 +856,7 @@ def preflight_safetensors_package(
+             PreflightCode.ARTIFACT_IDENTITY_MISMATCH, "Package manifest verification failed."
+         ) from error
+     count = sum(len(value) for value in expected.values())
+-    descriptor = safetensors_descriptor(selection, backend, manifest, count)
++    descriptor = safetensors_descriptor(selection, backend, manifest, count, dtype)
+     registry = EditorModelPackageRegistry()
+     registry.register(descriptor)
+     registry.preflight(
+@@ -859,13 +870,24 @@ def preflight_safetensors_package(
+             ),
+         )
+     ).require_ready()
+-    # BF16 compute materializes every parameter/buffer in two bytes (artifact-bound dtype).
++    # Configurable compute width; the VAE batch counter is an immutable int64 buffer.
+     weight_bytes = sum(
+-        math.prod(shape) * (8 if name == "vae" and key == "bn.num_batches_tracked" else 2)
++        math.prod(shape) * (8 if name == "vae" and key == "bn.num_batches_tracked" else width)
+         for name, value in expected.items()
+         for key, shape in value.items()
+     )
+-    return SafetensorsPackageProof(descriptor, snapshot, transformer, weight_bytes)
++    dtype_names = {"F16": "float16", "BF16": "bfloat16", "F32": "float32"}
++    stored_dtypes = tuple(
++        sorted(
++            {
++                dtype_names[header.dtype]
++                for component in observed.values()
++                for header in component.values()
++                if header.dtype in dtype_names
++            }
++        )
++    )
++    return SafetensorsPackageProof(descriptor, snapshot, transformer, weight_bytes, stored_dtypes)
+ 
+ 
+ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
+@@ -875,12 +897,13 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
+         for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DIFFUSERS_OFFLINE")
+     ):
+         raise EditorModelPackageError("unsupported_runtime", "Diffusers loading must be offline.")
++    tf32_environment(config.allow_tf32)
+     selection = validate_json_bounded(
+         SafetensorsEditorPackageSettings,
+         config.safetensors_package_json,
+         max_depth=MAX_STORED_JSON_DEPTH,
+     )
+-    proof = preflight_safetensors_package(config.project_root, selection, backend)
++    proof = preflight_safetensors_package(config.project_root, selection, backend, config.dtype)
+     available = (
+         min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb) * _BYTES_PER_GIB
+     )
+@@ -889,33 +912,78 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
+             "resource_budget_exceeded",
+             "Materialized safetensors weights exceed the configured RAM/VRAM budget.",
+         )
++    torch = importlib.import_module("torch")
++    from .resources import require_owned_torch_precision
++
++    require_owned_torch_precision(torch, config.allow_tf32)
+     diffusers = importlib.import_module("diffusers")
+     verify_pinned_diffusers(diffusers)
+-    torch = importlib.import_module("torch")
++    validate_device_dtype(torch, f"cuda:{config.gpu_id}", config.dtype)
+     pipeline_name, transformer_name, _, _ = _CLASSES[backend]
+     # Safety-bound offline enforcement: loading never reaches the network or a global cache.
+     kwargs: dict[str, Any] = {"local_files_only": True, "torch_dtype": getattr(torch, config.dtype)}
+-    if proof.transformer is not None:
+-        kwargs["transformer"] = getattr(diffusers, transformer_name).from_single_file(
+-            str(proof.transformer), config=str(proof.snapshot), subfolder="transformer", **kwargs
+-        )
++    with torch_tf32_scope(torch, config.allow_tf32):
++        if proof.transformer is not None:
++            kwargs["transformer"] = getattr(diffusers, transformer_name).from_single_file(
++                str(proof.transformer),
++                config=str(proof.snapshot),
++                subfolder="transformer",
++                **kwargs,
++            )
++        if backend == "flux2_klein_native_mask":
++            # Artifact-bound variant identity: the only approved Klein package is the distilled 4B.
++            kwargs["is_distilled"] = True
++        pipeline = getattr(diffusers, pipeline_name).from_pretrained(str(proof.snapshot), **kwargs)
++        try:
++            if backend == "qwen_image_2_1":
++                from .qwen21_editor import _DiscardedLogits
++
++                # Admission conservatively includes lm_head, but inference never allocates logits.
++                pipeline.text_encoder.lm_head = _DiscardedLogits.build(torch)
++            pipeline.to(f"cuda:{config.gpu_id}")
++            for enabled, enable, disable in (
++                (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
++                (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
++            ):
++                getattr(pipeline.vae, enable if enabled else disable)()
++            pipeline._image_correction_stored_dtypes = proof.stored_dtypes
++            return pipeline, torch
++        except BaseException:
++            pipeline.to("cpu")
++            raise
++
++
++def admit_float32_streaming(config: Any, backend: str) -> None:
++    """New F32 streaming route: conservative full-materialization admission.
++
++    No measured per-block F32 working-set proof exists. Count metadata, not disk
++    quantization bytes, and require room for every expanded component plus the
++    explicitly reserved workspace. This may refuse a stream that could fit.
++    """
++    editor_compute_bytes(config.dtype)
++    if config.dtype != "float32":
++        return
++    from .qwen21_artifacts import read_gguf_header
++
++    ggufs: tuple[Path, ...]
+     if backend == "flux2_klein_native_mask":
+-        # Artifact-bound variant identity: the only approved Klein package is the distilled 4B.
+-        kwargs["is_distilled"] = True
+-    pipeline = getattr(diffusers, pipeline_name).from_pretrained(str(proof.snapshot), **kwargs)
+-    try:
+-        if backend == "qwen_image_2_1":
+-            from .qwen21_editor import _DiscardedLogits
+-
+-            # Admission conservatively includes lm_head, but inference never allocates logits.
+-            pipeline.text_encoder.lm_head = _DiscardedLogits.build(torch)
+-        pipeline.to(f"cuda:{config.gpu_id}")
+-        for enabled, enable, disable in (
+-            (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
+-            (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
+-        ):
+-            getattr(pipeline.vae, enable if enabled else disable)()
+-        return pipeline, torch
+-    except BaseException:
+-        pipeline.to("cpu")
+-        raise
++        ggufs = (config.transformer_gguf_path, config.text_encoder_gguf_path)
++        safes = tuple(config.component_snapshot_path.rglob("*.safetensors"))
++    else:
++        ggufs = (config.transformer_gguf_path,)
++        safes = (config.text_encoder_path, config.vae_path)
++    headers = [read_gguf_header(path) for path in ggufs]
++    headers.extend(_headers(path) for path in safes)
++    if not safes or any(not header for header in headers):
++        raise EditorModelPackageError(
++            "resource_budget_exceeded", "F32 component memory closure is unavailable."
++        )
++    required = sum(math.prod(item.shape) * 4 for header in headers for item in header.values())
++    available = (
++        min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb) * _BYTES_PER_GIB
++    )
++    if required > available:
++        raise EditorModelPackageError(
++            "resource_budget_exceeded",
++            "F32 expanded streaming components exceed the configured RAM/VRAM budget.",
++        )
+diff --git a/src/image_correction/editor_service.py b/src/image_correction/editor_service.py
+index 3138f28..0d8cdf5 100644
+--- a/src/image_correction/editor_service.py
++++ b/src/image_correction/editor_service.py
+@@ -36,7 +36,6 @@ from .config import (
+     FLUX2_KLEIN_TEXT_ENCODER_PATH,
+     FLUX2_KLEIN_TRANSFORMER_PATH,
+     QWEN21_MAX_REFERENCE_IMAGES,
+-    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+     ManagedImagesEditSettings,
+ )
+ from .editor_artifacts import verify_sdxl_inpaint_snapshot
+@@ -1099,6 +1098,7 @@ def qwen21_backend_config_from_settings(
+         else bundle.vae,
+         device=settings.device,
+         dtype=settings.dtype,
++        allow_tf32=settings.allow_tf32,
+         gpu_id=gpu_id,
+         source_min_side=settings.source_min_side,
+         source_max_side=settings.source_max_side,
+@@ -1171,7 +1171,7 @@ def _registry_factory_from_settings(
+     qwen_bundle: Qwen21RuntimeBundle | SafetensorsPackageProof
+     if getattr(settings, "safetensors_package", None) is not None:
+         proof = preflight_safetensors_package(
+-            paths.root, settings.safetensors_package, settings.backend
++            paths.root, settings.safetensors_package, settings.backend, settings.dtype
+         )
+         qwen_bundle = proof
+     elif settings.backend == "qwen_image_2_1":
+@@ -1199,14 +1199,13 @@ def _registry_factory_from_settings(
+                 text_encoder_gguf_path=settings.text_encoder_gguf_path,
+             )
+     else:
+-        configured_snapshot = getattr(settings, "model_snapshot_path", None)
+-        if configured_snapshot in (None, SDXL_INPAINT_MODEL_SNAPSHOT_PATH):
+-            snapshot = verify_sdxl_inpaint_snapshot(paths)
+-        else:
+-            snapshot = verify_sdxl_inpaint_snapshot(
+-                paths,
+-                snapshot_path=configured_snapshot,
+-            )
++        snapshot = verify_sdxl_inpaint_snapshot(
++            paths,
++            snapshot_path=settings.model_snapshot_path,
++            weights_variant=settings.weights_variant,
++            manifest_path=settings.artifact_manifest_path,
++            manifest_sha256=settings.artifact_manifest_sha256,
++        )
+ 
+     def registry_factory(slot: int) -> EditorBackendRegistry:
+         backend_config: SdxlBackendConfig | Flux2BackendConfig | Qwen21BackendConfig
+@@ -1240,6 +1239,7 @@ def _registry_factory_from_settings(
+                 else bundle.text_encoder_gguf,
+                 device=settings.device,
+                 dtype=settings.dtype,
++                allow_tf32=settings.allow_tf32,
+                 gpu_id=gpu_ids[slot],
+                 source_min_side=settings.source_min_side,
+                 source_max_side=settings.source_max_side,
+@@ -1270,8 +1270,12 @@ def _registry_factory_from_settings(
+             backend_config = SdxlBackendConfig(
+                 project_root=paths.root,
+                 snapshot_path=snapshot,
++                weights_variant=settings.weights_variant,
++                artifact_manifest_path=settings.artifact_manifest_path,
++                artifact_manifest_sha256=settings.artifact_manifest_sha256,
+                 device=settings.device,
+                 dtype=settings.dtype,
++                allow_tf32=settings.allow_tf32,
+                 gpu_id=gpu_ids[slot],
+                 source_min_side=settings.source_min_side,
+                 source_max_side=settings.source_max_side,
+diff --git a/src/image_correction/editor_worker.py b/src/image_correction/editor_worker.py
+index 883a350..d999939 100644
+--- a/src/image_correction/editor_worker.py
++++ b/src/image_correction/editor_worker.py
+@@ -276,6 +276,9 @@ def _run_generation(
+         )
+         if len(requests) > config.max_batch_size:
+             raise ValueError("editor worker batch exceeds its trusted capacity")
++        from .resources import initialize_owned_torch_precision
++
++        initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
+         import torch
+ 
+         torch.set_num_threads(config.cpu_threads)
+@@ -332,6 +335,7 @@ def _run_generation(
+             code
+             not in {
+                 "setup_required",
++                "unsupported_precision_baseline",
+                 "unsupported_runtime",
+                 "out_of_memory",
+                 "output_mode_unsupported",
+@@ -369,18 +373,20 @@ def _run_text_generation(
+     """Text-only work uses the same transient process owner and model loader as Edit."""
+     import time
+ 
+-    import torch
+-
+     from .editor_progress import step_reporting
+     from .editor_worker_protocol import envelope, write_frame
+     from .image_generation import GenerationError, GenerationWorkItem, parse_generation_requests
+     from .qwen21_editor import Qwen21BackendConfig, Qwen21ReferenceEditBackend
++    from .resources import initialize_owned_torch_precision
+ 
+     if not isinstance(config.backend, Qwen21BackendConfig):
+         raise GenerationError("unsupported_runtime", 503)
+     requests = parse_generation_requests(payload, generation)
+     if sum(request.n for request in requests) > config.max_batch_size:
+         raise GenerationError("generation_batch_capacity", 429)
++    initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
++    import torch
++
+     torch.set_num_threads(config.cpu_threads)
+     torch.set_num_interop_threads(config.cpu_threads)
+     backend = Qwen21ReferenceEditBackend(config.backend)
+diff --git a/src/image_correction/flux2_editor.py b/src/image_correction/flux2_editor.py
+index ea07e43..096b1ce 100644
+--- a/src/image_correction/flux2_editor.py
++++ b/src/image_correction/flux2_editor.py
+@@ -42,6 +42,7 @@ from .editor_contracts import (
+     MaskTransport,
+     RawCandidateProvenance,
+     ReferenceSupport,
++    TorchExecutionPrecision,
+     reference_input_manifest,
+ )
+ from .editor_model_packages import FLUX2_TRANSFORMER_TENSOR_COUNT
+@@ -59,6 +60,7 @@ from .local_editor import (
+ )
+ from .paths import resolve_project_path, resolve_project_root
+ from .references import EDITOR_INPUT_ROLES
++from .resources import editor_compute_bytes, exact_weellm_dtype, tf32_environment, torch_tf32_scope
+ from .runtime_pins import (
+     RuntimePinError,
+     module_is_from_distribution,
+@@ -148,6 +150,7 @@ class Flux2BackendConfig:
+     vram_reserve_gb: float
+     ram_budget_gb: float
+     prompt_max_tokens: int
++    allow_tf32: bool
+     max_prompt_characters: int = 16_384
+     reference_evaluation_enabled: bool = False
+     reference_hard_limit: int = 0
+@@ -182,7 +185,10 @@ class Flux2BackendConfig:
+             from .editor_safetensors import validate_backend_package_paths
+ 
+             validate_backend_package_paths(self, "flux2_klein_native_mask")
+-        if self.device != "cuda" or self.dtype != "bfloat16":
++        if type(self.allow_tf32) is not bool:
++            raise ValueError("FLUX allow_tf32 must be a strict boolean")
++        editor_compute_bytes(self.dtype)
++        if self.device != "cuda":
+             raise ValueError("FLUX device or dtype is invalid")
+         if type(self.gpu_id) is not int or self.gpu_id < 0:
+             raise ValueError("CUDA FLUX requires a non-negative GPU ID")
+@@ -291,6 +297,11 @@ class Flux2KleinNativeMaskBackend:
+     backend_id: str = field(default=FLUX2_BACKEND_ID, init=False)
+     _pipeline: Any | None = field(default=None, init=False, repr=False)
+     _torch: ModuleType | None = field(default=None, init=False, repr=False)
++    _precision: dict[str, bool] | None = field(default=None, init=False, repr=False)
++    _precision_owner: dict[str, object] | None = field(default=None, init=False, repr=False)
++    _precision_environment: dict[str, str | None] | None = field(
++        default=None, init=False, repr=False
++    )
+     _inference_consumed: bool = field(default=False, init=False, repr=False)
+ 
+     @property
+@@ -416,10 +427,20 @@ class Flux2KleinNativeMaskBackend:
+             )
+         self._inference_consumed = True
+         try:
+-            output = pipeline(**kwargs)
++            with torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
++                from .resources import torch_precision_ownership
++
++                self._precision_owner = torch_precision_ownership(torch, self.config.allow_tf32)
++                self._precision = dict(tf32)
++                self._precision_environment = tf32_environment(self.config.allow_tf32)
++                output = pipeline(**kwargs)
+         except LocalEditorError:
+             raise
+         except Exception as error:
++            from .resources import TorchPrecisionError
++
++            if isinstance(error, TorchPrecisionError):
++                raise LocalEditorError(error.code, str(error)) from error
+             code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
+             raise LocalEditorError(code, "FLUX native-mask inference failed.") from error
+         images = getattr(output, "images", None)
+@@ -461,7 +482,11 @@ class Flux2KleinNativeMaskBackend:
+         except LocalEditorError:
+             raise
+         except Exception as error:
++            from .resources import TorchPrecisionError
++
+             self.unload()
++            if isinstance(error, TorchPrecisionError):
++                raise LocalEditorError(error.code, str(error)) from error
+             raise LocalEditorError("setup_required", "FLUX/WeeLLM runtime setup failed.") from error
+ 
+     def _runtime_identity(self) -> tuple[str, str, str]:
+@@ -588,6 +613,31 @@ class Flux2KleinNativeMaskBackend:
+                 data=data,
+             ),
+             provenance=RawCandidateProvenance(
++                execution_precision=TorchExecutionPrecision.model_validate(
++                    {
++                        "compute_dtype": self.config.dtype,
++                        "weights_variant": None,
++                        "weight_quantization": (
++                            "bfloat16"
++                            if self.config.safetensors_package_json is not None
++                            else "transformer-q4-k-m-text-encoder-q5-k-m"
++                        ),
++                        "stored_dtypes": getattr(
++                            self._pipeline, "_image_correction_stored_dtypes", None
++                        ),
++                        "weights_cast": None
++                        if not getattr(self._pipeline, "_image_correction_stored_dtypes", None)
++                        else any(
++                            dtype != self.config.dtype
++                            for dtype in getattr(
++                                self._pipeline, "_image_correction_stored_dtypes", ()
++                            )
++                        ),
++                        "tf32": self._precision,
++                        "tf32_environment": self._precision_environment,
++                        "precision_owner": self._precision_owner,
++                    }
++                ),
+                 provenance_id=f"provenance-{suffix}",
+                 request_id=request.request_id,
+                 capability_id=request.capabilities.capability_id,
+@@ -783,6 +833,7 @@ def _bounded_tensors(value: Any, torch: ModuleType) -> tuple[Any, ...]:
+ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, ModuleType]:
+     """Build the source-verified inpaint class with WeeLLM-streamed GGUF components."""
+ 
++    tf32_environment(config.allow_tf32)
+     if config.safetensors_package_json is not None:
+         from .editor_safetensors import load_safetensors_pipeline
+ 
+@@ -794,11 +845,17 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
+     ):
+         raise LocalEditorError("unsupported_runtime", "FLUX runtime must be fully offline.")
+     _verify_local_component_policy(config.component_snapshot_path)
++    from .editor_safetensors import admit_float32_streaming
++
++    admit_float32_streaming(config, "flux2_klein_native_mask")
+     try:
+         distribution = importlib.metadata.distribution("weellm")
++        torch = importlib.import_module("torch")
++        from .resources import require_owned_torch_precision
++
++        require_owned_torch_precision(torch, config.allow_tf32)
+         weellm = importlib.import_module("weellm")
+         diffusers = importlib.import_module("diffusers")
+-        torch = importlib.import_module("torch")
+     except (ImportError, importlib.metadata.PackageNotFoundError) as error:
+         raise LocalEditorError("setup_required", "Pinned WeeLLM is not installed.") from error
+     if getattr(weellm, "__version__", None) != _EXPECTED_WEELLM_VERSION:
+@@ -826,38 +883,50 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
+         raise LocalEditorError("unsupported_runtime", "WeeLLM image pipeline is unavailable.")
+ 
+     class NativeInpaintBuilder(base):  # type: ignore[misc, valid-type]
++        @staticmethod
++        def _resolve_dtype(device: str, torch_dtype: Any) -> Any:
++            try:
++                return exact_weellm_dtype(base, device, torch_dtype, torch)
++            except RuntimeError as error:
++                raise LocalEditorError("unsupported_runtime", str(error)) from error
++
+         @classmethod
+         def _get_diffusers_pipeline_class(cls, _index: dict[str, object]) -> str:
+             return "Flux2KleinInpaintPipeline"
+ 
+     device = f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu"
+-    wrapper = NativeInpaintBuilder.from_pretrained(
+-        config.component_snapshot_path,
+-        device=device,
+-        torch_dtype=getattr(torch, config.dtype),
+-        prefetch=config.prefetch,
+-        cache_to_ram=config.cache_to_ram,
+-        transformer_path=config.transformer_gguf_path,
+-        text_encoder_path=config.text_encoder_gguf_path,
+-        vram_budget_gb=config.vram_budget_gb - config.vram_reserve_gb,
+-        ram_budget_gb=config.ram_budget_gb,
+-        is_distilled=True,
+-    )
+-    pipeline = getattr(wrapper, "_pipeline", None)
+-    if pipeline is None or pipeline.__class__.__name__ != "Flux2KleinInpaintPipeline":
+-        raise LocalEditorError("unsupported_runtime", "WeeLLM did not construct native inpainting.")
+-    _verify_flux2_klein_gguf_coverage(pipeline, config.transformer_gguf_path)
+-    _validate_native_inpaint_call(pipeline, require_references=config.reference_evaluation_enabled)
+-    vae = getattr(pipeline, "vae", None)
+-    for enabled, enable_name, disable_name in (
+-        (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
+-        (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
+-    ):
+-        method = getattr(vae, enable_name if enabled else disable_name, None)
+-        if not callable(method):
+-            raise LocalEditorError("unsupported_runtime", "FLUX VAE controls are unavailable.")
+-        method()
+-    return pipeline, torch
++    with torch_tf32_scope(torch, config.allow_tf32):
++        wrapper = NativeInpaintBuilder.from_pretrained(
++            config.component_snapshot_path,
++            device=device,
++            torch_dtype=getattr(torch, config.dtype),
++            prefetch=config.prefetch,
++            cache_to_ram=config.cache_to_ram,
++            transformer_path=config.transformer_gguf_path,
++            text_encoder_path=config.text_encoder_gguf_path,
++            vram_budget_gb=config.vram_budget_gb - config.vram_reserve_gb,
++            ram_budget_gb=config.ram_budget_gb,
++            is_distilled=True,
++        )
++        pipeline = getattr(wrapper, "_pipeline", None)
++        if pipeline is None or pipeline.__class__.__name__ != "Flux2KleinInpaintPipeline":
++            raise LocalEditorError(
++                "unsupported_runtime", "WeeLLM did not construct native inpainting."
++            )
++        _verify_flux2_klein_gguf_coverage(pipeline, config.transformer_gguf_path)
++        _validate_native_inpaint_call(
++            pipeline, require_references=config.reference_evaluation_enabled
++        )
++        vae = getattr(pipeline, "vae", None)
++        for enabled, enable_name, disable_name in (
++            (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
++            (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
++        ):
++            method = getattr(vae, enable_name if enabled else disable_name, None)
++            if not callable(method):
++                raise LocalEditorError("unsupported_runtime", "FLUX VAE controls are unavailable.")
++            method()
++        return pipeline, torch
+ 
+ 
+ def _verify_flux2_klein_gguf_coverage(pipeline: Any, gguf_path: Path) -> None:
+diff --git a/src/image_correction/flux2_private_http.py b/src/image_correction/flux2_private_http.py
+index f4a4f9c..260beb9 100644
+--- a/src/image_correction/flux2_private_http.py
++++ b/src/image_correction/flux2_private_http.py
+@@ -222,6 +222,7 @@ IMPLEMENTATION_FILES = (
+     # R2 P4a (D3): the package identity every managed report records.
+     "editor_package_identity.py",
+     "editor_smoke.py",
++    "global_edits.py",
+     "gpu_lease.py",
+     "host_service_set.py",
+     "images_edit_served_evidence.py",
+@@ -260,6 +261,8 @@ IMPLEMENTATION_FILES = (
+     "auto_reference_stage.py",
+     "auto_reference_synthesis.py",
+     "auto_references.py",
++    "reference_multipass.py",
++    "reference_pass_execution.py",
+     "commit_identity.py",
+     "correction_api.py",
+     "correction_gate.py",
+@@ -299,6 +302,7 @@ IMPLEMENTATION_FILES = (
+     "support_assembly.py",
+     "support_preview.py",
+     "technical_verifier.py",
++    "structural_verification.py",
+     "verification_contracts.py",
+     "visual_composition.py",
+     "visual_verifier.py",
+diff --git a/src/image_correction/flux2_service_concurrency_smoke.py b/src/image_correction/flux2_service_concurrency_smoke.py
+index 147503e..437ef89 100644
+--- a/src/image_correction/flux2_service_concurrency_smoke.py
++++ b/src/image_correction/flux2_service_concurrency_smoke.py
+@@ -219,6 +219,9 @@ def run_flux2_service_concurrency_qualification(
+         or local.max_gpu_workers != 1
+     ):
+         raise Flux2ServiceConcurrencyError("FLUX service settings cannot form one microbatch")
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((local.allow_tf32,), "flux2_qualification")
+     editor_resource_envelope_from_settings(
+         resolved,
+         resource_inventory_probe=resource_inventory_probe,
+@@ -707,6 +710,7 @@ SERVICE_IMPLEMENTATION_FILES = (
+     "editor_safetensors.py",
+     "editor_package_identity.py",
+     "json_depth.py",
++    "resources.py",
+ )
+ 
+ 
+diff --git a/src/image_correction/flux2_smoke.py b/src/image_correction/flux2_smoke.py
+index d260751..5cf9528 100644
+--- a/src/image_correction/flux2_smoke.py
++++ b/src/image_correction/flux2_smoke.py
+@@ -163,6 +163,7 @@ class Flux2GenerationEvidence(_Model):
+     """Evidence from one production-shaped, single-call transient child."""
+ 
+     runtime: Flux2RuntimeIdentity
++    precision_owner: dict[str, object]
+     cases: tuple[Flux2CaseEvidence, ...]
+     call: Flux2CallEvidence
+     inference_complete: Literal[True]
+@@ -170,6 +171,11 @@ class Flux2GenerationEvidence(_Model):
+ 
+     @model_validator(mode="after")
+     def validate_generation(self) -> Self:
++        from .resources import validate_precision_owner
++
++        validate_precision_owner(
++            self.precision_owner, cast(bool, self.precision_owner.get("policy"))
++        )
+         names = tuple(item.name for item in self.cases)
+         if names != self.call.case_names or names not in _CASE_GROUPS:
+             raise ValueError("FLUX transient generation evidence is inconsistent")
+@@ -178,6 +184,7 @@ class Flux2GenerationEvidence(_Model):
+ 
+ class Flux2ChildEvidence(_Model):
+     runtime: Flux2RuntimeIdentity
++    precision_owners: tuple[dict[str, object], ...]
+     cases: tuple[Flux2CaseEvidence, ...]
+     calls: tuple[Flux2CallEvidence, ...]
+     inference_complete: Literal[True]
+@@ -185,6 +192,7 @@ class Flux2ChildEvidence(_Model):
+ 
+     @model_validator(mode="after")
+     def validate_completion(self) -> Self:
++        _validate_precision_owners(self.precision_owners, self.calls)
+         if {item.name for item in self.cases} != _CASE_NAMES:
+             raise ValueError("FLUX evaluation has incomplete cases")
+         batches = [item for item in self.calls if item.batch_size == 2]
+@@ -193,6 +201,23 @@ class Flux2ChildEvidence(_Model):
+         return self
+ 
+ 
++def _validate_precision_owners(
++    owners: tuple[dict[str, object], ...], calls: tuple[Flux2CallEvidence, ...]
++) -> None:
++    from .resources import validate_precision_owner
++
++    if (
++        len(owners) != len(calls)
++        or len(calls) != len(_CASE_GROUPS)
++        or {call.case_names for call in calls} != set(_CASE_GROUPS)
++    ):
++        raise ValueError("FLUX ownership must bind each transient call in order")
++    for owner in owners:
++        validate_precision_owner(owner, cast(bool, owners[0].get("policy")))
++    if len({owner["owner_id"] for owner in owners}) != len(owners):
++        raise ValueError("FLUX transient calls require distinct process ownership")
++
++
+ class GpuSample(_Model):
+     index: StrictInt = Field(ge=0)
+     name: str = Field(min_length=1, max_length=256)
+@@ -202,6 +227,7 @@ class GpuSample(_Model):
+ 
+ 
+ class Flux2QualificationReport(_Model):
++    precision_owners: tuple[dict[str, object], ...]
+     schema_version: Literal["0.1"]
+     evidence_type: Literal["gpu_live"]
+     test: Literal["flux2_native_mask_qualification"]
+@@ -243,6 +269,7 @@ class Flux2QualificationReport(_Model):
+ 
+     @model_validator(mode="after")
+     def require_truthful_evidence(self) -> Self:
++        _validate_precision_owners(self.precision_owners, self.calls)
+         require_served_labels(
+             self.package_identity,
+             backend_id=self.backend_id,
+@@ -367,6 +394,7 @@ class SubprocessFlux2QualificationRunner:
+         if len(runtimes) != 1:
+             raise Flux2QualificationError("FLUX transient children used different runtimes")
+         child = Flux2ChildEvidence(
++            precision_owners=tuple(generation.precision_owner for generation in generations),
+             runtime=generations[0].runtime,
+             cases=tuple(case for generation in generations for case in generation.cases),
+             calls=tuple(generation.call for generation in generations),
+@@ -470,6 +498,11 @@ class SubprocessFlux2QualificationRunner:
+                 self.plan.output_directory / _generation_report_name(case_names),
+                 Flux2GenerationEvidence,
+             )
++            from .resources import validate_precision_owner
++
++            validate_precision_owner(generation.precision_owner, self.plan.backend.allow_tf32)
++            if generation.precision_owner["process_id"] != pid:
++                raise Flux2QualificationError("FLUX ownership belongs to a different child")
+         finally:
+             self._reap_active_child()
+         after = _gpu_sample(self.plan.backend)
+@@ -580,6 +613,9 @@ def run_flux2_live_qualification(
+         raise Flux2QualificationError(
+             "FLUX qualification requires a prompt within the configured bound"
+         )
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((local.allow_tf32,), "flux2_qualification")
+     from .editor_service import editor_resource_envelope_from_settings
+ 
+     resource_envelope = editor_resource_envelope_from_settings(
+@@ -644,12 +680,17 @@ def run_flux2_live_qualification(
+         _write_failure(output, "ResourceReturnError", runner.teardown_complete)
+         raise Flux2QualificationError("FLUX qualification resources did not return")
+     try:
++        from .resources import validate_precision_owner
++
++        for owner in evidence.child.precision_owners:
++            validate_precision_owner(owner, backend.allow_tf32)
+         if (evidence.child.runtime.provider_id, evidence.child.runtime.runtime_revision) != (
+             identity.provider_id,
+             identity.runtime_revision,
+         ):
+             raise Flux2QualificationError("FLUX child ran another runtime than its package")
+         report = Flux2QualificationReport(
++            precision_owners=evidence.child.precision_owners,
+             schema_version="0.1",
+             evidence_type="gpu_live",
+             test="flux2_native_mask_qualification",
+@@ -732,6 +773,13 @@ def validate_flux2_qualification_report(
+         or report.config_sha256 != _config_sha256(backend)
+     ):
+         raise Flux2QualificationError("FLUX report is stale")
++    from .resources import validate_precision_owner
++
++    try:
++        for owner in report.precision_owners:
++            validate_precision_owner(owner, backend.allow_tf32)
++    except ValueError as error:
++        raise Flux2QualificationError("FLUX ownership differs from configured precision") from error
+     if (
+         local.source_max_side > max(report.source_width, report.source_height)
+         or local.source_max_pixels > report.source_width * report.source_height
+@@ -784,7 +832,9 @@ def _verified_package(paths: Any, local: Any) -> Flux2ArtifactBundle | Safetenso
+             text_encoder_gguf_path=local.text_encoder_gguf_path,
+         )
+     try:
+-        return preflight_safetensors_package(paths.root, selection, "flux2_klein_native_mask")
++        return preflight_safetensors_package(
++            paths.root, selection, "flux2_klein_native_mask", local.dtype
++        )
+     except EditorModelPackageError as error:
+         raise Flux2QualificationError("FLUX safetensors package is unavailable") from error
+ 
+@@ -851,6 +901,7 @@ def _backend_config(
+         text_encoder_gguf_path=text_encoder,
+         device=cast(str, values["device"]),
+         dtype=cast(str, values["dtype"]),
++        allow_tf32=cast(Any, settings).allow_tf32,
+         gpu_id=cast(tuple[int, ...], values["gpu_ids"])[0],
+         source_min_side=cast(int, values["source_min_side"]),
+         source_max_side=cast(int, values["source_max_side"]),
+@@ -1063,6 +1114,11 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
+         for name in ("component_snapshot_path", "transformer_gguf_path", "text_encoder_gguf_path"):
+             raw_backend[name] = Path(raw_backend[name])
+         config = Flux2BackendConfig(**raw_backend)
++        from .resources import initialize_owned_torch_precision
++
++        precision_owner = initialize_owned_torch_precision((config.allow_tf32,), "flux2_smoke")
++        if precision_owner is None:
++            raise RuntimeError("Qualification startup did not produce precision ownership")
+         source_bytes = source_path.read_bytes()
+         if _sha256(source_bytes) != launch["source_sha256"]:
+             raise ValueError("FLUX source changed")
+@@ -1132,6 +1188,7 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
+         _write_new_json(
+             output / _generation_report_name(case_names),
+             Flux2GenerationEvidence(
++                precision_owner=precision_owner,
+                 runtime=runtime,
+                 cases=tuple(cases),
+                 call=call,
+@@ -1244,6 +1301,8 @@ def _implementation_sha256() -> str:
+         b"\0editor_package_identity.py\0"
+         + Path(__file__).with_name("editor_package_identity.py").read_bytes()
+     )
++    for name in ("resources.py", "editor_contracts.py"):
++        material += b"\0" + name.encode() + b"\0" + Path(__file__).with_name(name).read_bytes()
+     return _sha256(material)
+ 
+ 
+diff --git a/src/image_correction/gemini_reference_smoke.py b/src/image_correction/gemini_reference_smoke.py
+index 412f1f9..79f75c8 100644
+--- a/src/image_correction/gemini_reference_smoke.py
++++ b/src/image_correction/gemini_reference_smoke.py
+@@ -198,6 +198,8 @@ IMPLEMENTATION_FILES = (
+     "auto_reference_stage.py",
+     "auto_reference_synthesis.py",
+     "auto_references.py",
++    "reference_multipass.py",
++    "reference_pass_execution.py",
+     "candidate_coordinator.py",
+     "cli.py",
+     "commit_identity.py",
+@@ -255,6 +257,7 @@ IMPLEMENTATION_FILES = (
+     "gemini_reference_smoke.py",
+     "gemini_requirement_provider.py",
+     "gemini_smoke.py",
++    "global_edits.py",
+     "gpu_lease.py",
+     "host_service_set.py",
+     "image_headers.py",
+@@ -350,6 +353,7 @@ IMPLEMENTATION_FILES = (
+     "support_assembly.py",
+     "support_preview.py",
+     "technical_verifier.py",
++    "structural_verification.py",
+     "verification_contracts.py",
+     "visual_composition.py",
+     "visual_verifier.py",
+diff --git a/src/image_correction/images_edit_served_evidence.py b/src/image_correction/images_edit_served_evidence.py
+index c64e5ea..b0e9ab3 100644
+--- a/src/image_correction/images_edit_served_evidence.py
++++ b/src/image_correction/images_edit_served_evidence.py
+@@ -215,6 +215,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+     "flux2_private_http.py",
+     "flux2_service_concurrency_smoke.py",
+     "flux2_smoke.py",
++    "global_edits.py",
+     "gpu_lease.py",
+     "host_service_set.py",
+     "model_artifacts.py",
+@@ -258,6 +259,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+     "auto_reference_stage.py",
+     "auto_reference_synthesis.py",
+     "auto_references.py",
++    "reference_multipass.py",
++    "reference_pass_execution.py",
+     "commit_identity.py",
+     "correction_api.py",
+     "correction_gate.py",
+@@ -297,6 +300,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+     "support_assembly.py",
+     "support_preview.py",
+     "technical_verifier.py",
++    "structural_verification.py",
+     "verification_contracts.py",
+     "visual_composition.py",
+     "visual_verifier.py",
+diff --git a/src/image_correction/managed_service_server.py b/src/image_correction/managed_service_server.py
+index b0d4d77..da0e361 100644
+--- a/src/image_correction/managed_service_server.py
++++ b/src/image_correction/managed_service_server.py
+@@ -220,6 +220,9 @@ def serve_editor_service(
+     configured_service_id = _required_attr(api, "service_id")
+     if service_id != configured_service_id:
+         raise ManagedServiceServerError("requested editor service is not configured")
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((_required_attr(local, "allow_tf32"),), "editor_server")
+     security = _inbound_security(resolved, api)
+     _validate_host_set(resolved, "editor", selected_route_id)
+     with managed_runtime_environment(resolved, configured_service_id):
+diff --git a/src/image_correction/qwen21_qualification.py b/src/image_correction/qwen21_qualification.py
+index d972942..0d5541e 100644
+--- a/src/image_correction/qwen21_qualification.py
++++ b/src/image_correction/qwen21_qualification.py
+@@ -241,6 +241,8 @@ BASE_IMPLEMENTATION_FILES = (
+     "local_editor.py",
+     "runtime_pins.py",
+     "json_depth.py",
++    "resources.py",
++    "editor_contracts.py",
+ )
+ SERVICE_IMPLEMENTATION_FILES = (
+     "image_generation.py",
+@@ -261,6 +263,7 @@ SERVICE_IMPLEMENTATION_FILES = (
+     "editor_safetensors.py",
+     "editor_package_identity.py",
+     "json_depth.py",
++    "resources.py",
+ )
+ HTTP_IMPLEMENTATION_FILES = (
+     "owned_service_diagnostics.py",
+@@ -326,6 +329,7 @@ HTTP_IMPLEMENTATION_FILES = (
+     "flux2_smoke.py",
+     "flux_prompt_tokens.py",
+     "flux_reference_prompt.py",
++    "global_edits.py",
+     "gpu_lease.py",
+     "host_service_set.py",
+     "images_edit_served_evidence.py",
+@@ -366,6 +370,8 @@ HTTP_IMPLEMENTATION_FILES = (
+     "auto_reference_stage.py",
+     "auto_reference_synthesis.py",
+     "auto_references.py",
++    "reference_multipass.py",
++    "reference_pass_execution.py",
+     "commit_identity.py",
+     "correction_api.py",
+     "correction_gate.py",
+@@ -405,6 +411,7 @@ HTTP_IMPLEMENTATION_FILES = (
+     "support_assembly.py",
+     "support_preview.py",
+     "technical_verifier.py",
++    "structural_verification.py",
+     "verification_contracts.py",
+     "visual_composition.py",
+     "visual_verifier.py",
+@@ -1077,6 +1084,9 @@ def run_qwen21_live_qualification(
+ ) -> Qwen21QualificationReport:
+     """Run the base GPU qualification through the production transient-child adapter."""
+ 
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+     with qualification_environment(resolved):
+         return _run_live_qualification(
+             resolved,
+@@ -1101,6 +1111,9 @@ def run_qwen21_service_concurrency_qualification(
+ ) -> Qwen21ServiceReport:
+     """Exercise two overlapping same-source requests through a fresh qualification service."""
+ 
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+     with qualification_environment(resolved):
+         return _run_service_qualification(
+             resolved,
+@@ -1124,6 +1137,12 @@ def run_qwen21_http_qualification(
+ ) -> Qwen21HttpReport:
+     """Serve the route from an owned child and exercise it through real multipart callers."""
+ 
++    from .resources import initialize_owned_torch_precision
++
++    local = resolved.settings.editor.local_for_route(route_id)
++    if local is None:
++        raise Qwen21QualificationError("Qwen qualification route is not configured")
++    initialize_owned_torch_precision((local.allow_tf32,), "qwen21_qualification")
+     with qualification_environment(resolved, route_id):
+         return _run_http_qualification(
+             resolved,
+@@ -2478,7 +2497,9 @@ def _backend_config(
+         bundle = (
+             qwen21_bundle_from_settings(paths, local)
+             if local.safetensors_package is None
+-            else preflight_safetensors_package(root, local.safetensors_package, "qwen_image_2_1")
++            else preflight_safetensors_package(
++                root, local.safetensors_package, "qwen_image_2_1", cast(str, local.dtype)
++            )
+         )
+         return qwen21_backend_config_from_settings(
+             root,
+diff --git a/tests/unit/test_editor_safetensors.py b/tests/unit/test_editor_safetensors.py
+index 36eaa6b..ec1ecc2 100644
+--- a/tests/unit/test_editor_safetensors.py
++++ b/tests/unit/test_editor_safetensors.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import hashlib
+ import json
++from contextlib import nullcontext
+ from dataclasses import replace
+ from pathlib import Path
+ from types import SimpleNamespace
+@@ -230,10 +231,12 @@ def test_layout_preflight_matrix(
+         selection = selection.model_copy(update={"manifest_sha256": "0" * 64})
+     if code is not None:
+         with pytest.raises(EditorModelPackageError) as error:
+-            loaders.preflight_safetensors_package(tmp_path, selection, backend)
++            loaders.preflight_safetensors_package(tmp_path, selection, backend, dtype="bfloat16")
+         assert error.value.code == code
+     else:
+-        proof = loaders.preflight_safetensors_package(tmp_path, selection, backend)
++        proof = loaders.preflight_safetensors_package(
++            tmp_path, selection, backend, dtype="bfloat16"
++        )
+         assert proof.descriptor.adapter.qualification == QualificationStatus.NOT_LIVE_QUALIFIED
+         assert proof.descriptor.identity.variant.value in {
+             "flux2_klein_4b_distilled",
+@@ -247,7 +250,14 @@ def test_layout_preflight_matrix(
+ def test_loader_consumes_selected_layout(
+     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, layout: str
+ ) -> None:
++    import torch
++
+     selection = _package(tmp_path, backend, layout, monkeypatch)
++    # Labelled native-support double: this test must never query a host GPU.
++    monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
++    monkeypatch.setattr(
++        torch.cuda, "is_bf16_supported", lambda *, including_emulation: not including_emulation
++    )
+     calls = []
+     component = object()
+     original_head = object()
+@@ -283,10 +293,28 @@ def test_loader_consumes_selected_layout(
+         }
+     )
+     original = loaders.importlib.import_module
++
++    def convert_tiny_headers(checkpoint):
++        # Labelled converter double for these two synthetic keys; no runtime import/GPU.
++        names = {"img_in.weight": "x_embedder.weight", "txt_in.weight": "context_embedder.weight"}
++        assert set(checkpoint) <= names.keys()
++        return {names[key]: value for key, value in checkpoint.items()}
++
++    converters = SimpleNamespace(
++        convert_flux2_transformer_checkpoint_to_diffusers=convert_tiny_headers
++    )
++
++    def import_double(name):
++        if name == "diffusers":
++            return fake
++        if name == "diffusers.loaders.single_file_utils":
++            return converters
++        return original(name)
++
+     monkeypatch.setattr(
+-        loaders.importlib,
+-        "import_module",
+-        lambda name: fake if name == "diffusers" else original(name),
++        loaders,
++        "importlib",
++        SimpleNamespace(import_module=import_double),
+     )
+     monkeypatch.setattr(loaders, "verify_pinned_diffusers", lambda _: None)
+     config = SimpleNamespace(
+@@ -297,6 +325,7 @@ def test_loader_consumes_selected_layout(
+         vram_reserve_gb=1.0,
+         gpu_id=3,
+         dtype="bfloat16",
++        allow_tf32=False,
+         enable_vae_tiling=True,
+         enable_vae_slicing=False,
+     )
+@@ -509,6 +538,8 @@ def test_materialized_budget_refuses_before_loader(
+     backend = "flux2_klein_native_mask"
+     selection = _package(tmp_path, backend, "complete_diffusers_snapshot", monkeypatch)
+     config = SimpleNamespace(
++        dtype="bfloat16",
++        allow_tf32=False,
+         project_root=tmp_path,
+         safetensors_package_json=selection.model_dump_json(),
+         ram_budget_gb=0.000000001,
+@@ -540,7 +571,9 @@ def test_sharded_component_binding(tmp_path: Path, monkeypatch: pytest.MonkeyPat
+     )
+     manifest = _manifest(tmp_path, directory.parent, True)
+     selection = selection.model_copy(update={"manifest_sha256": manifest.sha256})
+-    assert loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++    assert loaders.preflight_safetensors_package(
++        tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++    )
+     _write_json(
+         index,
+         {
+@@ -551,7 +584,9 @@ def test_sharded_component_binding(tmp_path: Path, monkeypatch: pytest.MonkeyPat
+         },
+     )
+     with pytest.raises(EditorModelPackageError) as error:
+-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++        loaders.preflight_safetensors_package(
++            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++        )
+     assert error.value.code == "extra_key"
+ 
+ 
+@@ -705,7 +740,7 @@ def test_direct_diffusers_single_file(
+     )
+     assert (
+         loaders.preflight_safetensors_package(
+-            tmp_path, selection, backend
++            tmp_path, selection, backend, dtype="bfloat16"
+         ).descriptor.identity.source_key_convention.value
+         == "diffusers"
+     )
+@@ -730,7 +765,9 @@ def test_snapshot_mislabelled_shard_extension(
+         },
+     )
+     with pytest.raises(EditorModelPackageError) as error:
+-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++        loaders.preflight_safetensors_package(
++            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++        )
+     assert error.value.code == "layout_format_unsupported"
+ 
+ 
+@@ -761,7 +798,7 @@ def test_integer_counter_buffer_and_parameter_dtype(
+     selection = selection.model_copy(update={"manifest_sha256": manifest.sha256})
+     assert (
+         loaders.preflight_safetensors_package(
+-            tmp_path, selection, "flux2_klein_native_mask"
++            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+         ).materialized_weight_bytes
+         == 40
+     )
+@@ -770,7 +807,9 @@ def test_integer_counter_buffer_and_parameter_dtype(
+         str(directory / "text_encoder/model.safetensors"),
+     )
+     with pytest.raises(EditorModelPackageError) as error:
+-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++        loaders.preflight_safetensors_package(
++            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++        )
+     assert error.value.code == "identity_mismatch"
+ 
+ 
+@@ -799,7 +838,9 @@ def test_artifact_closure_failure(
+     else:
+         selection = selection.model_copy(update={"snapshot_path": "../outside"})
+     with pytest.raises(EditorModelPackageError) as error:
+-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++        loaders.preflight_safetensors_package(
++            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++        )
+     assert error.value.code == code
+ 
+ 
+@@ -1016,11 +1057,13 @@ def test_real_pinned_tied_serialization(
+     selection, expected = _tied_package(tmp_path, monkeypatch, layout, case)
+     if code:
+         with pytest.raises(EditorModelPackageError) as error:
+-            loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++            loaders.preflight_safetensors_package(
++                tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++            )
+         assert error.value.code == code
+     else:
+         proof = loaders.preflight_safetensors_package(
+-            tmp_path, selection, "flux2_klein_native_mask"
++            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+         )
+         # An equal stored alias shares storage with its canonical tensor: counted once.
+         assert proof.materialized_weight_bytes == _canonical_bytes(expected)
+@@ -1043,7 +1086,9 @@ def test_identical_nan_alias_is_refused_for_every_dtype_and_layout(
+     nan_index = 0 if position == "first" else 32 * 16 - 1
+     selection, _ = _tied_package(tmp_path, monkeypatch, layout, case, dtype, nan_index)
+     with pytest.raises(EditorModelPackageError) as error:
+-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++        loaders.preflight_safetensors_package(
++            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++        )
+     assert error.value.code == "tied_alias_nan_payload"
+ 
+ 
+@@ -1053,7 +1098,9 @@ def test_nan_outside_the_tied_tensor_does_not_block_a_shared_alias(
+     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, dtype: str
+ ) -> None:
+     selection, expected = _tied_package(tmp_path, monkeypatch, layout, "nan_elsewhere", dtype)
+-    proof = loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++    proof = loaders.preflight_safetensors_package(
++        tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++    )
+     assert proof.materialized_weight_bytes == _canonical_bytes(expected)
+ 
+ 
+@@ -1168,6 +1215,8 @@ def test_tied_alias_budget_boundary(
+ 
+     def config(budget_bytes: int) -> SimpleNamespace:
+         return SimpleNamespace(
++            dtype="bfloat16",
++            allow_tf32=False,
+             project_root=tmp_path,
+             safetensors_package_json=selection.model_dump_json(),
+             # Dyadic ratios are exact, so the budget boundary is exact in GiB floats.
+@@ -1261,7 +1310,9 @@ def test_independent_materialized_budgets_before_loader_or_device(
+         weellm_vram_reserve_gb=reserve,
+     )
+     settings = LocalEditorSettings.model_validate(raw)
+-    proof = loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++    proof = loaders.preflight_safetensors_package(
++        tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++    )
+     # Labelled footprint double: exercise valid deployment budgets without creating
+     # GiB fixtures. Real tiny-header byte accounting is tested separately.
+     monkeypatch.setattr(
+@@ -1270,6 +1321,8 @@ def test_independent_materialized_budgets_before_loader_or_device(
+         lambda *_: replace(proof, materialized_weight_bytes=5 << 30),
+     )
+     config = SimpleNamespace(
++        dtype="bfloat16",
++        allow_tf32=False,
+         project_root=tmp_path,
+         safetensors_package_json=selection.model_dump_json(),
+         ram_budget_gb=settings.weellm_ram_budget_gb,
+@@ -1308,7 +1361,9 @@ def test_unsafe_link_resolution_double(
+     original = getattr(Path, method)
+     monkeypatch.setattr(Path, method, lambda path: path == link or original(path))
+     with pytest.raises(EditorModelPackageError) as error:
+-        loaders.preflight_safetensors_package(tmp_path, selection, "flux2_klein_native_mask")
++        loaders.preflight_safetensors_package(
++            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
++        )
+     assert error.value.code == "artifact_identity_mismatch"
+ 
+ 
+@@ -1329,7 +1384,7 @@ def test_foreign_manifest_provenance(
+     _write_json(snapshot / ".artifact-manifest.json", manifest.as_dict())
+     selection = selection.model_copy(update={"manifest_sha256": manifest.sha256})
+     with pytest.raises(EditorModelPackageError) as error:
+-        loaders.preflight_safetensors_package(tmp_path, selection, backend)
++        loaders.preflight_safetensors_package(tmp_path, selection, backend, dtype="bfloat16")
+     assert error.value.code == "artifact_identity_mismatch"
+ 
+ 
+@@ -1762,5 +1817,7 @@ def test_qwen_community_convention_is_not_advertised(project_root: Path) -> None
+         LocalEditorSettings.model_validate(raw)
+     selection = SafetensorsEditorPackageSettings.model_validate(raw["safetensors_package"])
+     with pytest.raises(EditorModelPackageError) as error:
+-        loaders.preflight_safetensors_package(project_root, selection, "qwen_image_2_1")
++        loaders.preflight_safetensors_package(
++            project_root, selection, "qwen_image_2_1", dtype="bfloat16"
++        )
+     assert error.value.code == "unsupported_combination"

@@ -1,0 +1,17 @@
+{
+  "cpu_admission": {
+    "finding": "F6",
+    "passed": 0,
+    "failed": 1,
+    "seconds": 1.94,
+    "proposed_expected_policy": "CPU host RAM only"
+  },
+  "generation_tf32_binding": {
+    "finding": "F7",
+    "passed": 0,
+    "failed": 1,
+    "seconds": 2.9,
+    "false_and_true_listener_digest": "52e0b6a548ecfa6f956441a1c2e00052b91f8b54e36e6f1542a27e9ba44e26b3"
+  },
+  "evidence_class": "CPU/copied-source; no live model/provider/GPU qualification"
+}

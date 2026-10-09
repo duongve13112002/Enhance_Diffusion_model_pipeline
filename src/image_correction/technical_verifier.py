@@ -6,7 +6,7 @@ import hashlib
 import io
 import warnings
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from PIL import Image, ImageOps
 from pydantic import (
@@ -123,6 +123,9 @@ class TechnicalVerificationRequest(TechnicalModel):
     support_mask_png: StrictBytes | None = Field(default=None, repr=False)
     protected_mask_png: StrictBytes | None = Field(default=None, repr=False)
     global_edit: StrictBool = False
+    # Trusted verifier API defaults to the strict mechanical check. Deployment
+    # profiles must supply a mode; uncalibrated deployment gates are refused.
+    outside_support_mode: Literal["off", "report", "gate"] = "gate"
     pixel_change_threshold: StrictInt = Field(default=0, ge=0, le=255)
     max_outside_support_change_ratio: UnitRatio = 0.0
     max_protected_change_ratio: UnitRatio = 0.0
@@ -428,7 +431,13 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
     }
     outcome = reuse_outcome
 
-    if request.global_edit:
+    if request.outside_support_mode == "off" and not request.global_edit:
+        record(
+            TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
+            TechnicalCheckStatus.NOT_APPLICABLE,
+            "outside-support diagnostics are disabled by the selected route",
+        )
+    elif request.global_edit:
         record(
             TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
             TechnicalCheckStatus.NOT_APPLICABLE,
@@ -471,7 +480,13 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
                     outside_count / changed_pixels if changed_pixels else 0.0
                 ),
             )
-            if outside_ratio > request.max_outside_support_change_ratio:
+            if request.outside_support_mode == "report":
+                record(
+                    TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
+                    TechnicalCheckStatus.NOT_APPLICABLE,
+                    "outside-support ratio recorded as an uncalibrated diagnostic only",
+                )
+            elif outside_ratio > request.max_outside_support_change_ratio:
                 record(
                     TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
                     TechnicalCheckStatus.FAILED,

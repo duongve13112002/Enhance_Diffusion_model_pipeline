@@ -1,0 +1,8 @@
+{
+  "HEAD": "587beacf1675d4a3350ce69fd9e2d7422e92c2d5",
+  "MERGE_HEAD": "6ea809109e44959008a08ab79fef9e694d4a1dbd",
+  "scoped_git_diff_check": "PASS (empty output)",
+  "six_conflict_file_marker_scan": "PASS (no matches)",
+  "git_writes": false,
+  "unmerged_index": "PM-owned, intentionally not staged"
+}

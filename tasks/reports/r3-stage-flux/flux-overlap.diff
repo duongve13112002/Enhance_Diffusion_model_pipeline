@@ -1,0 +1,1610 @@
+diff --git a/configs/README.md b/configs/README.md
+index 6637859..fd28b0e 100644
+--- a/configs/README.md
++++ b/configs/README.md
+@@ -1,5 +1,7 @@
+ # Configuration Specification
+ 
++Managed FLUX listeners now require explicit `images_generations` and `flux_global_edit` blocks. Their committed mode is `disabled`; qualification enables the real operation without advertising it, while qualified mode requires current operation-specific evidence. Geometry, seeds, count, precision and global reference policy are validated and bound. [Operation guide](../docs/note/flux2-image-operations.md). H200 includes a separate two-device FLUX listener selection without changing correction route order.
++
+ D2 Gemini reference discovery requires paired route fields `gemini_reference_evidence_path` and `gemini_reference_evidence_sha256`; both are explicitly null in the C06 example. Reports resolve only under `runs/`, digests are lowercase SHA-256, and these fields cannot bind another protocol. No report means zero advertised references even when the configured ceiling is four. A valid influence report grants only its exercised count (zero or four, never a partial count) and mask profile, capped by that ceiling; instruction-only evidence grants zero to soft-guide routes. See [the PM command and metric](../docs/editors.md#d2-reference-influence-gate-and-pm-command). Stage a profile under `configs/evaluation/` with `correction.cloud_budget.max_safe_transport_attempts: 1`; the harness requires explicit cloud allowance and the preserved canonical R2 ledger from `requirement_planner.gemini_call_ledger_path`. Run the separate `--provision-ledger` step only once: it refuses when the canonical ledger is missing (it never creates one), leaves no partial state on refusal and prints the ledger instance ID to record in `tasks/STATUS.md`. Preserve `.tmp/gemini-reference-evidence-v2/` and the ledger together. No `--ledger` override or implicit repair exists. The report loader checks only portable facts (ledger path, instance ID, call count and the exact per-call reservation rows; witness files only add rollback detection), so a byte-identical copy or a restore with the same instance ID still loads; the file-identity check applies only to execution. Almost any later commit to the hashed scope stales a report and renewal needs a new budget decision. D2 reservations count under `reference_evidence` toward the R2 50-call allocation, with six total for D2. Staged settings must equal the target route profile except key path and reference ceiling. Binding reference evidence does not certify concurrency, preservation or production eligibility.
+ 
+ Configuration is validated as immutable schema 0.5 data. Unknown fields, type coercion, paths outside the repository and contradictory deployment permissions fail closed. Files contain only credential paths, never credential values.
+diff --git a/configs/dev.yaml b/configs/dev.yaml
+index 0874d74..8577a52 100644
+--- a/configs/dev.yaml
++++ b/configs/dev.yaml
+@@ -601,6 +601,53 @@ editor:
+     sdxl: *sdxl_editor
+     flux2-klein:
+       backend: flux2_klein_native_mask
++      flux_global_edit:
++        guidance_scale: 1.0
++        inference_steps: 4
++        reference_hard_limit: 0
++        reference_soft_limit: 0
++        reference_overflow_mode: strict
++        max_total_reference_pixels: 1
++        mode: disabled
++        evidence_path: null
++        evidence_sha256: null
++      images_generations:
++        mode: disabled
++        geometry_multiple: 16
++        guidance_mode: distilled
++        min_seed: 0
++        size: 1024x1024
++        num_inference_steps: 4
++        true_cfg_scale: 1.0
++        negative_prompt: null
++        seed: 42
++        n: 1
++        output_format: png
++        precision: bfloat16
++        min_side: 64
++        max_side: 1536
++        max_pixels: 1572864
++        min_steps: 1
++        max_steps: 100
++        min_cfg: 1.0
++        max_cfg: 1.0
++        max_seed: 2147483647
++        max_n: 2
++        max_prompt_characters: 16384
++        max_prompt_tokens: 512
++        output_formats:
++        - png
++        - jpeg
++        - webp
++        encoding:
++          png_compress_level: 6
++          jpeg_quality: 95
++          jpeg_subsampling: 0
++          webp_quality: 95.0
++          webp_lossless: true
++          webp_method: 4
++        evidence_path: null
++        evidence_sha256: null
+       flux_prompt_contract:
+         max_tokens: 512
+         repository: black-forest-labs/FLUX.2-klein-4B
+diff --git a/configs/flux2-klein-native-mask.example.yaml b/configs/flux2-klein-native-mask.example.yaml
+index b088170..49cf34e 100644
+--- a/configs/flux2-klein-native-mask.example.yaml
++++ b/configs/flux2-klein-native-mask.example.yaml
+@@ -165,6 +165,53 @@ editor:
+   openai_images_routes: {}
+   local: &flux2_editor
+     backend: flux2_klein_native_mask
++    flux_global_edit:
++      guidance_scale: 1.0
++      inference_steps: 4
++      reference_hard_limit: 0
++      reference_soft_limit: 0
++      reference_overflow_mode: strict
++      max_total_reference_pixels: 1
++      mode: disabled
++      evidence_path: null
++      evidence_sha256: null
++    images_generations:
++      mode: disabled
++      geometry_multiple: 16
++      guidance_mode: distilled
++      min_seed: 0
++      size: 1024x1024
++      num_inference_steps: 4
++      true_cfg_scale: 1.0
++      negative_prompt: null
++      seed: 42
++      n: 1
++      output_format: png
++      precision: bfloat16
++      min_side: 64
++      max_side: 1536
++      max_pixels: 1572864
++      min_steps: 1
++      max_steps: 100
++      min_cfg: 1.0
++      max_cfg: 1.0
++      max_seed: 2147483647
++      max_n: 2
++      max_prompt_characters: 16384
++      max_prompt_tokens: 512
++      output_formats:
++      - png
++      - jpeg
++      - webp
++      encoding:
++        png_compress_level: 6
++        jpeg_quality: 95
++        jpeg_subsampling: 0
++        webp_quality: 95.0
++        webp_lossless: true
++        webp_method: 4
++      evidence_path: null
++      evidence_sha256: null
+     flux_prompt_contract:
+       max_tokens: 512
+       repository: black-forest-labs/FLUX.2-klein-4B
+diff --git a/configs/linux-h200.yaml b/configs/linux-h200.yaml
+index 8403596..f9c8611 100644
+--- a/configs/linux-h200.yaml
++++ b/configs/linux-h200.yaml
+@@ -234,7 +234,7 @@ editor:
+     max_output_pixels: 4194304
+     request_timeout_seconds: 180.0
+     transport_retries: 0
+-  local:
++  local: &sdxl_h200
+     backend: sdxl_inpainting
+     model_package_id: null
+     model_family: null
+@@ -356,7 +356,212 @@ editor:
+       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+       concurrency_evidence_path: ./runs/linux-h200-sdxl-requal/service-concurrency/sdxl-editor-service-concurrency.json
+       concurrency_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
++  local_services:
++    sdxl: *sdxl_h200
++    flux2-klein:
++      backend: flux2_klein_native_mask
++      flux_global_edit:
++        guidance_scale: 1.0
++        inference_steps: 4
++        reference_hard_limit: 0
++        reference_soft_limit: 0
++        reference_overflow_mode: strict
++        max_total_reference_pixels: 1
++        mode: disabled
++        evidence_path: null
++        evidence_sha256: null
++      images_generations:
++        mode: disabled
++        geometry_multiple: 16
++        guidance_mode: distilled
++        min_seed: 0
++        size: 1024x1024
++        num_inference_steps: 4
++        true_cfg_scale: 1.0
++        negative_prompt: null
++        seed: 42
++        n: 1
++        output_format: png
++        precision: bfloat16
++        min_side: 64
++        max_side: 2048
++        max_pixels: 4194304
++        min_steps: 1
++        max_steps: 100
++        min_cfg: 1.0
++        max_cfg: 1.0
++        max_seed: 2147483647
++        max_n: 4
++        max_prompt_characters: 16384
++        max_prompt_tokens: 512
++        output_formats:
++        - png
++        - jpeg
++        - webp
++        encoding:
++          png_compress_level: 6
++          jpeg_quality: 95
++          jpeg_subsampling: 0
++          webp_quality: 95.0
++          webp_lossless: true
++          webp_method: 4
++        evidence_path: null
++        evidence_sha256: null
++      flux_prompt_contract:
++        max_tokens: 512
++        repository: black-forest-labs/FLUX.2-klein-4B
++        revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
++        manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
++        files:
++          added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
++          chat_template.jinja: a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8
++          merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
++          special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
++          tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
++          tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
++          vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
++        chat_template_revision: transformers-5.17.0-flux-chat-v1
++      flux_prompt_projections:
++      - flux_correction_compact_v1
++      - flux_reference_compact_v1
++      model_package_id: flux2-klein-4b-distilled-native-mask-gguf-v1
++      model_family: flux2
++      model_variant: flux2_klein_4b_distilled
++      model_task: native_mask_edit
++      model_package_layout: architecture_components
++      model_primary_format: gguf
++      model_quantization_profile: transformer-q4-k-m-text-encoder-q5-k-m
++      model_source_key_convention: bfl_flux2
++      model_package_support_status: implemented
++      deployment_mode: managed_local
++      external_protocol: null
++      images_edit:
++        mask_encoding: openai_alpha
++        extension_fields:
++        - seed
++        - strength
++      base_url: http://127.0.0.1:8101/v1
++      tls_ca_bundle_file: null
++      allow_remote_endpoint: false
++      service_api_key_file: null
++      artifact_repository: black-forest-labs/FLUX.2-klein-4B
++      artifact_revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
++      artifact_manifest_path: ./configs/artifacts/flux2-klein-components-e7b7dc27f91deacad38e78976d1f2b499d76a294.json
++      model_snapshot_path: ./models/editors/flux2-klein-native-mask/components
++      transformer_artifact_repository: unsloth/FLUX.2-klein-4B-GGUF
++      transformer_artifact_revision: 0084d1df98e2e2137fe776d55170bc4792ec1d66
++      transformer_artifact_manifest_path: ./configs/artifacts/flux2-klein-transformer-q4-k-m-0084d1df98e2e2137fe776d55170bc4792ec1d66.json
++      transformer_gguf_path: ./models/editors/flux2-klein-native-mask/transformer/flux-2-klein-4b-Q4_K_M.gguf
++      text_encoder_artifact_repository: unsloth/Qwen3-4B-GGUF
++      text_encoder_artifact_revision: 22c9fc8a8c7700b76a1789366280a6a5a1ad1120
++      text_encoder_artifact_manifest_path: ./configs/artifacts/flux2-klein-text-encoder-q5-k-m-22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json
++      text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
++      weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
++      qwen_image: null
++      local_files_only: true
++      offline_only_startup: true
++      mask_white_means_edit: true
++      device: cuda
++      dtype: bfloat16
++      source_min_side: 64
++      source_max_side: 2048
++      source_max_pixels: 4194304
++      source_size_multiple: 16
++      reference_max_aspect_error: 0.02
++      inference_steps: 4
++      guidance_scale: 8.0
++      strength: 0.8
++      enable_model_cpu_offload: false
++      enable_vae_tiling: true
++      enable_vae_slicing: true
++      weellm_prefetch: false
++      weellm_cache_to_ram: false
++      weellm_vram_budget_gb: 64.0
++      weellm_vram_reserve_gb: 4.0
++      weellm_ram_budget_gb: 64.0
++      minimum_host_ram_gb: 64.0
++      minimum_device_vram_gb: 80.0
++      maximum_ram_fraction: 0.85
++      maximum_vram_fraction: 0.85
++      resource_probe_timeout_seconds: 5.0
++      max_image_bytes: 16777216
++      max_image_pixels: 16777216
++      max_request_body_bytes: 67108864
++      reference_evaluation_enabled: false
++      reference_hard_limit: 0
++      reference_soft_limit: 0
++      reference_overflow_mode: strict
++      max_total_reference_pixels: 1
++      max_pixels_per_reference: null
++      max_output_bytes: 16777216
++      max_prompt_characters: 16384
++      max_queue_depth: 16
++      max_batch_size: 4
++      max_concurrent_requests: 4
++      batch_window_milliseconds: 100
++      request_deadline_seconds: 600.0
++      worker_startup_timeout_seconds: 300.0
++      gpu_ids:
++      - 0
++      - 1
++      gpu_count: 2
++      max_gpu_workers: 2
++      max_cpu_workers: 1
++      worker_shutdown_seconds: 5.0
++      worker_kill_seconds: 5.0
++      worker_max_frame_bytes: 134217728
++      worker_cpu_threads: 8
++      resource_residency: unload_when_idle
++      idle_grace_seconds: 0
++      allow_warm_pool: false
++      gpu_sharing:
++        mode: host_lease
++        lease_directory: ./.tmp/gpu-leases
++        lease_timeout_seconds: 120.0
++        host_service_set: null
++      service:
++        service_id: flux2-klein-editor
++        bind_host: 127.0.0.1
++        port: 8101
++        allow_remote_bind: false
++        server_workers: 1
++        server_backlog: 256
++        keep_alive_timeout_seconds: 5
++        graceful_shutdown_seconds: 20
++        access_log_enabled: true
++        proxy_headers_enabled: false
++        inbound_api_key_file: null
++        tls:
++          mode: none
++          certificate_file: null
++          private_key_file: null
++          trusted_proxy_addresses: []
++        server_header_enabled: false
++        capability_evidence_path: ./runs/linux-h200-flux2/capability_evidence.json
++        capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
++        concurrency_evidence_path: ./runs/linux-h200-flux2/concurrency_evidence.json
++        concurrency_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+   services:
++    flux2-klein:
++      protocol: project_editor_v1
++      backend: flux2_klein_native_mask
++      model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
++      base_url: http://127.0.0.1:8101/v1
++      tls_ca_bundle_file: null
++      allow_remote_endpoint: false
++      service_api_key_file: null
++      enabled: true
++      production_eligible: false
++      evaluation_only: true
++      reference_evaluation_enabled: false
++      http_evidence_path: ./runs/linux-h200-flux2/http/qualification.json
++      http_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
++      http_qualification:
++        output_directory: ./runs/linux-h200-flux2/http
++        startup_timeout_seconds: 120.0
++        readiness_poll_milliseconds: 200
++        teardown_timeout_seconds: 30.0
++      resource_domain: gpu-0-1-flux2
+     sdxl:
+       protocol: project_editor_v1
+       backend: sdxl_inpainting
+diff --git a/configs/r1-c06-three-route-evaluation.example.yaml b/configs/r1-c06-three-route-evaluation.example.yaml
+index e45c2c8..387e9fa 100644
+--- a/configs/r1-c06-three-route-evaluation.example.yaml
++++ b/configs/r1-c06-three-route-evaluation.example.yaml
+@@ -317,6 +317,53 @@ editor:
+     sdxl: *sdxl_editor
+     flux2-klein:
+       backend: flux2_klein_native_mask
++      flux_global_edit:
++        guidance_scale: 1.0
++        inference_steps: 4
++        reference_hard_limit: 0
++        reference_soft_limit: 0
++        reference_overflow_mode: strict
++        max_total_reference_pixels: 1
++        mode: disabled
++        evidence_path: null
++        evidence_sha256: null
++      images_generations:
++        mode: disabled
++        geometry_multiple: 16
++        guidance_mode: distilled
++        min_seed: 0
++        size: 1024x1024
++        num_inference_steps: 4
++        true_cfg_scale: 1.0
++        negative_prompt: null
++        seed: 42
++        n: 1
++        output_format: png
++        precision: bfloat16
++        min_side: 64
++        max_side: 1536
++        max_pixels: 1572864
++        min_steps: 1
++        max_steps: 100
++        min_cfg: 1.0
++        max_cfg: 1.0
++        max_seed: 2147483647
++        max_n: 2
++        max_prompt_characters: 16384
++        max_prompt_tokens: 512
++        output_formats:
++        - png
++        - jpeg
++        - webp
++        encoding:
++          png_compress_level: 6
++          jpeg_quality: 95
++          jpeg_subsampling: 0
++          webp_quality: 95.0
++          webp_lossless: true
++          webp_method: 4
++        evidence_path: null
++        evidence_sha256: null
+       flux_prompt_contract:
+         max_tokens: 512
+         repository: black-forest-labs/FLUX.2-klein-4B
+diff --git a/configs/r1-private-flux-evaluation.example.yaml b/configs/r1-private-flux-evaluation.example.yaml
+index 6e6d427..f0bfbd8 100644
+--- a/configs/r1-private-flux-evaluation.example.yaml
++++ b/configs/r1-private-flux-evaluation.example.yaml
+@@ -390,6 +390,53 @@ editor:
+     sdxl: *sdxl_editor
+     flux2-klein:
+       backend: flux2_klein_native_mask
++      flux_global_edit:
++        guidance_scale: 1.0
++        inference_steps: 4
++        reference_hard_limit: 0
++        reference_soft_limit: 0
++        reference_overflow_mode: strict
++        max_total_reference_pixels: 1
++        mode: disabled
++        evidence_path: null
++        evidence_sha256: null
++      images_generations:
++        mode: disabled
++        geometry_multiple: 16
++        guidance_mode: distilled
++        min_seed: 0
++        size: 1024x1024
++        num_inference_steps: 4
++        true_cfg_scale: 1.0
++        negative_prompt: null
++        seed: 42
++        n: 1
++        output_format: png
++        precision: bfloat16
++        min_side: 64
++        max_side: 1536
++        max_pixels: 1572864
++        min_steps: 1
++        max_steps: 100
++        min_cfg: 1.0
++        max_cfg: 1.0
++        max_seed: 2147483647
++        max_n: 2
++        max_prompt_characters: 16384
++        max_prompt_tokens: 512
++        output_formats:
++        - png
++        - jpeg
++        - webp
++        encoding:
++          png_compress_level: 6
++          jpeg_quality: 95
++          jpeg_subsampling: 0
++          webp_quality: 95.0
++          webp_lossless: true
++          webp_method: 4
++        evidence_path: null
++        evidence_sha256: null
+       flux_prompt_contract:
+         max_tokens: 512
+         repository: black-forest-labs/FLUX.2-klein-4B
+diff --git a/src/image_correction/config.py b/src/image_correction/config.py
+index 5eca14e..0a9865f 100644
+--- a/src/image_correction/config.py
++++ b/src/image_correction/config.py
+@@ -22,6 +22,7 @@ from pydantic import (
+     StrictBool,
+     StrictFloat,
+     StrictInt,
++    StrictStr,
+     StringConstraints,
+     ValidationInfo,
+     field_validator,
+@@ -41,8 +42,9 @@ from .deterministic_composite import (
+ from .embedding_families import approved_identity as approved_embedding_identity
+ from .embedding_families import validate_embedding_family_contract
+ from .embedding_inputs import base64_encoded_length
++from .flux2_operations import FluxGlobalEditSettings
+ from .flux_prompt_contract import FluxPromptContract
+-from .image_generation import GenerationSettings
++from .image_generation import GEOMETRY_MULTIPLE, FluxGenerationSettings, GenerationSettings
+ from .image_generation_client import GenerationClientSettings
+ from .knowledge_contracts import (
+     MAX_CONFLICT_MEMBERS,
+@@ -1765,8 +1767,8 @@ class SafetensorsEditorPackageSettings(FrozenConfigModel):
+ 
+ class LocalEditorSettings(FrozenConfigModel):
+     def edit_evidence_projection(self) -> dict[str, Any]:
+-        """Bind every shared/Edit setting, excluding the independent generation policy."""
+-        return self.model_dump(mode="json", exclude={"images_generations"})
++        """Bind shared/native Edit settings, excluding independent operation policies."""
++        return self.model_dump(mode="json", exclude={"images_generations", "flux_global_edit"})
+ 
+     # Omission retains the existing GGUF route. New layouts have no implicit choices.
+     safetensors_package: SafetensorsEditorPackageSettings | None = None
+@@ -1795,21 +1797,15 @@ class LocalEditorSettings(FrozenConfigModel):
+         ]
+         | None
+     ) = None
+-    model_family: Literal["flux2", "qwen_image"] | None = None
+-    model_variant: Literal["flux2_klein_4b_distilled", "qwen_image_2_1"] | None = None
+-    model_task: Literal["native_mask_edit", "reference_edit"] | None = None
++    # Selection identities are separate from the verified package support check below.
++    model_family: StrictStr | None = Field(default=None, min_length=1, max_length=128)
++    model_variant: StrictStr | None = Field(default=None, min_length=1, max_length=128)
++    model_task: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+     model_package_layout: (
+         Literal["architecture_components", "complete_diffusers_snapshot"] | None
+     ) = None
+-    model_primary_format: Literal["gguf", "safetensors"] | None = None
+-    model_quantization_profile: (
+-        Literal[
+-            "transformer-q4-k-m-text-encoder-q5-k-m",
+-            "transformer-q4-k-m-text-encoder-int8-convrot-vae-f32",
+-            "bfloat16",
+-        ]
+-        | None
+-    ) = None
++    model_primary_format: StrictStr | None = Field(default=None, min_length=1, max_length=128)
++    model_quantization_profile: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+     model_source_key_convention: (
+         Literal["bfl_flux2", "diffusers_qwen21_comfy_qwen3vl", "diffusers", "comfyui"] | None
+     ) = None
+@@ -1913,7 +1909,11 @@ class LocalEditorSettings(FrozenConfigModel):
+     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
+     service: ManagedServiceApiSettings | None = None
+     # R2 WP12-A2: the served ``POST /v1/images/edits`` endpoint; null serves none.
+-    images_generations: GenerationSettings | None = Field(
++    images_generations: GenerationSettings | FluxGenerationSettings | None = Field(
++        default=None, exclude_if=lambda v: v is None
++    )
++    # Explicit on FLUX listeners; absent on older unrelated backend profiles.
++    flux_global_edit: FluxGlobalEditSettings | None = Field(
+         default=None, exclude_if=lambda v: v is None
+     )
+     images_edit: ManagedImagesEditSettings | None = None
+@@ -1928,6 +1928,13 @@ class LocalEditorSettings(FrozenConfigModel):
+         if not isinstance(value, Mapping):
+             return value
+         missing = set(cls.model_fields).difference(value) - _LOCAL_EDITOR_OPTIONAL_KEYS
++        if (
++            value.get("backend") != "flux2_klein_native_mask"
++            or value.get("deployment_mode") != "managed_local"
++        ):
++            missing.discard("flux_global_edit")
++        elif "images_generations" not in value:
++            raise ValueError("FLUX listener must declare images_generations explicitly")
+         if missing:
+             raise ValueError("local editor profile must declare every setting explicitly")
+         return value
+@@ -2002,26 +2009,65 @@ class LocalEditorSettings(FrozenConfigModel):
+     @model_validator(mode="after")
+     def validate_generation_listener(self) -> LocalEditorSettings:
+         gen = self.images_generations
++        global_edit = self.flux_global_edit
++        managed_flux = (
++            self.backend == "flux2_klein_native_mask" and self.deployment_mode == "managed_local"
++        )
++        if managed_flux and (not isinstance(gen, FluxGenerationSettings) or global_edit is None):
++            raise ValueError(
++                "managed FLUX requires explicit FLUX generation and global edit objects"
++            )
++        if not managed_flux and (
++            global_edit is not None or isinstance(gen, FluxGenerationSettings)
++        ):
++            raise ValueError("global Klein route requires a managed FLUX listener")
++        if (
++            global_edit is not None
++            and global_edit.mode != "disabled"
++            and (self.deployment_mode != "managed_local" or self.images_edit is None)
++        ):
++            raise ValueError("global edit requires the managed Images Edit listener")
+         if gen is not None and gen.mode != "disabled":
+-            if self.safetensors_package is not None:
++            if self.safetensors_package is not None and self.backend != "flux2_klein_native_mask":
+                 raise ValueError(
+                     "generation package format is unsupported for this managed runtime"
+                 )
+             if (
+                 self.deployment_mode != "managed_local"
+-                or self.backend != "qwen_image_2_1"
++                or self.backend not in WEELLM_EDITOR_BACKENDS
+                 or self.images_edit is None
+             ):
+-                raise ValueError("generation requires one managed Qwen image listener with Edit")
++                raise ValueError("generation requires one managed image listener with Edit")
+             if gen.encoding is None:
+                 raise ValueError("managed generation requires explicit encoder settings")
+             if gen.precision != self.dtype or gen.max_n > (self.max_batch_size or 0):
+                 raise ValueError("generation precision or batch envelope differs from shared model")
+             assert self.source_max_side is not None and self.source_max_pixels is not None
+-            if gen.max_side > self.source_max_side or gen.max_pixels > self.source_max_pixels:
++            if (
++                gen.max_side > self.source_max_side
++                or gen.max_pixels > self.source_max_pixels
++                or gen.min_side < (self.source_min_side or 0)
++                or gen.max_prompt_characters > self.max_prompt_characters
++            ):
+                 raise ValueError("generation geometry exceeds shared worker envelope")
+-            if self.qwen_image is None or gen.max_prompt_tokens > self.qwen_image.max_prompt_tokens:
+-                raise ValueError("generation tokens exceed shared tokenizer envelope")
++            if self.backend == "qwen_image_2_1":
++                if (
++                    self.qwen_image is None
++                    or gen.max_prompt_tokens > self.qwen_image.max_prompt_tokens
++                    or gen.geometry_divisor() != GEOMETRY_MULTIPLE
++                    or gen.guidance_policy() != "true_cfg"
++                ):
++                    raise ValueError("generation tokens or policy differ from Qwen runtime")
++            elif (
++                self.flux_prompt_contract is None
++                or gen.max_prompt_tokens > self.flux_prompt_contract.max_tokens
++                or gen.geometry_divisor() != self.source_size_multiple
++                or gen.guidance_policy() != "distilled"
++                or gen.min_cfg != 1.0
++                or gen.max_cfg != 1.0
++                or gen.negative_prompt is not None
++            ):
++                raise ValueError("generation policy differs from distilled Klein runtime")
+         return self
+ 
+     def _validate_qwen_image_binding(
+@@ -2436,7 +2482,10 @@ class LocalEditorSettings(FrozenConfigModel):
+                 or self.text_encoder_gguf_path is None
+                 or self.weellm_revision != WEELLM_REVISION
+             ):
+-                raise ValueError("FLUX editor requires the approved GGUF artifact bundle")
++                raise ValueError(
++                    "FLUX editor requires the approved GGUF artifact bundle; "
++                    "selected package or variant is unsupported by the managed loader"
++                )
+             if self.backend in WEELLM_EDITOR_BACKENDS:
+                 if any(value is None for value in flux_execution):
+                     raise ValueError("WeeLLM editor requires WeeLLM execution settings")
+@@ -2471,10 +2520,14 @@ class LocalEditorSettings(FrozenConfigModel):
+                     "on WeeLLM-streamed components; bound memory with weellm_vram_budget_gb "
+                     "and weellm_ram_budget_gb"
+                 )
++            flux_regular_float32 = self.dtype == "float32" and (
++                (self.images_generations is not None and self.images_generations.mode != "disabled")
++                or (self.flux_global_edit is not None and self.flux_global_edit.mode != "disabled")
++            )
+             if self.backend == "flux2_klein_native_mask" and (
+-                self.device != "cuda"
+-                or self.dtype != "bfloat16"
+-                or self.gpu_count == 0
++                (self.device != "cuda" and not (self.device == "cpu" and flux_regular_float32))
++                or (self.dtype != "bfloat16" and not (flux_regular_float32))
++                or (self.device == "cuda" and self.gpu_count == 0)
+                 or self.source_size_multiple != 16
+             ):
+                 raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
+@@ -5543,23 +5596,36 @@ class RuntimeSettings(FrozenConfigModel):
+             QWEN21_RUNTIME_REVISION,
+         )
+ 
+-        if client.identity != {
+-            "model": QWEN21_MODEL_ID,
+-            "provider_id": QWEN21_PROVIDER_ID,
+-            "model_revision": QWEN21_REVISION,
+-            "runtime_revision": QWEN21_RUNTIME_REVISION,
+-        }:
+-            raise ValueError("managed generation identity differs from the shared model")
+         listeners = [
+             local
+             for local in (self.editor.local, *self.editor.local_services.values())
+             if local is not None
+-            and local.backend == "qwen_image_2_1"
++            and local.backend in WEELLM_EDITOR_BACKENDS
+             and local.deployment_mode == "managed_local"
+             and local.images_generations is not None
+         ]
+         if self.editor.local is not None and not listeners:
+-            raise ValueError("managed generation requires a managed Qwen editor listener")
++            raise ValueError("managed generation requires a managed Qwen or FLUX image listener")
++        if not listeners:
++            from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
++
++            expected_identity = (
++                {
++                    "model": FLUX2_MODEL_ID,
++                    "provider_id": FLUX2_PROVIDER_ID,
++                    "model_revision": FLUX2_KLEIN_REVISION,
++                    "runtime_revision": FLUX2_RUNTIME_REVISION,
++                }
++                if isinstance(client.request, FluxGenerationSettings)
++                else {
++                    "model": QWEN21_MODEL_ID,
++                    "provider_id": QWEN21_PROVIDER_ID,
++                    "model_revision": QWEN21_REVISION,
++                    "runtime_revision": QWEN21_RUNTIME_REVISION,
++                }
++            )
++            if client.identity != expected_identity:
++                raise ValueError("managed generation identity differs from the selected policy")
+         if listeners:
+             matches = [local for local in listeners if local.base_url == client.base_url]
+             if not matches:
+@@ -5568,6 +5634,41 @@ class RuntimeSettings(FrozenConfigModel):
+                 )
+             # Profiles may name the primary listener again under local_services.
+             for listener in matches:
++                from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
++
++                expected_identity = (
++                    {
++                        "model": FLUX2_MODEL_ID,
++                        "provider_id": FLUX2_PROVIDER_ID,
++                        "model_revision": FLUX2_KLEIN_REVISION,
++                        "runtime_revision": FLUX2_RUNTIME_REVISION,
++                    }
++                    if listener.backend == "flux2_klein_native_mask"
++                    else {
++                        "model": QWEN21_MODEL_ID,
++                        "provider_id": QWEN21_PROVIDER_ID,
++                        "model_revision": QWEN21_REVISION,
++                        "runtime_revision": QWEN21_RUNTIME_REVISION,
++                    }
++                )
++                if (
++                    listener.backend == "flux2_klein_native_mask"
++                    and listener.safetensors_package is not None
++                ):
++                    from .editor_safetensors import (
++                        SAFETENSORS_PROVIDER_ID,
++                        SAFETENSORS_RUNTIME_REVISION,
++                        package_model_id,
++                    )
++
++                    expected_identity = {
++                        "model": package_model_id(listener.backend, listener.safetensors_package),
++                        "provider_id": SAFETENSORS_PROVIDER_ID,
++                        "model_revision": FLUX2_KLEIN_REVISION,
++                        "runtime_revision": SAFETENSORS_RUNTIME_REVISION,
++                    }
++                if client.identity != expected_identity:
++                    raise ValueError("managed generation identity differs from the shared model")
+                 listener_policy = listener.images_generations
+                 assert listener_policy is not None
+                 if listener_policy.policy_digest() != client.request.policy_digest():
+diff --git a/src/image_correction/editor_concurrency_smoke.py b/src/image_correction/editor_concurrency_smoke.py
+index f80a972..ea76189 100644
+--- a/src/image_correction/editor_concurrency_smoke.py
++++ b/src/image_correction/editor_concurrency_smoke.py
+@@ -959,6 +959,8 @@ def _build_report(
+ 
+ # Artifact-bound: every module whose bytes the service concurrency evidence binds.
+ SERVICE_IMPLEMENTATION_FILES = (
++    "flux2_image_backend.py",
++    "flux2_operations.py",
+     "image_generation.py",
+     "image_generation_client.py",
+     "qwen_prompt_contract.py",
+diff --git a/src/image_correction/editor_process.py b/src/image_correction/editor_process.py
+index 9c8b33b..16f80f0 100644
+--- a/src/image_correction/editor_process.py
++++ b/src/image_correction/editor_process.py
+@@ -41,6 +41,7 @@ from .flux2_editor import (
+     Flux2BackendConfig,
+     Flux2KleinNativeMaskBackend,
+ )
++from .flux2_image_backend import Flux2ImageBackend
+ from .image_generation import (
+     GenerationError,
+     GenerationRequest,
+@@ -427,7 +428,7 @@ class EditorProcessAdapter:
+         )
+         if isinstance(config.backend, Flux2BackendConfig):
+             self.backend_id = FLUX2_BACKEND_ID
+-            self._admission = Flux2KleinNativeMaskBackend(config.backend)
++            self._admission = Flux2ImageBackend(config.backend)
+         elif isinstance(config.backend, Qwen21BackendConfig):
+             self.backend_id = QWEN21_BACKEND_ID
+             self._admission = Qwen21ReferenceEditBackend(config.backend)
+@@ -596,7 +597,7 @@ class EditorProcessAdapter:
+     def generate_batch(
+         self, work_items: Sequence[GenerationWorkItem]
+     ) -> tuple[GenerationResult, ...]:
+-        if not isinstance(self._admission, Qwen21ReferenceEditBackend):
++        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
+             raise GenerationError("unsupported_runtime", 503)
+         results = self._execute_batch(cast(Sequence[EditorWorkItem], work_items))
+         if any(not isinstance(result, GenerationResult) for result in results):
+@@ -604,7 +605,7 @@ class EditorProcessAdapter:
+         return cast(tuple[GenerationResult, ...], results)
+ 
+     def validate_generation(self, request: GenerationRequest) -> None:
+-        if not isinstance(self._admission, Qwen21ReferenceEditBackend):
++        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
+             raise GenerationError("unsupported_runtime", 503)
+         self._admission.validate_generation(request)
+ 
+@@ -640,6 +641,8 @@ class EditorProcessAdapter:
+                 "model_revision": QWEN21_REVISION,
+                 "runtime_revision": QWEN21_RUNTIME_REVISION,
+             }
++            if isinstance(self._admission, Flux2ImageBackend):
++                identity = self._admission.generation_identity()
+             generated = tuple(
+                 validate_json_bounded(
+                     GenerationResult, json.dumps(value), max_depth=MAX_STORED_JSON_DEPTH
+@@ -647,6 +650,13 @@ class EditorProcessAdapter:
+                 for value in raw
+             )
+             for request, result in zip(requests, generated, strict=True):
++                generation_request = cast(GenerationRequest, request)
++                if isinstance(
++                    self._admission, Flux2ImageBackend
++                ) and result.effective_seeds != tuple(
++                    generation_request.seed + i for i in range(generation_request.n)
++                ):
++                    raise GenerationError("generation_binding_mismatch", 502)
+                 result.validate_for(
+                     cast(GenerationRequest, request),
+                     identity=identity,
+@@ -1026,7 +1036,7 @@ class EditorProcessAdapter:
+             images = [request.source.data, *references]
+             if request.native_mask is not None:
+                 images.append(request.native_mask.image.data)
+-            elif self.backend_id != QWEN21_BACKEND_ID:
++            elif self.backend_id not in {QWEN21_BACKEND_ID, FLUX2_BACKEND_ID}:
+                 raise LocalEditorError("unsupported", "Editor worker requires a native mask.")
+             total += sum(len(data) for data in images)
+             if any(len(data) > self.config.max_image_bytes for data in images):
+diff --git a/src/image_correction/editor_safetensors.py b/src/image_correction/editor_safetensors.py
+index 75d06da..1dec33b 100644
+--- a/src/image_correction/editor_safetensors.py
++++ b/src/image_correction/editor_safetensors.py
+@@ -868,7 +868,9 @@ def preflight_safetensors_package(
+     return SafetensorsPackageProof(descriptor, snapshot, transformer, weight_bytes)
+ 
+ 
+-def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
++def load_safetensors_pipeline(
++    config: Any, backend: str, *, pipeline_name: str | None = None
++) -> tuple[Any, Any]:
+     """Load only after the same proof is repeated in the transient compute worker."""
+     if any(
+         os.environ.get(name) != "1"
+@@ -882,8 +884,10 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
+     )
+     proof = preflight_safetensors_package(config.project_root, selection, backend)
+     available = (
+-        min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb) * _BYTES_PER_GIB
+-    )
++        config.ram_budget_gb
++        if config.device == "cpu"
++        else min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb)
++    ) * _BYTES_PER_GIB
+     if proof.materialized_weight_bytes > available:
+         raise EditorModelPackageError(
+             "resource_budget_exceeded",
+@@ -892,7 +896,14 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
+     diffusers = importlib.import_module("diffusers")
+     verify_pinned_diffusers(diffusers)
+     torch = importlib.import_module("torch")
+-    pipeline_name, transformer_name, _, _ = _CLASSES[backend]
++    default_pipeline, transformer_name, _, _ = _CLASSES[backend]
++    if pipeline_name is None:
++        pipeline_name = default_pipeline
++    elif backend != "flux2_klein_native_mask" or pipeline_name not in {
++        "Flux2KleinInpaintPipeline",
++        "Flux2KleinPipeline",
++    }:
++        raise EditorModelPackageError("unsupported_runtime", "Pipeline selection is unsupported.")
+     # Safety-bound offline enforcement: loading never reaches the network or a global cache.
+     kwargs: dict[str, Any] = {"local_files_only": True, "torch_dtype": getattr(torch, config.dtype)}
+     if proof.transformer is not None:
+@@ -909,7 +920,7 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
+ 
+             # Admission conservatively includes lm_head, but inference never allocates logits.
+             pipeline.text_encoder.lm_head = _DiscardedLogits.build(torch)
+-        pipeline.to(f"cuda:{config.gpu_id}")
++        pipeline.to(f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu")
+         for enabled, enable, disable in (
+             (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
+             (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
+diff --git a/src/image_correction/editor_service.py b/src/image_correction/editor_service.py
+index 3138f28..0299f16 100644
+--- a/src/image_correction/editor_service.py
++++ b/src/image_correction/editor_service.py
+@@ -70,6 +70,11 @@ from .flux2_editor import (
+     FLUX2_PROVIDER_ID,
+     Flux2BackendConfig,
+ )
++from .flux2_operations import (
++    FluxGlobalEditSettings,
++    global_edit_capability,
++    require_global_edit_evidence,
++)
+ from .gpu_lease import (
+     GPU_LEASE_CONFLICT_CODE,
+     GPU_LEASE_CONFLICT_STATUS,
+@@ -297,6 +302,8 @@ class EditorManagedService:
+         self.config = config
+         self.capabilities = capabilities
+         self.generation_settings: GenerationSettings | None = None
++        self.global_capabilities: EditorCapabilities | None = None
++        self.global_settings: FluxGlobalEditSettings | None = None
+         if capabilities.max_reference_images > config.reference_hard_limit:
+             raise ValueError("editor reference capability exceeds configured reference limit")
+         base_prefix = _QUALIFICATION_BASE_PREFIXES.get(capabilities.backend_id)
+@@ -413,7 +420,10 @@ class EditorManagedService:
+                     raise ValueError("editor remaining timeout is invalid")
+                 timeout = float(timeout_seconds)
+             key = self._registries[0].compatibility_key(request)
+-            if reference_admitted:
++            if reference_admitted or (
++                self.global_capabilities is not None
++                and request.capabilities == self.global_capabilities
++            ):
+                 key = (key, object())
+             admitted = time.monotonic()
+             return cast(
+@@ -594,11 +604,11 @@ class EditorManagedService:
+             raise RuntimeError("editor service cleanup failed") from errors[0]
+ 
+     def _validate_request(self, request: EditRequest) -> None:
+-        if request.capabilities != self.capabilities:
++        if request.capabilities not in (self.capabilities, self.global_capabilities):
+             raise LocalEditorError("capability_mismatch", "Editor capability identity changed.")
+         if request.source.descriptor.byte_count > self.config.max_image_bytes:
+             raise LocalEditorError("request_too_large", "Editor source exceeds its bound.")
+-        instruction_only = self.capabilities.mask_transport is MaskTransport.NONE
++        instruction_only = request.capabilities.mask_transport is MaskTransport.NONE
+         if request.region_guide is not None or (request.native_mask is None) != instruction_only:
+             raise LocalEditorError(
+                 "unsupported", "Editor request mask transport differs from its capability."
+@@ -615,13 +625,38 @@ class EditorManagedService:
+             > self.config.max_request_body_bytes
+         ):
+             raise LocalEditorError("request_too_large", "Editor request exceeds its body bound.")
++        reference_policy = (
++            self.global_settings if request.capabilities == self.global_capabilities else None
++        )
++        hard_limit = (
++            self.config.reference_hard_limit
++            if reference_policy is None
++            else reference_policy.reference_hard_limit
++        )
++        soft_limit = (
++            self.config.reference_soft_limit
++            if reference_policy is None
++            else reference_policy.reference_soft_limit
++        )
++        overflow_mode = (
++            self.config.reference_overflow_mode
++            if reference_policy is None
++            else reference_policy.reference_overflow_mode
++        )
++        pixel_limit = (
++            self.config.max_total_reference_pixels
++            if reference_policy is None
++            else reference_policy.max_total_reference_pixels
++        )
++        enabled = (
++            self.config.reference_evaluation_enabled
++            if reference_policy is None
++            else reference_policy.mode != "disabled"
++        )
+         if (
+-            len(request.references) > self.config.reference_hard_limit
+-            or (request.references and not self.config.reference_evaluation_enabled)
+-            or (
+-                len(request.references) > self.config.reference_soft_limit
+-                and self.config.reference_overflow_mode == "strict"
+-            )
++            len(request.references) > hard_limit
++            or (request.references and not enabled)
++            or (len(request.references) > soft_limit and overflow_mode == "strict")
+         ):
+             raise LocalEditorError("unsupported", "Editor references exceed evaluation policy.")
+         if any(reference.role not in EDITOR_INPUT_ROLES for reference in request.references):
+@@ -636,7 +671,7 @@ class EditorManagedService:
+                 ref.image.descriptor.size.width * ref.image.descriptor.size.height
+                 for ref in request.references
+             )
+-            > self.config.max_total_reference_pixels
++            > pixel_limit
+         ):
+             raise LocalEditorError("resource_limited", "Editor references exceed pixel budget.")
+         if (
+@@ -1015,8 +1050,12 @@ def editor_resource_envelope_from_settings(
+         maximum_ram_fraction=settings.maximum_ram_fraction,
+         maximum_vram_fraction=settings.maximum_vram_fraction,
+         requested_host_ram_gb=(settings.weellm_ram_budget_gb if weellm else None),
+-        requested_device_vram_gb=(settings.weellm_vram_budget_gb if weellm else None),
+-        device_vram_reserve_gb=(settings.weellm_vram_reserve_gb if weellm else None),
++        requested_device_vram_gb=(
++            settings.weellm_vram_budget_gb if weellm and settings.device == "cuda" else None
++        ),
++        device_vram_reserve_gb=(
++            settings.weellm_vram_reserve_gb if weellm and settings.device == "cuda" else None
++        ),
+         host_worker_count=(
+             settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
+         ),
+@@ -1161,11 +1200,15 @@ def _registry_factory_from_settings(
+     assert settings.enable_vae_tiling is not None
+     assert settings.enable_vae_slicing is not None
+     assert settings.worker_startup_timeout_seconds is not None
+-    gpu_ids = settings.gpu_ids or (None,)
++    gpu_ids = settings.gpu_ids or (None,) * settings.max_cpu_workers
+ 
+     if settings.backend in _WEELLM_SETTINGS_BACKENDS:
+-        assert resource_envelope.effective_device_vram_bytes is not None
+-        effective_vram_budget_gb = resource_envelope.effective_device_vram_bytes / GIB_BYTES
++        if settings.device == "cuda":
++            assert resource_envelope.effective_device_vram_bytes is not None
++            effective_vram_budget_gb = resource_envelope.effective_device_vram_bytes / GIB_BYTES
++        else:
++            # The library's VRAM budget argument applies only on accelerator devices.
++            effective_vram_budget_gb = settings.weellm_vram_budget_gb
+         effective_ram_budget_gb = resource_envelope.per_worker_host_ram_bytes / GIB_BYTES
+     proof = None
+     qwen_bundle: Qwen21RuntimeBundle | SafetensorsPackageProof
+@@ -1265,6 +1308,12 @@ def _registry_factory_from_settings(
+                 safetensors_package_json=settings.safetensors_package.model_dump_json()
+                 if getattr(settings, "safetensors_package", None) is not None
+                 else None,
++                generation_settings_json=None
++                if settings.images_generations is None
++                else settings.images_generations.model_dump_json(),
++                global_edit_settings_json=None
++                if settings.flux_global_edit is None
++                else settings.flux_global_edit.model_dump_json(),
+             )
+         else:
+             backend_config = SdxlBackendConfig(
+@@ -1321,6 +1370,8 @@ def create_editor_app(
+     images_generations: GenerationSettings | None = None,
+     generation_root: Path | None = None,
+     generation_deployment: dict[str, Any] | None = None,
++    flux_global_edit: FluxGlobalEditSettings | None = None,
++    global_configuration: dict[str, Any] | None = None,
+ ) -> Any:
+     """Expose the versioned editor contract and, when configured, OpenAI Images Edit.
+ 
+@@ -1331,6 +1382,8 @@ def create_editor_app(
+ 
+     if service._concurrency_qualification:
+         raise ValueError("qualification-only editor service cannot be exposed over ASGI")
++    if flux_global_edit is not None and service.capabilities.backend_id != FLUX2_BACKEND_ID:
++        raise ValueError("global Klein policy requires a FLUX listener")
+     endpoint_config = (
+         None if images_edit is None else ImagesEditEndpointConfig.from_settings(images_edit)
+     )
+@@ -1346,8 +1399,10 @@ def create_editor_app(
+         raise ValueError("WeeLLM service requires its evidence-bound managed capability")
+ 
+     def bound_generation_deployment() -> dict[str, Any]:
+-        assert images_generations is not None and generation_deployment is not None
+-        if images_generations.mode != "qualified":
++        assert generation_deployment is not None
++        if (images_generations is None or images_generations.mode != "qualified") and (
++            flux_global_edit is None or flux_global_edit.mode != "qualified"
++        ):
+             return generation_deployment
+         from .images_edit_served_evidence import ServedReportError, served_runtime_identity
+ 
+@@ -1359,18 +1414,11 @@ def create_editor_app(
+ 
+     generation_evidence: dict[str, Any] | None = None
+     if images_generations is not None:
+-        if service.capabilities.backend_id != "qwen_image_2_1" or endpoint_config is None:
+-            raise ValueError("generation requires the same Qwen Images Edit listener")
+-        from .config import QWEN21_REVISION
+-        from .qwen21_editor import QWEN21_MODEL_ID, QWEN21_RUNTIME_REVISION
+-
+-        if images_generations.mode != "disabled" and service.generation_identity() != {
+-            "model": QWEN21_MODEL_ID,
+-            "provider_id": QWEN21_PROVIDER_ID,
+-            "model_revision": QWEN21_REVISION,
+-            "runtime_revision": QWEN21_RUNTIME_REVISION,
+-        }:
+-            raise ValueError("generation package identity is unsupported")
++        if (
++            service.capabilities.backend_id not in _WEELLM_SERVICE_BACKENDS
++            or endpoint_config is None
++        ):
++            raise ValueError("generation requires the same managed Images Edit listener")
+         if generation_root is None or generation_deployment is None:
+             raise ValueError("generation needs a root and deployment binding")
+         generation_evidence = require_generation_evidence(
+@@ -1381,6 +1429,32 @@ def create_editor_app(
+         )
+         service.generation_settings = images_generations
+ 
++    def check_global_evidence() -> None:
++        if flux_global_edit is None or flux_global_edit.mode == "disabled":
++            return
++        if (
++            service.capabilities.backend_id != FLUX2_BACKEND_ID
++            or endpoint_config is None
++            or generation_root is None
++            or generation_deployment is None
++            or global_configuration is None
++        ):
++            raise ValueError("global edit requires the bound FLUX Images Edit listener")
++        require_global_edit_evidence(
++            generation_root,
++            flux_global_edit,
++            identity=service.generation_identity(),
++            configuration=global_configuration,
++            deployment=bound_generation_deployment(),
++        )
++
++    check_global_evidence()
++    if flux_global_edit is not None and flux_global_edit.mode != "disabled":
++        service.global_settings = flux_global_edit
++        service.global_capabilities = global_edit_capability(
++            service.capabilities, reference_cap=flux_global_edit.reference_hard_limit
++        )
++
+     from fastapi import FastAPI, HTTPException
+     from fastapi.responses import JSONResponse
+     from starlette.concurrency import run_in_threadpool
+@@ -1424,6 +1498,11 @@ def create_editor_app(
+     @app.get("/v1/service-info")
+     async def service_info(request: Request) -> dict[str, Any]:
+         authorize(request)
++        global_evidence_valid = True
++        try:
++            check_global_evidence()
++        except (ValueError, GenerationError):
++            global_evidence_valid = False
+         result: dict[str, Any] = {
+             "schema_version": "0.1",
+             "request_schema_versions": (
+@@ -1460,6 +1539,14 @@ def create_editor_app(
+                     else 0
+                 ),
+             )
++        if flux_global_edit is not None:
++            result["global_edit"] = (
++                service.global_capabilities.model_dump(mode="json")
++                if global_evidence_valid
++                and service.global_capabilities is not None
++                and flux_global_edit.mode == "qualified"
++                else None
++            )
+         return result
+ 
+     @app.get("/v1/step-telemetry")
+@@ -1512,7 +1599,13 @@ def create_editor_app(
+         limits = ImagesEditLimits(
+             max_image_bytes=service.config.max_image_bytes,
+             max_request_body_bytes=service.config.max_request_body_bytes,
+-            max_images=1 + service.capabilities.max_reference_images,
++            max_images=1
++            + max(
++                service.capabilities.max_reference_images,
++                service.global_capabilities.max_reference_images
++                if service.global_capabilities
++                else 0,
++            ),
+         )
+ 
+         def openai_error(status: int, code: str) -> Any:
+@@ -1534,10 +1627,29 @@ def create_editor_app(
+             try:
+                 async with asyncio.timeout_at(deadline):
+                     upload = await read_images_edit_upload(request, limits)
++                    if (
++                        upload.mask is None
++                        and flux_global_edit is not None
++                        and service.capabilities.backend_id == FLUX2_BACKEND_ID
++                        and flux_global_edit.mode == "disabled"
++                    ):
++                        return openai_error(503, "global_edit_disabled")
++                    selected_capability = service.capabilities
++                    selected_config = endpoint_config
++                    if upload.mask is None and service.global_capabilities is not None:
++                        try:
++                            check_global_evidence()
++                        except (ValueError, GenerationError):
++                            return openai_error(503, "global_edit_evidence_invalid")
++                        selected_capability = service.global_capabilities
++                        selected_config = ImagesEditEndpointConfig(
++                            mask_encoding="none",
++                            extension_fields=endpoint_config.extension_fields - {"strength"},
++                        )
+                     edit_request = build_images_edit_request(
+                         upload,
+-                        capabilities=service.capabilities,
+-                        config=endpoint_config,
++                        capabilities=selected_capability,
++                        config=selected_config,
+                         max_image_pixels=service.config.max_image_pixels,
+                     )
+                     result = await run_non_abandonable_thread(
+diff --git a/src/image_correction/editor_worker.py b/src/image_correction/editor_worker.py
+index 883a350..049e8a0 100644
+--- a/src/image_correction/editor_worker.py
++++ b/src/image_correction/editor_worker.py
+@@ -139,6 +139,7 @@ def _run_generation(
+         Flux2BackendConfig,
+         Flux2KleinNativeMaskBackend,
+     )
++    from .flux2_image_backend import Flux2ImageBackend
+     from .local_editor import (
+         EditorBackendRegistry,
+         EditorWorkItem,
+@@ -285,7 +286,8 @@ def _run_generation(
+             Flux2KleinNativeMaskBackend | Qwen21ReferenceEditBackend | SdxlDiffusersBackend
+         )
+         if isinstance(config.backend, Flux2BackendConfig):
+-            backend_instance = Flux2KleinNativeMaskBackend(config.backend)
++            backend_instance = Flux2ImageBackend(config.backend)
++            backend_instance.prepare_edit(requests)
+         elif isinstance(config.backend, Qwen21BackendConfig):
+             backend_instance = Qwen21ReferenceEditBackend(config.backend)
+         else:
+@@ -373,17 +375,24 @@ def _run_text_generation(
+ 
+     from .editor_progress import step_reporting
+     from .editor_worker_protocol import envelope, write_frame
++    from .flux2_editor import Flux2BackendConfig
++    from .flux2_image_backend import Flux2ImageBackend
+     from .image_generation import GenerationError, GenerationWorkItem, parse_generation_requests
+     from .qwen21_editor import Qwen21BackendConfig, Qwen21ReferenceEditBackend
+ 
+-    if not isinstance(config.backend, Qwen21BackendConfig):
++    if not isinstance(config.backend, (Qwen21BackendConfig, Flux2BackendConfig)):
+         raise GenerationError("unsupported_runtime", 503)
+     requests = parse_generation_requests(payload, generation)
+     if sum(request.n for request in requests) > config.max_batch_size:
+         raise GenerationError("generation_batch_capacity", 429)
+     torch.set_num_threads(config.cpu_threads)
+     torch.set_num_interop_threads(config.cpu_threads)
+-    backend = Qwen21ReferenceEditBackend(config.backend)
++    backend: Qwen21ReferenceEditBackend | Flux2ImageBackend
++    if isinstance(config.backend, Flux2BackendConfig):
++        backend = Flux2ImageBackend(config.backend)
++        backend.select_regular()
++    else:
++        backend = Qwen21ReferenceEditBackend(config.backend)
+     try:
+         for request in requests:
+             backend.validate_generation(request)
+diff --git a/src/image_correction/flux2_editor.py b/src/image_correction/flux2_editor.py
+index ea07e43..fa4533a 100644
+--- a/src/image_correction/flux2_editor.py
++++ b/src/image_correction/flux2_editor.py
+@@ -156,6 +156,8 @@ class Flux2BackendConfig:
+     max_total_reference_pixels: int = 1
+ 
+     safetensors_package_json: str | None = None
++    generation_settings_json: str | None = None
++    global_edit_settings_json: str | None = None
+ 
+     def __post_init__(self) -> None:
+         root = resolve_project_root(self.project_root)
+@@ -182,10 +184,31 @@ class Flux2BackendConfig:
+             from .editor_safetensors import validate_backend_package_paths
+ 
+             validate_backend_package_paths(self, "flux2_klein_native_mask")
+-        if self.device != "cuda" or self.dtype != "bfloat16":
++        generation_float32 = False
++        if self.generation_settings_json is not None:
++            from .image_generation import parse_generation_settings
++
++            generation_policy = parse_generation_settings(self.generation_settings_json)
++            generation_float32 = (
++                generation_policy.mode != "disabled" and generation_policy.precision == "float32"
++            )
++        if self.global_edit_settings_json is not None:
++            from .flux2_operations import parse_global_edit_settings
++
++            generation_float32 |= (
++                parse_global_edit_settings(self.global_edit_settings_json).mode != "disabled"
++                and self.dtype == "float32"
++            )
++        if (
++            self.device not in {"cpu", "cuda"}
++            or (self.dtype != "bfloat16" and not (generation_float32 and self.dtype == "float32"))
++            or (self.device == "cpu" and not generation_float32)
++        ):
+             raise ValueError("FLUX device or dtype is invalid")
+-        if type(self.gpu_id) is not int or self.gpu_id < 0:
++        if self.device == "cuda" and (type(self.gpu_id) is not int or self.gpu_id < 0):
+             raise ValueError("CUDA FLUX requires a non-negative GPU ID")
++        if self.device == "cpu" and self.gpu_id is not None:
++            raise ValueError("CPU FLUX cannot select a GPU ID")
+         for value in (
+             self.source_min_side,
+             self.source_max_side,
+@@ -451,6 +474,7 @@ class Flux2KleinNativeMaskBackend:
+         try:
+             loader = self.pipeline_loader or _load_pinned_weellm_pipeline
+             pipeline, torch = loader(self.config)
++            self._pipeline, self._torch = pipeline, torch
+             _validate_native_inpaint_call(
+                 pipeline, require_references=self.config.reference_evaluation_enabled
+             )
+@@ -459,6 +483,7 @@ class Flux2KleinNativeMaskBackend:
+             self._torch = torch
+             return pipeline, torch
+         except LocalEditorError:
++            self.unload()
+             raise
+         except Exception as error:
+             self.unload()
+@@ -780,13 +805,19 @@ def _bounded_tensors(value: Any, torch: ModuleType) -> tuple[Any, ...]:
+     return tuple(tensors)
+ 
+ 
+-def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, ModuleType]:
++def _load_pinned_weellm_pipeline(
++    config: Flux2BackendConfig, *, pipeline_name: str = "Flux2KleinInpaintPipeline"
++) -> tuple[Any, ModuleType]:
+     """Build the source-verified inpaint class with WeeLLM-streamed GGUF components."""
+ 
+     if config.safetensors_package_json is not None:
+         from .editor_safetensors import load_safetensors_pipeline
+ 
+-        return load_safetensors_pipeline(config, "flux2_klein_native_mask")
++        if pipeline_name == "Flux2KleinInpaintPipeline":
++            return load_safetensors_pipeline(config, "flux2_klein_native_mask")
++        return load_safetensors_pipeline(
++            config, "flux2_klein_native_mask", pipeline_name=pipeline_name
++        )
+ 
+     if any(
+         os.environ.get(name) != "1"
+@@ -814,13 +845,16 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
+         raise LocalEditorError(
+             "unsupported_runtime", "Imported WeeLLM is not the verified distribution."
+         )
+-    pipeline_class = getattr(diffusers, "Flux2KleinInpaintPipeline", None)
++    pipeline_class = getattr(diffusers, pipeline_name, None)
+     if pipeline_class is None:
+         raise LocalEditorError("unsupported_runtime", "Native FLUX inpaint class is unavailable.")
+-    _validate_native_inpaint_call(
+-        pipeline_class.__new__(pipeline_class),
+-        require_references=config.reference_evaluation_enabled,
+-    )
++    if pipeline_name == "Flux2KleinInpaintPipeline":
++        _validate_native_inpaint_call(
++            pipeline_class.__new__(pipeline_class),
++            require_references=config.reference_evaluation_enabled,
++        )
++    elif pipeline_name != "Flux2KleinPipeline":
++        raise LocalEditorError("unsupported_runtime", "FLUX pipeline is unsupported.")
+     base = getattr(weellm, "WeeImageToImagePipeline", None)
+     if not isinstance(base, type):
+         raise LocalEditorError("unsupported_runtime", "WeeLLM image pipeline is unavailable.")
+@@ -828,7 +862,7 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
+     class NativeInpaintBuilder(base):  # type: ignore[misc, valid-type]
+         @classmethod
+         def _get_diffusers_pipeline_class(cls, _index: dict[str, object]) -> str:
+-            return "Flux2KleinInpaintPipeline"
++            return pipeline_name
+ 
+     device = f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu"
+     wrapper = NativeInpaintBuilder.from_pretrained(
+@@ -844,20 +878,31 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
+         is_distilled=True,
+     )
+     pipeline = getattr(wrapper, "_pipeline", None)
+-    if pipeline is None or pipeline.__class__.__name__ != "Flux2KleinInpaintPipeline":
+-        raise LocalEditorError("unsupported_runtime", "WeeLLM did not construct native inpainting.")
+-    _verify_flux2_klein_gguf_coverage(pipeline, config.transformer_gguf_path)
+-    _validate_native_inpaint_call(pipeline, require_references=config.reference_evaluation_enabled)
+-    vae = getattr(pipeline, "vae", None)
+-    for enabled, enable_name, disable_name in (
+-        (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
+-        (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
+-    ):
+-        method = getattr(vae, enable_name if enabled else disable_name, None)
+-        if not callable(method):
+-            raise LocalEditorError("unsupported_runtime", "FLUX VAE controls are unavailable.")
+-        method()
+-    return pipeline, torch
++    try:
++        if pipeline is None or pipeline.__class__.__name__ != pipeline_name:
++            raise LocalEditorError(
++                "unsupported_runtime", "WeeLLM did not construct native inpainting."
++            )
++        _verify_flux2_klein_gguf_coverage(pipeline, config.transformer_gguf_path)
++        if pipeline_name == "Flux2KleinInpaintPipeline":
++            _validate_native_inpaint_call(
++                pipeline, require_references=config.reference_evaluation_enabled
++            )
++        vae = getattr(pipeline, "vae", None)
++        for enabled, enable_name, disable_name in (
++            (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
++            (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
++        ):
++            method = getattr(vae, enable_name if enabled else disable_name, None)
++            if not callable(method):
++                raise LocalEditorError("unsupported_runtime", "FLUX VAE controls are unavailable.")
++            method()
++        return pipeline, torch
++    except BaseException:
++        owner = Flux2KleinNativeMaskBackend(config)
++        owner._pipeline, owner._torch = pipeline, torch
++        owner.unload()
++        raise
+ 
+ 
+ def _verify_flux2_klein_gguf_coverage(pipeline: Any, gguf_path: Path) -> None:
+diff --git a/src/image_correction/flux2_private_http.py b/src/image_correction/flux2_private_http.py
+index f4a4f9c..c164584 100644
+--- a/src/image_correction/flux2_private_http.py
++++ b/src/image_correction/flux2_private_http.py
+@@ -153,6 +153,8 @@ _REFERENCE_TRANSPOSES = (
+     ("rotate", "ROTATE_180"),
+ )
+ IMPLEMENTATION_FILES = (
++    "flux2_image_backend.py",
++    "flux2_operations.py",
+     "owned_service_diagnostics.py",
+     "images_edit_qualification.py",
+     "image_generation.py",
+diff --git a/src/image_correction/flux2_service_concurrency_smoke.py b/src/image_correction/flux2_service_concurrency_smoke.py
+index 147503e..a05ba39 100644
+--- a/src/image_correction/flux2_service_concurrency_smoke.py
++++ b/src/image_correction/flux2_service_concurrency_smoke.py
+@@ -688,6 +688,8 @@ def _service_config_sha256(resolved: object) -> str:
+ 
+ # Artifact-bound: every module whose bytes the service concurrency evidence binds.
+ SERVICE_IMPLEMENTATION_FILES = (
++    "flux2_image_backend.py",
++    "flux2_operations.py",
+     "image_generation.py",
+     "image_generation_client.py",
+     "flux2_service_concurrency_smoke.py",
+diff --git a/src/image_correction/flux2_smoke.py b/src/image_correction/flux2_smoke.py
+index d260751..93f98ed 100644
+--- a/src/image_correction/flux2_smoke.py
++++ b/src/image_correction/flux2_smoke.py
+@@ -1249,6 +1249,9 @@ def _implementation_sha256() -> str:
+ 
+ def _config_sha256(config: Flux2BackendConfig) -> str:
+     payload = asdict(config)
++    # Independent operation qualifications cannot invalidate native-mask policy bytes.
++    payload.pop("generation_settings_json", None)
++    payload.pop("global_edit_settings_json", None)
+     payload["project_root"] = "."
+     for name in ("component_snapshot_path", "transformer_gguf_path", "text_encoder_gguf_path"):
+         payload[name] = getattr(config, name).relative_to(config.project_root).as_posix()
+diff --git a/src/image_correction/gemini_reference_smoke.py b/src/image_correction/gemini_reference_smoke.py
+index 412f1f9..cf1fd61 100644
+--- a/src/image_correction/gemini_reference_smoke.py
++++ b/src/image_correction/gemini_reference_smoke.py
+@@ -177,6 +177,8 @@ _HOST_CHECK_DISTANCE = 0.08
+ 
+ # Exact project-import closure of this entry point, independently tested.
+ IMPLEMENTATION_FILES = (
++    "flux2_image_backend.py",
++    "flux2_operations.py",
+     "owned_service_diagnostics.py",
+     "images_edit_qualification.py",
+     "image_generation.py",
+diff --git a/src/image_correction/images_edit_served_evidence.py b/src/image_correction/images_edit_served_evidence.py
+index c64e5ea..8c9c15b 100644
+--- a/src/image_correction/images_edit_served_evidence.py
++++ b/src/image_correction/images_edit_served_evidence.py
+@@ -152,6 +152,8 @@ _GPU_LEASE_CONFIG_KEYS: Final = ("mode", "lease_timeout_seconds", "slot_gpu_ids"
+ # other CLI commands, services and routes); ``tests/unit/test_evidence_hash_scopes.py``
+ # checks that the list equals that closure.
+ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
++    "flux2_image_backend.py",
++    "flux2_operations.py",
+     "image_generation.py",
+     "image_generation_client.py",
+     "images_edit_qualification.py",
+diff --git a/src/image_correction/managed_service_server.py b/src/image_correction/managed_service_server.py
+index b0d4d77..4c98439 100644
+--- a/src/image_correction/managed_service_server.py
++++ b/src/image_correction/managed_service_server.py
+@@ -282,9 +282,14 @@ def serve_editor_service(
+             _attach_gpu_leases(resolved, local, service)
+             generation_options: dict[str, Any] = {}
+             generation_settings = getattr(local, "images_generations", None)
+-            if generation_settings is not None:
++            if (
++                generation_settings is not None
++                or getattr(local, "flux_global_edit", None) is not None
++            ):
+                 generation_options = {
+                     "images_generations": generation_settings,
++                    "flux_global_edit": getattr(local, "flux_global_edit", None),
++                    "global_configuration": global_edit_listener_projection(local),
+                     "generation_root": cast(Any, resolved).project_paths.root,
+                     "generation_deployment": {
+                         "base_url": local.base_url,
+@@ -583,9 +588,24 @@ def generation_listener_digest(local: Any) -> str:
+     }
+     values = local.model_dump(mode="json")
+     material = {name: values[name] for name in fields}
+-    material["qwen_image"] = local.qwen_image.model_dump(
+-        mode="json", exclude={"condition_resolution", "condition_size_policy"}
++    material["qwen_image"] = (
++        local.qwen_image.model_dump(
++            mode="json", exclude={"condition_resolution", "condition_size_policy"}
++        )
++        if local.qwen_image is not None
++        else None
+     )
++    if local.backend == "flux2_klein_native_mask":
++        if local.safetensors_package is not None:
++            material["safetensors_package"] = values["safetensors_package"]
++        material["flux_prompt_contract"] = values["flux_prompt_contract"]
++        for name in (
++            "text_encoder_artifact_repository",
++            "text_encoder_artifact_revision",
++            "text_encoder_artifact_manifest_path",
++            "text_encoder_gguf_path",
++        ):
++            material[name] = values[name]
+     material["service"] = local.service.model_dump(
+         mode="json",
+         exclude={
+@@ -596,3 +616,27 @@ def generation_listener_digest(local: Any) -> str:
+         },
+     )
+     return json_digest(material)
++
++
++def global_edit_listener_projection(local: Any) -> dict[str, Any]:
++    """Bind the complete shared/global policy without self-referential evidence hashes."""
++    values = local.edit_evidence_projection()
++    values.pop("flux_global_edit", None)
++    # Native inference choices do not govern the regular global pipeline.
++    values.pop("guidance_scale", None)
++    values.pop("inference_steps", None)
++    policy = getattr(local, "flux_global_edit", None)
++    if policy is not None:
++        values["global_edit_reference_policy"] = policy.model_dump(
++            mode="json", exclude={"mode", "evidence_path", "evidence_sha256"}
++        )
++    service = values.get("service")
++    if isinstance(service, dict):
++        for key in (
++            "capability_evidence_path",
++            "capability_evidence_sha256",
++            "concurrency_evidence_path",
++            "concurrency_evidence_sha256",
++        ):
++            service.pop(key, None)
++    return cast(dict[str, Any], values)
+diff --git a/src/image_correction/qwen21_qualification.py b/src/image_correction/qwen21_qualification.py
+index d972942..d34004a 100644
+--- a/src/image_correction/qwen21_qualification.py
++++ b/src/image_correction/qwen21_qualification.py
+@@ -243,6 +243,8 @@ BASE_IMPLEMENTATION_FILES = (
+     "json_depth.py",
+ )
+ SERVICE_IMPLEMENTATION_FILES = (
++    "flux2_image_backend.py",
++    "flux2_operations.py",
+     "image_generation.py",
+     "image_generation_client.py",
+     "qwen21_qualification.py",
+@@ -263,6 +265,8 @@ SERVICE_IMPLEMENTATION_FILES = (
+     "json_depth.py",
+ )
+ HTTP_IMPLEMENTATION_FILES = (
++    "flux2_image_backend.py",
++    "flux2_operations.py",
+     "owned_service_diagnostics.py",
+     "images_edit_qualification.py",
+     "image_generation.py",
+diff --git a/tests/unit/test_editor_safetensors.py b/tests/unit/test_editor_safetensors.py
+index 36eaa6b..52828d4 100644
+--- a/tests/unit/test_editor_safetensors.py
++++ b/tests/unit/test_editor_safetensors.py
+@@ -296,6 +296,7 @@ def test_loader_consumes_selected_layout(
+         vram_budget_gb=6.0,
+         vram_reserve_gb=1.0,
+         gpu_id=3,
++        device="cuda",
+         dtype="bfloat16",
+         enable_vae_tiling=True,
+         enable_vae_slicing=False,
+@@ -512,6 +513,7 @@ def test_materialized_budget_refuses_before_loader(
+         project_root=tmp_path,
+         safetensors_package_json=selection.model_dump_json(),
+         ram_budget_gb=0.000000001,
++        device="cuda",
+         vram_budget_gb=6.0,
+         vram_reserve_gb=1.0,
+     )
+@@ -1172,6 +1174,7 @@ def test_tied_alias_budget_boundary(
+             safetensors_package_json=selection.model_dump_json(),
+             # Dyadic ratios are exact, so the budget boundary is exact in GiB floats.
+             ram_budget_gb=budget_bytes / (1 << 30),
++            device="cuda",
+             vram_budget_gb=64.0,
+             vram_reserve_gb=1.0,
+         )
+@@ -1273,6 +1276,7 @@ def test_independent_materialized_budgets_before_loader_or_device(
+         project_root=tmp_path,
+         safetensors_package_json=selection.model_dump_json(),
+         ram_budget_gb=settings.weellm_ram_budget_gb,
++        device="cuda",
+         vram_budget_gb=settings.weellm_vram_budget_gb,
+         vram_reserve_gb=settings.weellm_vram_reserve_gb,
+     )

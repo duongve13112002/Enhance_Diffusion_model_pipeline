@@ -80,7 +80,7 @@ class CorrectionPolicy(ContractModel):
     allow_layout_change: StrictBool = False
     allow_global_edit: StrictBool = False
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
-    preservation_mode: Literal["semantic", "pixel_exact"] = "pixel_exact"
+    preservation_mode: Literal["semantic", "pixel_exact"] = "semantic"
     require_same_size: StrictBool = True
     reference_asset_paste: Literal[False] = False
     generated_region_reinsert: Literal[False] = False

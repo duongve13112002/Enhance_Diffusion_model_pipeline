@@ -343,6 +343,7 @@ def test_composer_compares_exact_request_after_transform_boundary() -> None:
         capabilities=request.capabilities,
         editor=editor,
         technical_profile=TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=1_048_576,
             max_image_pixels=64,
             preservation=NATIVE_ONLY_PRESERVATION,

@@ -70,6 +70,19 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 - **Prevention:** only `-X faulthandler`/`enable()`; reject positive `faulthandler_timeout` at startup, bound waits locally, record/close the owned process tree. Patch the consumer in `__name__`, verify collected node names, and keep interrupted output out of acceptance counts.
 - **Evidence:** [residuals round](R3_INTEGRATION_TASK.md#residuals-round-a1-2026-10-09), real startup-refusal and cancellation regressions.
 
+### 2026-10-09: sparse allowlist properties and fixture lifecycle
+- Symptom: three of ten mutants survived a compound randomized allowlist property; the durable integration test initially guessed a tuple helper's interface and skipped the submitted-to-queued transition.
+- Root cause: random inputs rarely satisfied all other conjuncts, and test-helper setup was insufficiently inspected.
+- Prevention: vary each authorization conjunct while fixing the others true; inspect helper ownership/interfaces and the full state-transition sequence before integration setup. Enter owned fixture cleanup immediately.
+- Evidence: [R3 semantic task](R3_SEMANTIC_DEFAULT_TASK.md); three focused survivors rerun after strengthening, all ten killed; durable integration passed with explicit cleanup.
+
+### R3-FLUX2-GEN: schema extensions and mutation log predicates (2026-10-09)
+
+- **Symptom:** adding FLUX-only fields to the shared generation schema broke existing required-field fixtures; mutation report predicates rejected real intended failures rendered in different pytest forms.
+- **Root cause:** the legacy schema's required-field contract was broadened, and log classifiers assumed one assertion rendering or exception class. A CPU fixture also retained dev geometry/GPU lease values.
+- **Prevention:** keep backend-specific required fields in a validated variant schema; prove legacy fixtures unchanged. Read the full selected-platform configuration contract before creating an override. Inspect the intended assertion/exception in each mutant log, accept actual pytest rendering variants, and never replay a killed mutant merely to repair reporting.
+- **Evidence:** [R3-FLUX2-GEN task](R3_FLUX2_GEN_TASK.md), copied-source mutant logs and legacy compatibility checks cited there.
+
 ### 2026-10-09: classify pytest assertion output before counting mutants
 
 - **Symptom:** the mutation harness marked a killed reservation mutant as unclassified.

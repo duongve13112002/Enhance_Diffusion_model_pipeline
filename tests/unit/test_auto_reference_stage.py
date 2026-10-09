@@ -76,6 +76,12 @@ def _references(**updates: Any) -> CorrectionReferenceSettings:
         "retention_sweep_interval_seconds": 1.0,
         "expiry_safety_margin_seconds": 1.0,
         "use_lease_ttl_seconds": 300.0,
+        "multipass": {
+            "enabled": False,
+            "max_passes": 2,
+            "object_overflow_policy": "refuse",
+            "pass_timeout_seconds": 60.0,
+        },
         "knowledge": knowledge_settings().model_dump(mode="python"),
     }
     values.update(updates)

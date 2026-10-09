@@ -1,0 +1,98 @@
+import ast
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+
+ROOT = Path.cwd()
+SCRATCH = ROOT / '.tmp/r3-stage-merge'
+REPORTS = SCRATCH / 'reports'
+BASE = '1173d30a7f61446e7870881e5a9afa369f92bb78'
+PARENTS = {'integration': 'ca68ebdfbfa2e059171fbf7eeae6334f4e67ac7a', 'semantic': '6c41b1849dc1b283e2305ac295d77f1e93a647b8'}
+GOLDEN = 'tests/unit/test_auto_reference_off_golden.py'
+DOCS = ['README.md', 'docs/note/README.md', 'implementation-notes.md', 'tasks/LESSONS_LEARNED.md']
+
+def git(*args):
+    return subprocess.check_output(['git', *args], cwd=ROOT)
+
+def assignments(raw):
+    tree = ast.parse(raw)
+    return {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id.startswith(('EXPECTED_', 'BASE_'))}
+
+def flatten(value, prefix=''):
+    if isinstance(value, dict) and value:
+        return {k: v for key, child in value.items() for k, v in flatten(child, f'{prefix}.{key}' if prefix else key).items()}
+    if isinstance(value, list) and value:
+        return {k: v for index, child in enumerate(value) for k, v in flatten(child, f'{prefix}[{index}]').items()}
+    return {prefix: value}
+
+if sys.argv[1] == 'resolve':
+    for name in DOCS:
+        path = ROOT / name
+        raw = path.read_text(encoding='utf-8')
+        pattern = re.compile(r'^<<<<<<< HEAD\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]+\n', re.M | re.S)
+        raw, count = pattern.subn(lambda m: m[1].rstrip() + '\n\n' + m[2].rstrip() + '\n', raw)
+        assert count == 1, (name, count)
+        path.write_text(raw, encoding='utf-8', newline='\n')
+    pins = {label: assignments(git('show', f'{commit}:{GOLDEN}')) for label, commit in PARENTS.items()}
+    bases = [{k: v for k, v in values.items() if k.startswith('BASE_')} for values in pins.values()]
+    assert bases[0] == bases[1]
+    # Use incoming test structure only temporarily; all pins replaced after recomputation.
+    (ROOT / GOLDEN).write_bytes(git('show', f'{PARENTS["semantic"]}:{GOLDEN}'))
+    REPORTS.joinpath('parent-pins.json').write_text(json.dumps(pins, indent=2) + '\n')
+    changed = {label: set(git('diff', '--name-only', BASE, commit, '--', 'src', 'configs', 'tests').decode().splitlines()) for label, commit in PARENTS.items()}
+    overlaps = sorted(changed['integration'] & changed['semantic'])
+    REPORTS.joinpath('overlap-files.json').write_text(json.dumps(overlaps, indent=2) + '\n')
+    for label, commit in PARENTS.items():
+        REPORTS.joinpath(f'{label}-overlap.diff').write_bytes(git('diff', '-U3', BASE, commit, '--', *overlaps))
+        target = SCRATCH / label
+        target.mkdir()
+        archive = git('archive', commit, 'src', 'configs', GOLDEN)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            for member in tar.getmembers():
+                dest = (target / member.name).resolve()
+                assert dest.is_relative_to(target.resolve())
+                assert member.isfile() or member.isdir()
+                if member.isdir():
+                    dest.mkdir(parents=True, exist_ok=True)
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(tar.extractfile(member).read())
+elif sys.argv[1] == 'payload':
+    source_root = Path(sys.argv[2]).resolve()
+    import image_correction
+    from image_correction.config import load_runtime_settings, runtime_settings_identity_payload
+    from image_correction.reviewed_authorizations import runtime_config_sha256
+    assert Path(image_correction.__file__).resolve() == source_root / 'src/image_correction/__init__.py'
+    profiles = assignments((source_root / GOLDEN).read_bytes())['EXPECTED_PROFILE_DIGESTS']
+    result = {}
+    for profile in profiles:
+        resolved = load_runtime_settings(profile, source_root)
+        result[profile] = {'digest': runtime_config_sha256(resolved), 'payload': runtime_settings_identity_payload(resolved.settings)}
+    print(json.dumps(result, indent=2))
+elif sys.argv[1] == 'pin':
+    pins = json.loads(REPORTS.joinpath('parent-pins.json').read_text())
+    payloads = {label: json.loads(REPORTS.joinpath(f'{label}-payload.json').read_text(encoding='utf-8-sig')) for label in [*PARENTS, 'merged']}
+    rows = []
+    for profile, merged in payloads['merged'].items():
+        row = {'profile': profile, 'new': merged['digest']}
+        for label in PARENTS:
+            old = payloads[label][profile]
+            assert old['digest'] == pins[label]['EXPECTED_PROFILE_DIGESTS'][profile], (label, profile, old['digest'])
+            row[label] = old['digest']
+            before, after = flatten(old['payload']), flatten(merged['payload'])
+            row[f'{label}_to_merged'] = {key: {'old': before.get(key, '<absent>'), 'new': after.get(key, '<absent>')} for key in sorted(before.keys() | after.keys()) if before.get(key, '<absent>') != after.get(key, '<absent>')}
+        rows.append(row)
+    REPORTS.joinpath('digest-attribution.json').write_text(json.dumps(rows, indent=2) + '\n')
+    path = ROOT / GOLDEN
+    raw = path.read_text()
+    for row in rows:
+        raw = raw.replace(row['semantic'], row['new'])
+    raw = raw.replace('computed and attributed against both archived parents in the same task section.', 'computed and attributed against both archived parents in the same task section.\nSemantic-default and integration pins are recomputed from the merged settings;\nfield-level attribution and unchanged gate BASE values: tasks/R3_STAGE_MERGE.md.')
+    path.write_text(raw, encoding='utf-8', newline='\n')
+    for row in rows:
+        print(row['profile'], row['new'], 'leaves from integration', len(row['integration_to_merged']), 'from semantic', len(row['semantic_to_merged']))
