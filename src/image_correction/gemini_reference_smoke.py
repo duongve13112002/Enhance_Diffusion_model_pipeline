@@ -177,6 +177,8 @@ _HOST_CHECK_DISTANCE = 0.08
 
 # Exact project-import closure of this entry point, independently tested.
 IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "owned_service_diagnostics.py",
     "images_edit_qualification.py",
     "image_generation.py",

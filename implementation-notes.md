@@ -1,5 +1,11 @@
 # Implementation Notes and Decision Log
 
+## R3-FLUX2-GEN implementation candidate (2026-10-09)
+
+- Implements the requested FLUX shared Generations/Edit service, regular Klein semantic/reference editing, validated request policy and shared dynamic scheduling. [Operation note](docs/note/flux2-image-operations.md); [configuration audit and CPU evidence](tasks/R3_FLUX2_GEN_TASK.md).
+- Ownership choice: reload one pipeline per transient leased batch; component sharing remains unqualified because WeeLLM mutates hooks. Global capability conservatively reports capacity one; native-mask concurrency evidence cannot qualify it.
+- No profile enables the new operations, no routing order changed, and no historical report was rebound. Installed WeeLLM differs from the approved managed pin; PM deployment/review and GPU/quality/performance qualification remain pending.
+
 Live decision log (documentation release 0.22, 2026-10-07). The detailed R1 and R2 era entries (2026-09-11 to 2026-10-05) are archived verbatim in [tasks/archive/implementation-notes_THROUGH_R2.md](tasks/archive/implementation-notes_THROUGH_R2.md); old links to its dated sections resolve there. Decision provenance by number: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md). Research notes: [docs/note/](docs/note/README.md). Per CLAUDE.md section 9, record here unspecified decisions, deviations, assumptions, tradeoffs, rejected alternatives, risks and evidence, linking notes, changed files and tests; never describe a proposal as approved or an unrun test as evidence.
 
 ## 2026-10-07 documentation condense (release 0.22)

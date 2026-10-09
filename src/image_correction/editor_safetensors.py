@@ -868,7 +868,9 @@ def preflight_safetensors_package(
     return SafetensorsPackageProof(descriptor, snapshot, transformer, weight_bytes)
 
 
-def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
+def load_safetensors_pipeline(
+    config: Any, backend: str, *, pipeline_name: str | None = None
+) -> tuple[Any, Any]:
     """Load only after the same proof is repeated in the transient compute worker."""
     if any(
         os.environ.get(name) != "1"
@@ -892,7 +894,14 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
     diffusers = importlib.import_module("diffusers")
     verify_pinned_diffusers(diffusers)
     torch = importlib.import_module("torch")
-    pipeline_name, transformer_name, _, _ = _CLASSES[backend]
+    default_pipeline, transformer_name, _, _ = _CLASSES[backend]
+    if pipeline_name is None:
+        pipeline_name = default_pipeline
+    elif backend != "flux2_klein_native_mask" or pipeline_name not in {
+        "Flux2KleinInpaintPipeline",
+        "Flux2KleinPipeline",
+    }:
+        raise EditorModelPackageError("unsupported_runtime", "Pipeline selection is unsupported.")
     # Safety-bound offline enforcement: loading never reaches the network or a global cache.
     kwargs: dict[str, Any] = {"local_files_only": True, "torch_dtype": getattr(torch, config.dtype)}
     if proof.transformer is not None:
@@ -909,7 +918,7 @@ def load_safetensors_pipeline(config: Any, backend: str) -> tuple[Any, Any]:
 
             # Admission conservatively includes lm_head, but inference never allocates logits.
             pipeline.text_encoder.lm_head = _DiscardedLogits.build(torch)
-        pipeline.to(f"cuda:{config.gpu_id}")
+        pipeline.to(f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu")
         for enabled, enable, disable in (
             (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
             (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),

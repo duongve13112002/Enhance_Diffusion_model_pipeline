@@ -285,6 +285,8 @@ def serve_editor_service(
             if generation_settings is not None:
                 generation_options = {
                     "images_generations": generation_settings,
+                    "flux_global_edit": getattr(local, "flux_global_edit", None),
+                    "global_configuration": global_edit_listener_projection(local),
                     "generation_root": cast(Any, resolved).project_paths.root,
                     "generation_deployment": {
                         "base_url": local.base_url,
@@ -583,9 +585,22 @@ def generation_listener_digest(local: Any) -> str:
     }
     values = local.model_dump(mode="json")
     material = {name: values[name] for name in fields}
-    material["qwen_image"] = local.qwen_image.model_dump(
-        mode="json", exclude={"condition_resolution", "condition_size_policy"}
+    material["qwen_image"] = (
+        local.qwen_image.model_dump(
+            mode="json", exclude={"condition_resolution", "condition_size_policy"}
+        )
+        if local.qwen_image is not None
+        else None
     )
+    if local.backend == "flux2_klein_native_mask":
+        material["flux_prompt_contract"] = values["flux_prompt_contract"]
+        for name in (
+            "text_encoder_artifact_repository",
+            "text_encoder_artifact_revision",
+            "text_encoder_artifact_manifest_path",
+            "text_encoder_gguf_path",
+        ):
+            material[name] = values[name]
     material["service"] = local.service.model_dump(
         mode="json",
         exclude={
@@ -596,3 +611,24 @@ def generation_listener_digest(local: Any) -> str:
         },
     )
     return json_digest(material)
+
+
+def global_edit_listener_projection(local: Any) -> dict[str, Any]:
+    """Bind the complete shared/global policy without self-referential evidence hashes."""
+    values = local.edit_evidence_projection()
+    values.pop("flux_global_edit", None)
+    policy = getattr(local, "flux_global_edit", None)
+    if policy is not None:
+        values["global_edit_reference_policy"] = policy.model_dump(
+            mode="json", exclude={"mode", "evidence_path", "evidence_sha256"}
+        )
+    service = values.get("service")
+    if isinstance(service, dict):
+        for key in (
+            "capability_evidence_path",
+            "capability_evidence_sha256",
+            "concurrency_evidence_path",
+            "concurrency_evidence_sha256",
+        ):
+            service.pop(key, None)
+    return cast(dict[str, Any], values)

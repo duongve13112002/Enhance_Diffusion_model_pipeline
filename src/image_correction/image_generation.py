@@ -42,6 +42,7 @@ from .paths import resolve_project_path
 GENERATIONS_PATH = "/v1/images/generations"
 GENERATION_PROTOCOL = "openai-images-generations-v1"
 GENERATION_EVIDENCE = "qwen21-generation-qualification-v1"
+FLUX_GENERATION_EVIDENCE = "flux2-generation-qualification-v1"
 GEOMETRY_MULTIPLE = 32  # Artifact-bound: pinned Qwen21 DiT/VAE geometry.
 SEED_LIMIT = 2**63 - 1  # Protocol-bound: nonnegative signed-64 seed wire envelope.
 WIRE_FIELDS = frozenset(
@@ -173,6 +174,16 @@ class GenerationEncodingSettings(GenerationModel):
 
 
 class GenerationSettings(GenerationModel):
+    def geometry_divisor(self) -> int:
+        return GEOMETRY_MULTIPLE
+
+    def guidance_policy(self) -> str:
+        return "true_cfg"
+
+    def seed_minimum(self) -> int:
+        # Protocol-bound nonnegative seed floor of the legacy Qwen wire policy.
+        return 0
+
     mode: Literal["disabled", "qualification", "qualified"]
     size: StrictStr
     num_inference_steps: StrictInt
@@ -182,9 +193,9 @@ class GenerationSettings(GenerationModel):
     n: StrictInt
     output_format: Literal["png", "jpeg", "webp"]
     precision: Literal["bfloat16", "float32"]
-    min_side: StrictInt = Field(ge=32, le=8192)
-    max_side: StrictInt = Field(ge=32, le=8192)
-    max_pixels: StrictInt = Field(ge=1024, le=67_108_864)
+    min_side: StrictInt = Field(ge=1, le=8192)
+    max_side: StrictInt = Field(ge=1, le=8192)
+    max_pixels: StrictInt = Field(ge=1, le=67_108_864)
     min_steps: StrictInt = Field(ge=1, le=100)
     max_steps: StrictInt = Field(ge=1, le=100)
     min_cfg: StrictFloat = Field(ge=1.0, le=30.0)
@@ -202,14 +213,15 @@ class GenerationSettings(GenerationModel):
     def bounds(self) -> Self:
         if (
             self.min_side > self.max_side
-            or self.min_side % GEOMETRY_MULTIPLE
-            or self.max_side % GEOMETRY_MULTIPLE
+            or self.min_side % self.geometry_divisor()
+            or self.max_side % self.geometry_divisor()
         ):
             raise ValueError("generation side bounds invalid")
         if (
             self.max_pixels < self.min_side**2
             or self.min_steps > self.max_steps
             or self.min_cfg > self.max_cfg
+            or self.seed_minimum() > self.max_seed
         ):
             raise ValueError("generation bounds reversed or empty")
         if len(set(self.output_formats)) != len(self.output_formats):
@@ -229,6 +241,29 @@ class GenerationSettings(GenerationModel):
     def policy_digest(self) -> str:
         values = self.model_dump(mode="json", exclude={"mode", "evidence_path", "evidence_sha256"})
         return json_digest(values)
+
+
+class FluxGenerationSettings(GenerationSettings):
+    """Required FLUX fields; legacy Qwen policy and evidence bytes stay unchanged."""
+
+    geometry_multiple: StrictInt = Field(ge=1, le=128)
+    guidance_mode: Literal["distilled"]
+    min_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
+
+    def geometry_divisor(self) -> int:
+        return self.geometry_multiple
+
+    def guidance_policy(self) -> str:
+        return self.guidance_mode
+
+    def seed_minimum(self) -> int:
+        return self.min_seed
+
+
+def parse_generation_settings(value: str) -> GenerationSettings:
+    raw = strict_generation_json(value.encode())
+    model = FluxGenerationSettings if "guidance_mode" in raw else GenerationSettings
+    return model.model_validate(raw)
 
 
 class GenerationRequest(GenerationModel):
@@ -283,6 +318,9 @@ class GenerationWorkItem:
 
 
 class GenerationResult(GenerationModel):
+    effective_seeds: tuple[StrictInt, ...] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     request_id: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
     request_sha256: StrictStr
     identity: dict[str, str]
@@ -302,6 +340,10 @@ class GenerationResult(GenerationModel):
             or self.output_format != request.output_format
             or len(self.images) != request.n
             or len(self.image_sha256s) != request.n
+            or (
+                self.effective_seeds is not None
+                and self.effective_seeds != tuple(request.seed + i for i in range(request.n))
+            )
         ):
             raise GenerationError("generation_binding_mismatch", 502)
         images = tuple(decode_image(value, request, max_bytes=max_bytes) for value in self.images)
@@ -364,7 +406,7 @@ def normalize_generation(
     width, height = parse_size(size)
     if (
         any(
-            side % GEOMETRY_MULTIPLE or not settings.min_side <= side <= settings.max_side
+            side % settings.geometry_divisor() or not settings.min_side <= side <= settings.max_side
             for side in (width, height)
         )
         or width * height > settings.max_pixels
@@ -375,7 +417,7 @@ def normalize_generation(
     )
     for value, low, high in (
         (steps, settings.min_steps, settings.max_steps),
-        (seed, 0, settings.max_seed),
+        (seed, settings.seed_minimum(), settings.max_seed),
         (n, 1, settings.max_n),
     ):
         if type(value) is not int or not low <= value <= high:
@@ -386,7 +428,9 @@ def normalize_generation(
     if type(cfg) not in (int, float) or not settings.min_cfg <= cfg <= settings.max_cfg:
         raise GenerationError("inference_setting_out_of_bounds")
     negative = raw.get("negative_prompt", settings.negative_prompt)
-    if (cfg > 1.0) != (negative is not None):
+    if settings.guidance_policy() == "distilled" and (negative is not None or cfg != 1.0):
+        raise GenerationError("runtime_field_unsupported")
+    if settings.guidance_policy() == "true_cfg" and (cfg > 1.0) != (negative is not None):
         raise GenerationError("guidance_negative_prompt_ineffective")
     precision = raw.get("precision", settings.precision)
     if precision != settings.precision:
@@ -613,7 +657,12 @@ def require_generation_evidence(
                 "supported_fields",
                 "passed",
             }
-            or report["schema"] != GENERATION_EVIDENCE
+            or report["schema"]
+            != (
+                FLUX_GENERATION_EVIDENCE
+                if isinstance(settings, FluxGenerationSettings)
+                else GENERATION_EVIDENCE
+            )
             or report["evidence_type"] != "gpu_live"
             or report["passed"] is not True
             or report["identity"] != identity

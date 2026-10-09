@@ -153,6 +153,8 @@ _REFERENCE_TRANSPOSES = (
     ("rotate", "ROTATE_180"),
 )
 IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "owned_service_diagnostics.py",
     "images_edit_qualification.py",
     "image_generation.py",

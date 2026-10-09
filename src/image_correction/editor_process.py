@@ -41,6 +41,7 @@ from .flux2_editor import (
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
 )
+from .flux2_image_backend import Flux2ImageBackend
 from .image_generation import (
     GenerationError,
     GenerationRequest,
@@ -427,7 +428,7 @@ class EditorProcessAdapter:
         )
         if isinstance(config.backend, Flux2BackendConfig):
             self.backend_id = FLUX2_BACKEND_ID
-            self._admission = Flux2KleinNativeMaskBackend(config.backend)
+            self._admission = Flux2ImageBackend(config.backend)
         elif isinstance(config.backend, Qwen21BackendConfig):
             self.backend_id = QWEN21_BACKEND_ID
             self._admission = Qwen21ReferenceEditBackend(config.backend)
@@ -596,7 +597,7 @@ class EditorProcessAdapter:
     def generate_batch(
         self, work_items: Sequence[GenerationWorkItem]
     ) -> tuple[GenerationResult, ...]:
-        if not isinstance(self._admission, Qwen21ReferenceEditBackend):
+        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
             raise GenerationError("unsupported_runtime", 503)
         results = self._execute_batch(cast(Sequence[EditorWorkItem], work_items))
         if any(not isinstance(result, GenerationResult) for result in results):
@@ -604,7 +605,7 @@ class EditorProcessAdapter:
         return cast(tuple[GenerationResult, ...], results)
 
     def validate_generation(self, request: GenerationRequest) -> None:
-        if not isinstance(self._admission, Qwen21ReferenceEditBackend):
+        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
             raise GenerationError("unsupported_runtime", 503)
         self._admission.validate_generation(request)
 
@@ -640,6 +641,8 @@ class EditorProcessAdapter:
                 "model_revision": QWEN21_REVISION,
                 "runtime_revision": QWEN21_RUNTIME_REVISION,
             }
+            if isinstance(self._admission, Flux2ImageBackend):
+                identity = self._admission.generation_identity()
             generated = tuple(
                 validate_json_bounded(
                     GenerationResult, json.dumps(value), max_depth=MAX_STORED_JSON_DEPTH
@@ -647,6 +650,13 @@ class EditorProcessAdapter:
                 for value in raw
             )
             for request, result in zip(requests, generated, strict=True):
+                generation_request = cast(GenerationRequest, request)
+                if isinstance(
+                    self._admission, Flux2ImageBackend
+                ) and result.effective_seeds != tuple(
+                    generation_request.seed + i for i in range(generation_request.n)
+                ):
+                    raise GenerationError("generation_binding_mismatch", 502)
                 result.validate_for(
                     cast(GenerationRequest, request),
                     identity=identity,
@@ -1026,7 +1036,7 @@ class EditorProcessAdapter:
             images = [request.source.data, *references]
             if request.native_mask is not None:
                 images.append(request.native_mask.image.data)
-            elif self.backend_id != QWEN21_BACKEND_ID:
+            elif self.backend_id not in {QWEN21_BACKEND_ID, FLUX2_BACKEND_ID}:
                 raise LocalEditorError("unsupported", "Editor worker requires a native mask.")
             total += sum(len(data) for data in images)
             if any(len(data) > self.config.max_image_bytes for data in images):

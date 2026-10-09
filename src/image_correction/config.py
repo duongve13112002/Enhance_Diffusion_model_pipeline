@@ -22,6 +22,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    StrictStr,
     StringConstraints,
     ValidationInfo,
     field_validator,
@@ -41,8 +42,9 @@ from .deterministic_composite import (
 from .embedding_families import approved_identity as approved_embedding_identity
 from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
+from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
-from .image_generation import GenerationSettings
+from .image_generation import FluxGenerationSettings, GenerationSettings
 from .image_generation_client import GenerationClientSettings
 from .knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
@@ -1765,8 +1767,8 @@ class SafetensorsEditorPackageSettings(FrozenConfigModel):
 
 class LocalEditorSettings(FrozenConfigModel):
     def edit_evidence_projection(self) -> dict[str, Any]:
-        """Bind every shared/Edit setting, excluding the independent generation policy."""
-        return self.model_dump(mode="json", exclude={"images_generations"})
+        """Bind shared/native Edit settings, excluding independent operation policies."""
+        return self.model_dump(mode="json", exclude={"images_generations", "flux_global_edit"})
 
     # Omission retains the existing GGUF route. New layouts have no implicit choices.
     safetensors_package: SafetensorsEditorPackageSettings | None = None
@@ -1795,21 +1797,15 @@ class LocalEditorSettings(FrozenConfigModel):
         ]
         | None
     ) = None
-    model_family: Literal["flux2", "qwen_image"] | None = None
-    model_variant: Literal["flux2_klein_4b_distilled", "qwen_image_2_1"] | None = None
-    model_task: Literal["native_mask_edit", "reference_edit"] | None = None
+    # Selection identities are separate from the verified package support check below.
+    model_family: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    model_variant: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    model_task: StrictStr | None = Field(default=None, min_length=1, max_length=128)
     model_package_layout: (
         Literal["architecture_components", "complete_diffusers_snapshot"] | None
     ) = None
-    model_primary_format: Literal["gguf", "safetensors"] | None = None
-    model_quantization_profile: (
-        Literal[
-            "transformer-q4-k-m-text-encoder-q5-k-m",
-            "transformer-q4-k-m-text-encoder-int8-convrot-vae-f32",
-            "bfloat16",
-        ]
-        | None
-    ) = None
+    model_primary_format: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    model_quantization_profile: StrictStr | None = Field(default=None, min_length=1, max_length=128)
     model_source_key_convention: (
         Literal["bfl_flux2", "diffusers_qwen21_comfy_qwen3vl", "diffusers", "comfyui"] | None
     ) = None
@@ -1913,7 +1909,11 @@ class LocalEditorSettings(FrozenConfigModel):
     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
     service: ManagedServiceApiSettings | None = None
     # R2 WP12-A2: the served ``POST /v1/images/edits`` endpoint; null serves none.
-    images_generations: GenerationSettings | None = Field(
+    images_generations: GenerationSettings | FluxGenerationSettings | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    # Explicit on FLUX listeners; absent on older unrelated backend profiles.
+    flux_global_edit: FluxGlobalEditSettings | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
     images_edit: ManagedImagesEditSettings | None = None
@@ -1928,6 +1928,13 @@ class LocalEditorSettings(FrozenConfigModel):
         if not isinstance(value, Mapping):
             return value
         missing = set(cls.model_fields).difference(value) - _LOCAL_EDITOR_OPTIONAL_KEYS
+        if (
+            value.get("backend") != "flux2_klein_native_mask"
+            or value.get("deployment_mode") != "managed_local"
+        ):
+            missing.discard("flux_global_edit")
+        elif "images_generations" not in value:
+            raise ValueError("FLUX listener must declare images_generations explicitly")
         if missing:
             raise ValueError("local editor profile must declare every setting explicitly")
         return value
@@ -2002,26 +2009,59 @@ class LocalEditorSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_generation_listener(self) -> LocalEditorSettings:
         gen = self.images_generations
+        global_edit = self.flux_global_edit
+        if (
+            global_edit is not None
+            and global_edit.mode != "disabled"
+            and self.backend != "flux2_klein_native_mask"
+        ):
+            raise ValueError("global Klein route requires a managed FLUX listener")
+        if global_edit is not None and global_edit.mode != "disabled":
+            if self.guidance_scale != 1.0:
+                raise ValueError("distilled Klein global edit requires effective guidance 1.0")
+            if self.deployment_mode != "managed_local" or self.images_edit is None:
+                raise ValueError("global edit requires the managed Images Edit listener")
         if gen is not None and gen.mode != "disabled":
-            if self.safetensors_package is not None:
+            if self.safetensors_package is not None and self.backend != "flux2_klein_native_mask":
                 raise ValueError(
                     "generation package format is unsupported for this managed runtime"
                 )
             if (
                 self.deployment_mode != "managed_local"
-                or self.backend != "qwen_image_2_1"
+                or self.backend not in WEELLM_EDITOR_BACKENDS
                 or self.images_edit is None
             ):
-                raise ValueError("generation requires one managed Qwen image listener with Edit")
+                raise ValueError("generation requires one managed image listener with Edit")
             if gen.encoding is None:
                 raise ValueError("managed generation requires explicit encoder settings")
             if gen.precision != self.dtype or gen.max_n > (self.max_batch_size or 0):
                 raise ValueError("generation precision or batch envelope differs from shared model")
             assert self.source_max_side is not None and self.source_max_pixels is not None
-            if gen.max_side > self.source_max_side or gen.max_pixels > self.source_max_pixels:
+            if (
+                gen.max_side > self.source_max_side
+                or gen.max_pixels > self.source_max_pixels
+                or gen.min_side < (self.source_min_side or 0)
+                or gen.max_prompt_characters > self.max_prompt_characters
+            ):
                 raise ValueError("generation geometry exceeds shared worker envelope")
-            if self.qwen_image is None or gen.max_prompt_tokens > self.qwen_image.max_prompt_tokens:
-                raise ValueError("generation tokens exceed shared tokenizer envelope")
+            if self.backend == "qwen_image_2_1":
+                if (
+                    self.qwen_image is None
+                    or gen.max_prompt_tokens > self.qwen_image.max_prompt_tokens
+                    or gen.geometry_divisor() != 32
+                    or gen.guidance_policy() != "true_cfg"
+                ):
+                    raise ValueError("generation tokens or policy differ from Qwen runtime")
+            elif (
+                self.flux_prompt_contract is None
+                or gen.max_prompt_tokens > self.flux_prompt_contract.max_tokens
+                or gen.geometry_divisor() != self.source_size_multiple
+                or gen.guidance_policy() != "distilled"
+                or gen.min_cfg != 1.0
+                or gen.max_cfg != 1.0
+                or gen.negative_prompt is not None
+            ):
+                raise ValueError("generation policy differs from distilled Klein runtime")
         return self
 
     def _validate_qwen_image_binding(
@@ -2436,7 +2476,10 @@ class LocalEditorSettings(FrozenConfigModel):
                 or self.text_encoder_gguf_path is None
                 or self.weellm_revision != WEELLM_REVISION
             ):
-                raise ValueError("FLUX editor requires the approved GGUF artifact bundle")
+                raise ValueError(
+                    "FLUX editor requires the approved GGUF artifact bundle; "
+                    "selected package or variant is unsupported by the managed loader"
+                )
             if self.backend in WEELLM_EDITOR_BACKENDS:
                 if any(value is None for value in flux_execution):
                     raise ValueError("WeeLLM editor requires WeeLLM execution settings")
@@ -2471,10 +2514,14 @@ class LocalEditorSettings(FrozenConfigModel):
                     "on WeeLLM-streamed components; bound memory with weellm_vram_budget_gb "
                     "and weellm_ram_budget_gb"
                 )
+            flux_regular_float32 = self.dtype == "float32" and (
+                (self.images_generations is not None and self.images_generations.mode != "disabled")
+                or (self.flux_global_edit is not None and self.flux_global_edit.mode != "disabled")
+            )
             if self.backend == "flux2_klein_native_mask" and (
-                self.device != "cuda"
-                or self.dtype != "bfloat16"
-                or self.gpu_count == 0
+                (self.device != "cuda" and not (self.device == "cpu" and flux_regular_float32))
+                or (self.dtype != "bfloat16" and not (flux_regular_float32))
+                or (self.device == "cuda" and self.gpu_count == 0)
                 or self.source_size_multiple != 16
             ):
                 raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
@@ -5543,23 +5590,16 @@ class RuntimeSettings(FrozenConfigModel):
             QWEN21_RUNTIME_REVISION,
         )
 
-        if client.identity != {
-            "model": QWEN21_MODEL_ID,
-            "provider_id": QWEN21_PROVIDER_ID,
-            "model_revision": QWEN21_REVISION,
-            "runtime_revision": QWEN21_RUNTIME_REVISION,
-        }:
-            raise ValueError("managed generation identity differs from the shared model")
         listeners = [
             local
             for local in (self.editor.local, *self.editor.local_services.values())
             if local is not None
-            and local.backend == "qwen_image_2_1"
+            and local.backend in WEELLM_EDITOR_BACKENDS
             and local.deployment_mode == "managed_local"
             and local.images_generations is not None
         ]
         if self.editor.local is not None and not listeners:
-            raise ValueError("managed generation requires a managed Qwen editor listener")
+            raise ValueError("managed generation requires a managed Qwen or FLUX image listener")
         if listeners:
             matches = [local for local in listeners if local.base_url == client.base_url]
             if not matches:
@@ -5568,6 +5608,41 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             # Profiles may name the primary listener again under local_services.
             for listener in matches:
+                from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
+
+                expected_identity = (
+                    {
+                        "model": FLUX2_MODEL_ID,
+                        "provider_id": FLUX2_PROVIDER_ID,
+                        "model_revision": FLUX2_KLEIN_REVISION,
+                        "runtime_revision": FLUX2_RUNTIME_REVISION,
+                    }
+                    if listener.backend == "flux2_klein_native_mask"
+                    else {
+                        "model": QWEN21_MODEL_ID,
+                        "provider_id": QWEN21_PROVIDER_ID,
+                        "model_revision": QWEN21_REVISION,
+                        "runtime_revision": QWEN21_RUNTIME_REVISION,
+                    }
+                )
+                if (
+                    listener.backend == "flux2_klein_native_mask"
+                    and listener.safetensors_package is not None
+                ):
+                    from .editor_safetensors import (
+                        SAFETENSORS_PROVIDER_ID,
+                        SAFETENSORS_RUNTIME_REVISION,
+                        package_model_id,
+                    )
+
+                    expected_identity = {
+                        "model": package_model_id(listener.backend, listener.safetensors_package),
+                        "provider_id": SAFETENSORS_PROVIDER_ID,
+                        "model_revision": FLUX2_KLEIN_REVISION,
+                        "runtime_revision": SAFETENSORS_RUNTIME_REVISION,
+                    }
+                if client.identity != expected_identity:
+                    raise ValueError("managed generation identity differs from the shared model")
                 listener_policy = listener.images_generations
                 assert listener_policy is not None
                 if listener_policy.policy_digest() != client.request.policy_digest():
