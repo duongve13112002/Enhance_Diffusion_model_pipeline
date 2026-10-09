@@ -133,7 +133,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
-| R-150 | `tasks/IMPLEMENTATION_PLAN.md` holds the detailed current plan. | s3 | missing: plan stops at decision 162 ([IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md) line 13) | PM (G-02) |
+| R-150 | `tasks/IMPLEMENTATION_PLAN.md` holds the detailed current plan. | s3 | met 2026-10-09: R3 table rebuilt from this register ([IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md)); update it with every decision | PM |
 | R-151 | User decisions, PM proposals and agent findings stay distinct; a proposal never becomes a requirement without the user. | s13 | partial (G-13, G-15) | PM |
 | R-152 | R3 code is pushed once at the R3 batch merge, then CI once. | 166, 175b | planned | PM |
 | R-153 | Every brief ends with the agent brief footer. | 183 | met | - |
