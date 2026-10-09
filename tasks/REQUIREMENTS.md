@@ -167,3 +167,4 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-174 | E2E reference download while away: after independent review, at most 300 open-licence images, at most 600 MB, official APIs, quarantined, Haiku batch review within budget, flagged images to the user. | 203c | planned | R3-E2E collector |
 | R-175 | 8 GB GPU qualification of FLUX.2 while away after review: small batches, one model, cool-down, stop on error/OOM, test slots 2. | 203d | planned | R3-FLUX2-GEN |
 | R-176 | Download the full reference set (up to 300); Haiku validates about 50 only (usage economy); the rest stay quarantined for the user's later review; hard cases are selected to test the pipeline; R3-E2E has 60 prompts (confirmed). | 205 | planned | R3-E2E collector |
+| R-177 | Qwen-Image-2.1 licence (Qwen Research License, non-commercial) accepted for this project. | 206 | met (decision) | - |

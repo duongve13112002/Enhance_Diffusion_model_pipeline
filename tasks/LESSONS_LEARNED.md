@@ -64,6 +64,12 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 Add new full entries here (newest first).
 
+### 2026-10-09: "python.exe - Application Error" dialog again (faulthandler timer)
+
+- **Symptom:** a native access-violation dialog (read of 0x10000006F) blocked a test child process (parent: the R3-A3-MULTIPASS Sol pytest run of `test_reference_multipass.py` and `test_reference_pass_execution.py`); the PM could not end it (Codex sandbox token, access denied), the user had to click OK.
+- **Root cause (correlated, same class as the 2026-10-08 entry):** the agent ran pytest with `-o faulthandler_timeout=60`, which arms `faulthandler.dump_traceback_later` per test; the earlier review reproduced 0xC0000005 crashes on CPython 3.12.10 from that watchdog alone. R3-SEMANTIC-DEFAULT used the same option. The 2026-10-08 rule lived only in this file; the brief footer said "enable faulthandler", so agents picked the timer form.
+- **Prevention:** footer rule 6 now forbids `faulthandler_timeout`, `dump_traceback_later` and repeating timers explicitly; a conftest guard that refuses a non-zero `faulthandler_timeout` is queued for the R3 integration line; the PM checks running test command lines for these options on every wake.
+
 ### 2026-10-09: user requirements narrowed or forgotten in briefs
 
 - **Symptom:** the PM treated FLUX.2 generation and global edit as optional/later although decision 188a requires one service per model with Generations and Edit (FLUX.2 = Qwen-Image-2.1 capabilities); the collector brief used FLUX generation against 200a; the semantic-default spec dropped the 153b structural condition; pre-mortems hardcoded narrower scopes.
