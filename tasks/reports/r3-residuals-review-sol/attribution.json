@@ -1,0 +1,33 @@
+{
+  "tests/fixtures/reviewed-authorization-v2-a3-pin.json": {
+    "diffs": [
+      {
+        "path": "support_request.expected_sam_provenance.tf32",
+        "old": null,
+        "new": {
+          "cpu_mkldnn_untouched": true,
+          "cuda_matmul_allow_tf32": false,
+          "cuda_matmul_fp32_tf32": false,
+          "cudnn_allow_tf32": false,
+          "requested_allow_tf32": false
+        }
+      },
+      {
+        "path": "support_request.reviewed_plan.provenance.planner_provider_id",
+        "old": "qwen-local",
+        "new": "qwen-requirement-planner"
+      },
+      {
+        "path": "visual_context.planner_provider_id",
+        "old": "qwen-local",
+        "new": "qwen-requirement-planner"
+      }
+    ],
+    "old_bytes": 6116,
+    "new_bytes": 6296,
+    "first_mismatch": 3049,
+    "preserved_history": true
+  },
+  "configs/dev.yaml": "Only three Claude ledger policy leaves added; every old value unchanged.",
+  "configs/linux-h200.yaml": "Only three Claude ledger policy leaves added; every old value unchanged."
+}
