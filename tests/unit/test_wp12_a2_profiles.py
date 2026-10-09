@@ -243,4 +243,10 @@ def test_standalone_correction_orders_editors_only_through_images_edit(
     # Full profiles keep loading (editor-serve, qualification and the recorded R1/WP10
     # reproductions); their correction composition refuses the route instead.
     payload["service_profile"] = None
+    # The ordered external route is not production eligible, which automatic review refuses
+    # (a1 made the committed correction profile automatic), so this probe reviews by a person.
+    review = payload["correction"]["review"]
+    review["mode"] = "always_review"
+    review.pop("automatic_protected_evidence", None)
+    review.pop("automatic_global_pass", None)
     RuntimeSettings.model_validate(payload)

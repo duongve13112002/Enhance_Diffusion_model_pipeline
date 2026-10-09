@@ -283,6 +283,8 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
         def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
             # F4: the runtime publishes review-required placement proposals.
             assert callable(kwargs.pop("placement_publisher"))
+            # R3-AUTO-MODE: the runtime also receives the automatic authorizer (G35 otherwise).
+            assert callable(kwargs.pop("automatic_authorizer"))
             assert kwargs == {
                 "store": store,
                 "requirement_runtime": requirement_runtime,

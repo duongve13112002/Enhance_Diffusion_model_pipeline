@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -38,6 +38,7 @@ from image_correction.gpu_lease import (
 from image_correction.observation_audit import observation_schema
 from image_correction.observation_verify import verification_schema
 from image_correction.qwen_service import (
+    QwenLeaseStrandedError,
     QwenServerSupervisor,
     QwenServiceError,
     QwenSupervisorPool,
@@ -71,6 +72,15 @@ from tests.config_factories import (
 
 DUMMY_KEY = "test-owned-dummy-key-" + "k" * 24
 ALIAS = "qwen35-2b"
+
+
+def vlm_selection_payload() -> dict[str, Any]:
+    return cast(
+        dict[str, Any],
+        yaml.safe_load((Path(__file__).resolve().parents[2] / "configs/dev.yaml").read_text())[
+            "vlm"
+        ],
+    )
 
 
 def host_lease(directory: Path, timeout: float = 5.0) -> GpuLeaseManager:
@@ -138,6 +148,12 @@ def test_failed_replica_stop_keeps_the_lease_until_it_is_reaped(project_tmp: Pat
     with pytest.raises(QwenServiceError):
         owned.stop()
     assert manager.snapshot()["held_gpu_ids"] == [2]
+    with pytest.raises(QwenLeaseStrandedError, match="gpu_lease_stranded"):
+        owned.start()
+    # A late process exit does not prove cleanup or release of the held lease.
+    fake.return_code = 0
+    with pytest.raises(QwenLeaseStrandedError, match="gpu_lease_stranded"):
+        owned.start()
     fake.survive_kill = False
     owned.stop()
     assert manager.snapshot()["held_gpu_ids"] == []
@@ -153,6 +169,7 @@ def test_managed_pool_binds_each_replica_to_its_device_group(
             "verification": {"independence_scope": "model"},
             "profile": "managed-replica-leases",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+            "vlm": vlm_selection_payload(),
             "vision": managed_vision_payload() | {"server_gpu_devices": ("CUDA0", "CUDA1")},
             "execution": {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2},
         }
@@ -346,6 +363,7 @@ def test_gateway_validates_payload_bounds_and_upstream_responses() -> None:
         (GpuLeaseConflictError("dedicated GPU held"), 503, "gpu_lease_conflict"),
         (ServiceBusyError("busy"), 429, "overloaded"),
         (QwenServiceError("replica failed"), 503, "upstream_unavailable"),
+        (QwenLeaseStrandedError("gpu_lease_stranded"), 503, "gpu_lease_stranded"),
     ],
 )
 def test_gateway_maps_replica_and_lease_failures(
@@ -450,6 +468,7 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
             "verification": {"independence_scope": "model"},
             "profile": "vlm-gateway-serve",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+            "vlm": vlm_selection_payload(),
             "vision": payload,
         }
     )
@@ -502,6 +521,7 @@ def test_serve_gateway_requires_a_managed_gateway_profile(project_root: Path) ->
             "verification": {"independence_scope": "model"},
             "profile": "vlm-without-gateway",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+            "vlm": vlm_selection_payload(),
             "vision": managed_vision_payload(),
         }
     )
@@ -876,6 +896,7 @@ def test_gateway_policy_comes_from_the_vision_profile(project_root: Path) -> Non
             "verification": {"independence_scope": "model"},
             "profile": "vlm-gateway-policy",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+            "vlm": vlm_selection_payload(),
             "vision": payload,
         }
     )
@@ -1086,5 +1107,29 @@ def test_gateway_health_stays_prompt_while_a_replica_start_holds_the_lock(
     finally:
         release.set()
         starter.join(timeout=10)
+        owned.stop()
+    assert manager.snapshot()["held_gpu_ids"] == []
+
+
+def test_interrupted_unload_preserves_cancellation_and_refuses_reuse(project_tmp: Path) -> None:
+    manager = host_lease(project_tmp / "leases-interrupted")
+    fake = FakeProcess(require_kill=True, survive_kill=True)
+    owned = supervisor(project_tmp, manager, fake)
+    owned.start()
+    original_terminate = fake.terminate
+
+    def interrupted_terminate() -> None:
+        raise KeyboardInterrupt("test-owned interrupt")
+
+    fake.terminate = interrupted_terminate
+    try:
+        with pytest.raises(KeyboardInterrupt, match="test-owned"):
+            owned.stop()
+        with pytest.raises(QwenLeaseStrandedError, match="gpu_lease_stranded"):
+            owned.start()
+        assert manager.snapshot()["held_gpu_ids"] == [2]
+    finally:
+        fake.terminate = original_terminate
+        fake.survive_kill = False
         owned.stop()
     assert manager.snapshot()["held_gpu_ids"] == []

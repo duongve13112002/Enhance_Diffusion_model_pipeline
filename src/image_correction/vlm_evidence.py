@@ -25,7 +25,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -134,6 +134,7 @@ class VlmCompletionEvidenceSink:
         content_utf8_bytes: int,
         usage: CompletionUsageRecord,
         reasoning_text: str | None,
+        call_identity: Mapping[str, Any] | None = None,
     ) -> Path:
         """Persist the record, prune old records and return the record path.
 
@@ -158,6 +159,7 @@ class VlmCompletionEvidenceSink:
                     "stage_role": stage_role,
                     "runtime": runtime,
                     "model": model,
+                    "call_identity": dict(call_identity) if call_identity is not None else None,
                     "finish_reason": finish_reason,
                     "content_sha256": content_sha256,
                     "content_utf8_bytes": content_utf8_bytes,

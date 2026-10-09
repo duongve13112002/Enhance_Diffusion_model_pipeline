@@ -15,6 +15,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from image_correction.auto_reference_artifacts import store_replies
+from image_correction.automatic_review import (
+    AUTOMATIC_ADD_PARENT_UNAVAILABLE,
+    AUTOMATIC_AUTHORIZATION_REFUSED,
+    AUTOMATIC_AUTHORIZER_UNAVAILABLE,
+    AUTOMATIC_NOT_ATTEMPTED,
+    AUTOMATIC_REVIEWED_FORK_UNAVAILABLE,
+    AutomaticAuthorizationResult,
+    AutomaticRefusal,
+    settle_automatic_exit,
+)
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateReviewDecision,
@@ -218,6 +228,8 @@ class DurableCorrectionRuntime:
         settings: CorrectionRuntimeSettings,
         placement_publisher: Callable[[DurableCorrectionJob, PreEditorOutcome], object]
         | None = None,
+        automatic_authorizer: Callable[[DurableCorrectionJob], AutomaticAuthorizationResult]
+        | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("correction runtime store is invalid")
@@ -232,6 +244,7 @@ class DurableCorrectionRuntime:
         self._candidates = candidates
         self._settings = settings
         self._placement_publisher = placement_publisher
+        self._automatic_authorizer = automatic_authorizer
         self._planning_slots = asyncio.Semaphore(settings.max_concurrent_jobs)
         self._admission_lock = threading.Lock()
         self._admitted = 0
@@ -493,6 +506,11 @@ class DurableCorrectionRuntime:
             raise TypeError("reviewed fork bundle is invalid")
         if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
             raise TypeError("correction request has an unsupported schema")
+        if self._candidates.review_mode.value == "automatic":
+            # Refused before any durable write, for ordinary and placement forks alike: a
+            # child would freeze the automatic mode and rest at plan review, a human exit
+            # that automatic mode never has (R-074).
+            raise CorrectionRuntimeError(AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
         request_bytes = request.model_dump_json().encode("utf-8")
         self._require_persistable_json(
             request_bytes,
@@ -554,6 +572,16 @@ class DurableCorrectionRuntime:
                 or review_bundle.audit_plan_sha256 != proposal.plan_sha256
             ):
                 raise CorrectionRuntimeError("placement fork has no exact reserved child")
+            if job.candidate_review_mode == "automatic":
+                # The child froze the automatic mode: a person-attested plan would rest at
+                # a human exit. It ends failed with a gate-specific reason, never queued.
+                self._store.transition(
+                    job.job_id,
+                    CorrectionJobState.FAILED,
+                    expected_etag=job.etag,
+                    reason_code=AUTOMATIC_REVIEWED_FORK_UNAVAILABLE,
+                )
+                raise CorrectionRuntimeError(AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
             self._store.add_artifact(
                 job.job_id,
                 CorrectionArtifactKind.REQUEST,
@@ -661,6 +689,14 @@ class DurableCorrectionRuntime:
             raise CorrectionRuntimeError("reviewed fork child is not queued")
         if job.deadline_expired:
             raise CorrectionRuntimeError("reviewed fork child deadline has expired")
+        if job.candidate_review_mode == "automatic":
+            self._store.transition(
+                job_id,
+                CorrectionJobState.FAILED,
+                expected_etag=job.etag,
+                reason_code=AUTOMATIC_REVIEWED_FORK_UNAVAILABLE,
+            )
+            raise CorrectionRuntimeError(AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
         if self._fork_evidence(job_id):
             raise CorrectionRuntimeError("reviewed fork child already has planning evidence")
         try:
@@ -1180,6 +1216,23 @@ class DurableCorrectionRuntime:
                 reason_code="planning_no_op",
             )
         if outcome.status is PreEditorStatus.NEEDS_REVIEW:
+            if current.candidate_review_mode == "automatic":
+                # The ADD parent needs a human F4 placement attestation that automatic
+                # mode never mints (decision 148), and its publisher needs a resting
+                # NEEDS_REVIEW parent; both would be a human exit, so it ends failed.
+                if outcome.placement_proposal is not None:
+                    return settle_automatic_exit(
+                        self._store,
+                        job_id,
+                        gate_id="G02",
+                        reason_code=AUTOMATIC_ADD_PARENT_UNAVAILABLE,
+                    )
+                return settle_automatic_exit(
+                    self._store,
+                    job_id,
+                    gate_id="G01",
+                    reason_code="planning_requires_review",
+                )
             return self._store.transition(
                 job_id,
                 CorrectionJobState.NEEDS_REVIEW,
@@ -1215,8 +1268,13 @@ class DurableCorrectionRuntime:
         *,
         expected_etag: str,
         authorization_id: str,
+        automatic_scope: AutomaticAuthorizationResult | None = None,
     ) -> DurableCorrectionJob:
-        """Resume from a durable trusted authorization without parsing SkipValidation JSON."""
+        """Resume from a durable trusted authorization without parsing SkipValidation JSON.
+
+        ``automatic_scope`` is passed only by ``authorize_automatically``; the human path
+        keeps its exact bytes. It records who authorized and every covered route.
+        """
 
         self._require_open()
         record = self._store.get_authorization(authorization_id)
@@ -1259,13 +1317,21 @@ class DurableCorrectionRuntime:
                 "review authorization does not match the current candidate route"
             ) from error
         self._store.read_artifact(record.payload_artifact_id)
+        reviewed_plan: dict[str, object] = {
+            "authorization_id": record.authorization_id,
+            "authorization_etag": record.etag,
+            "capability_id": record.capability_id,
+            "service_id": record.service_id,
+        }
+        if automatic_scope is not None:
+            if (
+                job.candidate_review_mode != "automatic"
+                or automatic_scope.authorization_ids[0] != record.authorization_id
+            ):
+                raise CorrectionRuntimeError("automatic scope does not match the authorization")
+            reviewed_plan["automatic"] = automatic_scope.scope()
         authorization = json.dumps(
-            {
-                "authorization_id": record.authorization_id,
-                "authorization_etag": record.etag,
-                "capability_id": record.capability_id,
-                "service_id": record.service_id,
-            },
+            reviewed_plan,
             sort_keys=True,
             separators=(",", ":"),
         ).encode()
@@ -1283,6 +1349,115 @@ class DurableCorrectionRuntime:
             CorrectionJobState.CANDIDATE_QUEUED,
             expected_etag=current.etag,
             candidate_index=job.candidate_index,
+        )
+
+    def authorize_automatically(self, job_id: str) -> DurableCorrectionJob:
+        """Mint and apply the per-job route authorization of an automatic job.
+
+        The configured authorizer registers the immutable, validated per-route records
+        (the same store path as a human grant, actor recorded as automatic). A refusal
+        before any candidate ends the job in a terminal non-success state; nothing here
+        runs an editor, so a refusal can never double-dispatch (PM rules 2 and 3).
+        """
+
+        self._require_open()
+        job = self._store.get_job(job_id)
+        if job is None:
+            raise CorrectionRuntimeError("correction job does not exist")
+        if job.candidate_review_mode != "automatic":
+            raise CorrectionRuntimeError("only an automatic job authorizes automatically")
+        if job.state not in {
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+        }:
+            return job
+        if job.cancel_requested or job.deadline_expired:
+            # A stop that arrived before the mint wins: nothing is minted for a stopped job.
+            return settle_automatic_exit(
+                self._store,
+                job_id,
+                gate_id="G36",
+                reason_code=AUTOMATIC_NOT_ATTEMPTED,
+                expected_etag=job.etag,
+            )
+        if self._automatic_authorizer is None:
+            return settle_automatic_exit(
+                self._store,
+                job_id,
+                gate_id="G35",
+                reason_code=AUTOMATIC_AUTHORIZER_UNAVAILABLE,
+            )
+        try:
+            scope = self._automatic_authorizer(job)
+        except AutomaticRefusal as refusal:
+            return settle_automatic_exit(
+                self._store, job_id, gate_id=refusal.gate_id, reason_code=refusal.reason_code
+            )
+        except Exception as error:
+            # Only the class is safe to log; exception text can contain paths or payloads.
+            _LOGGER.error(
+                "automatic_authorization_failed",
+                extra={"exception_class": type(error).__name__},
+            )
+            return settle_automatic_exit(
+                self._store,
+                job_id,
+                gate_id="G36",
+                reason_code=AUTOMATIC_AUTHORIZATION_REFUSED,
+            )
+        current = self._store.get_job(job_id)
+        if current is None or current.state.is_terminal:
+            return job if current is None else current
+        if current.cancel_requested or current.deadline_expired:
+            # A stop that arrived during the mint: the unused grant is bounded by the job
+            # deadline and no candidate is queued.
+            return settle_automatic_exit(
+                self._store,
+                job_id,
+                gate_id="G36",
+                reason_code=AUTOMATIC_NOT_ATTEMPTED,
+                expected_etag=current.etag,
+            )
+        try:
+            return self.authorize_registered_candidates(
+                job_id,
+                expected_etag=current.etag,
+                authorization_id=scope.authorization_ids[0],
+                automatic_scope=scope,
+            )
+        except (CorrectionRuntimeError, CorrectionJobConflictError):
+            latest = self._store.get_job(job_id)
+            if latest is None or latest.state.is_terminal:
+                return current if latest is None else latest
+            return settle_automatic_exit(
+                self._store,
+                job_id,
+                gate_id="G36",
+                reason_code=AUTOMATIC_AUTHORIZATION_REFUSED,
+            )
+
+    def settle_resting_automatic(self, job: DurableCorrectionJob) -> DurableCorrectionJob:
+        """Move an automatic job found resting at a review pause to its automatic outcome."""
+
+        if job.candidate_review_mode != "automatic":
+            return job
+        if job.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW:
+            return settle_automatic_exit(
+                self._store,
+                job.job_id,
+                gate_id="G26",
+                reason_code=job.reason_code or "candidate_review_required",
+            )
+        return self.authorize_automatically(job.job_id)
+
+    def settle_recovered_automatic(self, job: DurableCorrectionJob) -> DurableCorrectionJob:
+        """Restart recovery of an automatic job: never re-dispatch, never rest for review."""
+
+        return settle_automatic_exit(
+            self._store,
+            job.job_id,
+            gate_id="G08",
+            reason_code="restart_after_ambiguous_work",
         )
 
     async def run_candidates(
@@ -1307,12 +1482,20 @@ class DurableCorrectionRuntime:
                         reason_code="cancellation_acknowledged",
                     )
                 elif current.state is CorrectionJobState.CANDIDATE_RUNNING:
-                    self._store.transition(
-                        job_id,
-                        CorrectionJobState.NEEDS_REVIEW,
-                        expected_etag=current.etag,
-                        reason_code="candidate_outcome_ambiguous",
-                    )
+                    if current.candidate_review_mode == "automatic":
+                        settle_automatic_exit(
+                            self._store,
+                            job_id,
+                            gate_id="G07",
+                            reason_code="candidate_outcome_ambiguous",
+                        )
+                    else:
+                        self._store.transition(
+                            job_id,
+                            CorrectionJobState.NEEDS_REVIEW,
+                            expected_etag=current.etag,
+                            reason_code="candidate_outcome_ambiguous",
+                        )
             raise
         except Exception as error:
             # Only the class is safe to log; exception text can contain credentials or paths.
@@ -1329,6 +1512,19 @@ class DurableCorrectionRuntime:
                     CorrectionJobState.CANCELLED,
                     expected_etag=current.etag,
                     reason_code="cancellation_acknowledged",
+                )
+            if current.candidate_review_mode == "automatic":
+                # An exception after dispatch is ambiguous: never retried, best candidate
+                # returned as unverified, else a precise terminal reason.
+                return settle_automatic_exit(
+                    self._store,
+                    job_id,
+                    gate_id="G07",
+                    reason_code=(
+                        "candidate_outcome_ambiguous"
+                        if current.state is CorrectionJobState.CANDIDATE_RUNNING
+                        else "candidate_coordination_failed"
+                    ),
                 )
             target = (
                 CorrectionJobState.NEEDS_REVIEW
@@ -1437,6 +1633,17 @@ class DurableCorrectionRuntime:
         """Persist an ambiguous stop when request-owned cleanup itself fails."""
 
         current = self._store.get_job(job_id)
+        if current is not None and current.candidate_review_mode == "automatic":
+            return (
+                current
+                if current.state.is_terminal
+                else settle_automatic_exit(
+                    self._store,
+                    job_id,
+                    gate_id="G06",
+                    reason_code="cancellation_cleanup_failed",
+                )
+            )
         if current is None or current.state.is_terminal or current.state.is_review_pause:
             return current
         return self._store.transition(
@@ -1450,7 +1657,12 @@ class DurableCorrectionRuntime:
         """Map an unexpected task failure to a durable fail-closed state."""
 
         current = self._store.get_job(job_id)
-        if current is None or current.state.is_terminal or current.state.is_review_pause:
+        automatic = current is not None and current.candidate_review_mode == "automatic"
+        if (
+            current is None
+            or current.state.is_terminal
+            or (current.state.is_review_pause and not automatic)
+        ):
             return current
         if current.cancel_requested:
             return self._store.transition(
@@ -1463,6 +1675,15 @@ class DurableCorrectionRuntime:
             CorrectionJobState.PLANNING,
             CorrectionJobState.CANDIDATE_RUNNING,
         }
+        if automatic:
+            return settle_automatic_exit(
+                self._store,
+                job_id,
+                gate_id="G05",
+                reason_code=(
+                    "background_outcome_ambiguous" if ambiguous else "background_task_failed"
+                ),
+            )
         return self._store.transition(
             job_id,
             CorrectionJobState.NEEDS_REVIEW if ambiguous else CorrectionJobState.FAILED,
@@ -1497,6 +1718,13 @@ class DurableCorrectionRuntime:
         self,
         current: DurableCorrectionJob,
     ) -> DurableCorrectionJob:
+        if current.candidate_review_mode == "automatic":
+            return settle_automatic_exit(
+                self._store,
+                current.job_id,
+                gate_id="G04",
+                reason_code="planning_outcome_ambiguous",
+            )
         return self._store.transition(
             current.job_id,
             CorrectionJobState.NEEDS_REVIEW,

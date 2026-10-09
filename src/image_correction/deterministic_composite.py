@@ -221,6 +221,8 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
 # R-182): the coordinator skips such a route, the operator never authorizes it and the
 # ``_may_advance`` backstop admits the same codes only for a result without editor output.
 PIXEL_EXACT_UNSUPPORTED = "pixel_exact_unsupported"
+# Protocol-bound terminal reason of a chain no configured route can serve.
+CANDIDATE_ROUTE_UNSUPPORTED = "candidate_route_unsupported"
 ROUTE_ELIGIBILITY_REFUSALS = frozenset({PIXEL_EXACT_UNSUPPORTED})
 
 
@@ -1283,6 +1285,7 @@ def verify_composite_outcome(
 
 
 __all__ = [
+    "CANDIDATE_ROUTE_UNSUPPORTED",
     "COMPOSITE_PRECALL_REFUSALS",
     "COMPOSITE_PROVENANCE_SCHEMA",
     "MAX_INNER_FEATHER_PX",

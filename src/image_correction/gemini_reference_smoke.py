@@ -186,6 +186,8 @@ IMPLEMENTATION_FILES = (
     "__init__.py",
     "audit_plan.py",
     "audit_service.py",
+    # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
+    "automatic_review.py",
     # R3-A3: correction-side automatic reference retrieval.
     "admitted_threads.py",
     "auto_reference_access.py",
@@ -307,6 +309,7 @@ IMPLEMENTATION_FILES = (
     "qwen21_component_mapping.py",
     "qwen21_editor.py",
     "qwen21_qualification.py",
+    "prompt_enhancement.py",
     "qwen_client.py",
     "qwen_embedding_artifacts.py",
     "qwen_embedding_backend.py",
@@ -364,6 +367,7 @@ IMPLEMENTATION_FILES = (
     "vlm_identity.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    "vlm_selection.py",
     "json_depth.py",
     # R3 Claude: retain the complete project import closure.
     "claude_audit.py",

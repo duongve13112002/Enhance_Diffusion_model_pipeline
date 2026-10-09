@@ -12,6 +12,7 @@ import copy
 import os
 import re
 import ssl
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -546,15 +547,20 @@ def test_client_factories_resolve_the_bundle_inside_their_project_root(
     payload["vision"]["tls_ca_bundle_file"] = world.ca_a
     payload["segmentation"]["tls_ca_bundle_file"] = world.ca_a
     settings = RuntimeSettings.model_validate(payload)
-    resolved = SimpleNamespace(settings=settings, project_paths=world.paths)
+    # Role resolution needs a real resolved object (it snapshots the source config).
+    resolved = replace(
+        load_runtime_settings(CORRECTION_EXAMPLE, project_root),
+        settings=settings,
+        project_paths=world.paths,
+    )
     sam = sam3_client_config_from_settings(resolved, authorization_value="Bearer dummy")
     assert sam.tls_ca_bundle == (world.root / world.ca_a).resolve()
     assert "custom_ca=True" in repr(sam)
-    vision = qwen_client_config_from_settings(resolved, stage="base")  # type: ignore[arg-type]
+    vision = qwen_client_config_from_settings(resolved, stage="base")
     assert vision.tls_ca_bundle == (world.root / world.ca_a).resolve()
     # A managed replica override is loopback HTTP and never inherits the bundle.
     replica = qwen_client_config_from_settings(
-        resolved,  # type: ignore[arg-type]
+        resolved,
         stage="base",
         base_url="http://127.0.0.1:8080/v1",
     )

@@ -608,6 +608,28 @@ def test_production_facts_preserve_the_configured_candidate_window(
     assert facts.dispatch_timeout_seconds == 1420.0
 
 
+def test_production_facts_bind_the_descriptor_model_id_not_the_wire_alias(
+    wp8_root: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import correction_production
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.vlm_selection import configured_planner_identity
+
+    run = prepare(wp8_root)
+    raw = load_runtime_settings(ROUTE_PROFILES[SDXL], wp8_root).settings.model_dump(mode="python")
+    raw["vision"]["model_alias"] = "transport-alias"
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), wp8_root)
+    monkeypatch.setattr(
+        correction_production,
+        "_load_route_capabilities",
+        lambda *_args: SimpleNamespace(capability_id="labelled-capability-double"),
+    )
+    facts = production_route_facts(resolved, run.settings.route(SDXL))
+    assert facts.qwen_model_id == configured_planner_identity(resolved)[1]
+    assert facts.qwen_model_id == "qwen35-2b"
+
+
 def test_production_context_passes_the_configured_resource_probe_timeout(
     wp8_root: Path,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

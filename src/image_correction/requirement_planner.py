@@ -869,6 +869,32 @@ def render_requirement_planner_prompt(
 ) -> RenderedPlannerPrompt:
     """Serialize untrusted prompt segments only as JSON data."""
 
+    return render_requirement_planner_prompt_for_envelopes(
+        invocation.original_prompt,
+        invocation.enhanced_prompt,
+        source_image=invocation.source_image if include_source_image else None,
+        attempt=attempt,
+        previous_content=previous_content,
+        feedback=feedback,
+        schema_error_codes=schema_error_codes,
+        max_atomic_excerpt_units=max_atomic_excerpt_units,
+    )
+
+
+def render_requirement_planner_prompt_for_envelopes(
+    original_prompt: PromptEnvelope,
+    enhanced_prompt: PromptEnvelope | None,
+    *,
+    source_image: PlannerImage | None,
+    attempt: PlannerAttemptKind,
+    previous_content: str | None,
+    feedback: tuple[PlannerIssue, ...] = (),
+    schema_error_codes: tuple[PlannerSchemaCode, ...] = (),
+    max_atomic_excerpt_units: int,
+) -> RenderedPlannerPrompt:
+    """Render the planner prompt for prompt envelopes; the image is optional context."""
+
+    include_source_image = source_image is not None
     if attempt is PlannerAttemptKind.NORMAL and previous_content is not None:
         raise ValueError("normal planning must not receive previous output")
     if attempt is PlannerAttemptKind.REPAIR and previous_content is None:
@@ -880,7 +906,7 @@ def render_requirement_planner_prompt(
     ):
         raise ValueError("planner schema feedback requires bounded fixed labels")
     segments = untyped_planner_segments(
-        invocation.original_prompt, max_atomic_excerpt_units=max_atomic_excerpt_units
+        original_prompt, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
     if not segments:
         raise ValueError("the planner requires at least one untyped prompt segment")
@@ -896,8 +922,8 @@ def render_requirement_planner_prompt(
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,
-        "original_prompt_format": invocation.original_prompt.declared_format.value,
-        "original_prompt_sha256": invocation.original_prompt.sha256,
+        "original_prompt_format": original_prompt.declared_format.value,
+        "original_prompt_sha256": original_prompt.sha256,
         "segments": [
             {
                 "segment": item.index,
@@ -907,20 +933,20 @@ def render_requirement_planner_prompt(
             for item in segments
         ],
         "enhanced_prompt_context": (
-            None if invocation.enhanced_prompt is None else invocation.enhanced_prompt.raw_content
+            None if enhanced_prompt is None else enhanced_prompt.raw_content
         ),
         "enhanced_prompt_is_authoritative": False,
         "output_schema": schema,
         "output_schema_revision": PLANNER_WIRE_SCHEMA_REVISION,
         "output_schema_sha256": requirement_planner_wire_schema_sha256(schema),
     }
-    if include_source_image:
+    if source_image is not None:
         payload["source_image"] = {
-            "label": invocation.source_image.label,
-            "image_id": invocation.source_image.image_id,
-            "sha256": invocation.source_image.sha256,
-            "width": invocation.source_image.width,
-            "height": invocation.source_image.height,
+            "label": source_image.label,
+            "image_id": source_image.image_id,
+            "sha256": source_image.sha256,
+            "width": source_image.width,
+            "height": source_image.height,
         }
     if previous_content is not None:
         payload["previous_output_as_untrusted_json_string"] = previous_content

@@ -62,8 +62,15 @@ def _label(value: str) -> str:
 def _no_gemini(payload: dict[str, Any]) -> None:
     planner = payload.get("requirement_planner")
     diagnostic = payload.get("vlm_diagnostic")
-    if not isinstance(planner, dict) or planner.get("qwen_provider") != "configured_vision":
-        raise RunnerError("Qwen planner must use configured vision")
+    vlm = payload.get("vlm")
+    roles = vlm.get("roles") if isinstance(vlm, dict) else None
+    if (
+        not isinstance(planner, dict)
+        or not isinstance(roles, dict)
+        or planner.get("provider") is None
+        or planner.get("provider") != roles.get("planner")
+    ):
+        raise RunnerError("Qwen planner must use the configured vlm.roles.planner")
     if planner.get("gemini_fallback", {}).get("enabled") is not False:
         raise RunnerError("Gemini planner fallback must be disabled")
     if isinstance(diagnostic, dict) and diagnostic.get("enabled"):

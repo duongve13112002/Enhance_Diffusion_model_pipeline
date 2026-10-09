@@ -118,7 +118,7 @@ requirement_planner:
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null
   enabled: true
-  qwen_provider: configured_vision
+  provider: qwen-requirement-planner
   max_concurrent_requests: 2
   max_queue_depth: 16
   request_timeout_seconds: 180.0
@@ -408,12 +408,20 @@ correction:
     recovery_policy: pause_incomplete
   review:
     placement_editor_seed: null
-    # User decision 114 / D6: a local override may set mode: automatic for this
-    # production-eligible deterministic_composite route. Completion additionally
-    # requires bound source/mask/raw/final artifacts, explicit zero-outside decoded
-    # verification, final-bound automated checks and persisted composite provenance.
-    # Missing evidence pauses with composite_evidence_unbound; qualification stays required.
-    mode: policy_selectable
+    # Fully automatic mode (R-070/R-071; decisions 199d, 202a): no job waits for a
+    # human. An unverifiable result ends completed_unverified with reasons, never
+    # as a pass; a gate without a candidate ends failed with a gate-specific reason.
+    # always_review and policy_selectable stay available as explicit overrides.
+    mode: automatic
+    # deployment_attests_no_masks (user decision 215, R-192): the deployment owner
+    # asserts that this deployment has no protected-region masks to supply; the
+    # declaration and the config hash are recorded in every automatic job's grant.
+    # refuse: the runtime never attests that no protected regions exist, so the
+    # automatic mint fails closed (automatic_protected_evidence_unattested).
+    automatic_protected_evidence: deployment_attests_no_masks
+    # completed_unverified_only: global edits never auto-pass.
+    # structure_verified: needs a qualified, calibrated structural metric set.
+    automatic_global_pass: completed_unverified_only
   candidate_policy:
     mode: ordered
     ordered_service_ids:
@@ -498,3 +506,35 @@ correction:
     # END knowledge client example
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
+
+vlm:
+  providers:
+    qwen-requirement-planner:
+      provider_id: qwen-requirement-planner
+      family: qwen3.5
+      variant: 2b
+      task: vision_chat
+      format: gguf
+      quantization: UD-Q2_K_XL
+      model_id: qwen35-2b
+      artifact_repository: unsloth/Qwen3.5-2B-GGUF
+      artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
+      artifact_hashes:
+        checkpoint: dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb
+        projector: 7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7
+      runtime: llama_cpp
+      runtime_revision: 91f6a6cf361385700bbe15981f0f39909df77498
+      endpoint_mode: external
+      connection: vision
+  roles:
+    planner: qwen-requirement-planner
+    prompt_enhancer: qwen-requirement-planner
+  connections: {}
+  enhancement:
+    mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off
+    verify_caller_supplied: false
+    calls_per_request: 1
+    verification_calls_per_request: 1
+    call_timeout_seconds: 30.0
+    timeout_seconds: 60.0
+    max_output_tokens: 2048

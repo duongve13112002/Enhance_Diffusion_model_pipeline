@@ -43,7 +43,11 @@ from image_correction.correction_review_operator import (
     register_human_reviewed_plan,
 )
 from image_correction.paths import ProjectPaths
-from image_correction.qwen_client import LocalImageAttachment, QwenClient
+from image_correction.qwen_client import (
+    LocalImageAttachment,
+    QwenClient,
+    qwen_client_config_from_settings,
+)
 from image_correction.references import BindingDecision
 from image_correction.requirement_ledger import build_structured_requirement_ledger
 from image_correction.reviewed_authorizations import (
@@ -60,7 +64,6 @@ from image_correction.support_assembly import (
     policy_sha256,
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
-from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.conftest import _project_tmp_scope, _remove_project_tmp
 
 
@@ -138,6 +141,12 @@ def _resolved(project_root: Path):
     # Operator review is exercised on the SDXL route; dev.yaml orders FLUX first (R2 WP3).
     payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["sdxl-images-edit"]
     payload["vision"]["model_alias"] = "qwen-operator-test"
+    # These tests exercise the person-reviewed operator path (reviewed forks, plan
+    # registration); the committed dev profile is automatic, which refuses reviewed forks.
+    review = payload["correction"]["review"]
+    review["mode"] = "always_review"
+    review.pop("automatic_protected_evidence", None)
+    review.pop("automatic_global_pass", None)
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
 
 
@@ -173,10 +182,7 @@ def _test_qwen_auditor(
     def client_context() -> QwenClient:
         return QwenClient(
             project_root=project_root,
-            config=QwenClientConfig(
-                base_url="http://127.0.0.1:8080/v1",
-                expected_model="qwen-operator-test",
-            ),
+            config=qwen_client_config_from_settings(_resolved(project_root), stage="audit"),
             transport=FakeTransport(),
         )
 

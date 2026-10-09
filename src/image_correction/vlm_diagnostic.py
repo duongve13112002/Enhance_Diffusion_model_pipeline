@@ -1158,7 +1158,7 @@ class GeminiDiagnosticStageClient:
         if not isinstance(request, VlmStageRequest):
             raise TypeError("request must be a VlmStageRequest")
         case_id = _require_identifier(case_id, "case_id")
-        if self._settings.stage_providers.provider_for(request.stage_role) != "gemini_diagnostic":
+        if self._settings.stage_routes.provider_for(request.stage_role) != "gemini_diagnostic":
             raise DiagnosticRoutingError(
                 f"stage {request.stage_role} is not routed to the Gemini diagnostic"
             )
@@ -1905,7 +1905,7 @@ def plan_diagnostic(
                     status, reason = "not_run", "no_verification_candidate"
                 else:
                     reason = "contingent_on_a_complete_ledger"
-            routed = settings.stage_providers.provider_for(stage) == "gemini_diagnostic"
+            routed = settings.stage_routes.provider_for(stage) == "gemini_diagnostic"
             stages.append(
                 PlannedStage(
                     case_id=case.case_id,
