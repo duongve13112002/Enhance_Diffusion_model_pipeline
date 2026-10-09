@@ -204,3 +204,11 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
 | R-188 | Prompt enhancement mode is a validated configuration value: `off`, `caller_supplied` or `vlm`; committed profiles keep it off. The configuration chooses; a request cannot change the mode, and a request that sends an enhanced prompt when the mode is not `caller_supplied` is refused with a precise reason (never silently ignored). In `vlm` mode R-187 applies. In `caller_supplied` mode the request carries the plain prompt and the enhanced prompt; by default the enhanced prompt is trusted as is, and a configuration option (default: trust) can require the R-187 ledger-match verification instead. Evidence records the mode, the origin and both prompt hashes; verifiers always judge against the plain prompt's ledger. | 212 | planned (VLM-SELECT a2) | R3-VLM-SELECT |
+
+## Decision 214 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-189 | In automatic mode the runtime issues the per-job route authorization itself through the validated record path (actor automatic), only for configured production-eligible routes and their declared capabilities, expiring no later than the job deadline and bound to job, plan, source and configuration hashes; it never covers what an operator could not grant under the same policy and never mints relation, plural, placement, final-count or protected-evidence attestations. | 214 (D-A1) | in-progress | R3-AUTO-MODE |
+| R-190 | In automatic mode a human gate that fires before any candidate exists ends in an existing terminal non-success state with a gate-specific reason code; never `completed_unverified`, never passed, never waiting. | 214 (D-A2) | in-progress | R3-AUTO-MODE |
+| R-191 | The canonical Qwen VLM model id is `qwen35-2b` (wire alias, manifest destination, stored evidence), from one identity source for every consumer; stored `qwen35-2b` evidence stays valid. | 214 (D-V1) | in-progress | R3-VLM-SELECT |
