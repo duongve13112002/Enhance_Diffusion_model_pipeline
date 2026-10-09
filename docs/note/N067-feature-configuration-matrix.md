@@ -30,7 +30,7 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 | # | Feature | Class | Key path(s) | Default (where) | Status | Evidence |
 |---|---|---|---|---|---|---|
 | 1.1 | Requirement planner present and enabled | required-invariant | `requirement_planner.enabled` | `Literal[True]`; block itself may be null for profiles without Qwen | main | C:3310, R:15 |
-| 1.2 | Planner provider is the configured Qwen | required-invariant | `requirement_planner.qwen_provider` | `Literal["configured_vision"]` | main | C:3311 |
+| 1.2 | Planner provider is the configured planner role | required-invariant | `requirement_planner.provider` | `str`, must equal `vlm.roles.planner` (R3-VLM-SELECT) | main | `config.py` `RequirementPlannerSettings` |
 | 1.3 | Planner admission and timeouts | mandatory-config | `requirement_planner.{max_concurrent_requests,max_queue_depth,request_timeout_seconds,cleanup_timeout_seconds,max_response_bytes}` | YAML 2 / 16 / 180 s / 25 s / 1 MiB (D:1139-1143); src defaults equal (C:3312-3316), inert | main | C:3335-3337, D:1136-1143 |
 | 1.4 | Coverage and audit protocol | mandatory-config | `requirement_planner.{include_source_image,max_atomic_excerpt_units,min_blocking_uncovered_run_units,max_uncovered_unit_fraction,audit_protocol}` | false / 4 / 1 / 0.34 / `observation_first_v1` (D:1144-1148); no src default | main | C:3318-3324, R:46 |
 | 1.5 | VLM identity: Qwen3.5-2B GGUF UD-Q2_K_XL + mmproj-F16, llama.cpp b10883 | mandatory-config | `vision.{model_alias,quantization_variant,artifact_*,gguf_*,mmproj_*,runtime_*}` | pinned in YAML (D:29-54); src defaults repeat them but `vision` must declare all keys except `weight_quantization` | main | C:850-851, C:85, D:20-54 |
