@@ -66,6 +66,7 @@ from image_correction.vlm_runtime import (
     runtime_adapter,
 )
 from image_correction.vlm_selection import (
+    VERIFICATION_STAGE,
     role_call_identity,
     role_settings,
     validate_role_call_identity,
@@ -1334,7 +1335,12 @@ def qwen_client_config_from_settings(
         else None
     )
     return QwenClientConfig(
-        call_identity_json=json.dumps(role_call_identity(resolved, stage), sort_keys=True),
+        # The verification stage has no role descriptor, so it records no role identity.
+        call_identity_json=(
+            None
+            if stage == VERIFICATION_STAGE
+            else json.dumps(role_call_identity(resolved, stage), sort_keys=True)
+        ),
         tls_ca_bundle=ca_bundle,
         base_url=vision.base_url if base_url is None else base_url,
         expected_model=vision.model_alias,
@@ -1350,7 +1356,7 @@ def qwen_client_config_from_settings(
             else vision.request_parameters(stage)
         ),
         timeout_seconds=(
-            resolved.settings.vlm.enhancement.timeout_seconds
+            resolved.settings.vlm.enhancement.call_timeout_seconds
             if stage == "prompt_enhancer" and resolved.settings.vlm is not None
             else vision.request_timeout_seconds
         ),
@@ -1682,10 +1688,15 @@ def managed_qwen_client_pool_from_settings(
     *,
     pool: QwenSupervisorPool | None = None,
     client_context_builder: ManagedClientContextBuilder | None = None,
+    stage: VlmStageRole = "planner",
 ) -> ManagedQwenClientPool:
-    """Build a reusable managed client pool without starting a model process."""
+    """Build a reusable managed client pool without starting a model process.
 
-    resolved = role_settings(resolved, "planner")
+    The pool is bound to the connection that ``stage`` selects, so the verification
+    stage never leases a planner-only connection.
+    """
+
+    resolved = role_settings(resolved, stage)
     return ManagedQwenClientPool(
         resolved,
         pool=pool,

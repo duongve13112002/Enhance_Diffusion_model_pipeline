@@ -156,7 +156,7 @@ vlm:
       task: vision_chat
       format: gguf
       quantization: UD-Q2_K_XL
-      model_id: qwen3.5-2b
+      model_id: qwen35-2b
       artifact_repository: unsloth/Qwen3.5-2B-GGUF
       artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
       artifact_hashes:
@@ -168,11 +168,13 @@ vlm:
       connection: vision
   roles:
     planner: qwen-requirement-planner
-    verifier: qwen-requirement-planner
     prompt_enhancer: qwen-requirement-planner
   connections: {}
   enhancement:
-    enabled: false
+    mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off
+    verify_caller_supplied: false
     calls_per_request: 1
-    timeout_seconds: 30.0
-    max_output_tokens: 512
+    verification_calls_per_request: 1
+    call_timeout_seconds: 30.0
+    timeout_seconds: 60.0
+    max_output_tokens: 2048

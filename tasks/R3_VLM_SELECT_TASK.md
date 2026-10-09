@@ -196,3 +196,128 @@ Candidate bytes: [candidate-files.json](../.tmp/r3-vlm-select/reports/candidate-
 | Residuals / acceptance boundary | Existing test-tree mypy failure (358 vs base359), inherited invalid external-SGLang profile, no arbitrary-rewrite proof/client tokenizer/live quality or remote attestation. PM owns two independent reviews and release decision. |
 
 Documentation outside this task is intentionally deferred to PM acceptance per the brief; no claim that setup docs have already been migrated. No committed H200 value or evaluation-only Haiku role was changed.
+
+
+---
+
+# R3-VLM-SELECT a2
+
+Implementer: Claude Sonnet 5.5 (`sonnet-implementer-high`). Base: merge `aca96f8` (a1 + accepted integration head). Changes are uncommitted in this worktree. Brief: `.tmp/codex-prompts/r3-vlm-select-a2-sonnet.md`. Decisions: 210b, 211, 212, 214 (D-V1: canonical model id `qwen35-2b`).
+
+## Four labels
+
+- **Current status:** Step 0 (merge) and Step 1 (findings 1-11, R-187, R-188, `roles.verifier` removal) are implemented and self-reviewed; uncommitted. Ready for two fresh high-risk reviews (Opus + Gemini).
+- **What was already done:** the fix table, tests, ten killed mutants and nine recomputed golden digests below; the 21 committed profiles keep `vlm.enhancement.mode: "off"`.
+- **What the next agent must do:** review the delta only (table below). PM at acceptance: update `docs/note/N067-feature-configuration-matrix.md:33` (still says `requirement_planner.qwen_provider`), the R-184 row of `tasks/REQUIREMENTS.md` (still says `enabled: false`; the key is now `mode`), `docs/`, `implementation-notes.md`; decide the "PM decision pending" items.
+- **What must not be repeated:** no full suite in the worktree; no legacy-key mapping; no `verification.provider_id/model_id`; do not recompute the golden pins unless a profile or schema changes again; do not re-fix the inherited failures listed under "Inherited".
+
+## User requirements (quoted from `tasks/REQUIREMENTS.md`; `.tmp/pm-input/REQUIREMENTS.md` does not exist, so the tracked register was read)
+
+- **R-184 (210b):** "Prompt enhancement (186): `enabled: false` in committed profiles; on failure use the plain prompt and record the cause; its own call budget (default 1, no repair); legacy keys refused with a migration message; an enhanced prompt is used only when existing validators prove the original requirements are preserved, with no extra model call; `draft_rater` out of scope."
+- **R-187 (211):** "Amends R-184: prompt enhancement may make one extra VLM verification call that extracts a requirement ledger from the enhanced prompt with the existing ledger contract; the enhanced prompt is used only when that ledger is trusted and matches the original ledger on every requirement (objects, counts, attributes, identity, relations, negation, global context; raw spans excluded); any mismatch, invalid output, timeout or budget exhaustion falls back to the plain prompt with the cause recorded. Rewrite plus verification draw on the enhancement budget, with no repair call; enhancement stays `enabled: false` in committed profiles; verifiers keep judging against the original prompt's ledger."
+- **R-188 (212):** "Prompt enhancement mode is a validated configuration value: `off`, `caller_supplied` or `vlm`; committed profiles keep it off. The configuration chooses; a request cannot change the mode, and a request that sends an enhanced prompt when the mode is not `caller_supplied` is refused with a precise reason (never silently ignored). In `vlm` mode R-187 applies. In `caller_supplied` mode the request carries the plain prompt and the enhanced prompt; by default the enhanced prompt is trusted as is, and a configuration option (default: trust) can require the R-187 ledger-match verification instead. Evidence records the mode, the origin and both prompt hashes; verifiers always judge against the plain prompt's ledger."
+
+## Fix table (class fix and sibling sweep)
+
+| # | Finding / bug class | Fix | Sibling sweep and proof |
+|---|---|---|---|
+| F1 + D-V1 | Several model-identity sources (descriptor id, wire alias, dotted literal); class: duplicated identity authority | `APPROVED_QWEN_MODEL_ID = "qwen35-2b"` in `model_artifacts.py`, derived from the artifact manifest; `configured_planner_identity(resolved)[1]` (descriptor id) is the only source; `is_configured_planner_model` accepts descriptor id or alias but recording always uses the descriptor id; the 21 profiles use `qwen35-2b` | Consumers swept: planner, audit, placement proposal, `wp8_live_process` facts, reviewed ledger, enhancer lineage. Tests: `test_vlm_selection_a2` (manifest id, one source with default and wire alias, placement binding, stored `qwen35-2b` evidence accepted and `qwen3.5-2b` refused), `test_wp8_live_process` (alias `transport-alias` never recorded). Reviewed-ledger fixtures moved to a `QWEN_MODEL_ID` constant (alias is transport only) |
+| F2 | Renamed keys not migrated in scripts/tests/docs; class: rename without consumer sweep | `scripts/wp9_gemini_diagnostic.py` (`stage_routes`, 3 sites), `scripts/wp13_qwen_live.py` (`_no_gemini` checks `requirement_planner.provider == vlm.roles.planner`), `configs/README.md`, `test_wp13_qwen_live.py`, `test_wp9_diagnostic_script.py` | Sweep over src/scripts/tests/configs/docs for `stage_providers`, `qwen_provider`, `enhancement.enabled`, `roles.verifier`, `ledger_cache_key`, `preserved_prompt`, `APPROVED_QWEN_VLM_MODEL_ID`, `enhancement_origin_unverified`, dotted model id: remaining hits are refusal messages with tests, archived task files, `qwen_provider` kwargs of the unrelated reviewed-ledger API, arbitrary non-config fixtures `planner_model_id="qwen3.5-2b"`, and `docs/note/N067:33` (docs deferred) |
+| F3 | Service key and loopback destinations checked for primary connections only; class: partial coverage of a collection | `RuntimeSettings.validate_outbound_service_key_files` and `_loopback_outbound_destinations` iterate every `vlm.connections` entry; key ownership is per `(scheme, host, port)` listener; inbound key per connection | `test_connection_cannot_share_a_key_with_another_listener`, `test_connection_inbound_key_is_owned_per_connection`, `test_external_connections_join_the_loopback_destination_inventory`; mutant F |
+| F4 | Enhancement deadline and cleanup budgets unrelated; class: cross-field relation unchecked | `timeout_seconds >= (calls + verification calls) * call_timeout_seconds`; enhancer cleanup reserve must stay below the planner `cleanup_timeout_seconds` (`enhancer_cleanup_budget_insufficient`); the lease window leaves the cleanup reserve | `test_enhancement_deadline_must_cover_every_call`, `test_enhancer_cleanup_reserve_must_fit_the_planner_cleanup_budget` (25/5 ready; 25/25 and 25/40 refused), `test_the_window_covers_both_calls_and_reserves_cleanup`; mutant I |
+| F5 | `requirement_planner.provider != vlm.roles.planner` refusal had no tracked test | Test added | `test_requirement_planner_provider_must_match_the_planner_role`; mutant C (reviewer's C) |
+| verifier | `vlm.roles.verifier` and `STAGE_TO_ROLE["verification"]` | Removed; verification stays a pass-through to the primary vision connection with no descriptor and `call_identity_json=None`; `role_call_identity("verification")` raises `verifier_identity_not_owned_by_role_selection`; no `verification.provider_id/model_id` added; a profile with `roles.verifier` is refused with a migration message at role selection and at load | `test_verification_stage_passes_through_the_primary_connection`, `test_verification_pool_stage_selects_the_primary_connection`, `test_role_selection_refuses_a_verifier_with_the_migration_message`, `test_load_refuses_legacy_verifier_role_and_enabled_flag`; mutant J; `test_visual_composition` external factory now asserts the verifier is not role-selected |
+| R-188 | Enhanced prompt silently dropped or accepted in any mode | Modes `off`/`caller_supplied`/`vlm` (`vlm.enhancement.mode`, strict string; legacy `enabled` refused; non-string mode refused with a quoting hint because unquoted YAML `off` is boolean false); the request cannot set the mode; an enhanced prompt while mode is not `caller_supplied` is refused before admission (`enhanced_prompt_refused_mode_off` / `_mode_vlm`, no slot consumed); evidence records mode, origin and both prompt hashes; verifiers judge the plain ledger | `test_prompt_enhancement_modes` (modes, request cannot change mode, refusals before admission, both hashes), `test_image_generation` (both enhanced-prompt tests now expect the refusal, `sent == []`), `test_unquoted_off_in_yaml_loads_as_a_boolean_and_is_refused`; mutant D |
+| R-187 | Rewrite accepted on structural checks only | `PromptEnhancer.enhance`: one rewrite call plus, for natural language, one ledger-extraction call (planner prompt, `RequirementPlannerPayload`, `ledger_from_planner_payload`) inside one lease and one window; no repair; strict comparison `ledger_mismatch` (both ledgers complete and trusted; COUNT/NEGATIVE multisets, all `(kind, NFKC-casefolded value)` multisets, binding structure, script set); every mismatch, invalid or untrusted ledger, rejected call, timeout, lease failure or cancellation falls back to the plain prompt with the cause and both ledger hashes; an identical rewrite needs no ledger call; tags-format originals use the trusted structured ledger without a model call | `test_prompt_enhancement_modes` (modes, four drift classes, partial and untrusted ledgers, no repair, shared deadline, cancellation) plus a Hypothesis property (`test_property_value_changes_are_never_equivalent`); mutants A, E |
+| Gemini P3 | Mode `vlm`/`caller_supplied` against a managed WeeLLM listener lacking `enhanced_prompt` failed only at runtime | `_require_enhancement_generation_support` at load: reads the qualification evidence (under `runs/`, at most 1 MiB, sha256 match, `strict_generation_json`) and requires `enhanced_prompt` in `supported_fields`; managed_weellm with `request.mode != "disabled"` only | `test_enhancement_mode_requires_enhanced_prompt_in_the_qualification`, `..._is_accepted_when_the_qualification_lists_it`, `test_generation_gate_refuses_changed_unreadable_or_unqualified_evidence`; mutant H |
+| P3 notes | (a) no test for `response_model == expected_model`; (b) enhancer prompt unregistered; (c) `runtime_revision` missing from `_qwen_descriptor`; (d) `generate()` validated after admission; (e) `ledger_cache_key` unused | (a) `test_model_mismatch_response_carries_no_model_identity` (mutant B = reviewer's B); (b) `prompts/vlm/prompt-enhancer.md`, id `PROMPT_ENHANCER_V06`, revision `V06`, sha256 equals the template file hash, `test_enhancer_prompt_is_a_registered_template_with_provenance`; (c) `test_qwen_descriptor_records_the_runtime_revision_of_both_deployments`; (d) `test_refusals_happen_before_admission_and_never_consume_a_slot`; (e) removed with ATK-14 (there is no ledger cache) | greps clean |
+| extra | Inherited a1 fixture breaks fixed because they exercise the changed identity/role contract | `test_wp12_outbound_tls` builds `RuntimeSettings` through `dataclasses.replace` of a loaded profile; `test_qwen_smoke` supplies the dev profile's explicit `vlm` block (vision now requires explicit role descriptors; 7 tests failed at `aca96f8`, now 12 pass) | `test_qwen_smoke` 12 passed |
+
+## Research evidence
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| Canonical model id and manifest identity | `model_artifacts.py` (worktree), decision 214 | raw | One approved id `qwen35-2b`; descriptor `model_id` and wire `model_alias` are separate and both default to it | source-verified |
+| Ledger machinery reuse | `requirement_planner.py`, `requirement_ledger.py`, `vlm_prompts.py` | raw | Tags format is trusted and complete without a model; natural language is `needs_review` and needs the planner ledger call | source-verified |
+| Lease and cleanup budget | `qwen_service.py` `AsyncManagedQwenClientPool.lease`, `PromptEnhancer.from_resolved` | raw | `deadline - work_deadline` must exceed `cleanup_reserve_seconds`; reserve must be below the planner cleanup budget | source-verified |
+| YAML 1.1 `off` | PyYAML in `.venv` via `test_unquoted_off_in_yaml_loads_as_a_boolean_and_is_refused` | experiment | Unquoted `off` loads as `False`; profiles quote the value | experiment |
+| Qualification evidence shape | `config.py` `_require_enhancement_generation_support`, existing generation qualification files | raw | `supported_fields` list gates `enhanced_prompt`; evidence is hash-bound | source-verified |
+| Unicode comparison | `ledger_mismatch` tests with code-point constants | experiment | NFKC + casefold + whitespace collapse; Kelvin sign and full-width Latin differ by script and fall back (conservative) | experiment |
+
+No new external library API was used; no network, download or live model call.
+
+## Configuration audit
+
+Test files: A2 = `tests/unit/test_vlm_selection_a2.py`, M = `tests/unit/test_prompt_enhancement_modes.py`, S = `tests/unit/test_vlm_selection.py`, G = `tests/unit/test_image_generation.py`. All 21 profiles carry the `vlm` block (`mode: "off"`).
+
+| Config path / value | Validation | Example or profile | Override or failure test | Literal class |
+|---|---|---|---|---|
+| `vlm.enhancement.mode` (`off`/`caller_supplied`/`vlm`) | strict string literal; legacy `enabled` and non-string refused | all 21 profiles `"off"` | A2 non-string/unquoted-off/legacy-enabled; M all three modes; G refusals | configurable |
+| `vlm.enhancement.verify_caller_supplied` | StrictBool, requires `caller_supplied` | all profiles `false` | M optional verification, A2 requires-mode | configurable |
+| `vlm.enhancement.calls_per_request`, `verification_calls_per_request` | `ge=1, le=1` | all profiles `1` | S refusal of 0 and 2 (no non-default value exists by design: no repair, R-187) | safety-bound |
+| `vlm.enhancement.call_timeout_seconds`, `timeout_seconds` | positive, ceilings 600/1800, deadline relation | all profiles | S override (17.0/40.0), A2 deadline relation, M exhausted window | configurable |
+| `vlm.enhancement.max_output_tokens` | `1..65536`, applies to rewrite and ledger call | all profiles | S override 256, 8192 | configurable |
+| `vlm.roles.{planner,audit,prompt_enhancer}` | known provider ids; `verifier` refused | all profiles | A2 verifier refusals, S role cases | configurable |
+| `vlm.providers.*.model_id` | descriptor id from manifest | all profiles `qwen35-2b` | A2 one-source tests, S missing/unknown/override | artifact-bound |
+| `vlm.connections.*` keys/hosts/ports | per-listener key ownership, loopback inventory | external example profiles | A2 F3 tests | configurable |
+| Enhancer cleanup reserve (planner `cleanup_timeout_seconds`) | must exceed reserve | dev 25.0 | A2 25/5, 25/25, 25/40 | configurable |
+| `APPROVED_QWEN_MODEL_ID = "qwen35-2b"` | manifest-derived | n/a | A2 manifest test | artifact-bound |
+| `PROMPT_ENHANCER_V06` / `V06` template id and revision, sha256 | registry + file hash | `prompts/vlm/prompt-enhancer.md` | A2 provenance | artifact-bound |
+| `REWRITE_STAGE`, `LEDGER_STAGE` lineage keys; reason codes `enhanced_prompt_refused_mode_*` | named constants | n/a | M lineage | protocol-bound |
+| Qualification evidence cap 1 MiB, `supported_fields` name `enhanced_prompt` | bounded parser | n/a | A2 changed/unreadable evidence | protocol-bound |
+| Test fixtures `QWEN_MODEL_ID`, alias `qwen-operator-test`, `transport-alias` | n/a | tests only | n/a | test-only |
+| Retained defects | none | | | `defect`: none |
+
+## Mutants (copied tree, focused tests, 2 workers; baseline 311 passed)
+
+| Id | Mutation | Focused tests | Result |
+|---|---|---|---|
+| A | `ledger_mismatch` drops the requirement-value comparison | M, S | killed |
+| B | drops `response_model == config.expected_model` (reviewer's B) | A2 mismatch test | killed |
+| C | drops the `requirement_planner.provider` refusal (reviewer's C) | A2 F5 test | killed |
+| D | accepts an enhanced prompt in any mode | M, S, G | killed |
+| E | skips the mismatch result | M | killed |
+| F | drops connection key bindings | A2 F3 test | killed |
+| G | identity from the wire alias | A2 one-source test | killed |
+| H | drops the `enhanced_prompt` qualification check | A2 P3 test | killed |
+| I | drops the deadline relation | A2 deadline test | killed |
+| J | drops the verifier-role load refusal | A2 load test | killed |
+
+No survivors. Script: `.tmp/vlm-a2/mutants.py` (scratch, removed at cleanup).
+
+## Checks
+
+| Check | Result |
+|---|---|
+| `ruff format --check` (28 changed `.py` files + `test_qwen_smoke.py` after one import-order autofix) | `28 files already formatted`; `test_qwen_smoke.py` `1 file already formatted` after `ruff check --fix` |
+| `ruff check` | `All checks passed!` (28 files); `test_qwen_smoke.py` one `I001` fixed |
+| `mypy` on the 13 changed `src` files | `Success: no issues found in 13 source files` |
+| Group 1: a2, modes, selection, golden, image_generation, wp13/wp9 scripts, wp8_live_process, wp12_outbound_tls, visual_composition, reviewed_fork/attempt2/simulation | 696 passed |
+| Group 3: observation_verify, qwen_service, wp12_vlm, golden, all `test_wp9*` and `test_wp10..13*` | 232 passed |
+| `test_qwen_smoke` after the fix | 12 passed |
+| Golden profile digests | nine pins recomputed with the test's own procedure (`runtime_config_sha256(load_runtime_settings(profile, ROOT))`) and replaced in `tests/unit/test_auto_reference_off_golden.py`; gate BASE values unchanged; test passes |
+| Earlier batches (config, diagnostics, noncomposable, reviewed families, qwen, vlm, wp12, b3, visual, flux) | passed except the inherited items below |
+
+Inherited at `aca96f8` (verified by running the same files on a `git archive` copy of HEAD; the failing set in my tree is a subset of the failing set at HEAD, and no test fails only in my tree):
+
+- `test_vlm_diagnostic_config::test_enabled_block_requires_the_vision_profile` ("policy.preservation_mode is required explicitly").
+- `test_qwen_condition_size` (about 40) and the two `test_qwen_prompt_preflight` budget tests, the precision-baseline family (`unsupported_precision_baseline: process does not own this policy`) and a processor-absent family.
+- `test_qwen21_acquisition` (5 plus 2 errors) and `test_qwen21_capacity_one` (1): `ProjectPathError: Required project path does not exist`.
+- mypy errors in `scripts/wp13_qwen_live.py` (also present at HEAD at shifted lines).
+- Profile-smoke refusals by design: sglang qwen-image, `services/vlm*` ("unrelated sections: ['execution']"), unqualified vlm-sglang/vlm-vllm.
+
+## not_run
+
+- Full unit suite (Ubuntu CI is canonical; worktrees do not run it).
+- Windows/Ubuntu manual-dispatch CI; any live GPU, live VLM, WeeLLM or H200 run; quality evaluation of enhancement.
+- Mutant replay beyond the ten above; reviewer-added mutants.
+- `qwen_condition_size`, `qwen21_*`, `prompt_preflight` failures were classified by comparison with HEAD, not diagnosed one by one.
+
+## Residuals and "PM decision pending user review"
+
+- R-187 comparison is stricter than the reviewer's kinds/binding/COUNT+NEGATIVE list: it compares every requirement value, so a paraphrase or an addition falls back to the plain prompt (conservative: the reviewer's list would pass cat to dog).
+- One `max_output_tokens` covers both enhancer calls.
+- Gemini P3 gate scope: managed_weellm with `request.mode != "disabled"`, reading `supported_fields` only; runtime still performs the full check.
+- No production caller passes `original_ledger` or `generator_prompt_budget`, and `original_prompt_format` defaults to natural language; wiring the correction/generation orchestrators is outside this brief.
+- The planner `cleanup_timeout_seconds` is reused as the enhancer cleanup budget.
+- Docs deferred to acceptance: `docs/note/N067-feature-configuration-matrix.md:33`, R-184 text in `tasks/REQUIREMENTS.md`, `configs/README.md` beyond `stage_routes`, `implementation-notes.md`.

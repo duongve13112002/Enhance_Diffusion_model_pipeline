@@ -823,7 +823,8 @@ def test_external_factory_uses_https_client_context_without_managed_pool(
         assert isinstance(actual, ResolvedRuntimeSettings)
         assert actual.settings == resolved.settings
         assert actual.project_paths == resolved.project_paths
-        assert actual.vlm_source_config_json is not None
+        # The verifier is not role-selected: it receives the unmodified resolved settings.
+        assert actual == resolved
         assert stage == "verification"
         opened.append(resolved.settings.vision.base_url)
         return _client_context(

@@ -50,6 +50,9 @@ _WINDOWS_RESERVED_NAMES = {
 }
 
 APPROVED_QWEN_REPOSITORY = "unsloth/Qwen3.5-2B-GGUF"
+# Artifact-bound application identity of the approved Qwen VLM: it is the managed wire
+# alias, the manifest destination directory and the id stored production evidence uses.
+APPROVED_QWEN_MODEL_ID = "qwen35-2b"
 APPROVED_LLAMA_CPP_REPOSITORY = "ggml-org/llama.cpp"
 APPROVED_QWEN_REVISION = "f6d5376be1edb4d416d56da11e5397a961aca8ae"
 APPROVED_LLAMA_CPP_REVISION = "91f6a6cf361385700bbe15981f0f39909df77498"
@@ -498,7 +501,7 @@ def approved_qwen_manifest() -> ArtifactManifest:
         source=ArtifactSource.HUGGING_FACE,
         repository=APPROVED_QWEN_REPOSITORY,
         revision=APPROVED_QWEN_REVISION,
-        destination="models/qwen35-2b",
+        destination=f"models/{APPROVED_QWEN_MODEL_ID}",
         files=(
             ArtifactFile(
                 role=ArtifactRole.MODEL,

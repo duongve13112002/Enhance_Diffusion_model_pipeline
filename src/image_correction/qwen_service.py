@@ -27,6 +27,7 @@ from image_correction.gpu_lease import (
     gpu_lease_manager_from_settings,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID
 from image_correction.paths import ProjectPaths
 
 from .owned_service_events import StartupReason, emit_failure
@@ -51,7 +52,7 @@ class QwenServerConfig:
     reasoning_budget_tokens: int
     host: str = "127.0.0.1"
     port: int = 8080
-    model_alias: str = "qwen35-2b"
+    model_alias: str = APPROVED_QWEN_MODEL_ID
     context_size: int = 16_384
     parallel_slots: int = 2
     gpu_layers: int = 99

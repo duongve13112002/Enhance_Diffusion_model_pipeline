@@ -489,6 +489,7 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
             provider_id=QWEN_PLANNER_PROVIDER_ID,
             provider_kind=PlannerProviderKind.QWEN,
             model_id=descriptor.model_id,
+            runtime_revision=descriptor.runtime_revision,
             deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
             production_eligible=True,
         )
@@ -496,6 +497,7 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
         provider_id=QWEN_PLANNER_PROVIDER_ID,
         provider_kind=PlannerProviderKind.QWEN,
         model_id=descriptor.model_id,
+        runtime_revision=descriptor.runtime_revision,
         deployment_mode=PlannerDeploymentMode.EXTERNAL,
         production_eligible=True,
         endpoint=vision.base_url,

@@ -34,6 +34,7 @@ from .openai_transport_safety import (
     validate_openai_model_identifier,
 )
 from .outbound_tls import client_verify, resolve_ca_bundle, validate_ca_bundle_setting
+from .prompts import PromptFormat
 
 
 class GenerationClientSettings(GenerationModel):
@@ -237,6 +238,32 @@ class AsyncImageGenerationClient:
             )
         return client
 
+    @property
+    def enhancement_mode(self) -> str:
+        """The configured R-188 mode; a request can never change it."""
+
+        return "off" if self._enhancer is None else str(self._enhancer.settings.mode)
+
+    def _validate_before_admission(
+        self, prompt: str, enhanced_prompt: str | None, fields: dict[str, Any]
+    ) -> None:
+        """Refuse an invalid request before it can take a slot or cause a 429."""
+
+        mode = self.enhancement_mode
+        if enhanced_prompt is not None and mode != "caller_supplied":
+            # R-188: never silently ignored; the refusal names the configured mode.
+            raise GenerationError(
+                f"enhanced_prompt_refused_mode_{mode}", 400, param="enhanced_prompt"
+            )
+        raw = {"prompt": prompt, **fields}
+        if enhanced_prompt is not None:
+            raw["enhanced_prompt"] = enhanced_prompt
+        normalize_generation(raw, self._settings.request, request_id="admission-check")
+        if "model" in fields and fields["model"] != self._settings.identity["model"]:
+            raise GenerationError("model_mismatch")
+        if self._settings.request.mode == "disabled":
+            raise GenerationError("generation_disabled", 503)
+
     async def generate(
         self,
         prompt: str,
@@ -244,8 +271,10 @@ class AsyncImageGenerationClient:
         enhanced_prompt: str | None = None,
         original_ledger: Any = None,
         generator_prompt_budget: Any = None,
+        original_prompt_format: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
         **fields: Any,
     ) -> dict[str, Any]:
+        self._validate_before_admission(prompt, enhanced_prompt, fields)
         deadline = asyncio.get_running_loop().time() + self._settings.request_timeout_seconds
         async with self._condition:
             if self._closed:
@@ -261,6 +290,7 @@ class AsyncImageGenerationClient:
                     enhanced_prompt=enhanced_prompt,
                     original_ledger=original_ledger,
                     generator_prompt_budget=generator_prompt_budget,
+                    original_prompt_format=original_prompt_format,
                     deadline=deadline,
                     **fields,
                 )
@@ -278,32 +308,28 @@ class AsyncImageGenerationClient:
         enhanced_prompt: str | None = None,
         original_ledger: Any = None,
         generator_prompt_budget: Any = None,
+        original_prompt_format: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
         deadline: float,
         **fields: Any,
     ) -> dict[str, Any]:
         enhancement_lineage = None
-        if enhanced_prompt is not None:
-            # Only the configured, proof-checked role may produce an enhanced prompt.
-            enhancement_lineage = {
-                "enhancement_status": "fallback",
-                "reason": "enhancement_origin_unverified",
-                "original_prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
-                "candidate_prompt_sha256": hashlib.sha256(enhanced_prompt.encode()).hexdigest(),
-                "enhanced_prompt_sha256": None,
-                "calls": 0,
-            }
-            enhanced_prompt = None
-        elif self._enhancer is not None:
+        if self._enhancer is not None:
+            # The configured mode alone decides; the enhancer records mode, origin and
+            # both prompt hashes, and any failed check leaves the plain prompt.
             enhancement = await self._enhancer.enhance(
                 prompt,
+                supplied=enhanced_prompt,
                 ledger=original_ledger,
                 budget=generator_prompt_budget,
                 generator_identity=self._settings.identity,
                 generator_limit=self._settings.request.max_prompt_tokens,
                 request_id=uuid4().hex,
+                original_format=original_prompt_format,
             )
             enhanced_prompt = enhancement.enhanced_prompt
             enhancement_lineage = enhancement.lineage
+        elif enhanced_prompt is not None:
+            raise GenerationError("enhanced_prompt_refused_mode_off", 400, param="enhanced_prompt")
         raw = {"prompt": prompt, **fields}
         if enhanced_prompt is not None:
             raw["enhanced_prompt"] = enhanced_prompt

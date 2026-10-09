@@ -14,7 +14,7 @@ from typing import Any, ClassVar, cast
 
 import pytest
 import yaml
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from image_correction.config import (
@@ -26,8 +26,10 @@ from image_correction.config import (
 from image_correction.prompt_enhancement import (
     EnhancementOutput,
     EnhancementResult,
+    LedgerExtractionLimits,
     PromptEnhancer,
-    preserved_prompt,
+    ledger_mismatch,
+    original_ledger_refusal,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import qwen_client_config_from_settings
@@ -41,7 +43,6 @@ from image_correction.vlm_selection import (
     UnsupportedVlmSetupError,
     VlmProviderDescriptor,
     VlmSelectionSettings,
-    ledger_cache_key,
     role_call_identity,
     role_settings,
     validate_role_call_identity,
@@ -77,7 +78,7 @@ def ledger(original: str) -> RequirementLedger:
 
 def settings(**updates: Any) -> PromptEnhancementSettings:
     return PromptEnhancementSettings.model_validate(
-        payload()["vlm"]["enhancement"] | {"enabled": True} | updates
+        payload()["vlm"]["enhancement"] | {"mode": "vlm"} | updates
     )
 
 
@@ -211,18 +212,20 @@ def test_atk12_13_identity_mismatch_and_tampered_record_refused() -> None:
     )
 
 
-def test_atk14_cache_key_binds_original_planner_and_entire_config() -> None:
-    old = ledger_cache_key("a" * 64, descriptor(), "b" * 64)
-    assert old != ledger_cache_key("c" * 64, descriptor(), "b" * 64)
-    assert old != ledger_cache_key("a" * 64, descriptor(model_id="different-model"), "b" * 64)
-    assert old != ledger_cache_key("a" * 64, descriptor(), "d" * 64)
+GENERATOR_LIMIT = 64
+LIMITS = LedgerExtractionLimits(
+    max_atomic_excerpt_units=64,
+    min_blocking_uncovered_run_units=1,
+    max_uncovered_unit_fraction=0.34,
+    max_response_bytes=65536,
+)
 
 
 class GeneratorTokenizerDouble:
     """Labelled generator tokenizer contract double; no tokenization qualification."""
 
     identity: ClassVar[dict[str, str]] = {"provider_id": "generator-double"}
-    limit = 64
+    limit = GENERATOR_LIMIT
 
     def __init__(self, count: int = 4) -> None:
         self._count = count
@@ -247,10 +250,10 @@ async def run_enhancer(
             calls.append(kwargs)
             if delay:
                 await asyncio.sleep(delay)
-            return SimpleNamespace(content=json.dumps(output))
+            return SimpleNamespace(content=json.dumps(output), sha256="e" * 64)
 
     @asynccontextmanager
-    async def context() -> AsyncIterator[Any]:
+    async def context(_shutdown_deadline: float, _work_deadline: float) -> AsyncIterator[Any]:
         try:
             yield ClientDouble()
         finally:
@@ -260,14 +263,18 @@ async def run_enhancer(
         enhancement_settings or settings(),
         client_context=context,
         call_identity={"test_double": True},
+        project_root=ROOT,
+        limits=LIMITS,
+        cleanup_timeout_seconds=1.0,
     )
     result = await instance.enhance(
         original,
         ledger=ledger(original),
         budget=budget,
         generator_identity=GeneratorTokenizerDouble.identity,
-        generator_limit=64,
+        generator_limit=GENERATOR_LIMIT,
         request_id="test",
+        original_format=PromptFormat.TAGS,
     )
     return result, calls, closed
 
@@ -280,7 +287,7 @@ async def test_atk15_16_ledger_and_verifier_authority_remain_original() -> None:
         original, {"prompt": "entity:dog"}, budget=GeneratorTokenizerDouble()
     )
     assert result.enhanced_prompt is None
-    assert result.lineage["reason"] == "semantic_preservation_unproven"
+    assert result.lineage["reason"] == "candidate_requirements_differ"
     assert before.model_dump() == ledger(original).model_dump()
     assert before.enhanced_prompt_sha256 is None
     assert calls[0]["user_text"] == original
@@ -289,24 +296,31 @@ async def test_atk15_16_ledger_and_verifier_authority_remain_original() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "original,candidate",
+    "original,candidate,reason",
     [
-        ("entity:two cats", "entity:three cats"),
-        ("negative:no logo", "entity:logo"),
-        ("entity:猫", "entity:cat"),
-        ("entity:cat", "entity:cat\u200b"),
-        ("entity:cat,attribute:red cat", "entity:cat,attribute:blue dog"),
+        ("entity:two cats", "entity:three cats", "candidate_requirements_differ"),
+        ("negative:no logo", "entity:logo", "candidate_count_or_negation_differs"),
+        ("entity:猫", "entity:cat", "candidate_requirements_differ"),
+        ("entity:cat", "entity:cat\u200b", "candidate_requirements_differ"),
+        (
+            "entity:cat,attribute:red cat",
+            "entity:cat,attribute:blue dog",
+            "candidate_requirements_differ",
+        ),
     ],
 )
 async def test_atk17_18_unproven_counts_negation_binding_language_fallback(
-    original: str, candidate: str
+    original: str, candidate: str, reason: str
 ) -> None:
     result, calls, closed = await run_enhancer(
         original, {"prompt": candidate}, budget=GeneratorTokenizerDouble()
     )
     assert result.enhanced_prompt is None
-    assert result.lineage["reason"] == "semantic_preservation_unproven"
+    assert result.lineage["reason"] == reason
     assert result.lineage["calls"] == len(calls) == 1
+    assert result.lineage["verification_calls"] == 0  # Structured ledger, no model call.
+    assert result.lineage["candidate_ledger_sha256"] is not None
+    assert result.lineage["original_ledger_sha256"] == ledger(original).sha256
     assert closed == [True]
 
 
@@ -328,6 +342,8 @@ async def test_atk19_selected_generator_token_budget_and_missing_check_fallback(
     )
     assert result.enhanced_prompt == original
     assert result.lineage["enhancement_status"] == "accepted"
+    assert result.lineage["reason"] == "preservation_proven"
+    assert result.lineage["verified"] is True
 
 
 @pytest.mark.asyncio
@@ -337,7 +353,7 @@ async def test_timeout_invalid_output_disabled_and_separate_budget() -> None:
         {"prompt": "entity:cat"},
         budget=GeneratorTokenizerDouble(),
         delay=0.05,
-        enhancement_settings=settings(timeout_seconds=0.001),
+        enhancement_settings=settings(call_timeout_seconds=0.01, timeout_seconds=0.02),
     )
     assert result.lineage["reason"] == "timeout" and len(calls) == 1 and closed == [True]
     result, calls, closed = await run_enhancer(
@@ -348,11 +364,15 @@ async def test_timeout_invalid_output_disabled_and_separate_budget() -> None:
         "entity:cat",
         {"prompt": "entity:cat"},
         budget=GeneratorTokenizerDouble(),
-        enhancement_settings=settings(enabled=False),
+        enhancement_settings=settings(mode="off"),
     )
     assert result.lineage["reason"] == "disabled" and calls == []
     with pytest.raises(ValueError):
         settings(calls_per_request=2)  # One logical enhancement; schema repairs forbidden.
+    with pytest.raises(ValueError):
+        settings(verification_calls_per_request=2)  # R-187: exactly one check, no repair.
+    with pytest.raises(ValueError):
+        settings(verification_calls_per_request=0)
 
 
 def test_role_specific_external_connection_and_source_config_are_independent() -> None:
@@ -360,22 +380,22 @@ def test_role_specific_external_connection_and_source_config_are_independent() -
     remote = yaml.safe_load((ROOT / "configs/external-qwen.example.yaml").read_text())["vision"]
     raw["vlm"]["connections"]["remote"] = remote
     changed = descriptor(
-        provider_id="remote-verifier", endpoint_mode="external", connection="remote"
+        provider_id="remote-enhancer", endpoint_mode="external", connection="remote"
     ).model_dump()
-    raw["vlm"]["providers"]["remote-verifier"] = changed
-    raw["vlm"]["roles"]["verifier"] = "remote-verifier"
+    raw["vlm"]["providers"]["remote-enhancer"] = changed
+    raw["vlm"]["roles"]["prompt_enhancer"] = "remote-enhancer"
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
-    verifier = role_settings(resolved, "verification")
-    planner = role_settings(verifier, "planner")
-    assert verifier.settings.vision.deployment_mode == "external"
+    enhancer = role_settings(resolved, "prompt_enhancer")
+    planner = role_settings(enhancer, "planner")
+    assert enhancer.settings.vision.deployment_mode == "external"
     assert planner.settings.vision.deployment_mode == "managed_local"
     assert (
         role_call_identity(resolved, "planner")["config_sha256"]
-        == role_call_identity(verifier, "planner")["config_sha256"]
+        == role_call_identity(enhancer, "planner")["config_sha256"]
     )
     assert (
-        role_call_identity(verifier, "verification")["descriptor"]["provider_id"]
-        == "remote-verifier"
+        role_call_identity(enhancer, "prompt_enhancer")["descriptor"]["provider_id"]
+        == "remote-enhancer"
     )
 
 
@@ -397,23 +417,20 @@ def test_descriptor_property_unknown_family_never_inherits_qwen(text: str) -> No
 def test_enhancement_property_any_changed_raw_evidence_is_unproven(text: str) -> None:
     original = "entity:" + text
     original_ledger = ledger(original)
-    assert preserved_prompt(original, original, original_ledger) is None
-    assert (
-        preserved_prompt(original, original + " dog", original_ledger)
-        == "semantic_preservation_unproven"
-    )
+    assume(original_ledger_refusal(original, original_ledger) is None)
+    assert ledger_mismatch(original_ledger, original_ledger) is None
+    assert ledger_mismatch(original_ledger, ledger(original + " dog")) is not None
 
 
 def test_enhancement_nondefault_transport_budgets_and_missing_or_untrusted_ledger() -> None:
     raw = payload()
-    raw["vlm"]["enhancement"].update(enabled=True, max_output_tokens=256, timeout_seconds=17.0)
+    raw["vlm"]["enhancement"].update(
+        mode="vlm", max_output_tokens=256, call_timeout_seconds=17.0, timeout_seconds=40.0
+    )
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
     config = qwen_client_config_from_settings(resolved, stage="prompt_enhancer")
     assert config.request.max_output_tokens == 256 and config.timeout_seconds == 17.0
-    assert (
-        preserved_prompt("entity:dog", "entity:dog", ledger("entity:cat"))
-        == "ledger_prompt_mismatch"
-    )
+    assert original_ledger_refusal("entity:dog", ledger("entity:cat")) == ("ledger_prompt_mismatch")
 
 
 @pytest.mark.asyncio
@@ -430,10 +447,12 @@ async def test_enhancer_cancellation_and_concurrent_admission_are_owned() -> Non
             if entered == 2:
                 overlap.set()
             await release.wait()
-            return SimpleNamespace(content=json.dumps({"prompt": kwargs["user_text"]}))
+            return SimpleNamespace(
+                content=json.dumps({"prompt": kwargs["user_text"]}), sha256="e" * 64
+            )
 
     @asynccontextmanager
-    async def context() -> AsyncIterator[Any]:
+    async def context(_shutdown_deadline: float, _work_deadline: float) -> AsyncIterator[Any]:
         nonlocal closed
         try:
             yield ClientDouble()
@@ -441,7 +460,12 @@ async def test_enhancer_cancellation_and_concurrent_admission_are_owned() -> Non
             closed += 1
 
     enhancer = PromptEnhancer(
-        settings(), client_context=context, call_identity={"test_double": True}
+        settings(),
+        client_context=context,
+        call_identity={"test_double": True},
+        project_root=ROOT,
+        limits=LIMITS,
+        cleanup_timeout_seconds=1.0,
     )
 
     async def call() -> EnhancementResult:
@@ -450,8 +474,9 @@ async def test_enhancer_cancellation_and_concurrent_admission_are_owned() -> Non
             ledger=ledger("entity:cat"),
             budget=GeneratorTokenizerDouble(),
             generator_identity=GeneratorTokenizerDouble.identity,
-            generator_limit=64,
+            generator_limit=GENERATOR_LIMIT,
             request_id="test",
+            original_format=PromptFormat.TAGS,
         )
 
     first = asyncio.create_task(call())
@@ -470,7 +495,7 @@ async def test_enhancer_cancellation_and_concurrent_admission_are_owned() -> Non
 async def test_generation_uses_plain_fallback_and_records_reason(
     tmp_path: Path, supplied: str | None
 ) -> None:
-    from image_correction.image_generation import normalize_generation
+    from image_correction.image_generation import GenerationError, normalize_generation
     from image_correction.image_generation_client import AsyncImageGenerationClient
     from tests.unit.test_image_generation import client_settings, generated
     from tests.unit.test_image_generation import settings as generation_settings
@@ -491,20 +516,33 @@ async def test_generation_uses_plain_fallback_and_records_reason(
         async def close(self) -> None:
             pass
 
-    enhancer = PromptEnhancer(settings(), client_context=None, call_identity={"test_double": True})
+    enhancer = PromptEnhancer(
+        settings(),
+        client_context=None,
+        call_identity={"test_double": True},
+        project_root=ROOT,
+        limits=LIMITS,
+        cleanup_timeout_seconds=1.0,
+    )
     async with AsyncImageGenerationClient(
         config, tmp_path, lambda: "dummy", transport=GeneratorTransportDouble()
     ) as client:
         client._enhancer = enhancer  # Labelled internal composition seam.
+        if supplied is not None:
+            # R-188: a request cannot change the vlm mode; refused before admission.
+            with pytest.raises(GenerationError, match="enhanced_prompt_refused_mode_vlm"):
+                await client.generate(
+                    "entity:cat", original_ledger=ledger("entity:cat"), enhanced_prompt=supplied
+                )
+            assert sent == []
+            return
         result = await client.generate(
-            "entity:cat", original_ledger=ledger("entity:cat"), enhanced_prompt=supplied
+            "entity:cat",
+            original_ledger=ledger("entity:cat"),
+            original_prompt_format=PromptFormat.TAGS,
         )
     assert sent[0]["prompt"] == "entity:cat" and "enhanced_prompt" not in sent[0]
-    assert result["prompt_enhancement"]["reason"] == (
-        "generator_token_budget_unavailable"
-        if supplied is None
-        else "enhancement_origin_unverified"
-    )
+    assert result["prompt_enhancement"]["reason"] == "generator_token_budget_unavailable"
     assert result["request"]["plain_prompt_sha256"] == ledger("entity:cat").original_prompt_sha256
     assert result["request"]["enhanced_prompt_sha256"] is None
     with pytest.raises(ValueError, match="client_closed"):
@@ -536,7 +574,7 @@ def test_descriptor_nondefault_values_are_bound_or_refused(updates: dict[str, An
             changed.require_supported(vision)
 
 
-@pytest.mark.parametrize("role", ("planner", "verifier", "prompt_enhancer"))
+@pytest.mark.parametrize("role", ("planner", "prompt_enhancer"))
 def test_each_role_missing_unknown_and_nondefault_selection(role: str) -> None:
     raw = payload()["vlm"]
     absent = copy.deepcopy(raw)
@@ -550,8 +588,7 @@ def test_each_role_missing_unknown_and_nondefault_selection(role: str) -> None:
     raw["providers"]["other-provider"] = descriptor(provider_id="other-provider").model_dump()
     raw["roles"][role] = "other-provider"
     selected = VlmSelectionSettings.model_validate(raw)
-    stage = "verification" if role == "verifier" else role
-    assert selected.descriptor(stage).provider_id == "other-provider"
+    assert selected.descriptor(role).provider_id == "other-provider"
 
 
 def test_managed_multiple_role_topologies_are_refused_before_second_pool() -> None:
@@ -667,13 +704,13 @@ def test_wire_alias_and_registry_name_do_not_create_model_or_provider_independen
     planner = _qwen_descriptor(resolved)
     provider, model = configured_planner_identity(resolved)
     assert planner.provider_id == provider == "qwen-requirement-planner"
-    assert planner.model_id == model == "qwen3.5-2b"
+    assert planner.model_id == model == "qwen35-2b"
     config = qwen_client_config_from_settings(resolved, stage="planner")
     assert config.expected_model == wire_alias
     assert config.call_identity_json is not None
     identity = json.loads(config.call_identity_json)
-    assert identity["descriptor"]["model_id"] == "qwen3.5-2b"
-    relation = verification_relation(provider, model, "qwen", "qwen3.5-2b")
+    assert identity["descriptor"]["model_id"] == "qwen35-2b"
+    relation = verification_relation(provider, model, "qwen", "qwen35-2b")
     assert relation == "same_model"
     assert verification_trust(relation, "trust_all")
     assert not verification_trust(relation, "model")
@@ -697,7 +734,7 @@ def test_owned_response_retains_wire_alias_but_binds_the_qualified_model_identit
         response=completion, config=config, owner_run_id="test", stage="audit", evidence_sink=None
     )
     assert owned.model == "transport-alias"
-    assert owned.model_identity == "qwen3.5-2b"
+    assert owned.model_identity == "qwen35-2b"
 
 
 def test_planner_simulation_cannot_relabel_a_transport_alias_as_a_stronger_model() -> None:
@@ -707,5 +744,5 @@ def test_planner_simulation_cannot_relabel_a_transport_alias_as_a_stronger_model
     raw["vision"]["model_alias"] = "transport-alias"
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
     assert is_configured_planner_model(resolved, "transport-alias")
-    assert is_configured_planner_model(resolved, "qwen3.5-2b")
+    assert is_configured_planner_model(resolved, "qwen35-2b")
     assert not is_configured_planner_model(resolved, "gpt-6-luna")

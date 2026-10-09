@@ -72,6 +72,7 @@ from tests.unit.test_correction_gate import ScriptedAuditor
 from tests.unit.test_correction_runtime import gate_invocation
 from tests.unit.test_reviewed_fork import (
     QWEN_ALIAS,
+    QWEN_MODEL_ID,
     _artifact_identity,
     _decision,
     _Harness,
@@ -148,7 +149,7 @@ def _build(
 
 
 def _attempts(
-    model: str = QWEN_ALIAS, provider: str = QWEN_PLANNER_PROVIDER_ID
+    model: str = QWEN_MODEL_ID, provider: str = QWEN_PLANNER_PROVIDER_ID
 ) -> tuple[PlannerAttemptEvidence, ...]:
     return tuple(
         PlannerAttemptEvidence(
@@ -530,7 +531,7 @@ def test_property_qwen_failure_allowlist(
     hashed: bool,
     failure_code: PlannerQwenFailureCode,
 ) -> None:
-    normal = _attempts(model=QWEN_ALIAS if identity == "correct" else "other")
+    normal = _attempts(model=QWEN_MODEL_ID if identity == "correct" else "other")
     attempts = tuple(
         item.model_copy(
             update={
@@ -576,7 +577,7 @@ def test_property_qwen_failure_allowlist(
             ledger=None,
             attempts=attempts,
             qwen_provider="configured_vision",
-            qwen_model=QWEN_ALIAS,
+            qwen_model=QWEN_MODEL_ID,
         )
     else:
         with pytest.raises(ReviewedLedgerError):
@@ -585,7 +586,7 @@ def test_property_qwen_failure_allowlist(
                 ledger=None,
                 attempts=attempts,
                 qwen_provider="configured_vision",
-                qwen_model=QWEN_ALIAS,
+                qwen_model=QWEN_MODEL_ID,
             )
 
 
@@ -609,7 +610,7 @@ def test_mismatched_response_cannot_prove_configured_qwen(code: PlannerQwenFailu
         "ledger": None,
         "attempts": attempts,
         "qwen_provider": "configured_vision",
-        "qwen_model": QWEN_ALIAS,
+        "qwen_model": QWEN_MODEL_ID,
     }
     if code in {
         PlannerQwenFailureCode.MODEL_MISMATCH,

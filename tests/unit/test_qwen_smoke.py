@@ -18,7 +18,11 @@ import pytest
 import image_correction.qwen_smoke as smoke_module
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import AuditExecutionError
-from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError, QwenValidatedResult
 from image_correction.qwen_smoke import (
     QwenLiveSmokeError,
@@ -32,6 +36,13 @@ from tests.config_factories import (
     managed_vision_payload,
     managed_vision_settings,
 )
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _dev_vlm() -> Any:
+    """Role descriptors of the tracked dev profile; vision requires an explicit vlm block."""
+    return load_runtime_settings("configs/dev.yaml", PROJECT_ROOT).settings.vlm
 
 
 def _png(width: int = 32, height: int = 24) -> bytes:
@@ -47,6 +58,7 @@ def _resolved(project_tmp: Path):
             profile="smoke-test",
             segmentation=managed_segmentation_settings(),
             vision=managed_vision_settings(),
+            vlm=_dev_vlm(),
         ),
         root,
     )
@@ -419,6 +431,7 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
             "verification": {"independence_scope": "model"},
             "profile": "delayed-startup",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+            "vlm": _dev_vlm().model_dump(mode="python"),
             "vision": managed_vision_payload()
             | {
                 "startup_timeout_seconds": 31.0,

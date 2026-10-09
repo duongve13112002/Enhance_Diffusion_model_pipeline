@@ -22,23 +22,30 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bou
 
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_REVISION,
+    APPROVED_QWEN_MODEL_ID,
     APPROVED_QWEN_MODEL_SHA256,
     APPROVED_QWEN_PROJECTOR_SHA256,
     APPROVED_QWEN_REPOSITORY,
     APPROVED_QWEN_REVISION,
 )
 
-VlmRole = Literal["planner", "verifier", "prompt_enhancer"]
-# Protocol-bound role names; audit shares planner selection.
+VlmRole = Literal["planner", "prompt_enhancer"]
+# Protocol-bound role names; audit shares planner selection. The verification stage
+# has no role here: its model and provider selection belongs to R3-VERIFIER-SELECT, and
+# until then the verifier keeps the primary connection (``VERIFICATION_STAGE``).
 STAGE_TO_ROLE: Mapping[str, VlmRole] = {
     "base": "planner",
     "planner": "planner",
     "audit": "planner",
-    "verification": "verifier",
     "prompt_enhancer": "prompt_enhancer",
 }
-# Artifact-bound application model identity, distinct from a server's wire alias.
-APPROVED_QWEN_VLM_MODEL_ID = "qwen3.5-2b"
+VERIFICATION_STAGE = "verification"
+LEGACY_VERIFIER_ROLE_MESSAGE = (
+    "legacy vlm.roles.verifier is refused; remove it. The verifier keeps its own "
+    "wiring on the primary vision connection until R3-VERIFIER-SELECT adds a "
+    "verification selection"
+)
+EnhancementMode = Literal["off", "caller_supplied", "vlm"]
 IdentityText = StrictStr
 
 
@@ -96,7 +103,7 @@ class VlmProviderDescriptor(SelectionModel):
             "llama_cpp",
         ):
             raise UnsupportedVlmSetupError("unqualified_model_runtime_format_quantization")
-        if self.model_id != APPROVED_QWEN_VLM_MODEL_ID:
+        if self.model_id != APPROVED_QWEN_MODEL_ID:
             raise UnsupportedVlmSetupError("unqualified_model_identity")
         expected = {
             "checkpoint": APPROVED_QWEN_MODEL_SHA256,
@@ -147,16 +154,60 @@ class UnsupportedVlmSetupError(ValueError):
 
 class VlmRoleSelection(SelectionModel):
     planner: StrictStr
-    verifier: StrictStr
     prompt_enhancer: StrictStr
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_verifier_role(cls, value: Any) -> Any:
+        if isinstance(value, Mapping) and "verifier" in value:
+            raise ValueError(LEGACY_VERIFIER_ROLE_MESSAGE)
+        return value
 
 
 class PromptEnhancementSettings(SelectionModel):
-    enabled: StrictBool
-    # Safety-bound ceiling: one call, no repair, separately owned from correction.
+    """R-184 (210b) as amended by R-187 (211) and R-188 (212); committed profiles stay off."""
+
+    # off: no enhancement; a supplied enhanced prompt is refused. caller_supplied: the
+    # caller's enhanced prompt is used (trusted unless verify_caller_supplied). vlm: the
+    # configured role rewrites the prompt and the R-187 ledger check must pass.
+    mode: EnhancementMode
+    verify_caller_supplied: StrictBool
+    # Safety-bound ceilings: one rewrite call, one ledger-extraction call, no repair.
     calls_per_request: StrictInt = Field(ge=1, le=1)
-    timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    verification_calls_per_request: StrictInt = Field(ge=1, le=1)
+    # One call; the whole enhancement (all calls) must fit timeout_seconds.
+    call_timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    timeout_seconds: StrictFloat = Field(gt=0, le=1800)
+    # Completion budget of every call of the enhancer role, ledger extraction included.
     max_output_tokens: StrictInt = Field(ge=1, le=65536)
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_legacy_and_untyped_mode(cls, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            if "enabled" in value:
+                raise ValueError(
+                    "legacy vlm.enhancement.enabled is refused; migrate to mode "
+                    "(off, caller_supplied or vlm)"
+                )
+            if "mode" in value and type(value["mode"]) is not str:
+                raise ValueError(
+                    "vlm.enhancement.mode must be the string off, caller_supplied or vlm "
+                    "(quote off in YAML; an unquoted off is the boolean false)"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def calls_fit_the_deadline(self) -> Self:
+        calls = self.calls_per_request + self.verification_calls_per_request
+        if self.timeout_seconds < calls * self.call_timeout_seconds:
+            raise ValueError(
+                "vlm.enhancement.timeout_seconds must cover the rewrite and verification "
+                "calls (calls * call_timeout_seconds)"
+            )
+        if self.verify_caller_supplied and self.mode != "caller_supplied":
+            raise ValueError("vlm.enhancement.verify_caller_supplied requires mode caller_supplied")
+        return self
 
 
 class VlmSelectionSettings(SelectionModel):
@@ -191,20 +242,6 @@ def identity_digest(value: Any) -> str:
             value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
         ).encode()
     ).hexdigest()
-
-
-def ledger_cache_key(prompt_sha256: str, planner: VlmProviderDescriptor, config_digest: str) -> str:
-    import re
-
-    if any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in (prompt_sha256, config_digest)):
-        raise ValueError("ledger cache key requires prompt and configuration SHA-256")
-    return identity_digest(
-        {
-            "original_prompt_sha256": prompt_sha256,
-            "planner_identity": planner.digest,
-            "config_digest": config_digest,
-        }
-    )
 
 
 def connection_payload(vision: Any) -> dict[str, Any]:
@@ -248,13 +285,21 @@ def role_settings(resolved: Any, stage: str) -> Any:
     selection = source_settings.vlm
     if selection is None:
         raise UnsupportedVlmSetupError("role_selection_not_configured")
-    descriptor = selection.descriptor(stage)
-    vision = (
-        source_settings.require_vision()
-        if descriptor.connection == "vision"
-        else VisionSettings.model_validate(selection.connections[descriptor.connection])
-    )
-    descriptor.require_supported(vision)
+    descriptor: VlmProviderDescriptor | None
+    if stage == VERIFICATION_STAGE:
+        # No role selection: the verifier keeps the primary connection and its own
+        # wiring, so it carries no descriptor and no call identity (VERIFIER-SELECT).
+        descriptor, connection_name = None, "vision"
+        vision = source_settings.require_vision()
+    else:
+        descriptor = selection.descriptor(stage)
+        connection_name = descriptor.connection
+        vision = (
+            source_settings.require_vision()
+            if connection_name == "vision"
+            else VisionSettings.model_validate(selection.connections[connection_name])
+        )
+        descriptor.require_supported(vision)
     if vision.deployment_mode == "external":
         from urllib.parse import urlsplit
 
@@ -283,7 +328,7 @@ def role_settings(resolved: Any, stage: str) -> Any:
             raise UnsupportedVlmSetupError("enhancer_output_context_overflow")
     if vision.deployment_mode == "managed_local":
         for other in selection.providers.values():
-            if other.endpoint_mode == "managed_local" and other.connection != descriptor.connection:
+            if other.endpoint_mode == "managed_local" and other.connection != connection_name:
                 raise UnsupportedVlmSetupError("multiple_managed_role_topologies")
     if resolved.settings.vision == vision:
         return replace(resolved, vlm_source_config_json=source_json)
@@ -301,6 +346,8 @@ def role_settings(resolved: Any, stage: str) -> Any:
 
 
 def role_call_identity(resolved: Any, stage: str) -> dict[str, Any]:
+    if stage == VERIFICATION_STAGE:
+        raise UnsupportedVlmSetupError("verifier_identity_not_owned_by_role_selection")
     selected = role_settings(resolved, stage)
     descriptor = selected.settings.vlm.descriptor(stage)
     return {

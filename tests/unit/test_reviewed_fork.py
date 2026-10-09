@@ -103,7 +103,9 @@ from image_correction.support_assembly import (
 from image_correction.vlm_prompts import VlmPromptRenderer
 
 ROUTE = "sdxl-images-edit"
+# The wire alias (transport only) and the descriptor id (recorded planner identity, D-V1).
 QWEN_ALIAS = "qwen-operator-test"
+QWEN_MODEL_ID = "qwen35-2b"
 SAM = SamProvenance(
     tf32={
         "requested_allow_tf32": False,
@@ -330,7 +332,7 @@ def _packet(h: _Harness, name: str, **overrides: Any) -> ReviewedForkPacketFile:
         "capability_id": "capability-1",
         "plan_source": ReviewedPlanSource.QWEN_LIVE_PARENT,
         "planner_provider_id": "qwen-requirement-planner",
-        "planner_model_id": "qwen3.5-2b",
+        "planner_model_id": "qwen35-2b",
         "reviewer_id": "reviewer-1",
         "reviewed_at": datetime.now(UTC),
         "reviewed_plan": h.plan_payload,
@@ -557,7 +559,7 @@ async def test_reviewed_forks_bind_route_and_reference_variants(
         provenance_n = stored_n.support_request.reviewed_plan.provenance
         provenance_w = stored_w.support_request.reviewed_plan.provenance
         assert provenance_n.evidence_source is PlannerEvidenceSource.QWEN_LIVE
-        assert provenance_n.planner_model_id == "qwen3.5-2b"
+        assert provenance_n.planner_model_id == "qwen35-2b"
         assert provenance_w.evidence_source is PlannerEvidenceSource.REVIEWER_CORRECTED
         assert (provenance_w.planner_provider_id, provenance_w.planner_model_id) == (
             "human-review",
@@ -863,7 +865,7 @@ async def test_simulation_fork_requires_a_failed_trusted_qwen_parent(
         lineage = decode_lineage(store.read_artifact(planning[0].artifact_id))
         assert lineage.parent.state == "needs_review"
         assert lineage.parent.qwen_receipt is None
-        assert lineage.parent.qwen_model_id == "qwen3.5-2b"
+        assert lineage.parent.qwen_model_id == "qwen35-2b"
         assert "audit_execution_failed" in lineage.parent.failure_codes
         # The failed Qwen evidence stays with the parent, unchanged.
         assert cast(Any, store.get_job(h.parent_id)).etag == parent.etag

@@ -49,6 +49,7 @@ from image_correction.requirement_ledger import QWEN_PLANNER_PROVIDER_ID
 from image_correction.resource_envelope import discover_resource_inventory
 from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.sam3_process_ownership import WindowsJob
+from image_correction.vlm_selection import configured_planner_identity
 from image_correction.wp8_contracts import ResourceSettings, RouteSettings, ServeCommand
 from image_correction.wp8_evaluation import (
     FrozenRun,
@@ -750,7 +751,7 @@ def production_route_facts(resolved: ResolvedRuntimeSettings, route: RouteSettin
             "images_binding": None if images is None else images.model_dump(mode="json"),
         }
         limits = correction_api_limits_from_runtime(resolved)
-        vision = settings.require_vision()
+        qwen_model_id = configured_planner_identity(resolved)[1]
     except WP8EvaluationError:
         raise
     except Exception as error:  # stale evidence or an unbound route is a setup failure
@@ -759,7 +760,7 @@ def production_route_facts(resolved: ResolvedRuntimeSettings, route: RouteSettin
     return RouteFacts(
         capability_id=capability.capability_id,
         qwen_provider_id=QWEN_PLANNER_PROVIDER_ID,
-        qwen_model_id=vision.model_alias,
+        qwen_model_id=qwen_model_id,
         baseline_components=components,
         jobs_limits=limits,
         planning_timeout_seconds=service.planning_timeout_seconds,

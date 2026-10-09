@@ -236,7 +236,7 @@ def build_profile_payload(
         if response_format not in RESPONSE_FORMATS:
             raise DiagnosticDriverError(f"response format must be one of {RESPONSE_FORMATS}")
         diagnostic["response_format_mode"] = response_format
-    diagnostic["stage_providers"] = {
+    diagnostic["stage_routes"] = {
         stage: "gemini_diagnostic" if stage in gemini_stages else "configured_vision"
         for stage in STAGES
     }
@@ -426,7 +426,7 @@ def _plan_document(
             "max_paid_calls": diagnostic.max_paid_calls,
             "transport_retries": diagnostic.transport_retries,
             "max_attempts_per_call": diagnostic.max_attempts_per_call,
-            "stage_providers": diagnostic.stage_providers.model_dump(mode="json"),
+            "stage_routes": diagnostic.stage_routes.model_dump(mode="json"),
         },
         "qwen_arms": dict(qwen_arms),
         "parity_caveats": _parity_caveats(context, qwen_arms),
@@ -755,7 +755,7 @@ def _run_case(
                     evidence=writer,
                 )
             record["stages"][stage] = _summaries(root, results)
-        if diagnostic.stage_providers.provider_for(stage) == "gemini_diagnostic":
+        if diagnostic.stage_routes.provider_for(stage) == "gemini_diagnostic":
             outcome = asyncio.run(
                 gemini.complete(
                     request, case_id=case_id, validator=validator_for("gemini_diagnostic")

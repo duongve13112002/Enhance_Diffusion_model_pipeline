@@ -732,17 +732,12 @@ def visual_pipeline_verifier_from_settings(
             transport=cloud_transport,
             allow_cloud=allow_cloud,
         )
-    from image_correction.vlm_selection import role_settings
-
-    resolved = role_settings(resolved, "verification")
     vision = resolved.settings.require_vision()
-    assert resolved.settings.vlm is not None
-    identity = resolved.settings.vlm.descriptor("verification")
     owned_clients: ManagedQwenClientPool | None = None
     if vision.deployment_mode == "managed_local":
         clients = managed_clients
         if clients is None:
-            clients = managed_qwen_client_pool_from_settings(resolved)
+            clients = managed_qwen_client_pool_from_settings(resolved, stage="verification")
             owned_clients = clients
         client_context: ClientContextFactory = clients.lease_factory("verification")
     else:
@@ -754,7 +749,7 @@ def visual_pipeline_verifier_from_settings(
 
     transport = QwenVisualVerifierTransport(
         client_context=client_context,
-        expected_model_id=identity.model_id,
+        expected_model_id=vision.model_alias,
         evidence_store=evidence_store,
         owned_clients=owned_clients,
     )
@@ -762,7 +757,7 @@ def visual_pipeline_verifier_from_settings(
         resolved.project_paths.root,
         VisualVerifierSettings(
             independence_scope=resolved.settings.verification.independence_scope,
-            verifier_model_id=identity.model_id,
+            verifier_model_id=vision.model_alias,
             protocol=vision.verification_protocol,
             timeout_seconds=vision.request_timeout_seconds,
             max_response_bytes=vision.max_response_bytes,

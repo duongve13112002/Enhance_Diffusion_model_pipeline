@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import math
 import re
@@ -44,7 +45,12 @@ from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
-from .image_generation import GEOMETRY_MULTIPLE, FluxGenerationSettings, GenerationSettings
+from .image_generation import (
+    GEOMETRY_MULTIPLE,
+    FluxGenerationSettings,
+    GenerationSettings,
+    strict_generation_json,
+)
 from .image_generation_client import GenerationClientSettings
 from .knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
@@ -53,6 +59,7 @@ from .knowledge_contracts import (
     MAX_REGION_LINKS,
     MAX_REGIONS_PER_ASSET,
 )
+from .model_artifacts import APPROVED_QWEN_MODEL_ID
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
     OutboundTlsError,
@@ -90,7 +97,7 @@ from .vlm_runtime import (
     runtime_adapter,
     validate_stop_sequences,
 )
-from .vlm_selection import VlmSelectionSettings
+from .vlm_selection import LEGACY_VERIFIER_ROLE_MESSAGE, VlmSelectionSettings
 
 MAX_CONFIG_BYTES = 262_144
 # Safety-bound: cap YAML container nesting, including paths through aliases,
@@ -898,7 +905,8 @@ class VisionSettings(FrozenConfigModel):
     service_api_key_file: str | None = None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
     tls_ca_bundle_file: str | None
-    model_alias: str = "qwen35-2b"
+    # Artifact-bound default: the approved Qwen VLM's wire alias is its application id.
+    model_alias: str = APPROVED_QWEN_MODEL_ID
     # Candidate verification protocol: app-assembled observations or the V06 payload.
     verification_protocol: Literal["observation_first_v1", "full_payload_v06"]
     # Weight identity per runtime (R2 WP12-A2 decisions 31-33; ``vlm_identity.py``):
@@ -5552,6 +5560,11 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
         destinations.append(settings.generation)
     if settings.vision is not None and settings.vision.deployment_mode == "external":
         destinations.append(settings.vision)
+    if settings.vlm is not None:
+        for item in settings.vlm.connections.values():
+            connection = VisionSettings.model_validate(item)
+            if connection.deployment_mode == "external":
+                destinations.append(connection)
     if settings.segmentation is not None and settings.segmentation.deployment_mode == "external":
         destinations.append(settings.segmentation)
     for local in (settings.editor.local, *settings.editor.local_services.values()):
@@ -6133,6 +6146,13 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("VLM selection requires an explicit vision profile")
             for connection in self.vlm.connections.values():
                 VisionSettings.model_validate(connection)
+            enhancement = self.vlm.enhancement
+            if (
+                enhancement.mode == "vlm" or enhancement.verify_caller_supplied
+            ) and self.requirement_planner is None:
+                raise ValueError(
+                    "vlm.enhancement ledger verification requires the requirement_planner profile"
+                )
             if (
                 self.requirement_planner is not None
                 and self.requirement_planner.provider != self.vlm.roles.planner
@@ -6442,6 +6462,18 @@ class RuntimeSettings(FrozenConfigModel):
         bindings: list[tuple[str | None, str | None]] = []
         if self.vision is not None:
             bindings.append((self.vision.base_url, self.vision.service_api_key_file))
+        connections = (
+            {
+                name: VisionSettings.model_validate(item)
+                for name, item in self.vlm.connections.items()
+            }
+            if self.vlm is not None
+            else {}
+        )
+        bindings.extend(
+            (connection.base_url, connection.service_api_key_file)
+            for connection in connections.values()
+        )
         if self.segmentation is not None:
             bindings.append((self.segmentation.base_url, self.segmentation.service_api_key_file))
         locals_ = [self.editor.local, *self.editor.local_services.values()]
@@ -6474,6 +6506,9 @@ class RuntimeSettings(FrozenConfigModel):
                 owned.append((service.inbound_api_key_file, ("inbound", kind, service.service_id)))
         if self.vision is not None and self.vision.service is not None:
             owned.append((self.vision.service.inbound_api_key_file, ("inbound", "vlm")))
+        for name, connection in connections.items():
+            if connection.service is not None:
+                owned.append((connection.service.inbound_api_key_file, ("inbound", "vlm", name)))
         if self.knowledge is not None:
             owned.append((self.knowledge.api.inbound_api_key_file, ("inbound", "knowledge")))
             owned.append(
@@ -6858,6 +6893,39 @@ def _resolve_direct_secret(project_paths: ProjectPaths, configured_path: str) ->
     return project_paths.resolve(relative, approved_directories={".secrets"})
 
 
+def _require_enhancement_generation_support(
+    settings: RuntimeSettings, project_paths: ProjectPaths
+) -> None:
+    """Refuse an enhancement mode that a managed WeeLLM listener is not qualified for."""
+
+    selection, generation = settings.vlm, settings.generation
+    if selection is None or selection.enhancement.mode == "off" or generation is None:
+        return
+    if generation.runtime != "managed_weellm" or generation.request.mode == "disabled":
+        return
+    request = generation.request
+    message = (
+        f"vlm.enhancement.mode {selection.enhancement.mode} requires the managed WeeLLM "
+        "generation qualification evidence to list enhanced_prompt"
+    )
+    if request.mode != "qualified" or request.evidence_path is None:
+        raise ConfigurationError(message)
+    try:
+        path = project_paths.resolve(
+            request.evidence_path, approved_directories={"runs"}, require_exists=True
+        )
+        with path.open("rb") as handle:
+            data = handle.read((1 << 20) + 1)
+        if len(data) > 1 << 20 or hashlib.sha256(data).hexdigest() != request.evidence_sha256:
+            raise ValueError
+        report = strict_generation_json(data)
+        fields = report["supported_fields"]
+    except (OSError, ProjectPathError, ValueError, KeyError, TypeError):
+        raise ConfigurationError(message) from None
+    if not isinstance(fields, list) or "enhanced_prompt" not in fields:
+        raise ConfigurationError(message)
+
+
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
@@ -6865,6 +6933,7 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    _require_enhancement_generation_support(settings, project_paths)
     if settings.vlm is not None:
 
         def resolve_connection_paths(value: object) -> None:
@@ -7280,6 +7349,17 @@ def load_runtime_settings(
     ):
         if isinstance(raw.get(section), dict) and old in raw[section]:
             raise ConfigurationError(f"legacy {section}.{old} is refused; migrate to {new}")
+    vlm_raw = raw.get("vlm")
+    if isinstance(vlm_raw, dict):
+        roles_raw = vlm_raw.get("roles")
+        if isinstance(roles_raw, dict) and "verifier" in roles_raw:
+            raise ConfigurationError(LEGACY_VERIFIER_ROLE_MESSAGE)
+        enhancement_raw = vlm_raw.get("enhancement")
+        if isinstance(enhancement_raw, dict) and "enabled" in enhancement_raw:
+            raise ConfigurationError(
+                "legacy vlm.enhancement.enabled is refused; migrate to mode "
+                "(off, caller_supplied or vlm)"
+            )
     if isinstance(raw.get("vision"), dict) and "vlm" not in raw:
         raise ConfigurationError(
             "vision requires explicit vlm role descriptors; migrate the profile"
