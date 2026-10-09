@@ -23,6 +23,28 @@ Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section
 - **Effort and skills:** the lowest effort that can credibly meet the gate, raised when evidence shows the need. On Claude Code each delegated task uses a checked-in `.claude/agents/*.md` definition whose frontmatter fixes an exact `model` ID, the `effort` and the `skills`; add a new definition rather than reuse one with a different effort. Preload `config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every delegated task, review skills for QA.
 - Attempts already spent count toward the matching tier. Historical records keep the model names that actually ran (for example GPT-6 Sol, `gpt-6-sol`); earlier GPT-5.6 and GPT-6 Luna evaluation artifacts are not relabelled. Model or effort preference never replaces economical delegation, decomposition, verification or review.
 
+## Claude Code CLI workers (decision 232, 2026-10-10; how every Claude task runs)
+
+The user's words: "giờ dùng hoàn toàn claude code CIL nha"; "bạn sẽ tương tác trực tiếp giống tui"; "set theo độ khó của task nha linh hoạt giữa các mức effort ko fix cứng"; "tiết kiệm token và có thể sử dụng lại chúng trong khoảng 1 hour".
+- **Mechanism:** every Claude implementer, reviewer, scout or checker is a persistent Claude Code CLI conversation (`claude -p`, `--session-id` then `--resume`), started and continued only through `.tmp/pm-scripts/cli_worker.py` (`start`, `send`, `status`, `retire`; registry `.tmp/pm-state/cli-workers.json`; logs and results `.tmp/cli-jobs/<worker>/`), run in the background. The PM talks to a worker turn by turn as the user talks to the PM. The Agent tool is no longer used for Claude workers.
+- **Locked by the launcher:** a tool allowlist without Agent, Task or Workflow (no subagents); no MCP servers; deny rules for `.secrets` and for git commit or push; the host's `ANTHROPIC_*` variables removed; the CLI's own login. Never `--dangerously-skip-permissions` or `bypassPermissions`.
+- **Effort by difficulty, chosen per task and changeable per turn:**
+
+| Effort | Use |
+|---|---|
+| `low` | Scouts, mechanical checkers, docs-only edits. |
+| `medium` | Ordinary implementation that follows an existing pattern; ordinary reviews. |
+| `high` | High-risk implementation and high-risk reviews (security, evidence binding, lifecycle, architecture). |
+| `xhigh` | A redesign after a failed attempt, a recurring bug class, or tier-3 Opus work. |
+| `max` | Tier-4 escalation only. |
+
+- **Cache reuse (measured 2026-10-10, CLI 2.1.296):** the CLI writes a 1-hour prompt cache. A resumed turn read 16.9K cached tokens and wrote 0.6K; a new session rewrote about 13.6K. So:
+  - The PM sends an idle worker its next message within the hour: fix rounds, delta re-reviews, follow-up questions and the next task in the same area go to the same session before a new session starts.
+  - An implementer session never reviews its own change; reviewer sessions stay separate from implementer sessions, so review independence holds.
+  - Retire a session when its context passes about 150K tokens, when the next task is unrelated, or after 60 idle minutes (the cache is gone).
+  - No keep-alive pings unless a known task follows within the hour.
+- **Slots:** the number of busy workers follows the active mode below; test slots are unchanged.
+
 ## Sonnet-first mode (decision 213, 2026-10-09; current default)
 
 Refines decision 209. **Why:** Sonnet and Haiku cost less quota, so more agents can run at once; Opus is kept for escalation. The PM makes Sonnet reliable by front-loading the hazards.
