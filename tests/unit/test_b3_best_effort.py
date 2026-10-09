@@ -541,6 +541,9 @@ def test_caller_bound_nondefault_profile_override(
     for part in parts[:-1]:
         section = section[part]
     section[parts[-1]] = value
+    if path == "vision.request_timeout_seconds":
+        # The Qwen verifier deadline may not exceed the vision deadline it reuses.
+        raw["verification"]["timeout_seconds"] = value
     if path.startswith("requirement_planner"):
         # Placement planning otherwise requires the earlier 180 s planner budget.
         raw["placement_planning"]["enabled"] = False

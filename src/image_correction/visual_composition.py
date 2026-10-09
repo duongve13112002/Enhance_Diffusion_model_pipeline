@@ -25,7 +25,7 @@ from pydantic import (
 from image_correction.admitted_threads import OperationGroup, run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.auto_reference_audit import inline_judgement
-from image_correction.config import ResolvedRuntimeSettings
+from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import (
     EditorReferenceBinding,
@@ -680,6 +680,54 @@ def build_visual_verification_request(
     )
 
 
+def visual_verifier_settings_from_runtime(
+    settings: RuntimeSettings,
+    *,
+    protocol: Literal["observation_first_v1", "full_payload_v06"] | None = None,
+) -> VisualVerifierSettings:
+    """Build the verifier settings from ``verification.*`` and the selected provider's budgets.
+
+    Provider, model, protocol and timeout come only from the verification selection; the
+    provider section supplies byte and image budgets. ``protocol`` is for a caller bound to
+    one prompt contract (reviewed V06 replay); it never changes provider or model.
+    """
+
+    selection = settings.verification
+    selected_protocol = selection.protocol if protocol is None else protocol
+    if selection.provider_id == "claude-api":
+        claude = settings.claude
+        if claude is None or not claude.enabled or not claude.roles.verification.enabled:
+            raise ValueError("Claude verification is not enabled by the runtime profile")
+        from image_correction.claude_runtime import verified_claude_runtime_revision
+
+        return VisualVerifierSettings(
+            independence_scope=selection.independence_scope,
+            verifier_provider_id="claude-api",
+            verifier_model_id=selection.model_id,
+            verifier_runtime_revision=verified_claude_runtime_revision(),
+            protocol=selected_protocol,
+            timeout_seconds=selection.timeout_seconds,
+            max_response_bytes=claude.max_response_bytes,
+            max_prompt_bytes=claude.max_prompt_bytes,
+            max_image_bytes=claude.max_total_image_bytes,
+            max_total_image_bytes=claude.max_total_image_bytes,
+            max_images=claude.max_images,
+        )
+    if selection.provider_id == "qwen":
+        vision = settings.require_vision()
+        return VisualVerifierSettings(
+            independence_scope=selection.independence_scope,
+            verifier_provider_id="qwen",
+            verifier_model_id=selection.model_id,
+            protocol=selected_protocol,
+            timeout_seconds=selection.timeout_seconds,
+            max_response_bytes=vision.max_response_bytes,
+            max_image_bytes=vision.max_image_bytes,
+            max_total_image_bytes=vision.max_total_image_bytes,
+        )
+    raise ValueError("verification provider is not allowlisted")
+
+
 def visual_pipeline_verifier_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
@@ -690,40 +738,24 @@ def visual_pipeline_verifier_from_settings(
     evidence_store: VisualEvidenceStore | None = None,
     allow_cloud: bool = False,
 ) -> PipelineVisualVerifier:
-    """Compose managed or external Qwen without opening a second planning boundary."""
+    """Compose the one verifier named by ``verification.provider_id``.
 
-    claude_settings = getattr(resolved.settings, "claude", None)
-    if (
-        claude_settings is not None
-        and claude_settings.enabled
-        and claude_settings.roles.verification.enabled
-    ):
+    Allowlist dispatch: ``claude-api`` or ``qwen``, nothing else. There is no implicit
+    selection from the Claude role flags and no fallback to the other provider on any error.
+    """
+
+    provider_id = resolved.settings.verification.provider_id
+    if provider_id == "claude-api":
         from image_correction.claude_runtime import claude_stage_client_from_settings
         from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
 
         if allow_cloud is not True:
             raise ValueError("Request policy forbids cloud verification")
-        vision = resolved.settings.require_vision()
+        cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
         cloud_transport = ClaudeVisualVerifierTransport(
             claude_stage_client_from_settings(resolved), evidence_store, allow_cloud=allow_cloud
         )
-        verifier = VisualVerifier(
-            resolved.project_paths.root,
-            VisualVerifierSettings(
-                independence_scope=resolved.settings.verification.independence_scope,
-                verifier_provider_id="claude-api",
-                verifier_model_id=claude_settings.model_id,
-                verifier_runtime_revision="anthropic-1.12.1",
-                protocol=vision.verification_protocol,
-                timeout_seconds=claude_settings.request_timeout_seconds,
-                max_response_bytes=claude_settings.max_response_bytes,
-                max_prompt_bytes=claude_settings.max_prompt_bytes,
-                max_image_bytes=claude_settings.max_total_image_bytes,
-                max_total_image_bytes=claude_settings.max_total_image_bytes,
-                max_images=claude_settings.max_images,
-            ),
-            cloud_transport,
-        )
+        verifier = VisualVerifier(resolved.project_paths.root, cloud_settings, cloud_transport)
         return PipelineVisualVerifier(
             context=context,
             reviewed_plan=reviewed_plan,
@@ -732,6 +764,9 @@ def visual_pipeline_verifier_from_settings(
             transport=cloud_transport,
             allow_cloud=allow_cloud,
         )
+    if provider_id != "qwen":
+        raise ValueError("verification provider is not allowlisted")
+    qwen_settings = visual_verifier_settings_from_runtime(resolved.settings)
     vision = resolved.settings.require_vision()
     owned_clients: ManagedQwenClientPool | None = None
     if vision.deployment_mode == "managed_local":
@@ -749,23 +784,11 @@ def visual_pipeline_verifier_from_settings(
 
     transport = QwenVisualVerifierTransport(
         client_context=client_context,
-        expected_model_id=vision.model_alias,
+        expected_model_id=qwen_settings.verifier_model_id,
         evidence_store=evidence_store,
         owned_clients=owned_clients,
     )
-    verifier = VisualVerifier(
-        resolved.project_paths.root,
-        VisualVerifierSettings(
-            independence_scope=resolved.settings.verification.independence_scope,
-            verifier_model_id=vision.model_alias,
-            protocol=vision.verification_protocol,
-            timeout_seconds=vision.request_timeout_seconds,
-            max_response_bytes=vision.max_response_bytes,
-            max_image_bytes=vision.max_image_bytes,
-            max_total_image_bytes=vision.max_total_image_bytes,
-        ),
-        transport,
-    )
+    verifier = VisualVerifier(resolved.project_paths.root, qwen_settings, transport)
     return PipelineVisualVerifier(
         context=context,
         reviewed_plan=reviewed_plan,

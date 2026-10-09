@@ -1,6 +1,15 @@
 schema_version: '0.5'
 profile: claude-vlm-example
+# Verifier selection (decisions 190b, 191, 198). This example keeps every Claude role
+# off, so the verifier is the Qwen self-check. The switch to Claude Haiku is this
+# committed edit and never a runtime fallback: provider_id claude-api, model_id equal to
+# claude.model_id, timeout_seconds not below claude.request_timeout_seconds,
+# policy.allow_cloud true, claude.enabled true and claude.roles.verification.enabled true.
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
 paths:

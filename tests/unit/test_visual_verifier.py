@@ -149,7 +149,11 @@ def verifier(
         ".",
         settings
         or VisualVerifierSettings(
-            independence_scope="model", protocol="full_payload_v06", verifier_model_id="qwen-model"
+            verifier_provider_id="qwen",
+            timeout_seconds=90.0,
+            independence_scope="model",
+            protocol="full_payload_v06",
+            verifier_model_id="qwen-model",
         ),
         transport,
     )
@@ -245,6 +249,8 @@ async def test_string_json_is_bounded_and_validated() -> None:
     assert report.payload.stage == "verify"
 
     small = VisualVerifierSettings(
+        verifier_provider_id="qwen",
+        timeout_seconds=90.0,
         independence_scope="model",
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",
@@ -259,6 +265,7 @@ async def test_string_json_is_bounded_and_validated() -> None:
 async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
     request = verification_request()
     timeout_settings = VisualVerifierSettings(
+        verifier_provider_id="qwen",
         independence_scope="model",
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",
@@ -282,6 +289,8 @@ async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
         VisualVerifier(
             ".",
             VisualVerifierSettings(
+                verifier_provider_id="qwen",
+                timeout_seconds=90.0,
                 independence_scope="model",
                 protocol="full_payload_v06",
                 verifier_model_id="qwen-model",
@@ -300,6 +309,8 @@ async def test_image_hash_header_and_byte_budgets_fail_before_transport() -> Non
     request = verification_request()
     transport = RecordingTransport(valid_output())
     settings = VisualVerifierSettings(
+        verifier_provider_id="qwen",
+        timeout_seconds=90.0,
         independence_scope="model",
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",

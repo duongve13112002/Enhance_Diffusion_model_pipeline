@@ -1157,6 +1157,9 @@ def server_lease_budgets(
     ]
     if planner is not None and planner.enabled:
         vlm_callers.append(planner.request_timeout_seconds - planner.cleanup_timeout_seconds)
+    if correction.verification.provider_id == "qwen":
+        # The verifier's own Qwen call deadline is verification.timeout_seconds.
+        vlm_callers.append(correction.verification.timeout_seconds)
     placement = correction.placement_planning
     if placement is not None and placement.enabled:
         vlm_callers.append(placement.request_timeout_seconds)

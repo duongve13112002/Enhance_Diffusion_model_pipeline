@@ -235,11 +235,7 @@ def test_claude_composition_denies_job_cloud_before_factory(
         module, "claude_stage_client_from_settings", lambda *args: calls.append(args)
     )
     resolved = SimpleNamespace(
-        settings=SimpleNamespace(
-            claude=SimpleNamespace(
-                enabled=True, roles=SimpleNamespace(verification=SimpleNamespace(enabled=True))
-            )
-        )
+        settings=SimpleNamespace(verification=SimpleNamespace(provider_id="claude-api"))
     )
     with pytest.raises(ValueError, match="cloud"):
         visual_pipeline_verifier_from_settings(
@@ -260,6 +256,7 @@ async def test_claude_public_verifier_denies_job_cloud_before_spend(tmp_path: Pa
     verifier = VisualVerifier(
         ROOT,
         VisualVerifierSettings(
+            timeout_seconds=90.0,
             independence_scope="trust_all",
             verifier_provider_id="claude-api",
             verifier_model_id="claude-haiku-5-5",
@@ -356,7 +353,7 @@ def test_local_images_route_denies_cloud_verifier_before_factory(tmp_path: Path)
         OpenAIImagesCorrectionRouteExecutor,
     )
 
-    transport, budget, factory = client(tmp_path)
+    _transport, budget, factory = client(tmp_path)
     invoked = _invocation(tmp_path, trusted_ledger())
     source = b"test-source"
     capabilities = object()
@@ -368,7 +365,9 @@ def test_local_images_route_denies_cloud_verifier_before_factory(tmp_path: Path)
     route._cloud_editor = False
     route._capabilities = capabilities
     route._resolved = SimpleNamespace(
-        settings=SimpleNamespace(correction=None, claude=transport.settings)
+        settings=SimpleNamespace(
+            correction=None, verification=SimpleNamespace(provider_id="claude-api")
+        )
     )
     route._runtime_loader = lambda: SimpleNamespace(
         load_request_assets=lambda *args, **kwargs: SimpleNamespace(

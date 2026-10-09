@@ -46,6 +46,10 @@ segmentation:
   request_deadline_seconds: 120.0
 profile: vlm_sglang_external_example
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
 vision:
@@ -58,7 +62,6 @@ vision:
   allow_remote_endpoint: true
   service_api_key_file: ./.secrets/qwen-service.api-key
   model_alias: qwen35-2b
-  verification_protocol: observation_first_v1
   # R2 WP12-A2 decisions 31-33 (N038 Addenda A-C): SGLang v0.5.20 cannot serve the GGUF
   # and mmproj pair as a vision model, so this server must serve the pinned official
   # BF16 safetensors identity below; a GGUF identity is rejected for SGLang. With

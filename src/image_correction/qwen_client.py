@@ -1343,6 +1343,8 @@ def qwen_client_config_from_settings(
         ),
         tls_ca_bundle=ca_bundle,
         base_url=vision.base_url if base_url is None else base_url,
+        # Wire name the endpoint serves (transport detail); stage identity is not derived
+        # from it. The verifier's identity is ``verification.model_id``.
         expected_model=vision.model_alias,
         structured_output=vision.structured_output,
         runtime=vision.runtime,
@@ -1355,8 +1357,12 @@ def qwen_client_config_from_settings(
             if stage == "prompt_enhancer" and resolved.settings.vlm is not None
             else vision.request_parameters(stage)
         ),
+        # Each stage owns its deadline: the verifier's comes from ``verification.*``, never
+        # from the shared vision connection (R3-VERIFIER-SELECT).
         timeout_seconds=(
-            resolved.settings.vlm.enhancement.call_timeout_seconds
+            resolved.settings.verification.timeout_seconds
+            if stage == VERIFICATION_STAGE
+            else resolved.settings.vlm.enhancement.call_timeout_seconds
             if stage == "prompt_enhancer" and resolved.settings.vlm is not None
             else vision.request_timeout_seconds
         ),

@@ -17,6 +17,7 @@ from image_correction.config import (
     VlmDiagnosticSettings,
     load_runtime_settings,
 )
+from tests.config_factories import verification_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -175,7 +176,7 @@ def test_enabled_block_requires_allow_cloud_and_no_correction() -> None:
 
 def test_enabled_block_requires_the_vision_profile() -> None:
     payload = {
-        "verification": {"independence_scope": "model"},
+        "verification": verification_settings("model"),
         "profile": "diagnostic-without-vision",
         "policy": {"allow_cloud": True},
         "vlm_diagnostic": enabled_payload()["vlm_diagnostic"],

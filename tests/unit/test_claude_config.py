@@ -18,6 +18,7 @@ from image_correction.claude_capabilities import (
 )
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.config_factories import verification_settings
 from tests.unit.claude_fixtures import ROOT, client, paths, profile, settings
 
 # Every leaf setting is inventoried. Protocol fixed values have refusal-only
@@ -268,6 +269,13 @@ def test_cloud_role_security_and_exclusive_fallbacks() -> None:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
+    # The enabled verification role is only valid with the matching claude-api selection.
+    raw["verification"] = verification_settings(
+        "trust_all",
+        provider_id="claude-api",
+        model_id=raw["claude"]["model_id"],
+        timeout_seconds=raw["claude"]["request_timeout_seconds"],
+    )
     raw["policy"]["allow_cloud"] = False
     with pytest.raises(ValidationError, match="allow_cloud"):
         RuntimeSettings.model_validate(raw)
@@ -326,7 +334,7 @@ def test_every_committed_runtime_profile_declares_verifier_trust() -> None:
     for path in (ROOT / "configs").rglob("*.yaml"):
         raw = yaml.safe_load(path.read_text())
         if isinstance(raw, dict) and raw.get("schema_version") == "0.5" and "profile" in raw:
-            assert raw["verification"] == {"independence_scope": "trust_all"}, path
+            assert raw["verification"] == verification_settings("trust_all"), path
 
 
 def test_fable_documented_fact_is_bound_but_incomplete_model_refuses(tmp_path: Path) -> None:

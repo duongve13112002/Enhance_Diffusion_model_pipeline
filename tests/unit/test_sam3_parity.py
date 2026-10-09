@@ -30,7 +30,7 @@ from image_correction.sam3_parity import (
     _require_project_venv,
     run_sam3_parity,
 )
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import managed_segmentation_settings, verification_settings
 
 WIDTH = 64
 HEIGHT = 64
@@ -41,7 +41,7 @@ def _resolved(project_tmp: Path) -> object:
     root.mkdir(exist_ok=True)
     return resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="sam3-parity",
             segmentation=managed_segmentation_settings(),
         ),

@@ -907,8 +907,6 @@ class VisionSettings(FrozenConfigModel):
     tls_ca_bundle_file: str | None
     # Artifact-bound default: the approved Qwen VLM's wire alias is its application id.
     model_alias: str = APPROVED_QWEN_MODEL_ID
-    # Candidate verification protocol: app-assembled observations or the V06 payload.
-    verification_protocol: Literal["observation_first_v1", "full_payload_v06"]
     # Weight identity per runtime (R2 WP12-A2 decisions 31-33; ``vlm_identity.py``):
     # llama.cpp serves the 2-bit GGUF; vLLM and SGLang serve the pinned BF16 safetensors
     # identity, optionally with online FP8 (``weight_quantization``) on that server.
@@ -992,6 +990,10 @@ class VisionSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
+        if "verification_protocol" in value:
+            raise ValueError(
+                "vision.verification_protocol moved to verification.protocol; remove it"
+            )
         if set(cls.model_fields).difference(value, _OPTIONAL_VISION_KEYS):
             raise ValueError("vision profile must declare every setting explicitly")
         return value
@@ -5809,6 +5811,23 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
 
 
 class VerificationSettings(FrozenConfigModel):
+    """The one configured visual verifier (decisions 190b, 191, 196, 198).
+
+    Fail-closed allowlist invariant: the verifier is exactly the provider named here,
+    and ``RuntimeSettings.validate_verification_selection`` accepts only a (provider,
+    model, cloud policy, Claude role) combination that agrees. Nothing is inherited from
+    ``vision.*`` or ``claude.*`` and no provider falls back to the other at run time;
+    moving from Qwen to Claude Haiku is a committed edit of this block.
+    """
+
+    # Protocol-bound allowlist: ``qwen`` is the Qwen self-check, ``claude-api`` Haiku.
+    provider_id: Literal["qwen", "claude-api"]
+    # Provider-specific model identity, never a wire alias; cross-checked at load. The
+    # {2,63} length bound is protocol-bound (the lowercase identity grammar of the registry).
+    model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
+    protocol: Literal["observation_first_v1", "full_payload_v06"]
+    # Outer wall-clock bound of one verifier call; same bound as ``VisualVerifierSettings``.
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0, allow_inf_nan=False)
     independence_scope: Literal["trust_all", "model", "provider"]
 
 
@@ -5887,6 +5906,66 @@ class RuntimeSettings(FrozenConfigModel):
             for path in gemini_paths
         ):
             raise ValueError("Claude requires its own durable call ledger")
+        return self
+
+    @model_validator(mode="after")
+    def validate_verification_selection(self) -> RuntimeSettings:
+        """Refuse a verifier selection whose provider, model, policy or role disagree."""
+
+        selection = self.verification
+        claude = self.claude
+        claude_role = claude is not None and claude.roles.verification.enabled
+        if selection.provider_id == "qwen":
+            if selection.model_id != APPROVED_QWEN_MODEL_ID:
+                raise ValueError(
+                    "verification.provider_id qwen requires verification.model_id "
+                    f"{APPROVED_QWEN_MODEL_ID}"
+                )
+            if claude_role:
+                raise ValueError(
+                    "verification.provider_id qwen refuses claude.roles.verification.enabled; "
+                    "select claude-api to switch the verifier"
+                )
+            vision = self.vision
+            if vision is not None:
+                # The verification stage reuses the primary vision connection, so its
+                # deadline may not exceed the connection's own gateway deadline.
+                if selection.timeout_seconds > vision.request_timeout_seconds:
+                    raise ValueError(
+                        "verification.timeout_seconds cannot exceed vision.request_timeout_seconds"
+                    )
+                # The wire alias only names the transport model; it must resolve to the
+                # verifier's canonical identity through the descriptors bound to this connection.
+                if vision.model_alias != selection.model_id:
+                    bound = (
+                        []
+                        if self.vlm is None
+                        else [
+                            descriptor.model_id
+                            for descriptor in self.vlm.providers.values()
+                            if descriptor.connection == "vision"
+                        ]
+                    )
+                    if not bound or any(model != selection.model_id for model in bound):
+                        raise ValueError(
+                            "vision.model_alias differs from verification.model_id and does not "
+                            "resolve to it through the vlm descriptors of the vision connection"
+                        )
+            return self
+        if not self.policy.allow_cloud:
+            raise ValueError("verification.provider_id claude-api requires policy.allow_cloud")
+        if claude is None or not claude.enabled or not claude_role:
+            raise ValueError(
+                "verification.provider_id claude-api requires claude.enabled and "
+                "claude.roles.verification.enabled"
+            )
+        if selection.model_id != claude.model_id:
+            raise ValueError("verification.model_id must equal claude.model_id for claude-api")
+        # The outer verifier deadline may not cut the Claude client's own deadline short.
+        if selection.timeout_seconds < claude.request_timeout_seconds:
+            raise ValueError(
+                "verification.timeout_seconds cannot be below claude.request_timeout_seconds"
+            )
         return self
 
     @model_validator(mode="after")
