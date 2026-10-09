@@ -282,7 +282,10 @@ def serve_editor_service(
             _attach_gpu_leases(resolved, local, service)
             generation_options: dict[str, Any] = {}
             generation_settings = getattr(local, "images_generations", None)
-            if generation_settings is not None:
+            if (
+                generation_settings is not None
+                or getattr(local, "flux_global_edit", None) is not None
+            ):
                 generation_options = {
                     "images_generations": generation_settings,
                     "flux_global_edit": getattr(local, "flux_global_edit", None),
@@ -593,6 +596,8 @@ def generation_listener_digest(local: Any) -> str:
         else None
     )
     if local.backend == "flux2_klein_native_mask":
+        if local.safetensors_package is not None:
+            material["safetensors_package"] = values["safetensors_package"]
         material["flux_prompt_contract"] = values["flux_prompt_contract"]
         for name in (
             "text_encoder_artifact_repository",
@@ -617,6 +622,9 @@ def global_edit_listener_projection(local: Any) -> dict[str, Any]:
     """Bind the complete shared/global policy without self-referential evidence hashes."""
     values = local.edit_evidence_projection()
     values.pop("flux_global_edit", None)
+    # Native inference choices do not govern the regular global pipeline.
+    values.pop("guidance_scale", None)
+    values.pop("inference_steps", None)
     policy = getattr(local, "flux_global_edit", None)
     if policy is not None:
         values["global_edit_reference_policy"] = policy.model_dump(

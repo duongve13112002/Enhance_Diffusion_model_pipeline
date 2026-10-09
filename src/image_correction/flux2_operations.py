@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 from typing import Any, Literal, Self
 
-from pydantic import Field, StrictInt, StrictStr, model_validator
+from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
 
 from .editor_contracts import (
     MAX_REFERENCES,
@@ -29,9 +29,11 @@ GLOBAL_EDIT_EVIDENCE_SCHEMA = "flux2-global-edit-v1"
 
 
 class FluxGlobalEditSettings(GenerationModel):
-    """Shared listener policy owns inference, reference, resource and deadline bounds."""
+    """Independent global inference policy; resource and deadline bounds remain shared."""
 
     mode: Literal["disabled", "qualification", "qualified"]
+    guidance_scale: StrictFloat = Field(ge=1.0, le=1.0)
+    inference_steps: StrictInt = Field(ge=1, le=100)
     reference_hard_limit: StrictInt = Field(ge=0, le=MAX_REFERENCES)
     reference_soft_limit: StrictInt = Field(ge=0, le=MAX_REFERENCES)
     reference_overflow_mode: Literal["strict", "warning"]

@@ -44,7 +44,7 @@ from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
-from .image_generation import FluxGenerationSettings, GenerationSettings
+from .image_generation import GEOMETRY_MULTIPLE, FluxGenerationSettings, GenerationSettings
 from .image_generation_client import GenerationClientSettings
 from .knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
@@ -2010,17 +2010,23 @@ class LocalEditorSettings(FrozenConfigModel):
     def validate_generation_listener(self) -> LocalEditorSettings:
         gen = self.images_generations
         global_edit = self.flux_global_edit
+        managed_flux = (
+            self.backend == "flux2_klein_native_mask" and self.deployment_mode == "managed_local"
+        )
+        if managed_flux and (not isinstance(gen, FluxGenerationSettings) or global_edit is None):
+            raise ValueError(
+                "managed FLUX requires explicit FLUX generation and global edit objects"
+            )
+        if not managed_flux and (
+            global_edit is not None or isinstance(gen, FluxGenerationSettings)
+        ):
+            raise ValueError("global Klein route requires a managed FLUX listener")
         if (
             global_edit is not None
             and global_edit.mode != "disabled"
-            and self.backend != "flux2_klein_native_mask"
+            and (self.deployment_mode != "managed_local" or self.images_edit is None)
         ):
-            raise ValueError("global Klein route requires a managed FLUX listener")
-        if global_edit is not None and global_edit.mode != "disabled":
-            if self.guidance_scale != 1.0:
-                raise ValueError("distilled Klein global edit requires effective guidance 1.0")
-            if self.deployment_mode != "managed_local" or self.images_edit is None:
-                raise ValueError("global edit requires the managed Images Edit listener")
+            raise ValueError("global edit requires the managed Images Edit listener")
         if gen is not None and gen.mode != "disabled":
             if self.safetensors_package is not None and self.backend != "flux2_klein_native_mask":
                 raise ValueError(
@@ -2048,7 +2054,7 @@ class LocalEditorSettings(FrozenConfigModel):
                 if (
                     self.qwen_image is None
                     or gen.max_prompt_tokens > self.qwen_image.max_prompt_tokens
-                    or gen.geometry_divisor() != 32
+                    or gen.geometry_divisor() != GEOMETRY_MULTIPLE
                     or gen.guidance_policy() != "true_cfg"
                 ):
                     raise ValueError("generation tokens or policy differ from Qwen runtime")
@@ -5600,6 +5606,26 @@ class RuntimeSettings(FrozenConfigModel):
         ]
         if self.editor.local is not None and not listeners:
             raise ValueError("managed generation requires a managed Qwen or FLUX image listener")
+        if not listeners:
+            from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
+
+            expected_identity = (
+                {
+                    "model": FLUX2_MODEL_ID,
+                    "provider_id": FLUX2_PROVIDER_ID,
+                    "model_revision": FLUX2_KLEIN_REVISION,
+                    "runtime_revision": FLUX2_RUNTIME_REVISION,
+                }
+                if isinstance(client.request, FluxGenerationSettings)
+                else {
+                    "model": QWEN21_MODEL_ID,
+                    "provider_id": QWEN21_PROVIDER_ID,
+                    "model_revision": QWEN21_REVISION,
+                    "runtime_revision": QWEN21_RUNTIME_REVISION,
+                }
+            )
+            if client.identity != expected_identity:
+                raise ValueError("managed generation identity differs from the selected policy")
         if listeners:
             matches = [local for local in listeners if local.base_url == client.base_url]
             if not matches:

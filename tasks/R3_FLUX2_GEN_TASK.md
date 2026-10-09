@@ -236,3 +236,134 @@ Rules that agents most often break. Breaking one fails the handoff.
 One-line form for Gemini prompts (agy accepts one line without double quotes):
 
 Rules: work and read only inside your workspace; no subagents, file explorers, web, URL or network tools, read the exact files the task names and finish in this one session; never read or mention any .secrets path; run no commands unless the task says so; do not assume - cite the file or primary source for every claim and label anything unverified as an assumption; if the task is ambiguous, write the question instead of guessing; report truthfully and list what you could not check; leave nothing running.
+
+## Attempt 2
+
+Implementation brief: fresh Sol, high, user-authorized A-F and listed non-blocking repairs; no subagents. PM owns Git and independent delta review. HEAD at start: bff4d5d. Constraints: canonical read-only environment; no installs, network, GPU, models or PM-owned state edits.
+
+### Configuration impact (completed before runtime edits)
+
+- `FluxGlobalEditSettings.guidance_scale` and `.inference_steps`: required strict effective distilled guidance 1.0 and bounded positive steps; own pipeline consumers and global evidence projection. Explicit in dev, H200, native-mask example and both existing evaluation examples; missing/invalid/override tests.
+- `LocalEditorSettings.images_generations` / `.flux_global_edit`: non-null explicit FLUX policies including disabled; foreign FLUX policies rejected; no native inference changes.
+- `safetensors_package.*`: complete immutable selection enters generation digest (manifest hash/path, snapshot and transformer paths, identity/layout/key convention). Prior records refused, never rewritten.
+- Shared `max_prompt_characters`: global effective transport/compiled prompt enforced in parent and worker before load; existing setting/profile values retained.
+- RAM/VRAM budgets and device: CPU loader uses host allowance; CUDA retains intersection; no new default or allowance.
+- Concurrency, seed receipt, evidence recheck/discovery: repair existing contracts, no new deployment setting. Paths, endpoints, topology, dtype, geometry, retries, deadlines, lifecycle remain as declared in a1; no new choice.
+
+### Research evidence (before code)
+
+| Question/root cause | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| A: batching isolation | editor_service.py:422-424; concurrency.py:477-485; Claude review F1 | raw | NONE isolation also affects compatible Qwen; restrict to explicit FLUX global operation | source-verified |
+| B: immutable package | managed_service_server.py:519-614; editor_safetensors.py:880-914; image_generation.py:628-679 | raw | selected package omitted from generation digest although loader consumes it | source-verified |
+| C: operation blocks | config.py:1912-1939,2010-2065; managed_service_server.py:283-305 | raw | nullable/foreign disabled policies admitted; composition tied to generation presence | source-verified |
+| D: actual arguments | installed Diffusers 0.41.0.dev0, pipeline_flux2_klein.py:616-637,587-596; pipeline_flux2_klein_inpaint.py:825-850,798-807 | raw | both accept explicit num_inference_steps/guidance_scale; distilled CFG >1 ineffective; independent global settings are real arguments | source-verified |
+| E: effective prompt | flux2_image_backend.py:177-224,343-358; local_editor.py:618-623; flux2_editor.py:379-396 | raw | global path lacks character check; shared function returns transport verbatim or compiled V06 | source-verified |
+| F: device budget | editor_safetensors.py:886-893,921; editor_service.py:1050-1056 | raw | loader intersects GPU allowance even on CPU; shared service does not | source-verified |
+
+Plan: fix class gates and independent global policy; add barrier/package/null/prompt/layout/seed/evidence regressions; run directly affected CPU tests serially, 5-10 copied-tree mutants, scoped Ruff/mypy; correct contradictory a1 wording, append audit/results and clean owned scratch. Independent review and live qualification remain PM work.
+
+# Agent Task and Configuration Audit Template
+
+> [!IMPORTANT]
+> Runtime work cannot start until `Configuration impact` is complete and cannot be accepted until every changed operational value has a tested row in `Configuration audit`. Missing or ignored configuration is a failed task.
+
+Template copied before code; attempt-2 impact and raw-source research are recorded above. Unchanged API/lifecycle research remains in a1.
+
+## Task brief
+
+- **Task name:** R3-FLUX2-GEN a2; implementer under user delegation.
+- **Task difficulty and assigned model:** high-risk; user assigned fresh Sol/high, no subagents or Claude definition.
+- **Reasoning effort and reason:** high; exact package evidence, independent inference and qualified Qwen regression.
+- **Preloaded skills:** repository config-audit and handoff-report, read this attempt.
+- **Objective / expected output:** all triaged A-F class fixes and requested non-blocking repairs; tracked regressions, CPU evidence and audit.
+- **Scope:** six runtime files; five profiles; three test modules; corrections to the existing operation note/index; this handoff.
+- **Acceptance criteria / constraints:** user a2 brief and footer; canonical interpreter, no Git writes, PM-owned state, installs, model/GPU/provider/network work or full suite.
+- **Prior work / prohibited repetition:** a1 and both reviews supplied; retain failed/history evidence and never rebind qualification records.
+
+### Research required before code
+
+A-F roots and D's installed regular/inpaint guidance and step arguments; answered in the pre-code Research evidence above. No new external API.
+
+### Configuration impact
+
+See completed pre-code impact above; unchanged dimensions reuse a1's audit. The delta below owns every changed setting/behavior.
+
+## Completion report
+
+- **Work completed:** A-F and listed non-blocking repairs implemented; detailed checks/final status follow below.
+- **Important changes:** global policy owns guidance/steps; CPU uses host RAM; immutable package selection binds generation; Qwen compatibility grouping restored. Old evidence bytes unchanged.
+- **Limits:** contract doubles/synthetic records only. Canonical installed WeeLLM remains the unapproved de0fa799 pin; approved-pin live behavior, 8 GB/H200 quality and R-167 managed9B remain unqualified and outside this fix.
+
+### Research evidence
+
+See the pre-code table above (file:line for every class root cause and raw installed Diffusers 0.41.0.dev0 signatures). Source inspection supports this implementation; no live inference experiment.
+
+### Configuration audit delta
+
+`G=images_generations`, `U=flux_global_edit`, paths relative to the FLUX listener. New tests are in test_flux2_generation_a2.py unless named otherwise. Profiles: dev, linux-h200, flux2-klein-native-mask example and both existing R1 FLUX evaluation examples.
+
+| Operational value | Configuration path | Validation/consumer | Profile | Override/refusal test | Literal class |
+|---|---|---|---|---|---|
+| Global guidance | U.guidance_scale | required StrictFloat, exactly effective distilled1; actual regular call; global projection | all five:1.0 | global_inference_independent_of_native_projection; global_inference_invalid_values_refused; test_flux2_generation::global_policy_every_key_required | configurable value, artifact-bound singleton1 |
+| Global steps | U.inference_steps | required StrictInt1..100; actual call; global projection | all five:4 | independent native8/steps11 vs global1/steps7; invalid0/bool/101; every-key-required | configurable; safety-bound parser range |
+| Generation object/mode/policy | G | non-null FluxGenerationSettings on managed FLUX, even disabled; no Qwen policy | existing explicit disabled object | managed_flux_requires_nonnull_operation_objects; flux_refuses_legacy_qwen_generation_policy; nonflux_listener_refuses_foreign_operation_blocks | configurable / protocol-bound policy discriminator |
+| Global object/mode/backend | U | non-null on managed FLUX; no foreign blocks; independent composition | existing explicit disabled object | same null/absent/foreign table; global_record_rechecked_per_request_native_discovery_survives constructs global with no generation | configurable / protocol-bound routing |
+| Manifest bytes | safetensors_package.manifest_sha256 | entire selection in generation listener digest / deployment | unchanged explicit package fixtures; production GGUF profiles remain selected | generation_package_changes_refuse_old_record, both layouts; unchanged record bytes asserted | configurable immutable artifact binding |
+| Manifest location | safetensors_package.manifest_path | same full selection binding | same | same test, both layouts | configurable |
+| Snapshot location | safetensors_package.snapshot_path | same full selection binding | same | same test, both layouts | configurable |
+| Transformer location | safetensors_package.transformer_path | same full selection binding; null in complete snapshot | same | same test, architecture components; existing snapshot-null validator tests | configurable |
+| Layout/key convention | safetensors_package.layout/source_key_convention; model_source_key_convention | complete selection binding, existing identity equality and layout rules | unchanged separate validated identities | record tests across both layouts and alternate valid component convention; test_editor_safetensors selection tests | configurable |
+| Global effective character budget | max_prompt_characters | effective transport/compiled prompt checked by parent's compatibility admission and worker prepare before load | unchanged explicit values | global_prompt_budget_before_load: exact boundary/overflow x transport/compiled x parent/worker | configurable |
+| Host materialized allowance | weellm_ram_budget_gb / device | CPU loader host RAM only; RAM overflow refused before import | unchanged explicit budgets | safetensors_device_budget_before_runtime_import: RAM16/7 admit6, RAM5 refuses6; both models/layouts | configurable / protocol-bound GiB |
+| GPU materialized allowance/reserve | weellm_vram_budget_gb / weellm_vram_reserve_gb / device | CUDA retains RAM/(VRAM-reserve) intersection | unchanged explicit budgets | same table CUDA over VRAM and over RAM; exact boundary; existing independent_materialized_budgets tests | configurable |
+| Qwen batch grouping / global isolation | max_batch_size / U / backend | unique keys only for explicit global projection or inherited reference isolation | unchanged | compatible_concurrent_qwen_edits_form_one_batch_of_two; existing global cannot-batch/multi-slot tests | configurable / safety-bound conditioning isolation |
+| Global evidence/discovery | U.evidence_path / evidence_sha256 / mode | recheck on each Images Edit; invalid global evidence withholds only global advertisement | unchanged paired fields | record deletion/replacement after startup gives503; native service-info200 | configurable / protocol-bound qualification |
+| Effective seed receipt | G.seed / n | existing process check binds exact contiguous list; test gap closed | unchanged | process_generation_rejects_missing_or_wrong_seed_receipt: None/wrong count/wrong seed and positive decode | configurable / protocol-bound receipt |
+| No-listener client identity | generation.identity / request discriminator | exact implemented Qwen or FLUX managed identity selected by policy; listener-bound safetensors retains package-aware check | unchanged generation identity selection | no_listener_generation_identity_check, Qwen/FLUX positive and mismatch refusal | configurable / artifact-bound implemented identity |
+| Qwen divisor | G.geometry_divisor | named GEOMETRY_MULTIPLE replaces bare32 | unchanged | existing generation geometry/policy boundary tests | artifact-bound32 |
+
+Retained literal inventory: new profile4 is configurable steps; distilled1 is artifact-bound (installed source above); step parser1..100 is safety-bound, matching the native step schema. Backend/policy/error/identity/digest field strings are protocol-bound; object() conditioning isolation is safety-bound. Test values/receipts/records/images are test-only. No hidden default or known defect literal remains. All other inference/topology/path/deadline/lifecycle settings and audit rows remain unchanged from a1.
+
+### Finding-by-finding fixes and sibling sweeps
+
+| Finding/class | Fix location | Tracked tests / sibling sweep | Result |
+|---|---|---|---|
+| A: overbroad conditioning isolation | editor_service.py:423-427 | reviewer barrier becomes compatible_concurrent_qwen_edits_form_one_batch_of_two; same Qwen source/two prompts form one batch2. Existing global distinct-source refusal, generation batch2 and dynamic slots retained; Qwen/native adapters unchanged | PASS CPU contract; A mutant kills with [1,1] != [2] |
+| B: incomplete immutable package identity | managed_service_server.py:598-600 | generation_package_changes_refuse_old_record: snapshot/manifest path/hash in both layouts; component transformer/convention; positive control and old-record refusal, historical bytes unchanged. Both layout selection suites also pass | PASS; B mutant7 failures at digest mismatch (convention already separately bound) |
+| C: presence vs validated operation identity | config.py:2013-2030; managed_service_server.py:285-300; editor_service.py:1385,1402,1633 | null/absent G/U; legacy disabled/qualification policy; Qwen foreign G/U disabled/qualification; global-qualified app with no generation independently checks evidence. App rejects foreign global objects at construction | PASS; null mutant kills |
+| D: native/global inference coupling | flux2_operations.py:35-36; flux2_image_backend.py:352-361; managed_service_server.py:625-627 | required guidance1 and steps; override7 reaches actual regular call while native8/11 stays untouched; native projection canonical bytes equal; global projection differs; missing keys/invalid numeric/bool/NaN/step envelope | PASS; both guidance/steps mutants kill |
+| E: effective prompt budget bypass | flux2_image_backend.py:209-212 | parent's registry compatibility path delegates through EditorProcessAdapter.compatibility_key (:537-538), before submit/load; worker prepare rechecks. Exact-boundary/one-char-overflow x transport/compiled x parent/worker; no loaded pipeline, queued observation or inference on refusal | PASS; prompt mutant kills4 overflow cases |
+| F: CPU/GPU resource-policy conflation | editor_safetensors.py:886-890 | both families x both layouts x CPU host allowance/overflow/override and CUDA RAM/VRAM intersection/boundary. Sentinel runtime-import boundary proves admission/refusal without model import. N1 plus three sibling fixture sites declare device explicitly | PASS; CPU budget mutant kills8 cases |
+| N: evidence/receipt test gaps | test_flux2_generation_a2.py | deletion/replacement after startup refuses each request503; service-info200 retains native capability and withholds global. Process decoder refuses None/wrong-length/wrong-seed receipts; positive decode tested | PASS; both surviving reviewer mutants now killed |
+| N: no-listener identity / named32 / docs | config.py:5628,2057; existing operation note/index | Qwen/FLUX policy selects its exact implemented managed identity even without a local listener; mismatch refused. Bare32 replaced by artifact-bound GEOMETRY_MULTIPLE. Existing note corrected for independent global inference, complete package and shared prompt gate; no new docs | PASS bounded source/contract |
+
+### Checks and limits
+
+Full selections, actual options, failed fixture iterations and exact subprocess arguments: [commands](../.tmp/flux2-gen-a2/commands.md). No full suite.
+
+| Check / evidence class | Actual result |
+|---|---|
+| Changed three modules, incremental CPU contract checks | initial318 passed/35 failed (missing profile fields/stale fixtures/new fixture errors); corrected351 passed/2 failed (new fixtures only); final package8 passed, no-listener/global-bound/missing-key delta16 passed, strengthened byte projection1 passed. Failures retained, passing unchanged cases not replayed |
+| Unchanged native/Qwen + affected generation/service/profile suites | **785 passed,24 skipped,1 failed**; regression-tests.txt. Failure: test_qwen21_capacity_one::test_cli_selects_a_capacity_one_listener_by_its_local_services_key, cli.py:594 requires absent worktree `.venv`. This environment prerequisite is unchanged; no venv/junction or guard bypass was added |
+| Targeted copied-source mutants | **9/9 KILLED**, actual failures at intended assertions; [mutant inventory/logs](../.tmp/flux2-gen-a2/mutants.md). Source origin asserted each run; original tree never mutated |
+| Ruff format/check | Exact `ruff format --check`: **`9 files already formatted`**; after the only subsequent test assertion change: **`1 file already formatted`**. Final checks **`All checks passed!`**; logs linked from commands |
+| Mypy, changed runtime files | **`Success: no issues found in 6 source files`**, mypy-final.txt; no claim of strict mypy checking untyped test helpers |
+| Profile digest attribution | [five-profile digests](../.tmp/flux2-gen-a2/profile-digests.md): required global keys change YAML/runtime/global pins; GGUF generation policy/listener digests unchanged. Safetensors selection now changes listener digest. No historical record or evidence pin rebound |
+| Self-review | All A-F and non-blocking acceptance items, arguments/effective settings, sibling/failure paths, Qwen compatibility, containment/auth/evidence, resource/lifecycle ownership, Windows-neutral dispatch, literal inventory, profile/note consistency checked. No additional code defect identified; live limits and CLI environment failure retained |
+
+Versions observed: CPython3.12.10; pytest9.1.1; Diffusers0.41.0.dev0; Pydantic2.13.5; Hypothesis6.168.3; Pillow12.3.0; Ruff0.16.7; mypy2.3.1. Import/pip origins verified, source-only child PYTHONPATH in mutants; no dependency writes.
+
+**not_run:** full suite (forbidden); Windows/Linux CI and real Linux execution; live CPU/GPU/model/provider/network/download work, 8GB/H200 inference/residency/concurrency/quality/performance and operation qualification (not authorized); approved f933 streamed dtype behavior (installed pin differs); real editor_process/private-HTTP process suites (no lifecycle code delta, worktree environment unavailable, no listener/network permission); five pinned tokenizer/processor artifact cases (absent),19 profiles without editor sections; Linux mypy (no platform-dependent change); strict mypy on test modules (repository runtime scope); extra mutants/replays (nine sufficient and targets unchanged). The original CLI test is **failed**, not relabelled skipped/not_run. GEN-5/9/10/11 and H2009B fulfillment remain PM integration/qualification work; managed9B is still precisely unsupported by the existing loader, not removed from required scope.
+
+**Procedural deviation:** a running lastfix test session was mistakenly followed by the regression command, briefly overlapping two CPU commands contrary to the brief. The next poll showed lastfix completed; an attempted stop via CIM was sandbox-denied. No crash/hang, detached process or later overlap occurred. Consequently this is **not a clean acceptance handoff** despite the class fixes and mutant results. Failed lastfix evidence was replaced only by the affected serial finaldelta checks; see commands.md. The PM must explicitly assess this deviation and the environment limitation rather than treating this as an unconditional PASS.
+
+**Lessons for PM at acceptance:** profile field order is not stable: assert edit match counts (the unasserted initial regex matched0), then load each changed profile before tests. New refusal fixtures must satisfy unrelated schema minima and remove all linked route bindings. Treat every returned running session as active until its completion is observed; never start another pytest based on elapsed time. Record these in the owning lessons file at acceptance; no new documentation added here.
+
+## Handoff
+
+- **Current status:** REVIEWING — A-F CPU/source fixes implemented; clean acceptance **not established** (CLI environment failure and disclosed scheduling deviation). Independent delta review and all live qualification pending.
+- **What was already done:** six runtime fixes, five explicit profiles, tracked class/survivor regressions, nine killed copied-tree mutants, scoped static checks, existing note correction, complete research/audit/digest attribution. Branch r3-flux2-gen-20261009; HEAD bff4d5d unchanged; no stage/commit/push or PM-owned state edits.
+- **What the next agent must do:** review this delta against both a1 findings, assess disclosed deviation, and run the unchanged CLI environment test in a PM-approved canonical checkout. Coordinate approved WeeLLM pin/artifacts before separate live qualification; retain required external/H2009B and collector integration work. No code defect from A-F remains known.
+- **What must not be repeated:** no recreated worktree venv/junction, identity substitution/evidence rebinding, ineffective native-guidance change, dropped references, full-suite/worktree live inference, redundant passing-byte replay or parallel test command. Keep failed a1/fixture/environment evidence distinct from final contract passes and GPU qualification.
+- **Cleanup:** owned copied tree, test basetemps, mypy/pytest caches and temp redirects removed after all sessions completed; only small cited reports/helpers remain. Pre-existing root Ruff cache is retained (created before this attempt), not claimed as owned. Reclaimed-byte evidence is in cleanup.txt; no server or detached process started.

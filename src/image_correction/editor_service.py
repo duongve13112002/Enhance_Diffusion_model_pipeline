@@ -420,7 +420,10 @@ class EditorManagedService:
                     raise ValueError("editor remaining timeout is invalid")
                 timeout = float(timeout_seconds)
             key = self._registries[0].compatibility_key(request)
-            if reference_admitted or request.selected_mask_transport is MaskTransport.NONE:
+            if reference_admitted or (
+                self.global_capabilities is not None
+                and request.capabilities == self.global_capabilities
+            ):
                 key = (key, object())
             admitted = time.monotonic()
             return cast(
@@ -1379,6 +1382,8 @@ def create_editor_app(
 
     if service._concurrency_qualification:
         raise ValueError("qualification-only editor service cannot be exposed over ASGI")
+    if flux_global_edit is not None and service.capabilities.backend_id != FLUX2_BACKEND_ID:
+        raise ValueError("global Klein policy requires a FLUX listener")
     endpoint_config = (
         None if images_edit is None else ImagesEditEndpointConfig.from_settings(images_edit)
     )
@@ -1394,8 +1399,8 @@ def create_editor_app(
         raise ValueError("WeeLLM service requires its evidence-bound managed capability")
 
     def bound_generation_deployment() -> dict[str, Any]:
-        assert images_generations is not None and generation_deployment is not None
-        if images_generations.mode != "qualified" and (
+        assert generation_deployment is not None
+        if (images_generations is None or images_generations.mode != "qualified") and (
             flux_global_edit is None or flux_global_edit.mode != "qualified"
         ):
             return generation_deployment
@@ -1493,10 +1498,11 @@ def create_editor_app(
     @app.get("/v1/service-info")
     async def service_info(request: Request) -> dict[str, Any]:
         authorize(request)
+        global_evidence_valid = True
         try:
             check_global_evidence()
-        except ValueError:
-            raise HTTPException(status_code=503, detail="global_edit_evidence_invalid") from None
+        except (ValueError, GenerationError):
+            global_evidence_valid = False
         result: dict[str, Any] = {
             "schema_version": "0.1",
             "request_schema_versions": (
@@ -1536,7 +1542,9 @@ def create_editor_app(
         if flux_global_edit is not None:
             result["global_edit"] = (
                 service.global_capabilities.model_dump(mode="json")
-                if service.global_capabilities is not None and flux_global_edit.mode == "qualified"
+                if global_evidence_valid
+                and service.global_capabilities is not None
+                and flux_global_edit.mode == "qualified"
                 else None
             )
         return result
@@ -1622,6 +1630,7 @@ def create_editor_app(
                     if (
                         upload.mask is None
                         and flux_global_edit is not None
+                        and service.capabilities.backend_id == FLUX2_BACKEND_ID
                         and flux_global_edit.mode == "disabled"
                     ):
                         return openai_error(503, "global_edit_disabled")
@@ -1630,7 +1639,7 @@ def create_editor_app(
                     if upload.mask is None and service.global_capabilities is not None:
                         try:
                             check_global_evidence()
-                        except ValueError:
+                        except (ValueError, GenerationError):
                             return openai_error(503, "global_edit_evidence_invalid")
                         selected_capability = service.global_capabilities
                         selected_config = ImagesEditEndpointConfig(

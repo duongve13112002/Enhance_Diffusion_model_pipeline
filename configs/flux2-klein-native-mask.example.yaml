@@ -166,6 +166,8 @@ editor:
   local: &flux2_editor
     backend: flux2_klein_native_mask
     flux_global_edit:
+      guidance_scale: 1.0
+      inference_steps: 4
       reference_hard_limit: 0
       reference_soft_limit: 0
       reference_overflow_mode: strict

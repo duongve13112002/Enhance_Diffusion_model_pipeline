@@ -884,8 +884,10 @@ def load_safetensors_pipeline(
     )
     proof = preflight_safetensors_package(config.project_root, selection, backend)
     available = (
-        min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb) * _BYTES_PER_GIB
-    )
+        config.ram_budget_gb
+        if config.device == "cpu"
+        else min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb)
+    ) * _BYTES_PER_GIB
     if proof.materialized_weight_bytes > available:
         raise EditorModelPackageError(
             "resource_budget_exceeded",

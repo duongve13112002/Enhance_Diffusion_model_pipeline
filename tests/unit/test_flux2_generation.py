@@ -79,6 +79,8 @@ def policy(**updates: Any) -> FluxGenerationSettings:
 def global_policy(**updates: Any) -> FluxGlobalEditSettings:
     values = {
         "mode": "qualification",
+        "guidance_scale": 1.0,
+        "inference_steps": 4,
         "evidence_path": None,
         "evidence_sha256": None,
         "reference_hard_limit": 0,
@@ -572,11 +574,11 @@ def test_profiles_explicit_modes_missing_keys_and_h200_topology() -> None:
                 LocalEditorSettings.model_validate(values)
         assert len(generation_listener_digest(local)) == 64
         original = global_edit_listener_projection(local)
-        for key, value in (
-            ("inference_steps", 7),
-            ("guidance_scale", 1.0),
-            ("request_deadline_seconds", 200.0),
-        ):
+        for key, value in (("inference_steps", 7), ("guidance_scale", 1.0)):
+            assert (
+                global_edit_listener_projection(local.model_copy(update={key: value})) == original
+            )
+        for key, value in (("request_deadline_seconds", 200.0),):
             assert (
                 global_edit_listener_projection(local.model_copy(update={key: value})) != original
             )

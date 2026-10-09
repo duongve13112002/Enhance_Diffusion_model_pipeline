@@ -296,6 +296,7 @@ def test_loader_consumes_selected_layout(
         vram_budget_gb=6.0,
         vram_reserve_gb=1.0,
         gpu_id=3,
+        device="cuda",
         dtype="bfloat16",
         enable_vae_tiling=True,
         enable_vae_slicing=False,
@@ -512,6 +513,7 @@ def test_materialized_budget_refuses_before_loader(
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
         ram_budget_gb=0.000000001,
+        device="cuda",
         vram_budget_gb=6.0,
         vram_reserve_gb=1.0,
     )
@@ -1172,6 +1174,7 @@ def test_tied_alias_budget_boundary(
             safetensors_package_json=selection.model_dump_json(),
             # Dyadic ratios are exact, so the budget boundary is exact in GiB floats.
             ram_budget_gb=budget_bytes / (1 << 30),
+            device="cuda",
             vram_budget_gb=64.0,
             vram_reserve_gb=1.0,
         )
@@ -1273,6 +1276,7 @@ def test_independent_materialized_budgets_before_loader_or_device(
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
         ram_budget_gb=settings.weellm_ram_budget_gb,
+        device="cuda",
         vram_budget_gb=settings.weellm_vram_budget_gb,
         vram_reserve_gb=settings.weellm_vram_reserve_gb,
     )

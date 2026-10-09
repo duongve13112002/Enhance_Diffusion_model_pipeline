@@ -204,8 +204,12 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
             or any(ref.role not in EDITOR_INPUT_ROLES for ref in request.references)
         ):
             raise LocalEditorError("unsupported", "FLUX global request exceeds capabilities.")
-        if self.config.guidance_scale != 1.0:
+        if global_policy.guidance_scale != 1.0:
             raise LocalEditorError("unsupported", "Distilled global guidance is ineffective.")
+        if len(request_prompt_text(request)) > self.config.max_prompt_characters:
+            raise LocalEditorError(
+                "prompt_too_long", "FLUX global prompt exceeds character budget."
+            )
         self._validate_geometry(
             request.source.descriptor.size.width, request.source.descriptor.size.height
         )
@@ -345,14 +349,16 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
         if item.deadline_monotonic is not None and item.deadline_monotonic <= time.monotonic():
             raise LocalEditorError("deadline_exceeded", "FLUX global edit expired.")
         request = item.request
+        assert self.config.global_edit_settings_json is not None
+        global_policy = parse_global_edit_settings(self.config.global_edit_settings_json)
         source = _decode_image(request.source, "RGB")
         references = [_decode_image(ref.image, "RGB") for ref in request.references]
         outputs = self._regular_call(
             prompts=[request_prompt_text(request)],
             seeds=[_request_seed(request)],
             dimensions=source.size,
-            steps=self.config.inference_steps,
-            guidance=self.config.guidance_scale,
+            steps=global_policy.inference_steps,
+            guidance=global_policy.guidance_scale,
             token_limit=self.config.prompt_max_tokens,
             images=[source, *references],
         )
