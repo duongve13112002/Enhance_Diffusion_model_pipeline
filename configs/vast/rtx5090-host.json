@@ -1,0 +1,184 @@
+{
+  "schema_version": "vast-host-v1",
+  "host_id": "vast-rtx5090",
+  "notes": "Primary Vast.ai host profile (user decision 218): one NVIDIA L40S, 45 GB hard VRAM cap in decimal bytes. Bootstrap steps 'artifacts-sam3', 'artifacts-flux' and 'artifacts-qwen21' overlap 'artifacts-vlm' in bootstrap.sh (about 18 minutes saved against the serial estimates below). Every value is an operator setting; see docs/note/N079-vast-gpu-host.md for sources.",
+  "gpu": {
+    "name_contains": "RTX 5090",
+    "compute_capability": "12.0",
+    "cuda_architecture": "120",
+    "physical_vram_mib": 32607,
+    "gpu_count": 1
+  },
+  "driver": {
+    "min_version": "580"
+  },
+  "host": {
+    "min_free_disk_gb": 220,
+    "min_ram_gb": 62,
+    "python_version": "3.12",
+    "required_tools": [
+      "git",
+      "curl",
+      "gcc",
+      "g++",
+      "make",
+      "nvidia-smi",
+      "nvcc",
+      "bash",
+      "tar",
+      "python3",
+      "setsid",
+      "sha256sum"
+    ],
+    "optional_tools": [
+      "cmake",
+      "ninja",
+      "ccache",
+      "ldconfig",
+      "tmux",
+      "python3.12"
+    ]
+  },
+  "vram": {
+    "budget_bytes": 45000000000,
+    "headroom_mib": 1024,
+    "idle_used_limit_mib": 600,
+    "watch_interval_seconds": 2.0,
+    "release_wait_seconds": 90.0
+  },
+  "vlm": {
+    "model_id": "qwen38-27b",
+    "context_size": 16384,
+    "parallel_slots": 2,
+    "gpu_layers": 99,
+    "kv_bytes_per_element": 2,
+    "state_bytes_per_element": 4,
+    "compute_buffer_mib": 2048,
+    "cuda_context_mib": 600,
+    "request_timeout_seconds": 300.0,
+    "startup_timeout_seconds": 600.0,
+    "architecture": {
+      "source": "unsloth/Qwen3.8-27B-GGUF@4ca720788d1e01f1bff70c033e0d0028fd02e502 config.json text_config (layer_types: 16 full_attention, 48 linear_attention)",
+      "full_attention_layers": 16,
+      "linear_attention_layers": 48,
+      "kv_heads": 4,
+      "head_dim": 256,
+      "linear_key_heads": 16,
+      "linear_key_head_dim": 128,
+      "linear_value_heads": 48,
+      "linear_value_head_dim": 128,
+      "conv_kernel": 4
+    }
+  },
+  "residency": {
+    "services": [
+      {
+        "id": "sam3",
+        "manifests": [
+          "configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json"
+        ],
+        "weights_bytes": 0,
+        "activation_mib": 2048,
+        "basis": "manifest file sizes plus an activation allowance (estimate, host-verified by the watcher peak)"
+      },
+      {
+        "id": "flux2-klein-managed",
+        "manifests": [
+          "configs/artifacts/flux2-klein-components-e7b7dc27f91deacad38e78976d1f2b499d76a294.json",
+          "configs/artifacts/flux2-klein-transformer-q4-k-m-0084d1df98e2e2137fe776d55170bc4792ec1d66.json",
+          "configs/artifacts/flux2-klein-text-encoder-q5-k-m-22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json"
+        ],
+        "weights_bytes": 0,
+        "activation_mib": 3072,
+        "basis": "manifest file sizes plus an activation allowance (estimate); WeeLLM may hold less"
+      },
+      {
+        "id": "qwen-image-2-1-managed",
+        "manifests": [
+          "configs/artifacts/qwen-image-2.1-transformer-q4-k-m-9413f0d899d055df39504a93561ca4671d11e3b6.json",
+          "configs/artifacts/qwen-image-2.1-text-encoder-int8-convrot-9413f0d899d055df39504a93561ca4671d11e3b6.json",
+          "configs/artifacts/qwen-image-2.1-vae-f32-b3179ad355be050328e483a9dfdd9e60cd62adfa.json"
+        ],
+        "weights_bytes": 0,
+        "activation_mib": 4096,
+        "basis": "manifest file sizes plus an activation allowance (estimate); WeeLLM may hold less"
+      },
+      {
+        "id": "sglang-qwen-image-2-1",
+        "manifests": [
+          "configs/artifacts/external-qwen-image-2.1-diffusers-b3179ad355be050328e483a9dfdd9e60cd62adfa.json"
+        ],
+        "weights_bytes": 0,
+        "activation_mib": 6144,
+        "basis": "bf16 Diffusers snapshot manifest sizes plus an activation allowance (estimate; offload flags can lower it)"
+      },
+      {
+        "id": "vllm-omni-flux2-klein-4b",
+        "manifests": [
+          "configs/artifacts/external-flux2-klein-4b-diffusers-e7b7dc27f91deacad38e78976d1f2b499d76a294.json"
+        ],
+        "weights_bytes": 0,
+        "activation_mib": 4096,
+        "basis": "bf16 Diffusers snapshot manifest sizes plus an activation allowance (estimate)"
+      }
+    ]
+  },
+  "runtime_flags": {
+    "sglang_performance_mode": "auto",
+    "sglang_attention_backend": "torch_sdpa",
+    "sglang_model_id": "Qwen-Image-2.1",
+    "sglang_port": 30010,
+    "vllm_pass_memory_utilization": true,
+    "vllm_port": 8091,
+    "health_timeout_seconds": 900,
+    "probe_timeout_seconds": 900,
+    "probe_size": "1024x1024",
+    "probe_prompt": "A red ceramic teapot on a wooden table beside a window."
+  },
+  "inputs": {
+    "fox_image": "runs/vast-inputs/vlm-fox.png",
+    "car_image": "runs/vast-inputs/vlm-car.png",
+    "source_image": "runs/vast-inputs/edit-source-1536x1024.png",
+    "reference_image_0": "runs/vast-inputs/reference-0-1536x1024.png",
+    "reference_image_1": "runs/vast-inputs/reference-1-1536x1024.png",
+    "sam3_fixture_dir": "runs/vast-inputs/sam3"
+  },
+  "prompts": {
+    "flux_prompt": "Replace the object in the masked region with a red ceramic mug on a wooden table.",
+    "qwen_prompt": "Change the mug on the table to a blue ceramic mug and keep everything else unchanged.",
+    "qwen_prompt_b": "Make the mug on the table green and keep everything else unchanged.",
+    "qwen_reference_prompt": "Use the first reference for the mug design and the second reference for the table material.",
+    "seed_a": "11",
+    "seed_b": "12"
+  },
+  "llama_build_jobs": 8,
+  "steps": [
+    {"id": "preflight", "phase": "bootstrap", "title": "Preflight: GPU, driver, VRAM cap, disk, RAM, tools", "minutes": 2, "timeout_minutes": 10, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "preflight"], "requires_files": [], "requires_credentials": [], "depends_on": [], "blocking": true, "fallback": "stop: rent another host; nothing is downloaded yet"},
+    {"id": "layout", "phase": "bootstrap", "title": "Create project-root cache, temp and run directories", "minutes": 1, "timeout_minutes": 5, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "layout"], "requires_files": [], "requires_credentials": [], "depends_on": ["preflight"], "blocking": true, "fallback": "stop: filesystem is read-only or full"},
+    {"id": "python", "phase": "bootstrap", "title": "Provide Python 3.12 (system interpreter or pinned uv)", "minutes": 4, "timeout_minutes": 20, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "python"], "requires_files": [], "requires_credentials": [], "depends_on": ["layout"], "blocking": true, "fallback": "stop: no Python 3.12 and uv could not fetch it"},
+    {"id": "venv", "phase": "bootstrap", "title": "Create .venv and install the pinned build bootstrap", "minutes": 1, "timeout_minutes": 10, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "venv"], "requires_files": [], "requires_credentials": [], "depends_on": ["python"], "blocking": true, "fallback": "stop"},
+    {"id": "torch", "phase": "bootstrap", "title": "Install torch 2.14.0 and torchvision 0.29.0 (cu130 index)", "minutes": 6, "timeout_minutes": 30, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "torch"], "requires_files": [], "requires_credentials": [], "depends_on": ["venv"], "blocking": true, "fallback": "stop: report the pip error; no alternative CUDA index is substituted"},
+    {"id": "deps", "phase": "bootstrap", "title": "Install requirements-dev.txt (runtime and test pins)", "minutes": 4, "timeout_minutes": 20, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "deps"], "requires_files": [], "requires_credentials": [], "depends_on": ["torch"], "blocking": true, "fallback": "stop"},
+    {"id": "profile", "phase": "bootstrap", "title": "Generate configs/evaluation/vast-l40s.local.yaml from dev.yaml", "minutes": 1, "timeout_minutes": 5, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "profile"], "requires_files": [], "requires_credentials": [], "depends_on": ["deps"], "blocking": true, "fallback": "stop: base profile drifted; fix the generator on the PM machine"},
+    {"id": "editor-deps", "phase": "bootstrap", "title": "Install editor profile, WeeLLM (--no-deps) and the package", "minutes": 8, "timeout_minutes": 40, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "editor-deps"], "requires_files": [], "requires_credentials": [], "depends_on": ["deps"], "blocking": false, "fallback": "managed FLUX.2 and Qwen-Image steps become not_run; VLM and SAM3 steps still run"},
+    {"id": "artifacts-vlm", "phase": "bootstrap", "title": "Download Qwen3.8-27B + projector and build llama.cpp b10883 (sm_89)", "minutes": 20, "timeout_minutes": 60, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "artifacts-vlm"], "requires_files": [], "requires_credentials": [], "depends_on": ["profile"], "blocking": true, "fallback": "stop: no VLM, no planner; report cmake or hash error"},
+    {"id": "artifacts-sam3", "phase": "bootstrap", "title": "Download facebook/sam3 snapshot (gated, token)", "minutes": 3, "timeout_minutes": 30, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "artifacts-sam3"], "requires_files": [], "requires_credentials": [".secrets/huggingface.token"], "depends_on": ["profile"], "blocking": false, "fallback": "SAM3 steps become not_run"},
+    {"id": "artifacts-flux", "phase": "bootstrap", "title": "Download FLUX.2 Klein 4B components, Q4_K_M transformer, Q5_K_M text encoder", "minutes": 5, "timeout_minutes": 40, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "artifacts-flux"], "requires_files": [], "requires_credentials": [], "depends_on": ["profile", "editor-deps"], "blocking": false, "fallback": "FLUX.2 steps become not_run"},
+    {"id": "artifacts-qwen21", "phase": "bootstrap", "title": "Download Qwen-Image-2.1 package (metadata, Q4_K_M, int8 text encoder, F32 VAE)", "minutes": 10, "timeout_minutes": 60, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "artifacts-qwen21"], "requires_files": [], "requires_credentials": [], "depends_on": ["profile", "editor-deps"], "blocking": false, "fallback": "Qwen-Image steps become not_run"},
+    {"id": "verify", "phase": "bootstrap", "title": "Record environment evidence and run a tiny CUDA matmul", "minutes": 4, "timeout_minutes": 15, "gpu": true, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--only", "verify"], "requires_files": [], "requires_credentials": [], "depends_on": ["artifacts-vlm"], "blocking": true, "fallback": "stop: torch cannot use the GPU (driver or arch list); nothing GPU related can pass"},
+    {"id": "plan-doctor", "phase": "plan", "title": "doctor: validate environment and paths", "minutes": 1, "timeout_minutes": 5, "gpu": false, "heavy": null, "command": ["{python}", "-m", "image_correction", "doctor", "--project-root", "{root}", "--config", "{config}"], "requires_files": [], "requires_credentials": [], "depends_on": [], "blocking": true, "fallback": "stop: profile does not load"},
+    {"id": "plan-qwen-verify", "phase": "plan", "title": "qwen-bootstrap offline verification of Qwen3.8-27B, projector and llama-server", "minutes": 2, "timeout_minutes": 10, "gpu": false, "heavy": null, "command": ["{python}", "-m", "image_correction", "qwen-bootstrap", "--project-root", "{root}", "--config", "{config}"], "requires_files": [], "requires_credentials": [], "depends_on": ["plan-doctor"], "blocking": true, "fallback": "all VLM steps become not_run"},
+    {"id": "plan-vlm-smoke", "phase": "plan", "title": "qwen-live-smoke: two images, 27B planner schema", "minutes": 10, "timeout_minutes": 30, "gpu": true, "heavy": "llama_cpp", "command": ["{python}", "-m", "image_correction", "qwen-live-smoke", "--project-root", "{root}", "--config", "{config}", "--fox-image", "{fox_image}", "--car-image", "{car_image}", "--output-dir", "{run_dir}/qwen-live-smoke"], "requires_files": ["{fox_image}", "{car_image}"], "requires_credentials": [], "depends_on": ["plan-qwen-verify"], "blocking": false, "fallback": "record failure; VLM concurrency step still runs"},
+    {"id": "plan-vlm-concurrency", "phase": "plan", "title": "qwen-concurrency-smoke: two image requests share slots", "minutes": 8, "timeout_minutes": 30, "gpu": true, "heavy": "llama_cpp", "command": ["{python}", "-m", "image_correction", "qwen-concurrency-smoke", "--project-root", "{root}", "--config", "{config}", "--first-image", "{fox_image}", "--second-image", "{car_image}", "--output-dir", "{run_dir}/qwen-concurrency-smoke"], "requires_files": ["{fox_image}", "{car_image}"], "requires_credentials": [], "depends_on": ["plan-qwen-verify"], "blocking": false, "fallback": "record failure"},
+    {"id": "plan-sam3-verify", "phase": "plan", "title": "sam3-bootstrap offline verification", "minutes": 1, "timeout_minutes": 10, "gpu": false, "heavy": null, "command": ["{python}", "-m", "image_correction", "sam3-bootstrap", "--project-root", "{root}", "--config", "{config}"], "requires_files": [], "requires_credentials": [], "depends_on": ["plan-doctor"], "blocking": false, "fallback": "SAM3 smoke becomes not_run"},
+    {"id": "plan-sam3-smoke", "phase": "plan", "title": "sam3-live-smoke: semantic and concurrency matrix", "minutes": 15, "timeout_minutes": 40, "gpu": true, "heavy": "sam3", "command": ["{python}", "-m", "image_correction", "sam3-live-smoke", "--project-root", "{root}", "--config", "{config}", "--fixture-dir", "{sam3_fixture_dir}", "--output-dir", "{run_dir}/sam3-live-smoke"], "requires_files": ["{sam3_fixture_dir}"], "requires_credentials": [], "depends_on": ["plan-sam3-verify"], "blocking": false, "fallback": "record failure"},
+    {"id": "plan-flux-live", "phase": "plan", "title": "flux2-live-qualification: route flux2-klein base qualification", "minutes": 20, "timeout_minutes": 60, "gpu": true, "heavy": "weellm_flux", "command": ["{python}", "-m", "image_correction", "flux2-live-qualification", "--project-root", "{root}", "--config", "{config}", "--route-id", "flux2-klein", "--source-image", "{source_image}", "--prompt", "{flux_prompt}", "--output-dir", "{run_dir}/flux-base", "--confirm-live"], "requires_files": ["{source_image}"], "requires_credentials": [], "depends_on": ["plan-doctor"], "blocking": false, "fallback": "FLUX service step becomes not_run"},
+    {"id": "plan-flux-service", "phase": "plan", "title": "flux2-service-qualification: two callers coalesce into one batch", "minutes": 10, "timeout_minutes": 40, "gpu": true, "heavy": "weellm_flux", "command": ["{python}", "-m", "image_correction", "flux2-service-qualification", "--project-root", "{root}", "--config", "{config}", "--route-id", "flux2-klein", "--base-report", "{run_dir}/flux-base/flux2-qualification.json", "--output-dir", "{run_dir}/flux-service", "--confirm-live"], "requires_files": [], "requires_credentials": [], "depends_on": ["plan-flux-live"], "blocking": false, "fallback": "record failure"},
+    {"id": "plan-qwen-live", "phase": "plan", "title": "qwen21-live-qualification: route qwen-image base qualification with two references", "minutes": 25, "timeout_minutes": 70, "gpu": true, "heavy": "weellm_qwen", "command": ["{python}", "-m", "image_correction", "qwen21-live-qualification", "--project-root", "{root}", "--config", "{config}", "--route-id", "qwen-image", "--source-image", "{source_image}", "--prompt", "{qwen_prompt}", "--seed", "{seed_a}", "--reference-image", "{reference_image_0}", "--reference-image", "{reference_image_1}", "--reference-prompt", "{qwen_reference_prompt}", "--output-dir", "{run_dir}/qwen-base", "--confirm-live"], "requires_files": ["{source_image}", "{reference_image_0}", "{reference_image_1}"], "requires_credentials": [], "depends_on": ["plan-doctor"], "blocking": false, "fallback": "Qwen service step becomes not_run"},
+    {"id": "plan-qwen-service", "phase": "plan", "title": "qwen21-service-qualification: two callers coalesce into one batch", "minutes": 12, "timeout_minutes": 50, "gpu": true, "heavy": "weellm_qwen", "command": ["{python}", "-m", "image_correction", "qwen21-service-qualification", "--project-root", "{root}", "--config", "{config}", "--route-id", "qwen-image", "--base-report", "{run_dir}/qwen-base/qwen21-qualification.json", "--prompt-a", "{qwen_prompt}", "--prompt-b", "{qwen_prompt_b}", "--seed-a", "{seed_a}", "--seed-b", "{seed_b}", "--output-dir", "{run_dir}/qwen-service", "--confirm-live"], "requires_files": [], "requires_credentials": [], "depends_on": ["plan-qwen-live"], "blocking": false, "fallback": "record failure"},
+    {"id": "serve-sglang-install", "phase": "serve", "title": "Install pinned SGLang (diffusion) into .venv-sglang", "minutes": 18, "timeout_minutes": 60, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/serve_sglang.sh", "install"], "requires_files": [], "requires_credentials": [], "depends_on": [], "blocking": false, "fallback": "SGLang run step becomes not_run (Rust toolchain or wheel build failure)"},
+    {"id": "serve-sglang-run", "phase": "serve", "title": "Serve Qwen-Image-2.1 via SGLang Diffusion, probe, stop, verify VRAM release", "minutes": 20, "timeout_minutes": 60, "gpu": true, "heavy": "sglang", "command": ["bash", "scripts/vast/serve_sglang.sh", "run", "--probe"], "requires_files": [], "requires_credentials": [], "depends_on": ["serve-sglang-install"], "blocking": false, "fallback": "record the log; Qwen edit through SGLang stays unsupported until a runtime-specific prompt contract is qualified"},
+    {"id": "serve-vllm-install", "phase": "serve", "title": "Install pinned vLLM 0.30.0 and vLLM-Omni v0.30.0rc1 into .venv-vllm", "minutes": 14, "timeout_minutes": 60, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/serve_vllm.sh", "install"], "requires_files": [], "requires_credentials": [], "depends_on": [], "blocking": false, "fallback": "vLLM run step becomes not_run"},
+    {"id": "serve-vllm-run", "phase": "serve", "title": "Serve FLUX.2-klein-4B via vLLM-Omni, probe, stop, verify VRAM release", "minutes": 20, "timeout_minutes": 60, "gpu": true, "heavy": "vllm", "command": ["bash", "scripts/vast/serve_vllm.sh", "run", "--probe"], "requires_files": [], "requires_credentials": [], "depends_on": ["serve-vllm-install"], "blocking": false, "fallback": "record the log"}
+  ]
+}

@@ -664,7 +664,9 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
         _require_hf_token_path(setup, bool(args.use_hf_token))
 
-        qwen_manifest = approved_qwen_manifest()
+        # The registered identity is selected by the configured canonical model alias; an
+        # unregistered alias raises ArtifactManifestError and the bootstrap refuses.
+        qwen_manifest = approved_qwen_manifest(vision.model_alias)
         configured_qwen = (
             vision.artifact_repository,
             vision.artifact_revision,

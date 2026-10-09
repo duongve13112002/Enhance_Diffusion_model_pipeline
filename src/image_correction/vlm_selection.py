@@ -22,11 +22,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bou
 
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_REVISION,
-    APPROVED_QWEN_MODEL_ID,
-    APPROVED_QWEN_MODEL_SHA256,
-    APPROVED_QWEN_PROJECTOR_SHA256,
-    APPROVED_QWEN_REPOSITORY,
-    APPROVED_QWEN_REVISION,
+    APPROVED_VLM_GGUF_IDENTITIES,
 )
 
 VlmRole = Literal["planner", "prompt_enhancer"]
@@ -93,25 +89,35 @@ class VlmProviderDescriptor(SelectionModel):
         return identity_digest(self.model_dump(mode="json"))
 
     def require_supported(self, vision: Any) -> None:
-        # Artifact-bound: only this existing locally qualified model tuple.
-        if (self.family, self.variant, self.task, self.format, self.quantization, self.runtime) != (
-            "qwen3.5",
-            "2b",
-            "vision_chat",
-            "gguf",
-            "UD-Q2_K_XL",
-            "llama_cpp",
-        ):
-            raise UnsupportedVlmSetupError("unqualified_model_runtime_format_quantization")
-        if self.model_id != APPROVED_QWEN_MODEL_ID:
-            raise UnsupportedVlmSetupError("unqualified_model_identity")
-        expected = {
-            "checkpoint": APPROVED_QWEN_MODEL_SHA256,
-            "projector": APPROVED_QWEN_PROJECTOR_SHA256,
+        # Artifact-bound: only a registered model identity (model_artifacts registry) whose
+        # family, variant, quantization, repository, revision and hashes all match.
+        qualified = {
+            (item.family, item.variant, "vision_chat", "gguf", item.quantization, "llama_cpp")
+            for item in APPROVED_VLM_GGUF_IDENTITIES.values()
         }
         if (
-            self.artifact_repository != APPROVED_QWEN_REPOSITORY
-            or self.artifact_revision != APPROVED_QWEN_REVISION
+            self.family,
+            self.variant,
+            self.task,
+            self.format,
+            self.quantization,
+            self.runtime,
+        ) not in qualified:
+            raise UnsupportedVlmSetupError("unqualified_model_runtime_format_quantization")
+        approved = APPROVED_VLM_GGUF_IDENTITIES.get(self.model_id)
+        if approved is None or (self.family, self.variant, self.quantization) != (
+            approved.family,
+            approved.variant,
+            approved.quantization,
+        ):
+            raise UnsupportedVlmSetupError("unqualified_model_identity")
+        expected = {
+            "checkpoint": approved.model_sha256,
+            "projector": approved.projector_sha256,
+        }
+        if (
+            self.artifact_repository != approved.repository
+            or self.artifact_revision != approved.revision
             or self.artifact_hashes != expected
             or self.runtime_revision != APPROVED_LLAMA_CPP_REVISION
         ):

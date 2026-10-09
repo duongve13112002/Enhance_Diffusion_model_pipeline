@@ -68,6 +68,67 @@ APPROVED_QWEN_MODEL_SHA256 = "dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb6
 APPROVED_QWEN_PROJECTOR_SHA256 = "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7"
 MAX_ARTIFACT_MANIFEST_BYTES = 1_048_576
 APPROVED_QWEN_PROJECTOR_SIZE_BYTES = 668_227_264
+APPROVED_QWEN_MODEL_SIZE_BYTES = 966_533_376
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovedVlmGguf:
+    """One immutable llama.cpp VLM GGUF and projector identity (decision 185).
+
+    Artifact-bound: every field is a pinned Hub fact. A VLM selection may only name an
+    identity registered below, so a configuration cannot swap weights by editing a hash.
+    """
+
+    model_id: str
+    family: str
+    variant: str
+    quantization: str
+    repository: str
+    revision: str
+    model_filename: str
+    model_sha256: str
+    model_size_bytes: int
+    projector_filename: str
+    projector_sha256: str
+    projector_size_bytes: int
+
+
+# Artifact-bound: Qwen3.8-27B (user decision 218, 2026-10-09; PM-confirmed UD-Q2_K_XL plus
+# the F16 projector). The commit, sizes and SHA-256 values were read from the Hub tree API
+# of unsloth/Qwen3.8-27B-GGUF; the GGUF architecture is ``qwen35`` as for Qwen3.5-2B.
+APPROVED_QWEN38_27B_MODEL_ID = "qwen38-27b"
+APPROVED_QWEN38_27B_REPOSITORY = "unsloth/Qwen3.8-27B-GGUF"
+APPROVED_QWEN38_27B_REVISION = "4ca720788d1e01f1bff70c033e0d0028fd02e502"
+APPROVED_VLM_GGUF_IDENTITIES: dict[str, ApprovedVlmGguf] = {
+    APPROVED_QWEN_MODEL_ID: ApprovedVlmGguf(
+        model_id=APPROVED_QWEN_MODEL_ID,
+        family="qwen3.5",
+        variant="2b",
+        quantization="UD-Q2_K_XL",
+        repository=APPROVED_QWEN_REPOSITORY,
+        revision=APPROVED_QWEN_REVISION,
+        model_filename=APPROVED_QWEN_MODEL_FILENAME,
+        model_sha256=APPROVED_QWEN_MODEL_SHA256,
+        model_size_bytes=APPROVED_QWEN_MODEL_SIZE_BYTES,
+        projector_filename=APPROVED_QWEN_PROJECTOR_FILENAME,
+        projector_sha256=APPROVED_QWEN_PROJECTOR_SHA256,
+        projector_size_bytes=APPROVED_QWEN_PROJECTOR_SIZE_BYTES,
+    ),
+    APPROVED_QWEN38_27B_MODEL_ID: ApprovedVlmGguf(
+        model_id=APPROVED_QWEN38_27B_MODEL_ID,
+        family="qwen3.8",
+        variant="27b",
+        quantization="UD-Q2_K_XL",
+        repository=APPROVED_QWEN38_27B_REPOSITORY,
+        revision=APPROVED_QWEN38_27B_REVISION,
+        model_filename="Qwen3.8-27B-UD-Q2_K_XL.gguf",
+        model_sha256="fd4730dd8aad070517978752b63d530aeb1740d2283cab9fa24f1e404032ddb0",
+        model_size_bytes=9_828_981_664,
+        projector_filename="mmproj-F16.gguf",
+        projector_sha256="cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e",
+        projector_size_bytes=927_607_488,
+    ),
+}
 
 
 class ArtifactManifestError(ValueError):
@@ -494,26 +555,40 @@ def _archive_member_from_json(raw: object) -> ArchiveMember:
     )
 
 
-def approved_qwen_manifest() -> ArtifactManifest:
-    """Build the approved same-revision Qwen Q2_K_XL and F16 projector manifest."""
+def approved_vlm_gguf_identity(model_id: str) -> ApprovedVlmGguf:
+    """Return one registered VLM identity; an unknown id is refused, never defaulted."""
 
+    identity = APPROVED_VLM_GGUF_IDENTITIES.get(model_id)
+    if identity is None:
+        raise ArtifactManifestError("VLM model id is not an approved GGUF identity")
+    return identity
+
+
+def approved_qwen_manifest(model_id: str = APPROVED_QWEN_MODEL_ID) -> ArtifactManifest:
+    """Build the approved same-revision VLM GGUF and F16 projector manifest.
+
+    The default keeps the Qwen3.5-2B pair; another registered identity (Qwen3.8-27B) is
+    selected only by its own canonical model id.
+    """
+
+    identity = approved_vlm_gguf_identity(model_id)
     return ArtifactManifest(
         source=ArtifactSource.HUGGING_FACE,
-        repository=APPROVED_QWEN_REPOSITORY,
-        revision=APPROVED_QWEN_REVISION,
-        destination=f"models/{APPROVED_QWEN_MODEL_ID}",
+        repository=identity.repository,
+        revision=identity.revision,
+        destination=f"models/{identity.model_id}",
         files=(
             ArtifactFile(
                 role=ArtifactRole.MODEL,
-                filename=APPROVED_QWEN_MODEL_FILENAME,
-                sha256=APPROVED_QWEN_MODEL_SHA256,
-                size_bytes=966_533_376,
+                filename=identity.model_filename,
+                sha256=identity.model_sha256,
+                size_bytes=identity.model_size_bytes,
             ),
             ArtifactFile(
                 role=ArtifactRole.PROJECTOR,
-                filename=APPROVED_QWEN_PROJECTOR_FILENAME,
-                sha256=APPROVED_QWEN_PROJECTOR_SHA256,
-                size_bytes=APPROVED_QWEN_PROJECTOR_SIZE_BYTES,
+                filename=identity.projector_filename,
+                sha256=identity.projector_sha256,
+                size_bytes=identity.projector_size_bytes,
             ),
         ),
     )
@@ -573,13 +648,14 @@ def verify_qwen_artifact_pair(
     model_path: str | Path,
     projector_path: str | Path,
     *,
+    model_id: str = APPROVED_QWEN_MODEL_ID,
     bootstrapper: ArtifactBootstrapper | None = None,
 ) -> VerifiedArtifactSet:
-    """Verify the pinned Qwen GGUF/projector pair at configured file paths."""
+    """Verify one registered VLM GGUF/projector pair at configured file paths."""
 
     manifest = relocate_manifest_for_files(
         paths,
-        approved_qwen_manifest(),
+        approved_qwen_manifest(model_id),
         (model_path, projector_path),
     )
     verifier = bootstrapper or ArtifactBootstrapper(
