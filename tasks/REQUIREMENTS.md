@@ -163,6 +163,6 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | Id | Requirement | Decision | Status | Owner |
 |---|---|---|---|---|
 | R-172 | Qwen-Image-2.1 and FLUX.2 Klein routes use `native_only` now; outside-support drift is measured and recorded in report mode until 184 calibration; composite stays selectable; SDXL keeps composite; mixed route strategies allowed (156). | 203a (resolves R-024, R-171) | planned | R3-NATIVE-ONLY |
-| R-173 | CI-triggering pushes and workflow dispatch only while the user is present; docs-only pushes allowed. | 203b | met (policy) | PM |
+| R-173 | GitHub Actions: CI-triggering pushes and workflow dispatch only while the user is present; docs-only pushes allowed. | 203b | met (policy) | PM |
 | R-174 | E2E reference download while away: after independent review, at most 300 open-licence images, 600 MB, official APIs, quarantined, Haiku batch review within budget, flagged images to the user. | 203c | planned | R3-E2E collector |
 | R-175 | 8 GB GPU qualification of FLUX.2 while away after review: small batches, one model, cool-down, stop on error/OOM, test slots 2. | 203d | planned | R3-FLUX2-GEN |
