@@ -47,7 +47,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-027 | `policy.allow_global_edit: true` in dev and H200 profiles; source default false; key required. | 198b | in-progress (INT `configs/dev.yaml:1549` still false) | R3-SEMANTIC-DEFAULT |
 | R-028 | An approved global edit may auto-pass only when the verifier confirms the target and structural metrics (edge agreement, largest changed component) show no lost or added object; colour metrics exempt. | 153b | missing from spec and brief (G-03) | R3-SEMANTIC-DEFAULT (must add) |
 | R-029 | FLUX.2 Klein references qualified (2-3 at 1024) on dev. | 157 | missing: dev refs 0 (INT `configs/dev.yaml:270`) | none (G-07) |
-| R-030 | Reference limits about 2 on dev and about 10 on a server. | 156 | met dev; H200 total 4 (INT `configs/linux-h200.yaml:733`) | H200 task (G-01) |
+| R-030 | Reference limits about 2 on dev and about 10 on a server. | 156, 207c | met dev; H200 target 10 (R-180), profile total 4 (INT `configs/linux-h200.yaml:733`) | H200 task (G-01) |
 | R-031 | Optional multi-pass reference editing: split by added object, previous output is next source, preservation against the original, verification per pass plus final, bounded, default off. | 199b | in-progress | R3-A3-MULTIPASS |
 | R-032 | Object whose references exceed one pass: default refuse with precise reason; alternative subsets only non-mandatory references. | 199c | in-progress | R3-A3-MULTIPASS |
 | R-033 | An unverified intermediate pass halts the chain. | 201(i) | in-progress (brief `.tmp/codex-prompts/r3-a3-multipass-sol.md:14`) | R3-A3-MULTIPASS |
@@ -168,3 +168,12 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-175 | 8 GB GPU qualification of FLUX.2 while away after review: small batches, one model, cool-down, stop on error/OOM, test slots 2. | 203d | planned | R3-FLUX2-GEN |
 | R-176 | Download the full reference set (up to 300); Haiku validates about 50 only (usage economy); the rest stay quarantined for the user's later review; hard cases are selected to test the pipeline; R3-E2E has 60 prompts (confirmed). | 205 | planned | R3-E2E collector |
 | R-177 | Qwen-Image-2.1 licence (Qwen Research License, non-commercial) accepted for this project. | 206 | met (decision) | - |
+
+## Decision 207 (2026-10-09, user briefly back)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-178 | Use the newest WeeLLM: `f9330d1` is upstream `main` HEAD (checked 2026-10-09); the PM installs it into `.venv` (decision 158 phase 2) at a point where no agent test run is in progress, before 8 GB GPU qualification. | 207a, 158 | planned | PM |
+| R-179 | PM decisions approved: multipass required per-pass and final verification calls are normal calls, only extra calls draw on the job-level budget; FLUX global edit has its own guidance bound to global evidence; collector accepts CC0, CC-BY, CC-BY-SA only (no PDM-1.0), Wikimedia first; ADD page shows source and candidate side by side, `cannot_judge` excluded from false-pass counts. | 207b | in-progress (multipass a2, FLUX2-GEN a2, collector a2) | R3-A3-MULTIPASS, R3-FLUX2-GEN, collector |
+| R-180 | H200 reference limit 10: the user reports testing it; profile value 10, still bound to live qualification evidence of each runtime before advertising. | 207c (refines R-030) | planned | R3-H200-PROFILE |
+| R-181 | The 60-prompt R3-E2E set (sha256 `470faa905aee3439e17acc24e26e26c85f53b67da5755afa6e270329e5f5eb6d`) is approved by the user. | 207d | met (decision) | R3-E2E collector |
