@@ -551,6 +551,12 @@ def generation_listener_digest(local: Any) -> str:
         "offline_only_startup",
         "device",
         "dtype",
+        # Selected precision and loader leaves: a changed TF32 policy, weight variant,
+        # artifact manifest digest or offload choice invalidates generation evidence.
+        "allow_tf32",
+        "weights_variant",
+        "artifact_manifest_sha256",
+        "enable_model_cpu_offload",
         "source_min_side",
         "source_max_side",
         "source_max_pixels",

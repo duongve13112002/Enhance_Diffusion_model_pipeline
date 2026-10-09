@@ -49,6 +49,12 @@ from .local_editor import (
     request_prompt_text,
 )
 from .references import EDITOR_INPUT_ROLES
+from .resources import (
+    TorchPrecisionError,
+    tf32_environment,
+    torch_precision_ownership,
+    torch_tf32_scope,
+)
 
 # Artifact-bound Klein call fields, verified in installed Diffusers :616-637.
 _REGULAR_PARAMETERS = frozenset(
@@ -249,24 +255,32 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
         self._inference_consumed = True
         width, height = dimensions
         try:
-            output = pipeline(
-                prompt=prompts,
-                image=images,
-                height=height,
-                width=width,
-                num_inference_steps=steps,
-                guidance_scale=guidance,
-                generator=generators,
-                num_images_per_prompt=1,
-                output_type="pil",
-                return_dict=True,
-                callback_on_step_end=_finite_denoise_callback(torch),
-                callback_on_step_end_tensor_inputs=["latents"],
-                max_sequence_length=token_limit,
-            )
+            # Same owned PREC lease and provenance capture as native infer_raw_batch; the
+            # scope restores the selectors on success, failure and cancellation.
+            with torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
+                self._precision_owner = torch_precision_ownership(torch, self.config.allow_tf32)
+                self._precision = dict(tf32)
+                self._precision_environment = tf32_environment(self.config.allow_tf32)
+                output = pipeline(
+                    prompt=prompts,
+                    image=images,
+                    height=height,
+                    width=width,
+                    num_inference_steps=steps,
+                    guidance_scale=guidance,
+                    generator=generators,
+                    num_images_per_prompt=1,
+                    output_type="pil",
+                    return_dict=True,
+                    callback_on_step_end=_finite_denoise_callback(torch),
+                    callback_on_step_end_tensor_inputs=["latents"],
+                    max_sequence_length=token_limit,
+                )
         except LocalEditorError:
             raise
         except Exception as error:
+            if isinstance(error, TorchPrecisionError):
+                raise LocalEditorError(error.code, str(error)) from error
             code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
             raise LocalEditorError(code, "FLUX regular inference failed.") from error
         outputs = getattr(output, "images", None)

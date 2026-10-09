@@ -346,3 +346,84 @@ Exact argv/environment/exit/closure receipts, JUnit summaries, copied-probe sour
 ### Multipass / FLUX2-GEN cleanup
 
 Owned scratch removed after all 9 command receipts reported zero descendants. Reclaimed **293,029,398 bytes**; retained **1,557,743 bytes** of reports/procedure transcripts (before the cleanup receipt). No link/junction traversal or running task left. [Receipt](reports/r3-stage-flux/cleanup.json). The unmerged index remains PM-owned; no staging, commit or other Git metadata write.
+
+## Fix round (2026-10-09, Opus implementer)
+
+Brief: `.tmp/codex-prompts/r3-stage-fix-opus.md` (F1-F7 with PM F6 disposition, R-1, R-2, Gemini audit checklist, PM additions: Qwen regular path and edit-listener digests). Requirements as in the staging brief above. Receipts: [reports/r3-stage-fix/](reports/r3-stage-fix/).
+
+### Four labels
+
+- **Current status:** fixes complete; scoped checks green except one attributed, non-reproduced node (below). Not reviewed. No Git writes.
+- **What was already done:** F1-F7, R-1, R-2 and the class sweep below; the affected selection, golden, lint, mypy and 8 mutants.
+- **What the next agent must do:** independent review (high-risk: precision lifecycle and evidence binding); PM integration. Requalify the evidence listed under "Evidence impact" before any qualified claim.
+- **What must not be repeated:** full suite in the worktree; the affected selection on unchanged bytes; mutants M1-M8; HEAD/parent baselines.
+
+### Research evidence
+
+| Source / version | Raw or summary | Finding | Class |
+|---|---|---|---|
+| `src/image_correction/resources.py:465,496,502,558,584,780` (worktree bcbd25a + this diff) | raw | `torch_tf32_scope` leases only the CUDA matmul selector and restores it in `finally`; `torch_precision_ownership`/`tf32_environment`/`configured_tf32` produce the provenance; `require_owned_torch_precision` raises `TorchPrecisionError` (`unsupported_precision_baseline`) | code inspection |
+| `flux2_editor.py:453-459` native `infer_raw_batch`; `qwen21_editor.py:538` generation, `:682-688` edit | raw | Native FLUX and both Qwen paths already scope; Qwen edit captures provenance; Qwen generation has no provenance field in `GenerationResult`, and a precision error becomes a fail-closed `runtime_failed` | code inspection |
+| [N065](../docs/note/N065-explicit-model-precision.md) (Torch `fp32_precision` API) | summary | Reused; no new Torch API is used | documented (existing note) |
+| `editor_safetensors.py:514-536` preflight | raw | Preflight imports Diffusers/Transformers/Torch and builds `meta` models, so ownership must come before it (R3-PREC fix 1, commit 41fe018) | code inspection |
+| `git show 41fe018` / `c5c0fd6` | raw | 41fe018 had ownership before preflight; merge c5c0fd6 moved it after admission. `test_unowned_safetensors_loader_refuses_before_meta_model_preflight` has failed on HEAD and on `bcbd25a^1` since then | experiment (HEAD/parent exports) |
+| `image_generation.implementation_files()` probe | raw ([probe-impl.txt](reports/r3-stage-fix/probe-impl.txt)) | A 195-file closure includes `editor_safetensors` and `flux2_image_backend` | experiment |
+
+### Fixes per finding
+
+| Finding | Fix | Regression |
+|---|---|---|
+| F1 | `flux2_image_backend.py:_regular_call` wraps the regular pipeline call in `torch_tf32_scope` and captures `_precision`, `_precision_owner` and `_precision_environment`, as the native path does. `TorchPrecisionError` maps to `LocalEditorError(code)`. Guidance and steps are untouched. | `test_r3_stage_fix.py`: in-scope selector and lease (generation and global, both policies), provenance, restore after runtime failure and cancellation, unowned refusal before inference. HTTP Edit positives pass in the affected run. |
+| F2 / F4 | Labelled doubles: `test_flux2_generation.fake_torch` gains selector backends; the loader SimpleNamespace gains dtype/allow_tf32 plus an owned torch double; tests with several cores share one torch double (conftest owner simulation). conftest selects both FLUX generation test files. | 24 device-budget nodes; `test_worker_generation_and_result_binding_use_flux_identity` |
+| F3 | `test_reference_pass_execution.py` helper profile sets an explicit test-only `outside_support_mode="gate"` (the multipass parent always gated). No runtime default. | 33 nodes; mutant M8 |
+| F5 | The policy comment and block in `configs/flux2-klein-native-mask.example.yaml` and `configs/qwen-image-2-1.example.yaml` moved after `placement_planning`, before the D3 comment examples. | `test_comment_examples_validate` |
+| F6 (PM disposition) | `_materialization_budget_bytes` (`editor_safetensors.py:966`) chooses the bound from the validated device: cpu uses `ram_budget_gb` (no host-RAM reserve setting exists); cuda keeps `min(RAM, VRAM-reserve)` byte for byte; any other device raises `unsupported_runtime`. Used by `load_safetensors_pipeline` and `admit_float32_streaming`. | `test_float32_streaming_admission_bound_follows_validated_device` (cpu fits RAM not VRAM → admitted; cpu over RAM → refused; cuda unchanged; mps/None → refused), `test_safetensors_load_refuses_unknown_device_before_model_import` |
+| F7 | `generation_listener_digest` binds `allow_tf32`, `weights_variant`, `artifact_manifest_sha256` and `enable_model_cpu_offload`. The last three are null/false for FLUX/Qwen, but the digest is shared by every listener, so they are bound fail-closed rather than trusting the Gemini "justified" claims. | `test_listener_evidence_digests_bind_selected_tf32_policy` (flux2-klein, qwen-image, sdxl × generation, global edit, native/reference edit projection); `test_generation_digest_binds_selected_loader_leaves`; `test_generation_digest_still_ignores_native_edit_inference` |
+| R-1 | Tracked from the isolation probe | `test_concurrent_global_edits_are_never_batched_together` |
+| R-2 | Refusal test | `test_enabled_global_edit_requires_images_edit_listener` |
+
+### Class sweep (what was probed)
+
+- **Regular pipeline callers outside the scope:** a grep of every `pipeline(` call finds only `flux2_editor` (scoped), `local_editor` (scoped), `qwen21_editor` generation and edit (scoped) and `flux2_image_backend` (fixed). Qwen generation records no precision provenance because its result schema has no such field, and it fails closed. This is a residual for the PM (schema change, out of scope).
+- **Evidence digests omitting precision:** before the fix, the [field probe](reports/r3-stage-fix/probe-fields.txt) listed the fields omitted from the generation digest. The edit projection (`edit_evidence_projection`, and through it `global_edit_listener_projection`) already contains `allow_tf32`; tests now pin this for native, reference and global edit. `flux2_smoke._config_sha256` and `qwen21_qualification._base_config_sha256` hash `asdict(config)`, which includes `allow_tf32`. Other omitted fields are edit-only or covered by the generation `policy_digest`: `qwen_prompt_contract` is used only on the edit path (`qwen21_editor.py:916`), and native `guidance_scale` and `strength` stay excluded (test).
+- **Ordering regression (new finding, beyond F1-F7):** merge c5c0fd6 lost the R3-PREC fix 1 invariant "ownership before meta-model preflight". `load_safetensors_pipeline` again checks ownership first, then preflight, then budget admission, then the Diffusers import. The D3 budget test sentinel now accepts the owned torch import (a selector-only double with no device attribute) and still forbids the loader import (`calls == ["torch"]`). Separately, 7 pre-existing HEAD failures (4 nodes of `test_native_bf16_admission_all_loader_routes_before_load`, 2 of `test_float32_budget_refuses_before_pipeline_loader`, plus the unowned node) are fixed: the doubles lacked `device`, and the ordering was wrong.
+
+### Configuration audit
+
+| Value | Config path / validation | Example / profile | Override / failure test | Literal class |
+|---|---|---|---|---|
+| Regular-operation TF32 policy | `editor.local{,_services.*}.allow_tf32`, strict bool (existing) | existing dev/H200 FLUX blocks | policy False/True parametrization; unowned refusal | configurable; scope/restore safety-bound |
+| Materialization bound device selection | existing validated `device` ∈ {cpu, cuda}; `weellm_ram_budget_gb`, `weellm_vram_budget_gb`, `weellm_vram_reserve_gb` | existing profiles unchanged | 7-row device/budget table × 2 backends | configurable budgets; `"cpu"`/`"cuda"` protocol-bound names; unknown-device refusal safety-bound |
+| Generation digest field inventory | four added names | n/a (evidence projection) | digest-change tests per leaf and listener | protocol-bound schema keys |
+| Multipass `outside_support_mode="gate"` | `TechnicalVerificationProfile.outside_support_mode`, required (no default) | test helper only | M8 killed | test-only |
+| YAML policy block placement | unchanged values | two example profiles | comment-example test | n/a (position only) |
+
+No new setting, default or profile value. Retained literals in the changed lines: `_BYTES_PER_GIB` (protocol-bound unit) and refusal codes (protocol-bound).
+
+### Evidence impact (not rewritten)
+
+- `flux2_image_backend.py`, `editor_safetensors.py` and `managed_service_server.py` belong to the 195-file generation implementation digest and the FLUX/Qwen leaf/service hash scopes. Any qualification bound to them is stale and must be regenerated. The staging merge itself already changed these files, so evidence bound to them needed requalification even before this round.
+- The `listener_sha256` value changes for every listener. `git grep` finds no committed `runs/**` evidence or `configs` qualified generation profile that pins it. The 11 golden BASE identities are unchanged (golden passes).
+
+### Results
+
+| Check | Result / class |
+|---|---|
+| Affected selection (same files, plus `test_r3_stage_fix.py` and 4 precision node groups; `-n 2`; Qwen CLI node deselected) | **1 failed, 2136 passed, 28 skipped in 401.59s**; unit/mock_contract ([log](reports/r3-stage-fix/affected.txt)) |
+| The 1 failure: `test_global_record_rechecked_per_request_native_discovery_survives[replace]` | Most likely cause, not reproduced: it ran while lint fixes edited `editor_safetensors.py` (`float()` cast) and test formatting. That file is in the implementation digest the test's evidence binds. Same node passed in focused4 and in the delta rerun. |
+| Delta rerun after lint fixes (`test_flux2_generation_a2.py`, `test_editor_safetensors.py`, `test_r3_stage_fix.py`, unowned node) | **300 passed in 103.82s** |
+| Focused (before lint fixes) | **444 passed** |
+| Golden `test_auto_reference_off_golden.py -n 0` | **11 passed in 1.87s** |
+| Ruff format --check (final) | exact output **`11 files already formatted`** (the first run reported `1 file would be reformatted`, `test_flux2_generation_a2.py`; fixed) |
+| Ruff check (final) | **`All checks passed!`** (first run: one I001 in `test_editor_safetensors.py`; fixed) |
+| mypy, 3 runtime files, `--follow-imports=silent` (final) | **`Success: no issues found in 3 source files`** (first run: one `no-any-return` at `_materialization_budget_bytes`; fixed with `float()`) |
+| Mutants (copied tree, focused tests, `-n 0`) | **8/8 killed**: M1 scope removed, M2 provenance dropped, M3 precision-error mapping removed, M4 `allow_tf32` dropped from the digest, M5 cpu joint minimum, M6 unknown device treated as cuda, M7 ownership after preflight, M8 multipass mode `off` ([mutants.json](reports/r3-stage-fix/mutants.json)) |
+
+### not_run
+
+- Full suite, CI, native-root editor/native precision nodes, and the Qwen CLI capacity-one node: excluded by the brief (canonical root needed).
+- GPU, model, provider, network, live HTTP, quality and performance; generation or global-edit requalification. Doubles are not live evidence.
+- New tests replayed against HEAD: superseded by mutants M1-M7, each of which reverts one fix and is killed.
+- 28 skips (missing pinned tokenizer/processor files, profiles without an editor, host directory links), as in the earlier round.
+
+**Cleanup:** the owned scratch `.tmp/stage-fix/` (HEAD/parent exports, mutant tree, basetemps, logs) was deleted: **440,944,841 bytes** reclaimed, with no reparse points and no remaining processes. The cited receipts (29.5 KB) are kept in `reports/r3-stage-fix/`.

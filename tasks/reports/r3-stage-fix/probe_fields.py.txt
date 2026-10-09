@@ -1,0 +1,30 @@
+"""Probe: LocalEditorSettings fields absent from the generation listener inventory."""
+
+from __future__ import annotations
+
+import ast
+import inspect
+import sys
+from pathlib import Path
+
+ROOT = Path(sys.argv[1])
+import image_correction  # noqa: E402
+
+assert Path(image_correction.__file__).resolve().is_relative_to(ROOT / "src"), image_correction.__file__
+from image_correction import managed_service_server as m  # noqa: E402
+from image_correction.config import LocalEditorSettings, load_runtime_settings  # noqa: E402
+
+source = inspect.getsource(m.generation_listener_digest)
+tree = ast.parse(source)
+inventory = set()
+for node in ast.walk(tree):
+    if isinstance(node, ast.Set):
+        inventory |= {e.value for e in node.elts if isinstance(e, ast.Constant)}
+    if isinstance(node, ast.Tuple):
+        inventory |= {e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+extra = {"qwen_image", "safetensors_package", "flux_prompt_contract", "service"}
+fields = set(LocalEditorSettings.model_fields)
+print("omitted:", sorted(fields - inventory - extra))
+local = load_runtime_settings("configs/dev.yaml", ROOT).settings.editor.local_services["flux2-klein"]
+proj = local.edit_evidence_projection()
+print("edit projection has allow_tf32:", "allow_tf32" in proj, "weights_variant" in proj)

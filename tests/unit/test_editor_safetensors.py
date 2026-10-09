@@ -29,6 +29,7 @@ from image_correction.model_artifacts import (
     ArtifactRole,
     ArtifactSource,
 )
+from tests.support.precision import precision_backends
 
 
 @pytest.fixture(autouse=True)
@@ -1333,22 +1334,30 @@ def test_independent_materialized_budgets_before_loader_or_device(
         vram_budget_gb=settings.weellm_vram_budget_gb,
         vram_reserve_gb=settings.weellm_vram_reserve_gb,
     )
-    # Fixture preflight is header-only with synthetic shapes. Any loader import or
-    # device access after admission would reach this sentinel and fail the test.
+    # Fixture preflight is header-only with synthetic shapes. Owned-precision ownership
+    # precedes preflight (R3-PREC fix 1), so Torch resolves to a labelled selector-only
+    # double: it has no ``cuda``/``device`` attribute, so device access fails, and any
+    # loader import after admission reaches the sentinel.
     calls = []
     original = loaders.importlib.import_module
+    torch_double = SimpleNamespace(
+        backends=precision_backends(), get_float32_matmul_precision=lambda: "highest"
+    )
 
     def no_loader(name: str) -> object:
-        if name in {"torch", "diffusers"}:
+        if name == "torch":
             calls.append(name)
-            raise AssertionError("loader/device reached after insufficient admission")
+            return torch_double
+        if name == "diffusers":
+            calls.append(name)
+            raise AssertionError("loader reached after insufficient admission")
         return original(name)
 
     monkeypatch.setattr(loaders.importlib, "import_module", no_loader)
     with pytest.raises(EditorModelPackageError) as error:
         loaders.load_safetensors_pipeline(config, "flux2_klein_native_mask")
     assert error.value.code == "resource_budget_exceeded"
-    assert calls == []
+    assert calls == ["torch"]
 
 
 @pytest.mark.parametrize("kind", ["symlink", "junction"])

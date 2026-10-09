@@ -335,8 +335,14 @@ def execute(
     from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 
     strategy = replace(_strategy(), max_image_pixels=64) if composite else NATIVE_ONLY_PRESERVATION
+    # Test-only explicit mode: "gate" reproduces the always-gated outside-support check
+    # these leakage assertions were written against. The composite final keeps its own
+    # zero-tolerance gate; native-only and composite routes stay distinct.
     profile = TechnicalVerificationProfile(
-        max_candidate_bytes=1 << 20, max_image_pixels=64, preservation=strategy
+        max_candidate_bytes=1 << 20,
+        max_image_pixels=64,
+        preservation=strategy,
+        outside_support_mode="gate",
     )
     route = CorrectionEditorRoute(
         capabilities=support.capabilities,

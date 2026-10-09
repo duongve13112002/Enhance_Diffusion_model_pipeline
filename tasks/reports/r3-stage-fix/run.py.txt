@@ -1,0 +1,72 @@
+"""Run one command through the machine-wide slot limiter with the worktree environment.
+
+Usage: python -s -B run.py <label> [--src DIR] -- <python args...>
+The interpreter is the canonical project .venv; ANTHROPIC_* names are removed from the
+child environment by name only (values are never read or logged).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+PROJECT = Path("D:/Project_github/Enhance_Diffusion_model_pipeline")
+WORKTREE = PROJECT / ".tmp/worktrees/r3-stage"
+SCRATCH = WORKTREE / ".tmp/stage-fix"
+PYTHON = (PROJECT / ".venv/Scripts/python.exe").as_posix()
+LIMITER = (PROJECT / ".tmp/pm-scripts/test_slot.py").as_posix()
+
+
+def main() -> int:
+    label = sys.argv[1]
+    rest = sys.argv[2:]
+    src = (WORKTREE / "src").as_posix()
+    cwd = WORKTREE
+    if rest and rest[0] == "--src":
+        src = rest[1]
+        cwd = Path(src).parent
+        rest = rest[2:]
+    assert rest and rest[0] == "--", rest
+    args = rest[1:]
+    temp = (SCRATCH / "temp").as_posix()
+    Path(temp).mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    for name in list(env):
+        if name.startswith("ANTHROPIC_"):
+            del env[name]
+    env.update(
+        PYTHONNOUSERSITE="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONPATH=src,
+        TEMP=temp,
+        TMP=temp,
+        HYPOTHESIS_STORAGE_DIRECTORY=(SCRATCH / "hypothesis").as_posix(),
+        RUFF_CACHE_DIR=(SCRATCH / "ruff-cache").as_posix(),
+        MYPY_CACHE_DIR=(SCRATCH / "mypy-cache").as_posix(),
+        MYPYPATH=src,
+    )
+    argv = [PYTHON, "-B", LIMITER, "--", PYTHON, "-s", "-B", "-X", "faulthandler", *args]
+    out = SCRATCH / "logs" / f"{label}.txt"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    with out.open("wb") as handle:
+        code = subprocess.call(argv, cwd=cwd, env=env, stdout=handle, stderr=subprocess.STDOUT)
+    (SCRATCH / "logs" / f"{label}.json").write_text(
+        json.dumps(
+            {"argv": argv, "pythonpath": src, "exit_code": code,
+             "seconds": round(time.monotonic() - started, 2)},
+            indent=2,
+        )
+    )
+    text = out.read_text(encoding="utf-8", errors="replace")
+    print(text[-6000:])
+    print(f"[exit {code}]")
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

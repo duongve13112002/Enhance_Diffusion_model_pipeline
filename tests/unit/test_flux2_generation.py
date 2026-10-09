@@ -55,6 +55,7 @@ from image_correction.managed_service_server import (
     generation_listener_digest,
     global_edit_listener_projection,
 )
+from tests.support.precision import precision_backends
 
 ROOT = Path(__file__).resolve().parents[2]
 assert Path(__import__("image_correction").__file__).resolve().is_relative_to(ROOT / "src")
@@ -151,6 +152,7 @@ class RegularPipeline(NativePipeline):
 
 
 def fake_torch() -> Any:
+    # Labelled selector double: the regular call runs inside the owned PREC scope.
     return SimpleNamespace(
         bfloat16="bf16",
         float32="f32",
@@ -158,10 +160,14 @@ def fake_torch() -> Any:
         Tensor=FakeTensor,
         isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
         cuda=SimpleNamespace(empty_cache=lambda: None),
+        backends=precision_backends(),
+        get_float32_matmul_precision=lambda: "highest",
     )
 
 
-def backend(root: Path, pipeline: RegularPipeline, **changes: Any) -> Flux2ImageBackend:
+def backend(
+    root: Path, pipeline: RegularPipeline, *, torch_double: Any = None, **changes: Any
+) -> Flux2ImageBackend:
     config = replace(
         backend_config(root),
         guidance_scale=1.0,
@@ -173,7 +179,8 @@ def backend(root: Path, pipeline: RegularPipeline, **changes: Any) -> Flux2Image
         ).model_dump_json(),
     )
     config = replace(config, **changes)
-    return Flux2ImageBackend(config, pipeline_loader=lambda _: (pipeline, fake_torch()))
+    torch = fake_torch() if torch_double is None else torch_double
+    return Flux2ImageBackend(config, pipeline_loader=lambda _: (pipeline, torch))
 
 
 def work(raw: dict[str, Any], request_id: str = "gen") -> GenerationWorkItem:
@@ -684,11 +691,13 @@ def test_independent_devices_dispatch_both_operations_and_release_leases(project
     entered = [threading.Event(), threading.Event()]
     release = threading.Event()
     pipes = [RegularPipeline(), RegularPipeline()]
-    base = backend(project_tmp, pipes[0])
+    # Both in-process workers share one labelled Torch double: one simulated owned process.
+    shared_torch = fake_torch()
+    base = backend(project_tmp, pipes[0], torch_double=shared_torch)
     cores = [
         base,
         Flux2ImageBackend(
-            replace(base.config, gpu_id=1), pipeline_loader=lambda _: (pipes[1], fake_torch())
+            replace(base.config, gpu_id=1), pipeline_loader=lambda _: (pipes[1], shared_torch)
         ),
     ]
     for i, pipe in enumerate(pipes):
@@ -1066,10 +1075,12 @@ def test_generation_encoder_overrides_reach_real_encoder(project_tmp: Path, monk
 
     monkeypatch.setattr(Image.Image, "save", save)
     config = backend(project_tmp, RegularPipeline()).config
+    # One labelled Torch double: the sequential cores share one simulated owned process.
+    shared_torch = fake_torch()
     for fmt in ("png", "jpeg", "webp"):
         core = Flux2ImageBackend(
             replace(config, generation_settings_json=configured.model_dump_json()),
-            pipeline_loader=lambda _: (RegularPipeline(), fake_torch()),
+            pipeline_loader=lambda _: (RegularPipeline(), shared_torch),
         )
         request = normalize_generation({"prompt": "x", "output_format": fmt}, configured)
         try:
@@ -1145,6 +1156,8 @@ def test_cpu_float32_selection_reaches_pipeline_device(project_tmp: Path, monkey
     pipe = RegularPipeline()
     pipe.transformer.dtype = pipe.text_encoder.dtype = "f32"
     config = backend(project_tmp, pipe).config
+    # One labelled Torch double: both sequential cores share one simulated owned process.
+    shared_torch = fake_torch()
     core = Flux2ImageBackend(
         replace(
             config,
@@ -1153,7 +1166,7 @@ def test_cpu_float32_selection_reaches_pipeline_device(project_tmp: Path, monkey
             dtype="float32",
             generation_settings_json=selected.model_dump_json(),
         ),
-        pipeline_loader=lambda _: (pipe, fake_torch()),
+        pipeline_loader=lambda _: (pipe, shared_torch),
     )
     try:
         request = normalize_generation({"prompt": "x"}, selected)
@@ -1204,7 +1217,7 @@ def test_cpu_float32_selection_reaches_pipeline_device(project_tmp: Path, monkey
             generation_settings_json=policy(mode="disabled").model_dump_json(),
             global_edit_settings_json=global_policy().model_dump_json(),
         ),
-        pipeline_loader=lambda _: (pipe, fake_torch()),
+        pipeline_loader=lambda _: (pipe, shared_torch),
     )
     try:
         core.edit_batch((EditorWorkItem(global_request()),))

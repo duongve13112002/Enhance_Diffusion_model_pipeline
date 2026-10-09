@@ -18,6 +18,7 @@ from test_flux2_generation import (
     ROOT,
     RegularPipeline,
     backend,
+    fake_torch,
     global_policy,
     global_request,
     policy,
@@ -419,14 +420,22 @@ def test_safetensors_device_budget_before_runtime_import(
     class ReachedLoaderError(Exception):
         pass
 
+    torch_double = fake_torch()  # Labelled owned-process selector double.
+
     def no_model_import(name):
+        # Torch ownership precedes admission; Diffusers is the first model import after it.
+        if name == "torch":
+            return torch_double
         assert name == "diffusers"
         raise ReachedLoaderError("admission reached runtime boundary; no model import")
 
     monkeypatch.setattr(module.importlib, "import_module", no_model_import)
+    # Labelled loader double with the current exact precision contract fields.
     config = SimpleNamespace(
         project_root=project_tmp,
         device=device,
+        dtype="float32" if device == "cpu" else "bfloat16",
+        allow_tf32=False,
         safetensors_package_json=local.safetensors_package.model_dump_json(),
         ram_budget_gb=ram,
         vram_budget_gb=6.0,
@@ -434,3 +443,54 @@ def test_safetensors_device_budget_before_runtime_import(
     )
     with pytest.raises(ReachedLoaderError if admitted else EditorModelPackageError):
         module.load_safetensors_pipeline(config, backend_id)
+
+
+def test_concurrent_global_edits_are_never_batched_together(project_tmp: Path) -> None:
+    """Tracked reviewer probe (R-1): each global source owns its own scheduler batch."""
+    pipe = RegularPipeline()
+    core = backend(project_tmp, pipe)
+    managed = service(core)
+    first = global_request()
+    managed.global_settings = global_policy()
+    managed.global_capabilities = first.capabilities
+    requests = [first, first.model_copy(update={"request_id": "other-global"})]
+    barrier = threading.Barrier(2)
+    outcomes: list[str] = []
+
+    def submit(request):
+        barrier.wait(30)
+        try:
+            result = managed.edit(request)
+            return f"{result.status.value}:{','.join(result.reason_codes)}"
+        except LocalEditorError as error:
+            return f"refused:{error.code}"
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = [f.result(60) for f in [executor.submit(submit, r) for r in requests]]
+        batches = [batch.request_ids for batch in managed.recent_batch_observations()]
+    finally:
+        managed.close(timeout_seconds=30)
+        core.unload()
+    assert sorted(len(ids) for ids in batches) == [1, 1], (outcomes, batches)
+    assert {ids[0] for ids in batches} == {"global", "other-global"}
+    # No pipeline call ever received two sources as shared conditioning.
+    assert pipe.calls and all(len(call["prompt"]) == 1 for call in pipe.calls)
+    assert all(len(call["image"]) == 1 for call in pipe.calls)
+    assert any(outcome.startswith("completed:") for outcome in outcomes), outcomes
+
+
+def test_enabled_global_edit_requires_images_edit_listener() -> None:
+    """R-2: an enabled global edit on a listener without Images Edit is refused."""
+    raw = (
+        load_runtime_settings("configs/dev.yaml", ROOT)
+        .settings.editor.local_services["flux2-klein"]
+        .model_dump()
+    )
+    raw["flux_global_edit"]["mode"] = "qualification"
+    assert LocalEditorSettings.model_validate(raw).images_edit is not None
+    raw["images_edit"] = None
+    with pytest.raises(ValueError, match="global edit requires the managed Images Edit listener"):
+        LocalEditorSettings.model_validate(raw)
+    raw["flux_global_edit"]["mode"] = "disabled"
+    assert LocalEditorSettings.model_validate(raw).images_edit is None

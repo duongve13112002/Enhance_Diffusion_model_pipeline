@@ -269,6 +269,7 @@ def test_native_bf16_admission_all_loader_routes_before_load(
             project_root=tmp_path,
             safetensors_package_json=selection.model_dump_json(),
             dtype="bfloat16",
+            device="cuda",
             gpu_id=3,
             allow_tf32=False,
             ram_budget_gb=100.0,
