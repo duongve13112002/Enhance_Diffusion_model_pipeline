@@ -1,3 +1,7 @@
+# Setup placeholder that is refused at load: load_runtime_settings rejects this profile until
+# the SGLang Qwen prompt contract (editor.openai_images.qwen_prompt_contract) and its prompt
+# tokenizer (editor.openai_images.prompt_tokenizer_path) are qualified and set. The refusal is
+# asserted in tests/unit/test_noncomposable_profiles.py.
 schema_version: "0.5"
 profile: external_sglang_qwen_image_2_1_example
 verification:
