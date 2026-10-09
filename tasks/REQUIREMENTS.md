@@ -177,3 +177,9 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-179 | PM decisions approved: multipass required per-pass and final verification calls are normal calls, only extra calls draw on the job-level budget; FLUX global edit has its own guidance bound to global evidence; collector accepts CC0, CC-BY, CC-BY-SA only (no PDM-1.0), Wikimedia first; ADD page shows source and candidate side by side, `cannot_judge` excluded from false-pass counts. | 207b | in-progress (multipass a2, FLUX2-GEN a2, collector a2) | R3-A3-MULTIPASS, R3-FLUX2-GEN, collector |
 | R-180 | H200 reference limit 10: the user reports testing it; profile value 10, still bound to live qualification evidence of each runtime before advertising. | 207c (refines R-030) | planned | R3-H200-PROFILE |
 | R-181 | The 60-prompt R3-E2E set (sha256 `470faa905aee3439e17acc24e26e26c85f53b67da5755afa6e270329e5f5eb6d`) is approved by the user. | 207d | met (decision) | R3-E2E collector |
+
+## Decision 208 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-182 | The profile `policy.preservation_mode` is the default for a request that omits it; an explicit request value decides, in either direction; it never relaxes any other gate or permission. | 208 | in-progress (semantic a2) | R3-SEMANTIC-DEFAULT |
