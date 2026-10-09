@@ -269,3 +269,11 @@ ot_run there. | 217 | open | R3-VAST-READY |
 | R-210 | The Vast host session is planned for about 6 hours (setup, qualification of every dev GPU service including SGLang and vLLM, then the R3-E2E pass), with a cut order for overruns. | 221 | open | R3-VAST-READY |
 | R-211 | The Vast run plan includes an SDXL inpainting GPU smoke (pinned `sdxl-inpaint` manifest). | 221 | open | R3-VAST-READY |
 | R-212 | FLUX.2 Klein 9B (gated, non-commercial) stays out of the Vast inventory; FLUX.2 Klein 4B only. | 221 | done | R3-VAST-READY |
+
+## Decision 222 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-213 | The Vast host uses the same model versions and formats as the dev machine: GGUF for Qwen-Image-2.1, FLUX.2 and the Qwen3.8 VLM; bf16 for the embedding model and SAM 3. | 222 | open | R3-VAST-READY |
+| R-214 | For SGLang and vLLM-Omni, research from primary sources whether each runtime loads GGUF weights for Qwen-Image-2.1 and FLUX.2 Klein; use GGUF where supported; where not, document it and choose the smallest supported, documented format or quantization (for example online FP8) that fits the 45 GB cap, never an unpinned or relabelled checkpoint. | 222 | open | R3-VAST-READY |
+| R-215 | Qwen-Image-2.1 on vLLM-Omni may use the unmerged pull request vllm-project/vllm-omni#7759 pinned to an exact commit (with the vLLM version its recipe names), labelled unreleased and dev-only. | 222 | open | R3-VAST-READY |
