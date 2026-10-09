@@ -144,6 +144,7 @@ class Candidate(StrictModel):
     download_url: StrictStr
     license: StrictStr
     license_url: StrictStr
+    license_evidence: dict[StrictStr, Any]
     author_or_attribution: StrictStr = Field(min_length=1)
     title: StrictStr = Field(min_length=1)
     remote_sha1: StrictStr | None
@@ -152,6 +153,13 @@ class Candidate(StrictModel):
     def validate_identity(self) -> Self:
         if license_identity(self.license, self.license_url) != self.license:
             raise ToolError("invalid_license_identity")
+        identity = (
+            commons_rights(self.license_evidence)
+            if self.api == "wikimedia"
+            else openverse_rights(self.license_evidence)
+        )
+        if identity != (self.license, self.license_url):
+            raise ToolError("license_evidence_mismatch")
         public_url(self.source_url)
         public_url(self.download_url, DOWNLOAD_HOSTS)
         if not self.author_or_attribution.strip() or not self.title.strip():
@@ -196,32 +204,22 @@ def policy_check(record: dict[str, Any]) -> None:
 
 
 def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidate:
-    policy_check(page)
     if "categories" not in page or not isinstance(page["categories"], list):
         raise ToolError("missing_categories")
     info = page["imageinfo"][0]
     ext = info["extmetadata"]
-    tag = plain(ext["LicenseShortName"]["value"])
-    deed = plain(ext["LicenseUrl"]["value"])
-    license_code = license_identity(tag, deed)
+    license_code, deed = commons_rights(ext)
+    # Rights flags are reconciled separately; their key names are not image content.
+    policy_check(
+        {
+            **page,
+            "imageinfo": [
+                {**info, "extmetadata": {k: v for k, v in ext.items() if k != "Copyrighted"}}
+            ],
+        }
+    )
     if license_code not in config.accepted_licenses:
         raise ToolError("license_not_configured")
-    # UsageTerms must be explicit and agree, rather than silently losing a restriction.
-    terms = plain(ext["UsageTerms"]["value"])
-    allowed_terms = {
-        tag,
-        license_code,
-        "Creative Commons Attribution",
-        "Creative Commons Attribution-Share Alike",
-        "Creative Commons CC0 Waiver",
-    }
-    if (
-        terms not in allowed_terms
-        or ("Share Alike" in terms and "BY-SA" not in license_code)
-        or (terms == "Creative Commons Attribution" and "BY-" not in license_code)
-        or (terms == "Creative Commons CC0 Waiver" and license_code != "CC0-1.0")
-    ):
-        raise ToolError("usage_terms_mismatch")
     author = plain(ext["Artist"]["value"])
     credit = plain(ext["Credit"]["value"])
     if not author:
@@ -232,22 +230,121 @@ def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidat
         download_url=info["url"],
         license=license_code,
         license_url=deed,
-        author_or_attribution="; ".join(filter(None, (author, credit))),
+        license_evidence={k: v for k, v in ext.items() if k in RIGHTS_FIELDS},
+        author_or_attribution=plain(ext["Attribution"]["value"])
+        if "Attribution" in ext
+        else "; ".join(filter(None, (author, credit))),
         title=plain(page["title"]),
         remote_sha1=info.get("sha1"),
     )
 
 
-def openverse_candidate(record: dict[str, Any], config: CollectorConfig) -> Candidate:
-    policy_check(record)
-    if record.get("mature") is not False or record.get("source") != "wikimedia":
-        raise ToolError("unverified_source_or_maturity")
+# Protocol fields documented by CommonsMetadata. Unknown rights fields refuse.
+RIGHTS_FIELDS = frozenset(
+    {
+        "License",
+        "LicenseShortName",
+        "LicenseUrl",
+        "UsageTerms",
+        "Copyrighted",
+        "AttributionRequired",
+        "Attribution",
+        "NonFree",
+        "Restrictions",
+        "Permission",
+        "DeletionReason",
+    }
+)
+
+
+def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
+    """Machine identity is necessary; human labels can only veto it.
+
+    This strict local grammar is not a claim of a stable upstream canonical contract.
+    Live acquisition is separately refused until that documentation gate is resolved.
+    """
+
+    def value(key: str) -> str:
+        raw = ext.get(key)
+        if not isinstance(raw, dict) or not isinstance(raw.get("value"), str):
+            raise ToolError("missing_rights_metadata")
+        return str(raw["value"])
+
+    machine = value("License")
+    if machine == "cc0":
+        code = "CC0-1.0"
+    elif re.fullmatch(r"cc-(?:by|by-sa)-(?:1\.0|2\.0|2\.5|3\.0|4\.0)", machine):
+        code = machine.upper()
+    else:
+        raise ToolError("invalid_machine_license")
+    deed = value("LicenseUrl")
+    license_identity(code, deed)
+    short = value("LicenseShortName")
+    if license_identity(short, deed) != code:
+        raise ToolError("license_metadata_mismatch")
+    family = code.rsplit("-", 1)[0]
+    long_name = {
+        "CC0": "Creative Commons CC0 Waiver",
+        "CC-BY": "Creative Commons Attribution",
+        "CC-BY-SA": "Creative Commons Attribution-Share Alike",
+    }[family]
+    if value("UsageTerms") not in {
+        short,
+        code,
+        long_name,
+        long_name + " " + code.rsplit("-", 1)[1],
+    }:
+        raise ToolError("usage_terms_mismatch")
+    expected = "False" if family == "CC0" else "True"
+    for key in ("Copyrighted", "AttributionRequired"):
+        if value(key).lower() != expected.lower():
+            raise ToolError("rights_flag_mismatch")
+    if "NonFree" in ext and value("NonFree").lower() != "false":
+        raise ToolError("nonfree_rights")
+    for key in ("Permission", "Restrictions", "DeletionReason"):
+        if key in ext and value(key) != "":
+            raise ToolError("unverified_rights_restriction")
+    for key in ext:
+        if (
+            re.search(r"licen[cs]e|rights|copyright|permission|restriction|attribution", key, re.I)
+            and key not in RIGHTS_FIELDS
+        ):
+            raise ToolError("unknown_rights_field")
+    return code, deed
+
+
+def openverse_rights(record: dict[str, Any]) -> tuple[str, str]:
     code = record["license"]
     if code not in {"cc0", "by", "by-sa"} or record["license_version"] not in VERSIONS:
         raise ToolError("invalid_license")
     prefix = code.upper() if code in {"cc0"} else "CC-" + code.upper()
     tag = f"{prefix}-{record['license_version']}"
     license_code = license_identity(tag, record["license_url"])
+    if "meta_data" in record:
+        meta = record["meta_data"]
+        if not isinstance(meta, dict):
+            raise ToolError("invalid_rights_metadata")
+        if "license_url" in meta and meta["license_url"] != record["license_url"]:
+            raise ToolError("license_url_mismatch")
+        if any(
+            re.search(r"licen[cs]e|rights|copyright|permission|restriction", key, re.I)
+            and key != "license_url"
+            for key in meta
+        ):
+            raise ToolError("unknown_rights_field")
+    for key in record:
+        if re.search(
+            r"licen[cs]e|rights|copyright|permission|restriction", key, re.I
+        ) and key not in {"license", "license_version", "license_url"}:
+            raise ToolError("unknown_rights_field")
+    return license_code, str(record["license_url"])
+
+
+def openverse_candidate(record: dict[str, Any], config: CollectorConfig) -> Candidate:
+    policy_check(record)
+    if record.get("mature") is not False or record.get("source") != "wikimedia":
+        raise ToolError("unverified_source_or_maturity")
+    license_code, _ = openverse_rights(record)
     if license_code not in config.accepted_licenses:
         raise ToolError("license_not_configured")
     return Candidate(
@@ -256,6 +353,11 @@ def openverse_candidate(record: dict[str, Any], config: CollectorConfig) -> Cand
         download_url=record["url"],
         license=license_code,
         license_url=record["license_url"],
+        license_evidence={
+            k: v
+            for k, v in record.items()
+            if k in {"license", "license_version", "license_url", "meta_data"}
+        },
         author_or_attribution=plain(record["creator"]),
         title=plain(record["title"]),
         remote_sha1=None,
@@ -274,6 +376,7 @@ class OfficialClient:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config, self.exchange = config, exchange or self._exchange
+        self.live_transport = exchange is None
         self.sleep, self.clock = sleep, clock
         self.last_start: float | None = None
 
@@ -340,6 +443,11 @@ class OfficialClient:
         ):
             raise ToolError("contact_placeholder")
         public_url(url, DOWNLOAD_HOSTS if image else API_HOSTS)
+        # Safety-bound readiness gate: primary docs do not establish a stable Commons
+        # machine-licence contract or numeric anonymous Openverse limits. No live
+        # requests until that evidence is reviewed; injected transports are CPU tests.
+        if self.live_transport:
+            raise ToolError("acquisition_contract_unverified")
         for attempt in range(self.config.retries + 1):
             if self.last_start is not None:
                 self.sleep(
@@ -489,7 +597,7 @@ def output_lock(root: Path, output: Path) -> Iterator[None]:
     except FileExistsError as error:
         raise ToolError("collector_already_running_or_unclean_stop") from error
     try:
-        handle.write("r3-e2e-collector-v1")
+        # Exclusive creation owns the lock; a payload would bypass tiny storage caps.
         handle.close()
         yield
     finally:
@@ -498,7 +606,7 @@ def output_lock(root: Path, output: Path) -> Iterator[None]:
 
 
 def cached_assets(
-    root: Path, output: Path, config: CollectorConfig
+    root: Path, output: Path, config: CollectorConfig, *, require_approval: bool = False
 ) -> dict[str, ReferenceManifest]:
     result = {}
     for directory in output.iterdir():
@@ -517,6 +625,24 @@ def cached_assets(
         manifest = ReferenceManifest.model_validate(
             strict_json(read_bounded(manifest_path, config.max_api_bytes))
         )
+        approval = project_path(root, directory / "approval.json")
+        if require_approval or approval.exists():
+            if TYPE_CHECKING or __package__:
+                from .review_references import ReviewRecord, context_hash
+            else:
+                from review_references import ReviewRecord, context_hash
+            record = ReviewRecord.model_validate(
+                strict_json(read_bounded(approval, config.max_api_bytes))
+            )
+            if (
+                record.decision != "approved"
+                or record.sha256 != manifest.sha256
+                or record.manifest_sha256
+                != hashlib.sha256(read_bounded(manifest_path, config.max_api_bytes)).hexdigest()
+                or set(record.concepts) != set(manifest.prompt_ids_requested)
+                or record.context_sha256 != context_hash(manifest, record.concepts)
+            ):
+                raise ToolError("stale_review_binding")
         if (
             manifest.license not in config.accepted_licenses
             or any(c.license not in config.accepted_licenses for c in manifest.origins)
@@ -563,7 +689,9 @@ def collect(
         if approved_directory is not None:
             approved_path = project_path(root, approved_directory, area=PRIVATE_AREA / "references")
             if approved_path.exists():
-                previously_approved = cached_assets(root, approved_path, config)
+                previously_approved = cached_assets(
+                    root, approved_path, config, require_approval=True
+                )
                 for digest in previously_approved:
                     approval = strict_json(
                         read_bounded(
@@ -604,10 +732,12 @@ def collect(
             if not row["needs_reference"]:
                 continue
             prompt_id = row["id"]
-            count = sum(
-                prompt_id in m.prompt_ids_requested
-                for m in {**previously_approved, **assets}.values()
-            )
+            counted = {
+                h
+                for h, m in {**previously_approved, **assets}.items()
+                if prompt_id in m.prompt_ids_requested
+            }
+            count = len(counted)
             concept = {"prompt_id": prompt_id, "count": count, "status": "incomplete"}
             report["concepts"].append(concept)
             try:
@@ -718,13 +848,12 @@ def collect(
                                                         )
                                                     staging.rmdir()
                                             assets[digest] = manifest
-                                            count += 1
                                     if manifest.sha256 in previously_approved:
+                                        counted.add(manifest.sha256)
+                                        count = len(counted)
                                         # An existing pixel review cannot approve a new concept.
                                         # Keep approved provenance immutable; report this query hit.
                                         new_concept = prompt_id not in manifest.prompt_ids_requested
-                                        if new_concept:
-                                            count += 1
                                         concept.setdefault("approved_cache_matches", []).append(
                                             {
                                                 "sha256": manifest.sha256,
@@ -744,8 +873,6 @@ def collect(
                                             "origins": [c.model_dump() for c in origins],
                                         }
                                     )
-                                    if prompt_id not in manifest.prompt_ids_requested:
-                                        count += 1
                                     if updated != manifest:
                                         destination_root = output
                                         store_json(
@@ -753,6 +880,8 @@ def collect(
                                             updated.model_dump(mode="json"),
                                         )
                                         assets[manifest.sha256] = updated
+                                    counted.add(manifest.sha256)
+                                    count = len(counted)
                                 except (
                                     KeyError,
                                     IndexError,

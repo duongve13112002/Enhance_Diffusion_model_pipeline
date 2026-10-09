@@ -1,61 +1,87 @@
 # R3-E2E acquisition and generation boundaries
 
-Purpose: constrain decisions 182/200 tooling in `scripts/r3_e2e/`. Inspected offline
-2026-10-09 at base 1173d30; no API, credential, GPU/model or provider call performed.
+Purpose: constrain `scripts/r3_e2e/` acquisition, quarantine and evaluation.
+Current verification: a3, 2026-10-09; primary documentation read over the web,
+synthetic CPU tests only. No image-service API, binary download, provider or GPU call.
+Research evidence, configuration audit and commands are owned by
+[the a3 task record](../../tasks/R3_E2E_COLLECTOR_TASK.md#a3).
 
-| Source actually read | Finding | Evidence class |
-|---|---|---|
-| N003, N014 | Provenance/rights and visual authority are distinct. Neither documents requested Commons/Openverse fields. | documented local policy |
-| User brief | Fixtures use the named API fields only. Endpoint spelling, pagination, source IDs, usage-term strings and SHA1 encodings remain unverified upstream. | assumption about external APIs |
-| image_generation.py, image_generation_client.py, qwen21_generation_smoke.py | Existing client normalizes requests and binds identity/policy/hashes/geometry; listener owns compute and precision. | source-verified |
-| claude_client.py, claude_call_ledger.py, claude_runtime.py, claude_vlm_smoke.py | Verification supports image batches, strict-schema validation and shared durable spend reservations. | source-verified |
-| Python 3.12 http/client.py; Pillow 12.3.0; Pydantic 2.13.5 | Checked public socket plus host SNI; read1 bounded reads; verify/reopen/exif_transpose and fresh RGB PNG; strict model validators. | source-verified and synthetic CPU evidence |
+## Documentation findings and acquisition gate
 
-Primary entrypoints for later PM verification: [Commons imageinfo](https://www.mediawiki.org/wiki/API:Imageinfo),
-[CommonsMetadata](https://www.mediawiki.org/wiki/Extension:CommonsMetadata),
-[Openverse API](https://api.openverse.org/v1/). These links were **not accessed** here.
+- [CommonsMetadata](https://www.mediawiki.org/wiki/Extension:CommonsMetadata)
+  describes `LicenseShortName` as human-readable and `License` as a best guess
+  that may change; multi-licence fields are unreliable. It does **not** establish
+  the guaranteed canonical machine-identity contract required by this task.
+  [Machine-readable data](https://commons.wikimedia.org/wiki/Commons:Machine-readable_data)
+  explains template short/long names, attribution and restrictions.
+  Display text therefore never grants licence authority.
+- [Choosing a licence](https://commons.wikimedia.org/wiki/Commons:Choosing_a_license/en)
+  documents CC0 1.0 and BY/BY-SA versions 1.0, 2.0, 2.5, 3.0 and 4.0.
+  Exact `extmetadata.License` mappings across those versions remain unverified.
+  The local parser requires one machine identity, deed, short name, terms,
+  copyright and attribution flags to agree. Missing, excluded, conflicting,
+  ported, multi-licence and unknown forms refuse; extra restrictions refuse.
+  Synthetic fixtures exercise `cc0` and `cc-by[-sa]-<version>` without certifying
+  an upstream guarantee. Raw rights evidence is retained and revalidated in
+  manifests; old manifests without it refuse.
+- [Imageinfo](https://www.mediawiki.org/wiki/API:Imageinfo),
+  [Search](https://www.mediawiki.org/wiki/API:Search),
+  [Query](https://www.mediawiki.org/wiki/API:Query),
+  [Continue](https://www.mediawiki.org/wiki/API:Continue) and
+  [Categories](https://www.mediawiki.org/wiki/API:Categories) document query
+  composition, metadata fields and continuation. Extmetadata is expensive;
+  request few results. Category continuation is conservatively rejected locally.
+- The [User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy)
+  requires informative client identity and operator contact.
+  [API etiquette](https://www.mediawiki.org/wiki/API:Etiquette) recommends serial
+  requests and considerate rates/backoff. The example's 1 request/second remains
+  local policy, not a certified Wikimedia rate allowance.
+- Openverse's [media-property documentation](https://docs.openverse.org/meta/media_properties/api.html)
+  identifies `license`, `license_version`, `creator`, `creator_url`,
+  `foreign_landing_url`, and distinct source/provider fields. Nested
+  `meta_data.license_url` is reconciled when supplied. The public API reference
+  could not be retrieved; numeric anonymous limits and server source-filter
+  spelling remain unverified. [Throttling documentation](https://docs.openverse.org/api/reference/authentication_and_throttling.html)
+  explains implementation tiers without confirming those numeric limits.
+  No source query is guessed; the exact client-side Wikimedia filter remains.
 
-Metadata cannot establish pixel safety. Every collected image is quarantined until
-hash-bound approval and promotion. Decision-200 Claude review is an approved workflow,
-not a measured absence guarantee. Flags/uncertainty require user review; quotas can fail
-without weakening policy. Binary fetches are narrowed to Wikimedia uploads. Unknown
-usage terms, incomplete categories and unparsed HTTP-date retry instructions refuse.
-OS DNS resolution precedes bounded socket operations. The PM must verify actual API
-contracts before acquisition and qualify generation/review separately. Commands,
-settings, recovery and exact evidence live in the script README/task.
+**Acquisition is BLOCKED:** real `OfficialClient.get` refuses with
+`acquisition_contract_unverified` before transport, even with network enabled.
+Only explicitly injected offline transports exercise the local contract. This is
+the user's required fail-closed response to unverified facts, not download readiness.
+PM must resolve primary contract evidence and obtain independent acceptance of a
+follow-up before enabling acquisition. Passing CPU tests is not authority to remove
+the gate. No provider rate, licence validity or content safety is inferred.
 
+## Authority and evaluation
 
-## Attempt 2 boundary (2026-10-09)
+- Limits stay at at most 300 images and 600000000 stored reference bytes, including
+  metadata and atomic-write peaks; exclusive locks have no payload. Per-concept
+  counts use unique digests across queries, pages, sources and aliases. New concept
+  matches against promoted pixels remain pending without altering their approval.
+- Review records bind exact manifest bytes and concept queries; promotion/resume
+  revalidate them and the hash-bound prompt registry. Changed or legacy approvals
+  refuse without invented replacement decisions. Stale evidence is preserved.
+- Label and ADD displays use anonymous IDs. Private keys/receipts retain original
+  IDs and provenance. Diagnostic prose is projected to fixed neutral categories.
+  ADD placement permits neutral region enums or normalized `box: [x0,y0,x1,y1]`,
+  optionally with `region`; arbitrary strings/dictionaries refuse before writes.
+  Page versions contain numeric components only. Requirement text and legally
+  required reference credits remain user content.
+- Required `add_review.binding_directory` is private, contained and disjoint from
+  public pages. Exports identify their create-only receipt. Ingestion rehashes exact
+  manifest/page bytes plus original and displayed source/candidate pixels, for
+  standalone and integrated pages. Legacy unbound exports refuse.
+- `cannot_judge` stays separate from false-pass numerator/denominator. Human
+  `added_correctly` never changes `completed_unverified` to an automatic pass.
 
-User decisions 207b/207d resolve the old proposals: exactly CC0/BY/BY-SA,
-PDM excluded, Commons primary and Openverse secondary; approved prompt set has
-60 entries. Decision 202e supersedes the old FLUX exclusion: R3-E2E uses its
-Generations path after R3-FLUX2-GEN merges. Existing Qwen configuration remains a
-disabled historical placeholder, with no guessed FLUX keys.
+The approved prompt registry still contains 60 entries. Haiku's configured sample
+is about 50, with at most 60 successful calls and 20 API errors; remaining assets
+stay quarantined. FLUX.2 Klein generation follows its separately merged profile;
+the historical Qwen profile is not a substitute. Provider quality, real browser
+rendering, GPU/performance and H200/Linux live qualification remain `not_run`.
 
-Research was offline. The following links identify primary documents for PM
-verification; none was fetched, and no API rate-limit value is claimed verified.
-
-| Relied-on parameter/field | Primary entrypoint | Status |
-|---|---|---|
-| action=query, format=json, generator=search; gsrsearch, gsrnamespace, gsrlimit | https://www.mediawiki.org/wiki/API:Search | upstream assumption; synthetic request contract |
-| prop=imageinfo, iiprop=url/size/sha1/extmetadata; url, descriptionurl, width/height/sha1 | https://www.mediawiki.org/wiki/API:Imageinfo | upstream assumption; strict local refusals |
-| prop=categories, cllimit=max; categories; clcontinue | https://www.mediawiki.org/wiki/API:Categories | upstream assumption; truncated batches rejected without aborting concept |
-| continue, gsroffset | https://www.mediawiki.org/wiki/API:Continue | upstream assumption; no arbitrary cursor URLs |
-| LicenseShortName, LicenseUrl, Artist, Credit, UsageTerms/value | https://www.mediawiki.org/wiki/Extension:CommonsMetadata | upstream assumption; exact reconciliation required |
-| Openverse q/page/page_size/mature; results/next; license/license_version/license_url/creator/source/foreign_landing_url/url/title/mature | https://docs.openverse.org/api/reference.html ; https://api.openverse.org/v1/ | upstream assumption; client-side source filter only |
-| Server-side Openverse source parameter | Same Openverse reference | unverified, deliberately not sent; F-04 permitted fallback |
-| User-Agent contact, pacing/rate limits and Retry-After | https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy ; https://www.mediawiki.org/wiki/API:Etiquette ; Openverse reference above | local configurable policy, upstream rules unverified |
-
-Installed primary sources reused: Pillow 12.3.0 Image.py (Image.frombytes:925),
-Pydantic 2.13.5 main.py (model_validate:693), CPython 3.12 json/__init__.py
-(dumps:183), plus the a1 source evidence. New hashes use canonical JSON and existing
-RGBA8/geometry hashes. ADD statistics use the existing local CP numerical function;
-the zero-false-pass upper bound is exactly 1 - 0.05**(1/n), tested at 58/59/60.
-No new external SDK or dependency is introduced.
-
-Operational settings, audited paths, observed defects, tests and retained literals
-are owned by [Attempt 2 handoff](../../tasks/R3_E2E_COLLECTOR_TASK.md#attempt-2);
-usage and current class coverage by the [tooling README](../../scripts/r3_e2e/README.md).
-Status: source/synthetic CPU evidence; actual API contracts, licence metadata,
-browser rendering, provider quality and GPU/performance remain unqualified.
+Installed-source evidence reused from a1/a2: CPython 3.12 socket/HTTP/JSON,
+Pillow 12.3.0 verification/orientation/RGBA copying and Pydantic 2.13.5 strict
+validation. No dependency added. Note-index edit omitted under the task's explicit
+two-document scope; the existing index entry remains the entrypoint.

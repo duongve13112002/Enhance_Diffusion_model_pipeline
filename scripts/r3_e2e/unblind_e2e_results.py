@@ -25,6 +25,11 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+if TYPE_CHECKING or __package__:
+    from .tool_config import reserved_component
+else:
+    from tool_config import reserved_component
+
 
 class ValidationError(Exception):
     """Base validation error for evaluation and unblinding failures."""
@@ -78,6 +83,8 @@ def validate_path_containment(path: Path | str, root_dir: Path | str) -> Path:
         raise PathContainmentError("Paths must not be blank.")
     for candidate in (Path(root_dir).absolute(), Path(path).absolute()):
         for component in (*reversed(candidate.parents), candidate):
+            if reserved_component(component.name):
+                raise PathContainmentError("Reserved device path.")
             try:
                 info = component.lstat()
             except FileNotFoundError:
@@ -792,6 +799,20 @@ def unblind_and_evaluate(
     rater_data = parse_ratings_file(res_ratings)
     with open(res_key, encoding="utf-8") as f:
         blinding_key = json.load(f)
+    # Public case IDs carry no provenance. Resolve only through the private key.
+    blind_ids = blinding_key.get("blind_ids", {})
+    if isinstance(blind_ids, dict):
+        reverse = {v: k for k, v in blind_ids.items()}
+        if len(reverse) != len(blind_ids):
+            raise ValidationError("Duplicate display identity.")
+        responses = rater_data.get("responses", [])
+        if any(row.get("case_id") in reverse for row in responses):
+            if any(row.get("case_id") not in reverse for row in responses):
+                raise ValidationError("Mixed or unknown display identities.")
+            rater_data = {
+                **rater_data,
+                "responses": [{**row, "case_id": reverse[row["case_id"]]} for row in responses],
+            }
     if evaluation_config is not None:
         if TYPE_CHECKING or __package__:
             from .tool_config import configured_prompts
@@ -852,6 +873,7 @@ def unblind_and_evaluate(
             effective_root,
             evaluation_config.add_review.manifest_file,
             evaluation_config.add_review.export_file,
+            binding_dir=effective_root / evaluation_config.add_review.binding_directory,
         )
         unblinded_payload["add_audit"] = audit
         report_markdown += (

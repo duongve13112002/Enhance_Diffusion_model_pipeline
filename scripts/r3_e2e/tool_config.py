@@ -43,6 +43,15 @@ class ToolError(ValueError):
     """Fixed category refusal, without upstream response or credential payloads."""
 
 
+def reserved_component(value: str) -> bool:
+    """Windows device namespace is forbidden on every supported platform."""
+    return bool(
+        re.fullmatch(
+            r"CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]", value.split(".")[0].rstrip(" ").upper()
+        )
+    )
+
+
 def project_path(root: Path, value: str | Path, *, area: Path | None = None) -> Path:
     """Reject traversal, links/reparse points, device paths and secret paths."""
     root = root.absolute()
@@ -58,7 +67,11 @@ def project_path(root: Path, value: str | Path, *, area: Path | None = None) -> 
     candidate = supplied if supplied.is_absolute() else root / supplied
     for component in (*reversed(candidate.parents), candidate):
         # Windows trailing dots/spaces and NTFS streams must not bypass identity checks.
-        if component.name.endswith((".", " ")) or ":" in component.name:
+        if (
+            component.name.endswith((".", " "))
+            or ":" in component.name
+            or reserved_component(component.name)
+        ):
             raise ToolError("unsafe_path")
         try:
             info = component.lstat()
@@ -195,6 +208,7 @@ class HardCaseConfig(StrictModel):
 class AddReviewConfig(StrictModel):
     manifest_file: StrictStr
     page_directory: StrictStr
+    binding_directory: StrictStr
     export_file: StrictStr
     report_file: StrictStr
 
@@ -212,9 +226,10 @@ class EvaluationConfig(StrictModel):
         selection = project_path(root, self.review.selection_file, area=PRIVATE_AREA)
         add_manifest = project_path(root, self.add_review.manifest_file, area=PRIVATE_AREA)
         add_page = project_path(root, self.add_review.page_directory, area=PRIVATE_AREA)
+        add_binding = project_path(root, self.add_review.binding_directory, area=PRIVATE_AREA)
         add_export = project_path(root, self.add_review.export_file, area=PRIVATE_AREA)
         add_report = project_path(root, self.add_review.report_file, area=PRIVATE_AREA)
-        destinations = [selection, add_manifest, add_page, add_export, add_report]
+        destinations = [selection, add_manifest, add_page, add_binding, add_export, add_report]
         if len(set(destinations)) != len(destinations) or any(
             a.is_relative_to(b) or b.is_relative_to(a)
             for i, a in enumerate(destinations)

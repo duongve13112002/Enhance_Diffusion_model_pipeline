@@ -491,3 +491,167 @@ Rules: work and read only inside your workspace; no subagents, file explorers, w
 ### Cleanup and final transport
 
 Removed 24515 owned scratch files, 3711 directories, 0 owned link entries without traversing them: 454914062 bytes (433.84 MiB). Kept only cited small reports under .tmp/r3-e2e-a2/reports/. Root .tmp/hypothesis and preexisting .ruff_cache were not deleted because ownership was not journaled. No running owner remains. Cleanup receipt: reports/cleanup.json; exact source binding: reports/final-source-hashes.json. The retained test-mypy.ini reproduces the test check configuration. Dry-run plans were reduced to dry-run-summary.json (12 concepts, 60 requests, zero network permission).
+
+
+## a3
+
+> [!IMPORTANT]
+> Runtime work cannot start until `Configuration impact` is complete and cannot be accepted until every changed operational value has a tested row in `Configuration audit`. Missing or ignored configuration is a failed task.
+
+### Task brief
+
+- **Task name:** R3-E2E collector a3; S-01..S-06 and N-01.
+- **Responsible role:** delegated implementer; PM owns Git and independent review.
+- **Task difficulty and assigned model:** high-risk; user assigned Astra/high tier 2 on Codex. No child agents.
+- **Reasoning effort and reason:** high assigned for network, licence and evaluation authority.
+- **Preloaded skills:** repository config-audit and handoff-report, read in this attempt.
+- **Objective:** fix every triaged class with regressions and bounded CPU evidence.
+- **Current status:** REVIEWING: CPU fixes ready for independent review; live acquisition BLOCKED by the documented contract gate.
+- **What was already done:** read a2 review, retained probes/mutants, a1/a2 handoffs, briefs/specs, Gemini pre-mortem and affected code/tests.
+- **Scope and affected files:** scripts/r3_e2e collector/review/config/label/ADD/unblind; directly affected tests; example YAML; this file and acquisition note only for docs.
+- **Expected output:** uncommitted a3 fix, research/audit tables, focused test and mutant reports.
+- **Acceptance criteria:** triaged probes tracked; sibling/property tests; 3-10 targeted mutants plus three reviewer mutants; changed-file Ruff/mypy; no live qualification claim.
+- **Constraints and security cautions:** documentation web reads only; no API/image downloads, providers, GPU, installs, Git writes or PM-owned edits. Direct sequential pytest under sandbox slot exception; owned scratch only.
+- **What must not be repeated:** no display-derived licence authority, stale approvals, repeated digest quotas, provenance in public IDs/diagnostics or verdict acceptance without display rehash.
+
+### Research required before code
+
+Verify Commons extmetadata licence authority/syntax/rights, User-Agent/etiquette and Openverse licence/source/anonymous-rate/attribution documentation. Findings and unresolved facts are in the table below; no image-service requests are evidence.
+
+### Configuration impact
+
+CollectorConfig: existing accepted_licenses, max_total_bytes, per_concept_limit, requests_per_second and output_directory retain ceilings/defaults. ReviewRecord gains mandatory reviewed-manifest/context hashes (protocol, not user settings). AddReviewConfig gains required binding_directory, explicit in configs/evaluation/r3-e2e-collector.example.yaml, contained/private/disjoint and override/missing/refusal tested. Existing label key_dir owns its private mapping; ADD exports gain mandatory binding identity. No model/device/topology/inference/batch/seed/provider budget changes. Lock lifetime unchanged with zero payload. Page-version text is restricted to numeric components; ADD placement is projected only from neutral region/normalized-box forms. Fixed rights grammar, neutral diagnostics, anonymous ID and evidence schemas are protocol/safety constants, not configurable choices.
+
+### Completion report
+
+- **Work completed:** S-01..S-06 and N-01 repaired as local fail-closed contracts; all retained reviewer probes are tracked in `test_r3_e2e_a3.py`. Seven runtime files, four test files, example YAML and the two authorized documents changed; `display_binding.py` and the a3 tests are new.
+- **Result and evidence:** 482 affected tests passed; copied-source baseline 113 passed; seven a3 mutants plus the reviewer's three all killed by intended assertions. Windows CPU synthetic/replay/double evidence only.
+- **Important changes and reasons:** raw rights evidence and exact manifest/context bindings are mandatory; old manifests/reviews/ADD exports refuse instead of being upgraded into authority. Public IDs are anonymous; arbitrary diagnostics become fixed neutral categories. Unprojectable placement refuses; numeric page versions prevent provenance disclosure. Prompt text and legally required reference attribution remain content, not inferred model provenance.
+- **Problems, risks and remaining work:** research did not establish a guaranteed Commons canonical `License` contract or Openverse numeric anonymous limits. Per the explicit brief, real acquisition now refuses before transport with `acquisition_contract_unverified`; no production-ready download claim. This is an intentional safety refusal requiring primary evidence and independent acceptance before a follow-up can enable transport. No user/PM evidence was deleted or rewritten.
+
+### Research evidence
+
+| Question | Source (URL or file plus version, commit or tag) | Read raw or summary | Finding | Class: documented / source-verified / experiment / assumption |
+|---|---|---|---|---|
+| Commons rights authority | https://www.mediawiki.org/wiki/Extension:CommonsMetadata (oldid 8636328), retrieved 2026-10-09 | Rendered primary documentation | License is explicitly a best guess that may change; LicenseShortName is human-readable; multi-licence values unreliable. Require machine identity, reconcile all rights fields; do not certify upstream canonical authority. | documented; canonical guarantee unverified |
+| CC forms | https://commons.wikimedia.org/wiki/Commons:Choosing_a_license/en ; https://commons.wikimedia.org/wiki/Commons:Copyright_tags/Commonly_used_licenses ; https://commons.wikimedia.org/wiki/Commons:Machine-readable_data (retrieved 2026-10-09) | Rendered documentation | CC0 1.0; BY/BY-SA 1.0/2.0/2.5/3.0/4.0; licence templates/short/long names and flags. Does not establish a stable extmetadata License grammar for every version. | documented; exact API mapping unverified |
+| Image/search/continuation | https://www.mediawiki.org/wiki/API:Imageinfo ; https://www.mediawiki.org/wiki/API:Search ; https://www.mediawiki.org/wiki/API:Query ; https://www.mediawiki.org/wiki/API:Continue ; https://www.mediawiki.org/wiki/API:Categories (retrieved 2026-10-09) | Rendered docs | imageinfo extmetadata is HTML, expensive; use few results; url/size/sha1 fields, generator prefix, bounded continuation. | documented, no live API |
+| User-Agent / pacing | https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy ; https://www.mediawiki.org/wiki/API:Etiquette (retrieved 2026-10-09) | Rendered docs | Descriptive client/version/contact; serial requests, considerate rate and backoff. Existing 1 request/sec is local profile policy, not a certified server limit. | documented |
+| Openverse metadata | https://docs.openverse.org/meta/media_properties/api.html (retrieved 2026-10-09) | Rendered generated documentation | license names rights, license_version names version; creator/creator_url, foreign_landing_url, source versus provider documented; metadata may supply license_url. | documented |
+| Openverse wire/rates | https://docs.openverse.org/api/reference/authentication_and_throttling.html ; https://docs.openverse.org/api/guides/quickstart.html ; https://api.openverse.org/v1/ (retrieval attempted 2026-10-09) | Rendered docs; public reference unavailable to web tool | Throttling architecture documented, numeric anonymous limits and source query spelling not confirmed. Retain client-side exact source filter; live acquisition must fail closed pending authoritative contract evidence. | unverified |
+| Python/Pillow/Pydantic | a1/a2 task research; installed CPython 3.12.10 `Lib/uuid.py:723`, `Lib/pathlib.py:1005`; Pillow 12.3.0, Pydantic 2.13.5 | Reused source plus raw installed functions read in a3 | uuid4 uses 16 OS-random bytes; Path.open forwards mode/newline to io.open. Create-only receipts, canonical JSON, RGBA hashes and strict validation exercised by the affected tests. | source-verified and synthetic experiment |
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Licence policy and required raw rights | collector.accepted_licenses; Candidate.license_evidence | strict canonical subset; machine identity/deed/terms/flags must agree; no display-derived authority; cached evidence revalidated | unchanged example licence list | every_configuration_override/refusal; machine_license_property; required_rights_fields; rights_sibling_refusal_before_binary; cc0_and_attribution_override; openverse_conflicting_rights | configurable list; protocol-bound grammar/field names; safety-bound refusal |
+| Stored bytes, including locks/metadata | collector.max_total_bytes; output_directory | existing 1..600000000; every payload write guarded; lock has zero bytes; atomic peaks counted | unchanged example | lock_write_obeys_cap; lock_near_full_and_exception_cleanup; a2 total_stored_cap_before_write/metadata tests; configuration O/R | configurable cap/path; safety-bound zero payload and ownership |
+| Concept/global counts | collector.per_concept_limit; total_limit; minimum_total | existing bounds; unique digest set per concept; count after durable context write; immutable promoted approval | unchanged example | approved_hit_count_is_unique_per_concept; digest_count_across_sources_pages_and_pixel_aliases; failed_context_write_does_not_count_concept; O/R | configurable quotas; safety-bound uniqueness |
+| Review authority/context | review.records_file/selection_file/quarantine_directory/approved_directory; prompt_set.file/sha256/expected_count | mandatory manifest_sha256/context_sha256/concepts; exact bytes and current registered queries; no migration defaults | unchanged paths/60-prompt binding | stale_approval_sweep (pending/promoted, membership/provenance/bytes/registry); pending_approval_url_and_pixel_alias; existing selection resume tests | configurable paths/registry; protocol-bound hash encoding; safety-bound stale refusal |
+| Live acquisition/pacing | collector.network_enabled, user_agent, requests_per_second, retries/backoff | existing validators remain; live transport explicitly refuses unresolved contract even when enabled; injected test transports retain pacing checks | unchanged false network opt-in and 1 request/sec | live_acquisition_refuses_unverified_contract; existing opt-in/UA/pacing/backoff/O/R tests | configurable existing settings; safety-bound readiness refusal, no bypass setting |
+| Private ADD receipts | add_review.binding_directory (new required AddReviewConfig field) | private contained directory, disjoint from page and configured output paths; create-only UUID receipt | `data/private/r3-e2e/add-display-bindings` in example YAML | binding_configuration_missing_override_and_overlap; every_configuration_override/refusal[add_review-binding_directory]; standalone_binding_private_directory | configurable directory; protocol-bound UUID/receipt filename/schema |
+| Public identity and diagnostics | existing label key_dir; AddCase inputs; fixed projection | anonymous IDs/private inverse map; fixed neutral diagnostic allowlist; unknown diagnostic becomes verification_unavailable; arbitrary placement refuses | key_dir remains explicit CLI; ADD binding directory above | add_model_identity_is_hidden; label_anonymous_ids_and_private_join; unprojectable_placement_refuses; existing XSS/Node export tests | protocol-bound ID/category/region grammar; safety-bound provenance exclusion; user requirement text retained |
+| Page version | existing --page-version / generate_label_page argument | numeric version components only; no provenance string accepted | existing example 1.0.0 retained; CLI override 4.2 | page_version_cannot_carry_provenance; generator_cli_overrides_and_refusals; seed_and_root_overrides_are_effective | configurable version; protocol-bound grammar |
+| Display-to-verdict identity | AddVerdict.binding_id; exact manifest/page/pixel receipts | exact receipt ID and case set; rehash both displayed and original source/candidate; no legacy export fallback | existing add manifest/page/export/report settings plus binding_directory | add_display_and_original_drift; integrated_display_binding_drift; display_binding_tamper_refuses; existing ADD original/evidence/statistics tests | protocol-bound receipt/hashes; safety-bound fail-closed comparisons |
+| Contained paths on every OS | project_path and both page/unblind validators | device names, any case/extension, rejected lexically before filesystem access; includes PRN and superscript digit aliases | applies to all existing configured paths | reserved_path_property; path_refuses_reserved_and_traversal; unblind_reserved_path_sibling; private_area_containment_enforced | safety-bound device namespace, not deployment configuration |
+| Unchanged service/inference budgets | generator/review model/profile, device, geometry, seeds, workers/batch, sample_size/sample_seed/max_claude_calls; hard_cases | no runtime defaults or ceilings changed; existing validated schema/profile retained | existing example (50 sample, <=60 success/20 API errors, 300 images, 600 MB) | existing affected collector/a2/generator/configuration tests | configurable existing values; safety-bound approved ceilings |
+
+Literal sweep: all added runtime strings are schema fields, fixed refusal/UI categories, neutral spatial enums, anonymous filenames or canonical JSON delimiters (protocol-bound); zero lock bytes, containment, allowed rights and equality checks are safety-bound. Existing endpoint/artifact identities and configurable profile defaults are unchanged. Fixture colors, IDs, tiny sizes and attack strings are test-only. No retained defect literal or new hidden deployment default. No new model/GPU/topology setting applies to this offline tooling delta.
+
+### Fix and self-review coverage
+
+| Finding/dimension | Root cause, class repair and sibling evidence | Result |
+|---|---|---|
+| S-01 licensing | Display-derived authority replaced with required raw machine identity plus all recognized rights reconciliation; cache retains evidence; missing/NC/ND/PD/PDM/unknown/conflicting/Unicode/markup/multi/version and Openverse nested rights probed | CPU PASS; upstream canonical contract unverified; real transport refuses |
+| S-02 storage/lifecycle | Lock payload bypass removed; fresh 1-byte and resumed near-full storage, competing lock and exception release checked; existing atomic/report/review cap coverage retained | PASS |
+| S-03 uniqueness | One per-concept digest set across queries/pages/APIs/URL and pixel aliases; new promoted-context matches remain pending; failed context writes do not count | PASS |
+| S-04 authority | Exact reviewed manifest bytes, registered prompt context, current prompt hash and promoted approval revalidated; pending/promoted/context/origin/URL/pixel-alias drift refuses without replacement decisions | PASS |
+| S-05 blinding/XSS | Explicit public projections; anonymous label/ADD IDs; private join; fixed diagnostics, numeric page-version grammar and neutral placement allowlist; input provenance excluded, user requirements/credits retained | PASS; actual browser visual QA not_run |
+| S-06 display evidence | Private create-only receipt identifies exact page/manifest/case mapping; both original and displayed images rehashed at ingestion; source/candidate, integrated/standalone, receipt/page/export tampering checked | PASS |
+| N-01 platform paths | Shared reserved-component helper used by collector, label and unblind path validators; case/extension/digit families and properties | PASS on Windows; Linux live not_run |
+| Security/secrets/network | No credential inspection, real exchange, server, provider, download or GPU action. Existing SSRF/redirect/pinned transport tests retained with doubles | PASS scoped CPU |
+| Budget/statistics | Sample/ledger limits, cannot_judge exclusion, CP boundary and non-retroactive completed_unverified remain covered; no statistical or model-quality acceptance inferred | PASS scoped CPU |
+| Docs/configuration/Git | Row audit above; acquisition note corrects old unverified claims; only two authorized documents edited; PM files and Git metadata untouched | PASS; independent review/commit/push pending PM |
+
+### Checks and retained evidence
+
+Reports are under `.tmp/r3-e2e-a3/reports/`; exact pytest argv arrays (including
+absolute interpreter/source/basetemp paths) are in `*-command.json`. Every run
+asserted source origin and used one direct test command at a time, `-n 0`, under
+the sandbox exception to the shared slot limiter. No faulthandler timer.
+
+| Check | Actual result / report |
+|---|---|
+| Pre-fix retained probes, copied a2 bytes | 14 failed, 10 passed; `baseline-probes.txt`. Initial copy lacked tests.fixture_cleanup and exited during collection; repaired copy before trusting evidence. |
+| Final affected selection | **482 passed in 47.91s**, `final-affected.txt`; collector, a2, ADD, generator, label and a3 modules only. Includes Hypothesis licence/path properties and Node DOM-double export. |
+| Copied final source baseline | **113 passed in 9.84s**, `copy-baseline.txt`; a3 module plus reviewer cap target. |
+| Targeted mutants | **10/10 killed**, `mutants.json` and `A3-M*.txt`/`Review-M*.txt`; manually inspected intended assertion failures, not just exit status. |
+| Ruff check | `All checks passed!`, `ruff-check.txt`. |
+| Ruff format --check | Exact stdout: **`11 files already formatted`**, `format-check.txt`. |
+| Mypy changed runtime | `Success: no issues found in 7 source files`, `mypy-runtime.txt`; strict project config, namespace/explicit package bases, source-root MYPYPATH. |
+| Mypy changed tests | `Success: no issues found in 4 source files`, `mypy-tests.txt`; retained `test-mypy.ini`, check_untyped_defs; no suppression added. |
+| Example dry-run | Full subprocess exit captured in `final-check-commands.json`; `dry-run.txt` retains only safe summary. Earlier display-only shell pipe stopped after seven lines and is not successful-run evidence. |
+| Byte/source freeze | `final-source-hashes.json`; changed Python/YAML/note LF checked. YAML newline normalization after tests changes no parsed setting. |
+
+Execution entrypoints (from the worktree root, canonical interpreter):
+
+```powershell
+$python = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+& $python -B .tmp/r3-e2e-a3/run.py tests final-affected
+& $python -B .tmp/r3-e2e-a3/mutants.py
+& $python -B .tmp/r3-e2e-a3/static.py
+```
+
+Those executed wrappers are retained under `reports/` after cleanup, with cwd-based
+root resolution for reproduction; their expanded commands/flags and exact mutant
+replacements are retained. Python 3.12.10; pytest 9.1.1; Hypothesis 6.168.3;
+Pillow 12.3.0; Pydantic 2.13.5; Ruff 0.16.7; mypy 2.3.1.
+
+Mutant observations: M1 admitted all four missing/excluded/conflicting machine
+identities; M2 stored 19 > 1 byte; M3 reported count 3 for one digest; M4 accepted
+changed pending provenance/bytes; M5 exposed FLUX.2/Gemini ID; M6 accepted changed
+display source/candidate; M7 admitted five device names. Reviewer cap mutant
+stored an over-cap image; licence/path mutants failed their expected refusals.
+
+Intermediate checks: a stale public-ID assertion and two legacy free-text
+page-version fixtures failed after intentional contract changes and were updated;
+final affected tests include them. Initial runtime mypy invocation lacked explicit
+namespace bases/source-root MYPYPATH and was not valid type evidence. One converted
+probe callback needed an explicit return type/body. No crash, hang or retry-away.
+Prevention for PM lesson integration: copy root test helpers before collection;
+use namespace-aware source-root mypy for these scripts; audit all version/ID fixtures
+when tightening public projections. PM owns the lessons file, so it was not edited.
+
+### not_run and operational handoff
+
+- Downloads/image APIs/provider/Claude/GPU/model loading: prohibited. Live transport
+  is additionally fail-closed pending canonical licence/rate evidence. The a2 PM
+  download/Haiku commands remain historical instructions, **not executable approval
+  on a3**. Do not enable or bypass the gate under this handoff.
+- Numeric Openverse anonymous rates, server-side source parameter and stable Commons
+  machine-identifier authority: unverified from accessible primary docs; no guessed
+  query/rate/mapping is promoted to qualified evidence.
+- Real browser rendering, Windows live network/provider processes, Linux/H200,
+  quality and performance: not_run; tiny synthetic pixels/Node DOM double only.
+- Full suite, CI, integration, fresh independent reviewers, commit/push: not_run;
+  explicitly outside implementer scope and PM-owned. Branch is
+  `r3-e2e-collector-20261009`, base HEAD `16162a1` over a2 `b4f8ee6`; changes uncommitted.
+- Historical/unchanged mutants and unrelated tests: not_run; no changed target or
+  new evidence. The specifically requested three reviewer mutants were replayed.
+- Local profiles copied before a3 need explicit `add_review.binding_directory`.
+  Existing approvals/exports without new bindings must be reviewed again; never
+  manufacture their missing hashes. Arbitrary placement forms require an explicitly
+  reviewed neutral region/box input. The note index and PM-owned files stay untouched
+  under the user's narrower document scope.
+
+### Handoff
+
+- **Current status:** REVIEWING; CPU/source fix READY for independent review. Acquisition BLOCKED by primary-contract evidence, not qualified for download.
+- **What was already done:** every triaged probe tracked; class/sibling/property tests; 482 affected tests and 113 copied baseline pass; 10 killed mutants; changed-file Ruff/mypy pass; research and row audit complete with unverified facts explicit.
+- **What the next agent must do:** review only a3 delta and reports; resolve the Commons canonical-authority and Openverse anonymous-policy evidence before proposing a gate change; update ignored local binding paths; PM owns acceptance, integration and Git.
+- **What must not be repeated:** no live calls/downloads until independent approval and readiness evidence; no full-suite/worktree replay, historical mutant replay, stale-review re-authoring, inferred model-quality pass or display-text licence fallback.
+
+Cleanup receipt: `.tmp/r3-e2e-a3/reports/cleanup.json`; only task-owned scratch is removed,
+small cited reports retained. All launched test/static/mutant commands completed; no
+server, worker or detached process started. Removed 34,583 owned files and 7,305 directories, reclaiming 265,290,832 bytes (253.00 MiB); zero links traversed. Only the cited reports directory remains.

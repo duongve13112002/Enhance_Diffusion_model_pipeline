@@ -86,6 +86,7 @@ class AddCase(StrictModel):
 
 class AddVerdict(StrictModel):
     case_id: StrictStr = Field(min_length=1)
+    binding_id: StrictStr = Field(pattern=r"^[0-9a-f]{32}$")
     verdict: Verdict
     rater_id: StrictStr = Field(min_length=1)
     timestamp: StrictStr
@@ -139,7 +140,7 @@ def load_add_cases(root: Path, manifest_path: str | Path) -> list[AddCase]:
 
 
 def verify_add_reviews(
-    root: Path, manifest_path: str | Path, export_path: str | Path
+    root: Path, manifest_path: str | Path, export_path: str | Path, *, binding_dir: Path
 ) -> dict[str, Any]:
     cases = {case.case_id: case for case in load_add_cases(root, manifest_path)}
     export = project_path(root, export_path, area=PRIVATE_AREA)
@@ -147,6 +148,27 @@ def verify_add_reviews(
     if not isinstance(rows, list):
         raise ToolError("invalid_add_reviews")
     reviews = [AddVerdict.model_validate(row) for row in rows]
+    if TYPE_CHECKING or __package__:
+        from .display_binding import verify_binding
+    else:
+        from display_binding import verify_binding
+    if not reviews or len({r.binding_id for r in reviews}) != 1:
+        raise ToolError("add_display_binding_set_mismatch")
+    mappings = verify_binding(
+        root, binding_dir, project_path(root, manifest_path), reviews[0].binding_id
+    )
+    if len(mappings) != len(cases) or {v["case_id"] for v in mappings.values()} != cases.keys():
+        raise ToolError("add_display_case_set_mismatch")
+    for row in reviews:
+        if row.case_id not in mappings:
+            raise ToolError("add_review_case_set_mismatch")
+        display = mappings[row.case_id]["display"]
+        if any(
+            getattr(row, field) != display[field]
+            for field in ("source_pixel_hash", "candidate_pixel_hash", "evidence_hash")
+        ):
+            raise ToolError("add_review_display_hash_mismatch")
+    reviews = [r.model_copy(update={"case_id": mappings[r.case_id]["case_id"]}) for r in reviews]
     if (
         len({r.case_id for r in reviews}) != len(reviews)
         or {r.case_id for r in reviews} != cases.keys()
@@ -215,9 +237,15 @@ def main() -> int:
             root,
             project_path(root, cfg.add_review.manifest_file, area=PRIVATE_AREA),
             project_path(root, cfg.add_review.page_directory, area=PRIVATE_AREA),
+            binding_dir=project_path(root, cfg.add_review.binding_directory, area=PRIVATE_AREA),
         )
         return 0
-    report = verify_add_reviews(root, cfg.add_review.manifest_file, cfg.add_review.export_file)
+    report = verify_add_reviews(
+        root,
+        cfg.add_review.manifest_file,
+        cfg.add_review.export_file,
+        binding_dir=project_path(root, cfg.add_review.binding_directory, area=PRIVATE_AREA),
+    )
     target = project_path(root, cfg.add_review.report_file, area=PRIVATE_AREA)
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("x", encoding="utf-8") as handle:

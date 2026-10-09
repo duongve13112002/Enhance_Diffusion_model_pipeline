@@ -84,6 +84,9 @@ def write_review_json(root: Path, config: EvaluationConfig, path: Path, value: A
 
 class ReviewRecord(StrictModel):
     sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    manifest_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    context_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    concepts: dict[StrictStr, list[StrictStr]]
     decision: Literal["approved", "rejected", "needs_user"]
     reviewer: StrictStr = Field(min_length=1)
     reason: StrictStr = Field(min_length=1)
@@ -98,6 +101,73 @@ class ReviewRecord(StrictModel):
         ):
             raise ToolError("invalid_review_record")
         return self
+
+
+def context_hash(manifest: ReferenceManifest, concepts: dict[str, Any]) -> str:
+    if not set(manifest.prompt_ids_requested) <= concepts.keys():
+        raise ToolError("review_context_missing")
+    return hashlib.sha256(
+        json.dumps(
+            {key: concepts[key] for key in manifest.prompt_ids_requested},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode()
+    ).hexdigest()
+
+
+def validate_review_binding(
+    root: Path,
+    config: EvaluationConfig,
+    directory: Path,
+    manifest: ReferenceManifest,
+    record: ReviewRecord,
+) -> None:
+    payload = read_bounded(
+        project_path(root, directory / "manifest.json"), config.collector.max_api_bytes
+    )
+    selection = strict_json(
+        read_bounded(
+            project_path(root, config.review.selection_file), config.collector.max_api_bytes
+        )
+    )
+    current_concepts = {
+        row["id"]: row["reference_queries"]
+        for row in configured_prompts(root, config.prompt_set)
+        if row["needs_reference"]
+    }
+    if (
+        record.sha256 != manifest.sha256
+        or record.manifest_sha256 != hashlib.sha256(payload).hexdigest()
+        or set(record.concepts) != set(manifest.prompt_ids_requested)
+        or record.context_sha256 != context_hash(manifest, record.concepts)
+        or record.context_sha256 != context_hash(manifest, selection["concepts"])
+        or record.context_sha256 != context_hash(manifest, current_concepts)
+        or selection["prompt_set"] != config.prompt_set.model_dump()
+    ):
+        raise ToolError("stale_review_binding")
+
+
+def validated_approved(root: Path, config: EvaluationConfig) -> dict[str, ReferenceManifest]:
+    directory = project_path(root, config.review.approved_directory, area=PRIVATE_AREA)
+    if not directory.exists():
+        return {}
+    assets = cached_assets(root, directory, config.collector, require_approval=True)
+    records = read_records(root, config)
+    for digest, manifest in assets.items():
+        record = ReviewRecord.model_validate(
+            strict_json(
+                read_bounded(
+                    project_path(root, directory / digest / "approval.json"),
+                    config.collector.max_api_bytes,
+                )
+            )
+        )
+        if record.decision != "approved" or records.get(digest) != record:
+            raise ToolError("approved_review_mismatch")
+        validate_review_binding(root, config, directory / digest, manifest, record)
+    return assets
 
 
 class ImageAnswer(StrictModel):
@@ -193,6 +263,9 @@ def review_selection(
         "sample_size": config.review.sample_size,
         "sample_seed": seed,
         "prompt_set": config.prompt_set.model_dump(),
+        "concepts": {
+            row["id"]: row["reference_queries"] for row in prompts if row["needs_reference"]
+        },
         "pool": {
             h: hashlib.sha256(json.dumps(m.model_dump(), sort_keys=True).encode()).hexdigest()
             for h, m in sorted(assets.items())
@@ -216,12 +289,14 @@ def bound_selection(
     *,
     persist: bool,
 ) -> dict[str, Any]:
+    if prompts != configured_prompts(root, config.prompt_set):
+        raise ToolError("review_prompt_context_mismatch")
     approved = project_path(
         root, config.review.approved_directory, area=PRIVATE_AREA / "references"
     )
     pool = dict(assets)
     if approved.exists():
-        for h, m in cached_assets(root, approved, config.collector).items():
+        for h, m in validated_approved(root, config).items():
             if h in pool:
                 raise ToolError("duplicate_quarantined_approved_asset")
             pool[h] = m
@@ -248,6 +323,14 @@ def requests_for_review(
     selected = (selection if selection is not None else review_selection(config, assets, prompts))[
         "selected_sha256s"
     ]
+    for digest in records.keys() & assets.keys():
+        validate_review_binding(
+            root,
+            config,
+            project_path(root, Path(config.review.quarantine_directory) / digest),
+            assets[digest],
+            records[digest],
+        )
     pending = [h for h in selected if h in assets and h not in records]
     if config.review.max_claude_calls == 0:
         pending = []
@@ -330,6 +413,14 @@ def needs_user_manifest(
     result = []
     for digest, manifest in sorted(assets.items()):
         record = records.get(digest)
+        if record is not None:
+            validate_review_binding(
+                root,
+                config,
+                project_path(root, Path(config.review.quarantine_directory) / digest),
+                manifest,
+                record,
+            )
         if record is not None and record.decision != "needs_user":
             continue
         path = project_path(root, Path(config.review.quarantine_directory) / digest / "image.png")
@@ -372,6 +463,15 @@ async def review(
         records = read_records(root, config)
         selection = bound_selection(root, config, assets, prompts, persist=False)
         requests = requests_for_review(root, config, assets, records, prompts, selection)
+        manifest_hashes = {
+            h: hashlib.sha256(
+                read_bounded(
+                    project_path(root, quarantine / h / "manifest.json"),
+                    config.collector.max_api_bytes,
+                )
+            ).hexdigest()
+            for h in assets
+        }
         check_budget(config, len(requests), remaining_probe(resolved))
         settings = resolved.settings.claude
         if (
@@ -402,6 +502,15 @@ async def review(
                     request, lambda raw, expected=expected: validate_answer(raw, expected)
                 )
                 for answer in completion.value.images:
+                    current_manifest = read_bounded(
+                        project_path(root, quarantine / answer.sha256 / "manifest.json"),
+                        config.collector.max_api_bytes,
+                    )
+                    if (
+                        hashlib.sha256(current_manifest).hexdigest()
+                        != manifest_hashes[answer.sha256]
+                    ):
+                        raise ToolError("stale_review_binding")
                     safe = (
                         answer.identifiable_person is False
                         and answer.logo_or_trademark is False
@@ -410,6 +519,12 @@ async def review(
                     )
                     records[answer.sha256] = ReviewRecord(
                         sha256=answer.sha256,
+                        manifest_sha256=manifest_hashes[answer.sha256],
+                        context_sha256=context_hash(assets[answer.sha256], selection["concepts"]),
+                        concepts={
+                            key: selection["concepts"][key]
+                            for key in assets[answer.sha256].prompt_ids_requested
+                        },
                         decision="approved" if safe else "needs_user",
                         reviewer=config.review.model_id,
                         reason=answer.reason,
@@ -452,11 +567,18 @@ def promote(root: Path, config: EvaluationConfig) -> list[str]:
     with output_lock(root, quarantine):
         assets = cached_assets(root, quarantine, config.collector)
         records = read_records(root, config)
+        existing_approved = validated_approved(root, config)
+        for digest, manifest in assets.items():
+            record = records.get(digest)
+            if record is not None and record.decision == "approved":
+                validate_review_binding(root, config, quarantine / digest, manifest, record)
         # Validate all approved bindings before moving any image.
         unknown_approved = {
             h for h, r in records.items() if r.decision == "approved"
         } - assets.keys()
         for digest in unknown_approved:
+            if digest not in existing_approved:
+                raise ToolError("approved_review_missing_image")
             destination = project_path(root, approved / digest)
             if not destination.exists():
                 raise ToolError("approved_review_missing_image")

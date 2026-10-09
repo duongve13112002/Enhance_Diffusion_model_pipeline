@@ -40,7 +40,7 @@ def add_fixture(root: Path, statuses=("completed_unverified",)):
             "candidate_pixel_hash": hashes["candidate"],
             "added_object_text": "Add a bell.",
             "target_count": 1,
-            "target_placement": {"host": "door"},
+            "target_placement": {"region": "center"},
             "unverifiable_reasons": ["count verifier unqualified"],
             "job_status": status,
         }
@@ -65,6 +65,14 @@ def add_fixture(root: Path, statuses=("completed_unverified",)):
     manifest = private / "add.json"
     export = private / "reviews.json"
     manifest.write_text(json.dumps(cases))
+    g.generate_add_page(
+        root, manifest, private / "fixture-page", binding_dir=private / "add-display-bindings"
+    )
+    receipt_path = next((private / "add-display-bindings").glob("*.json"))
+    receipt = json.loads(receipt_path.read_text())
+    for review, display_id in zip(reviews, receipt["cases"], strict=True):
+        review["case_id"] = display_id
+        review["binding_id"] = receipt["binding_id"]
     export.write_text(json.dumps(reviews))
     return manifest, export, cases, reviews
 
@@ -110,7 +118,9 @@ def test_add_hash_mismatch_rejected(tmp_path, fault):
         reviews[0][field] = "0" * 64
     export.write_text(json.dumps(reviews))
     with pytest.raises(ValueError):
-        a.verify_add_reviews(tmp_path, manifest, export)
+        a.verify_add_reviews(
+            tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+        )
 
 
 def test_add_non_retroactive_gate_and_cannot_judge(tmp_path):
@@ -121,7 +131,9 @@ def test_add_non_retroactive_gate_and_cannot_judge(tmp_path):
     reviews[2]["verdict"] = "cannot_judge"
     export.write_text(json.dumps(reviews))
     before = manifest.read_bytes()
-    audit = a.verify_add_reviews(tmp_path, manifest, export)
+    audit = a.verify_add_reviews(
+        tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+    )
     assert audit["false_pass"]["k"] == 1
     assert audit["false_pass"]["n"] == 2
     assert audit["cannot_judge"] == 1
@@ -133,7 +145,9 @@ def test_add_zero_denominator_not_passed(tmp_path):
     manifest, export, _, reviews = add_fixture(tmp_path)
     reviews[0]["verdict"] = "cannot_judge"
     export.write_text(json.dumps(reviews))
-    audit = a.verify_add_reviews(tmp_path, manifest, export)
+    audit = a.verify_add_reviews(
+        tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+    )
     assert audit["false_pass"] == {
         "k": 0,
         "n": 0,
@@ -147,7 +161,9 @@ def test_add_zero_denominator_not_passed(tmp_path):
 @pytest.mark.parametrize("count,passed", [(58, False), (59, True), (60, True)])
 def test_false_pass_cp_boundary(tmp_path, count, passed):
     manifest, export, _, _ = add_fixture(tmp_path, tuple("passed" for _ in range(count)))
-    audit = a.verify_add_reviews(tmp_path, manifest, export)
+    audit = a.verify_add_reviews(
+        tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+    )
     assert audit["false_pass"]["passed"] is passed
     assert audit["false_pass"]["cp_upper_bound_95"] == pytest.approx(1 - 0.05 ** (1 / count))
 
@@ -170,7 +186,9 @@ def test_add_html_xss_escaping_and_export_hash_binding(tmp_path):
     cases[0]["unverifiable_reasons"] = [payload]
     cases[0]["evidence_hash"] = a.evidence_hash(cases[0])
     manifest.write_text(json.dumps(cases))
-    page = g.generate_add_page(tmp_path, manifest, tmp_path / "page")
+    page = g.generate_add_page(
+        tmp_path, manifest, tmp_path / "page", binding_dir=manifest.parent / "add-display-bindings"
+    )
     html = page.read_text()
     assert payload not in html
     assert "\\u003cscript\\u003e" in html
@@ -187,7 +205,10 @@ def test_add_dom_export_executes_offline(tmp_path):
     if node is None:
         pytest.skip("Node unavailable; browser export execution not_run")
     manifest, export, _, _ = add_fixture(tmp_path)
-    display, _ = g.prepare_add_display(tmp_path, manifest, tmp_path / "page")
+    receipt = json.loads(
+        next((manifest.parent / "add-display-bindings").glob("*.json")).read_text()
+    )
+    display = [item["display"] for item in receipt["cases"].values()]
     section = g.build_add_section(display)
     script = section.split("<script>", 1)[1].split("</script>", 1)[0]
     harness = r"""
@@ -230,7 +251,9 @@ process.stdout.write(saved);
     )
     rows = json.loads(result.stdout)
     export.write_text(json.dumps(rows))
-    audit = a.verify_add_reviews(tmp_path, manifest, export)
+    audit = a.verify_add_reviews(
+        tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+    )
     assert audit["human_correct"] == 1 and audit["cases"][0]["rater_id"] == "rater"
 
 

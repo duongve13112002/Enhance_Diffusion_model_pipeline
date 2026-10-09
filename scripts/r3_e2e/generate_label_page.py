@@ -15,12 +15,20 @@ import argparse
 import hashlib
 import json
 import random
+import re
 import stat
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageOps
+
+if TYPE_CHECKING or __package__:
+    from .display_binding import binding_destination, new_binding_id, persist_binding
+    from .tool_config import reserved_component
+else:
+    from display_binding import binding_destination, new_binding_id, persist_binding
+    from tool_config import reserved_component
 
 # Protocol bound: exported JSON numbers must retain exact integer identity in JavaScript.
 MAX_SAFE_SEED = (1 << 53) - 1
@@ -49,6 +57,8 @@ def validate_path_containment(path: Path | str, root_dir: Path | str) -> Path:
         raise PathContainmentError("Paths must not be blank.")
     for candidate in (Path(root_dir).absolute(), Path(path).absolute()):
         for component in (*reversed(candidate.parents), candidate):
+            if reserved_component(component.name):
+                raise PathContainmentError("Reserved device path.")
             try:
                 info = component.lstat()
             except FileNotFoundError:
@@ -1310,7 +1320,7 @@ def build_add_section(cases: list[dict[str, Any]]) -> str:
     const rows = cases.map(c => ({
       case_id: c.case_id, verdict: selections[c.case_id], rater_id: rater, timestamp,
       source_pixel_hash: c.source_pixel_hash, candidate_pixel_hash: c.candidate_pixel_hash,
-      evidence_hash: c.evidence_hash
+      evidence_hash: c.evidence_hash, binding_id: c.binding_id
     }));
     const blob = new Blob([JSON.stringify(rows, null, 2)], {type: "application/json"});
     const url = URL.createObjectURL(blob);
@@ -1331,8 +1341,26 @@ def prepare_add_display(
         from add_review import add_image_path, load_add_cases
     cases = load_add_cases(root, manifest)
     display, copies = [], []
+    identity = new_binding_id()
     for index, case in enumerate(cases):
-        row = case.model_dump(exclude={"source_image_path", "candidate_image_path"})
+        row = {
+            "case_id": f"add_{index + 1:03d}",
+            "binding_id": identity,
+            "added_object_text": case.added_object_text,
+            "target_count": case.target_count,
+            "target_placement": public_placement(case.target_placement),
+            "job_status": case.job_status,
+            # Fixed model-neutral categories, never arbitrary diagnostic prose.
+            "unverifiable_reasons": sorted(
+                {
+                    reason if reason in PUBLIC_DIAGNOSTICS else "verification_unavailable"
+                    for reason in case.unverifiable_reasons
+                }
+            ),
+            "source_pixel_hash": case.source_pixel_hash,
+            "candidate_pixel_hash": case.candidate_pixel_hash,
+            "evidence_hash": case.evidence_hash,
+        }
         for name in ("source", "candidate"):
             relative = f"assets/add_{index:03d}_{name}.png"
             source = add_image_path(root, manifest, getattr(case, name + "_image_path"))
@@ -1342,10 +1370,59 @@ def prepare_add_display(
     return display, copies
 
 
-def generate_add_page(root: Path, manifest: Path, output: Path) -> Path:
+# Protocol-bound display categories and spatial grammar; unknown forms refuse.
+PUBLIC_DIAGNOSTICS = frozenset(
+    {
+        "count_unverified",
+        "placement_unverified",
+        "identity_unverified",
+        "preservation_unverified",
+        "verification_unavailable",
+    }
+)
+PUBLIC_REGIONS = frozenset(
+    {
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "center",
+        "top_left",
+        "top_right",
+        "bottom_left",
+        "bottom_right",
+        "whole_image",
+    }
+)
+
+
+def public_placement(value: Any) -> Any:
+    if isinstance(value, str) and value in PUBLIC_REGIONS:
+        return value
+    if isinstance(value, dict) and value and not value.keys() - {"region", "box"}:
+        if "region" in value and (
+            not isinstance(value["region"], str) or value["region"] not in PUBLIC_REGIONS
+        ):
+            raise ValueError("Unprojectable placement.")
+        if "box" in value:
+            box = value["box"]
+            if (
+                not isinstance(box, list)
+                or len(box) != 4
+                or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in box)
+                or not box[0] < box[2]
+                or not box[1] < box[3]
+            ):
+                raise ValueError("Unprojectable placement.")
+        return value
+    raise ValueError("Unprojectable placement: use a neutral region or normalized box.")
+
+
+def generate_add_page(root: Path, manifest: Path, output: Path, *, binding_dir: Path) -> Path:
     """Simple offline ADD-only view sharing the integrated section and safe image path."""
     display, copies = prepare_add_display(root, manifest, output)
     target = validate_path_containment(output / "index.html", root)
+    binding_destination(root, binding_dir, output, display[0]["binding_id"])
     if any(p.exists() for p in [target, *(p for _, p in copies)]):
         raise ValueError("Refusing to overwrite ADD page assets.")
     for source, destination in copies:
@@ -1365,6 +1442,7 @@ script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
     )
     with target.open("x", encoding="utf-8") as stream:
         stream.write(content)
+    persist_binding(root, binding_dir, manifest, target, display)
     return target
 
 
@@ -1386,8 +1464,8 @@ def generate_label_page(
     """
     if type(seed) is not int or abs(seed) > MAX_SAFE_SEED:
         raise ValueError("Seed must be a JavaScript-safe integer (absolute value <= 2**53-1).")
-    if not isinstance(page_version, str) or not page_version.strip():
-        raise ValueError("Page version must be nonblank text.")
+    if not isinstance(page_version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", page_version):
+        raise ValueError("Page version must contain only numeric version components.")
     effective_root = validate_path_containment(
         Path.cwd() if root_dir is None else root_dir, Path.cwd() if root_dir is None else root_dir
     )
@@ -1509,7 +1587,7 @@ def generate_label_page(
             sources = sources[::-1]
         key["ab_assignment"][cid] = dict(zip(("A", "B"), roles, strict=True))
         item = {
-            "case_id": cid,
+            "case_id": blind_id,
             "prompt": case["original_prompt"],
             "checkable_requirements": case["checkable_requirements"],
             "edit_scope": case["edit_scope"],
@@ -1540,6 +1618,10 @@ def generate_label_page(
     if add_manifest_path is not None:
         add_path = validate_path_containment(add_manifest_path, effective_root)
         add_display, add_copies = prepare_add_display(effective_root, add_path, output)
+        if evaluation_config is None:
+            raise ValueError("ADD binding directory requires evaluation configuration.")
+        add_binding_dir = effective_root / evaluation_config.add_review.binding_directory
+        binding_destination(effective_root, add_binding_dir, output, add_display[0]["binding_id"])
         copies.extend(add_copies)
     html_path = validate_path_containment(output / "index.html", effective_root)
     key_path = validate_path_containment(keys / "blinding_key.json", effective_root)
@@ -1556,7 +1638,7 @@ def generate_label_page(
                     raise ValueError("Copied ADD pixel evidence mismatch.")
     # Bind no-op evidence to the decoded source pixels actually shown in the page.
     for item in public:
-        cid = item["case_id"]
+        cid = next(cid for cid, blind in key["blind_ids"].items() if blind == item["case_id"])
         assignment = key["ab_assignment"][cid]
         gen_asset = item["image_a"] if assignment["A"] == "generation" else item["image_b"]
         corr_asset = item["image_b"] if assignment["A"] == "generation" else item["image_a"]
@@ -1577,6 +1659,8 @@ def generate_label_page(
         json.dump(key, stream, indent=2, sort_keys=True)
     with html_path.open("x", encoding="utf-8") as stream:
         stream.write(build_html_page(page_version, seed, public, add_display))
+    if add_display:
+        persist_binding(effective_root, add_binding_dir, add_path, html_path, add_display)
     return html_path, key_path
 
 

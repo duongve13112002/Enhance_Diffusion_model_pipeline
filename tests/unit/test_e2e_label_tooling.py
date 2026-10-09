@@ -324,7 +324,10 @@ def test_generator_reference_cases(tmp_path: Path) -> None:
                 assert r["license"] == "CC0 1.0"
                 assert "Wikimedia Commons" in r["attribution"]
 
-    expected_refs = {f"e2e-{i:03d}" for i in range(41, 51)}
+    key = json.loads(
+        (output_dir.parent / (output_dir.name + "_keys") / "blinding_key.json").read_text()
+    )
+    expected_refs = {key["blind_ids"][f"e2e-{i:03d}"] for i in range(41, 51)}
     assert ref_cases_found == expected_refs, f"Expected {expected_refs}, got {ref_cases_found}"
 
 
@@ -1496,7 +1499,7 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
         "--key-dir",
         str(root / "cli-key"),
         "--page-version",
-        "custom-4.2",
+        "4.2",
         "--root-dir",
         str(root),
     ]
@@ -1521,7 +1524,7 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     key = json.loads((root / "cli-key" / "blinding_key.json").read_text(encoding="utf-8"))
-    assert (key["seed"], key["page_version"]) == (876, "custom-4.2")
+    assert (key["seed"], key["page_version"]) == (876, "4.2")
     for flag, bad in (
         ("--seed", "abc"),
         ("--page-version", ""),
@@ -1600,7 +1603,7 @@ def test_seed_and_root_overrides_are_effective(tmp_path: Path) -> None:
             root / f"public-{seed}",
             root_dir=root,
             key_dir=root / f"keys-{seed}",
-            page_version="nondefault-2.3",
+            page_version="2.3.1",
         )
         keys.append(json.loads(key.read_text(encoding="utf-8")))
     assert keys[0]["case_order"] != keys[1]["case_order"]

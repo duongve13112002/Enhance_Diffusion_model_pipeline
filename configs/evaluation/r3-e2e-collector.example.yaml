@@ -57,5 +57,6 @@ hard_cases:
 add_review:
   manifest_file: data/private/r3-e2e/add-cases.json
   page_directory: data/private/r3-e2e/add-review-page
+  binding_directory: data/private/r3-e2e/add-display-bindings
   export_file: data/private/r3-e2e/add-reviews.json
   report_file: data/private/r3-e2e/add-review-audit.json

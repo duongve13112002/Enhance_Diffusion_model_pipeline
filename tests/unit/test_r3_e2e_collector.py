@@ -68,6 +68,9 @@ def commons(
                 "url": url,
                 "descriptionurl": "https://commons.wikimedia.org/wiki/File:Dog.png",
                 "extmetadata": {
+                    "License": {"value": "cc-by-4.0"},
+                    "Copyrighted": {"value": "True"},
+                    "AttributionRequired": {"value": "true"},
                     "LicenseShortName": {"value": "CC BY 4.0"},
                     "LicenseUrl": {"value": "https://creativecommons.org/licenses/by/4.0/"},
                     "Artist": {"value": "<a>Fixture author</a>"},
@@ -521,6 +524,7 @@ OVERRIDES: dict[str, dict[str, Any]] = {
     "add_review": {
         "manifest_file": "data/private/r3-e2e/other-add.json",
         "page_directory": "data/private/r3-e2e/other-add-page",
+        "binding_directory": "data/private/r3-e2e/other-add-bindings",
         "export_file": "data/private/r3-e2e/other-add-export.json",
         "report_file": "data/private/r3-e2e/other-add-report.json",
     },
@@ -600,6 +604,13 @@ def reviewed_assets(
     cfg = config()
     raw = cfg.model_dump()
     raw["review"].update(batch_size=1, max_claude_calls=count)
+    payload = json.dumps(prompts()).encode()
+    (root / "fixture-prompts.json").write_bytes(payload)
+    raw["prompt_set"] = {
+        "file": "fixture-prompts.json",
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "expected_count": 1,
+    }
     cfg = EvaluationConfig.model_validate(raw)
     rows = [
         commons(url=f"https://upload.wikimedia.org/wikipedia/commons/a/ab/{n}.png")
@@ -714,6 +725,9 @@ def test_promotion_refuses_tampered_hash(tmp_path: Path) -> None:
     digest = next(iter(assets))
     record = r.ReviewRecord(
         sha256=digest,
+        manifest_sha256="0" * 64,
+        context_sha256="0" * 64,
+        concepts={},
         decision="approved",
         reviewer="user",
         reason="Manual approval",
@@ -940,7 +954,7 @@ def test_needs_user_manifest_consumed_by_existing_label_page(tmp_path: Path) -> 
     input_path = tmp_path / "reference-labels.json"
     input_path.write_text(json.dumps(rows))
     generate_label_page(
-        input_path, 1, tmp_path / "public", "content-review", tmp_path, key_dir=tmp_path / "private"
+        input_path, 1, tmp_path / "public", "1.0", tmp_path, key_dir=tmp_path / "private"
     )
     assert (tmp_path / "public/index.html").exists()
 
@@ -980,6 +994,9 @@ def test_rejected_review_remains_quarantined(tmp_path: Path) -> None:
     digest = next(iter(assets))
     record = r.ReviewRecord(
         sha256=digest,
+        manifest_sha256="0" * 64,
+        context_sha256="0" * 64,
+        concepts={},
         decision="rejected",
         reviewer="user",
         reason="Wrong concept",
