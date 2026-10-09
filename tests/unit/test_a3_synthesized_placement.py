@@ -23,6 +23,7 @@ from image_correction.candidate_coordinator import CandidateCoordinator, Candida
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.correction_gate import PreEditorStatus
 from image_correction.correction_jobs import (
+    AutoReferencePurgeError,
     AutoReferenceRevokedError,
     CorrectionArtifactKind,
     CorrectionJobState,
@@ -455,6 +456,7 @@ async def test_child_own_editor_failure_never_revokes_parent(inherited, child_ev
     parent_before = store.get_job(value.parent.job_id)
     child_before = store.get_job(value.authorization.job_id)
     failure = RuntimeError("labelled editor double failed")
+    consumer_state = []
 
     def consumer():
         if child_event == "cancel_requested":
@@ -463,6 +465,7 @@ async def test_child_own_editor_failure_never_revokes_parent(inherited, child_ev
             store.transition(
                 child_before.job_id, CorrectionJobState.CANCELLED, expected_etag=child_before.etag
             )
+        consumer_state.append(store.get_job(child_before.job_id))
         raise failure
 
     expected = RuntimeError if child_event == "editor_only" else AutoReferenceRevokedError
@@ -475,10 +478,89 @@ async def test_child_own_editor_failure_never_revokes_parent(inherited, child_ev
     assert not store.placement_parent_reference_revoked(child_before.job_id)
     assert store.auto_reference_purge_state(parent_before.job_id) == "none"
     child_after = store.get_job(child_before.job_id)
-    if child_event != "editor_only":
-        assert child_after.reason_code == "auto_reference_authority_revoked"
-    else:
-        assert child_after.etag == child_before.etag
+    assert child_after.reason_code != "auto_reference_authority_revoked"
+    assert child_after == consumer_state[0]
+    if child_event == "completed":
+        assert child_after.state is CorrectionJobState.CANCELLED
+    if child_event == "cancel_requested":
+        assert child_after.cancel_requested
+
+
+@pytest.mark.parametrize("editor_fails", [False, True])
+async def test_user_cancel_during_child_editor_call_is_acknowledged(
+    inherited, monkeypatch, editor_fails
+):
+    value = inherited
+    runtime = value.composition.runtime
+    store = runtime.store
+    parent_before = store.get_job(value.parent.job_id)
+    child = store.get_job(value.authorization.job_id)
+
+    def cancelled_transport(*_):
+        runtime.request_cancel(child.job_id, expected_etag=store.get_job(child.job_id).etag)
+        if editor_fails:
+            raise RuntimeError("labelled editor failed after user cancellation")
+
+    monkeypatch.setattr(f"{__name__}.release_to_transport", cancelled_transport)
+    result = await runtime.run_candidates(child.job_id, expected_etag=child.etag)
+    assert result.state is CorrectionJobState.CANCELLED
+    assert result.reason_code == "cancellation_acknowledged"
+    assert store.get_job(parent_before.job_id) == parent_before
+    assert not store.placement_parent_reference_revoked(child.job_id)
+
+
+async def test_child_use_holds_parent_lease_against_job_ended_drain(inherited):
+    value = inherited
+    store = value.composition.registry.store
+    _, prepared = prepare(value)
+    parent = value.parent.job_id
+    child = value.authorization.job_id
+    assert parent != child
+
+    def consumer():
+        # job_ended avoids the rights-revocation child-first cascade. The physical
+        # owner lease must exclude both an independent owner use and its drain.
+        with (
+            pytest.raises(AutoReferencePurgeError, match="still active"),
+            store._auto_reference_lease(parent),
+        ):
+            pass
+        with pytest.raises(AutoReferencePurgeError):
+            store.purge_auto_reference_images(parent, reason="job_ended")
+        assert store.auto_reference_purge_state(parent) == "started"
+        assert store.auto_reference_purge_state(child) == "none"
+
+    with pytest.raises(AutoReferenceRevokedError):
+        prepared.use.dispatch(consumer)
+    store.purge_auto_reference_images(parent, reason="job_ended")
+    assert store.auto_reference_purge_state(parent) == "completed"
+
+
+@pytest.mark.parametrize("parent_event", ["revoked", "purged", "rights_expired"])
+async def test_parent_authority_loss_during_failing_child_call_still_refuses(
+    inherited, monkeypatch, parent_event
+):
+    value = inherited
+    runtime = value.composition.runtime
+    registry = value.composition.registry
+    store = runtime.store
+    child = store.get_job(value.authorization.job_id)
+
+    def revoked_transport(*_):
+        if parent_event == "revoked":
+            store.record_auto_reference_revocation(value.parent.job_id)
+        elif parent_event == "purged":
+            with pytest.raises(AutoReferencePurgeError):
+                store.purge_auto_reference_images(value.parent.job_id, reason="rights_revoked")
+        else:
+            monkeypatch.setattr(registry, "_now", lambda: value.built.bundle.expires_at)
+        raise RuntimeError("labelled editor failure after real parent authority loss")
+
+    monkeypatch.setattr(f"{__name__}.release_to_transport", revoked_transport)
+    result = await runtime.run_candidates(child.job_id, expected_etag=child.etag)
+    assert result.state is CorrectionJobState.FAILED
+    assert result.reason_code == "auto_reference_authority_revoked"
+    assert not result.cancel_requested
 
 
 async def test_parent_refusal_before_preparation_reports_authority_refusal(inherited):

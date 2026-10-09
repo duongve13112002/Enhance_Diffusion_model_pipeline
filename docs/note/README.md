@@ -84,9 +84,9 @@ N065: [DINO service](N065-dino-service.md) — standalone API, owned settings/di
 | N072 | [Qwen21 Images Generations](N072-qwen21-images-generations.md) | Source-grounded text-only protocol and independent qualification. | Shared Qwen listener, generation client, operator smoke. | Pinned-source inspection and CPU fix-round regressions; GPU/external/quality not_run. |
 
 
-| N070 | [Claude provider implementation](N070-claude-provider-implementation.md) | Cloud planner/verifier, bounded ledger, canonical identity and configured trust. | Setup, unsupported audit boundary, delta review and bounded smoke. | Fix-round CPU/source evidence; live qualification and independent delta acceptance pending. |
+| N070 | [Claude provider implementation](N070-claude-provider-implementation.md) | Cloud planner/verifier, selected-driver ledger, canonical identity and configured trust. | Setup, driver policy, unsupported audit boundary and bounded smoke. | Fix-round and integration-residual CPU/source evidence; live qualification and independent acceptance pending. |
 
-| N065 | [Explicit model precision](N065-explicit-model-precision.md) | Compute/storage identity, process-owned cuDNN baseline, CUDA-only restoration and supported overlap topology. | Editor/SAM/embedding startup, evidence and qualification. | A2 chain accepted in CPU/source scope; bounded follow-up candidate, native integration and GPU pending. |
+| N065 | [Explicit model precision](N065-explicit-model-precision.md) | Compute/storage identity, owned cuDNN baseline, restoration, overlap topology and bounded safe YAML. | Editor/SAM/embedding startup, configuration parsing and qualification. | A2 accepted CPU/source; integration YAML residual candidate; native integration and GPU pending. |
 
 [NOTE_TEMPLATE.md](NOTE_TEMPLATE.md) is the required authoring template, not an active research result. New notes must receive a stable ID and an index row with purpose, affected modules and status. Keep superseded rows with replacement links instead of silently deleting history.
 

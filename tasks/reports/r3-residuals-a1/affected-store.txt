@@ -1,0 +1,51 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.1.1, pluggy-1.6.0 -- D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+cachedir: .tmp\r3-residuals-a1\pytest-cache
+hypothesis profile 'ci' -> database=None, deadline=None, derandomize=True
+rootdir: D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration
+configfile: pyproject.toml
+plugins: anyio-4.15.1, hypothesis-6.168.3, asyncio-1.4.0, cov-7.1.0, xdist-3.8.0
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 114 items
+
+tests/unit/test_correction_jobs.py::test_depth_refused_final_report_never_inserts_candidate PASSED [  0%]
+tests/unit/test_correction_jobs.py::test_wal_idempotency_etag_and_append_only_artifacts PASSED [  1%]
+tests/unit/test_correction_jobs.py::test_artifact_write_rejects_replaced_job_directory_link SKIPPED [  2%]
+tests/unit/test_correction_jobs.py::test_artifact_write_rejects_same_size_staging_replacement_after_close PASSED [  3%]
+tests/unit/test_correction_jobs.py::test_database_parent_replacement_is_rejected_before_reopen PASSED [  4%]
+tests/unit/test_correction_jobs.py::test_database_atomic_replacement_cannot_reset_job_state PASSED [  5%]
+tests/unit/test_correction_jobs.py::test_database_schema_four_migrates_identity_and_newer_schema_is_rejected PASSED [  6%]
+tests/unit/test_correction_jobs.py::test_schema_five_store_migrates_additively_and_keeps_its_records PASSED [  7%]
+tests/unit/test_correction_jobs.py::test_schema_six_store_without_its_current_token_fails_closed PASSED [  7%]
+tests/unit/test_correction_jobs.py::test_unknown_schema_is_refused_before_any_ddl[newer_schema] PASSED [  8%]
+tests/unit/test_correction_jobs.py::test_unknown_schema_is_refused_before_any_ddl[schema_six_without_token_table] PASSED [  9%]
+tests/unit/test_correction_jobs.py::test_older_build_write_without_a_token_is_named_by_generation PASSED [ 10%]
+tests/unit/test_correction_jobs.py::test_commit_tokens_are_immutable PASSED [ 11%]
+tests/unit/test_correction_jobs.py::test_restored_generation_reached_again_by_another_instance_is_detected[1] PASSED [ 12%]
+tests/unit/test_correction_jobs.py::test_restored_generation_reached_again_by_another_instance_is_detected[2] PASSED [ 13%]
+tests/unit/test_correction_jobs.py::test_database_disappearance_fails_without_recreating_state PASSED [ 14%]
+tests/unit/test_correction_jobs.py::test_database_path_must_be_a_regular_file PASSED [ 14%]
+tests/unit/test_correction_jobs.py::test_database_open_race_is_mapped_to_store_error PASSED [ 15%]
+tests/unit/test_correction_jobs.py::test_database_instance_is_revalidated_after_each_use PASSED [ 16%]
+tests/unit/test_correction_jobs.py::test_same_inode_same_instance_snapshot_rollback_is_rejected PASSED [ 17%]
+tests/unit/test_correction_jobs.py::test_concurrent_commits_may_observe_own_generations_out_of_order PASSED [ 18%]
+tests/unit/test_correction_jobs.py::test_read_snapshot_older_than_a_concurrent_commit_is_not_a_rollback PASSED [ 19%]
+tests/unit/test_correction_jobs.py::test_artifact_root_replacement_blocks_reads_and_writes PASSED [ 20%]
+tests/unit/test_correction_jobs.py::test_idempotency_conflict_and_transaction_bound_fail_closed PASSED [ 21%]
+tests/unit/test_correction_jobs.py::test_restart_recovery_pauses_ambiguous_work_and_keeps_safe_queue PASSED [ 21%]
+tests/unit/test_correction_jobs.py::test_restart_recovers_complete_submission_and_fails_incomplete_one PASSED [ 22%]
+tests/unit/test_correction_jobs.py::test_restart_fails_submitted_job_with_invalid_immutable_request[{"schema_version":"0.6","schema_version":"0.5"}] PASSED [ 23%]
+tests/unit/test_correction_jobs.py::test_restart_fails_submitted_job_with_invalid_immutable_request[{"schema_version":"0.6","value":NaN}] PASSED [ 24%]
+tests/unit/test_correction_jobs.py::test_restart_fails_submitted_job_with_invalid_immutable_request[[]] PASSED [ 25%]
+tests/unit/test_correction_jobs.py::test_restart_fails_submitted_job_with_invalid_immutable_request[not-json] PASSED [ 26%]
+tests/unit/test_correction_jobs.py::test_restart_pauses_running_candidate_and_does_not_resume_cancel_requested_queue PASSED [ 27%]
+tests/unit/test_correction_jobs.py::test_invalid_and_terminal_transitions_leave_head_and_journal_unchanged PASSED [ 28%]
+tests/unit/test_correction_jobs.py::test_candidate_evidence_cannot_reference_another_jobs_artifacts PASSED [ 28%]
+tests/unit/test_correction_jobs.py::test_composite_candidate_binding_is_checked_like_the_raw_artifact PASSED [ 29%]
+tests/unit/test_correction_jobs.py::test_authorization_binding_and_idempotency_cannot_cross_job_evidence PASSED [ 30%]
+tests/unit/test_correction_jobs.py::test_same_size_artifact_tamper_fails_read_and_path_resolution PASSED [ 31%]
+tests/unit/test_correction_jobs.py::test_runnable_recovery_fails_instead_of_silently_truncating PASSED [ 32%]
+tests/unit/test_correction_jobs.py::test_cancel_candidate_evidence_and_retention_zero PASSED [ 33%]
+tests/unit/test_correction_jobs.py::test_nonzero_retention_lists_only_expired_terminal_jobs PASSED [ 34%]
+tests/unit/test_auto_reference_use_guard.py::test_every_reference_consumer_runs_inside_one_dispatch[add-ordinary] PASSED [ 35%]
+tests/unit/test_auto_reference_use_guard.py::test_every_reference_consumer_runs_inside_one_dispatch[add-composite] 

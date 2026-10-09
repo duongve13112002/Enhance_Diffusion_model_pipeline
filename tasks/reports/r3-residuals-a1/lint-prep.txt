@@ -1,0 +1,260 @@
+E501 Line too long (101 > 100)
+   --> src\image_correction\config.py:314:101
+    |
+312 |         depth = getattr(self, "_config_depth", 0) + int(container)
+313 |         if depth > MAX_CONFIG_DEPTH:
+314 |             raise yaml.constructor.ConstructorError(None, None, "configuration depth exceeded", None)
+    |                                                                                                     ^
+315 |         self._config_depth = depth
+316 |         try:
+    |
+
+E402 Module level import not at top of file
+  --> tasks\reports\r3-residuals-a1\evidence.py:16:1
+   |
+14 | sys.path.insert(0, (ROOT / "tests/unit").as_posix())
+15 |
+16 | import image_correction
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+17 | from test_reviewed_authorizations import _stored_review_probe
+   |
+help: Move module level imports to top of file
+
+I001 [*] Import block is un-sorted or un-formatted
+  --> tasks\reports\r3-residuals-a1\evidence.py:16:1
+   |
+14 |   sys.path.insert(0, (ROOT / "tests/unit").as_posix())
+15 |
+16 | / import image_correction
+17 | | from test_reviewed_authorizations import _stored_review_probe
+18 | |
+19 | | from image_correction.config import load_runtime_settings
+20 | | from image_correction.reviewed_authorizations import (
+21 | |     encode_reviewed_execution_authorization,
+22 | |     runtime_config_sha256,
+23 | | )
+24 | | from tests.support.json_parser_inventory import inventory
+   | |_________________________________________________________^
+25 |
+26 |   assert Path(image_correction.__file__).resolve().parent == ROOT / "src/image_correction"
+   |
+help: Organize imports
+   |
+15 |
+   - import image_correction
+16 | from test_reviewed_authorizations import _stored_review_probe
+17 |
+18 + import image_correction
+19 | from image_correction.config import load_runtime_settings
+   |
+
+E402 Module level import not at top of file
+  --> tasks\reports\r3-residuals-a1\evidence.py:17:1
+   |
+16 | import image_correction
+17 | from test_reviewed_authorizations import _stored_review_probe
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+18 |
+19 | from image_correction.config import load_runtime_settings
+   |
+help: Move module level imports to top of file
+
+E402 Module level import not at top of file
+  --> tasks\reports\r3-residuals-a1\evidence.py:19:1
+   |
+17 | from test_reviewed_authorizations import _stored_review_probe
+18 |
+19 | from image_correction.config import load_runtime_settings
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+20 | from image_correction.reviewed_authorizations import (
+21 |     encode_reviewed_execution_authorization,
+   |
+help: Move module level imports to top of file
+
+E402 Module level import not at top of file
+  --> tasks\reports\r3-residuals-a1\evidence.py:20:1
+   |
+19 |   from image_correction.config import load_runtime_settings
+20 | / from image_correction.reviewed_authorizations import (
+21 | |     encode_reviewed_execution_authorization,
+22 | |     runtime_config_sha256,
+23 | | )
+   | |_^
+24 |   from tests.support.json_parser_inventory import inventory
+   |
+help: Move module level imports to top of file
+
+E402 Module level import not at top of file
+  --> tasks\reports\r3-residuals-a1\evidence.py:24:1
+   |
+22 |     runtime_config_sha256,
+23 | )
+24 | from tests.support.json_parser_inventory import inventory
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+25 |
+26 | assert Path(image_correction.__file__).resolve().parent == ROOT / "src/image_correction"
+   |
+help: Move module level imports to top of file
+
+B905 `zip()` without an explicit `strict=` parameter
+  --> tasks\reports\r3-residuals-a1\evidence.py:58:49
+   |
+56 | assert all(row["old"] == "qwen-local" and row["new"] == "qwen-requirement-planner"
+57 |            for row in rows if row["path"].endswith("planner_provider_id"))
+58 | first = next(index for index, pair in enumerate(zip(old, new)) if pair[0] != pair[1])
+   |                                                 ^^^^^^^^^^^^^
+59 | write_json(Path(__file__).with_name("authorization-pin-attribution.json"), {
+60 |     "baseline": "6a246ac", "first_byte_mismatch": first,
+   |
+help: Add explicit value for parameter `strict=`
+
+E501 Line too long (105 > 100)
+  --> tasks\reports\r3-residuals-a1\evidence.py:63:101
+   |
+61 |     "pre_PREC_first_byte_mismatch": 4906, "fields": rows,
+62 |     "old_sha256": hashlib.sha256(old).hexdigest(), "new_sha256": hashlib.sha256(new).hexdigest(),
+63 |     "cause": "29305d0 canonicalized test planner IDs in test_support_assembly._reviewed; merged f9b2441",
+   |                                                                                                     ^^^^^
+64 |     "fields_added": ["support_request.expected_sam_provenance.tf32 (PREC c5c0fd6)"],
+65 | })
+   |
+
+I001 [*] Import block is un-sorted or un-formatted
+  --> tests\unit\test_a3_synthesized_placement.py:3:1
+   |
+ 1 |   """Decision 180a/190c: real F4/store/registry with labelled Qwen and editor doubles."""
+ 2 |
+ 3 | / from __future__ import annotations
+ 4 | |
+ 5 | | import hashlib
+ 6 | | import time
+ 7 | | from dataclasses import replace
+ 8 | | from datetime import UTC, datetime, timedelta
+ 9 | | from types import SimpleNamespace
+10 | |
+11 | | import pytest
+12 | | from fastapi import FastAPI
+13 | | from hypothesis import given
+14 | | from hypothesis import strategies as st
+15 | |
+16 | | import image_correction.correction_review_operator as operator
+17 | | from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, PlacementPlanData
+18 | | from image_correction.auto_reference_access import ReferenceWireValue, release_to_transport
+19 | | from image_correction.auto_reference_artifacts import sweep_auto_reference_retention
+20 | | from image_correction.auto_reference_execution import prepare_auto_reference_support
+21 | | from image_correction.auto_reference_stage import AutoReferenceStage
+22 | | from image_correction.candidate_coordinator import CandidateCoordinator, CandidateRoute
+23 | | from image_correction.config import RuntimeSettings, resolve_runtime_settings
+24 | | from image_correction.correction_gate import PreEditorStatus
+25 | | from image_correction.correction_jobs import (
+26 | |     AutoReferenceRevokedError,
+27 | |     AutoReferencePurgeError,
+28 | |     CorrectionArtifactKind,
+29 | |     CorrectionJobState,
+30 | |     CorrectionStoreLimits,
+31 | | )
+32 | | from image_correction.correction_production import CorrectionProductionComposition
+33 | | from image_correction.correction_review_operator import (
+34 | |     PlacementAcceptancePacket,
+35 | |     fork_reviewed_child,
+36 | | )
+37 | | from image_correction.deterministic_composite import (
+38 | |     NATIVE_ONLY_PRESERVATION,
+39 | |     PreservationStrategyName,
+40 | | )
+41 | | from image_correction.editor_contracts import ReferenceSupport
+42 | | from image_correction.observation_audit import assemble_audit_plan
+43 | | from image_correction.placement_authority import placement_authorizes_plan
+44 | | from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+45 | | from image_correction.qwen_client import LocalImageAttachment
+46 | | from image_correction.requirement_runtime import placement_limits_from_settings
+47 | | from image_correction.reviewed_authorizations import (
+48 | |     ReviewedExecutionRegistry,
+49 | |     runtime_config_sha256,
+50 | | )
+51 | | from image_correction.reviewed_placement import (
+52 | |     data_plan_sha256,
+53 | |     proposal_sha256,
+54 | |     publish_pending_placement,
+55 | | )
+56 | | from image_correction.support_assembly import assemble_correction_pipeline_input
+57 | | from image_correction.vlm_prompts import ImageManifestEntry
+58 | | from tests.unit.auto_reference_doubles import Ref, ScriptedJudge, ScriptedPlacement, build_bundle
+59 | | from tests.unit.reviewed_placement_fixtures import placement_fixture, valid_attestation
+60 | | from tests.unit.test_auto_reference_client import Service
+61 | | from tests.unit.test_auto_reference_client import _client as knowledge_client
+62 | | from tests.unit.test_auto_reference_stage import _references
+63 | | from tests.unit.test_auto_reference_synthesis import CONTEXT, _absent, _placement
+64 | | from tests.unit.test_candidate_coordinator import passed_result
+65 | | from tests.unit.test_candidate_coordinator import settings as candidate_settings
+66 | | from tests.unit.test_correction_review_operator import _resolved
+67 | | from tests.unit.test_correction_runtime import composed_runtime
+68 | | from tests.unit.test_missing_object_placement import SAT, verdicts
+69 | | from tests.unit.test_reviewed_placement_authority import fixture_authority
+70 | | from tests.unit.test_support_assembly import _capabilities
+   | |__________________________________________________________^
+help: Organize imports
+   |
+25 | from image_correction.correction_jobs import (
+26 +     AutoReferencePurgeError,
+27 |     AutoReferenceRevokedError,
+   -     AutoReferencePurgeError,
+28 |     CorrectionArtifactKind,
+   |
+
+SIM117 Use a single `with` statement with multiple contexts instead of nested `with` statements
+   --> tests\unit\test_a3_synthesized_placement.py:525:9
+    |
+523 |           # job_ended avoids the rights-revocation child-first cascade. The physical
+524 |           # owner lease must exclude both an independent owner use and its drain.
+525 | /         with pytest.raises(AutoReferencePurgeError, match="still active"):
+526 | |             with store._auto_reference_lease(parent):
+    | |_____________________________________________________^
+527 |                   pass
+528 |           with pytest.raises(AutoReferencePurgeError):
+    |
+help: Combine `with` statements
+
+SIM117 [*] Use a single `with` statement with multiple contexts instead of nested `with` statements
+   --> tests\unit\test_claude_call_ledger.py:197:5
+    |
+195 |           assert type(connection) is store._sqlite.Connection
+196 |           assert store._sqlite.connection_identity(connection).driver == driver
+197 | /     with pytest.raises(ClaudeLedgerError):
+198 | |         with store._transaction() as connection:
+    | |________________________________________________^
+199 |               connection.execute("INSERT INTO absent_test_only_table VALUES (1)")
+200 |       assert store.counts()["consumed_or_held"] == 0
+    |
+help: Combine `with` statements
+    |
+196 |         assert store._sqlite.connection_identity(connection).driver == driver
+    -     with pytest.raises(ClaudeLedgerError):
+    -         with store._transaction() as connection:
+    -             connection.execute("INSERT INTO absent_test_only_table VALUES (1)")
+197 +     with pytest.raises(ClaudeLedgerError), store._transaction() as connection:
+198 +         connection.execute("INSERT INTO absent_test_only_table VALUES (1)")
+199 |     assert store.counts()["consumed_or_held"] == 0
+    |
+
+E501 Line too long (102 > 100)
+   --> tests\unit\test_claude_call_ledger.py:233:101
+    |
+233 | def test_unavailable_selected_driver_refuses_before_ledger_files(tmp_path: Path, monkeypatch) -> None:
+    |                                                                                                     ^^
+234 |     import image_correction.sqlite_driver as module
+    |
+
+E501 Line too long (103 > 100)
+   --> tests\unit\test_reviewed_authorizations.py:243:101
+    |
+241 |     ).read_bytes().removesuffix(b"\n")
+242 |     raw = json.loads(payload)
+243 |     assert raw["support_request"]["reviewed_plan"]["provenance"]["planner_provider_id"] == "qwen-local"
+    |                                                                                                     ^^^
+244 |     assert raw["visual_context"]["planner_provider_id"] == "qwen-local"
+245 |     # The retained historical record also predates required SAM TF32 provenance.
+    |
+
+Found 14 errors.
+[*] 3 fixable with the `--fix` option (1 hidden fix can be enabled with the `--unsafe-fixes` option).

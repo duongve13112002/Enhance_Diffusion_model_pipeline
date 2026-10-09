@@ -3006,3 +3006,7 @@ Canonical acquisition refuses alternate identities. CPU embedding behavior/defau
 VAE safety remain unchanged. Historical GGUF artifact preflight is separate from active
 compute identity. [Behavior/research](docs/note/N065-explicit-model-precision.md);
 [dispositions, audit and checks](tasks/R3_PREC_TASK.md#fix-round-1). No live qualification.
+
+## 2026-10-09 R3 integration residuals a1
+
+Decisions 198d/202j: selected-driver Claude ledger with preserved spend history; attributed authorization re-pin and legacy identity refusal; coordinator-owned child cancellation outcome with parent-bound lease; safe YAML constructor inventory and 64-container guard (the prior YAML depth residual was not a JSON guarantee). [Research, configuration audit, checks and limits](tasks/R3_INTEGRATION_TASK.md#residuals-round-a1-2026-10-09). No live qualification or Git publication.

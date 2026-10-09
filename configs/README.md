@@ -365,6 +365,8 @@ Qwen generation settings are explicit under local `images_generations` and root 
 
 SQLite store/ledger owners require explicit driver, minimum version and accepted-risk reason (or null). Shipped profiles select pysqlite3 / 3.51.3 / null. See [policy and part-2 gate](../docs/note/sqlite-driver-part1.md).
 
+The Claude ledger declares these as `claude.ledger.sqlite_driver`, `sqlite_minimum_version` and `sqlite_accepted_risk`; missing fields refuse configuration. Its selected driver owns every connection and DB-API error type. Operational driver changes retain the existing budget hash and spend/error history. See [the residuals audit](../tasks/R3_INTEGRATION_TASK.md#residuals-round-a1-2026-10-09).
+
 ## Explicit Torch precision (decision 179)
 
 | Configuration | Declared profile default | Validation / behavior |

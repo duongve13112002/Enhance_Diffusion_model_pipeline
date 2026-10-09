@@ -1,0 +1,38 @@
+{
+  "argv": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/unit/test_reviewed_authorizations.py::test_recorded_qwen_local_authorization_is_refused_without_remapping",
+    "tests/unit/test_sqlite_driver.py::test_driver_import_chokepoint",
+    "tests/unit/test_claude_ledger_smoke.py",
+    "tests/unit/test_a3_synthesized_placement.py::test_synthesized_proposal_attests_exact_plan_and_inherits_parent_locators",
+    "tests/unit/test_a3_synthesized_placement.py::test_user_cancel_during_child_editor_call_is_acknowledged",
+    "tests/unit/test_a3_synthesized_placement.py::test_parent_authority_loss_during_failing_child_call_still_refuses",
+    "-n",
+    "0",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "-o",
+    "faulthandler_timeout=120",
+    "-o",
+    "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-cache",
+    "--basetemp",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-repairs"
+  ],
+  "cwd": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration",
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\src\\image_correction\\__init__.py",
+  "environment": {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp",
+    "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp"
+  },
+  "exit_code": 0
+}

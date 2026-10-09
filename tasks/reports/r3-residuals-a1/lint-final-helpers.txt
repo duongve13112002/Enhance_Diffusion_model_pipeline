@@ -1,0 +1,16 @@
+SIM105 Use `contextlib.suppress(psutil.NoSuchProcess)` instead of `try`-`except`-`pass`
+  --> tasks\reports\r3-residuals-a1\process_audit.py:61:17
+   |
+59 |                   child.wait(timeout=30)
+60 |               if process.is_running():
+61 | /                 try:
+62 | |                     process.kill()
+63 | |                 except psutil.NoSuchProcess:
+64 | |                     pass  # The launcher can exit as soon as its child is killed.
+   | |________________________^
+65 |                   process.wait(timeout=30)
+66 |               row["stopped"] = True
+   |
+help: Replace `try`-`except`-`pass` with `with contextlib.suppress(psutil.NoSuchProcess): ...`
+
+Found 1 error.

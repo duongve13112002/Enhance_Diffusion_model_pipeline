@@ -233,6 +233,46 @@ def test_stored_review_current_bundle_resolves_authority() -> None:
     assert registry.resolve_manifest(store.payloads["authorization"]) == authorization
 
 
+def test_recorded_qwen_local_authorization_is_refused_without_remapping() -> None:
+    from image_correction.verification_contracts import verification_relation
+
+    payload = (
+        (Path(__file__).parents[1] / "fixtures/reviewed-authorization-v2-qwen-local.json")
+        .read_bytes()
+        .removesuffix(b"\n")
+    )
+    raw = json.loads(payload)
+    assert (
+        raw["support_request"]["reviewed_plan"]["provenance"]["planner_provider_id"] == "qwen-local"
+    )
+    assert raw["visual_context"]["planner_provider_id"] == "qwen-local"
+    # The retained historical record also predates required SAM TF32 provenance.
+    # It must refuse rather than gain current fields or provider aliases implicitly.
+    with pytest.raises(ReviewedAuthorizationError):
+        decode_reviewed_execution_authorization(payload)
+    _, registry, _, _ = _stored_review_probe()
+    with pytest.raises(ReviewedAuthorizationError):
+        registry.resolve_manifest(payload)
+    # Isolate the renamed-identity boundary using a current-schema recorded payload;
+    # the only differences are the two legacy provider fields, never a runtime repair.
+    current = json.loads(registry.store.payloads["authorization"])
+    current["support_request"]["reviewed_plan"]["provenance"]["planner_provider_id"] = "qwen-local"
+    current["visual_context"]["planner_provider_id"] = "qwen-local"
+    recorded = decode_reviewed_execution_authorization(
+        json.dumps(current, sort_keys=True, separators=(",", ":")).encode()
+    )
+    assert recorded.visual_context.planner_provider_id == "qwen-local"
+    with pytest.raises(ReviewedAuthorizationError):
+        registry.resolve_manifest(encode_reviewed_execution_authorization(recorded))
+    with pytest.raises(ValueError, match="provider identity is not allowlisted"):
+        verification_relation(
+            recorded.visual_context.planner_provider_id,
+            recorded.visual_context.planner_model_id,
+            "qwen",
+            recorded.visual_context.planner_model_id,
+        )
+
+
 def test_stored_review_qa5_negative_plan_recomputes_hash() -> None:
     store, registry, authorization, raw = _stored_review_probe()
     raw["audit_plan"]["requirements"][0]["kind"] = "negative"

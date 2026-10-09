@@ -826,6 +826,9 @@ claude:
   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
   ledger:
     path: ./runs/claude-provider/call-ledger.sqlite3
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
     busy_timeout_ms: 5000
     max_successful_calls: 60
     max_api_errors: 20

@@ -35,6 +35,18 @@ settings.register_profile("explore", max_examples=2000, database=None, deadline=
 settings.load_profile("ci")
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """Refuse delayed traceback timers before any test protocol can arm one."""
+    # Safety boundary: delayed faulthandler timers crash Windows CPython 3.12.10.
+    # Keep synchronous -X faulthandler enabled; bound waits inside the tests.
+    if float(config.getini("faulthandler_timeout") or 0.0) > 0:
+        raise pytest.UsageError(
+            "faulthandler_timeout must be <= 0: delayed traceback timers are unsafe; "
+            "use -X faulthandler and tests' own timeouts"
+        )
+
+
 @pytest.fixture(autouse=True)
 def labelled_precision_unit_ownership(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch

@@ -1,0 +1,24 @@
+{
+  "argv": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "ruff",
+    "check",
+    "tasks/reports/r3-residuals-a1/process_audit.py"
+  ],
+  "cwd": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration",
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\src\\image_correction\\__init__.py",
+  "environment": {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp",
+    "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp"
+  },
+  "pid": 60096,
+  "exit_code": 0
+}

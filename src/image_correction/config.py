@@ -90,6 +90,9 @@ from .vlm_runtime import (
 )
 
 MAX_CONFIG_BYTES = 262_144
+# Safety-bound: cap YAML container nesting, including paths through aliases,
+# before recursive composition/construction; JSON guards do not protect YAML.
+MAX_CONFIG_DEPTH = 64
 # Safety-bound maximum for configured correction execution deadlines. Keep the
 # existing profile ceiling and share it with the API; defaults remain profile-owned.
 MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
@@ -303,6 +306,60 @@ EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
 
 class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
     """Reject duplicates before schema validation, including mappings used by aliases."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        container = isinstance(self.peek_event(), (yaml.MappingStartEvent, yaml.SequenceStartEvent))
+        depth = getattr(self, "_config_depth", 0) + int(container)
+        if depth > MAX_CONFIG_DEPTH:
+            raise yaml.constructor.ConstructorError(
+                None, None, "configuration depth exceeded", None
+            )
+        self._config_depth = depth
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._config_depth = depth - int(container)
+
+    def get_single_node(self) -> Any:
+        root = super().get_single_node()
+        if root is None:
+            return root
+        # Aliases can form a deeper graph than their physical nesting (or a cycle).
+        # Memoized postorder visits each node once, before any constructor runs.
+        depths: dict[int, int] = {}
+        active: set[int] = set()
+        stack = [(root, False)]
+        while stack:
+            node, leaving = stack.pop()
+            identity = id(node)
+            if identity in depths:
+                continue
+            children = (
+                [child for pair in node.value for child in pair]
+                if node.id == "mapping"
+                else node.value
+                if node.id == "sequence"
+                else []
+            )
+            if leaving:
+                depth = int(node.id in {"mapping", "sequence"}) + max(
+                    (depths[id(child)] for child in children), default=0
+                )
+                if depth > MAX_CONFIG_DEPTH:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "configuration depth exceeded", node.start_mark
+                    )
+                depths[identity] = depth
+                active.remove(identity)
+            else:
+                if identity in active:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "recursive configuration alias", node.start_mark
+                    )
+                active.add(identity)
+                stack.append((node, True))
+                stack.extend((child, False) for child in children)
+        return root
 
     def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
         # Inspect physical keys before merge flattening, then inspect expanded keys too.

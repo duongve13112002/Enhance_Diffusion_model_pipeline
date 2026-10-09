@@ -18,6 +18,7 @@ from image_correction.claude_call_ledger import (
     ClaudeCallLedger,
     ClaudeLedgerError,
 )
+from image_correction.sqlite_driver import SqliteSetupError
 from tests.unit.claude_fixtures import paths, settings
 
 
@@ -179,6 +180,80 @@ def test_global_sixty_success_and_twenty_api_error_ceilings(tmp_path: Path) -> N
     assert errors.counts()["consumed_or_held"] == 0
     with pytest.raises(ClaudeBudgetExhaustedError):
         reserve(errors, "twenty-one")
+
+
+@pytest.mark.parametrize("driver", ["stdlib", "pysqlite3"])
+def test_selected_driver_owns_connections_and_errors(tmp_path: Path, driver: str) -> None:
+    raw = settings().ledger.model_dump()
+    raw.update(
+        sqlite_driver=driver,
+        sqlite_minimum_version="3.0.0",
+        sqlite_accepted_risk="CPU test explicitly accepts old SQLite",
+    )
+    store = ClaudeCallLedger(paths(tmp_path), settings(ledger=raw).ledger)
+    with store._transaction() as connection:
+        assert type(connection) is store._sqlite.Connection
+        assert store._sqlite.connection_identity(connection).driver == driver
+    with pytest.raises(ClaudeLedgerError), store._transaction() as connection:
+        connection.execute("INSERT INTO absent_test_only_table VALUES (1)")
+    assert store.counts()["consumed_or_held"] == 0
+
+
+def test_driver_switch_preserves_pre_selection_budget_hash_and_history(tmp_path: Path) -> None:
+    import json
+
+    store = ledger(tmp_path)
+    reserved = reserve(store, "held")
+    store.dispatch(reserved)
+    errored = reserve(store, "error")
+    store.dispatch(errored)
+    store.settle(errored, "api_error")
+    raw = store._settings.model_dump()
+    legacy = {
+        key: value
+        for key, value in raw.items()
+        if key
+        not in {
+            "path",
+            "busy_timeout_ms",
+            "sqlite_driver",
+            "sqlite_minimum_version",
+            "sqlite_accepted_risk",
+        }
+    }
+    expected = hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
+    assert store._budget_hash() == expected
+    raw.update(
+        sqlite_driver="stdlib",
+        sqlite_minimum_version="3.0.0",
+        sqlite_accepted_risk="CPU test explicitly accepts old SQLite",
+        busy_timeout_ms=1200,
+    )
+    reopened = ClaudeCallLedger(paths(tmp_path), settings(ledger=raw).ledger)
+    assert reopened._budget_hash() == expected
+    assert reopened.counts() == store.counts()
+    assert reopened.counts()["in_flight"] == 1 and reopened.counts()["api_errors"] == 1
+
+
+def test_unavailable_selected_driver_refuses_before_ledger_files(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import image_correction.sqlite_driver as module
+
+    original = module.importlib.import_module
+    seen = []
+
+    def unavailable(name):
+        seen.append(name)
+        if name == "pysqlite3.dbapi2":
+            raise ImportError("test-owned missing driver")
+        return original(name)
+
+    monkeypatch.setattr(module.importlib, "import_module", unavailable)
+    with pytest.raises(SqliteSetupError, match="unavailable"):
+        ClaudeCallLedger(paths(tmp_path), settings().ledger)
+    assert seen == ["pysqlite3.dbapi2"]
+    assert not (tmp_path / "runs").exists()
 
 
 def test_child_exit_after_dispatch_claim_is_durably_charged(

@@ -1,0 +1,377 @@
+........................................................................ [  7%]
+........................................................................ [ 14%]
+........................................................................ [ 22%]
+........................................................................ [ 29%]
+......................................................................F. [ 37%]
+........................................................................ [ 44%]
+.....................................F.............FF................... [ 52%]
+........................................................................ [ 59%]
+........................................................................ [ 67%]
+........................................................................ [ 74%]
+........................................................................ [ 81%]
+....................................................................F... [ 89%]
+........................................................................ [ 96%]
+...............................                                          [100%]
+================================== FAILURES ===================================
+_____ test_recorded_qwen_local_authorization_is_refused_without_remapping _____
+
+payload = b'{"actor_id":"actor-1","audit_context":{"approved_standard_sources":{},"knowledge_candidate_ids":[],"original_prompt"...ement_kinds":[["q1","attribute"]],"source_sha256":"c6f348f502f707bf0ae7b702a2b61aa691490bcb6a1ac261fdeb04d1640651a5"}}'
+placement_authority = None
+
+    def _decode_authorization(
+        payload: bytes, *, placement_authority: object = None
+    ) -> ReviewedExecutionAuthorization:
+        from .prompts import require_stored_json_depth
+    
+        def reject_constant(_: str) -> None:
+            raise ValueError("non-finite authorization value")
+    
+        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            value: dict[str, Any] = {}
+            for key, item in pairs:
+                if key in value:
+                    raise ValueError("duplicate authorization key")
+                value[key] = item
+            return value
+    
+        try:
+            require_stored_json_depth(payload)
+            raw = loads_bounded(
+                payload,
+                parse_constant=reject_constant,
+                object_pairs_hook=unique_object,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            wire = validate_json_bounded(
+                _AuthorizationWire, _canonical_json(raw), strict=True, max_depth=MAX_STORED_JSON_DEPTH
+            )
+            legacy = wire.schema_version == "reviewed-execution-authorization-v1"
+            raw_evidence = wire.support_request.get("evidence")
+            relation_field = (
+                raw_evidence.get("relation_envelopes", None) if isinstance(raw_evidence, dict) else None
+            )
+            has_relation_field = isinstance(raw_evidence, dict) and "relation_envelopes" in raw_evidence
+            if wire.schema_version == "reviewed-execution-authorization-v3":
+                if not has_relation_field or not relation_field:
+                    raise ValueError("a v3 authorization requires relation envelope approvals")
+            elif has_relation_field:
+                # Older versions never carried the field, not even empty or null.
+                raise ValueError("relation envelope approvals require the v3 authorization")
+            audit_context = validate_json_bounded(
+                AuditPlanValidationContext,
+                _canonical_json(wire.audit_context),
+                strict=True,
+                extra="forbid",
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+>           support_wire = validate_json_bounded(
+                _SupportWire,
+                _canonical_json(wire.support_request),
+                strict=True,
+                extra="forbid",
+                context={
+                    "audit_plan_validation_context": audit_context,
+                    "placement_authority": placement_authority,
+                },
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+
+src\image_correction\reviewed_authorizations.py:2106: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+model = <class 'image_correction.reviewed_authorizations._SupportAssemblyRequestWire'>
+payload = b'{"capabilities":{"backend_id":"backend-1","cancellation":"none","canvas_modes":["source_size"],"capability_id":"capa...lEQVR4nGPkEpFjwAaYsIoOWgkANVwATIkpP+sAAAAASUVORK5CYII="},"source_image_id":"source-1","support_preview_settings":null}'
+max_depth = 64
+kwargs = {'strict': True, 'extra': 'forbid', 'context': {'audit_plan_validation_context': AuditPlanValidationContext(original_p...it_rounds=1, allow_partial_result=False, max_reference_images=8, max_extra_vlm_calls=1)), 'placement_authority': None}}
+
+    def validate_json_bounded[T](
+        model: type[T], payload: JsonInput, *, max_depth: int, **kwargs: Any
+    ) -> T:
+        """Bound the real model's JSON parser without importing Pydantic in this leaf."""
+        data = payload if isinstance(payload, str | bytes) else bytes(payload)
+        require_json_depth(data, max_depth=max_depth, utf8_only=True)
+>       return cast(T, cast(Any, model).model_validate_json(data, **kwargs))
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for _SupportAssemblyRequestWire
+E       expected_sam_provenance.tf32
+E         Field required [type=missing, input_value={'backend': 'transformers...mers_version': '5.17.0'}, input_type=dict]
+E           For further information visit https://errors.pydantic.dev/2.13/v/missing
+
+src\image_correction\json_depth.py:98: ValidationError
+
+The above exception was the direct cause of the following exception:
+
+    def test_recorded_qwen_local_authorization_is_refused_without_remapping() -> None:
+        from image_correction.verification_contracts import verification_relation
+    
+        payload = (
+            Path(__file__).parents[1] / "fixtures/reviewed-authorization-v2-qwen-local.json"
+        ).read_bytes().removesuffix(b"\n")
+>       recorded = decode_reviewed_execution_authorization(payload)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\unit\test_reviewed_authorizations.py:242: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\reviewed_authorizations.py:2266: in decode_reviewed_execution_authorization
+    return _decode_authorization(payload)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+payload = b'{"actor_id":"actor-1","audit_context":{"approved_standard_sources":{},"knowledge_candidate_ids":[],"original_prompt"...ement_kinds":[["q1","attribute"]],"source_sha256":"c6f348f502f707bf0ae7b702a2b61aa691490bcb6a1ac261fdeb04d1640651a5"}}'
+placement_authority = None
+
+    def _decode_authorization(
+        payload: bytes, *, placement_authority: object = None
+    ) -> ReviewedExecutionAuthorization:
+        from .prompts import require_stored_json_depth
+    
+        def reject_constant(_: str) -> None:
+            raise ValueError("non-finite authorization value")
+    
+        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            value: dict[str, Any] = {}
+            for key, item in pairs:
+                if key in value:
+                    raise ValueError("duplicate authorization key")
+                value[key] = item
+            return value
+    
+        try:
+            require_stored_json_depth(payload)
+            raw = loads_bounded(
+                payload,
+                parse_constant=reject_constant,
+                object_pairs_hook=unique_object,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            wire = validate_json_bounded(
+                _AuthorizationWire, _canonical_json(raw), strict=True, max_depth=MAX_STORED_JSON_DEPTH
+            )
+            legacy = wire.schema_version == "reviewed-execution-authorization-v1"
+            raw_evidence = wire.support_request.get("evidence")
+            relation_field = (
+                raw_evidence.get("relation_envelopes", None) if isinstance(raw_evidence, dict) else None
+            )
+            has_relation_field = isinstance(raw_evidence, dict) and "relation_envelopes" in raw_evidence
+            if wire.schema_version == "reviewed-execution-authorization-v3":
+                if not has_relation_field or not relation_field:
+                    raise ValueError("a v3 authorization requires relation envelope approvals")
+            elif has_relation_field:
+                # Older versions never carried the field, not even empty or null.
+                raise ValueError("relation envelope approvals require the v3 authorization")
+            audit_context = validate_json_bounded(
+                AuditPlanValidationContext,
+                _canonical_json(wire.audit_context),
+                strict=True,
+                extra="forbid",
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            support_wire = validate_json_bounded(
+                _SupportWire,
+                _canonical_json(wire.support_request),
+                strict=True,
+                extra="forbid",
+                context={
+                    "audit_plan_validation_context": audit_context,
+                    "placement_authority": placement_authority,
+                },
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            support_values = _wire_values(support_wire)
+            replay_wire = support_values["reviewed_plan"]
+            replay = ReviewedPlanReplay(**_wire_values(replay_wire))
+            if (
+                hashlib.sha256(audit_context.original_prompt.encode()).hexdigest()
+                != replay.provenance.prompt_sha256
+            ):
+                raise ValueError("trusted prompt text does not match the expected prompt hash")
+            support_values["reviewed_plan"] = replay
+            evidence_wire = support_values["evidence"]
+            if evidence_wire is not None:
+                evidence_values = _wire_values(evidence_wire)
+                evidence_values["reference_images"] = {
+                    key: ReferenceImageEvidence(**_wire_values(value))
+                    for key, value in evidence_values["reference_images"].items()
+                }
+                support_values["evidence"] = SupportAssemblyEvidence(**evidence_values)
+            support = SupportAssemblyRequest(**support_values)
+            visual_raw = raw["visual_context"]
+            if not isinstance(visual_raw, dict):
+                raise ValueError("visual context is invalid")
+            if legacy:
+                v1_visual_fields = set(ReviewedVisualContext.model_fields) - {
+                    "reviewed_requirement_kinds"
+                }
+                if set(visual_raw) - v1_visual_fields:
+                    raise ValueError("v1 visual context contains fields outside the v1 schema")
+                expected_kinds = [[item.id, item.kind.value] for item in replay.plan.requirements]
+                if (
+                    "requirement_kinds" in visual_raw
+                    and visual_raw["requirement_kinds"] != expected_kinds
+                ):
+                    raise ValueError("legacy authorization requirement kinds changed")
+                visual_raw = {
+                    **visual_raw,
+                    "requirement_kinds": expected_kinds,
+                    "reviewed_requirement_kinds": expected_kinds,
+                }
+            # Parsing validates data only; it cannot produce registry authority.
+            parsed_visual = validate_json_bounded(
+                _ParsedVisualContext,
+                _canonical_json(visual_raw),
+                strict=True,
+                extra="forbid",
+                context=replay,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            authorization = ReviewedExecutionAuthorization(
+                **{
+                    field.name: getattr(wire, field.name)
+                    for field in fields(ReviewedExecutionAuthorization)
+                    if field.name
+                    not in {
+                        "support_request",
+                        "visual_context",
+                        "audit_context",
+                        "upgraded_from_version",
+                    }
+                },
+                support_request=support,
+                visual_context=ReviewedVisualContext.model_construct(
+                    **parsed_visual.model_dump(mode="python")
+                ),
+                audit_context=audit_context,
+                upgraded_from_version="1" if legacy else wire.upgraded_from_version,
+            )
+            return authorization
+        except (KeyError, TypeError, ValueError, RecursionError) as error:
+>           raise ReviewedAuthorizationError("authorization payload is invalid") from error
+E           image_correction.reviewed_authorizations.ReviewedAuthorizationError: authorization payload is invalid
+
+src\image_correction\reviewed_authorizations.py:2185: ReviewedAuthorizationError
+__ test_synthesized_proposal_attests_exact_plan_and_inherits_parent_locators __
+
+inherited = namespace(composition=CorrectionProductionComposition(app=<fastapi.applications.FastAPI object at 0x000002649A8BF4D0>,...465de836bff603ec92006f725aeec2fe734ef1eba1b0862', 'c140c9a68401c5d5b3f50a478eb91b33585e3cbfae27b46fccbbf6557ba0b27b')])
+
+    async def test_synthesized_proposal_attests_exact_plan_and_inherits_parent_locators(inherited):
+        value = inherited
+        registry = value.composition.registry
+        authority = registry.resolve_placement(value.authorization.job_id, actor_id="actor-1")
+        plan = value.authorization.support_request.reviewed_plan.plan
+        assert placement_authorizes_plan(authority, plan, value.proposal.child_request.policy)
+        assert data_plan_sha256(plan.model_dump(mode="json")) == value.proposal.plan_sha256
+        assert len(plan.edits) == 1
+        _, prepared = prepare(value)
+        assert prepared is not None and len(prepared.images) == 2
+        assert prepared.use.job_id == value.authorization.job_id
+        assert all(item.image.blob.job_id == value.parent.job_id for item in prepared.images.values())
+        assert not any(
+            item.kind is CorrectionArtifactKind.AUTO_REFERENCE_IMAGE
+            for item in registry.store.artifacts_for_job(value.authorization.job_id)
+        )
+        calls = []
+        wire_call(prepared, calls)
+        assert len(calls) == 1 and hashlib.sha256(calls[0]).hexdigest() in value.built.blobs
+        child = registry.store.get_job(value.authorization.job_id)
+        result = await value.composition.runtime.run_candidates(child.job_id, expected_etag=child.etag)
+>       assert result.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW, result.reason_code
+E       AssertionError: candidate_deadline_exceeded
+E       assert <CorrectionJobState.TIMED_OUT: 'timed_out'> is <CorrectionJobState.AWAITING_CANDIDATE_REVIEW: 'awaiting_candidate_review'>
+E        +  where <CorrectionJobState.TIMED_OUT: 'timed_out'> = DurableCorrectionJob(job_id='placement-ed1f58ad73074438a33ddab2392074d7', actor_id='actor-1', request_sha256='ad278719...fo=datetime.timezone.utc), deadline_at=datetime.datetime(2026, 10, 9, 0, 12, 25, 930330, tzinfo=datetime.timezone.utc)).state
+E        +  and   <CorrectionJobState.AWAITING_CANDIDATE_REVIEW: 'awaiting_candidate_review'> = CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+
+tests\unit\test_a3_synthesized_placement.py:353: AssertionError
+______ test_user_cancel_during_child_editor_call_is_acknowledged[False] _______
+
+inherited = namespace(composition=CorrectionProductionComposition(app=<fastapi.applications.FastAPI object at 0x0000026499BA9280>,...465de836bff603ec92006f725aeec2fe734ef1eba1b0862', 'c140c9a68401c5d5b3f50a478eb91b33585e3cbfae27b46fccbbf6557ba0b27b')])
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002649A8787D0>
+editor_fails = False
+
+    @pytest.mark.parametrize("editor_fails", [False, True])
+    async def test_user_cancel_during_child_editor_call_is_acknowledged(
+        inherited, monkeypatch, editor_fails
+    ):
+        value = inherited
+        runtime = value.composition.runtime
+        store = runtime.store
+        parent_before = store.get_job(value.parent.job_id)
+        child = store.get_job(value.authorization.job_id)
+    
+        def cancelled_transport(*_):
+            runtime.request_cancel(child.job_id, expected_etag=store.get_job(child.job_id).etag)
+            if editor_fails:
+                raise RuntimeError("labelled editor failed after user cancellation")
+    
+        monkeypatch.setattr(
+            f"{__name__}.release_to_transport", cancelled_transport
+        )
+        result = await runtime.run_candidates(child.job_id, expected_etag=child.etag)
+>       assert result.state is CorrectionJobState.CANCELLED
+E       AssertionError: assert <CorrectionJobState.AWAITING_CANDIDATE_REVIEW: 'awaiting_candidate_review'> is <CorrectionJobState.CANCELLED: 'cancelled'>
+E        +  where <CorrectionJobState.AWAITING_CANDIDATE_REVIEW: 'awaiting_candidate_review'> = DurableCorrectionJob(job_id='placement-ed1f58ad73074438a33ddab2392074d7', actor_id='actor-1', request_sha256='ad278719...nfo=datetime.timezone.utc), deadline_at=datetime.datetime(2026, 10, 9, 0, 27, 17, 23549, tzinfo=datetime.timezone.utc)).state
+E        +  and   <CorrectionJobState.CANCELLED: 'cancelled'> = CorrectionJobState.CANCELLED
+
+tests\unit\test_a3_synthesized_placement.py:508: AssertionError
+_______ test_user_cancel_during_child_editor_call_is_acknowledged[True] _______
+
+inherited = namespace(composition=CorrectionProductionComposition(app=<fastapi.applications.FastAPI object at 0x000002649A82AC60>,...465de836bff603ec92006f725aeec2fe734ef1eba1b0862', 'c140c9a68401c5d5b3f50a478eb91b33585e3cbfae27b46fccbbf6557ba0b27b')])
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000026490A26720>
+editor_fails = True
+
+    @pytest.mark.parametrize("editor_fails", [False, True])
+    async def test_user_cancel_during_child_editor_call_is_acknowledged(
+        inherited, monkeypatch, editor_fails
+    ):
+        value = inherited
+        runtime = value.composition.runtime
+        store = runtime.store
+        parent_before = store.get_job(value.parent.job_id)
+        child = store.get_job(value.authorization.job_id)
+    
+        def cancelled_transport(*_):
+            runtime.request_cancel(child.job_id, expected_etag=store.get_job(child.job_id).etag)
+            if editor_fails:
+                raise RuntimeError("labelled editor failed after user cancellation")
+    
+        monkeypatch.setattr(
+            f"{__name__}.release_to_transport", cancelled_transport
+        )
+        result = await runtime.run_candidates(child.job_id, expected_etag=child.etag)
+>       assert result.state is CorrectionJobState.CANCELLED
+E       AssertionError: assert <CorrectionJobState.AWAITING_CANDIDATE_REVIEW: 'awaiting_candidate_review'> is <CorrectionJobState.CANCELLED: 'cancelled'>
+E        +  where <CorrectionJobState.AWAITING_CANDIDATE_REVIEW: 'awaiting_candidate_review'> = DurableCorrectionJob(job_id='placement-ed1f58ad73074438a33ddab2392074d7', actor_id='actor-1', request_sha256='ad278719...fo=datetime.timezone.utc), deadline_at=datetime.datetime(2026, 10, 9, 0, 28, 23, 118347, tzinfo=datetime.timezone.utc)).state
+E        +  and   <CorrectionJobState.CANCELLED: 'cancelled'> = CorrectionJobState.CANCELLED
+
+tests\unit\test_a3_synthesized_placement.py:508: AssertionError
+________________________ test_driver_import_chokepoint ________________________
+
+    def test_driver_import_chokepoint():
+        exceptions = {
+            "src/image_correction/sqlite_driver.py",
+            "src/image_correction/correction_jobs.py",
+        }  # Temporary part-2 exception.
+        found = set()
+        for directory in (ROOT / "src", ROOT / "scripts"):
+            for path in directory.rglob("*.py"):
+                lines = sqlite_imports(path.read_text(encoding="utf-8"))
+                if lines:
+                    module_path = path.relative_to(ROOT).as_posix()
+                    found.add(module_path)
+>                   assert module_path in exceptions, (module_path, lines)
+E                   AssertionError: ('scripts/claude_vlm_smoke.py', [10])
+E                   assert 'scripts/claude_vlm_smoke.py' in {'src/image_correction/correction_jobs.py', 'src/image_correction/sqlite_driver.py'}
+
+tests\unit\test_sqlite_driver.py:157: AssertionError
+============================== warnings summary ===============================
+tests/unit/test_json_depth.py::test_jsonl_units_are_guarded_independently
+  D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/unit/test_reviewed_authorizations.py::test_recorded_qwen_local_authorization_is_refused_without_remapping
+FAILED tests/unit/test_a3_synthesized_placement.py::test_synthesized_proposal_attests_exact_plan_and_inherits_parent_locators
+FAILED tests/unit/test_a3_synthesized_placement.py::test_user_cancel_during_child_editor_call_is_acknowledged[False]
+FAILED tests/unit/test_a3_synthesized_placement.py::test_user_cancel_during_child_editor_call_is_acknowledged[True]
+FAILED tests/unit/test_sqlite_driver.py::test_driver_import_chokepoint - Asse...
+5 failed, 962 passed, 1 warning in 1123.02s (0:18:43)

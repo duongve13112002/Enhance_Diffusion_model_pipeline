@@ -7,9 +7,9 @@ import asyncio
 import hashlib
 import io
 import json
-import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 from PIL import Image
@@ -32,6 +32,7 @@ from image_correction.claude_settings import (
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
+from image_correction.sqlite_driver import SqliteDriver
 
 # Test-only synthetic fixture and protocol-bound smoke step count. This is not
 # a provider capability or quality limit; it bounds the explicitly requested probe.
@@ -47,7 +48,14 @@ def dry_run_report(resolved: ResolvedRuntimeSettings) -> dict[str, object]:
     counts: dict[str, int] = {}
     ledger = storage["claude_call_ledger"]
     if ledger.exists():
-        with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as connection:
+        driver = SqliteDriver(configured.ledger.sqlite_policy())
+        with closing(
+            driver.connect(
+                ledger.as_uri() + "?mode=ro",
+                uri=True,
+                timeout=configured.ledger.busy_timeout_ms / 1000,
+            )
+        ) as connection:
             counts = {
                 str(state): int(total)
                 for state, total in connection.execute(
@@ -154,7 +162,12 @@ async def run_live(
             metadata_state = "api_error"
         raise
     finally:
-        if metadata_state == "ambiguous" and metadata_client.http_200_received:
+        # Exceptions can reach finally before the succeeded assignment; widen the
+        # type back to the declared state union without changing its runtime value.
+        if (
+            cast(ClaudeCallState, metadata_state) == "ambiguous"
+            and metadata_client.http_200_received
+        ):
             metadata_state = "succeeded"
 
         async def cleanup_metadata() -> None:
@@ -176,7 +189,7 @@ async def run_live(
         "properties": {"answer": {"type": "string", "enum": ["ok"]}},
     }
 
-    def validate(payload):
+    def validate(payload: object) -> object:
         if payload != {"answer": "ok"}:
             raise ValueError("smoke response did not match its strict local schema")
         return payload
@@ -184,7 +197,7 @@ async def run_live(
     # Text-only, one image, then two ordered/labelled images. Stops on first failure.
     failure: str | None = None
     for step in range(max_calls - 1):
-        images = () if step == 0 else (smoke_image("SOURCE", "source"),)
+        images: tuple[ClaudeImage, ...] = () if step == 0 else (smoke_image("SOURCE", "source"),)
         if step == 2:
             images += (smoke_image("REFERENCE:probe", "reference-probe"),)
         request = ClaudeStageRequest(

@@ -1992,9 +1992,13 @@ class CorrectionJobStore:
                     try:
                         check()
                     except AutoReferenceRevokedError as revoked:
-                        self.record_auto_reference_revocation(
-                            job_id if consumer_job_id is None else consumer_job_id
-                        )
+                        # A child's own cancellation is resolved by its coordinator.
+                        # Interrupts still need durable refusal because they propagate
+                        # without reaching the coordinator's ordered outcome handling.
+                        if interrupt is not None or consumer_job_id in (None, job_id):
+                            self.record_auto_reference_revocation(
+                                job_id if consumer_job_id is None else consumer_job_id
+                            )
                         if interrupt is not None:
                             raise interrupt from revoked
                         raise revoked from error

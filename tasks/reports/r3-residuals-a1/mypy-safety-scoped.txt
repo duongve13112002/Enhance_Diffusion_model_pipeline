@@ -1,0 +1,12 @@
+tests\unit\test_pytest_safety.py:13: error: Untyped decorator makes function "test_pytest_refuses_positive_faulthandler_timeout_before_collection" untyped  [untyped-decorator]
+tests\unit\test_pytest_safety.py:14: error: Untyped decorator makes function "test_pytest_refuses_positive_faulthandler_timeout_before_collection" untyped  [untyped-decorator]
+tests\conftest.py:38: error: Untyped decorator makes function "pytest_configure" untyped  [untyped-decorator]
+tests\conftest.py:50: error: Untyped decorator makes function "labelled_precision_unit_ownership" untyped  [untyped-decorator]
+tests\conftest.py:80: error: Need type annotation for "value"  [var-annotated]
+tests\conftest.py:158: error: Untyped decorator makes function "linux_guardian_setup_failure" untyped  [untyped-decorator]
+tests\conftest.py:237: error: Untyped decorator makes function "stub_served_runtime_metadata" untyped  [untyped-decorator]
+tests\conftest.py:286: error: Untyped decorator makes function "project_root" untyped  [untyped-decorator]
+tests\conftest.py:296: error: Untyped decorator makes function "_test_teardown_tracker" untyped  [untyped-decorator]
+tests\conftest.py:360: error: Untyped decorator makes function "project_tmp" untyped  [untyped-decorator]
+pyproject.toml: note: unused section(s): module = ['defusedxml.*', 'transformers', 'yaml']
+Found 10 errors in 2 files (checked 2 source files)

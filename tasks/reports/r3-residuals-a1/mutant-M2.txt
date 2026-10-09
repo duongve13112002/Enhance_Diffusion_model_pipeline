@@ -1,0 +1,39 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+_____ test_driver_switch_preserves_pre_selection_budget_hash_and_history ______
+
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-mutant-M2/test_driver_switch_preserves_p0')
+
+    def test_driver_switch_preserves_pre_selection_budget_hash_and_history(tmp_path: Path) -> None:
+        import json
+    
+        store = ledger(tmp_path)
+        reserved = reserve(store, "held")
+        store.dispatch(reserved)
+        errored = reserve(store, "error")
+        store.dispatch(errored)
+        store.settle(errored, "api_error")
+        raw = store._settings.model_dump()
+        legacy = {
+            key: value
+            for key, value in raw.items()
+            if key
+            not in {
+                "path",
+                "busy_timeout_ms",
+                "sqlite_driver",
+                "sqlite_minimum_version",
+                "sqlite_accepted_risk",
+            }
+        }
+        expected = hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
+>       assert store._budget_hash() == expected
+E       AssertionError: assert '1e90d153294b...f0edf798b4603' == '03bb14109357...f411ca0405282'
+E         
+E         - 03bb1410935702f3ca8f02a38484f6fa6631ae22c73d6bf018cf411ca0405282
+E         + 1e90d153294bdaac2cb99738c44f141fd354baab3d802a372d8f0edf798b4603
+
+tests\unit\test_claude_call_ledger.py:225: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/unit/test_claude_call_ledger.py::test_driver_switch_preserves_pre_selection_budget_hash_and_history
+1 failed in 0.57s

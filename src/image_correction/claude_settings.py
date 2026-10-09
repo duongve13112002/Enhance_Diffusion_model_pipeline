@@ -18,6 +18,8 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.sqlite_driver import SqlitePolicy
+
 # Safety-bound: decision 189 and the PM error-stop policy.
 CLAUDE_SUCCESS_CEILING = 60
 CLAUDE_ERROR_CEILING = 20
@@ -72,6 +74,9 @@ class ClaudeRoleLimits(ClaudeConfigModel):
 
 
 class ClaudeLedgerSettings(ClaudeConfigModel):
+    sqlite_driver: Literal["stdlib", "pysqlite3"]
+    sqlite_minimum_version: str
+    sqlite_accepted_risk: str | None
     path: str = Field(min_length=1, max_length=512)
     busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
     max_successful_calls: StrictInt = Field(ge=1, le=CLAUDE_SUCCESS_CEILING)
@@ -80,12 +85,18 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
 
     @model_validator(mode="after")
     def limits_fit(self) -> Self:
+        self.sqlite_policy()
         if any(
             getattr(self.role_limits, role) > self.max_successful_calls for role in CLAUDE_ROLES
         ):
             raise ValueError("Claude role limits must fit the global ceiling")
         _under(self.path, "runs")
         return self
+
+    def sqlite_policy(self) -> SqlitePolicy:
+        return SqlitePolicy(
+            self.sqlite_driver, self.sqlite_minimum_version, self.sqlite_accepted_risk
+        )
 
 
 def _under(value: str, directory: str) -> None:

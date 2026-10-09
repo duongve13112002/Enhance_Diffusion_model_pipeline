@@ -67,6 +67,11 @@ SAFE_MEMBERS = frozenset(
         "yaml.dump_all",
         "yaml.safe_dump_all",
         "yaml.AliasEvent",
+        # PyYAML 6.0.3: passive event types and an error class, not constructors
+        # capable of decoding input (yaml/events.py; constructor.py:16).
+        "yaml.MappingStartEvent",
+        "yaml.SequenceStartEvent",
+        "yaml.constructor.ConstructorError",
         "orjson.dumps",
         "orjson.JSONDecodeError",
         "orjson.JSONEncodeError",

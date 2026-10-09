@@ -1,0 +1,1006 @@
+{
+  "native_deferred": [
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[sam3_worker-False]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[sam3_worker-True]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[editor_worker-False]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[editor_worker-True]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[editor_smoke-False]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[editor_smoke-True]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[flux2_smoke-False]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[flux2_smoke-True]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_windows_editor_callsite_owns_venv_interpreter_and_descendant",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_transient_process_reaps_each_generation_and_recovers",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[crash-EditorWorkerProtocolError]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[malformed-EditorWorkerProtocolError]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[oom-LocalEditorError]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[hang-ServiceDeadlineError]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_inference_budget_after_ready_is_deadline_exceeded",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_caller_deadline_during_startup_is_deadline_exceeded",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_result_without_ready_frame_is_a_protocol_error",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_progress_before_ready_is_a_protocol_error",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_progress_frames_drive_live_step_telemetry",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_completed_batch_records_startup_and_inference_durations",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_worker_environment_is_offline_project_local_and_credential_free",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_flux2_private_http.py::test_windows_venv_launcher_and_real_child_share_the_owned_job",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    }
+  ],
+  "remaining_broad_selection": [
+    {
+      "node": "tests/unit/test_correction_jobs.py::test_artifact_write_rejects_replaced_job_directory_link",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_reference_consumer_runs_inside_one_dispatch[add-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_reference_consumer_runs_inside_one_dispatch[replace-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_reference_consumer_runs_inside_one_dispatch[replace-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-owner-before_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-owner-before_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-owner-active_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-owner-active_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-record_ids-before_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-record_ids-before_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-record_ids-active_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-record_ids-active_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-rights_policy_ids-before_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-rights_policy_ids-before_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-rights_policy_ids-active_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-rights_policy_ids-active_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-blob_ids-before_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-blob_ids-before_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-blob_ids-active_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[add-blob_ids-active_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-owner-before_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-owner-before_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-owner-active_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-owner-active_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-record_ids-before_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-record_ids-before_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-record_ids-active_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-record_ids-active_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-rights_policy_ids-before_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-rights_policy_ids-before_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-rights_policy_ids-active_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-rights_policy_ids-active_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-blob_ids-before_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-blob_ids-before_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-blob_ids-active_visual-ordinary]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification[replace-blob_ids-active_visual-composite]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-during-preflight]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-during-cap]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-during-compiler]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-during-editor]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-during-technical]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-during-visual]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-during-identity]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-after-prepare]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-after-preflight]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-after-cap]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-after-compiler]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-after-editor]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-after-technical]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[ordinary-after-visual]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-during-preflight]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-during-plan]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-during-cap]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-during-compiler]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-during-editor]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-during-technical]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-during-technical_final]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-during-visual]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-during-identity]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-after-prepare]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-after-preflight]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-after-plan]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-after-cap]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-after-compiler]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-after-editor]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-after-technical]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-after-technical_final]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_every_revocation_point_is_refused[composite-after-visual]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_revocation_interleavings_never_dispatch_revoked_bytes",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_dispatch_never_nests_or_waits",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_identity_split_calls_stop_once_a_revocation_commits",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_lost_authority_ends_the_identity_judgement",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_the_accessor_refuses_missing_or_foreign_authority",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_use_guard.py::test_http_revocation_is_409_while_a_consumer_is_active",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revoke_between_preparation_and_dispatch[owner-add]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revoke_between_preparation_and_dispatch[owner-replace]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revoke_between_preparation_and_dispatch[record_ids-add]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revoke_between_preparation_and_dispatch[record_ids-replace]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revoke_between_preparation_and_dispatch[rights_policy_ids-add]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revoke_between_preparation_and_dispatch[rights_policy_ids-replace]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revoke_between_preparation_and_dispatch[blob_ids-add]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revoke_between_preparation_and_dispatch[blob_ids-replace]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_use_lease_coordinates_independent_store_instances",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revocation_binding_property",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_cached_use_requires_exact_bundle_digest",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revocation_coordinates_another_process",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_final_acceptance_checks_tombstone_in_its_transaction",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_revoked_candidate_cannot_be_persisted",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_serialized_pipeline_input_cannot_recreate_use_authority",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_expired_prepared_material_cannot_be_used",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_coordinator_reports_revoked_attempt_as_failed[True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_coordinator_reports_revoked_attempt_as_failed[False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_absent_references_retention_lifecycle[True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_revocation.py::test_absent_references_retention_lifecycle[False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_unrelated_marker_never_establishes_this_revocation[job_ended-public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_unrelated_marker_never_establishes_this_revocation[job_ended-locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_unrelated_marker_never_establishes_this_revocation[job_ended-api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_unrelated_marker_never_establishes_this_revocation[rights_expired-public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_unrelated_marker_never_establishes_this_revocation[rights_expired-locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_unrelated_marker_never_establishes_this_revocation[rights_expired-api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_unrelated_marker_never_establishes_this_revocation[rights_unverifiable-public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_unrelated_marker_never_establishes_this_revocation[rights_unverifiable-locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_unrelated_marker_never_establishes_this_revocation[rights_unverifiable-api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_interrupted_d_first_inspection_is_unknown[read-public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_interrupted_d_first_inspection_is_unknown[read-locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_interrupted_d_first_inspection_is_unknown[read-api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_interrupted_d_first_inspection_is_unknown[missing-public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_interrupted_d_first_inspection_is_unknown[missing-locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_interrupted_d_first_inspection_is_unknown[missing-api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_observed_d_survives_later_inspection_failure[public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_observed_d_survives_later_inspection_failure[locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_observed_d_survives_later_inspection_failure[api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[False-False-public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[False-False-locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[False-False-api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[False-True-public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[False-True-locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[False-True-api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[True-False-public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[True-False-locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[True-False-api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[True-True-public]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[True-True-locked]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_partial_inspection_preserves_observed_d[True-True-api]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_monotonic_cap_expires_during_validation_before_h[False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_monotonic_cap_expires_during_validation_before_h[True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_nonbusy_refusal_is_not_retried_or_relabelled[False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_nonbusy_refusal_is_not_retried_or_relabelled[True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_final_monotonic_callback_precedes_local_recheck[sample]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_final_monotonic_callback_precedes_local_recheck[comparison]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode[configs/dev.yaml]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode[configs/external-vllm-omni-flux2-klein-9b.example.yaml]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode[configs/external-vllm-omni-flux2-klein.example.yaml]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode[configs/linux-h200.yaml]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode[configs/r1-c06-three-route-evaluation.example.yaml]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode[configs/r1-gemini-planner-e2e.example.yaml]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode[configs/r1-private-flux-evaluation.example.yaml]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode[configs/r1-white-mug-e2e.example.yaml]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_retry_digest_changes_only_in_auto_mode[configs/services/correction.example.yaml]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9.py::test_randomized_two_process_outcome_recovery",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_complete_dumps_and_identity_only_retry_projection[None]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_complete_dumps_and_identity_only_retry_projection[off]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_complete_dumps_and_identity_only_retry_projection[auto]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_off_planning_identity_ignores_retry_policy",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_interrupted_purge_sweep_resumes_committed_reason[reasons0]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_interrupted_purge_sweep_resumes_committed_reason[reasons1]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_interrupted_purge_sweep_resumes_committed_reason[reasons2]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_interrupted_purge_sweep_resumes_committed_reason[reasons3]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_interrupted_purge_sweep_resumes_committed_reason[reasons4]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_committed_rights_recovery_needs_no_new_marker[new_started]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_committed_rights_recovery_needs_no_new_marker[completion]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_committed_rights_recovery_needs_no_new_marker[inspection]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[-1e-06-request-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[-1e-06-request-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[-1e-06-lease-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[-1e-06-lease-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[0.0-request-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[0.0-request-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[0.0-lease-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[0.0-lease-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[0.01-request-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[0.01-request-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[0.01-lease-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_forward_aware_deadline_at_h[0.01-lease-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_exact_monotonic_cap_at_h[False-request-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_exact_monotonic_cap_at_h[False-request-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_exact_monotonic_cap_at_h[False-lease-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_exact_monotonic_cap_at_h[False-lease-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_exact_monotonic_cap_at_h[True-request-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_exact_monotonic_cap_at_h[True-request-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_exact_monotonic_cap_at_h[True-lease-False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_exact_monotonic_cap_at_h[True-lease-True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_request_comparison_callback_precedes_last_local_check[False]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    },
+    {
+      "node": "tests/unit/test_auto_reference_a9_fix1.py::test_request_comparison_callback_precedes_last_local_check[True]",
+      "status": "not_run",
+      "reason": "Broad interrupted selection not completed; focused changed-branch checks used"
+    }
+  ],
+  "partial_observed_passes": 39,
+  "partial_group_acceptance": false,
+  "not_run_other": {
+    "full_suite_and_CI": "Forbidden worktree scope; PM freeze/publish",
+    "GPU_provider_network_model_quality_performance": "Not authorized",
+    "Linux_native": "Windows host; no qualification",
+    "old_mutants_and_probes": "Unchanged targets; no redundant replay",
+    "fresh_independent_reviews": "PM owns review routing; this is implementer self-review",
+    "full_legacy_conftest_strict_mypy": "Expansive import check stopped; exact hook/test checked strictly"
+  }
+}

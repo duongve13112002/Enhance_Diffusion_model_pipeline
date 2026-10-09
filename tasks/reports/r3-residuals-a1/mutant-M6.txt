@@ -1,0 +1,33 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+______________ test_config_byte_cap_precedes_decoder_and_loader _______________
+
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-mutant-M6/test_config_byte_cap_precedes_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001B9D5157CB0>
+
+    def test_config_byte_cap_precedes_decoder_and_loader(tmp_path: Path, monkeypatch) -> None:
+        path = tmp_path / "configs/size.yaml"
+        path.parent.mkdir()
+        seen = []
+    
+        def parser(data, **kwargs):
+            seen.append(len(data.encode()))
+            assert kwargs["Loader"] is UniqueKeySafeLoader
+            raise yaml.YAMLError("test-owned parser sentinel")
+    
+        monkeypatch.setattr(yaml, "load", parser)
+        path.write_bytes(b" " * MAX_CONFIG_BYTES)
+        with pytest.raises(ConfigurationError, match="could not be loaded"):
+            load_runtime_settings(path, tmp_path)
+        assert seen == [MAX_CONFIG_BYTES]
+        path.write_bytes(b" " * MAX_CONFIG_BYTES + b"\xff")
+>       with pytest.raises(ConfigurationError, match="size limit"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Regex pattern did not match.
+E         Expected regex: 'size limit'
+E         Actual message: 'configuration could not be loaded'
+
+tests\unit\test_residual_yaml.py:103: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/unit/test_residual_yaml.py::test_config_byte_cap_precedes_decoder_and_loader
+1 failed in 0.86s
