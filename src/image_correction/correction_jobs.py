@@ -232,6 +232,9 @@ class CorrectionArtifactKind(StrEnum):
     AUTO_REFERENCE_REPLY = "auto_reference_reply"
     # R3-A3 T11: the durable started and completed markers of an image purge.
     AUTO_REFERENCE_PURGE = "auto_reference_purge"
+    # R3-AUTO-MODE: the false-pass record of an automatic job (terminal state, pass flag,
+    # reason codes, verifier relation, candidate hash). Evidence only; it grants nothing.
+    AUTOMATIC_DISPOSITION = "automatic_disposition"
 
 
 # Safety-bound: outputs derived from revoked reference bytes cannot remain available.
@@ -494,6 +497,25 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = 
             CorrectionJobState.CANCELLED,
             CorrectionJobState.TIMED_OUT,
         }
+    ),
+}
+
+# Safety-bound (R3-AUTO-MODE rule 1): an automatic job never rests in, or ends in, a
+# human-exit state. Its extra edges below let the former human exits settle directly.
+_AUTOMATIC_FORBIDDEN_TARGETS = frozenset(
+    {
+        CorrectionJobState.NEEDS_REVIEW,
+        CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+    }
+)
+_AUTOMATIC_EXTRA_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = {
+    CorrectionJobState.CANDIDATE_QUEUED: frozenset({CorrectionJobState.COMPLETED_UNVERIFIED}),
+    CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION: frozenset(
+        {CorrectionJobState.COMPLETED_UNVERIFIED}
+    ),
+    CorrectionJobState.AWAITING_CANDIDATE_REVIEW: frozenset(
+        {CorrectionJobState.COMPLETED_UNVERIFIED, CorrectionJobState.FAILED}
     ),
 }
 
@@ -1333,7 +1355,15 @@ class CorrectionJobStore:
                 # Acceptance and revocation serialize in the same write transaction.
                 to_state = CorrectionJobState.FAILED
                 reason_code = "auto_reference_authority_revoked"
-            if to_state not in _ALLOWED_TRANSITIONS.get(current.state, frozenset()):
+            automatic = current.candidate_review_mode == "automatic"
+            if automatic and to_state in _AUTOMATIC_FORBIDDEN_TARGETS:
+                raise CorrectionJobConflictError(
+                    f"an automatic job cannot enter {to_state.value}; it settles directly"
+                )
+            allowed = _ALLOWED_TRANSITIONS.get(current.state, frozenset())
+            if automatic:
+                allowed = allowed | _AUTOMATIC_EXTRA_TRANSITIONS.get(current.state, frozenset())
+            if to_state not in allowed:
                 raise CorrectionJobConflictError(
                     f"cannot transition correction job from {current.state.value} "
                     f"to {to_state.value}"
@@ -2857,8 +2887,41 @@ class CorrectionJobStore:
             )
         return None if not rows else _authorization_from_row(rows[0])
 
-    def recover_interrupted(self) -> tuple[DurableCorrectionJob, ...]:
-        """Fail closed after restart when provider dispatch may have occurred."""
+    def automatic_resting_jobs(self) -> tuple[DurableCorrectionJob, ...]:
+        """Automatic jobs left resting at a review pause by an interrupted process."""
+
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT job_id FROM correction_jobs
+                WHERE candidate_review_mode = 'automatic' AND cancel_requested = 0
+                  AND state IN (?, ?, ?)
+                ORDER BY created_at LIMIT ?
+                """,
+                (
+                    CorrectionJobState.AWAITING_PLAN_REVIEW.value,
+                    CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION.value,
+                    CorrectionJobState.AWAITING_CANDIDATE_REVIEW.value,
+                    self._limits.max_recovery_jobs + 1,
+                ),
+            ).fetchall()
+            if len(rows) > self._limits.max_recovery_jobs:
+                raise CorrectionJobLimitError(
+                    "automatic resting recovery exceeds its configured bound"
+                )
+            return tuple(self._load_job(connection, str(row[0])) for row in rows)
+
+    def recover_interrupted(
+        self,
+        *,
+        automatic_settler: Callable[[DurableCorrectionJob], DurableCorrectionJob] | None = None,
+    ) -> tuple[DurableCorrectionJob, ...]:
+        """Fail closed after restart when provider dispatch may have occurred.
+
+        An automatic job never rests in ``needs_review``: ``automatic_settler`` (the
+        runtime's ranking exit) returns it as ``completed_unverified`` with its best
+        retained candidate, and without one it ends ``failed``. Neither re-dispatches.
+        """
 
         ambiguous = {
             CorrectionJobState.PLANNING,
@@ -2925,6 +2988,18 @@ class CorrectionJobStore:
                     )
                     continue
                 if job.state not in ambiguous:
+                    continue
+                if job.candidate_review_mode == "automatic":
+                    recovered.append(
+                        automatic_settler(job)
+                        if automatic_settler is not None
+                        else self.transition(
+                            job.job_id,
+                            CorrectionJobState.FAILED,
+                            expected_etag=job.etag,
+                            reason_code="restart_after_ambiguous_work",
+                        )
+                    )
                     continue
                 recovered.append(
                     self.transition(

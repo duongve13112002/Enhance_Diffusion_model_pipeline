@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import AuditInvocation
+from image_correction.automatic_review import AutomaticAuthorizationResult
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateRouteCallbacks,
@@ -434,6 +435,7 @@ def correction_production_from_settings(
         placement_publisher=lambda job, outcome: _publish_pending_placement(
             resolved, runtime, job, outcome, capability_ids
         ),
+        automatic_authorizer=lambda job: _automatic_authorization(composition, job.job_id),
     )
 
     def resolve_review(authorization_id: str, actor_id: str) -> PlanReviewAuthorization | None:
@@ -509,6 +511,23 @@ def _preview_support_from_packet(
     return preview_reviewed_support(
         composition,
         packet,
+        evaluated_at=datetime.now(UTC),
+        sam_executor=_support_preview_executor(resolved),
+    )
+
+
+def _automatic_authorization(
+    composition: CorrectionProductionComposition, job_id: str
+) -> AutomaticAuthorizationResult:
+    """Production automatic-mode mint, shared with CPU contract tests (PM rule 2)."""
+    from .correction_review_operator import register_automatic_plan
+
+    resolved = composition.resolved
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise CorrectionProductionError("automatic authorization settings are unavailable")
+    return register_automatic_plan(
+        composition,
+        job_id,
         evaluated_at=datetime.now(UTC),
         sam_executor=_support_preview_executor(resolved),
     )

@@ -1,0 +1,593 @@
+"""Fully automatic correction mode: the human-exit allowlist, ranking and disposition record.
+
+``correction.review.mode: automatic`` means no job may stop in, or end in, a state that
+needs a human (R-070, R-074). Every former human exit maps to exactly one outcome in
+``AUTOMATIC_GATES``; a gate that is not in the table cannot settle an automatic job.
+
+- ``PROCEED``: the plan-review and route-authorization steps continue automatically.
+- ``UNVERIFIED_ELSE_TERMINAL``: the best retained candidate ends ``completed_unverified``
+  with every reason code (R-072); with no retained candidate the job ends ``failed`` with a
+  precise reason. An ambiguous outcome is never retried, so it can never double-dispatch.
+- ``TERMINAL``: a pre-candidate gate ends ``failed`` with a gate-specific reason.
+- ``HARD_REFUSAL``: permission, capability, rights and pixel-integrity failures stay refusals.
+
+This module never grants authority: it only chooses among already-retained candidates and
+records why. Relation, plural, placement, final-count and protected-evidence attestations
+are never produced here (see ``correction_review_operator.register_automatic_plan``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, Final
+
+from image_correction.correction_jobs import (
+    CandidateAttemptRecord,
+    CorrectionArtifactKind,
+    CorrectionJobState,
+    CorrectionJobStore,
+    CorrectionJobStoreError,
+    DurableCorrectionJob,
+)
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+
+_LOGGER = logging.getLogger(__name__)
+
+# Protocol-bound: the actor identity recorded on every automatically minted authorization
+# and disposition. The human operator path refuses this value, so a person cannot use it.
+AUTOMATIC_REVIEWER_ID: Final = "automatic-mode"
+AUTOMATIC_DISPOSITION_SCHEMA: Final = "correction-automatic-disposition-v1"
+AUTOMATIC_DISPOSITION_MEDIA_TYPE: Final = (
+    "application/vnd.image-correction.automatic-disposition+json;version=1"
+)
+AUTOMATIC_AUTHORIZATION_SCHEMA: Final = "correction-automatic-authorization-v1"
+
+# Protocol-bound job reason codes introduced by automatic mode (pattern-checked by the store).
+AUTOMATIC_AUTHORIZED = "candidate_auto_authorized"
+AUTOMATIC_AUTHORIZER_UNAVAILABLE = "automatic_authorizer_unavailable"
+AUTOMATIC_AUTHORIZATION_REFUSED = "automatic_authorization_refused"
+AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED = "automatic_protected_evidence_unattested"
+AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE = "automatic_plural_approval_unavailable"
+AUTOMATIC_SAM_NO_CANDIDATES = "automatic_sam_no_candidates"
+AUTOMATIC_SAM_SELECTION_AMBIGUOUS = "automatic_sam_selection_ambiguous"
+AUTOMATIC_SAM_REVIEW_REQUIRED = "automatic_sam_review_required"
+AUTOMATIC_PLACEMENT_UNAVAILABLE = "automatic_placement_attestation_unavailable"
+AUTOMATIC_ADD_PARENT_UNAVAILABLE = "placement_attestation_unavailable_automatic"
+AUTOMATIC_RELATION_UNAVAILABLE = "automatic_relation_approval_unavailable"
+GLOBAL_STRUCTURE_CHECK_UNQUALIFIED = "global_structure_check_unqualified"
+MANDATORY_REQUIREMENT_VIOLATED = "mandatory_requirement_violated"
+PRESERVATION_CHECK_FAILED = "preservation_check_failed"
+
+# Safety-bound: a stored report larger than this cannot be ranked (it is excluded).
+_MAX_REPORT_BYTES: Final = 8 * 1024 * 1024
+
+
+class AutomaticReviewError(RuntimeError):
+    """An automatic exit was requested for a job or gate it cannot settle."""
+
+
+class GateOutcome(StrEnum):
+    PROCEED = "proceed"
+    UNVERIFIED_ELSE_TERMINAL = "unverified_else_terminal"
+    TERMINAL = "terminal"
+    HARD_REFUSAL = "hard_refusal"
+
+
+@dataclass(frozen=True, slots=True)
+class AutomaticGate:
+    """One former human exit and its single automatic disposition."""
+
+    gate_id: str
+    outcome: GateOutcome
+    description: str
+
+
+def _gates(*items: AutomaticGate) -> Mapping[str, AutomaticGate]:
+    table = {item.gate_id: item for item in items}
+    if len(table) != len(items):
+        raise ValueError("automatic gate identifiers must be unique")
+    return table
+
+
+# The allowlist invariant (PM rule 1). A job-exit site names its gate; an unknown gate is a
+# programming error, never an implicit human pause.
+AUTOMATIC_GATES: Final[Mapping[str, AutomaticGate]] = _gates(
+    AutomaticGate("G01", GateOutcome.TERMINAL, "planner stopped for review"),
+    AutomaticGate("G02", GateOutcome.TERMINAL, "ADD parent needs a human placement attestation"),
+    AutomaticGate("G03", GateOutcome.PROCEED, "plan review step; authorization is minted"),
+    AutomaticGate("G04", GateOutcome.TERMINAL, "planning outcome ambiguous"),
+    AutomaticGate("G05", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "background task failure"),
+    AutomaticGate("G06", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "cancellation cleanup failed"),
+    AutomaticGate("G07", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "candidate run raised"),
+    AutomaticGate("G08", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "restart after ambiguous work"),
+    AutomaticGate("G09", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "route authorization missing"),
+    AutomaticGate("G10", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "routes exhausted at start"),
+    AutomaticGate("G11", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "capability probe raised"),
+    AutomaticGate("G12", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "last route unsupported"),
+    AutomaticGate("G13", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "cleanup failed after attempt"),
+    AutomaticGate("G14", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "candidate outcome ambiguous"),
+    AutomaticGate("G15", GateOutcome.HARD_REFUSAL, "composite evidence not persisted"),
+    AutomaticGate("G16", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "relation envelope candidate"),
+    AutomaticGate("G17", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "final count not attested"),
+    AutomaticGate("G18", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "global structure not passed"),
+    AutomaticGate("G19", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "global evidence unbound"),
+    AutomaticGate("G20", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "global pass unqualified"),
+    AutomaticGate("G21", GateOutcome.HARD_REFUSAL, "composite evidence not provable"),
+    AutomaticGate("G22", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "candidate not auto-passable"),
+    AutomaticGate("G23", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "outcome not retry-safe"),
+    AutomaticGate("G24", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "empty reviewed mask no-op"),
+    AutomaticGate("G25", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "routes exhausted after gate"),
+    AutomaticGate("G26", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "legacy candidate review pause"),
+    AutomaticGate("G27", GateOutcome.PROCEED, "legacy resting plan or route authorization"),
+    AutomaticGate("G28", GateOutcome.TERMINAL, "protected evidence unattested"),
+    AutomaticGate("G29", GateOutcome.TERMINAL, "plural approval unavailable"),
+    AutomaticGate("G30", GateOutcome.TERMINAL, "SAM candidate selection not unique"),
+    AutomaticGate("G31", GateOutcome.TERMINAL, "placement authority unavailable"),
+    AutomaticGate("G32", GateOutcome.TERMINAL, "relation approval unavailable"),
+    AutomaticGate("G33", GateOutcome.PROCEED, "global regions approved by the registry recipe"),
+    AutomaticGate("G34", GateOutcome.HARD_REFUSAL, "permission, capability or rights refusal"),
+    AutomaticGate("G35", GateOutcome.TERMINAL, "automatic authorizer unavailable"),
+    AutomaticGate("G36", GateOutcome.TERMINAL, "automatic authorization could not be minted"),
+)
+
+
+class AutomaticRefusal(Exception):  # noqa: N818 - a disposition carrier, not a failure type
+    """The automatic authorizer refused a plan before any candidate existed.
+
+    ``gate_id`` selects the allowlist outcome (a terminal non-success or a hard refusal)
+    and ``reason_code`` is the precise, gate-specific job reason.
+    """
+
+    def __init__(self, gate_id: str, reason_code: str) -> None:
+        super().__init__(reason_code)
+        gate = AUTOMATIC_GATES.get(gate_id)
+        if gate is None or gate.outcome is GateOutcome.PROCEED:
+            raise ValueError("automatic refusal gate is invalid")
+        self.gate_id = gate_id
+        self.reason_code = reason_code
+
+
+@dataclass(frozen=True, slots=True)
+class AutomaticAuthorizationResult:
+    """The per-route authorizations one automatic mint registered, in route order."""
+
+    authorization_ids: tuple[str, ...]
+    service_ids: tuple[str, ...]
+    capability_ids: tuple[str, ...]
+    scope_expires_at: str
+
+    def __post_init__(self) -> None:
+        if (
+            not self.authorization_ids
+            or len(self.authorization_ids) != len(self.service_ids)
+            or len(self.authorization_ids) != len(self.capability_ids)
+        ):
+            raise ValueError("automatic authorization result is inconsistent")
+
+    def scope(self) -> dict[str, object]:
+        return {
+            "schema": AUTOMATIC_AUTHORIZATION_SCHEMA,
+            "authorized_by": AUTOMATIC_REVIEWER_ID,
+            "scope_expires_at": self.scope_expires_at,
+            "routes": [
+                {"authorization_id": a, "service_id": s, "capability_id": c}
+                for a, s, c in zip(
+                    self.authorization_ids, self.service_ids, self.capability_ids, strict=True
+                )
+            ],
+        }
+
+
+# Protocol-bound: the durable store's reason-code grammar.
+_REASON: Final = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
+# Protocol-bound fallback when a refusal code from a lower layer is not storable.
+_FALLBACK_REASON: Final = "candidate_outcome_not_retry_safe"
+
+
+def _reason(value: str) -> str:
+    if not isinstance(value, str) or not _REASON.fullmatch(value):
+        return _FALLBACK_REASON
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateRanking:
+    """The inputs that ordered one retained candidate (PM rule 4, decision 195)."""
+
+    ordinal: int
+    service_id: str
+    pipeline_status: str
+    requirements_total: int
+    requirements_satisfied: int
+    requirements_violated: int
+    requirements_unverifiable: int
+    preservation_failed: int
+    preservation_unverifiable: int
+    outside_support_change_ratio: float | None
+    candidate_sha256: str | None
+    result_artifact_id: str
+    result_sha256: str
+    violated_requirement_ids: tuple[str, ...]
+    failed_preservation_ids: tuple[str, ...]
+    verifier: Mapping[str, object] | None
+
+    @property
+    def satisfied_fraction(self) -> float:
+        if self.requirements_total == 0:
+            return 0.0
+        return self.requirements_satisfied / self.requirements_total
+
+    @property
+    def sort_key(self) -> tuple[int, float, float, int]:
+        # Rank 1: most satisfied mandatory checks (count, then fraction). Rank 2: smallest
+        # outside-support drift; an unmeasured drift ranks last. Tie-break: earliest ordinal.
+        drift = (
+            math.inf
+            if self.outside_support_change_ratio is None
+            else self.outside_support_change_ratio
+        )
+        return (-self.requirements_satisfied, -self.satisfied_fraction, drift, self.ordinal)
+
+    @property
+    def defect_reasons(self) -> tuple[str, ...]:
+        reasons: list[str] = []
+        if self.requirements_violated:
+            reasons.append(MANDATORY_REQUIREMENT_VIOLATED)
+        if self.preservation_failed:
+            reasons.append(PRESERVATION_CHECK_FAILED)
+        return tuple(reasons)
+
+    def record(self) -> dict[str, object]:
+        return {
+            "ordinal": self.ordinal,
+            "service_id": self.service_id,
+            "pipeline_status": self.pipeline_status,
+            "requirements_total": self.requirements_total,
+            "requirements_satisfied": self.requirements_satisfied,
+            "requirements_violated": self.requirements_violated,
+            "requirements_unverifiable": self.requirements_unverifiable,
+            "satisfied_fraction": self.satisfied_fraction,
+            "preservation_failed": self.preservation_failed,
+            "preservation_unverifiable": self.preservation_unverifiable,
+            "outside_support_change_ratio": self.outside_support_change_ratio,
+            "candidate_sha256": self.candidate_sha256,
+            "result_artifact_id": self.result_artifact_id,
+            "result_sha256": self.result_sha256,
+            "violated_requirement_ids": list(self.violated_requirement_ids),
+            "failed_preservation_ids": list(self.failed_preservation_ids),
+        }
+
+
+def _as_dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _ids(items: Iterable[object], status: str) -> tuple[str, ...]:
+    found: list[str] = []
+    for item in items:
+        entry = _as_dict(item)
+        if entry.get("status") == status:
+            identifier = entry.get("requirement_id", entry.get("preservation_id"))
+            if isinstance(identifier, str):
+                found.append(identifier)
+    return tuple(found)
+
+
+def _verifier_record(visual: dict[str, Any]) -> Mapping[str, object] | None:
+    """Record the planner-verifier relation (decision 196); None when it is not provable."""
+    from image_correction.verification_contracts import VerificationProvenance
+
+    raw = _as_dict(visual.get("provenance"))
+    if not raw:
+        return None
+    try:
+        provenance = VerificationProvenance.model_validate(raw)
+    except (ValueError, TypeError):
+        return None
+    return {
+        "independence_scope": provenance.independence_scope,
+        "relation": provenance.relation,
+        "trusted": provenance.is_trusted_verifier,
+        "independent_from_planner": provenance.is_independent_from_planner,
+        "evidence_source": provenance.evidence_source.value,
+        "verifier_provider_id": provenance.verifier_provider_id,
+        "verifier_model_id": provenance.verifier_model_id,
+        "planner_provider_id": provenance.planner_provider_id,
+        "planner_model_id": provenance.planner_model_id,
+    }
+
+
+def _delivered_hash(summary: dict[str, Any]) -> str | None:
+    composite = _as_dict(summary.get("composite"))
+    if composite:
+        digest = _as_dict(composite.get("provenance")).get("final_sha256")
+        return digest if isinstance(digest, str) else None
+    digest = _as_dict(summary.get("candidate")).get("sha256")
+    return digest if isinstance(digest, str) else None
+
+
+def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> CandidateRanking:
+    """Derive ranking inputs from the hash-bound stored report; raises on any mismatch."""
+    report = store.read_artifact(record.result_artifact_id)
+    if (
+        len(report) > _MAX_REPORT_BYTES
+        or hashlib.sha256(report).hexdigest() != record.result_sha256
+    ):
+        raise AutomaticReviewError("candidate report is not hash-bound")
+    try:
+        summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
+    except (JsonDepthError, ValueError) as error:
+        raise AutomaticReviewError("candidate report is not parseable") from error
+    if not isinstance(summary, dict) or summary.get("job_id") != record.job_id:
+        raise AutomaticReviewError("candidate report identity mismatch")
+    visual = _as_dict(summary.get("visual_report"))
+    payload = _as_dict(visual.get("payload"))
+    checks = [item for item in payload.get("checks", ()) if isinstance(item, dict)]
+    applicable = [item for item in checks if item.get("status") != "not_applicable"]
+    preservation = [
+        item for item in payload.get("preservation_checks", ()) if isinstance(item, dict)
+    ]
+    technical = _as_dict(summary.get("technical_report"))
+    metrics = _as_dict(technical.get("pixel_metrics"))
+    drift_value = metrics.get("outside_support_change_ratio")
+    drift = (
+        float(drift_value)
+        if isinstance(drift_value, (int, float))
+        and not isinstance(drift_value, bool)
+        and math.isfinite(drift_value)
+        else None
+    )
+    violated = _ids(applicable, "violated")
+    failed_preservation = _ids(preservation, "failed")
+    return CandidateRanking(
+        ordinal=record.ordinal,
+        service_id=record.service_id,
+        pipeline_status=record.pipeline_status,
+        requirements_total=len(applicable),
+        requirements_satisfied=sum(item.get("status") == "satisfied" for item in applicable),
+        requirements_violated=len(violated),
+        requirements_unverifiable=sum(item.get("status") == "unverifiable" for item in applicable),
+        preservation_failed=len(failed_preservation),
+        preservation_unverifiable=sum(
+            item.get("status") == "unverifiable" for item in preservation
+        ),
+        outside_support_change_ratio=drift,
+        candidate_sha256=_delivered_hash(summary),
+        result_artifact_id=record.result_artifact_id,
+        result_sha256=record.result_sha256,
+        violated_requirement_ids=violated,
+        failed_preservation_ids=failed_preservation,
+        verifier=_verifier_record(visual) if visual else None,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RankedPool:
+    ranked: tuple[CandidateRanking, ...]
+    excluded: tuple[tuple[int, str], ...]
+
+    @property
+    def best(self) -> CandidateRanking | None:
+        return self.ranked[0] if self.ranked else None
+
+
+def rank_candidates(
+    store: CorrectionJobStore,
+    job_id: str,
+    *,
+    integrity_check: Callable[[CandidateAttemptRecord], bool] | None = None,
+    exclude_ordinals: frozenset[int] = frozenset(),
+) -> RankedPool:
+    """Rank returnable candidates; technical failures and ineligible routes are excluded."""
+    ranked: list[CandidateRanking] = []
+    excluded: list[tuple[int, str]] = []
+    for record in store.candidates_for_job(job_id):
+        if record.ordinal in exclude_ordinals:
+            excluded.append((record.ordinal, "excluded_by_gate"))
+        elif not record.reviewable:
+            excluded.append((record.ordinal, "technical_failure_or_not_reviewable"))
+        elif not record.production_eligible or record.evaluation_only:
+            excluded.append((record.ordinal, "route_not_production_eligible"))
+        elif integrity_check is not None and not integrity_check(record):
+            excluded.append((record.ordinal, "durable_integrity_unproven"))
+        else:
+            try:
+                ranked.append(read_ranking(store, record))
+            except (AutomaticReviewError, CorrectionJobStoreError, OSError, ValueError, TypeError):
+                excluded.append((record.ordinal, "report_unverified"))
+    ranked.sort(key=lambda item: item.sort_key)
+    return RankedPool(tuple(ranked), tuple(sorted(excluded)))
+
+
+def _canonical(value: object) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+def write_disposition(
+    store: CorrectionJobStore,
+    job: DurableCorrectionJob,
+    *,
+    gate_id: str,
+    outcome: str,
+    pool: RankedPool | None,
+    delivered: CandidateRanking | None,
+    reason_codes: tuple[str, ...],
+    passed_automated_checks: bool,
+) -> None:
+    """Persist the R-075 false-pass record for a settled automatic job.
+
+    The terminal transition is already committed when this runs. A failure here cannot
+    change the outcome (an unverified or failed state is never a pass), so it is logged
+    with the class only and the settled job stands.
+    """
+    if passed_automated_checks and job.state is not CorrectionJobState.COMPLETED:
+        raise AutomaticReviewError("only a completed job can carry a pass")
+    record = {
+        "schema": AUTOMATIC_DISPOSITION_SCHEMA,
+        "job_id": job.job_id,
+        "review_mode": "automatic",
+        "gate_id": gate_id,
+        "outcome": outcome,
+        "terminal_state": job.state.value,
+        "passed_automated_checks": passed_automated_checks,
+        "job_reason_code": job.reason_code,
+        "reason_codes": list(reason_codes),
+        "candidate_index": job.candidate_index,
+        "delivered_candidate": None if delivered is None else delivered.record(),
+        "verifier_relation": None if delivered is None else delivered.verifier,
+        "ranking": [] if pool is None else [item.record() for item in pool.ranked],
+        "excluded": [] if pool is None else [list(item) for item in pool.excluded],
+        "defect_reasons": [] if delivered is None else list(delivered.defect_reasons),
+    }
+    try:
+        store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.AUTOMATIC_DISPOSITION,
+            AUTOMATIC_DISPOSITION_MEDIA_TYPE,
+            _canonical(record),
+        )
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError) as error:
+        _LOGGER.error(
+            "automatic_disposition_not_recorded",
+            extra={"exception_class": type(error).__name__, "gate_id": gate_id},
+        )
+
+
+def _unique(codes: Iterable[str]) -> tuple[str, ...]:
+    seen: dict[str, None] = {}
+    for code in codes:
+        seen.setdefault(_reason(code))
+    return tuple(seen)
+
+
+def settle_automatic_exit(
+    store: CorrectionJobStore,
+    job_id: str,
+    *,
+    gate_id: str,
+    reason_code: str,
+    extra_reasons: tuple[str, ...] = (),
+    integrity_check: Callable[[CandidateAttemptRecord], bool] | None = None,
+    exclude_ordinals: frozenset[int] = frozenset(),
+) -> DurableCorrectionJob:
+    """Settle one former human exit of an automatic job into exactly one allowed state."""
+    gate = AUTOMATIC_GATES.get(gate_id)
+    if gate is None or gate.outcome is GateOutcome.PROCEED:
+        raise AutomaticReviewError("automatic gate cannot settle a job")
+    current = store.get_job(job_id)
+    if current is None:
+        raise AutomaticReviewError("automatic job does not exist")
+    if current.candidate_review_mode != "automatic":
+        raise AutomaticReviewError("only an automatic job settles automatically")
+    if current.state.is_terminal:
+        return current
+    reason_code = _reason(reason_code)
+    reasons = _unique((reason_code, *extra_reasons))
+    pool: RankedPool | None = None
+    best: CandidateRanking | None = None
+    if gate.outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL:
+        pool = rank_candidates(
+            store, job_id, integrity_check=integrity_check, exclude_ordinals=exclude_ordinals
+        )
+        best = pool.best
+    if best is not None:
+        settled = store.transition(
+            job_id,
+            CorrectionJobState.COMPLETED_UNVERIFIED,
+            expected_etag=current.etag,
+            reason_code=reason_code,
+            candidate_index=best.ordinal,
+        )
+        # The unverifiable defects travel with the candidate, never as a pass.
+        reasons = _unique((*reasons, *best.defect_reasons))
+        outcome = "completed_unverified"
+    else:
+        settled = store.transition(
+            job_id,
+            CorrectionJobState.FAILED,
+            expected_etag=current.etag,
+            reason_code=reason_code,
+        )
+        outcome = "hard_refusal" if gate.outcome is GateOutcome.HARD_REFUSAL else "terminal"
+    if settled.state is CorrectionJobState.FAILED and outcome == "completed_unverified":
+        # The store converted the transition (revoked automatic-reference authority).
+        outcome, best = "terminal", None
+    write_disposition(
+        store,
+        settled,
+        gate_id=gate_id,
+        outcome=outcome,
+        pool=pool,
+        delivered=best if settled.state is CorrectionJobState.COMPLETED_UNVERIFIED else None,
+        reason_codes=reasons,
+        passed_automated_checks=False,
+    )
+    return settled
+
+
+def record_automatic_pass(
+    store: CorrectionJobStore,
+    job: DurableCorrectionJob,
+    *,
+    ordinal: int,
+    reason_codes: tuple[str, ...],
+) -> None:
+    """Record the false-pass fields for an automatically passed (COMPLETED) job."""
+    if job.state is not CorrectionJobState.COMPLETED:
+        return
+    pool = rank_candidates(store, job.job_id)
+    delivered = next((item for item in pool.ranked if item.ordinal == ordinal), None)
+    write_disposition(
+        store,
+        job,
+        gate_id="automatic_pass",
+        outcome="passed_automated_checks",
+        pool=pool,
+        delivered=delivered,
+        reason_codes=_unique(reason_codes),
+        passed_automated_checks=delivered is not None,
+    )
+
+
+__all__ = [
+    "AUTOMATIC_ADD_PARENT_UNAVAILABLE",
+    "AUTOMATIC_AUTHORIZATION_REFUSED",
+    "AUTOMATIC_AUTHORIZATION_SCHEMA",
+    "AUTOMATIC_AUTHORIZED",
+    "AUTOMATIC_AUTHORIZER_UNAVAILABLE",
+    "AUTOMATIC_DISPOSITION_MEDIA_TYPE",
+    "AUTOMATIC_DISPOSITION_SCHEMA",
+    "AUTOMATIC_GATES",
+    "AUTOMATIC_PLACEMENT_UNAVAILABLE",
+    "AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE",
+    "AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED",
+    "AUTOMATIC_RELATION_UNAVAILABLE",
+    "AUTOMATIC_REVIEWER_ID",
+    "AUTOMATIC_SAM_NO_CANDIDATES",
+    "AUTOMATIC_SAM_REVIEW_REQUIRED",
+    "AUTOMATIC_SAM_SELECTION_AMBIGUOUS",
+    "GLOBAL_STRUCTURE_CHECK_UNQUALIFIED",
+    "MANDATORY_REQUIREMENT_VIOLATED",
+    "PRESERVATION_CHECK_FAILED",
+    "AutomaticAuthorizationResult",
+    "AutomaticGate",
+    "AutomaticRefusal",
+    "AutomaticReviewError",
+    "CandidateRanking",
+    "GateOutcome",
+    "RankedPool",
+    "rank_candidates",
+    "read_ranking",
+    "record_automatic_pass",
+    "settle_automatic_exit",
+    "write_disposition",
+]

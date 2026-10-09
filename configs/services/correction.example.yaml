@@ -408,12 +408,19 @@ correction:
     recovery_policy: pause_incomplete
   review:
     placement_editor_seed: null
-    # User decision 114 / D6: a local override may set mode: automatic for this
-    # production-eligible deterministic_composite route. Completion additionally
-    # requires bound source/mask/raw/final artifacts, explicit zero-outside decoded
-    # verification, final-bound automated checks and persisted composite provenance.
-    # Missing evidence pauses with composite_evidence_unbound; qualification stays required.
-    mode: policy_selectable
+    # Fully automatic mode (R-070/R-071; decisions 199d, 202a): no job waits for a
+    # human. An unverifiable result ends completed_unverified with reasons, never
+    # as a pass; a gate without a candidate ends failed with a gate-specific reason.
+    # always_review and policy_selectable stay available as explicit overrides.
+    mode: automatic
+    # refuse: the runtime never attests that no protected regions exist, so the
+    # automatic mint fails closed (automatic_protected_evidence_unattested).
+    # deployment_attests_no_masks: the deployment owner asserts that this
+    # deployment has no protected-region masks to supply.
+    automatic_protected_evidence: refuse
+    # completed_unverified_only: global edits never auto-pass.
+    # structure_verified: needs a qualified, calibrated structural metric set.
+    automatic_global_pass: completed_unverified_only
   candidate_policy:
     mode: ordered
     ordered_service_ids:

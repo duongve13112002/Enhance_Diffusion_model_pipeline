@@ -1621,6 +1621,9 @@ def test_correction_profile_consumes_non_default_service_and_store_overrides(
     store["database_path"] = "./runs/test-correction/jobs.sqlite3"
     store["artifact_root"] = "./runs/test-correction/artifacts"
     review["mode"] = "always_review"
+    # The automatic_* keys are forbidden outside automatic mode (R3-AUTO-MODE).
+    review.pop("automatic_protected_evidence", None)
+    review.pop("automatic_global_pass", None)
     execution["max_concurrent_requests"] = 3
 
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)

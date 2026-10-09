@@ -4923,6 +4923,32 @@ class CorrectionReviewSettings(FrozenConfigModel):
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
     # selection to the chosen editor. Shipped correction profiles declare it.
     placement_editor_seed: StrictInt | None = Field(default=None, ge=0, le=MAX_SEED)
+    # R3-AUTO-MODE: both keys exist only in automatic mode and must then be explicit.
+    # ``refuse`` keeps the runtime from attesting protected-evidence completeness for a
+    # plan (PM rule 2); ``deployment_attests_no_masks`` is the deployment owner's own
+    # declaration that no protected masks exist, equal to what a reviewer attests today.
+    automatic_protected_evidence: Literal["refuse", "deployment_attests_no_masks"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # ``structure_verified`` lets a global edit auto-pass only when the structural check
+    # passes with a trusted verifier; ``completed_unverified_only`` never auto-passes it
+    # (PM rule 5: no calibrated structural metric set is qualified yet).
+    automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
+
+    @model_validator(mode="after")
+    def validate_automatic_keys(self) -> CorrectionReviewSettings:
+        automatic_keys = (self.automatic_protected_evidence, self.automatic_global_pass)
+        if self.mode == "automatic":
+            if any(value is None for value in automatic_keys):
+                raise ValueError(
+                    "automatic review requires automatic_protected_evidence and "
+                    "automatic_global_pass"
+                )
+        elif any(value is not None for value in automatic_keys):
+            raise ValueError("automatic_* review settings require review mode automatic")
+        return self
 
 
 class CorrectionCandidatePolicySettings(FrozenConfigModel):

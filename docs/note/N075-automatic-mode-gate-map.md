@@ -2,49 +2,74 @@
 
 ## Identification
 
-- Owner: R3-AUTO-MODE research
-- Created: 2026-10-09
-- Status: source inspection and decision mapping; no implementation or tests
-- Question: which production correction-job gates wait for human review or settle as review, and what automatic disposition does accepted user policy support?
+- Owner: R3-AUTO-MODE
+- Created: 2026-10-09; corrected 2026-10-09 (R3-AUTO-MODE a1: citations re-verified, omitted gates added, open questions closed)
+- Status: source inspection (pre-change line numbers, worktree at R3-AUTO-MODE start) plus the disposition implemented in `src/image_correction/automatic_review.py`. Verification status of the implementation: see [tasks/R3_AUTO_MODE_TASK.md](../../tasks/R3_AUTO_MODE_TASK.md).
+- Question: which production correction-job gates wait for a human or settle as review, and what automatic disposition applies?
 
 ## Purpose and sources
 
-Supports requirements R-071–R-075, R-160 and R-163 and decisions 148, 153b, 180a, 191d, 192, 195, 199d and 202a/202d. Scope is production correction-job planning, support assembly, candidate coordination and final result gating. Evaluation/replay-only reviewer machinery is excluded unless it controls a production job.
+Supports R-070 to R-075, R-160, R-163 and decisions 148, 153b, 180a, 190a, 191d, 192, 195, 196, 199d, 202a, 202d. Scope: production planning, support assembly, candidate coordination and final gating. Evaluation and replay reviewer machinery is excluded unless it controls a production job.
 
-Evidence tags apply to every table cell: **[CI]** source/code inspection, **[DOC]** supplied requirement/spec/decision documentation, **[ASM]** assumption or unresolved policy. Line numbers are from this worktree at inspection and must be rechecked before implementation.
+Evidence tags: **[CI]** code inspection, **[DOC]** requirement or decision text. Line numbers are pre-change. The implemented, authoritative inventory (G01-G36 plus out-of-allowlist H01-H04, with test names) is the gate table in the task file; the allowlist is `AUTOMATIC_GATES` in `automatic_review.py`.
 
-Inspected `.tmp/pm-input/REQUIREMENTS.md` rows R-071–R-075 and R-160/R-163; `.tmp/pm-input/DECISIONS_INDEX-main.md` rows 148, 153, 180, 190–202; `.tmp/pm-input/auto-mode-spec-gemini-20261008.md`; `.tmp/pm-input/REQUIREMENTS_GAP_AUDIT_2026-10-09.md`; and source links below. The supplied spec maps placement and global gates only (G-04). Unspecified outcomes are not treated as approved policy.
+## Correction record
 
-## Gate map
+An independent review (`.tmp/pm-input/n075-review-gemini-20261009.md`, PM-triaged) found the first version wrong in four citations and silent on more than 20 human exits. Corrections:
 
-| Gate id | File:line | Current trigger and outcome | Governing decision(s) | Proposed automatic-mode outcome | Evidence to record | Test that would prove it |
-|---|---|---|---|---|---|---|
-| G01 Plan review | [CI] `correction_runtime.py:680,789`; `correction_jobs.py:626` | [CI] New plan enters `AWAITING_PLAN_REVIEW`; execution requires that state. | [DOC] 190a, 191d, 192, 199d, 202a; R-071/R-072. | [DOC] Auto-approve only valid plan bound to canonical plan/source/config hashes and an explicit allowlist; otherwise end `completed_unverified`, no wait. Exact allowlist [ASM] undecided. | [CI] Plan/source/config/policy digests, validation findings, mode, reason and disposition. | [ASM] Valid allowlisted plan advances with unchanged bindings; each mutated binding or disallowed condition prevents dispatch and ends unverified. |
-| G02 Placement authority / ADD | [CI] `support_assembly.py:692-728`; `audit_service.py:446-463,550`; `auto_reference_synthesis.py:739` | [CI] Missing/stale placement evidence fails support; `review_required` synthesis produces proposal-only data and requires F4 attestation. | [DOC] 148, 180a, 194c, 202d; R-073/R-163. | [DOC] ADD without qualified automatic count verifier returns best candidate `completed_unverified`; later HTML user verification. Never auto-mint placement authority. | [CI] ADD/placement IDs, source/plan hashes, proposal and authority state, count-verifier identity/qualification, candidate hash and reason (`add_count_unverified`, proposed). | [ASM] Absent/fabricated F4 authority cannot dispatch; result preserves best candidate as unverified. Existing-object scope remains distinct. |
-| G03 Plural/all-instance approval | [CI] `support_assembly.py:778-782,839-860,897-900` | [CI] Requires exact frozen-preview-bound approval of full candidate set; missing, stale or mismatched approval returns review. | [DOC] 186, 191d, 192; R-074. No explicit decision authorizes automatic plural approval [ASM]. | [ASM] Conservative `completed_unverified` (`plural_approval_required`); do not enlarge approved target set. | [CI] Frozen SAM response hash, exact candidate IDs, region/selection, approval identity/digest or missing reason, final candidate hash. | [ASM] Missing/stale/partial/extra approvals each terminate unverified without widening selection. |
-| G04 Route authorization | [CI] `candidate_coordinator.py:438-454,901-927` | [CI] Missing, expired or capability-mismatched grant enters `AWAITING_ROUTE_AUTHORIZATION`; dispatch revalidates exact current route grant. | [DOC] 190a/191d, 192, 199d; automatic grant creation undecided [ASM]. | [ASM] Conservative `completed_unverified` (`route_authorization_required`); never synthesize grant. Exact route/capability/expiry checks stay hard boundaries. | [CI] Route/service/capability, authorization ID/expiry, current candidate/plan hashes and refusal code. | [ASM] Missing/expired/wrong-capability/stale grants cannot dispatch and end unverified; valid exact grant dispatches. |
-| G05 SAM ambiguity/review | [CI] `sam3_adapter.py:492-495`; `support_assembly.py:864-867,972-1018` | [CI] Truncation/multiple detections mark review; no candidates or unresolved candidate/placement mask returns support review. | [DOC] 192, 199d; R-074. Automatic SAM selection policy undecided [ASM]. | [ASM] Conservative `completed_unverified` with precise SAM reason; do not select ambiguous mask or infer missing-object host. | [CI] Query/region, frozen response digest, truncation/count/status, candidate IDs/scores, selected mask digest, reason. | [ASM] Truncation, ambiguous one-selection, no candidate, empty host intersection and insufficient contact never auto-pass. |
-| G06 Protected-evidence attestation | [CI] `support_assembly.py:653-655,768-776`; `candidate_coordinator.py:844-871` | [CI] Incomplete/invalid protected evidence returns review; candidate acceptance cannot waive artifact integrity/preservation checks. | [DOC] 192, 199d; R-074; automated replacement of human attestation undecided [ASM]. | [ASM] Incomplete semantic evidence => unverified; pixel-integrity or permission invariant failure => hard refusal. Reviewer cannot waive integrity. | [CI] Protected evidence/mask hashes and completeness; source/raw/final hashes; decoded pixel mismatch; reason. | [ASM] Missing/stale evidence gives unverified; pixel-integrity tampering refuses and candidate review cannot accept it. |
-| G07 Relation envelope / relation candidate | [CI] `support_assembly.py:1053-1080,1112-1137,1296-1334`; `candidate_coordinator.py:716-723,819-849` | [CI] Envelope needs frozen preview, reviewer approval, identity/binding/geometry checks; relation candidate awaits pose/footprint reviewer attestations. Unsupported combinations refuse. | [DOC] 191d, 192, 199d; R-074. Auto-approval undecided [ASM]. | [ASM] Conservative `completed_unverified` with relation-specific reason; unsupported semantics remain hard refusal. | [CI] Relation/edit/participant IDs, preview/envelope digests, area/exclusions, certifier, candidate hash, geometry result/reason. | [ASM] Missing/invalid/mismatched attestation cannot auto-accept; out-of-bound or exclusion-overlap envelope refuses. |
-| G08 Global edit evidence and structural constraint | [CI] `support_assembly.py:692-694`; `candidate_coordinator.py:716-746`; `result_gate.py:132-223` | [CI] Missing global evidence returns review; automatic candidate path requires automated pass and production-eligible non-evaluation route. | [DOC] 153b, 195, 198b, 199d, 202a; R-028/R-074. | [DOC] Auto-pass only with hash-bound global scope, verifier target confirmation and structural metrics showing no lost/added object; color metrics exempt. Otherwise unverified. Permission ceiling remains hard refusal. | [CI] Global approval/plan/source hashes; verifier identity/target verdict; structural metric values, thresholds/version; color exemption; candidate hash/reason. | [ASM] Target+structure pass auto-approves; structure failure or verifier uncertainty returns unverified; absent permission refuses before dispatch. |
-| G09 Candidate review / final acceptance | [CI] `candidate_coordinator.py:708-757,800-889`; `result_gate.py:120-223` | [CI] Reviewable candidate enters `AWAITING_CANDIDATE_REVIEW`; ordinary auto path accepts only automated-pass eligible production candidates. Technical/visual uncertainty, missing report or untrusted verifier yields review. | [DOC] 192, 195, 199d, 202a; R-072/R-075. | [DOC] Bounded automatic verification; auto-approve only validated pass allowlist; after retries return best candidate `completed_unverified`, never wait. | [CI] Attempt/candidate hashes, verifier model/provider relation, technical/visual reports and provenance, retries, disposition reasons. | [ASM] Pass accepts; exhausted retries return best candidate unverified; no terminal automatic job remains in awaiting-review state. |
-| G10 Reference authority / rights | [CI] `support_assembly.py:1445-1529`; `auto_reference_access.py:64,284`; `auto_reference_execution.py:72-115` | [CI] Missing/ambiguous/rights-review/conflicting or byte/hash/assignment-mismatched evidence returns support review; automatic reference access rechecks parent-bound authority and identity. | [DOC] 190c, 192, 199d; uncertain-reference policy undecided [ASM]. | [ASM] Uncertain reviewable evidence => `completed_unverified`; missing/revoked/invalid rights or identity => hard refusal. | [CI] Bundle/reference hashes, role/assignment, rights/revocation/expiry, parent-child/job/service/capability binding, refusal code. | [ASM] Ambiguous/rights-review evidence ends unverified; revoked/mismatched/hash-invalid reference refuses dispatch; valid frozen authority remains exact. |
+| First-version gate | Defect | Corrected citation and content |
+|---|---|---|
+| G01 plan review | `correction_runtime.py:680,789` and `correction_jobs.py:626` are the reviewed-fork import and `create_job` checks, not the production path | Planning ends in `AWAITING_PLAN_REVIEW` at `correction_runtime.py:1181-1210` (`reviewed_replay_required`); execution requires it at `:1202-1206`. Implemented as G03 (mint) |
+| G06 protected evidence | `candidate_coordinator.py:844-871` holds relation attestation, composite evidence and final count, not protected evidence | `protected_evidence_incomplete` is `support_assembly.py:653-655` and `:674-675`; attestation only through `correction_review_operator.py:523-555`. Implemented as G28. The coordinator lines are G16, G17, G21 |
+| G08 global structure | `candidate_coordinator.py:716-746` and `result_gate.py:132-223` hold relation, ADD-count and generic gate logic, not structural metrics | The global path is `support_assembly.py:692-694` (`global_evidence_missing`) plus the structural inventory of R3-SEMANTIC-DEFAULT; the coordinator rule is G18-G20. `result_gate.py` is mode-free |
+| G10 reference authority | `auto_reference_access.py:64,284` are a dataclass field and an argument | The gates are `support_assembly.py:1445-1529` and `auto_reference_execution.py:70-115`. Unchanged hard refusals (G34) |
 
-## Open questions
+## Gate map (first-version rows, re-mapped)
 
-No user decision specifies the automatic outcomes below. Conservative disposition is `completed_unverified`; permission, authorization, unsupported-capability and pixel-integrity violations remain hard refusals.
+| N075 gate | Pre-change location [CI] | Implemented gate and disposition |
+|---|---|---|
+| G01 plan review | `correction_runtime.py:1181-1210` | G03: the runtime mints a bounded per-job authorization (same validated record and store path as a human grant, actor `automatic-mode`) and proceeds. Never covers anything an operator cannot grant |
+| G02 placement / ADD | `support_assembly.py:692-728`; `audit_service.py:446-463,550`; `auto_reference_synthesis.py:739` | G02 (ADD parent) and G31 (placement region): terminal `FAILED`, no publication. Only a human-attested placement child reaches `completed_unverified` (G17). [DOC] 148, 202d |
+| G03 plural approval | `support_assembly.py:778-782,839-860,897-900` | G29: `FAILED` `automatic_plural_approval_unavailable` (plural approval is an attestation, never minted) |
+| G04 route authorization | `candidate_coordinator.py:438-454,901-927` | G09: `completed_unverified` with the best candidate, else `FAILED`; grants are minted only through G03 and never extended |
+| G05 SAM review | `sam3_adapter.py:492-495`; `support_assembly.py:864-867,972-1018` | G30: proceed only for exactly one trusted candidate per ONE/ROI region; every other SAM result is a pre-candidate `FAILED` with a SAM reason code |
+| G06 protected evidence | see correction | G28: `FAILED` unless the deployment declares `automatic_protected_evidence: deployment_attests_no_masks` |
+| G07 relation | `support_assembly.py:1053-1137,1296-1334`; `candidate_coordinator.py:716-723,819-849` | G32 (pre-candidate, `FAILED`) and G16 (relation candidate, `completed_unverified`) |
+| G08 global edit | see correction | G33 (registry recipe approval proceeds; permission refusal stays hard G34) and G18-G20: automatic pass only with verifier target confirmation, a durable structural pass and `automatic_global_pass: structure_verified`; otherwise `completed_unverified` |
+| G09 candidate review | `candidate_coordinator.py:708-757,800-889`; `result_gate.py:120-223` | G22-G25: a not-completed reviewable result advances to the next configured route, everything else exits with the ranked best candidate as `completed_unverified`; `AWAITING_CANDIDATE_REVIEW` is closed for automatic jobs |
+| G10 reference authority | see correction | G34: unchanged hard refusals |
 
-1. What exact plan fields and semantic conditions make the hash-bound plan allowlist?
-2. May automatic mode mint/select route authorization, or does a missing grant end unverified?
-3. Is any qualified automatic policy allowed for plural/all-instance selection?
-4. Can SAM ambiguity be resolved automatically, and with which bounded selection evidence?
-5. Which protected-evidence gaps are unverifiable versus hard integrity failures?
-6. May relation envelopes/candidates be approved automatically when geometry checks pass, or are human attestations invariant?
-7. Which structural metrics/thresholds satisfy 153b's no-lost/no-added-object global condition?
-8. Which reference-authority conditions are unverified versus hard refusal, beyond existing rights/revocation/expiry/hash checks?
-9. What stable reason codes and terminal result schema represent `completed_unverified`, including best-candidate preservation?
-10. What bounded retry and ranking rule chooses the best candidate after inconclusive verification?
+## Gates the first version omitted
 
-## Validation required
+| Pre-change location [CI] | Trigger | Implemented gate |
+|---|---|---|
+| `correction_runtime.py:1159` | planner `NEEDS_REVIEW` (`planning_requires_review`) | G01 `FAILED` |
+| `correction_runtime.py:1286,1308` | candidate run cancelled or raised | G07 |
+| `correction_runtime.py:1418` | cancellation cleanup failed | G06 |
+| `correction_runtime.py:1442` | background task failure | G05 |
+| `correction_runtime.py:1476`; `correction_jobs.py:2927-2936` | planning ambiguity, restart after ambiguous work | G04, G08 (never retried) |
+| `candidate_coordinator.py:413`, `:776` | routes exhausted before and after a gate rejection | G10, G25 |
+| `candidate_coordinator.py:728-734`, `:865-872` | ADD final count required | G17 |
+| `candidate_coordinator.py:761-766` | verified empty-mask no-op | G24 |
+| `candidate_coordinator.py:882`, `:888` | review of a non-production route or a placement child | G26 (unreachable for automatic jobs) |
+| `correction_jobs.py:800-833`, `:1040`, `:1088-1121` | placement decision, parent state, completion proof | G02, G17 (substrate unchanged; automatic never records a decision) |
+| `support_assembly.py:653,732,740` | stale support evidence, SAM provenance, undefined selection | G30, G34 |
+| `support_assembly.py:768,786-830` | host contact, SAM error, timeout, deadline | G30, G31 |
+| `support_assembly.py:921-950` | plural interaction envelope | G29, G32 |
+| `result_gate.py:128-133,138` | technical evidence unresolved, visual verification missing | G22 (candidate returned unverified) |
+| `candidate_coordinator.py` cleanup, probe and unsupported branches | cleanup failed, capability probe raised, last route unsupported | G11-G13, G23 |
 
-No tests were run. The implementation task needs focused state-transition and refusal tests for every row, proof that automatic terminal paths never await a reviewer, and regression proof for hard permission, authorization, unsupported-capability and pixel-integrity boundaries. The false-pass target remains separate: report the one-sided 95% Clopper-Pearson upper bound on the accepted pass population; the user selected 60 R3-E2E prompts. Source inspection cannot establish qualification.
+## Closed questions
+
+1. Plan allowlist: the mint binds job, plan, source and config hashes and only the configured ordered production-eligible routes; the job deadline caps it.
+2. Route authorization: minted by the runtime (decision 214, D-A1), never extended beyond what an operator could grant. Pre-candidate gates end `FAILED` with a gate-specific reason (decision 214, D-A2).
+3. Plural selection: refused; SAM selection is automatic only for exactly one candidate.
+4. Protected-evidence gaps: unattested evidence is a pre-candidate `FAILED` unless the deployment declares the no-mask attestation (open user decision Q1 in the task file).
+5. Relation envelopes and candidates: never approved automatically.
+6. Structural thresholds for 153b: no calibrated metric set exists, so the default is `completed_unverified_only`.
+7. Result schema: `completed_unverified` plus the `AUTOMATIC_DISPOSITION` artifact (reason, ranking inputs, verifier relation, false-pass fields).
+8. Retry and ranking: bounded by the configured route order and `max_edit_rounds`; ranking is mandatory-check count, then fraction, then outside-support drift, then earliest ordinal.
+
+## Validation
+
+Source inspection cannot establish qualification. The false-pass target remains separate: report the one-sided 95% Clopper-Pearson upper bound on the accepted pass population over the 60 selected R3-E2E prompts. Tracked tests: `tests/unit/test_automatic_*.py`.

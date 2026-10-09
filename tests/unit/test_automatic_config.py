@@ -1,0 +1,158 @@
+"""R3-AUTO-MODE configuration: committed profiles, explicit keys, overrides and refusals.
+
+Requirements: R-070 (switched by validated config), R-071/R-160 (decisions 199d, 202a:
+automatic is the committed default and the key is explicit in every profile that declares
+a review block).
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from image_correction.candidate_coordinator import candidate_settings_from_runtime
+from image_correction.config import RuntimeSettings, load_runtime_settings
+
+ROOT = Path(__file__).resolve().parents[2]
+# Committed profiles that run fully automatic by default (R-071).
+AUTOMATIC_PROFILES = (
+    "configs/dev.yaml",
+    "configs/linux-h200.yaml",
+    "configs/services/correction.example.yaml",
+    "configs/r1-gemini-planner-e2e.example.yaml",
+    "configs/r1-white-mug-e2e.example.yaml",
+)
+# Declared review blocks that stay non-automatic, each for a documented reason: the
+# automatic guard refuses their non-production routes (evaluation and external runtimes).
+NON_AUTOMATIC_PROFILES = {
+    "configs/external-vllm-omni-flux2-klein.example.yaml": "policy_selectable",
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "policy_selectable",
+    "configs/r1-c06-three-route-evaluation.example.yaml": "always_review",
+    "configs/r1-private-flux-evaluation.example.yaml": "policy_selectable",
+}
+
+
+def _payload(path: str = "configs/dev.yaml") -> dict[str, Any]:
+    return load_runtime_settings(path, ROOT).settings.model_dump(mode="python")
+
+
+@pytest.mark.parametrize("path", AUTOMATIC_PROFILES)
+def test_committed_profiles_default_to_automatic_with_explicit_keys(path: str) -> None:
+    raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    review = raw["correction"]["review"]
+    assert review["mode"] == "automatic"
+    assert review["automatic_protected_evidence"] == "refuse"
+    assert review["automatic_global_pass"] == "completed_unverified_only"
+    resolved = load_runtime_settings(path, ROOT)
+    candidate = candidate_settings_from_runtime(resolved)
+    assert candidate.review_mode.value == "automatic"
+    assert candidate.automatic_global_pass == "completed_unverified_only"
+
+
+@pytest.mark.parametrize("path", sorted(NON_AUTOMATIC_PROFILES))
+def test_profiles_with_non_production_routes_keep_their_documented_review_mode(
+    path: str,
+) -> None:
+    raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    review = raw["correction"]["review"]
+    assert review["mode"] == NON_AUTOMATIC_PROFILES[path]
+    assert "automatic_protected_evidence" not in review
+    assert "automatic_global_pass" not in review
+    resolved = load_runtime_settings(path, ROOT)
+    assert candidate_settings_from_runtime(resolved).automatic_global_pass is None
+
+
+def test_every_committed_profile_declaring_automatic_names_both_keys() -> None:
+    """The key is explicit in every profile: nothing relies on a hidden source default."""
+
+    declared = []
+    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        review = (raw.get("correction") or {}).get("review") if isinstance(raw, dict) else None
+        if not isinstance(review, dict):
+            continue
+        if review.get("mode") == "automatic":
+            declared.append(path.relative_to(ROOT).as_posix())
+            assert {"automatic_protected_evidence", "automatic_global_pass"} <= set(review)
+    assert declared == sorted(AUTOMATIC_PROFILES)
+
+
+@pytest.mark.parametrize("evidence", ["refuse", "deployment_attests_no_masks"])
+@pytest.mark.parametrize("global_pass", ["completed_unverified_only", "structure_verified"])
+def test_every_valid_value_loads_and_reaches_the_coordinator_settings(
+    evidence: str, global_pass: str
+) -> None:
+    payload = _payload()
+    review = payload["correction"]["review"]
+    review["automatic_protected_evidence"] = evidence
+    review["automatic_global_pass"] = global_pass
+    resolved = replace(
+        load_runtime_settings("configs/dev.yaml", ROOT),
+        settings=RuntimeSettings.model_validate(payload),
+    )
+    assert resolved.settings.correction is not None
+    assert resolved.settings.correction.review.automatic_protected_evidence == evidence
+    assert candidate_settings_from_runtime(resolved).automatic_global_pass == global_pass
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"automatic_protected_evidence": None}, "requires automatic_protected_evidence"),
+        ({"automatic_global_pass": None}, "requires automatic_protected_evidence"),
+        ({"automatic_protected_evidence": "attest"}, "automatic_protected_evidence"),
+        ({"automatic_global_pass": "always"}, "automatic_global_pass"),
+        ({"automatic_global_pass": ""}, "automatic_global_pass"),
+        ({"automatic_protected_evidence": True}, "automatic_protected_evidence"),
+        ({"unknown_automatic_key": "x"}, "unknown_automatic_key"),
+    ],
+)
+def test_invalid_or_missing_automatic_keys_are_refused(
+    changes: dict[str, Any], message: str
+) -> None:
+    payload = _payload()
+    payload["correction"]["review"].update(changes)
+    with pytest.raises(ValueError, match=message):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("mode", ["always_review", "policy_selectable"])
+def test_automatic_keys_are_refused_outside_automatic_mode(mode: str) -> None:
+    payload = _payload()
+    payload["correction"]["review"]["mode"] = mode
+    with pytest.raises(ValueError, match="require review mode automatic"):
+        RuntimeSettings.model_validate(payload)
+    payload["correction"]["review"].pop("automatic_protected_evidence")
+    payload["correction"]["review"].pop("automatic_global_pass")
+    loaded = RuntimeSettings.model_validate(payload)
+    assert loaded.correction is not None and loaded.correction.review.mode == mode
+
+
+def test_overriding_the_default_to_a_human_mode_is_possible_per_profile() -> None:
+    """always_review and policy_selectable stay available as explicit overrides."""
+
+    for mode in ("always_review", "policy_selectable"):
+        payload = copy.deepcopy(_payload())
+        review = payload["correction"]["review"]
+        review["mode"] = mode
+        del review["automatic_protected_evidence"], review["automatic_global_pass"]
+        resolved = replace(
+            load_runtime_settings("configs/dev.yaml", ROOT),
+            settings=RuntimeSettings.model_validate(payload),
+        )
+        assert candidate_settings_from_runtime(resolved).review_mode.value == mode
+        assert candidate_settings_from_runtime(resolved).automatic_global_pass is None
+
+
+def test_automatic_mode_still_refuses_a_non_production_route() -> None:
+    payload = _payload()
+    payload["editor"]["services"]["sdxl-images-edit"].update(
+        production_eligible=False, evaluation_only=True
+    )
+    with pytest.raises(ValueError, match="automatic review cannot use non-production"):
+        RuntimeSettings.model_validate(payload)

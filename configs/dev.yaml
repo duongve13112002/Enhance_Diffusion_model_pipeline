@@ -1677,7 +1677,10 @@ correction:
     recovery_policy: pause_incomplete
   review:
     placement_editor_seed: null
-    mode: policy_selectable
+    # Fully automatic mode (R-070/R-071); see configs/services/correction.example.yaml.
+    mode: automatic
+    automatic_protected_evidence: refuse
+    automatic_global_pass: completed_unverified_only
   candidate_policy:
     mode: ordered
     ordered_service_ids: [qwen-image-images-edit, flux2-klein-images-edit, sdxl-images-edit]

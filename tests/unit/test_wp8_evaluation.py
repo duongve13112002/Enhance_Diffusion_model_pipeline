@@ -195,6 +195,11 @@ def single_route(
     }
     correction = raw["correction"]
     correction["candidate_policy"] = {"mode": "single", "ordered_service_ids": [route_id]}
+    # WP8 keeps candidate review human (R3-AUTO-MODE: dev.yaml itself is automatic).
+    review = correction["review"]
+    review["mode"] = "policy_selectable"
+    review.pop("automatic_protected_evidence", None)
+    review.pop("automatic_global_pass", None)
     for field in ("technical_verification", "preservation"):
         correction[field] = {route_id: correction[field][route_id]}
     if qwen:
@@ -1162,7 +1167,11 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
     ("mutate", "message"),
     [
         (
-            lambda raw: raw["correction"]["review"].update(mode="automatic"),
+            lambda raw: raw["correction"]["review"].update(
+                mode="automatic",
+                automatic_protected_evidence="refuse",
+                automatic_global_pass="completed_unverified_only",
+            ),
             "automatic candidate acceptance",
         ),
         (

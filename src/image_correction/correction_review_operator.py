@@ -15,6 +15,8 @@ Two trusted operator actions live here:
 from __future__ import annotations
 
 import hashlib
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Self, cast
@@ -37,6 +39,19 @@ from image_correction.audit_plan import (
     RegionSelection,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.automatic_review import (
+    AUTOMATIC_AUTHORIZATION_REFUSED,
+    AUTOMATIC_PLACEMENT_UNAVAILABLE,
+    AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE,
+    AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED,
+    AUTOMATIC_RELATION_UNAVAILABLE,
+    AUTOMATIC_REVIEWER_ID,
+    AUTOMATIC_SAM_NO_CANDIDATES,
+    AUTOMATIC_SAM_REVIEW_REQUIRED,
+    AUTOMATIC_SAM_SELECTION_AMBIGUOUS,
+    AutomaticAuthorizationResult,
+    AutomaticRefusal,
+)
 from image_correction.config import (
     ResolvedRuntimeSettings,
     SegmentationSettings,
@@ -99,6 +114,7 @@ from image_correction.requirement_reconciliation import (
     reconcile_audit_plan,
 )
 from image_correction.reviewed_authorizations import (
+    ReviewedAuthorizationError,
     ReviewedExecutionAuthorization,
     runtime_config_sha256,
 )
@@ -144,6 +160,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.support_preview import (
     PREVIEW_MEDIA_TYPE,
+    FrozenSupportPreview,
     PluralCandidateApproval,
     PreviewModel,
     RelationEnvelopeApproval,
@@ -166,6 +183,9 @@ _PACKET_DIRECTORIES = frozenset({"runs"})
 # Protocol-bound: the runtime's reason when a parent's own planning stopped for review.
 _PARENT_NEEDS_REVIEW_REASON = "planning_requires_review"
 _PLACEMENT_OPERATOR_KEY = object()
+# Safety-bound: only ``register_automatic_plan`` holds this key, so no caller-supplied
+# review can claim the automatic reviewer identity or pick a route outside the cursor.
+_AUTOMATIC_OPERATOR_KEY = object()
 
 
 class SupportPreviewRequestFile(PreviewModel):
@@ -209,8 +229,13 @@ def preview_reviewed_support(
     *,
     evaluated_at: datetime,
     sam_executor: SamSupportExecutor,
+    report_path: bool = True,
 ) -> dict[str, object]:
-    """Preview a durable reviewable plan without changing its ETag or granting authority."""
+    """Preview a durable reviewable plan without changing its ETag or granting authority.
+
+    ``report_path`` adds the project-relative artifact path for the operator file; the
+    automatic mint reads the artifact by id and does not need it.
+    """
     resolved = composition.resolved
     if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
         raise OperatorReviewError("support preview configuration is unavailable")
@@ -334,21 +359,34 @@ def preview_reviewed_support(
         record, created = store.add_artifact(
             packet.job_id, CorrectionArtifactKind.SUPPORT_PREVIEW, PREVIEW_MEDIA_TYPE, payload
         )
-    return {
+    result: dict[str, object] = {
         "status": "previewed",
         "job_id": packet.job_id,
         "created": created,
         "preview_artifact_id": record.artifact_id,
         "preview_sha256": record.sha256,
-        "preview_path": store.artifact_path(record.artifact_id)
-        .relative_to(resolved.project_paths.root)
-        .as_posix(),
-        "editor_invoked": False,
     }
+    if report_path:
+        result["preview_path"] = (
+            store.artifact_path(record.artifact_id)
+            .relative_to(resolved.project_paths.root)
+            .as_posix()
+        )
+    result["editor_invoked"] = False
+    return result
 
 
 class OperatorReviewError(RuntimeError):
     """The proposed review does not bind to the current durable evidence."""
+
+
+class OperatorSupportRefusal(OperatorReviewError):  # noqa: N818 - keeps the review-error family
+    """Support assembly refused the reviewed plan; carries the precise status and reason."""
+
+    def __init__(self, status: SupportStatus, reason: str) -> None:
+        super().__init__(f"reviewed support is not executable: {reason}")
+        self.status = status
+        self.reason = reason
 
 
 class _OperatorFileModel(BaseModel):
@@ -971,6 +1009,8 @@ def register_human_reviewed_plan(
     *,
     evaluated_at: datetime,
     _placement_key: object = None,
+    _automatic_key: object = None,
+    _route_index: int | None = None,
 ) -> tuple[str, bool]:
     """Rebuild the frozen plan from the durable job and register one exact route."""
 
@@ -978,6 +1018,11 @@ def register_human_reviewed_plan(
         raise TypeError("correction composition is invalid")
     if not isinstance(decision, HumanPlanReview):
         raise TypeError("human plan decision is invalid")
+    automatic = _automatic_key is _AUTOMATIC_OPERATOR_KEY
+    if (decision.reviewer_id == AUTOMATIC_REVIEWER_ID) != automatic or (
+        _route_index is not None and not automatic
+    ):
+        raise OperatorReviewError("the automatic reviewer identity is reserved for automatic mode")
     placement = composition.runtime.store.placement_for_child(decision.job_id)
     if placement is not None and _placement_key is not _PLACEMENT_OPERATOR_KEY:
         raise OperatorReviewError("placement decisions accept only the frozen proposal")
@@ -1015,7 +1060,7 @@ def register_human_reviewed_plan(
         resolved,
         service_id=decision.service_id,
         capability_id=decision.capability_id,
-        candidate_index=job.candidate_index,
+        candidate_index=job.candidate_index if _route_index is None else _route_index,
     )
 
     assets = composition.runtime.load_request_assets(
@@ -1145,7 +1190,7 @@ def register_human_reviewed_plan(
         ),
     )
     if support_problem is not None:
-        raise OperatorReviewError(f"reviewed support is not executable: {support_problem.reason}")
+        raise OperatorSupportRefusal(support_problem.status, support_problem.reason)
     if evidence.preview_artifact_id is not None:
         assembled = assemble_correction_pipeline_input(
             support,
@@ -1160,8 +1205,8 @@ def register_human_reviewed_plan(
             ),
         )
         if assembled.support_status is not SupportStatus.READY:
-            raise OperatorReviewError(
-                f"reviewed support is not executable: {assembled.support_reason_code}"
+            raise OperatorSupportRefusal(
+                assembled.support_status, assembled.support_reason_code or "support_not_ready"
             )
     applied = {
         item.record_id: {
@@ -1203,6 +1248,270 @@ def register_human_reviewed_plan(
     )
     registered = cast(CorrectionAuthorizationRecord, raw_registered)
     return registered.authorization_id, created
+
+
+_SAFE_REASON = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
+# Protocol-bound mapping from a support-assembly NEEDS_REVIEW reason to the gate that owns
+# its automatic disposition; any other reason is a generic terminal refusal.
+_SUPPORT_GATES: dict[str, tuple[str, str]] = {
+    "protected_evidence_incomplete": ("G28", AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED),
+    "placement_evidence_missing": ("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE),
+    "placement_authority_stale": ("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE),
+}
+
+
+def _automatic_refusal(error: OperatorSupportRefusal) -> AutomaticRefusal:
+    """Map a support refusal to its allowlist gate: hard refusals keep their own code."""
+    if error.status is SupportStatus.UNSUPPORTED:
+        return AutomaticRefusal("G34", error.reason)
+    mapped = _SUPPORT_GATES.get(error.reason)
+    if mapped is not None:
+        return AutomaticRefusal(*mapped)
+    if error.reason.startswith("relation_"):
+        return AutomaticRefusal("G32", AUTOMATIC_RELATION_UNAVAILABLE)
+    code = f"automatic_{error.reason}"
+    return AutomaticRefusal(
+        "G36", code if _SAFE_REASON.fullmatch(code) else AUTOMATIC_AUTHORIZATION_REFUSED
+    )
+
+
+def automatic_route_bound(ordered: Sequence[str], max_edit_rounds: int) -> tuple[str, ...]:
+    """The ordered routes an automatic mint may ever cover: a bounded prefix, never more."""
+
+    return tuple(ordered[: max(0, min(len(ordered), max_edit_rounds))])
+
+
+def register_automatic_plan(
+    composition: CorrectionProductionComposition,
+    job_id: str,
+    *,
+    evaluated_at: datetime,
+    sam_executor: SamSupportExecutor,
+) -> AutomaticAuthorizationResult:
+    """Mint the per-job route authorization of an automatic job (PM rule 2, D-A1).
+
+    It reuses ``register_human_reviewed_plan`` for each configured ordered route, so the
+    record, store path and validation are exactly those of a human grant; only the
+    recorded reviewer is ``automatic-mode``. It covers the production-eligible routes
+    from the job cursor on, each with its own declared capability, and never anything an
+    operator could not grant. Relation, plural, placement and final-count attestations
+    are never minted: such plans raise ``AutomaticRefusal`` before any candidate exists.
+    """
+
+    if not isinstance(composition, CorrectionProductionComposition):
+        raise TypeError("correction composition is invalid")
+    if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
+        raise OperatorReviewError("automatic evaluation time must include a timezone")
+    resolved = composition.resolved
+    if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
+        raise OperatorReviewError("automatic authorization configuration is unavailable")
+    settings = resolved.settings
+    correction = settings.correction
+    assert correction is not None
+    review_settings = correction.review
+    if review_settings.mode != "automatic":
+        raise OperatorReviewError("automatic authorization requires review mode automatic")
+    store = composition.runtime.store
+    job = store.get_job(job_id)
+    if (
+        job is None
+        or job.candidate_review_mode != "automatic"
+        or job.state
+        not in {
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+        }
+        or job.cancel_requested
+        or job.deadline_at <= evaluated_at
+    ):
+        raise OperatorReviewError("job is not at the automatic authorization state")
+    if store.placement_for_child(job_id) is not None or _lineage_record(composition, job_id):
+        # A placement child or a reviewed fork carries a person's attestation already.
+        raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
+    ordered = correction.candidate_policy.ordered_service_ids
+    routes = automatic_route_bound(ordered, settings.execution.max_edit_rounds)
+    cursor = job.candidate_index
+    if cursor >= len(routes):
+        raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)
+    for service_id in routes[cursor:]:
+        selected = settings.editor.services.get(service_id)
+        if selected is None or not selected.production_eligible or selected.evaluation_only:
+            raise AutomaticRefusal("G34", "automatic_route_not_production_eligible")
+    bundle_records = [
+        item
+        for item in store.artifacts_for_job(job_id)
+        if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+    ]
+    if len(bundle_records) != 1:
+        raise OperatorReviewError("automatic authorization needs exactly one stored plan")
+    assets = composition.runtime.load_request_assets(
+        job_id,
+        cloud_editor=settings.editor.route_uses_cloud_boundary(routes[cursor]),
+        evaluated_at=evaluated_at,
+    )
+    request = assets.references.correction_request
+    context = _reference_context(request, assets.references)
+    record, bundle = _durable_review_bundle(composition, job_id, bundle_records[0].sha256, context)
+    plan_regions = bundle.audit_plan.regions
+    # Cheap structural refusals first, before any SAM spend (PM rule 3, D-A2).
+    if any(item.kind is RegionKind.PLACEMENT for item in plan_regions):
+        raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
+    existing = tuple(item for item in plan_regions if item.kind is RegionKind.EXISTING)
+    if any(item.selection is RegionSelection.ALL for item in existing):
+        raise AutomaticRefusal("G29", AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE)
+    if review_settings.automatic_protected_evidence != "deployment_attests_no_masks":
+        raise AutomaticRefusal("G28", AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED)
+    config_sha256 = runtime_config_sha256(resolved)
+    accepted: dict[str, CandidateApproval] = {}
+    preview_artifact_id: str | None = None
+    preview_sha256: str | None = None
+    expected_sam: SamProvenance | None = None
+    if existing:
+        try:
+            expected_sam = _preview_sam_provenance(
+                settings.require_segmentation(), correction.support_preview
+            )
+            previewed = preview_reviewed_support(
+                composition,
+                SupportPreviewRequestFile(
+                    schema_version="correction-support-preview-request-v1",
+                    job_id=job_id,
+                    actor_id=job.actor_id,
+                    expected_job_etag=job.etag,
+                    expected_bundle_sha256=record.sha256,
+                ),
+                evaluated_at=evaluated_at,
+                sam_executor=sam_executor,
+                report_path=False,
+            )
+        except SupportPreviewError as error:
+            code = f"automatic_{error.code}"
+            raise AutomaticRefusal(
+                "G30", code if _SAFE_REASON.fullmatch(code) else AUTOMATIC_SAM_REVIEW_REQUIRED
+            ) from None
+        preview_artifact_id = str(previewed["preview_artifact_id"])
+        preview_sha256 = str(previewed["preview_sha256"])
+        preview = validate_json_bounded(
+            FrozenSupportPreview,
+            store.read_artifact(preview_artifact_id),
+            strict=True,
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
+        by_region = {item.region_id: item for item in preview.regions}
+        for region in existing:
+            entry = by_region.get(region.id)
+            if entry is None or entry.reason_code not in (None, "sam_no_candidates"):
+                raise AutomaticRefusal("G30", AUTOMATIC_SAM_REVIEW_REQUIRED)
+            if not entry.candidate_ids:
+                raise AutomaticRefusal("G30", AUTOMATIC_SAM_NO_CANDIDATES)
+            if len(entry.candidate_ids) != 1:
+                raise AutomaticRefusal("G30", AUTOMATIC_SAM_SELECTION_AMBIGUOUS)
+            accepted[region.id] = CandidateApproval(
+                candidate_id=entry.candidate_ids[0],
+                sam_response_sha256=preview.sam_response_sha256,
+            )
+    approved_global: frozenset[str] = frozenset()
+    if any(item.kind is RegionKind.GLOBAL for item in plan_regions):
+        try:
+            approved_global = frozenset(
+                composition.registry.automatic_global_region_approval(
+                    job_id,
+                    actor_id=job.actor_id,
+                    expected_bundle_sha256=record.sha256,
+                    audit_context=context,
+                ).approved_global_region_ids
+            )
+        except ReviewedAuthorizationError:
+            raise AutomaticRefusal("G34", "global_edit_not_permitted") from None
+    evidence_digest = hashlib.sha256(
+        f"{job_id}\0{record.sha256}\0{config_sha256}".encode()
+    ).hexdigest()
+    evidence = SupportAssemblyEvidence(
+        evidence_id=f"auto-evidence-{evidence_digest[:48]}",
+        plan_sha256=bundle.audit_plan_sha256,
+        source_image_id=request.source_image_id,
+        source_sha256=bundle.source_sha256,
+        config_sha256=config_sha256,
+        policy_sha256=bundle.policy_sha256,
+        reviewed_by=AUTOMATIC_REVIEWER_ID,
+        reviewed=True,
+        frozen=True,
+        accepted_candidates=accepted,
+        plural_candidates={},
+        preview_artifact_id=preview_artifact_id,
+        preview_sha256=preview_sha256,
+        approved_placement_region_ids=frozenset(),
+        approved_global_region_ids=approved_global,
+        protected_masks=(),
+        protected_evidence_complete=True,
+        reference_bindings=(),
+        reference_images={},
+        relation_envelopes=(),
+    )
+    authorization_ids: list[str] = []
+    service_ids: list[str] = []
+    capability_ids: list[str] = []
+    expiries: list[datetime] = [job.deadline_at]
+    for index in range(cursor, len(routes)):
+        service_id = routes[index]
+        capability_id = composition.route_capability_ids[service_id]
+        digest = hashlib.sha256(
+            f"{job_id}\0{service_id}\0{capability_id}\0{record.sha256}\0{config_sha256}".encode()
+        ).hexdigest()
+        authorization_id = f"auto-{digest[:48]}"
+        existing_record = store.authorization_for_job_route(job_id, service_id)
+        if existing_record is not None:
+            # An earlier mint of this exact plan is reused; any other grant is not ours.
+            if existing_record.authorization_id != authorization_id:
+                raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)
+            registered_id = existing_record.authorization_id
+        else:
+            review = HumanPlanReview(
+                job_id=job_id,
+                actor_id=job.actor_id,
+                reviewer_id=AUTOMATIC_REVIEWER_ID,
+                expected_job_etag=job.etag,
+                expected_bundle_sha256=record.sha256,
+                approved_plan_sha256=bundle.audit_plan_sha256,
+                authorization_id=authorization_id,
+                idempotency_key=f"auto-idem-{digest[:48]}",
+                service_id=service_id,
+                capability_id=capability_id,
+                reviewed_at=evaluated_at,
+                support_evidence=evidence,
+                expected_sam_provenance=expected_sam,
+                editor_seed=None,
+            )
+            try:
+                registered_id, _ = register_human_reviewed_plan(
+                    composition,
+                    review,
+                    evaluated_at=evaluated_at,
+                    _automatic_key=_AUTOMATIC_OPERATOR_KEY,
+                    _route_index=index,
+                )
+            except OperatorSupportRefusal as refusal:
+                if index == cursor:
+                    raise _automatic_refusal(refusal) from None
+                break
+            except (OperatorReviewError, CorrectionRuntimeError):
+                if index == cursor:
+                    raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED) from None
+                break
+        stored = store.get_authorization(registered_id)
+        if stored is None:
+            raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)
+        if stored.expires_at is not None:
+            expiries.append(stored.expires_at)
+        authorization_ids.append(registered_id)
+        service_ids.append(service_id)
+        capability_ids.append(capability_id)
+    return AutomaticAuthorizationResult(
+        authorization_ids=tuple(authorization_ids),
+        service_ids=tuple(service_ids),
+        capability_ids=tuple(capability_ids),
+        scope_expires_at=min(expiries).astimezone(UTC).isoformat(),
+    )
 
 
 def fork_reviewed_child(
