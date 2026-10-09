@@ -78,6 +78,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
 from image_correction.verification_contracts import (
+    StructuralComparison,
     VerificationPayload,
     VerificationProvenance,
     VerificationReport,
@@ -170,6 +171,7 @@ class Visual:
     def __init__(self, work: CorrectionPipelineInput | None = None) -> None:
         self.work = work
         self.judged: list[str] = []
+        self.structure: StructuralComparison | None = None
 
     def __call__(
         self,
@@ -220,6 +222,7 @@ class Visual:
                 "new_issues": [],
                 "uncertainties": [],
                 "recommendation": "accept",
+                "structural_comparison": self.structure,
             },
             context=context,
         )
@@ -265,6 +268,19 @@ def _compose(
         request = _pixel_exact(request)
     active_editor = editor or Editor()
     visual = Visual()
+    if kind == "global":
+        # Explicit accepting structural judge double, not live inventory evidence.
+        visual.structure = StructuralComparison(
+            schema_version="global-structure-v1",
+            source_inventory_complete=True,
+            candidate_inventory_complete=True,
+            objects=(),
+            protected_identity="passed",
+            layout="passed",
+            inventory_evidence="Synthetic blank scene contains no objects in either image.",
+            identity_evidence="No protected entities in this synthetic scene.",
+            layout_evidence="Synthetic scene layout is unchanged.",
+        )
     route = CorrectionEditorRoute(
         capabilities=capability,
         editor=adapt_contract_editor(active_editor),

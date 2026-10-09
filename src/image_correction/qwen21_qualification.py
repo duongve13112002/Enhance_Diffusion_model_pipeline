@@ -405,6 +405,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",

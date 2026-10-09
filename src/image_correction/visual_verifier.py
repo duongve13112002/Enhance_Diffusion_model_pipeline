@@ -39,6 +39,7 @@ from image_correction.image_headers import read_encoded_image_header
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.observation_verify import (
     OBSERVATION_VERIFY_REVISION,
+    STRUCTURAL_VERIFY_REVISION,
     VERIFY_SYSTEM_TEXT,
     ObservationVerifyError,
     assemble_verification_payload,
@@ -47,6 +48,7 @@ from image_correction.observation_verify import (
 )
 from image_correction.paths import resolve_project_root
 from image_correction.qwen_client import parse_single_json_object
+from image_correction.structural_verification import STRUCTURAL_SYSTEM_TEXT
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
@@ -202,6 +204,13 @@ class VisualVerificationRequest(VerificationModel):
                 raise ValueError("reference names an unknown preservation goal")
         return self
 
+    @property
+    def requires_global_structure(self) -> bool:
+        return any(
+            isinstance(scope, Mapping) and scope.get("support_kind") == "global"
+            for scope in self.region_scope_summary.values()
+        )
+
     def validation_context(self) -> VerificationValidationContext:
         """Return exact application-owned ID coverage for output validation."""
 
@@ -327,7 +336,7 @@ class VisualVerifierCall:
     image_manifest_sha256: str
     images: tuple[VisualImageAttachment, ...]
     response_schema: Mapping[str, JsonValue]
-    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02"] = "V06"
+    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"] = "V06"
     allow_cloud: bool = False
 
     def __post_init__(self) -> None:
@@ -468,9 +477,7 @@ class VisualVerifier:
                 planner_provider_id=request.planner_provider_id,
                 planner_model_id=request.planner_model_id,
                 evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
-                prompt_revision=(
-                    OBSERVATION_VERIFY_REVISION if observation_first else _PROMPT_REVISION
-                ),
+                prompt_revision=call.prompt_revision,
                 prompt_sha256=call.prompt_sha256,
                 source_sha256=request.source.descriptor.sha256,
                 candidate_sha256=request.candidate.descriptor.sha256,
@@ -515,7 +522,11 @@ class VisualVerifier:
         )
         preservation = tuple(item.text for item in request.preservation_goals)
         try:
-            response_schema = verification_schema(requirements, preservation)
+            response_schema = verification_schema(
+                requirements,
+                preservation,
+                require_global_structure=request.requires_global_structure,
+            )
             user_text = render_verification_user_text(
                 original_prompt=request.original_prompt,
                 requirements=requirements,
@@ -523,6 +534,7 @@ class VisualVerifier:
                 change_scope=deep_thaw(request.region_scope_summary),
                 image_manifest=manifest,
                 schema=response_schema,
+                require_global_structure=request.requires_global_structure,
             )
         except (ObservationVerifyError, TypeError, ValueError) as error:
             raise VisualVerifierError(
@@ -530,6 +542,8 @@ class VisualVerifier:
                 "Visual verification data is not finite canonical JSON.",
             ) from error
         system_text = VERIFY_SYSTEM_TEXT
+        if request.requires_global_structure:
+            system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
@@ -542,7 +556,11 @@ class VisualVerifier:
         return VisualVerifierCall(
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
-            prompt_revision=OBSERVATION_VERIFY_REVISION,
+            prompt_revision=(
+                STRUCTURAL_VERIFY_REVISION
+                if request.requires_global_structure
+                else OBSERVATION_VERIFY_REVISION
+            ),
             evidence_source="claude_live"
             if self._settings.verifier_provider_id == "claude-api"
             else "qwen_live",
@@ -571,6 +589,10 @@ class VisualVerifier:
             [item.model_dump(mode="json") for item in request.preservation_goals]
         )
         response_schema = VerificationPayload.model_json_schema(mode="validation")
+        if not request.requires_global_structure:
+            response_schema["properties"].pop("structural_comparison")
+            for name in ("StructuralComparison", "StructuralObjectCount"):
+                response_schema.get("$defs", {}).pop(name, None)
         user_text = _render(
             self._verify_user,
             {
@@ -584,6 +606,8 @@ class VisualVerifier:
             },
         )
         system_text = f"{self._base_text[0]}\n\n{self._verify_system}"
+        if request.requires_global_structure:
+            system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
@@ -711,6 +735,7 @@ def _validate_observation_output(
                 (item.preservation_id, item.text, item.mandatory)
                 for item in request.preservation_goals
             ),
+            require_global_structure=request.requires_global_structure,
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:

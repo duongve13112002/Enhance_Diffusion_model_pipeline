@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -9,12 +10,18 @@ from pydantic import Field, StrictBool, model_validator
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.structural_verification import (
+    StructuralVerdict,
+    StructuralVerificationRecord,
+    evaluate_global_structure,
+)
 from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
     NewIssueSeverity,
     PreservationStatus,
+    StructuralComparison,
     VerificationModel,
     VerificationReport,
 )
@@ -24,6 +31,7 @@ MAX_GATE_REASONS = 512
 
 class FinalResultStatus(StrEnum):
     PASSED_AUTOMATED_CHECKS = "passed_automated_checks"
+    COMPLETED_UNVERIFIED = "completed_unverified"
     NEEDS_REVIEW = "needs_review"
     NOT_COMPLETED = "not_completed"
     UNSUPPORTED = "unsupported"
@@ -47,6 +55,7 @@ class ResultGateInput(VerificationModel):
         tuple[FrozenPreservationGoal, ...], Field(max_length=MAX_GATE_REASONS)
     ] = ()
     preservation_mode: Literal["semantic", "pixel_exact"]
+    require_global_structure: StrictBool = False
     exact_pixel_evidence: StrictBool = False
     technical_report: TechnicalVerificationReport | None = None
     visual_report: VerificationReport | None = None
@@ -83,6 +92,9 @@ class FinalResultDecision(VerificationModel):
     candidate_retained_sha256: Sha256Digest | None
     independent_visual_evidence: StrictBool
     trusted_visual_evidence: StrictBool
+    structural_verification: StructuralVerificationRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_unique_reasons(self) -> Self:
@@ -96,6 +108,54 @@ class FinalResultDecision(VerificationModel):
 
 
 def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
+    """Retain existing mandatory checks and require affirmative global structure."""
+    decision = _apply_result_gate(gate_input)
+    if not gate_input.require_global_structure or gate_input.technical_report is None:
+        return decision
+    technical = gate_input.technical_report
+    visual = gate_input.visual_report
+    evidence = None if visual is None else visual.payload.structural_comparison
+    verdict = evaluate_global_structure(evidence)
+    comparison = None
+    if type(evidence) is StructuralComparison:
+        with suppress(ValueError, TypeError):
+            comparison = StructuralComparison.model_validate(
+                evidence.model_dump(mode="python", warnings=False)
+            )
+    if visual is not None and (
+        visual.provenance.source_sha256 != technical.source_sha256
+        or visual.provenance.candidate_sha256 != technical.candidate_sha256
+        or not visual.provenance.is_trusted_verifier
+    ):
+        # Reuse configured trust; never infer a new planner/verifier relation.
+        verdict = type(verdict)(
+            verdict=StructuralVerdict.UNVERIFIED,
+            reason_code="global_structure_evidence_untrusted_or_misbound",
+        )
+    record = StructuralVerificationRecord(
+        **verdict.model_dump(),
+        source_sha256=technical.source_sha256,
+        candidate_sha256=technical.candidate_sha256,
+        comparison=comparison,
+    )
+    values = decision.model_dump()
+    values["structural_verification"] = record
+    if technical.outcome is TechnicalOutcome.PASSED and decision.status in {
+        FinalResultStatus.PASSED_AUTOMATED_CHECKS,
+        FinalResultStatus.NEEDS_REVIEW,
+    }:
+        if verdict.verdict is StructuralVerdict.CHANGED:
+            values.update(
+                status=FinalResultStatus.NOT_COMPLETED, reason_codes=(verdict.reason_code,)
+            )
+        elif verdict.verdict is not StructuralVerdict.UNCHANGED:
+            values.update(
+                status=FinalResultStatus.COMPLETED_UNVERIFIED, reason_codes=(verdict.reason_code,)
+            )
+    return FinalResultDecision.model_validate(values)
+
+
+def _apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
     """Choose final status without scores or model recommendation overrides."""
 
     if not isinstance(gate_input, ResultGateInput):

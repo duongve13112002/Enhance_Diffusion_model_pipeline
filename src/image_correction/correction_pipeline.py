@@ -132,6 +132,7 @@ class PipelineStatus(StrEnum):
     TIMED_OUT = "timed_out"
     NOT_COMPLETED = "not_completed"
     PASSED_AUTOMATED_CHECKS = "passed_automated_checks"
+    COMPLETED_UNVERIFIED = "completed_unverified"
 
 
 class PipelineStage(StrEnum):
@@ -1198,6 +1199,7 @@ class CorrectionPipeline:
                     preservation_goals=work.preservation_goals,
                     preservation_mode=work.requested_preservation_mode,
                     exact_pixel_evidence=exact_evidence,
+                    require_global_structure=_is_global_edit(request),
                     technical_report=technical,
                     visual_report=visual,
                 )
@@ -1736,6 +1738,7 @@ def _map_final_status(status: FinalResultStatus) -> PipelineStatus:
     return {
         FinalResultStatus.PASSED_AUTOMATED_CHECKS: PipelineStatus.PASSED_AUTOMATED_CHECKS,
         FinalResultStatus.NEEDS_REVIEW: PipelineStatus.NEEDS_REVIEW,
+        FinalResultStatus.COMPLETED_UNVERIFIED: PipelineStatus.COMPLETED_UNVERIFIED,
         FinalResultStatus.NOT_COMPLETED: PipelineStatus.NOT_COMPLETED,
         FinalResultStatus.UNSUPPORTED: PipelineStatus.UNSUPPORTED,
         FinalResultStatus.FAILED: PipelineStatus.FAILED,

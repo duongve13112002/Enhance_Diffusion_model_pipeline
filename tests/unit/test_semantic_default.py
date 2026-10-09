@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -466,14 +467,32 @@ def test_m6_rejects_stale_configuration_even_with_permission() -> None:
         )
 
 
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize(
+    "structure,expected",
+    [
+        ("unchanged", "completed"),
+        ("lost", "awaiting_candidate_review"),
+        ("added", "awaiting_candidate_review"),
+        ("missing", "completed_unverified"),
+        ("incomplete", "completed_unverified"),
+        ("identity", "awaiting_candidate_review"),
+        ("layout", "awaiting_candidate_review"),
+        ("forged", "needs_review"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_r8_automatic_global_completes_through_durable_registry(tmp_path: Path) -> None:
+async def test_r8_automatic_global_completes_through_durable_registry(
+    tmp_path: Path,
+    native: bool,
+    structure: str,
+    expected: str,
+) -> None:
     from test_candidate_coordinator import route, settings
     from test_composite_pipeline import _compose, _strategy
 
     from image_correction.candidate_coordinator import CandidateCoordinator, CandidateReviewMode
     from image_correction.correction_jobs import CorrectionJobState
-    from image_correction.deterministic_composite import PreservationStrategyName
     from image_correction.reference_pipeline import bind_schema_05_request
     from image_correction.visual_composition import ReviewedVisualContext
     from tests.registry_authority_fixtures import request_artifacts, review_registry
@@ -510,12 +529,52 @@ async def test_r8_automatic_global_completes_through_durable_registry(tmp_path: 
             CorrectionJobState.CANDIDATE_QUEUED,
         ):
             job = store.transition("job-1", state, expected_etag=job.etag)
-        binding, _, _ = _compose(_strategy(), kind="global")
+        from test_global_structure import comparison
+
+        from image_correction.correction_pipeline import PipelineStatus
+        from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+        from image_correction.result_gate import FinalResultStatus
+
+        strategy = NATIVE_ONLY_PRESERVATION if native else _strategy()
+        binding, _, visual = _compose(strategy, kind="global")
+        visual.structure = comparison()
+        if structure in {"lost", "added"}:
+            visual.structure = comparison(
+                objects=[
+                    {
+                        "object_id": "person-1",
+                        "description": "Protected person",
+                        "source_count": 2 if structure == "lost" else 1,
+                        "candidate_count": 1 if structure == "lost" else 2,
+                    }
+                ]
+            )
+        elif structure in {"missing", "forged"}:
+            visual.structure = None
+        elif structure == "incomplete":
+            visual.structure = comparison(candidate_inventory_complete=False)
+        elif structure in {"identity", "layout"}:
+            visual.structure = comparison(
+                **{"protected_identity" if structure == "identity" else "layout": "failed"}
+            )
         result = binding.runner(binding.work)
+        if structure == "forged":
+            assert result.final_decision is not None
+            result = result.model_copy(
+                update={
+                    "status": PipelineStatus.PASSED_AUTOMATED_CHECKS,
+                    "final_decision": result.final_decision.model_copy(
+                        update={
+                            "status": FinalResultStatus.PASSED_AUTOMATED_CHECKS,
+                            "structural_verification": None,
+                        }
+                    ),
+                }
+            )
         active_route = replace(
             route("sdxl", lambda context: result, lambda: None),
             capability_id=result.replay_key.capability_id,
-            preservation_strategy=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+            preservation_strategy=strategy.name,
         )
         coordinator = CandidateCoordinator(
             store=store,
@@ -525,8 +584,30 @@ async def test_r8_automatic_global_completes_through_durable_registry(tmp_path: 
             ),
         )
         terminal = await coordinator.run_until_pause("job-1", expected_etag=job.etag)
-        assert terminal.state is CorrectionJobState.COMPLETED
-        assert terminal.reason_code == "candidate_accepted_automatically"
+        assert terminal.state.value == expected
+        if structure == "unchanged":
+            assert terminal.reason_code == "candidate_accepted_automatically"
+        elif structure == "forged":
+            assert terminal.reason_code == "global_structure_evidence_unbound"
+        elif expected == "completed_unverified":
+            assert terminal.reason_code.startswith("global_structure_")
+        records = store.candidates_for_job("job-1")
+        assert len(records) == 1
+        saved = json.loads(store.read_artifact(records[0].result_artifact_id))
+        if structure != "forged":
+            record = saved["final_decision"]["structural_verification"]
+            assert record["source_sha256"] == result.replay_key.source_sha256
+            assert record["candidate_sha256"] == result.editor_result.candidate.descriptor.sha256
+            assert record["verdict"] == (
+                "unchanged"
+                if structure == "unchanged"
+                else "unverified"
+                if expected == "completed_unverified"
+                else "changed"
+            )
+            assert record["comparison"] == (
+                None if visual.structure is None else visual.structure.model_dump(mode="json")
+            )
 
 
 @given(

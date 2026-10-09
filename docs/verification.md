@@ -18,6 +18,8 @@ A valid play activity need not match the reference's exact game or pose. An unre
 
 The C01-C14 Sprint 4 evaluation demonstrates why schema and semantic coverage are separate: Qwen returned nine structurally valid plans and Luna produced fourteen context-valid plans. The trusted hidden ledger accepted only Luna C08 in v3 and only C09 after one answer-key-blind v4 self-review; no Luna edit route passed, and C08 regressed. Further repair stopped instead of tuning against hidden answers. Other cases remain `needs_review` and cannot invoke an editor.
 
+Global automatic acceptance additionally requires exhaustive source/candidate object inventories, unchanged per-object counts, protected identity and layout, checked by the configured verifier in the same call. Missing/incomplete/unverifiable evidence is never a pass; the final decision records its structural reason and image bindings. See [structural contract and qualification limits](note/R3-semantic-default.md#structural-auto-pass-g-03-r-058r-027-decision-153b).
+
 ## Status definitions
 
 | Status | Meaning |
@@ -25,6 +27,7 @@ The C01-C14 Sprint 4 evaluation demonstrates why schema and semantic coverage ar
 | `unchanged` | Applicable requirements have sufficient evidence of satisfaction; no editor call. |
 | `plan_ready` / `mask_ready` | Requested review boundary reached; no claim of a completed edit. |
 | `passed_automated_checks` | All required checks pass the current rubric with adequate coverage; not absolute correctness. |
+| `completed_unverified` | Global candidate retained; structural evidence cannot establish unchanged structure. Automatic jobs terminate with this non-pass status and a precise reason. |
 | `needs_review` | Missing information, ambiguity, uncertainty, approval or preservation evidence. |
 | `unsupported` | Required operation/capability is unavailable under current policy/backend. |
 | `not_completed` | Candidate exists but required outcomes remain unmet or the allowed budget ended. |

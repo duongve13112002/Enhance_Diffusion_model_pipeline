@@ -297,6 +297,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",

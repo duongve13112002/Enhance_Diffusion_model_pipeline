@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
@@ -695,6 +696,42 @@ class CandidateCoordinator:
             current = self._store.get_job(job_id)
             if current is None:
                 raise CandidateCoordinatorError("candidate job disappeared")
+            if (
+                self._settings.review_mode is CandidateReviewMode.AUTOMATIC
+                and result.status is PipelineStatus.COMPLETED_UNVERIFIED
+            ):
+                if (
+                    route.production_eligible
+                    and not route.evaluation_only
+                    and self._has_automatic_global_evidence(
+                        route, ordinal, result, allow_unverified=True
+                    )
+                ):
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.COMPLETED_UNVERIFIED,
+                        expected_etag=current.etag,
+                        reason_code=result.reason_codes[0],
+                    )
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.NEEDS_REVIEW,
+                    expected_etag=current.etag,
+                    reason_code="global_structure_authorization_unbound",
+                )
+            if (
+                self._settings.review_mode is CandidateReviewMode.AUTOMATIC
+                and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+                and self._requires_global_structure(job_id, route.service_id)
+                and not self._requires_final_count(job_id, route.service_id)
+                and not self._has_automatic_global_evidence(route, ordinal, result)
+            ):
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.NEEDS_REVIEW,
+                    expected_etag=current.etag,
+                    reason_code="global_structure_evidence_unbound",
+                )
             if composite_automation and not (
                 self._has_automatic_composite_evidence(route, ordinal, result)
                 or self._has_automatic_global_evidence(route, ordinal, result)
@@ -992,6 +1029,34 @@ class CandidateCoordinator:
             return True
         return authorization_requires_final_count(payload)
 
+    def _requires_global_structure(self, job_id: str, service_id: str) -> bool:
+        """Read the stored plan; a callback cannot suppress global obligations."""
+        from image_correction.placement_authority import payload_edit_facts
+
+        def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            values: dict[str, Any] = {}
+            for key, value in pairs:
+                if key in values:
+                    raise ValueError("duplicate authorization key")
+                values[key] = value
+            return values
+
+        try:
+            record = self._store.authorization_for_job_route(job_id, service_id)
+            if record is None:
+                return True
+            raw = loads_bounded(
+                self._store.read_artifact(record.payload_artifact_id),
+                object_pairs_hook=unique,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            facts = payload_edit_facts(raw["support_request"]["reviewed_plan"]["plan"])
+            return not facts or any(
+                item.operation == "global" or "global" in item.region_kinds for item in facts
+            )
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+            return True
+
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
         if self._store.placement_for_child(job_id) is not None:
             return self._routes[:1]
@@ -1086,7 +1151,12 @@ class CandidateCoordinator:
         )
 
     def _has_automatic_global_evidence(
-        self, route: CandidateRoute, ordinal: int, result: CorrectionPipelineResult
+        self,
+        route: CandidateRoute,
+        ordinal: int,
+        result: CorrectionPipelineResult,
+        *,
+        allow_unverified: bool = False,
     ) -> bool:
         """Allow raw semantic global output only through its durable registered plan."""
         from image_correction.global_edits import approved_global_regions
@@ -1103,7 +1173,7 @@ class CandidateCoordinator:
             or result.terminal_stage is not PipelineStage.RESULT_GATE
             or result.replay_key.capability_id != route.capability_id
             or result.technical_report is None
-            or result.visual_report is None
+            or (not allow_unverified and result.visual_report is None)
             or result.final_decision is None
         ):
             return False
@@ -1127,7 +1197,10 @@ class CandidateCoordinator:
             )
             if (
                 not ids
-                or any(region.kind.value != "global" for region in plan.plan.regions)
+                or (
+                    not allow_unverified
+                    and any(region.kind.value != "global" for region in plan.plan.regions)
+                )
                 or support.policy.preservation_mode != "semantic"
                 or evidence is None
                 or evidence.approved_global_region_ids != ids
@@ -1145,11 +1218,21 @@ class CandidateCoordinator:
                 technical.outcome is not TechnicalOutcome.PASSED
                 or technical.source_sha256 != support.reviewed_plan.provenance.source_sha256
                 or technical.candidate_sha256 != candidate.descriptor.sha256
-                or visual.provenance.source_sha256 != technical.source_sha256
-                or visual.provenance.candidate_sha256 != technical.candidate_sha256
-                or not visual.provenance.is_trusted_verifier
-                or decision.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
-                or not decision.trusted_visual_evidence
+                or (
+                    visual is not None
+                    and (
+                        visual.provenance.source_sha256 != technical.source_sha256
+                        or visual.provenance.candidate_sha256 != technical.candidate_sha256
+                        or (not allow_unverified and not visual.provenance.is_trusted_verifier)
+                    )
+                )
+                or decision.status
+                is not (
+                    FinalResultStatus.COMPLETED_UNVERIFIED
+                    if allow_unverified
+                    else FinalResultStatus.PASSED_AUTOMATED_CHECKS
+                )
+                or (not allow_unverified and not decision.trusted_visual_evidence)
                 or decision.candidate_retained_sha256 != candidate.descriptor.sha256
             ):
                 return False
@@ -1173,6 +1256,7 @@ class CandidateCoordinator:
                     ),
                     preservation_goals=goals,
                     preservation_mode="semantic",
+                    require_global_structure=True,
                     technical_report=technical,
                     visual_report=visual,
                 )
@@ -1538,6 +1622,7 @@ def _is_reviewable(result: CorrectionPipelineResult) -> bool:
         result.status
         in {
             PipelineStatus.PASSED_AUTOMATED_CHECKS,
+            PipelineStatus.COMPLETED_UNVERIFIED,
             PipelineStatus.NEEDS_REVIEW,
             PipelineStatus.NOT_COMPLETED,
         }

@@ -171,6 +171,7 @@ class CorrectionJobState(StrEnum):
     CANDIDATE_RUNNING = "candidate_running"
     AWAITING_CANDIDATE_REVIEW = "awaiting_candidate_review"
     COMPLETED = "completed"
+    COMPLETED_UNVERIFIED = "completed_unverified"
     NEEDS_REVIEW = "needs_review"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -180,6 +181,7 @@ class CorrectionJobState(StrEnum):
     def is_terminal(self) -> bool:
         return self in {
             CorrectionJobState.COMPLETED,
+            CorrectionJobState.COMPLETED_UNVERIFIED,
             CorrectionJobState.NEEDS_REVIEW,
             CorrectionJobState.FAILED,
             CorrectionJobState.CANCELLED,
@@ -473,6 +475,7 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = 
         {
             CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
             CorrectionJobState.COMPLETED,
+            CorrectionJobState.COMPLETED_UNVERIFIED,
             CorrectionJobState.CANDIDATE_QUEUED,
             CorrectionJobState.CANCELLED,
             CorrectionJobState.NEEDS_REVIEW,
@@ -1234,9 +1237,10 @@ class CorrectionJobStore:
             current = self._load_job(connection, job_id)
             if current.etag != expected_etag:
                 raise CorrectionJobConflictError("correction job ETag is stale")
-            if to_state is CorrectionJobState.COMPLETED and self._auto_reference_purge_marked(
-                connection, job_id
-            ):
+            if to_state in {
+                CorrectionJobState.COMPLETED,
+                CorrectionJobState.COMPLETED_UNVERIFIED,
+            } and self._auto_reference_purge_marked(connection, job_id):
                 # Acceptance and revocation serialize in the same write transaction.
                 to_state = CorrectionJobState.FAILED
                 reason_code = "auto_reference_authority_revoked"

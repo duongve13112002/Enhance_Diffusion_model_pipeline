@@ -1019,7 +1019,12 @@ async def test_r3_final_count_keys_on_the_shared_content_predicate(
     )
     outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
     if not requires_count:
-        assert outcome.state is CorrectionJobState.COMPLETED
+        if payload == _authorization_payload("sdxl", "global", region_kind="global"):
+            # A minimal authorization/result double cannot establish bound structure.
+            assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+            assert outcome.reason_code == "global_structure_evidence_unbound"
+        else:
+            assert outcome.state is CorrectionJobState.COMPLETED
         return
     assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
     assert outcome.reason_code == PLACEMENT_FINAL_COUNT_REQUIRED

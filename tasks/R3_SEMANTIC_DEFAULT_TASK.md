@@ -181,3 +181,32 @@ Self-review removed an over-restriction: a resolved global requirement may depen
 Final affected selection (test_semantic_default.py, test_observation_audit.py, test_support_assembly.py, test_audit_plan.py): 162 passed in 7.55s; report .tmp/semantic-default/dependency-tests.txt. Existing ten mutant target statements remained unchanged by this refinement; unchanged successful mutation replays are not_run.
 
 Final cache cleanup after dependency/type checks: 222,466,624 additional bytes reclaimed; total 460,643,438 bytes. Only 21 small cited reports/replay script retained. Final source mypy: no issues in 10 files; new-test mypy: no issues in 1 file. Final Git inventory: 54 modified/untracked files; branch r3-semantic-default-20261009; no staging/commit/push.
+
+## G-03 / R-058 / R-027 / decision 153b: research before code
+Same attempt follow-up, checkpoint HEAD 65248d3b5772e5fc84bcfa9e8a20b3e56c02bfa3. PM quote: "global edits may auto-pass if structure is unchanged".
+Current status: PLANNING. Prior semantic/default work and pending independent review remain intact.
+
+### Configuration impact (before runtime edits)
+No tunable threshold or new deployment choice. The requirement is an invariant: complete source and candidate inventories; exactly unchanged object counts; protected identity and layout affirmatively preserved. Equality permits neither loss nor addition and cannot be relaxed by a profile.
+Existing dev/H200 policy and technical-verification settings remain unchanged; comments will document the structural invariant. Existing VLM response/prompt/image budgets bound this extended single verifier call. New object-list limit reuses MAX_VERIFICATION_ITEMS as a protocol/parser bound. No additional VLM/provider call, model, timeout, hardware or lifecycle setting.
+
+### Research evidence
+Raw project sources at checkpoint HEAD; paths under src/image_correction/.
+| Signal/question | Actual source | Finding / trust boundary | Class |
+|---|---|---|---|
+| Observation audit inventory | observation_audit.py:195-225,566-585; placement visible counts:3187-3206 | Requirements/source observations and placement-specific counts, not exhaustive before/after scene inventory. Insufficient to establish no loss/addition. | source-verified |
+| VLM requirement/preservation checks | verification_contracts.py:47-89,150-219; result_gate.py:156-178,240-254 | Exact frozen-ID coverage but only enumerated requirements/goals; generic preservation and no-damage answers do not establish complete inventory/identity/layout. | source-verified |
+| Observation verifier | observation_verify.py:61-76,117-158,212-285 | SOURCE/CANDIDATE comparison exists for pN/other; no exhaustive typed structural comparison. Add explicit comparison in the same call. | source-verified |
+| Image and trust binding | visual_verifier.py:174-208,393-477,725-726; visual_composition.py:562-608; result_gate.py:145-154,217-234 | Real labelled source/candidate byte attachments, immutable hashes, configured verifier trust. Reuse; schemas and trust flags alone are not live detection-quality proof. Independence policy unchanged. | source-verified |
+| SAM masks | sam3_contracts.py:192; support_assembly.py:1000-1035 | Selected query/source support and provenance, not complete source/candidate object inventory or identity. Cannot certify unchanged global structure. | source-verified |
+| Preservation/pixel metrics | technical_verifier.py:433-450,480-526; deterministic_composite.py:164-217 | Global outside-support not applicable; pixel changes distinguish neither style from object edits nor object identities. Local exact composite invariant remains. | source-verified |
+| Result evidence | correction_pipeline.py:301-375,1195-1203; candidate_coordinator.py:1789-1790 | Final decision and visual report already serialized; add raw comparison and bound structural verdict there. | source-verified |
+| Unverified terminal | result_gate.py:25-31; correction_pipeline.py:126-135,1735-1741; correction_jobs.py:165-195,468-485,3458 | No completed_unverified state exists. Add truthful non-pass result/job status, terminality and running-to-terminal edge; SQLite stores state as TEXT, no check constraint or schema migration. | source-verified |
+| Qualification | prior task checks / decision 196 | Configured VLM evidence may satisfy the new typed condition, including trust_all; no measured exhaustive-inventory/identity accuracy exists here. New gate is source/CPU only, not live qualification or automatic-mode enablement. | source-verified / unqualified |
+
+### Fail-closed design / attack classes
+- Explicit per-object source/candidate counts and complete-inventory flags; any loss/addition refuses pass.
+- Protected identity and layout each require passed status and bounded comparison evidence; missing, unknown, incomplete or untrusted/misbound evidence is unverified.
+- Revalidate nested comparison models before using them; copied/constructed malformed data cannot grant a pass.
+- Preserve known technical/mandatory failures; complete-but-unverified globals in automatic mode finish completed_unverified with a structural reason.
+- Extend both observation-first and full-payload verifier paths; unchanged/non-global paths retain their prior behavior.
