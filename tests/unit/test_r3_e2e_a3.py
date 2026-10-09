@@ -274,7 +274,8 @@ def test_cc0_and_attribution_override():
         "LicenseShortName": "CC0",
         "UsageTerms": "Creative Commons Zero, Public Domain Dedication",
         "LicenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
-        "Copyrighted": "False",
+        # CommonsMetadata TemplateParser.php: 'False' only for UsageTerms 'Public domain' (a5).
+        "Copyrighted": "True",
         "AttributionRequired": "false",
         "Attribution": "Custom credit",
     }.items():

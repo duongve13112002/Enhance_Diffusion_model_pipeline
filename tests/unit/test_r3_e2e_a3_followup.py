@@ -49,7 +49,8 @@ def rights_page(code: str) -> dict[str, Any]:
         "UsageTerms": "Creative Commons Zero, Public Domain Dedication"
         if zero
         else f"{long_name[family]} {version}",
-        "Copyrighted": "False" if zero else "True",
+        # CommonsMetadata TemplateParser.php: 'False' only for UsageTerms 'Public domain' (a5).
+        "Copyrighted": "True",
         "AttributionRequired": "false" if zero else "true",
         "Restrictions": "",
     }.items():

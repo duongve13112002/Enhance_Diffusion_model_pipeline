@@ -124,15 +124,79 @@ def plain(value: Any) -> str:
 MAX_DECODE_ROUNDS = 4
 
 
-def fold(text: str) -> str:
+# Safety-bound skeleton: lowercase Cyrillic and Greek letters that render like the Latin
+# letters of licence names (after casefolding, so uppercase lookalikes are covered too). Where
+# one letter resembles two Latin letters, the licence-relevant one is chosen (fail closed: a
+# mapping can only create more licence matches). Not a complete confusables table.
+CONFUSABLES = str.maketrans(
+    {
+        # Cyrillic
+        0x0430: "a",
+        0x0432: "b",
+        0x0435: "e",
+        0x043A: "k",
+        0x043C: "m",
+        0x043D: "h",
+        0x043E: "o",
+        0x043F: "n",
+        0x0440: "p",
+        0x0441: "c",
+        0x0442: "t",
+        0x0443: "y",
+        0x0445: "x",
+        0x0455: "s",
+        0x0456: "i",
+        0x0458: "j",
+        0x04AF: "y",
+        0x04CF: "l",
+        0x0501: "d",
+        # Greek
+        0x03B1: "a",
+        0x03B2: "b",
+        0x03B5: "e",
+        0x03B6: "z",
+        0x03B7: "n",
+        0x03B9: "i",
+        0x03BA: "k",
+        0x03BC: "m",
+        0x03BD: "n",
+        0x03BF: "o",
+        0x03C1: "p",
+        0x03C4: "t",
+        0x03C5: "y",
+        0x03C7: "x",
+        0x03F2: "c",
+    }
+)
+
+
+def fold(text: str, *, isolate_symbols: bool = False) -> str:
     """Compatibility-folded (NFKD/NFKC), without format characters (zero-width) or combining
-    marks, casefolded and whitespace-collapsed."""
+    marks, casefolded, confusable-skeletonised and whitespace-collapsed.
+
+    With ``isolate_symbols``, a punctuation, symbol or separator character whose compatibility
+    form contains letters or digits (U+2103 becomes a degree sign and "c") is set apart by
+    spaces, and a format character (zero-width or visible, such as U+06DD) or a standalone
+    combining mark becomes a space, so none of them can glue two words together. Without it,
+    they are dropped, so they cannot split one word apart. Callers check both foldings.
+    """
+    if isolate_symbols:
+        text = "".join(
+            " "
+            if unicodedata.category(ch) in {"Cf", "Mn", "Me"}
+            else f" {ch} "
+            if unicodedata.category(ch)[0] in "PSZ"
+            and any(part.isalnum() for part in unicodedata.normalize("NFKC", ch))
+            else ch
+            for ch in text
+        )
     text = "".join(
         ch
         for ch in unicodedata.normalize("NFKD", text)
         if unicodedata.category(ch) not in {"Cf", "Mn"}
     )
-    return " ".join(unicodedata.normalize("NFKC", text.casefold()).split())
+    folded = unicodedata.normalize("NFKC", text.casefold()).translate(CONFUSABLES)
+    return " ".join(folded.split())
 
 
 def text_views(value: Any) -> list[str]:
@@ -153,7 +217,8 @@ def text_views(value: Any) -> list[str]:
         parsed = _parse(layer)
         # Glued data catches claims split by tags; spaced data keeps tag word boundaries.
         views.extend(("".join(parsed.data), " ".join(parsed.data), " ".join(parsed.markup)))
-    return [fold(view) for view in views]
+    # Both foldings are checked: glued compatibility letters and symbol-isolated words.
+    return [fold(view, isolate_symbols=isolate) for view in views for isolate in (False, True)]
 
 
 def string_leaves(value: Any, *, keys: bool = False) -> Iterator[str]:
@@ -208,55 +273,77 @@ def license_identity(tag: str, deed: str) -> str:
     return f"{kind if kind in {'CC0'} else 'CC-' + kind}-{version}"
 
 
-# Protocol-bound licence vocabulary for claims in non-rights text, matched on fold() output.
+# Protocol-bound separators between the words of one licence name, on fold() output.
 SEP = r"[\s_.,:;/\-\u2010-\u2015\u2212]*"
-SEP1 = r"[\s_.,:;/\-\u2010-\u2015\u2212]+"
-CC_CLAIM = re.compile(
-    rf"(?<![a-z0-9])cc(?P<body>(?:{SEP}(?:by|sa|nc|nd|zero|pdm|0))+)"
-    rf"(?:{SEP}(?P<version>[0-9]+\.[0-9]+))?"
-    rf"(?P<tail>(?:{SEP}(?:sa|nc|nd|pdm)(?![a-z0-9]))*)"
-)
 CC_URL = re.compile(r"(?:https?:)?(?://)?(?:www\.)?creativecommons\.org[^\s\"'<>\\|()\[\]{}]*")
 URL_TRAILER = ".,;:!?)]}"
-# Any licence sign left after the image's own exact mentions were removed.
-FOREIGN_CLAIM = re.compile(
-    rf"creative{SEP}commons|(?<![a-z0-9])cc{SEP}(?:by|sa|nc|nd|zero|pdm|pd|0)"
-    rf"|(?<![a-z0-9])(?:nc|nd){SEP}(?:cc|by|sa)"
-    rf"|(?<![a-z0-9])(?:by|sa){SEP1}(?:nc|nd)(?![a-z0-9])"
-    rf"|non{SEP}commercial|(?<![a-z0-9])no{SEP}deriv|share{SEP}alike|public{SEP}domain"
-    rf"|(?<![a-z0-9])(?:gfdl|lgpl|gpl|fal|pdm|copyleft)(?![a-z0-9])"
-    rf"|gnu{SEP}free{SEP}doc|free{SEP}art{SEP}licen|art{SEP}libre|(?<![a-z0-9])pd[-_][a-z]"
-    rf"|(?:multi|dual|multiple){SEP}licen[cs]"
-)
-LICENCE_WORD = re.compile(r"(?<![a-z0-9])licen[cs](?:e|ed|es|ing)(?![a-z0-9])")
-# Documented licensetpl_long values (templates above), lowercase words.
-LONG_WORDS = {
-    "CC0": "creative commons zero public domain dedication",
-    "CC-BY": "creative commons attribution",
-    "CC-BY-SA": "creative commons attribution share alike",
-}
-LONG_FOLLOWERS = (
-    rf"(?!{SEP}(?:share|alike|non{SEP}commercial|no{SEP}deriv|sa(?![a-z])|nc(?![a-z])"
-    rf"|nd(?![a-z])|zero|[0-9]))"
-)
+# Word edges on fold() output: no letter or digit of any script next to a match.
+EDGE_BEFORE = r"(?<![^\W_])"
+EDGE_AFTER = r"(?![^\W_])"
 
 
-def _claim_identity(match: re.Match[str]) -> str | None:
-    tokens = re.findall(r"by|sa|nc|nd|zero|pdm|0", match.group("body"))
-    version = match.group("version")
-    if match.group("tail"):
-        return None
-    if tokens in (["0"], ["zero"]) and version in {None, "1.0"}:
-        return "CC0-1.0"
-    if version is not None and tokens in (["by"], ["by", "sa"]):
-        return f"CC-{'-'.join(tokens).upper()}-{version}"
-    return None
+def own_mentions(code: str) -> re.Pattern[str]:
+    """Exact canonical names of one licence identity, word by word on fold() output.
+
+    Protocol-bound: the documented Commons licensetpl_short and licensetpl_long values
+    (Template:Cc-by-layout, Template:Cc-by-sa-layout, Template:Cc-zero), the Openverse display
+    names ("CC BY 4.0", "CC BY-SA 4.0", "CC0 1.0", openverse-attribution LicenseName) and the
+    canonical codes. No optional part is a licence element, and a following digit (another
+    version) blocks the match, so removing a mention never removes a qualifier or a second
+    version next to it.
+    """
+    family, version = code.rsplit("-", 1)
+    number = re.escape(version)
+    if family == "CC0":
+        names = [
+            rf"cc{SEP}(?:0|zero)(?:{SEP}{number})?",
+            rf"creative{SEP}commons{SEP}zero(?:{SEP}public{SEP}domain{SEP}dedication)?",
+        ]
+    else:
+        share_alike = family == "CC-BY-SA"
+        names = [
+            rf"cc{SEP}by{SEP + 'sa' if share_alike else ''}{SEP}{number}",
+            rf"creative{SEP}commons{SEP}attribution"
+            rf"{SEP + 'share' + SEP + 'alike' if share_alike else ''}(?:{SEP}{number})?",
+        ]
+    return re.compile(rf"{EDGE_BEFORE}(?:{'|'.join(names)}){EDGE_AFTER}(?!{SEP}[0-9])")
+
+
+# Licence-family vocabulary for the remainder of a non-rights text view (fold() output with the
+# image's own mentions removed). The vocabulary is protocol-bound (CC licence element codes and
+# names, other licence names); refusing on it is safety-bound and deliberately over-inclusive.
+# Any word made only of CC element codes and digits ("nc", "by", "cc0", "bync", "nc4").
+LICENCE_ELEMENTS = re.compile(r"(?:cc|by|sa|nc|nd|pd|zero|[0-9])+")
+# "sand" is SA followed by ND, a pair no CC licence contains, so it is not an element run.
+ELEMENT_RUN_WORDS = frozenset({"sand"})
+# Short licence codes, matched as whole words only.
+LICENCE_TOKENS = frozenset({"agpl", "fal", "fdl", "gpl", "lgpl", "pdm"})
+# Licence words found anywhere inside a word, so gluing ("CC0NonCommercial") cannot hide them:
+# Attribution, NonCommercial, NoDerivatives, ShareAlike, restriction prose, other licences.
+# "copyright" is left to POLICY_WORDS, which refuses it as prohibited_metadata first.
+LICENCE_STEMS = re.compile(
+    r"attribution|commercial|deriv|sharealik|copyleft|creativecommons|publicdomain|gfdl|odbl"
+)
+# A word that starts with a CC, NC or ND code or ends with CC/CC0 glues a licence code onto
+# other letters ("NCphoto", "cc0public", "publiccc").
+GLUED_CODE = re.compile(r"^(?:cc|nc|nd)|cc0?$")
+LICENCE_PHRASES = re.compile(
+    r"\b(?:public domain|creative commons|share alike|rights reserved|art libre|free art)\b"
+)
+LICENCE_WORD = re.compile(r"licen[cs]")
+# A CC licence version number left over (for example "NC 4.0" or a localised licence name).
+LICENCE_VERSION = re.compile(
+    rf"(?<![0-9.])(?:{'|'.join(map(re.escape, sorted(VERSIONS)))})(?![0-9])"
+)
+COPYRIGHT_SIGN = re.compile(r"\u00a9|\(c\)")
 
 
 def refuse_foreign_claims(view: str, code: str) -> str:
-    """Refuse any licence sign in folded non-rights text except exact own mentions.
+    """Admission invariant for one folded non-rights text view; anything else refuses.
 
-    Returns the text with the image's own exact mentions blanked, for further checks.
+    After the image's own exact canonical mentions (own deed URL, own names) are removed, the
+    remainder may contain no licence-family word, CC element run, licence phrase, CC version
+    number, copyright sign or other CC URL. Returns the remainder.
     """
 
     def own_url(match: re.Match[str]) -> str:
@@ -269,19 +356,26 @@ def refuse_foreign_claims(view: str, code: str) -> str:
             raise ToolError("multiple_license_claims")
         return " " + match.group(0)[len(url) :]
 
-    def own_claim(match: re.Match[str]) -> str:
-        if _claim_identity(match) != code:
-            raise ToolError("multiple_license_claims")
-        return " "
-
-    family, version = code.rsplit("-", 1)
-    long_name = SEP.join(map(re.escape, LONG_WORDS[family].split()))
-    if family != "CC0":
-        long_name += rf"(?:{SEP}{re.escape(version)})?"
-    text = CC_URL.sub(own_url, view)
-    text = re.sub(long_name + LONG_FOLLOWERS, " ", text)
-    text = CC_CLAIM.sub(own_claim, text)
-    if FOREIGN_CLAIM.search(text):
+    text = own_mentions(code).sub(" ", CC_URL.sub(own_url, view))
+    words = re.findall(r"[^\W_]+", text)
+    if any(LICENCE_WORD.search(word) for word in words):
+        raise ToolError("ambiguous_supplementary_rights")
+    if (
+        any(
+            word in LICENCE_TOKENS
+            or LICENCE_STEMS.search(word)
+            or GLUED_CODE.search(word)
+            or (
+                LICENCE_ELEMENTS.fullmatch(word)
+                and not word.isdigit()
+                and word not in ELEMENT_RUN_WORDS
+            )
+            for word in words
+        )
+        or LICENCE_PHRASES.search(" ".join(words))
+        or LICENCE_VERSION.search(text)
+        or COPYRIGHT_SIGN.search(text)
+    ):
         raise ToolError("multiple_license_claims")
     return text
 
@@ -333,6 +427,11 @@ class Candidate(StrictModel):
         )
         if identity != (self.license, self.license_url):
             raise ToolError("license_evidence_mismatch")
+        if self.api == "wikimedia":
+            # The Commons page title is non-rights text outside the retained extmetadata
+            # (an Openverse title is part of its evidence and scanned there).
+            for view in text_views(self.title):
+                refuse_foreign_claims(view, self.license)
         public_url(self.source_url)
         public_url(self.download_url, DOWNLOAD_HOSTS)
         if not self.author_or_attribution.strip() or not self.title.strip():
@@ -469,8 +568,12 @@ def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
         terms = {short, code, long_name, long_name + " " + version}
     if " ".join(value("UsageTerms").split()) not in terms:
         raise ToolError("usage_terms_mismatch")
-    expected = "False" if family == "CC0" else "True"
-    for key in ("Copyrighted", "AttributionRequired"):
+    # CommonsMetadata TemplateParser::parseLicenses sets Copyrighted to 'False' only when
+    # UsageTerms === 'Public domain' (src/TemplateParser.php, master, read 2026-10-09), which
+    # no allowlisted UsageTerms value is, so every admitted licence carries 'True'.
+    # AttributionRequired is licensetpl_attr_req: 'false' in Template:Cc-zero, else 'true'.
+    flags = {"Copyrighted": "True", "AttributionRequired": "False" if family == "CC0" else "True"}
+    for key, expected in flags.items():
         if value(key).lower() != expected.lower():
             raise ToolError("rights_flag_mismatch")
     if "NonFree" in ext and value("NonFree").lower() != "false":
@@ -507,16 +610,14 @@ def commons_evidence_rights(evidence: dict[str, Any]) -> tuple[str, str]:
         if not isinstance(raw, dict) or not isinstance(raw.get("value"), str):
             raise ToolError("invalid_categories")
         names.extend(raw["value"].split("|"))
-    # Unstructured supplementary terms cannot supply a canonical identity.
-    # Refuse licence prose rather than guessing which unfamiliar licences it names, and
-    # refuse any second licence sign, read through entities, markup, NFKC and zero-width.
+    # Unstructured supplementary terms cannot supply a canonical identity. Every reading of
+    # every non-rights string (entities, markup, NFKC, zero-width, confusables) must satisfy
+    # the admission invariant of refuse_foreign_claims.
     for key, raw in ext.items():
         if (key not in RIGHTS_FIELDS and key != "Categories") or key == "Attribution":
             for leaf in string_leaves(raw):
                 for view in text_views(leaf):
-                    # Own deed URLs (".../licenses/...") are not licence prose.
-                    if LICENCE_WORD.search(refuse_foreign_claims(view, identity[0])):
-                        raise ToolError("ambiguous_supplementary_rights")
+                    refuse_foreign_claims(view, identity[0])
     # Explicit multi/dual-licensing signals cannot be overridden by a singular field.
     text = unicodedata.normalize("NFKC", json.dumps(evidence, ensure_ascii=False))
     if re.search(r"(?:multi|dual|multiple)[\s_-]*licen[cs]|licen[cs][\w\s-]*migration", text, re.I):
@@ -554,6 +655,27 @@ def commons_evidence_rights(evidence: dict[str, Any]) -> tuple[str, str]:
 OPENVERSE_RIGHTS_KEYS = frozenset({"license", "license_version", "license_url"})
 
 
+def openverse_attribution(record: dict[str, Any], code: str, deed: str) -> str:
+    """The attribution text Openverse generates for this record (protocol-bound).
+
+    Source: openverse-attribution License.get_attribution_text and LicenseName.display_name
+    (github.com/WordPress/openverse, main, read 2026-10-09), called by the API media model
+    with the record's title, creator and license_url. Jurisdiction ports are not admitted.
+    """
+    family, version = code.rsplit("-", 1)
+    zero = family == "CC0"
+    title, creator = record.get("title"), record.get("creator")
+    name = f"{'CC0' if zero else 'CC ' + family[3:]} {version}"
+    url = record.get("license_url", deed)
+    title_part = f'"{title}"' if isinstance(title, str) and title else "This work"
+    creator_part = f"by {creator}" if isinstance(creator, str) and creator else ""
+    # CC0 is a public-domain slug: "is marked with" and "the terms" (documented schema example).
+    marked = "is marked with" if zero else "is licensed under"
+    terms = "the terms" if zero else "a copy of this license"
+    text = f"{title_part} {creator_part} {marked} {name}. To view {terms}, visit {url}."
+    return re.sub(r"\s{2,}", " ", text).strip()
+
+
 def openverse_rights(record: dict[str, Any]) -> tuple[str, str]:
     code = record["license"]
     if code not in {"cc0", "by", "by-sa"} or record["license_version"] not in VERSIONS:
@@ -588,10 +710,14 @@ def openverse_rights(record: dict[str, Any]) -> tuple[str, str]:
             and key not in OPENVERSE_RIGHTS_KEYS
         ):
             raise ToolError("unknown_rights_field")
-    # Sibling of the Commons supplementary scan (also on cached-manifest revalidation): a
-    # second licence named in any non-rights field (title, creator, tags, attribution text)
-    # refuses before the fetch.
+    # Sibling of the Commons supplementary scan (also on cached-manifest revalidation): every
+    # non-rights field (title, creator, tags, URLs, attribution text) must satisfy the admission
+    # invariant before the fetch. Openverse's own generated attribution sentence is an own
+    # canonical mention only when it equals the documented template exactly; its title and
+    # creator parts are scanned in their own fields.
     supplementary = {k: v for k, v in record.items() if k not in OPENVERSE_RIGHTS_KEYS}
+    if supplementary.get("attribution") == openverse_attribution(record, license_code, deed):
+        del supplementary["attribution"]
     if isinstance(supplementary.get("meta_data"), dict):
         supplementary["meta_data"] = {
             k: v for k, v in supplementary["meta_data"].items() if k != "license_url"

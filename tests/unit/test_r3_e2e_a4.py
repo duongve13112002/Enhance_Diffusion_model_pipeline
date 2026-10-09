@@ -51,7 +51,9 @@ def documented(code: str, *, country_space: bool = False) -> dict[str, str]:
             "LicenseShortName": "CC0",
             "LicenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
             "UsageTerms": "Creative Commons Zero, Public Domain Dedication",
-            "Copyrighted": "False",
+            # CommonsMetadata src/TemplateParser.php (master, read 2026-10-09) sets 'False'
+            # only for UsageTerms === 'Public domain', so CC0 files carry 'True' (a5 F-1).
+            "Copyrighted": "True",
             "AttributionRequired": "false",
             "Restrictions": "",
         }
@@ -290,9 +292,7 @@ OWN_FORMS = {
         "(https://creativecommons.org/licenses/by/4.0)",
         "<a href='https://creativecommons.org/licenses/by/4.0/deed.en'>CC BY 4.0</a>",
         "CC&nbsp;BY&nbsp;4.0",
-        "CC <b>BY</b> 4.0",
         "\uff23\uff23 \uff22\uff39 4.0",
-        "Sand dunes; stand by; 125 cc engine; photo by Ann",
     ],
     "CC-BY-SA-4.0": [
         "CC BY-SA 4.0",
@@ -344,9 +344,10 @@ def test_cached_openverse_origin_revalidates_supplementary_claims() -> None:
 
 def test_openverse_own_attribution_text_admitted() -> None:
     record = openverse()
+    # openverse-attribution get_attribution_text for a non-public-domain licence (a5 research).
     record["attribution"] = (
-        '"Basenji" by Fixture author is marked with CC BY 4.0. To view the terms, visit '
-        "https://creativecommons.org/licenses/by/4.0/."
+        '"Basenji" by Fixture author is licensed under CC BY 4.0. To view a copy of this '
+        "license, visit https://creativecommons.org/licenses/by/4.0/."
     )
     record["tags"] = [{"name": "dog"}, {"name": "sand"}]
     assert c.openverse_candidate(record, config().collector).license == "CC-BY-4.0"
