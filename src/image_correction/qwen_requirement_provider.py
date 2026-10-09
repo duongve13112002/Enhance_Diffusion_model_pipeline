@@ -20,6 +20,7 @@ from image_correction.requirement_planner import (
     PlannerProviderError,
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
+    require_prompt_source_image,
 )
 
 AsyncQwenClientContext = Callable[
@@ -81,15 +82,23 @@ class QwenRequirementPlannerProvider:
                 raise ValueError(f"Qwen planner {name} deadline must be finite")
         if work_deadline > deadline:
             raise ValueError("Qwen planner work deadline cannot exceed its absolute deadline")
-        image = invocation.source_image
-        attachment = InlineImageAttachment(
-            label=image.label,
-            image_id=image.image_id,
-            sha256=image.sha256,
-            media_type=image.media_type,
-            width=image.width,
-            height=image.height,
-            data=image.data,
+        # A text-only prompt (generation, or include_source_image false) sends no image and
+        # never dereferences the invocation image.
+        image = require_prompt_source_image(invocation, prompt)
+        attachments = (
+            ()
+            if image is None
+            else (
+                InlineImageAttachment(
+                    label=image.label,
+                    image_id=image.image_id,
+                    sha256=image.sha256,
+                    media_type=image.media_type,
+                    width=image.width,
+                    height=image.height,
+                    data=image.data,
+                ),
+            )
         )
         try:
             async with AsyncExitStack() as cleanup:
@@ -107,7 +116,7 @@ class QwenRequirementPlannerProvider:
                         raw = await client.request_inline_completion(
                             system_text=prompt.system_text,
                             user_text=prompt.user_text,
-                            images=(attachment,) if prompt.include_source_image else (),
+                            images=attachments,
                             owner_run_id=invocation.request_id,
                             stage=f"requirement_{attempt.value}",
                             response_schema=prompt.response_schema,
