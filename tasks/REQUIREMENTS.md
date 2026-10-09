@@ -226,3 +226,14 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 |---|---|---|---|---|
 | R-194 | Automatic ADD also supports un-hosted (open-background) placements: the proposal is bounded by the plan's approved edit region, the image bounds, validated geometry limits (area, aspect) and zero protected-mask overlap; outcome as R-193. | 216 | open | R3-AUTO-ADD |
 | R-195 | Automatic ADD supports counted, plural and ordinal requests ("add 3 apples", "add a second mug"): the VLM proposes exactly the requested number of non-overlapping placements, each validated as R-193/R-194, with the count capped by a validated configuration setting; a wrong number of proposals ends terminal (R-190); the result is `completed_unverified` (final count unverified), never passed; recorded as automatic selections, never as a plural attestation. | 216 | open | R3-AUTO-ADD |
+
+## Decision 217 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-196 | A fresh Linux GPU host (Vast.ai RTX 5090 sm_120 or L40S sm_89, about 4 hours) is prepared by scripts alone: preflight, project-local environment and caches, every dev artifact at its pinned revision with sha256, Linux runtimes; the time is spent qualifying every dev GPU service (VLM, SAM 3, FLUX.2 Klein, Qwen-Image-2.1, SDXL), one heavy model at a time, then the R3-E2E generation pass; results are labelled as that GPU, never 8 GB evidence. | 217 | in progress | R3-VAST-READY |
+| R-197 | SGLang (Diffusion) and vLLM (vLLM-Omni) are deployed properly on that host: separate project-local environments, pinned versions verified for the GPU and model, loopback service with a generated key, version and launch identity recorded, clean stop with VRAM release, qualified through the project's qualification path before any profile advertises them; an unsupported combination is reported, never substituted. | 217 | in progress | R3-VAST-READY |
+| R-198 | Only the Hugging Face token is placed on the rented host (in its project .secrets/); steps that need Gemini or Anthropic keys are 
+ot_run there. | 217 | open | R3-VAST-READY |
+| R-199 | The reference collector's Wikimedia/Openverse User-Agent contact is the email the user supplied in decision 217 (kept in the ignored local collector configuration). | 217 | done (collection started) | R3-E2E |
+| R-200 | R-187 ledger comparison stays strict (any requirement text difference falls back to the plain prompt) until R3-E2E evidence justifies loosening it. | 217 | done (confirmed) | R3-VLM-SELECT |
