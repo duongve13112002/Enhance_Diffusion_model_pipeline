@@ -14,38 +14,42 @@ import socket
 import ssl
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from PIL import Image, ImageOps
 from pydantic import Field, StrictInt, StrictStr, model_validator
 
-try:
+if TYPE_CHECKING or __package__:
     from .tool_config import (
         PRIVATE_AREA,
         CollectorConfig,
+        HardCaseConfig,
         StrictModel,
         ToolError,
+        configured_prompts,
+        hard_case_selection,
         load_config,
-        load_prompts,
         project_path,
         read_bounded,
         strict_json,
     )
-except ImportError:
+else:
     from tool_config import (
         PRIVATE_AREA,
         CollectorConfig,
+        HardCaseConfig,
         StrictModel,
         ToolError,
+        configured_prompts,
+        hard_case_selection,
         load_config,
-        load_prompts,
         project_path,
         read_bounded,
         strict_json,
@@ -54,7 +58,7 @@ except ImportError:
 # Protocol-bound licence grammar, raster formats and manifest schema.
 VERSIONS = {"1.0", "2.0", "2.5", "3.0", "4.0"}
 RASTER_TYPES = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
-SCHEMA = "r3-e2e-reference-v1"
+SCHEMA: Literal["r3-e2e-reference-v1"] = "r3-e2e-reference-v1"
 CHUNK_BYTES = 64 * 1024  # Bounded transfer buffer; safety-bound.
 # Safety-bound: no arbitrary Openverse origin fetches, ports, proxies or redirects.
 DOWNLOAD_HOSTS = frozenset({"upload.wikimedia.org"})
@@ -91,8 +95,6 @@ def license_identity(tag: str, deed: str) -> str:
     normalized = tag.strip().upper().replace(" ", "-")
     if normalized == "CC0-1.0":
         kind, version, expected = "CC0", "1.0", "/publicdomain/zero/1.0/"
-    elif normalized == "PDM-1.0":
-        kind, version, expected = "PDM", "1.0", "/publicdomain/mark/1.0/"
     else:
         match = re.fullmatch(r"CC-(BY|BY-SA)-(1\.0|2\.0|2\.5|3\.0|4\.0)", normalized)
         if match is None:
@@ -108,7 +110,7 @@ def license_identity(tag: str, deed: str) -> str:
         or url.path not in {expected, expected + "deed.en"}
     ):
         raise ToolError("license_url_mismatch")
-    return f"{kind if kind in {'CC0', 'PDM'} else 'CC-' + kind}-{version}"
+    return f"{kind if kind in {'CC0'} else 'CC-' + kind}-{version}"
 
 
 def public_url(value: str, hosts: frozenset[str] | None = None) -> str:
@@ -212,13 +214,11 @@ def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidat
         "Creative Commons Attribution",
         "Creative Commons Attribution-Share Alike",
         "Creative Commons CC0 Waiver",
-        "Public Domain Mark",
     }
     if (
         terms not in allowed_terms
         or ("Share Alike" in terms and "BY-SA" not in license_code)
         or (terms == "Creative Commons Attribution" and "BY-" not in license_code)
-        or (terms == "Public Domain Mark" and license_code != "PDM-1.0")
         or (terms == "Creative Commons CC0 Waiver" and license_code != "CC0-1.0")
     ):
         raise ToolError("usage_terms_mismatch")
@@ -243,9 +243,9 @@ def openverse_candidate(record: dict[str, Any], config: CollectorConfig) -> Cand
     if record.get("mature") is not False or record.get("source") != "wikimedia":
         raise ToolError("unverified_source_or_maturity")
     code = record["license"]
-    if code not in {"cc0", "pdm", "by", "by-sa"} or record["license_version"] not in VERSIONS:
+    if code not in {"cc0", "by", "by-sa"} or record["license_version"] not in VERSIONS:
         raise ToolError("invalid_license")
-    prefix = code.upper() if code in {"cc0", "pdm"} else "CC-" + code.upper()
+    prefix = code.upper() if code in {"cc0"} else "CC-" + code.upper()
     tag = f"{prefix}-{record['license_version']}"
     license_code = license_identity(tag, record["license_url"])
     if license_code not in config.accepted_licenses:
@@ -274,18 +274,21 @@ class OfficialClient:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config, self.exchange = config, exchange or self._exchange
-        self.sleep, self.clock, self.last_start = sleep, clock, None
+        self.sleep, self.clock = sleep, clock
+        self.last_start: float | None = None
 
     def _exchange(
         self, url: str, maximum: int, headers: dict[str, str]
     ) -> tuple[int, dict[str, str], bytes]:
         parsed = urlsplit(url)
+        if parsed.hostname is None:
+            raise ToolError("unsafe_url")
         addresses = socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)
         if not addresses or any(
             not ipaddress.ip_address(item[4][0]).is_global for item in addresses
         ):
             raise ToolError("private_dns")
-        address = addresses[0][4][0]
+        address = str(addresses[0][4][0])
         connection = http.client.HTTPSConnection(
             parsed.hostname,
             timeout=self.config.request_timeout,
@@ -296,7 +299,7 @@ class OfficialClient:
             # Bind the actual socket to the checked IP; SNI/certificate still names the host.
             raw = socket.create_connection((address, 443), timeout=self.config.request_timeout)
             try:
-                connection.sock = connection._context.wrap_socket(
+                connection.sock = cast(Any, connection)._context.wrap_socket(
                     raw, server_hostname=parsed.hostname
                 )
                 tls_socket = connection.sock
@@ -443,12 +446,33 @@ def verify_remote_sha1(data: bytes, expected: str | None) -> None:
         raise ToolError("remote_hash_mismatch")
 
 
-def atomic_json(root: Path, path: Path, value: Any) -> None:
+def storage_bytes(root: Path, directories: list[Path]) -> int:
+    """Physical stored bytes, including provenance, reports and transient files."""
+
+    def size(path: Path) -> int:
+        path = project_path(root, path)
+        if not path.exists():
+            return 0
+        if path.is_dir():
+            return sum(size(child) for child in path.iterdir())
+        if not path.is_file():
+            raise ToolError("unexpected_storage_artifact")
+        return path.stat().st_size
+
+    return sum(size(directory) for directory in directories)
+
+
+def atomic_json(
+    root: Path, path: Path, value: Any, *, before_write: Callable[[int], None] | None = None
+) -> None:
     path = project_path(root, path)
     temporary = project_path(root, path.with_name(path.name + "." + uuid4().hex + ".part"))
+    payload = json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False).encode("utf-8")
     try:
-        with temporary.open("x", encoding="utf-8") as handle:
-            json.dump(value, handle, ensure_ascii=True, indent=2, allow_nan=False)
+        if before_write is not None:
+            before_write(len(payload))
+        with temporary.open("xb") as handle:
+            handle.write(payload)
             handle.flush()
         temporary.replace(project_path(root, path))
     finally:
@@ -456,7 +480,7 @@ def atomic_json(root: Path, path: Path, value: Any) -> None:
 
 
 @contextmanager
-def output_lock(root: Path, output: Path):
+def output_lock(root: Path, output: Path) -> Iterator[None]:
     output = project_path(root, output)
     output.mkdir(parents=True, exist_ok=True)
     lock = project_path(root, output / ".collector.lock")
@@ -520,6 +544,9 @@ def collect(
     prompts: list[dict[str, Any]],
     client: Any,
     approved_directory: str | None = None,
+    hard_cases: HardCaseConfig | None = None,
+    selection_seed: int | None = None,
+    review_files: list[str] | None = None,
 ) -> dict[str, Any]:
     if not config.network_enabled:
         raise ToolError("network_disabled")
@@ -546,6 +573,31 @@ def collect(
                     )
                     if approval.get("decision") != "approved" or approval.get("sha256") != digest:
                         raise ToolError("invalid_approved_cache")
+        storage_directories = [output]
+        if approved_directory is not None:
+            storage_directories.append(
+                project_path(root, approved_directory, area=PRIVATE_AREA / "references")
+            )
+        storage_directories.extend(
+            project_path(root, filename, area=PRIVATE_AREA) for filename in (review_files or [])
+        )
+        if len(set(storage_directories)) != len(storage_directories) or any(
+            a.is_relative_to(b) or b.is_relative_to(a)
+            for i, a in enumerate(storage_directories)
+            for b in storage_directories[i + 1 :]
+        ):
+            raise ToolError("overlapping_reference_storage")
+
+        def before_write(extra: int) -> None:
+            if storage_bytes(root, storage_directories) + extra > config.max_total_bytes:
+                raise ToolError("total_byte_cap_exceeded")
+
+        def store_json(path: Path, value: Any) -> None:
+            atomic_json(root, path, value, before_write=before_write)
+
+        before_write(0)
+        if assets.keys() & previously_approved.keys():
+            raise ToolError("duplicate_quarantined_approved_asset")
         if len(assets.keys() | previously_approved.keys()) > config.total_limit:
             raise ToolError("cached_total_exceeds_limit")
         for row in prompts:
@@ -559,8 +611,8 @@ def collect(
             concept = {"prompt_id": prompt_id, "count": count, "status": "incomplete"}
             report["concepts"].append(concept)
             try:
-                for query in row["reference_queries"]:
-                    for api in ("wikimedia", "openverse"):
+                for api in ("wikimedia", "openverse"):
+                    for query in row["reference_queries"]:
                         cursor: dict[str, Any] = {}
                         for page in range(1, config.max_pages_per_query + 1):
                             if (
@@ -571,9 +623,6 @@ def collect(
                                 break
                             payload = client.search(api, query, page, cursor)
                             if api == "wikimedia":
-                                # clcontinue means categories are incomplete; do not guess safety.
-                                if "clcontinue" in payload.get("continue", {}):
-                                    raise ToolError("incomplete_categories")
                                 records = list(payload.get("query", {}).get("pages", {}).values())
                             else:
                                 records = payload["results"]
@@ -585,6 +634,12 @@ def collect(
                                 ):
                                     break
                                 try:
+                                    # Batch-level truncation cannot establish safety for any
+                                    # page in that batch. Reject conservatively; keep searching.
+                                    if api == "wikimedia" and "clcontinue" in payload.get(
+                                        "continue", {}
+                                    ):
+                                        raise ToolError("incomplete_categories")
                                     candidate = (
                                         commons_candidate(raw, config)
                                         if api == "wikimedia"
@@ -593,7 +648,7 @@ def collect(
                                     existing = next(
                                         (
                                             m
-                                            for m in assets.values()
+                                            for m in {**previously_approved, **assets}.values()
                                             if any(
                                                 c.download_url == candidate.download_url
                                                 for c in m.origins
@@ -601,6 +656,7 @@ def collect(
                                         ),
                                         None,
                                     )
+                                    manifest: ReferenceManifest | None
                                     if existing is not None:
                                         manifest = existing
                                     else:
@@ -614,7 +670,7 @@ def collect(
                                             config,
                                         )
                                         digest = hashlib.sha256(clean).hexdigest()
-                                        manifest = assets.get(digest)
+                                        manifest = {**previously_approved, **assets}.get(digest)
                                         if manifest is None:
                                             manifest = ReferenceManifest(
                                                 **candidate.model_dump(),
@@ -629,15 +685,26 @@ def collect(
                                                 status="quarantined",
                                                 origins=[candidate],
                                             )
+                                            # Preflight pixels and provenance together.
+                                            before_write(
+                                                len(clean)
+                                                + len(
+                                                    json.dumps(
+                                                        manifest.model_dump(mode="json"),
+                                                        ensure_ascii=True,
+                                                        indent=2,
+                                                    ).encode("utf-8")
+                                                )
+                                            )
                                             staging = project_path(
                                                 root, output / (".staging-" + uuid4().hex)
                                             )
                                             staging.mkdir()
                                             try:
+                                                before_write(len(clean))
                                                 with (staging / "image.png").open("xb") as handle:
                                                     handle.write(clean)
-                                                atomic_json(
-                                                    root,
+                                                store_json(
                                                     staging / "manifest.json",
                                                     manifest.model_dump(mode="json"),
                                                 )
@@ -652,6 +719,20 @@ def collect(
                                                     staging.rmdir()
                                             assets[digest] = manifest
                                             count += 1
+                                    if manifest.sha256 in previously_approved:
+                                        # An existing pixel review cannot approve a new concept.
+                                        # Keep approved provenance immutable; report this query hit.
+                                        new_concept = prompt_id not in manifest.prompt_ids_requested
+                                        if new_concept:
+                                            count += 1
+                                        concept.setdefault("approved_cache_matches", []).append(
+                                            {
+                                                "sha256": manifest.sha256,
+                                                "origin": candidate.model_dump(),
+                                                "requires_concept_review": new_concept,
+                                            }
+                                        )
+                                        continue
                                     ids = sorted(set(manifest.prompt_ids_requested) | {prompt_id})
                                     origins = list(manifest.origins)
                                     if candidate not in origins:
@@ -666,9 +747,9 @@ def collect(
                                     if prompt_id not in manifest.prompt_ids_requested:
                                         count += 1
                                     if updated != manifest:
-                                        atomic_json(
-                                            root,
-                                            output / manifest.sha256 / "manifest.json",
+                                        destination_root = output
+                                        store_json(
+                                            destination_root / manifest.sha256 / "manifest.json",
                                             updated.model_dump(mode="json"),
                                         )
                                         assets[manifest.sha256] = updated
@@ -689,6 +770,9 @@ def collect(
                                     )
                             if api == "wikimedia":
                                 continuation = payload.get("continue", {})
+                                if "clcontinue" in continuation:
+                                    # A later query/source can still fill this concept.
+                                    break
                                 if not continuation:
                                     break
                                 # Only the API's documented search cursor is forwarded; never a URL.
@@ -713,7 +797,15 @@ def collect(
             and all(c["status"] == "complete" for c in report["concepts"])
             else "incomplete"
         )
-        atomic_json(root, output / "collection-report.json", report)
+        if hard_cases is not None:
+            if selection_seed is None:
+                raise ToolError("selection_seed_required")
+            report["hard_cases"] = hard_case_selection(
+                hard_cases, prompts, {**previously_approved, **assets}, selection_seed
+            )
+        report["max_total_bytes"] = config.max_total_bytes
+        report["stored_bytes_before_report"] = storage_bytes(root, storage_directories)
+        store_json(output / "collection-report.json", report)
     return report
 
 
@@ -721,14 +813,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--prompts", required=True)
+    parser.add_argument("--prompts", help="Optional exact configured prompt path assertion.")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     try:
         root = Path(args.project_root).absolute()
         evaluation = load_config(root, args.config)
         config = evaluation.collector
-        prompts = load_prompts(root, args.prompts)
+        prompts = configured_prompts(root, evaluation.prompt_set, args.prompts)
         if args.dry_run:
             print(
                 json.dumps(
@@ -746,7 +838,14 @@ def main() -> int:
             )
             return 0
         report = collect(
-            root, config, prompts, OfficialClient(config), evaluation.review.approved_directory
+            root,
+            config,
+            prompts,
+            OfficialClient(config),
+            evaluation.review.approved_directory,
+            evaluation.hard_cases,
+            evaluation.review.sample_seed,
+            [evaluation.review.selection_file, evaluation.review.records_file],
         )
         print(json.dumps(report, indent=2))
         return 0 if report["status"] == "complete" else 2

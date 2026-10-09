@@ -9,7 +9,7 @@ import io
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from PIL import Image
 from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
@@ -18,26 +18,28 @@ from image_correction.config import load_runtime_settings
 from image_correction.image_generation import GenerationRequest, normalize_generation
 from image_correction.image_generation_client import AsyncImageGenerationClient
 
-try:
+if TYPE_CHECKING or __package__:
     from .collect_references import atomic_json
     from .tool_config import (
         PRIVATE_AREA,
         GeneratorConfig,
         StrictModel,
         ToolError,
+        configured_prompts,
+        hard_case_selection,
         load_config,
-        load_prompts,
         project_path,
     )
-except ImportError:
+else:
     from collect_references import atomic_json
     from tool_config import (
         PRIVATE_AREA,
         GeneratorConfig,
         StrictModel,
         ToolError,
+        configured_prompts,
+        hard_case_selection,
         load_config,
-        load_prompts,
         project_path,
     )
 
@@ -135,6 +137,14 @@ async def generate(
         "status": "running",
         "images": [],
         "quality_acceptance": "not_evaluated",
+        "selection": [
+            {
+                "prompt_id": item["prompt_id"],
+                "hard_case": item.get("hard_case"),
+                "prompt_set": item.get("prompt_set"),
+            }
+            for item in plan
+        ],
     }
     try:
         async with client_factory(resolved) as client:
@@ -193,7 +203,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--prompts", required=True)
+    parser.add_argument("--prompts", help="Optional configured prompt path assertion.")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--confirm-live", action="store_true")
     args = parser.parse_args()
@@ -201,15 +211,24 @@ def main() -> int:
         root = Path(args.project_root).absolute()
         evaluation = load_config(root, args.config)
         config = evaluation.generator
-        prompts = load_prompts(root, args.prompts)
+        prompts = configured_prompts(root, evaluation.prompt_set, args.prompts)
         resolved = load_runtime_settings(config.model_profile, root)
         plan = generation_plan(config, prompts, resolved)
+        hard = hard_case_selection(
+            evaluation.hard_cases, prompts, {}, evaluation.review.sample_seed
+        )
+        for item in plan:
+            item["hard_case"] = hard["prompts"].get(item["prompt_id"])
+            item["prompt_set"] = evaluation.prompt_set.model_dump()
+        settings = resolved.settings.generation
+        if settings is None:
+            raise ToolError("generation_not_configured")
         if args.dry_run:
             print(
                 json.dumps(
                     {
-                        "identity": resolved.settings.generation.identity,
-                        "service_mode": resolved.settings.generation.request.mode,
+                        "identity": settings.identity,
+                        "service_mode": settings.request.mode,
                         "device": config.device,
                         "plan": plan,
                     },

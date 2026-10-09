@@ -56,7 +56,8 @@ class GenerationDouble:
     ):
         self.plan, self.settings = plan, settings
         self.fail, self.corrupt = fail, corrupt
-        self.calls, self.closed = [], False
+        self.calls: list[Any] = []
+        self.closed = False
 
     async def __aenter__(self):
         return self
@@ -72,7 +73,7 @@ class GenerationDouble:
         request = dict(item["request"])
         request["request_id"] = "fixture-call"
         data = tiny_image()
-        result = {
+        result: dict[str, Any] = {
             "request": request,
             "identity": dict(self.settings.identity),
             "images": (data,),
@@ -206,7 +207,7 @@ def test_dry_run_plan_prints_without_client_or_outputs(
     runtime = resolved(tmp_path)
     cfg = config()
     monkeypatch.setattr(g, "load_config", lambda *a: cfg)
-    monkeypatch.setattr(g, "load_prompts", lambda *a: prompts())
+    monkeypatch.setattr(g, "configured_prompts", lambda *a: prompts())
     monkeypatch.setattr(g, "load_runtime_settings", lambda *a: runtime)
     monkeypatch.setattr(g.asyncio, "run", lambda *a: pytest.fail("Dry run cannot run a client"))
     import sys
@@ -277,7 +278,7 @@ def test_non_dry_run_requires_network_and_confirmation(
     from scripts.r3_e2e.tool_config import EvaluationConfig
 
     monkeypatch.setattr(g, "load_config", lambda *a: EvaluationConfig.model_validate(raw))
-    monkeypatch.setattr(g, "load_prompts", lambda *a: prompts())
+    monkeypatch.setattr(g, "configured_prompts", lambda *a: prompts())
     monkeypatch.setattr(g, "load_runtime_settings", lambda *a: runtime)
     monkeypatch.setattr(g.asyncio, "run", lambda *a: pytest.fail("No client before opt-in"))
     monkeypatch.setattr(

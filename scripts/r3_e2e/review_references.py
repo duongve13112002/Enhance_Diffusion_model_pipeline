@@ -6,13 +6,12 @@ import argparse
 import asyncio
 import hashlib
 import json
-import math
 import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 from uuid import uuid4
 
 from pydantic import Field, StrictBool, StrictStr, model_validator
@@ -23,32 +22,64 @@ from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
 from image_correction.claude_runtime import claude_stage_client_from_settings
 from image_correction.config import load_runtime_settings
 
-try:
-    from .collect_references import ReferenceManifest, atomic_json, cached_assets, output_lock
+if TYPE_CHECKING or __package__:
+    from .collect_references import (
+        ReferenceManifest,
+        atomic_json,
+        cached_assets,
+        output_lock,
+        storage_bytes,
+    )
     from .tool_config import (
         PRIVATE_AREA,
         EvaluationConfig,
         StrictModel,
         ToolError,
+        configured_prompts,
+        hard_case_selection,
         load_config,
-        load_prompts,
         project_path,
         read_bounded,
         strict_json,
     )
-except ImportError:
-    from collect_references import ReferenceManifest, atomic_json, cached_assets, output_lock
+else:
+    from collect_references import (
+        ReferenceManifest,
+        atomic_json,
+        cached_assets,
+        output_lock,
+        storage_bytes,
+    )
     from tool_config import (
         PRIVATE_AREA,
         EvaluationConfig,
         StrictModel,
         ToolError,
+        configured_prompts,
+        hard_case_selection,
         load_config,
-        load_prompts,
         project_path,
         read_bounded,
         strict_json,
     )
+
+
+def write_review_json(root: Path, config: EvaluationConfig, path: Path, value: Any) -> None:
+    directories = [
+        project_path(root, p, area=PRIVATE_AREA)
+        for p in (
+            config.review.quarantine_directory,
+            config.review.approved_directory,
+            config.review.records_file,
+            config.review.selection_file,
+        )
+    ]
+
+    def before_write(extra: int) -> None:
+        if storage_bytes(root, directories) + extra > config.collector.max_total_bytes:
+            raise ToolError("total_byte_cap_exceeded")
+
+    atomic_json(root, path, value, before_write=before_write)
 
 
 class ReviewRecord(StrictModel):
@@ -117,14 +148,93 @@ def budget_remaining(resolved: Any) -> int:
     global_spent = sum(state in _SPEND_STATES for _, state in rows)
     role_spent = sum(role == "verification" and state in _SPEND_STATES for role, state in rows)
     errors_held = sum(state in _ERROR_HELD_STATES for _, state in rows)
-    return max(
-        0,
-        min(
-            settings.ledger.max_successful_calls - global_spent,
-            settings.ledger.role_limits.verification - role_spent,
-            settings.ledger.max_api_errors - errors_held,
-        ),
+    return int(
+        max(
+            0,
+            min(
+                settings.ledger.max_successful_calls - global_spent,
+                settings.ledger.role_limits.verification - role_spent,
+                settings.ledger.max_api_errors - errors_held,
+            ),
+        )
     )
+
+
+def review_selection(
+    config: EvaluationConfig, assets: dict[str, ReferenceManifest], prompts: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Seeded round-robin across prompt concepts, then deduplicated across strata.
+
+    The pool is fixed before excluding records: reruns cannot spend on a new sample.
+    Hash ranking avoids depending on filesystem/API/dictionary order.
+    """
+    known = {row["id"] for row in prompts}
+    if any(not set(m.prompt_ids_requested) <= known for m in assets.values()):
+        raise ToolError("unknown_concept_id")
+    seed = config.review.sample_seed
+    strata: dict[str, list[str]] = {}
+    for digest, manifest in sorted(assets.items()):
+        for concept in manifest.prompt_ids_requested:
+            strata.setdefault(concept, []).append(digest)
+    for concept, hashes in strata.items():
+        hashes.sort(key=lambda h: hashlib.sha256(f"{seed}:{concept}:{h}".encode()).hexdigest())
+    concepts = sorted(strata, key=lambda k: hashlib.sha256(f"{seed}:{k}".encode()).hexdigest())
+    chosen: list[str] = []
+    while any(strata.values()) and len(chosen) < config.review.sample_size:
+        for concept in concepts:
+            while strata[concept] and strata[concept][0] in chosen:
+                strata[concept].pop(0)
+            if strata[concept]:
+                chosen.append(strata[concept].pop(0))
+            if len(chosen) == config.review.sample_size:
+                break
+    plan = {
+        "schema_version": "r3-e2e-haiku-sample-v1",
+        "sample_size": config.review.sample_size,
+        "sample_seed": seed,
+        "prompt_set": config.prompt_set.model_dump(),
+        "pool": {
+            h: hashlib.sha256(json.dumps(m.model_dump(), sort_keys=True).encode()).hexdigest()
+            for h, m in sorted(assets.items())
+        },
+        "selected_sha256s": chosen,
+        "strata": {
+            concept: [h for h in chosen if concept in assets[h].prompt_ids_requested]
+            for concept in concepts
+        },
+        "pending_user_sha256s": sorted(assets.keys() - set(chosen)),
+        "hard_cases": hard_case_selection(config.hard_cases, prompts, assets, seed),
+    }
+    return plan
+
+
+def bound_selection(
+    root: Path,
+    config: EvaluationConfig,
+    assets: dict[str, ReferenceManifest],
+    prompts: list[dict[str, Any]],
+    *,
+    persist: bool,
+) -> dict[str, Any]:
+    approved = project_path(
+        root, config.review.approved_directory, area=PRIVATE_AREA / "references"
+    )
+    pool = dict(assets)
+    if approved.exists():
+        for h, m in cached_assets(root, approved, config.collector).items():
+            if h in pool:
+                raise ToolError("duplicate_quarantined_approved_asset")
+            pool[h] = m
+    plan = review_selection(config, pool, prompts)
+    path = project_path(root, config.review.selection_file, area=PRIVATE_AREA)
+    if path.exists():
+        previous = strict_json(read_bounded(path, config.collector.max_api_bytes))
+        if previous != plan:
+            raise ToolError("review_selection_mismatch")
+    elif persist:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_review_json(root, config, path, plan)
+    return plan
 
 
 def requests_for_review(
@@ -133,8 +243,14 @@ def requests_for_review(
     assets: dict[str, ReferenceManifest],
     records: dict[str, ReviewRecord],
     prompts: list[dict[str, Any]],
+    selection: dict[str, Any] | None = None,
 ) -> list[ClaudeStageRequest]:
-    pending = sorted(set(assets) - set(records))
+    selected = (selection if selection is not None else review_selection(config, assets, prompts))[
+        "selected_sha256s"
+    ]
+    pending = [h for h in selected if h in assets and h not in records]
+    if config.review.max_claude_calls == 0:
+        pending = []
     concept_queries = {row["id"]: row["reference_queries"] for row in prompts}
     requests = []
     for offset in range(0, len(pending), config.review.batch_size):
@@ -246,13 +362,16 @@ async def review(
     client_factory: Any = claude_stage_client_from_settings,
     remaining_probe: Any = budget_remaining,
 ) -> list[ReviewRecord]:
+    if not config.collector.network_enabled:
+        raise ToolError("network_disabled")
     quarantine = project_path(
         root, config.review.quarantine_directory, area=PRIVATE_AREA / "references"
     )
     with output_lock(root, quarantine):
         assets = cached_assets(root, quarantine, config.collector)
         records = read_records(root, config)
-        requests = requests_for_review(root, config, assets, records, prompts)
+        selection = bound_selection(root, config, assets, prompts, persist=False)
+        requests = requests_for_review(root, config, assets, records, prompts, selection)
         check_budget(config, len(requests), remaining_probe(resolved))
         settings = resolved.settings.claude
         if (
@@ -260,10 +379,13 @@ async def review(
             or settings.model_id != config.review.model_id
             or settings.response_format_mode != "json_schema"
             or not settings.roles.allows("verification")
+            or settings.ledger.max_successful_calls > 60
+            or settings.ledger.max_api_errors > 20
         ):
             raise ToolError("review_profile_mismatch")
         # The client retains the shared ledger and its atomic per-call reservations.
         # Prepare every batch before any provider call so local errors cannot waste spend.
+        bound_selection(root, config, assets, prompts, persist=True)
         client = client_factory(resolved) if requests else None
         if client is not None:
             for request in requests:
@@ -273,6 +395,8 @@ async def review(
         failure: BaseException | None = None
         try:
             for request in requests:
+                if client is None:
+                    raise ToolError("missing_review_client")
                 expected = {image.sha256 for image in request.images}
                 completion = await client.complete(
                     request, lambda raw, expected=expected: validate_answer(raw, expected)
@@ -291,24 +415,27 @@ async def review(
                         reason=answer.reason,
                         timestamp=datetime.now(UTC).isoformat(),
                     )
-                atomic_json(root, records_path, [row.model_dump() for row in records.values()])
+                write_review_json(
+                    root, config, records_path, [row.model_dump() for row in records.values()]
+                )
         except BaseException as error:
             failure = error
         finally:
-            for digest in assets.keys() - records.keys():
-                records[digest] = ReviewRecord(
-                    sha256=digest,
-                    decision="needs_user",
-                    reviewer=config.review.model_id,
-                    reason="review_incomplete",
-                    timestamp=datetime.now(UTC).isoformat(),
+            try:
+                write_review_json(
+                    root, config, records_path, [row.model_dump() for row in records.values()]
                 )
-            atomic_json(root, records_path, [row.model_dump() for row in records.values()])
-            atomic_json(
-                root,
-                quarantine / "needs-user-label-manifest.json",
-                needs_user_manifest(root, config, assets, records),
-            )
+                write_review_json(
+                    root,
+                    config,
+                    quarantine / "needs-user-label-manifest.json",
+                    needs_user_manifest(root, config, assets, records),
+                )
+            except BaseException:
+                if failure is None:
+                    raise
+                # Keep cancellation/provider failure authoritative if export also fails.
+                failure.add_note("review_outputs_not_persisted")
         if failure is not None:
             raise failure
         return list(records.values())
@@ -333,7 +460,7 @@ def promote(root: Path, config: EvaluationConfig) -> list[str]:
             destination = project_path(root, approved / digest)
             if not destination.exists():
                 raise ToolError("approved_review_missing_image")
-            record = ReviewRecord.model_validate(
+            previous_record = ReviewRecord.model_validate(
                 strict_json(
                     read_bounded(
                         project_path(root, destination / "approval.json"),
@@ -344,7 +471,7 @@ def promote(root: Path, config: EvaluationConfig) -> list[str]:
             data = read_bounded(
                 project_path(root, destination / "image.png"), config.collector.max_bytes
             )
-            if record != records[digest] or hashlib.sha256(data).hexdigest() != digest:
+            if previous_record != records[digest] or hashlib.sha256(data).hexdigest() != digest:
                 raise ToolError("approved_hash_mismatch")
         approved.mkdir(parents=True, exist_ok=True)
         for digest, manifest in assets.items():
@@ -363,7 +490,7 @@ def promote(root: Path, config: EvaluationConfig) -> list[str]:
                 or manifest.sha256 != record.sha256
             ):
                 raise ToolError("promotion_hash_mismatch")
-            atomic_json(root, source / "approval.json", record.model_dump())
+            write_review_json(root, config, source / "approval.json", record.model_dump())
             # Directory rename publishes bytes, provenance and approval together.
             source.rename(destination)
             promoted.append(digest)
@@ -407,16 +534,17 @@ def main() -> int:
                 with output_lock(root, quarantine):
                     assets = cached_assets(root, quarantine, config.collector)
                     rows = needs_user_manifest(root, config, assets, read_records(root, config))
-                    atomic_json(root, quarantine / "needs-user-label-manifest.json", rows)
+                    write_review_json(
+                        root, config, quarantine / "needs-user-label-manifest.json", rows
+                    )
             return 0
-        if args.prompts is None:
-            raise ToolError("prompts_required")
-        prompts = load_prompts(root, args.prompts)
+        prompts = configured_prompts(root, config.prompt_set, args.prompts)
         resolved = load_runtime_settings(config.review.model_profile, root)
         quarantine = project_path(root, config.review.quarantine_directory)
         assets = cached_assets(root, quarantine, config.collector)
         records = read_records(root, config)
-        planned = math.ceil(len(assets.keys() - records.keys()) / config.review.batch_size)
+        selection = bound_selection(root, config, assets, prompts, persist=False)
+        planned = len(requests_for_review(root, config, assets, records, prompts, selection))
         remaining = budget_remaining(resolved)
         check_budget(config, planned, remaining)
         if args.dry_run:
@@ -424,6 +552,9 @@ def main() -> int:
                 json.dumps(
                     {
                         "model_id": config.review.model_id,
+                        "selected_images": len(selection["selected_sha256s"]),
+                        "pending_user_images": len(selection["pending_user_sha256s"]),
+                        "selection": selection,
                         "planned_calls": planned,
                         "remaining_ledger_calls": remaining,
                         "max_claude_calls": config.review.max_claude_calls,

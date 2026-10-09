@@ -18,8 +18,8 @@ $python = Join-Path $project '.venv/Scripts/python.exe'
 $env:PYTHONNOUSERSITE = '1'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONPATH = (Join-Path (Get-Location) 'src').Replace('\', '/')
-& $python scripts/r3_e2e/generate_label_page.py --manifest .tmp/e2e/manifest.json --seed 20261008 --output-dir .tmp/e2e/public --key-dir .tmp/e2e/private --page-version 1.0.0 --root-dir .
-& $python scripts/r3_e2e/unblind_e2e_results.py --ratings .tmp/e2e/ratings.json --blinding-key .tmp/e2e/private/blinding_key.json --prompts .tmp/pm-input/E2E_PROMPTS.json --output-json .tmp/e2e/unblinded.json --output-report .tmp/e2e/report.md --root-dir .
+& $python scripts/r3_e2e/generate_label_page.py --manifest .tmp/e2e/manifest.json --seed 20261008 --output-dir .tmp/e2e/public --key-dir .tmp/e2e/private --page-version 1.0.0 --root-dir . --config configs/evaluation/r3-e2e-collector.example.yaml
+& $python scripts/r3_e2e/unblind_e2e_results.py --ratings .tmp/e2e/ratings.json --blinding-key .tmp/e2e/private/blinding_key.json --prompts .tmp/pm-input/E2E_PROMPTS.json --output-json .tmp/e2e/unblinded.json --output-report .tmp/e2e/report.md --root-dir . --config configs/evaluation/r3-e2e-collector.example.yaml
 ```
 
 On Linux use the canonical project's `.venv/bin/python` with the same script paths
@@ -34,7 +34,7 @@ Generator arguments: required `--manifest`, integer `--seed` (absolute value at 
 for another run. Every path component is checked for symlinks and Windows reparse
 points, including existing assets directories and output files.
 
-Unblinder arguments: required `--ratings`, `--blinding-key`, `--prompts`; optional
+Unblinder arguments: required `--ratings`, `--blinding-key`, `--config`; optional
 `--output-json`, `--output-report`; `--root-dir` defaults to `.`. Output paths must
 be distinct and absent. Blank paths, links and paths outside the root are refused.
 Without output arguments the command prints its report.
@@ -64,8 +64,8 @@ Example row (repeat for all registered prompts):
 ```
 
 Reference cases require nonempty `reference_images`: objects with `path`, `license`
-(`CC0 1.0` or `CC-BY-4.0`) and nonblank `attribution`. Both `needs_reference: true`
-and the registered reference-concept IDs `e2e-041` through `e2e-050` enforce this.
+(`CC0 1.0` / `CC0-1.0`, `CC-BY-4.0` or `CC-BY-SA-4.0`) and nonblank `attribution`. Both `needs_reference: true`
+and the configured registry's `needs_reference` flag enforce this.
 Hidden identity is optional metadata and never decides no-op status or enters HTML.
 
 The private key records seed, page version, case order, blind IDs, exact A/B roles,
@@ -119,7 +119,10 @@ metric must be evaluable and meet its observed target for acceptance.
 ## Collector, content review and generation (decisions 182, 200)
 
 Copy `configs/evaluation/r3-e2e-collector.example.yaml` to an ignored `.local.yaml`.
-The example targets 20 per concept, 200 total, with 100 required; shortfalls exit 2.
+The example targets 25 per reference concept, up to 300 total, with 100 required;
+shortfalls exit 2. Its storage ceiling is 600,000,000 bytes (decimal MB), including
+reference pixels, provenance, collection/review reports and atomic-write peaks.
+The ceiling cannot be raised; lower configured caps are supported.
 All settings are required except network permission, which defaults false. Enable
 `collector.network_enabled` for any network-capable entrypoint; replace the contact
 placeholder before collection. All paths remain inside the selected project root.
@@ -132,10 +135,10 @@ Using the canonical interpreter/environment above, first inspect both plans:
 ```
 
 Authorized collection uses the local config and omits `--dry-run`. Only the configured
-official APIs are queried. Openverse is anonymous and only Wikimedia-origin uploads
+official APIs are queried, exhausting each concept's Commons queries before Openverse. Openverse is anonymous and only Wikimedia-origin uploads
 are fetched. Downloads refuse redirects, proxies and private DNS; all binary hosts
 are restricted to `upload.wikimedia.org`. Unknown/mixed licences, NC/ND, generic PD,
-PD-old and PD-US-expired are refused. Canonical CC0/PDM/BY/BY-SA identifiers must agree
+PD-old and PD-US-expired are refused. Canonical CC0/BY/BY-SA identifiers must agree
 with their HTTPS Creative Commons deed. Attribution is mandatory. Incomplete
 categories or unrecognised usage terms refuse. Insufficient results remain a shortfall.
 
@@ -145,7 +148,9 @@ bind source URL/API, licence/deed, author/credit, title, retrieval time, raw/sto
 size/dimensions and requested prompt IDs, including deduplicated origins. A remote SHA1
 is checked when provided. Raw originals are not retained. Metadata policy flags are
 refused before download; absence of flags never proves pixel safety. Quarantined assets
-are never usable references. Approved cache entries are verified on collector reruns.
+are never usable references. Approved cache entries are verified on collector reruns. Their approved provenance
+stays immutable: new concept query hits go into the collection report with
+requires_concept_review=true and do not expand an earlier review's scope.
 
 Review/promotion and generation commands are documented below. External API shapes
 remain unverified in this offline implementation; see the [research note](../../docs/note/r3-e2e-acquisition-and-generation.md)
@@ -157,10 +162,19 @@ and [task audit/evidence](../../tasks/R3_E2E_COLLECTOR_TASK.md).
 Configure an enabled Claude profile with `policy.allow_cloud`, verification role,
 strict `json_schema`, the exact configured `review.model_id`, and a reviewed maximum
 call count. The checked-in example has zero review calls and disabled provider settings.
-The reviewer checks the whole batch count against its ceiling and the shared ledger's
+The reviewer freezes a deterministic, seeded round-robin sample across concepts
+(`review.sample_size: 50`, `sample_seed: 205`) before excluding existing records.
+With batches of 10, PM configures `max_claude_calls: 5`; the remaining pool stays
+quarantined and pending user review. The reviewer checks the selected batch count against its ceiling and the shared ledger's
 remaining global, verification-role and error budgets before creating a client. Existing
 atomic per-call reservations still refuse dispatch if concurrent spending reduces capacity.
 All batches are prepared before spending; one failed/malformed response stops later calls.
+Only evaluated images acquire review records. Reruns resume the frozen sample without
+replenishing it. Pool/configuration changes refuse against `review.selection_file`;
+PM must intentionally choose a new selection path for a new collection. The manifest
+binds pool provenance hashes, prompt registry identity, selected hashes, concept strata
+and hard-case selections. Global ceilings are 60 successful calls and 20 API errors,
+with exact `claude-haiku-5-5` evaluation identity.
 
 ```powershell
 & $python scripts/r3_e2e/review_references.py review --project-root . --config configs/evaluation/r3-e2e-collector.local.yaml --prompts .tmp/pm-input/E2E_PROMPTS.json --dry-run
@@ -210,7 +224,10 @@ resolver; configured timeout bounds connect/TLS/body operations after resolution
 ### Generation
 
 The backend-neutral `AsyncImageGenerationClient` uses the production Images Generations
-path, initially Qwen-Image-2.1. No FLUX blank canvas or second pipeline is introduced.
+path. Decision 202e requires FLUX.2 Klein for R3-E2E on 8 GB. The current disabled
+Qwen profile is a historical placeholder: PM replaces it only after R3-FLUX2-GEN
+merges and its real generation profile exists. No FLUX configuration keys or blank
+canvas are invented here; Qwen remains selectable for separately authorized runs.
 Select a local profile with matching `generation` client/listener policy and an explicit
 qualification/qualified mode. The checked-in Qwen profile has generation disabled.
 The PM starts/stops that service separately; this script starts no model/server.
@@ -231,3 +248,82 @@ fails. Qualification flags are transport evidence; `quality_acceptance` stays
 `not_evaluated`. No GPU, live review, image quality or performance is qualified here.
 
 API and stored JSON also refuse duplicate binding/rights keys, nonfinite numbers and excessive nesting; conflicting repeated licence tags cannot be hidden by a last-value override.
+
+
+## Configured prompt registry and class coverage
+
+All acquisition/generation CLIs and E2E label/unblinding CLIs use the configured
+prompt file, SHA256 and expected count. Optional `--prompts` asserts the same path;
+it cannot substitute another registry. Label keys bind the registry identity and
+the page refuses differing prompt text, requirements or scope. Hashing and parsing
+use the same read of the prompt bytes. Manual reference inspection pages remain
+independent of the E2E registry.
+
+The approved SHA256 is `470faa905aee3439e17acc24e26e26c85f53b67da5755afa6e270329e5f5eb6d`:
+60 prompts, e2e-001..060, with 25 single-class, 32 two-class and 3 three-class prompts.
+
+| Class | Prompts |
+|---|---:|
+| attribute | 19 |
+| count | 9 |
+| event_action | 11 |
+| global_context | 7 |
+| missing_object | 8 |
+| negation | 10 |
+| reference_concept | 12 |
+| spatial_relation | 15 |
+| text_on_object | 7 |
+
+Hard cases use an explicit OR rule: any configured class, or at least
+`hard_cases.minimum_requirements` registered requirements. Per selected prompt,
+reference hashes are deterministically ranked using the review seed and capped at
+`hard_cases.references_per_prompt`. Collection/sample manifests record the rule,
+seed, prompt IDs, reasons and chosen reference hashes; generation manifests record
+prompt selections. Selection is evaluation intent, never proof of difficulty or
+an approval to use quarantined references.
+
+## ADD human review
+
+Supply a JSON array at `add_review.manifest_file`. Required per case:
+`case_id`, `source_image_path`, `candidate_image_path`, `source_pixel_hash`,
+`candidate_pixel_hash`, `evidence_hash`, `added_object_text`, `target_count`,
+`target_placement` (text or object), `unverifiable_reasons` (nonempty text list),
+`job_status`. Normal ADD cases use `completed_unverified`; historical erroneous
+`passed` records are accepted only for false-pass auditing. Paths are relative to
+the manifest. Pixel hashes use the existing EXIF-oriented RGBA8/geometry contract.
+Compute `evidence_hash(inputs)` using `scripts.r3_e2e.add_review.evidence_hash`:
+SHA256 of UTF-8 JSON of all fields except evidence_hash, sorted keys, compact
+separators, ASCII escaping, nonfinite numbers refused. Never mint a hash to hide
+missing pipeline evidence.
+
+For the integrated section, add `--add-manifest data/private/r3-e2e/add-cases.json`
+to the label command. The simple ADD-only page uses configured paths:
+
+```powershell
+& $python scripts/r3_e2e/add_review.py page --project-root . --config configs/evaluation/r3-e2e-collector.local.yaml
+# Open add_review.page_directory/index.html offline; export ADD reviews.
+# Save the exported JSON at the configured add_review.export_file.
+& $python scripts/r3_e2e/add_review.py verify --project-root . --config configs/evaluation/r3-e2e-collector.local.yaml
+```
+
+Both views show Source/Candidate, requirement, count, placement and diagnostic
+reasons, with models hidden. Verdicts are added_correctly, wrong_count,
+wrong_placement_or_identity, damaged_elsewhere and cannot_judge. The separate
+`r3_add_reviews_<timestamp>.json` export binds rater/time, both pixel hashes and the
+evidence hash. Browser downloads require the user to save/move the file to the
+configured private export path; the page cannot control the browser's destination.
+
+Verification rehashes originals and checks the complete case set plus export
+bindings. Displayed sanitized copies are also checked against the input hashes.
+Drift refuses before reporting. Reports preserve original job statuses; human
+approval never turns completed_unverified into passed. cannot_judge is reported
+separately and excluded from false-pass k/n. Only judged historical auto-passes
+enter that rate; all other ADD judgements remain human-audit evidence. The report
+includes a one-sided 95% CP upper bound and the fixed 5% gate: 0/58 is insufficient,
+0/59 meets it; zero denominators remain not_evaluable. This ADD-only rate does not
+claim a complete pipeline false-pass qualification. Use `--include-add-review`
+with unblinding to attach the configured ADD audit to the combined report.
+
+Evidence classes: focused synthetic CPU and a labelled Node DOM double for the
+real export script. Actual browser rendering, APIs, provider review, GPU generation
+and user quality judgement are not_run in this attempt.

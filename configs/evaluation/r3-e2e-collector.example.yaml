@@ -3,15 +3,16 @@ collector:
   commons_endpoint: https://commons.wikimedia.org/w/api.php
   openverse_endpoint: https://api.openverse.org/v1/images/
   user_agent: R3E2ECollector/1.0 (https://example.invalid/REPLACE_WITH_CONTACT)
-  per_concept_limit: 20
-  total_limit: 200
+  per_concept_limit: 25
+  total_limit: 300
   minimum_total: 100
   max_pages_per_query: 2
   page_size: 50
+  max_total_bytes: 600000000  # Decimal MB; includes provenance/report storage.
   max_bytes: 52428800
   max_pixels: 100000000
   max_api_bytes: 4194304
-  accepted_licenses: [CC0-1.0, PDM-1.0, CC-BY-4.0, CC-BY-SA-4.0]
+  accepted_licenses: [CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0]
   request_timeout: 30.0
   retries: 3
   backoff_seconds: 1.0
@@ -34,8 +35,27 @@ generator:
 review:
   model_profile: configs/claude-vlm.example.yaml
   batch_size: 10
+  sample_size: 50
+  sample_seed: 205
+  selection_file: data/private/r3-e2e/haiku-sample.json
   max_claude_calls: 0  # PM supplies a reviewed nonzero budget in an ignored local config.
   model_id: claude-haiku-5-5
   quarantine_directory: data/private/r3-e2e/references/quarantine
   approved_directory: data/private/r3-e2e/references/approved
   records_file: data/private/r3-e2e/review-records.json
+
+prompt_set:
+  file: .tmp/pm-input/E2E_PROMPTS.json
+  sha256: 470faa905aee3439e17acc24e26e26c85f53b67da5755afa6e270329e5f5eb6d
+  expected_count: 60
+
+hard_cases:
+  classes: [count, negation, spatial_relation, event_action, reference_concept, missing_object, text_on_object]
+  minimum_requirements: 5
+  references_per_prompt: 2
+
+add_review:
+  manifest_file: data/private/r3-e2e/add-cases.json
+  page_directory: data/private/r3-e2e/add-review-page
+  export_file: data/private/r3-e2e/add-reviews.json
+  report_file: data/private/r3-e2e/add-review-audit.json

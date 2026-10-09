@@ -116,14 +116,17 @@ class ReplayClient:
     ) -> None:
         self.records = records if records is not None else [commons()]
         self.data = png() if data is None else data
-        self.searches, self.downloads = [], 0
+        self.searches: list[Any] = []
+        self.downloads = 0
         self.looping = looping
 
     def search(self, api: str, query: str, page: int, cursor: dict[str, Any]) -> dict[str, Any]:
         self.searches.append((api, query, page, cursor))
         if api == "openverse":
             return {"results": [], "next": None}
-        result = {"query": {"pages": {str(n): row for n, row in enumerate(self.records)}}}
+        result: dict[str, Any] = {
+            "query": {"pages": {str(n): row for n, row in enumerate(self.records)}}
+        }
         if self.looping:
             result["continue"] = {"continue": "-||", "gsroffset": 1}
         return result
@@ -194,12 +197,11 @@ def test_license_parser_allowlist_invariant(tag: str) -> None:
     ("tag", "url"),
     [
         ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0/"),
-        ("PDM-1.0", "https://creativecommons.org/publicdomain/mark/1.0/"),
         ("CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/deed.en"),
     ],
 )
 def test_canonical_licenses(tag: str, url: str) -> None:
-    assert c.license_identity(tag, url) in {"CC0-1.0", "PDM-1.0", "CC-BY-SA-3.0"}
+    assert c.license_identity(tag, url) in {"CC0-1.0", "CC-BY-SA-3.0"}
 
 
 @pytest.mark.parametrize(
@@ -332,7 +334,8 @@ def test_sanitize_exif_metadata() -> None:
 
 
 def test_handle_rate_limiting_and_user_agent() -> None:
-    calls, waits = [], []
+    calls: list[dict[str, str]] = []
+    waits: list[float] = []
 
     def exchange(url: str, maximum: int, headers: dict[str, str]):
         calls.append(headers)
@@ -468,7 +471,7 @@ def test_network_disabled_and_contact_placeholder(tmp_path: Path) -> None:
 
 
 # Each field has a non-default override (or a non-default refusal for official endpoints).
-OVERRIDES = {
+OVERRIDES: dict[str, dict[str, Any]] = {
     "collector": {
         "commons_endpoint": "https://evil.example/api",
         "openverse_endpoint": "http://api.openverse.org/v1/images/",
@@ -478,6 +481,7 @@ OVERRIDES = {
         "minimum_total": 90,
         "max_pages_per_query": 3,
         "page_size": 25,
+        "max_total_bytes": 100000000,
         "max_bytes": 1000000,
         "max_pixels": 2000000,
         "max_api_bytes": 2000000,
@@ -504,10 +508,21 @@ OVERRIDES = {
         "model_profile": "configs/reviewer.yaml",
         "batch_size": 5,
         "max_claude_calls": 3,
-        "model_id": "claude-sonnet-5-5",
+        "sample_size": 12,
+        "sample_seed": 19,
+        "selection_file": "data/private/r3-e2e/other-sample.json",
+        "model_id": "claude-sonnet-5-5",  # Exact evaluation identity: override refused.
         "quarantine_directory": "data/private/r3-e2e/references/other",
         "approved_directory": "data/private/r3-e2e/references/accepted",
         "records_file": "data/private/r3-e2e/other-records.json",
+    },
+    "prompt_set": {"file": "prompts.json", "sha256": "1" * 64, "expected_count": 7},
+    "hard_cases": {"classes": ["negation"], "minimum_requirements": 3, "references_per_prompt": 1},
+    "add_review": {
+        "manifest_file": "data/private/r3-e2e/other-add.json",
+        "page_directory": "data/private/r3-e2e/other-add-page",
+        "export_file": "data/private/r3-e2e/other-add-export.json",
+        "report_file": "data/private/r3-e2e/other-add-report.json",
     },
 }
 
@@ -527,7 +542,7 @@ def test_every_configuration_override(tmp_path: Path, section: str, field: str, 
         raw["review"]["quarantine_directory"] = value
     if field == "quarantine_directory":
         raw["collector"]["output_directory"] = value
-    if field in {"commons_endpoint", "openverse_endpoint"}:
+    if field in {"commons_endpoint", "openverse_endpoint", "model_id"}:
         with pytest.raises(ValueError):
             EvaluationConfig.model_validate(raw)
         return
@@ -604,7 +619,8 @@ class ClaudeDouble:
     """Labelled Claude stage boundary double, no credential or SDK work."""
 
     def __init__(self, *, flagged: bool = False, fail: bool = False):
-        self.calls, self.prepared = 0, []
+        self.calls = 0
+        self.prepared: list[Any] = []
         self.flagged, self.fail = flagged, fail
 
     def prepare(self, request: Any):
@@ -636,6 +652,7 @@ def claude_resolved(cfg: EvaluationConfig):
             claude=SimpleNamespace(
                 model_id=cfg.review.model_id,
                 response_format_mode="json_schema",
+                ledger=SimpleNamespace(max_successful_calls=60, max_api_errors=20),
                 roles=SimpleNamespace(allows=lambda role: role == "verification"),
             )
         )
@@ -689,7 +706,7 @@ async def test_budget_refuses_before_client_creation_and_failure_stops(tmp_path:
             tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: client, lambda _: 2
         )
     assert client.calls == 1
-    assert all(row.decision == "needs_user" for row in r.read_records(tmp_path, cfg).values())
+    assert r.read_records(tmp_path, cfg) == {}
 
 
 def test_promotion_refuses_tampered_hash(tmp_path: Path) -> None:

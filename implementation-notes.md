@@ -2980,6 +2980,14 @@ Decisions 185/186/188a: one Qwen image service gains text-only Generations besid
 ## 2026-10-09: R3-E2E tools, decisions 182/200
 
 - Official API collection and canonical reconciled licences; quarantine requires hash-bound approval before promotion. Metadata never approves pixels.
-- Production Images Generations client (initially Qwen-Image-2.1), exact identity/policy receipts and service-owned precision/leases. FLUX text-only generation remains separate; no blank canvas.
+- Production backend-neutral Images Generations client; a1 used the Qwen profile. Decision 202e now requires the FLUX.2 Klein generation profile after R3-FLUX2-GEN merges; no guessed keys or blank canvas.
 - Claude review reuses verification role/shared ledger, whole-plan budget preflight and needs_user on flags/uncertainty. API shapes remain unverified offline.
 - Evidence: [research boundary](docs/note/r3-e2e-acquisition-and-generation.md), [task/audit](tasks/R3_E2E_COLLECTOR_TASK.md), [commands](scripts/r3_e2e/README.md).
+
+
+### Collector attempt 2
+
+- 600 MB interpreted conservatively as 600,000,000 bytes; reference storage includes metadata and atomic peaks. Frozen seeded strata/sample persist across retries; unevaluated assets acquire no synthetic decisions.
+- User-approved 207b/207d resolve licence/source proposals. Prompt count/file are hash-bound configuration; ADD human evidence never changes job status.
+- Openverse query source parameter unverified offline: retained exact client-side source filtering, as authorized in F-04. Live research/quality remains not_run.
+- Commands, audit, fixed findings and limitations: [Attempt 2](tasks/R3_E2E_COLLECTOR_TASK.md#attempt-2); [research note](docs/note/r3-e2e-acquisition-and-generation.md).

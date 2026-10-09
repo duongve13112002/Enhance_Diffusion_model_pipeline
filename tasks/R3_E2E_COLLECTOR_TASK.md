@@ -213,7 +213,7 @@ the new duplicate-key gate. Reports retain individual logs and baseline results,
 - Linux, H200, full suite, CI, integration and independent reviews: PM-owned later steps; worktree cannot run full suite.
 - Mypy: conditional brief applies only when tools live under src; scripts only, no src edits.
 - Broad/explore property sweep and historical mutants: not needed; derandomized focused properties and six changed-gate mutants used.
-- FLUX text-only/blank-canvas generation: excluded by decision 200; no implementation or simulation.
+- FLUX generation live: not_run in a1. Superseded by decision 202e: R3-E2E requires FLUX.2 Klein Images Generations, with the profile deferred to R3-FLUX2-GEN merge. No blank-canvas substitution.
 - Git add/commit/merge/push: forbidden; PM owns .git. No Git writes performed.
 
 ## Handoff
@@ -229,3 +229,265 @@ Instruction files remain unchanged. Scoped git diff --check passed (CRLF normali
 warnings only). No servers, workers, GPU jobs or detached test processes were started.
 
 Cleanup: removed 1037 owned scratch files, 7,738,045 bytes (7.38 MiB); kept 21,946 bytes of cited reports under `.tmp/r3-e2e-collector/reports/`. No copied sources, basetemps, Hypothesis storage or TEMP trees remain. Existing root `.ruff_cache` was not deleted because ownership was not journaled. [Cleanup receipt](../.tmp/r3-e2e-collector/reports/cleanup.json); [final source hashes](../.tmp/r3-e2e-collector/reports/final-source-hashes.json).
+
+## Attempt 2
+
+### Task brief
+
+- **Task name / responsible role:** R3-E2E collector a2 / AI engineer.
+- **Task difficulty and assigned model:** fresh Sol, high requested; actual model metadata not independently inspected.
+- **Reasoning effort and reason:** high: storage limits, resumable spend, evidence binding.
+- **Preloaded skills:** none; no delegation.
+- **Objective:** F-01..F-07; configured hash-bound prompts, sampled review, hard-case manifests, offline ADD review/statistics.
+- **Current status:** READY FOR INDEPENDENT REVIEW; base 049b7d2, a1 e45313c; CPU/source only.
+- **What was already done:** supplied handoffs/specs/requirements and affected code read.
+- **Scope and affected files:** scripts/r3_e2e, evaluation YAML, focused tests, scoped docs.
+- **Expected output / acceptance criteria:** reproductions, class fixes, focused tests, 5-10 copied-source mutants, Ruff/mypy, audit and PM commands.
+- **Constraints and security cautions:** no network/download/cloud/GPU/install/Git writes; PM files untouched; canonical venv, owned scratch, one test command (sandbox exception).
+- **What must not be repeated:** full suite, unchanged mutants, historical qualification, FLUX blank-canvas substitution.
+
+### Research required before code
+
+Official API fields/parameters, continuation, rate limits/contact policy; quarantine/review/unblinding; installed image/validation APIs. Network prohibited. F-04 retains client-side filtering unless a local primary source verifies the query parameter.
+
+### Configuration impact
+
+Completed before runtime edits: tool_config.py/example YAML: collector.max_total_bytes (positive, ceiling 600,000,000 decimal bytes); review sample size/seed and durable selection path; hard-case classes/minimum requirements/reference quota; prompt file/SHA256/expected count; ADD manifest/page/export/report paths. Review bounded at 60 successful calls/20 API errors through existing ledger. Acquisition targets 300, Commons before Openverse. No FLUX profile keys invented: disabled Qwen profile remains a historical placeholder until R3-FLUX2-GEN merges. Every new field gets override/refusal tests.
+
+### Research evidence (before runtime edits)
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| Search / rights / continuation | https://www.mediawiki.org/wiki/API:Search ; https://www.mediawiki.org/wiki/API:Imageinfo ; https://www.mediawiki.org/wiki/API:Categories ; https://www.mediawiki.org/wiki/API:Continue ; https://www.mediawiki.org/wiki/Extension:CommonsMetadata | Not accessed: network prohibited | All existing query/metadata fields remain upstream assumptions pending PM verification. | assumption |
+| Contact / limits / Openverse filter | https://www.mediawiki.org/wiki/API:Etiquette ; https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy ; https://docs.openverse.org/api/reference.html ; https://api.openverse.org/v1/ | Not accessed | No server-side source parameter invented; client-side exact Wikimedia filter retained. Contact/pacing/retries are local policy, not claimed upstream rate limits. | assumption |
+| Quarantine / review / join | collect_references.py:475-728; review_references.py:130-360; unblind_e2e_results.py:405-640 at base 049b7d2 | raw | Missing cumulative cap; all pending planned; synthetic records prevent resume. Join already uses registry equality, lacks hash/count config. | source-verified |
+| ADD | supplied ADD spec/PM notes; REQUIREMENTS R-075/R-163 | raw | Human review separate; cannot_judge excluded from false-pass k/n; never upgrades completed_unverified. | documented |
+| Libraries | a1 evidence; installed Pillow 12.3.0, Pydantic 2.13.5, Python 3.12 | reused | Reuse strict models and oriented RGBA8 hashing; changed uses checked locally. | source-verified |
+
+### Plan
+
+1. Offline reproductions and baseline failures.
+2. Normalized-byte cap, approved dedupe, candidate-local category rejection, exact licences.
+3. Persistent stratified seeded sample, resumable records, hard-case choices.
+4. Prompt hash/count binding; integrated ADD controls and verified audit statistics.
+5. Focused tests/mutants/static checks, self-review, docs, scratch cleanup.
+
+### Completion report
+
+- **Work completed:** F-01/F-02/F-03/F-05/F-06/F-07 class fixes; F-04 authorized client-side fallback; configured prompts, stratified seeded Haiku sample, hard-case manifests, integrated/simple ADD page and verified export/audit.
+- **Result:** PASS focused Windows CPU/source checks; READY FOR INDEPENDENT REVIEW. Not download authorization, full-pipeline false-pass qualification, GPU/provider/quality acceptance.
+- **Important changes:** normalized PNG, metadata and atomic peaks count toward storage; sample is fixed across retries; only evaluated images acquire records; human audit preserves job status. Original cancellation/provider failure survives a secondary export failure.
+- **Remaining work:** official API contracts unverified offline; actual browser/live quality not_run; PM supplies contact/enabled local config/provider profile; FLUX generation profile deferred to its real merge.
+
+### Fix table and sibling sweep
+
+Baseline had six tracked failures before runtime edits. F-06 initially reproduced
+different-URL identical-pixel duplication; strengthened URL and hash regressions now
+exercise both branches. All tests below live in test_r3_e2e_a2.py unless stated.
+
+| Finding / class | Reproduction and class fix | Tracked tests (test_ prefix) |
+|---|---|---|
+| F-01 aggregate stored bytes | No cap; oversized normalized pixels published. Check physical acquisition/review bytes and temporary JSON peaks before every write; cached excess refuses before queries. | total_stored_cap_before_write; normalized_bytes_not_download_bytes; storage_includes_approved_and_existing_reports; metadata_write_and_atomic_peak_refuse; review_storage_cap_guard; storage_ceiling_refusal |
+| F-02 review-all deadlock | Two assets with one-image/one-call sample still planned two calls. Seeded hash ranking and concept round-robin; freeze before excluding records. | sample_budget_only_selected; stratified_sample_full_pool_deterministic; sample_is_not_replenished_on_resume |
+| F-03 fabricated incomplete decisions | First failed call minted records for every unevaluated image. Removed synthetic rows; retain pending user manifest and resume only unfinished selected images. | failed_review_is_resumable_without_synthetic_records; partial_failure_only_records_evaluated_images; review_preserves_original_failure_when_export_fails |
+| F-04 upstream source spelling | Query lacks verified source parameter. No network/local primary document: retained exact Wikimedia client-side filtering, as explicitly permitted. | openverse_client_side_source_filter_and_unverified_query; existing metadata/source refusals |
+| F-05 truncated category batch | clcontinue aborted concept. Reject candidates in incomplete batch conservatively, then continue other queries/source. | incomplete_categories_do_not_fail_concept; commons_all_queries_before_openverse; existing bounded pagination |
+| F-06 approved-cache duplication | URL and normalized-hash lookups omitted approved assets. Both use verified union without duplicate pixels. Approved provenance stays immutable; new concept hits are unqualified report metadata requiring concept review. Existing duplicate roots refuse. | approved_asset_new_concept_no_redownload; approved_pixel_alias_not_stored_twice; preexisting_approved_quarantine_duplicate_refuses |
+| F-07 PDM allowlist | Profile/schema/parser accepted PDM. Removed in every path, including Openverse forms. User 207b/207d resolves old pending proposals: CC0/BY/BY-SA only; Commons primary. | committed_licenses_exclude_pdm; pdm_rejected_in_schema_and_both_sources; existing licence property |
+
+### Research evidence delta
+
+The [parameter-by-parameter primary-source matrix](../docs/note/r3-e2e-acquisition-and-generation.md#attempt-2-boundary-2026-10-09)
+names every relied-on API query/field, continuation and policy entrypoint. Links were
+not accessed: network prohibited. No unverified Openverse source parameter was invented.
+
+| Question | Source/version actually read | Finding | Class |
+|---|---|---|---|
+| External image/validation/JSON functions | Pillow 12.3.0 Image.py:925; Pydantic 2.13.5 main.py:693; CPython 3.12 json/__init__.py:183; a1 research | Reuse oriented pixels, strict model_validate/model_dump, deterministic sorted JSON/SHA256; no new SDK/dependency. | source-verified |
+| Storage/quarantine/review | collect_references.py:449/:465/:541; review_references.py:163/:211/:240, base plus a2 delta | Physical bytes/atomic peaks bounded; sample fixed independently of records; no synthetic decisions; hash-bound promotion retained. Final-source-hashes.json identifies delivered bytes. | source-verified; synthetic CPU |
+| ADD and join | add_review.py:118/:141; generate_label_page.py:1345/:1371; unblind_e2e_results.py:745 | Rehash originals and displayed copies; exact export hash/case binding; registry hash/count and key binding; status never rewritten. | source-verified; CPU and Node DOM double |
+| Statistics | Existing unblind_e2e_results.py CP implementation; supplied ADD spec/R-075 | cannot_judge excluded; k=0 upper bound exactly 1-0.05**(1/n); 58/59/60 boundary tests. ADD-only audit cannot qualify whole pipeline. | local protocol; numerical tests |
+
+### Configuration audit delta
+
+All rows are explicit in configs/evaluation/r3-e2e-collector.example.yaml.
+Every row has generic every_configuration_override[section-field] and
+every_configuration_refusal[section-field] tests in the collector module. The model
+identity override is intentionally refused. Applied/refusal tests below are additional.
+
+| Changed value | Configuration path | Validation / behavior | Applied override or refusal test | Literal class |
+|---|---|---|---|---|
+| Aggregate byte cap | collector.max_total_bytes | strict positive <=600000000; acquisition/review metadata and atomic peaks included | storage_ceiling_refusal; normalized_bytes_not_download_bytes; metadata_write_and_atomic_peak_refuse; review_storage_cap_guard | configurable; ceiling safety-bound |
+| Concept target 25 | collector.per_concept_limit | strict 1..300, <=total; collection loop | generic override/refusal; existing quota tests | configurable |
+| Full-set ceiling 300 | collector.total_limit | strict 1..300; verified unique union; existing duplicates refuse | generic; approved dedupe tests; existing count caps | configurable; ceiling safety-bound |
+| Licences | collector.accepted_licenses | unique nonempty canonical CC0/BY/BY-SA subset; all PDM forms excluded | pdm_rejected_in_schema_and_both_sources; licence property | configurable; grammar protocol-bound |
+| Sample size 50 | review.sample_size | strict 1..300; selected count bounded before budget | stratified_sample_full_pool_deterministic; sample_budget_only_selected; new_config_boundary_refusals | configurable |
+| Sample seed 205 | review.sample_seed | strict 0..signed-int64 maximum; deterministic hash ordering | stratified_sample_full_pool_deterministic; new_config_boundary_refusals | configurable; envelope protocol-bound |
+| Frozen sample path | review.selection_file | private contained/no links, disjoint; pool/config must match on resume | new_path_containment_refusals; sample_is_not_replenished_on_resume | configurable |
+| Review call budget | review.max_claude_calls | strict 0..60; zero disables calls; selected plan/shared ledger preflight | generic; budget tests; new_config_boundary_refusals | configurable; ceiling safety-bound |
+| Evaluation identity | review.model_id | exactly claude-haiku-5-5; selected profile agrees; existing ledger ceilings <=60 successes/20 errors | generic intentional override refusal; review_profile_budget_ceiling_refusal | artifact-bound; ceilings safety-bound |
+| Prompt file | prompt_set.file | contained/no links; CLI assertion cannot substitute | configured_prompts_hash_count_and_path; new_path_containment_refusals | configurable |
+| Approved prompt SHA256 | prompt_set.sha256 | lowercase SHA256; same bytes hashed/parsed; key bound | configured_prompts_hash_count_and_path; configured_sixty_prompt_label_join (ADD module) | artifact-bound |
+| Expected count 60 | prompt_set.expected_count | strict positive; loaded count exact; no runtime literal 50/60 join size | configured_prompts_hash_count_and_path; configured_sixty_prompt_label_join; boundary refusals | configurable |
+| Hard-case classes | hard_cases.classes | unique/nonblank approved taxonomy; OR requirement-count rule | hard_case_rule_and_reference_override; boundary refusals | configurable; taxonomy protocol-bound |
+| Hard-case requirement count | hard_cases.minimum_requirements | strict positive; applied to registered requirements | hard_case_rule_and_reference_override; boundary refusals | configurable |
+| Hard-case reference quota | hard_cases.references_per_prompt | strict 1..300; seeded per-prompt hash ranking | hard_case_rule_and_reference_override; boundary refusals | configurable |
+| ADD manifest | add_review.manifest_file | private contained/no links, disjoint; strict evidence/pixel binding | new_path_containment_refusals; ADD manifest/path/hash tests | configurable |
+| ADD page | add_review.page_directory | private contained/no links, disjoint; create-only sanitized output | new_path_containment_refusals; add_html_xss_escaping_and_export_hash_binding | configurable |
+| ADD export | add_review.export_file | private contained/no links, disjoint; exact cases/verdict/rater/time/hash | new_path_containment_refusals; add_hash_mismatch_rejected; add_dom_export_executes_offline | configurable |
+| ADD audit | add_review.report_file | private contained/no links, disjoint; create-only; original status retained | new_path_containment_refusals; add_non_retroactive_gate_and_cannot_judge | configurable |
+
+No new service/model deployment settings. Generator seeds/geometry/steps/guidance,
+device/profile, transport and model lifecycle remain a1-audited/profile-owned.
+FLUX generation configuration is deferred to its actual merge, without guessed keys.
+
+Retained literals: configurable values are the YAML rows/a1 settings; protocol-bound
+values are schema/status/verdict names, CC/deed/API grammar, JSON/PNG/RGBA8, hashes,
+integer/parser envelopes and the fixed 95%/5% evaluation protocol; artifact-bound
+values are approved prompt SHA and exact Haiku/profile identities; safety-bound
+values are user byte/image/call/error ceilings, official/public HTTPS confinement,
+network opt-in, containment/no links and create-only publication; test-only values
+are synthetic pixels/API/provider/Node DOM doubles, tiny geometries and mutants.
+Defect: none accepted in changed paths; no hidden material default/platform literal.
+
+### Checks
+
+Canonical Python 3.12.10/pip 25.0.1; Pillow 12.3.0, Pydantic 2.13.5, pytest 9.1.1,
+Ruff 0.16.7, mypy 2.3.1. Interpreter/pip and worktree/src image_correction origin
+verified first. One pytest command at a time, -n 0, sandbox slot-limiter exception;
+child/copy runners assert origin. No faulthandler timers or detached processes.
+
+Reports: .tmp/r3-e2e-a2/reports/.
+
+| Check | Actual evidence |
+|---|---|
+| a1 reproductions | baseline.txt: six failures before runtime fixes |
+| Collector/generator/label/ADD/a2 modules | final-tests.txt: 366 passed in 35.56s |
+| Final review/failure/cancellation delta | final-review-delta.txt: 54 passed, 181 deselected in 3.43s; two newly added cases, 368 distinct tracked cases overall |
+| Copied-source mutants | mutants.json: 10 killed by assertions; valid copied baseline; moved M3 target alone replayed after preservation change (baseline passed, mutant killed) |
+| Approved-context final delta | final-approved-delta.txt: 10 passed, 225 deselected in 2.00s; immutable approved provenance and unreviewed new associations |
+| Ruff check | ruff-check.txt: All checks passed! |
+| Ruff format --check, exact output | format-check.txt: 13 files already formatted |
+| Runtime mypy (strict) | mypy-final.txt: Success: no issues found in 7 source files; final changed review delta mypy-review-delta.txt and collector delta mypy-approved-delta.txt: Success: no issues found in 1 source file each |
+| Test mypy | mypy-tests-final.txt: Success: no issues found in 5 source files; final a2 delta mypy-test-delta.txt: Success: no issues found in 1 source file |
+| Real CLI dry-runs | collector and generator exit 0 with configured approved prompts; no client/model/server calls; generator shows disabled historical Qwen profile |
+| Git / self-review | scoped diff --check pass, CRLF normalization warnings only; branch r3-e2e-collector-20261009; HEAD 049b7d2efd2b209f0a9dd2be2604bbf6d82000e0; no Git writes |
+
+Actual focused pytest command, after environment below:
+
+    D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B -X faulthandler -m pytest tests/unit/test_r3_e2e_a2.py tests/unit/test_r3_e2e_add_review.py tests/unit/test_r3_e2e_collector.py tests/unit/test_r3_e2e_generator.py tests/unit/test_e2e_label_tooling.py -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-e2e-collector/src -o addopts= -n 0 --basetemp=.tmp/r3-e2e-a2/final-tests -q
+
+Final review delta: same interpreter/flags, a2 and collector modules,
+-k 'review or sample or flagged or budget', basetemp final-review-delta.
+Ruff: python -B -m ruff check / format --check, scripts/r3_e2e and five test files.
+Runtime mypy: --explicit-package-bases --namespace-packages --follow-imports=silent,
+seven scripts, MYPYPATH=worktree/src, owned scratch cache, repository strict settings.
+Test mypy runs five -m test_* modules with task-local config: Python 3.12,
+namespace/explicit bases, follow_imports=silent, check_untyped_defs=true,
+warn_unused_ignores=true, mypy_path=src,tests/unit, yaml.ignore_missing_imports=true.
+It checks labelled test bodies without requiring all inherited doubles' signatures.
+
+mutants.json owns exact argv/old/new/assertion summaries. Initial copied baseline
+omitted shared fixture_cleanup/package marker and was rejected; explicit fixture
+closure corrected it. M5-initial-wrong-anchor.txt preserves a survivor targeting the
+count loop instead of URL lookup; corrected context kills the intended assertion.
+Intermediate type-check failures were corrected and are not acceptance evidence.
+
+### Self-review coverage
+
+| Dimension | Result |
+|---|---|
+| Correctness / edge / failure classes | PASS raw-vs-normalized/metadata/peak/cached/approved bytes, quota/deduplication, sample/no-resample/partial failure, original failure preservation, registry/key/hash binding |
+| Licence / source / network / secrets | PASS local strict policy and exact PDM refusal; Commons ordering/official transport retained; no credential inspection; upstream behavior remains assumptions |
+| Authority / statistics | PASS hash-bound promotion/ADD; cannot_judge separate; completed_unverified unchanged; no complete-pipeline statistical qualification |
+| Spend / concurrency / lifecycle | PASS selected ceilings/shared ledger source reuse and no fabricated records; locks/staging released; own commands terminated; live races/provider/model lifecycle not_run |
+| Configuration / platform | PASS explicit audited settings and override/refusal tests; no new OS-specific runtime value; Windows CPU only |
+| Tests / docs / scope | PASS focused modules/properties/10 mutants/static/dry-run; notes index/FLUX claim corrected; no full suite or PM-owned edits |
+
+### not_run
+
+- Official docs/API/download/licence/source/continuation/rate-limit validation:
+  network prohibited. PM verifies primary documents before acquisition. F-04
+  client-side filtering remains until query spelling is verified.
+- Live Claude/credentials/provider accuracy, spend contention and content quality:
+  prohibited; labelled doubles only, evaluation budget only.
+- GPU/model loading, actual FLUX/Qwen generation, VRAM/lifecycle, performance,
+  H200/Linux and actual browser rendering: unavailable/not authorized. Node
+  executes real export JS on a labelled DOM double, not a real browser.
+- Full suite/CI/integration/independent review/commit/push: PM-owned later gates.
+- Historical/unchanged mutants, unrelated tests and broad explore properties:
+  unchanged targets/no new evidence needed. Only moved M3 replayed; M5/M6 target statements stayed unchanged, with final approved-context regressions instead of redundant mutants.
+- FLUX generation profile/live qualification: separate pending merge; no keys guessed.
+
+### Exact PM download / Haiku commands (not run here)
+
+After independent acceptance, copy the example to ignored
+configs/evaluation/r3-e2e-collector.local.yaml. Set real User-Agent contact,
+collector.network_enabled=true, review.max_claude_calls=5, sample_size=50,
+sample_seed=205 and a PM-approved enabled review.model_profile. That Claude
+profile must select claude-haiku-5-5, verification/json_schema, explicit cloud
+policy and existing ledger ceilings <=60 successful calls/20 API errors.
+Preserve the approved prompt SHA/count, 600000000-byte and 300-image ceilings.
+Do not run generation until the FLUX profile is actually merged/selected.
+Shortfalls remain explicit; never relax source/licence rules to fill quotas.
+
+    $python = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+    $root = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-e2e-collector'
+    Set-Location -LiteralPath $root
+    $env:PYTHONNOUSERSITE = '1'
+    $env:PYTHONDONTWRITEBYTECODE = '1'
+    $env:PYTHONPATH = "$root/src"
+    New-Item -ItemType Directory -Force "$root/.tmp/r3-e2e-pm/temp" | Out-Null
+    $env:TEMP = "$root/.tmp/r3-e2e-pm/temp"
+    $env:TMP = $env:TEMP
+    $env:HYPOTHESIS_STORAGE_DIRECTORY = "$root/.tmp/r3-e2e-pm/hypothesis"
+    & $python -B -c "import pathlib,image_correction; assert pathlib.Path(image_correction.__file__).resolve().is_relative_to(pathlib.Path('src').resolve())"
+    & $python -B scripts/r3_e2e/collect_references.py --project-root $root --config configs/evaluation/r3-e2e-collector.local.yaml --dry-run
+    # Authorized full collection, after primary API verification:
+    & $python -B scripts/r3_e2e/collect_references.py --project-root $root --config configs/evaluation/r3-e2e-collector.local.yaml
+    & $python -B scripts/r3_e2e/review_references.py review --project-root $root --config configs/evaluation/r3-e2e-collector.local.yaml --dry-run
+    # Authorized ~50-image sample, at most five successful batches:
+    & $python -B scripts/r3_e2e/review_references.py review --project-root $root --config configs/evaluation/r3-e2e-collector.local.yaml --confirm-cloud
+    & $python -B scripts/r3_e2e/review_references.py promote --project-root $root --config configs/evaluation/r3-e2e-collector.local.yaml
+    & $python -B scripts/r3_e2e/review_references.py label-manifest --project-root $root --config configs/evaluation/r3-e2e-collector.local.yaml
+
+### Handoff
+
+- **Current status:** READY FOR INDEPENDENT REVIEW, CPU/source only; local changes
+  uncommitted. Independent acceptance/API/live gates outstanding.
+- **What was already done:** fixes, prompts/sample/hard-case/ADD tooling, scoped
+  tests/static/mutants/self-review, docs and obsolete FLUX correction.
+- **What the next agent must do:** review delta/audit; verify upstream assumptions;
+  configure approved contact/provider; run authorized full acquisition and sampled
+  Haiku only; preserve pending quarantine; select real FLUX profile after merge;
+  qualify user quality separately. PM owns Git/state.
+- **What must not be repeated:** unchanged/full/GPU/provider qualification,
+  historical mutants, synthetic unreviewed decisions, silent resampling, human
+  ADD verdicts interpreted as automatic passes, or guessed FLUX configuration.
+
+
+### Brief footer (current user override)
+
+# Agent brief footer (append verbatim to every brief; decision 183)
+
+Rules that agents most often break. Breaking one fails the handoff.
+
+1. **Environment:** project `.venv` only; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`; `PYTHONPATH` and `pytest -o pythonpath` set to your worktree `src` with forward slashes; assert the `image_correction` import origin first; pytest `-n` at most 2; basetemp, `TEMP` and `TMP` under `<worktree>/.tmp/<task>/`. No installs, GPU, model loading, downloads, provider or network calls unless the brief allows them.
+2. **Never** open, list, search, copy or print `.secrets/`; never run Git commands that write `.git` (the PM stages and commits); never edit PM-owned files (`tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md`, `tasks/IMPLEMENTATION_PLAN.md`, `tasks/DECISIONS_INDEX.md`).
+3. **Do not assume.** Verify every library behaviour, default and file claim against installed source or a primary document and cite it; label anything unverified as an assumption. If the brief is ambiguous about product semantics, permissions or model identity, stop and report the question instead of guessing.
+4. **Report truthfully:** quote the exact output of `ruff format --check`; list every test and mutant not run as `not_run` with a reason; never describe a test double as live evidence.
+5. **Mutants and probes** run on a copied source tree under your scratch directory, never in place (another agent may be reading the worktree).
+6. **Subprocess and multi-process tests** enable `faulthandler` only as `-X faulthandler` / `faulthandler.enable()`. **Never** use pytest `faulthandler_timeout`, `faulthandler.dump_traceback_later` or any repeating faulthandler timer: on this Windows CPython 3.12.10 they cause native access violations and a blocking "python.exe - Application Error" dialog on the user's screen (lessons 2026-10-08 and 2026-10-09). Bound hangs with the tests' own timeouts instead. A worker crash, access violation or hang is a finding to diagnose and report, never ignored or retried away.
+7. **Leave nothing running:** stop every server, worker, test runner and background command you started; no detached processes after your reply.
+8. **Clean up** your own scratch before the handoff, keeping only small reports the handoff cites; never recurse through links or junctions.
+9. **Configuration:** no hardcoded deployment or user choice; every new or changed setting is validated, in the relevant example or profile, and has an override and a refusal test; classify every retained literal.
+
+10. **Test concurrency (decision 197):** run every pytest, mutant or probe test command through the machine-wide slot limiter: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/pm-scripts/test_slot.py -- <absolute interpreter path> -m pytest ...` (absolute paths only). It allows at most 4 test commands at once (2 while a GPU job runs); never bypass it or run test commands in parallel outside it. Exception: a Codex sandbox cannot write the shared lock directory, so Codex agents run tests directly (one test command at a time, -n at most 2) and the PM enforces the limit by scheduling at most 4 test-running agents (2 during GPU jobs).
+
+One-line form for Gemini prompts (agy accepts one line without double quotes):
+
+Rules: work and read only inside your workspace; no subagents, file explorers, web, URL or network tools, read the exact files the task names and finish in this one session; never read or mention any .secrets path; run no commands unless the task says so; do not assume - cite the file or primary source for every claim and label anything unverified as an assumption; if the task is ambiguous, write the question instead of guessing; report truthfully and list what you could not check; leave nothing running.
+
+### Cleanup and final transport
+
+Removed 24515 owned scratch files, 3711 directories, 0 owned link entries without traversing them: 454914062 bytes (433.84 MiB). Kept only cited small reports under .tmp/r3-e2e-a2/reports/. Root .tmp/hypothesis and preexisting .ruff_cache were not deleted because ownership was not journaled. No running owner remains. Cleanup receipt: reports/cleanup.json; exact source binding: reports/final-source-hashes.json. The retained test-mypy.ini reproduces the test check configuration. Dry-run plans were reduced to dry-run-summary.json (12 concepts, 60 requests, zero network permission).

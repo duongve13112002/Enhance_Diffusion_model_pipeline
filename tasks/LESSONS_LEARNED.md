@@ -1181,3 +1181,11 @@ Add new full entries here (newest first).
 - **Root cause:** the double returned 8x8 pixels for a valid 32x32 request; an unrelated geometry refusal satisfied the generic exception assertion.
 - **Prevention:** make every untargeted boundary field valid before corrupting one field; inspect surviving-mutant paths and rerun only the corrected target.
 - **Evidence:** R3_E2E_COLLECTOR_TASK.md M4; corrected 32x32 double kills identity removal with DID NOT RAISE.
+
+
+### 2026-10-09: copied-fixture closure and mutant anchors
+
+- **Symptom:** collector a2 copied baseline could not import tests.fixture_cleanup; an initial M5 mutant survived.
+- **Root cause:** omitted shared fixture/package files; first textual match mutated the count loop rather than the URL lookup.
+- **Prevention:** copy the explicit conftest dependency closure and package marker, assert copied import origin and require a passing baseline; anchor mutants by their full branch context, inspect every survivor before assigning evidence.
+- **Evidence:** collector [Attempt 2](R3_E2E_COLLECTOR_TASK.md#attempt-2), mutant receipt and preserved initial M5 log. Corrected URL-lookup mutant kills the no-redownload assertion.

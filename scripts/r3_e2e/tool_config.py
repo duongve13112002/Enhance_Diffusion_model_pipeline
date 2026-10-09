@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import stat
 from pathlib import Path, PureWindowsPath
@@ -29,7 +30,7 @@ PRIVATE_AREA = Path("data/private/r3-e2e")
 SEED_MAX = (1 << 63) - 1
 CONFIG_BYTES = 1 << 20
 LICENSES = frozenset(
-    {"CC0-1.0", "PDM-1.0"}
+    {"CC0-1.0"}
     | {
         f"CC-{kind}-{version}"
         for kind in ("BY", "BY-SA")
@@ -92,6 +93,7 @@ class CollectorConfig(StrictModel):
     minimum_total: StrictInt = Field(ge=1, le=300)
     max_pages_per_query: StrictInt = Field(ge=1, le=100)
     page_size: StrictInt = Field(ge=1, le=50)
+    max_total_bytes: StrictInt = Field(ge=1, le=600_000_000)  # User-approved storage ceiling.
     max_bytes: StrictInt = Field(ge=1)
     max_pixels: StrictInt = Field(ge=1)
     max_api_bytes: StrictInt = Field(ge=1)
@@ -147,19 +149,78 @@ class GeneratorConfig(StrictModel):
 class ReviewConfig(StrictModel):
     model_profile: StrictStr
     batch_size: StrictInt = Field(ge=1)
-    max_claude_calls: StrictInt = Field(ge=0)
-    model_id: StrictStr = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+    sample_size: StrictInt = Field(ge=1, le=300)
+    sample_seed: StrictInt = Field(ge=0, le=SEED_MAX)
+    selection_file: StrictStr
+    max_claude_calls: StrictInt = Field(ge=0, le=60)
+    model_id: Literal["claude-haiku-5-5"]
     quarantine_directory: StrictStr
     approved_directory: StrictStr
     records_file: StrictStr
+
+
+class PromptSetConfig(StrictModel):
+    file: StrictStr
+    sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_count: StrictInt = Field(ge=1)
+
+
+class HardCaseConfig(StrictModel):
+    classes: list[StrictStr] = Field(min_length=1)
+    minimum_requirements: StrictInt = Field(ge=1)
+    references_per_prompt: StrictInt = Field(ge=1, le=300)
+
+    @model_validator(mode="after")
+    def valid_classes(self) -> Self:
+        if (
+            any(not x.strip() for x in self.classes)
+            or len(set(self.classes)) != len(self.classes)
+            or not set(self.classes)
+            <= {
+                "attribute",
+                "count",
+                "event_action",
+                "global_context",
+                "missing_object",
+                "negation",
+                "reference_concept",
+                "spatial_relation",
+                "text_on_object",
+            }
+        ):
+            raise ToolError("invalid_hard_case_classes")
+        return self
+
+
+class AddReviewConfig(StrictModel):
+    manifest_file: StrictStr
+    page_directory: StrictStr
+    export_file: StrictStr
+    report_file: StrictStr
 
 
 class EvaluationConfig(StrictModel):
     collector: CollectorConfig
     generator: GeneratorConfig
     review: ReviewConfig
+    prompt_set: PromptSetConfig
+    hard_cases: HardCaseConfig
+    add_review: AddReviewConfig
 
     def validate_paths(self, root: Path) -> None:
+        project_path(root, self.prompt_set.file)
+        selection = project_path(root, self.review.selection_file, area=PRIVATE_AREA)
+        add_manifest = project_path(root, self.add_review.manifest_file, area=PRIVATE_AREA)
+        add_page = project_path(root, self.add_review.page_directory, area=PRIVATE_AREA)
+        add_export = project_path(root, self.add_review.export_file, area=PRIVATE_AREA)
+        add_report = project_path(root, self.add_review.report_file, area=PRIVATE_AREA)
+        destinations = [selection, add_manifest, add_page, add_export, add_report]
+        if len(set(destinations)) != len(destinations) or any(
+            a.is_relative_to(b) or b.is_relative_to(a)
+            for i, a in enumerate(destinations)
+            for b in destinations[i + 1 :]
+        ):
+            raise ToolError("overlapping_evaluation_paths")
         refs = project_path(root, self.collector.output_directory, area=PRIVATE_AREA / "references")
         generated = project_path(
             root, self.generator.output_directory, area=PRIVATE_AREA / "generated"
@@ -180,6 +241,16 @@ class EvaluationConfig(StrictModel):
             records.is_relative_to(directory) for directory in (quarantine, approved, generated)
         ):
             raise ToolError("review_records_overlap_outputs")
+        if (
+            any(
+                path.is_relative_to(directory)
+                for path in destinations
+                for directory in (quarantine, approved, generated)
+            )
+            or records in destinations
+            or any(records.is_relative_to(p) for p in destinations)
+        ):
+            raise ToolError("evaluation_paths_overlap_outputs")
         project_path(root, self.review.model_profile, area=Path("configs"))
         if (
             refs != quarantine
@@ -225,7 +296,7 @@ def load_config(root: Path, filename: str) -> EvaluationConfig:
     path = project_path(root, filename, area=Path("configs"))
 
     # Refuse duplicate YAML keys rather than accepting a hidden last-value override.
-    class UniqueLoader(yaml.SafeLoader):
+    class UniqueLoader(yaml.SafeLoader):  # type: ignore[misc]  # Installed PyYAML lacks stubs.
         pass
 
     def mapping(loader: Any, node: Any) -> dict[str, Any]:
@@ -246,7 +317,11 @@ def load_config(root: Path, filename: str) -> EvaluationConfig:
 
 
 def load_prompts(root: Path, filename: str) -> list[dict[str, Any]]:
-    rows = strict_json(read_bounded(project_path(root, filename), CONFIG_BYTES))
+    return parse_prompts(read_bounded(project_path(root, filename), CONFIG_BYTES))
+
+
+def parse_prompts(data: bytes) -> list[dict[str, Any]]:
+    rows = strict_json(data)
     if not isinstance(rows, list) or not rows:
         raise ToolError("invalid_prompts")
     seen: set[str] = set()
@@ -273,3 +348,39 @@ def load_prompts(root: Path, filename: str) -> list[dict[str, Any]]:
             raise ToolError("invalid_reference_queries")
         seen.add(row["id"])
     return rows
+
+
+def configured_prompts(
+    root: Path, config: PromptSetConfig, filename: str | None = None
+) -> list[dict[str, Any]]:
+    path = project_path(root, config.file)
+    if filename is not None and project_path(root, filename) != path:
+        raise ToolError("prompt_file_mismatch")
+    data = read_bounded(path, CONFIG_BYTES)
+    if hashlib.sha256(data).hexdigest() != config.sha256:
+        raise ToolError("prompt_hash_mismatch")
+    rows = parse_prompts(data)
+    if len(rows) != config.expected_count:
+        raise ToolError("prompt_count_mismatch")
+    return rows
+
+
+def hard_case_selection(
+    config: HardCaseConfig, prompts: list[dict[str, Any]], assets: dict[str, Any], seed: int
+) -> dict[str, Any]:
+    """Explicit class OR requirement-count rule; seeded hash-ranked references."""
+    selected = {}
+    for row in prompts:
+        reasons = sorted(set(row.get("classes", [])) & set(config.classes))
+        if len(row.get("checkable_requirements", [])) >= config.minimum_requirements:
+            reasons.append("requirement_count")
+        if reasons:
+            candidates = [h for h, m in assets.items() if row["id"] in m.prompt_ids_requested]
+            candidates.sort(
+                key=lambda h: hashlib.sha256(f"{seed}:{row['id']}:{h}".encode()).hexdigest()
+            )
+            selected[row["id"]] = {
+                "reasons": reasons,
+                "reference_sha256s": candidates[: config.references_per_prompt],
+            }
+    return {"rule": config.model_dump(), "seed": seed, "prompts": selected}
