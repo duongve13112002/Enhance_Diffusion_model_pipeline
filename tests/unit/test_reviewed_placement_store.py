@@ -8,6 +8,7 @@ The real proof checks are covered end to end in test_r3_semantic_attestation.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import sys
 import threading
@@ -16,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Literal
 
 import pytest
@@ -56,7 +57,10 @@ def publication(
     store: CorrectionJobStore, monkeypatch: pytest.MonkeyPatch
 ) -> PlacementPublicationRecord:
     """Keep codec behavior out of SQL tests; no substitute execution or provider."""
-    codec = ModuleType("image_correction.reviewed_placement")
+    # Patch attributes of the real module instead of replacing it in sys.modules: the
+    # store lazily imports other names from it (PendingPlacementEvidence) on every
+    # transition, and a bare stand-in module breaks that import chain.
+    codec = importlib.import_module("image_correction.reviewed_placement")
     monkeypatch.setattr(
         codec, "PLACEMENT_PROPOSAL_MEDIA_TYPE", "application/x-placement", raising=False
     )
@@ -89,7 +93,6 @@ def publication(
         lambda reader, proposal, decision: proof_calls.append(("attestation", reader)),
         raising=False,
     )
-    monkeypatch.setitem(sys.modules, "image_correction.reviewed_placement", codec)
     parent, _ = store.create_job(
         "parent",
         actor_id="actor",

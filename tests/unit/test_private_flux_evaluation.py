@@ -221,7 +221,11 @@ def test_external_route_cannot_claim_the_managed_flux_provider(provider: str) ->
     ("profile", "order"),
     [
         # R2 WP12-A2: dev reaches both managed editors through their Images Edit routes.
-        ("configs/dev.yaml", ("flux2-klein-images-edit", "sdxl-images-edit")),
+        # R3-QPREF (c44532d): dev prefers Qwen, then FLUX, then SDXL.
+        (
+            "configs/dev.yaml",
+            ("qwen-image-images-edit", "flux2-klein-images-edit", "sdxl-images-edit"),
+        ),
         ("configs/r1-c06-three-route-evaluation.example.yaml", ("flux2-klein", "sdxl")),
         # R2 WP12-B2c: the served Images Edit route of the three-reference listener only.
         ("configs/r1-private-flux-evaluation.example.yaml", ("flux2-klein-images-edit",)),
@@ -686,16 +690,22 @@ def test_production_composition_selects_flux_first_only_with_current_evidence(
         execute=lambda _context: None,  # type: ignore[arg-type]
         cancel_and_cleanup=lambda _job_id: None,
     )
-    # Qwen stays defined but outside the dev production order (R2 WP4 QA decision).
+    # R3-QPREF (c44532d): Qwen leads the dev production order; FLUX follows it.
     routes = candidate_routes_from_runtime(
-        combined, {"sdxl-images-edit": callback, "flux2-klein-images-edit": callback}
+        combined,
+        {
+            "qwen-image-images-edit": callback,
+            "sdxl-images-edit": callback,
+            "flux2-klein-images-edit": callback,
+        },
     )
     assert [route.service_id for route in routes] == [
+        "qwen-image-images-edit",
         "flux2-klein-images-edit",
         "sdxl-images-edit",
     ]
-    assert routes[0].production_eligible is True
-    assert routes[0].evaluation_only is False
+    assert routes[1].production_eligible is True
+    assert routes[1].evaluation_only is False
 
 
 def test_evaluation_only_flux_route_stays_out_of_automatic_acceptance(

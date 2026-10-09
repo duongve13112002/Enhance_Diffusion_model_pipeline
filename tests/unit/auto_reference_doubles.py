@@ -479,6 +479,8 @@ class ScriptedPlacement:
     reply: Mapping[str, Any] | None = None
     error: Exception | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
+    # The model a real client reports; the receipt records it as the planner identity.
+    model: str = "test-placement-double"
 
     def __call__(
         self,
@@ -512,7 +514,7 @@ class ScriptedPlacement:
             sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
             utf8_bytes=len(content.encode("utf-8")),
             response_id=None,
-            model="test-placement-double",
+            model=self.model,
             finish_reason="stop",
         )
         try:
