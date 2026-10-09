@@ -183,3 +183,12 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
 | R-182 | The profile `policy.preservation_mode` is the default for a request that omits it; an explicit request value decides, in either direction; it never relaxes any other gate or permission. | 208 | in-progress (semantic a2) | R3-SEMANTIC-DEFAULT |
+
+## Decision 210 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-183 | The 202j R2 authorization fixture re-pin covers the two `planner_provider_id` renames and the five TF32 provenance fields, each attributed to its commit (`8b053a6`, `d937a46`); a recorded `qwen-local` authorization is still refused, never remapped. | 210a | done (residuals a1) | R3-INTEGRATION |
+| R-184 | Prompt enhancement (186): `enabled: false` in committed profiles; on failure use the plain prompt and record the cause; its own call budget (default 1, no repair); legacy keys refused with a migration message; an enhanced prompt is used only when existing validators prove the original requirements are preserved, with no extra model call; `draft_rater` out of scope. | 210b | in-progress | R3-VLM-SELECT |
+| R-185 | Collector acquisition: Commons admitted only when `License`, `LicenseShortName` and `LicenseUrl` agree on one allowlisted licence and version, with consistent `UsageTerms`/`AttributionRequired`/`Copyrighted`, empty `Restrictions` and no multi-licence sign; Openverse `license` and `license_version` (and `license_url` when present) agree; serial requests at 1 request/s; honour 429/503 and `Retry-After`, stop a source after repeated throttles and record an incomplete concept; raw rights stored per image; quarantine unchanged. | 210c | in review (a3) | R3-E2E |
+| R-186 | Semantic F4: the gate is mode-free and returns `needs_review` with every reason for each unproven cell; in automatic mode an unproven global edit becomes `completed_unverified` (never passed) only after the mandatory pauses and only on production-eligible routes; technical `needs_review` stays nonterminal; automatic ADD handling belongs to R3-AUTO-MODE. | 210d | in review (semantic a2) | R3-SEMANTIC-DEFAULT |
