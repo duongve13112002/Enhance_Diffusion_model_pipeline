@@ -24,7 +24,7 @@ R3-P bounded drift, A1 prompt compiler, A2 auto-retrieval route, A3 orchestratio
 | R3-SEMANTIC-DEFAULT | R-058, 153b | `policy.preservation_mode: semantic` default, `pixel_exact` selectable | Sol + Claude review |
 | R3-A3-MULTIPASS | R-031..R-035 | Optional multi-pass reference editing; unverified pass halts; semantic default, composite rule only with `deterministic_composite`; shared extra-VLM budget | Sol + Claude review |
 | R3-FLUX2-GEN | R-002, R-003, R-005, R-022, R-164 | FLUX.2 Klein Images Generations beside Images Edit in one service; generation backend selectable (FLUX.2, Qwen-Image-2.1) | Review, then 8 GB GPU qualification in small batches (R-175) before any capability is advertised (R-004) |
-| R3-NATIVE-ONLY | R-024, R-172 | Qwen-Image-2.1 and FLUX.2 Klein routes `native_only`; drift in report mode until calibration; composite selectable; SDXL composite | After R3-SEMANTIC-DEFAULT |
+| R3-NATIVE-ONLY | R-024, R-025, R-172 | Qwen-Image-2.1 and FLUX.2 Klein routes `native_only`; drift in report mode until calibration; composite selectable; SDXL composite; mixed strategies in one ordered chain | Pre-mortem (Gemini) running; after R3-SEMANTIC-DEFAULT |
 | R3-FLUX-REFS | R-029 | FLUX.2 Klein references (2-3 at 1024) qualified on dev | GPU, after R3-FLUX2-GEN |
 | R3-E2E collector | R-009, R-114, R-115, R-161, R-174, R-176 | 60 prompts; FLUX.2 Klein generation profile; up to 300 open-licence references (<=600 MB, official APIs, quarantined); Haiku validates about 50; hard cases chosen for pipeline tests | Review before download; the user reviews the rest |
 | R3-AUTO-MODE | R-070..R-075, R-160, R-163 | Automatic mode ON by default; every blocking human gate mapped (note N075); unverifiable or ADD results end `completed_unverified` | High-risk review; false-pass target R-075 measured in R3-E2E |
@@ -35,7 +35,6 @@ R3-P bounded drift, A1 prompt compiler, A2 auto-retrieval route, A3 orchestratio
 | R3-PRES-REPORT | R-059, R-060 | Per-route preservation `off`/`report`/`gate`; perception-oriented metric, pre-registered; small bad-case label round | Gate only after calibration |
 | R3-H200-PROFILE | R-030, R-111, R-132, R-134, R-167, R-169 | H200 profile: Qwen-Image-2.1 and FLUX.2 4B/9B routes for generation and editing, selectable VLMs, reference limit about 10, multi-GPU dispatch (notes N076, N078) | CPU part now; live qualification on the H200 |
 | A4/A5 calibration | R-057 | Threshold calibration, live qualification, ADD synthesis on/off, `on_vlm_mismatch` versus `always` | After the batch merge (GPU) |
-| Mixed preservation chain | R-025 | Allow mixed strategies in one ordered chain | Unassigned (missing) |
 | R3-E2E run and report | R-075, R-096, R-110..R-113, R-168 | 8 GB first, user-judged quality protocol, Qwen versus Gemini planner (<=40 calls); H200 separately | Shortfalls proven in writing; gates never relaxed |
 
 ## Delivery order

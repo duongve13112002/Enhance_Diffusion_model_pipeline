@@ -41,8 +41,8 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-021 | Local editing sits behind a versioned provider-neutral service; correction reaches local editors only through `/v1/images/edits`. | 7, 9, s10 | met ([architecture](../docs/architecture.md#scope-and-authority) line 82) | - |
 | R-022 | Editing targets FLUX.2. | 185 | met for Klein mask edit (INT `configs/dev.yaml:232`); see R-003 | R3-FLUX2-GEN |
 | R-023 | Dev (8 GB) uses FLUX.2 Klein first for generation and local edit and runs one model type in large tests; Qwen-Image-2.1 stays implemented and selectable; H200 needs Qwen and FLUX routes with live evidence. | 169a superseded on dev by 202e | missing: dev order is Qwen first (INT `configs/dev.yaml:1634`); missing H200 | R3-FLUX2-GEN, R3-H200-PROFILE (G-01) |
-| R-024 | Qwen and FLUX.2 Klein routes use `native_only`; SDXL keeps `deterministic_composite`. | 153a, 154 | planned/deferred: all three composite (INT `configs/dev.yaml:1669-1714`); interim PM deferral | R3-PRES-REPORT / Q-05 |
-| R-025 | Mixed preservation strategies are allowed in one ordered chain. | 156 | missing: refused at INT `src/image_correction/config.py:5153` | none (G-10) |
+| R-024 | Qwen and FLUX.2 Klein routes use `native_only`; SDXL keeps `deterministic_composite`. | 153a, 154, 203a | planned: all three composite today (INT `configs/dev.yaml:1669-1714`); timing resolved by R-172 | R3-NATIVE-ONLY |
+| R-025 | Mixed preservation strategies are allowed in one ordered chain. | 156 | missing: refused in INT `src/image_correction/config.py` (G-10) | R3-NATIVE-ONLY (R-172) |
 | R-026 | `deterministic_composite` is a narrow visible exception (raw kept, inside approved mask only, hashes bound, zero mismatch outside). | 16, 19, s10 | met | - |
 | R-027 | `policy.allow_global_edit: true` in dev and H200 profiles; source default false; key required. | 198b | in-progress (INT `configs/dev.yaml:1549` still false) | R3-SEMANTIC-DEFAULT |
 | R-028 | An approved global edit may auto-pass only when the verifier confirms the target and structural metrics (edge agreement, largest changed component) show no lost or added object; colour metrics exempt. | 153b | missing from spec and brief (G-03) | R3-SEMANTIC-DEFAULT (must add) |
@@ -156,7 +156,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-168 | Quality protocol (186) confirmed: user-judged against Nano Banana, GPT Image, Seedream; 8 GB first, H200 separately; hash and track it before labelling. | 202i | planned | PM (G-14) |
 | R-169 | H200 VLM is not fixed: several VLM families/models selectable by validated configuration; Qwen3.5-27B BF16 is one candidate; the committed H200 value comes from qualification evidence. | 202i, 204 | missing (candidate research N078 running) | R3-H200-PROFILE |
 | R-170 | PM pending items approved: prompt enhancement off by default, plain fallback, 512 tokens / 30 s; Claude audit role unsupported; stop after 20 API errors (Gemini, Haiku); R2 authorization re-pin; Codex test-limiter exception with PM scheduling; collector parameters. | 202j | met (decisions) | PM |
-| R-171 | Open: timing of `native_only` for Qwen/FLUX (153a/154 vs 184 calibration); user asked for an explanation first. | pending | open | PM |
+| R-171 | Timing of `native_only` for Qwen/FLUX. | pending | resolved by R-172 (203a) | - |
 
 ## Decision 203 (2026-10-09)
 
