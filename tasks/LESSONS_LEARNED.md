@@ -64,6 +64,13 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 Add new full entries here (newest first).
 
+### 2026-10-09: reviewer bulk copy began copying `.secrets` into scratch
+
+- **Symptom:** an R3-VLM-SELECT a2 reviewer built its mutant tree with `robocopy` of the worktree; the exclude list lacked `.secrets`, so the copy started duplicating it into scratch (stopped, deleted, never read; PM confirmed no copy remains).
+- **Root cause:** a denylist copy (copy everything except named directories) instead of an allowlist of the directories a test tree needs.
+- **Prevention:** copied source trees for mutants or probes use an explicit allowlist (`src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks`); never a whole-worktree copy.
+- **Evidence:** `tasks/R3_VLM_SELECT_A2_REVIEW_CLAUDE.md` on branch `r3-vlm-select-20261009` (`c464099`, merged into r3-integration).
+
 ### 2026-10-09: "python.exe - Application Error" dialog again (faulthandler timer)
 
 - **Symptom:** a native access-violation dialog (read of 0x10000006F) blocked a test child process (parent: the R3-A3-MULTIPASS Sol pytest run of `test_reference_multipass.py` and `test_reference_pass_execution.py`); the PM could not end it (Codex sandbox token, access denied), the user had to click OK.
