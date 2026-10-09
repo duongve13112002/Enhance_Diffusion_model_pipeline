@@ -198,3 +198,9 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
 | R-187 | Amends R-184: prompt enhancement may make one extra VLM verification call that extracts a requirement ledger from the enhanced prompt with the existing ledger contract; the enhanced prompt is used only when that ledger is trusted and matches the original ledger on every requirement (objects, counts, attributes, identity, relations, negation, global context; raw spans excluded); any mismatch, invalid output, timeout or budget exhaustion falls back to the plain prompt with the cause recorded. Rewrite plus verification draw on the enhancement budget, with no repair call; enhancement stays `enabled: false` in committed profiles; verifiers keep judging against the original prompt's ledger. | 211 | planned (VLM-SELECT a2) | R3-VLM-SELECT |
+
+## Decision 212 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-188 | Prompt enhancement mode is a validated configuration value: `off`, `caller_supplied` or `vlm`; committed profiles keep it off. The configuration chooses; a request cannot change the mode, and a request that sends an enhanced prompt when the mode is not `caller_supplied` is refused with a precise reason (never silently ignored). In `vlm` mode R-187 applies. In `caller_supplied` mode the request carries the plain prompt and the enhanced prompt; by default the enhanced prompt is trusted as is, and a configuration option (default: trust) can require the R-187 ledger-match verification instead. Evidence records the mode, the origin and both prompt hashes; verifiers always judge against the plain prompt's ledger. | 212 | planned (VLM-SELECT a2) | R3-VLM-SELECT |
