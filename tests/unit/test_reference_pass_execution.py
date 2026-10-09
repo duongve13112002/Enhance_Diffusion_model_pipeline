@@ -1,0 +1,796 @@
+"""CPU contracts: real assembly/pipeline/compositor; labelled admission/editor/VLM doubles."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import time
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from PIL import Image
+
+import image_correction.support_assembly as assembly
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.correction_composition import (
+    CorrectionEditorRoute,
+    ReviewedCorrectionComposer,
+    TechnicalVerificationProfile,
+)
+from image_correction.correction_pipeline import (
+    CorrectionPipelineResult,
+    PipelineStatus,
+    SupportStatus,
+)
+from image_correction.editor_contracts import (
+    EditorResult,
+    EditorResultStatus,
+    ImageDescriptor,
+    ImagePayload,
+    ImageRole,
+    RawCandidateProvenance,
+    ReferenceSupport,
+    reference_input_manifest,
+)
+from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
+from image_correction.reference_pass_execution import run_reference_passes
+from image_correction.references import BindingDecision, BindingStrength
+from image_correction.support_assembly import ReferenceImageEvidence
+from image_correction.verification_contracts import (
+    VerificationPayload,
+    VerificationProvenance,
+    VerificationReport,
+    VerificationValidationContext,
+)
+from tests.unit.test_auto_reference_stage import _references
+from tests.unit.test_deterministic_composite import _strategy
+from tests.unit.test_support_assembly import (
+    PROMPT,
+    SOURCE,
+    SOURCE_SHA,
+    _capabilities,
+    _png,
+    _reference_binding,
+    _request,
+)
+
+
+def support_request() -> Any:
+    base = _request(
+        "placement",
+        reference=True,
+        reference_subject="cup",
+        capabilities=_capabilities(references=ReferenceSupport.MULTIPLE).model_copy(
+            update={"max_reference_images": 1, "reference_support": ReferenceSupport.SINGLE}
+        ),
+    )
+    payload = base.reviewed_plan.plan.model_dump(mode="json")
+    payload["requirements"].append({**payload["requirements"][0], "id": "q2", "text": "A bowl."})
+    payload["regions"][0]["box_xyxy_norm"] = [0.0, 0.0, 0.375, 0.375]
+    payload["regions"].append(
+        {**payload["regions"][0], "id": "r-second", "box_xyxy_norm": [0.625, 0.625, 1.0, 1.0]}
+    )
+    payload["edits"].append(
+        {
+            **payload["edits"][0],
+            "id": "ed2",
+            "requirement_ids": ["q2"],
+            "region_ids": ["r-second"],
+            "reference_ids": ["ref2"],
+            "change_instruction": "Add the bowl.",
+        }
+    )
+    context = AuditPlanValidationContext(
+        original_prompt=PROMPT,
+        policy=base.policy,
+        reference_ids=frozenset({"ref1", "ref2"}),
+        reference_requirement_allowlist={"ref1": frozenset({"q1"}), "ref2": frozenset({"q2"})},
+    )
+    plan = AuditPlan.validate_payload(payload, context=context)
+    replay = ReviewedPlanReplay(
+        plan=plan,
+        provenance=base.reviewed_plan.provenance.model_copy(
+            update={"plan_sha256": canonical_plan_sha256(plan)}
+        ),
+    )
+    binding = _reference_binding(BindingDecision.ACCEPTED).model_copy(
+        update={"binding_strength": BindingStrength.MUST_MATCH}
+    )
+    second = binding.model_copy(
+        update={
+            "binding_id": "binding-2",
+            "requirement_id": "q2",
+            "reference_asset_id": "ref2",
+            "reference_version_id": "ref-version-2",
+        }
+    )
+    assert base.evidence is not None
+    evidence = replace(
+        base.evidence,
+        plan_sha256=replay.provenance.plan_sha256,
+        approved_placement_region_ids=frozenset({"r-placement", "r-second"}),
+        reference_bindings=(binding, second),
+        reference_images={
+            "ref1": ReferenceImageEvidence("ref1", "reference-image-1", _png((80, 90, 100))),
+            "ref2": ReferenceImageEvidence("ref2", "reference-image-2", _png((80, 90, 100))),
+        },
+    )
+    return replace(base, reviewed_plan=replay, evidence=evidence)
+
+
+class EditorDouble:
+    def __init__(
+        self, *, drift: Any = False, fail_second: Any = False, cancelled: Any = None
+    ) -> None:
+        self.requests: list[Any] = []
+        self.drift, self.fail_second, self.cancelled = drift, fail_second, cancelled
+
+    def __call__(self, request: Any, instruction: Any) -> Any:
+        self.requests.append(request)
+        if self.fail_second and len(self.requests) == 2:
+            raise TimeoutError("labelled editor-double timeout")
+        with Image.open(io.BytesIO(request.source.data)) as opened:
+            pixels = opened.convert("RGB")
+        if request.edits[0].edit_id == "ed1":
+            pixels.paste((200, 20, 30), (0, 0, 3, 3))
+        else:
+            pixels.paste((10, 200, 30), (5, 5, 8, 8))
+        if self.drift:
+            pixels.putpixel((4, 0), (200, 200, 200))
+        out = io.BytesIO()
+        pixels.save(out, format="PNG")
+        data = out.getvalue()
+        digest = hashlib.sha256(data).hexdigest()
+        image_id = f"raw-{len(self.requests)}"
+        candidate = ImagePayload(
+            descriptor=ImageDescriptor.model_validate(
+                {
+                    "image_id": image_id,
+                    "role": ImageRole.CANDIDATE,
+                    "sha256": digest,
+                    "media_type": "image/png",
+                    "size": {"width": 8, "height": 8},
+                    "byte_count": len(data),
+                }
+            ),
+            data=data,
+        )
+        if self.cancelled is not None:
+            self.cancelled[0] = True
+        return EditorResult(
+            request_id=request.request_id,
+            capability_id=request.capabilities.capability_id,
+            status=EditorResultStatus.COMPLETED,
+            candidate=candidate,
+            provenance=RawCandidateProvenance(
+                provenance_id=f"prov-{len(self.requests)}",
+                request_id=request.request_id,
+                capability_id=request.capabilities.capability_id,
+                source_sha256=request.source.descriptor.sha256,
+                raw_candidate_image_id=image_id,
+                raw_candidate_sha256=digest,
+                raw_candidate_byte_count=len(data),
+                raw_candidate_retained=True,
+                reference_inputs=reference_input_manifest(request),
+            ),
+        )
+
+
+class VisualDouble:
+    def __init__(self, *, unknown: Any = False, fail_whole: Any = False) -> None:
+        self.calls: list[Any] = []
+        self.requests: list[Any] = []
+        self.errors: list[Any] = []
+        self.whole_reference_ids: tuple[str, ...] = ()
+        self.unknown, self.fail_whole = unknown, fail_whole
+
+    def __call__(
+        self,
+        request: Any,
+        result: Any,
+        technical: Any,
+        *,
+        final_candidate: Any = None,
+        pending_requirement_ids: Any = frozenset(),
+        verification_suffix: Any = "",
+        verification_reference_inputs: Any = None,
+        verification_region_inputs: Any = None,
+        deadline_monotonic: Any = None,
+    ) -> Any:
+        self.calls.append((request.source.descriptor.sha256, verification_suffix))
+        assert request.request_id == result.request_id
+        self.requests.append(request)
+        if verification_region_inputs is not None:
+            self.whole_regions = verification_region_inputs
+        if verification_suffix.startswith("whole"):
+            self.whole_reference_ids = tuple(
+                item.reference_id for item in verification_reference_inputs
+            )
+        candidate = final_candidate or result.candidate
+        checks: list[Any] = []
+        with Image.open(io.BytesIO(candidate.data)) as image:
+            for requirement in request.requirements:
+                applicable = requirement.requirement_id not in pending_requirement_ids
+                matched = (
+                    cast(tuple[int, ...], image.getpixel((1, 1)))[0] == 200
+                    if requirement.requirement_id == "q1"
+                    else cast(tuple[int, ...], image.getpixel((6, 6)))[1] == 200
+                )
+                status = (
+                    "not_applicable" if not applicable else "satisfied" if matched else "violated"
+                )
+                if self.unknown and applicable:
+                    status = "unverifiable"
+                if (
+                    self.fail_whole
+                    and verification_suffix.startswith("whole")
+                    and requirement.requirement_id == "q1"
+                ):
+                    status = "violated"
+                checks.append(
+                    {
+                        "requirement_id": requirement.requirement_id,
+                        "status": status,
+                        "evidence": "Labelled pixel-check double.",
+                    }
+                )
+        context = VerificationValidationContext.model_validate(
+            {
+                "requirements": tuple(
+                    {
+                        "requirement_id": item.requirement_id,
+                        "mandatory": item.mandatory,
+                        "applicable": item.requirement_id not in pending_requirement_ids,
+                    }
+                    for item in request.requirements
+                ),
+                "preservation_goals": tuple(
+                    {"preservation_id": item.preservation_id, "mandatory": item.mandatory}
+                    for item in request.preservation
+                ),
+            }
+        )
+        payload_data = {
+            "schema_version": "0.5",
+            "stage": "verify",
+            "checks": checks,
+            "preservation_checks": [
+                {
+                    "preservation_id": item.preservation_id,
+                    "status": "passed",
+                    "evidence": "Labelled preservation double.",
+                }
+                for item in request.preservation
+            ],
+            "new_issues": [],
+            "uncertainties": [],
+            "recommendation": "accept",
+        }
+        try:
+            payload = VerificationPayload.validate_payload(payload_data, context=context)
+        except ValueError as error:
+            self.errors.append(str(error))
+            raise
+        return VerificationReport(
+            payload=payload,
+            provenance=VerificationProvenance.model_validate(
+                {
+                    "independence_scope": "model",
+                    "verifier_provider_id": "gemini",
+                    "verifier_model_id": "test-model",
+                    "planner_provider_id": "qwen-requirement-planner",
+                    "planner_model_id": "qwen3.5-2b",
+                    "evidence_source": "live_service",
+                    "prompt_revision": "V06",
+                    "prompt_sha256": hashlib.sha256(PROMPT.encode()).hexdigest(),
+                    "source_sha256": request.source.descriptor.sha256,
+                    "candidate_sha256": candidate.descriptor.sha256,
+                }
+            ),
+        )
+
+
+def execute(
+    monkeypatch: Any,
+    *,
+    editor: Any = None,
+    visual: Any = None,
+    composite: Any = True,
+    refuse_admission: Any = False,
+    cancel_at_second: bool = False,
+    support_override: Any = None,
+    references_override: Any = None,
+    registry_override: Any = None,
+    deadline_seconds: float = 30.0,
+    allow_single: bool = False,
+) -> Any:
+    support = support_override or support_request()
+    admissions: list[Any] = []
+    real_preflight = assembly._preflight
+
+    def admission(request: Any, strategy: Any, *, placement_authority: Any = None) -> Any:
+        admissions.append(request.reviewed_plan.plan)
+        if request.capabilities is None:
+            return real_preflight(request, strategy, placement_authority=placement_authority)
+        if refuse_admission:
+            return assembly._SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
+        return None
+
+    # Labelled approval double. Other A3 tests exercise the real F4 registry gate.
+    monkeypatch.setattr(assembly, "_preflight", admission)
+    original_edit_request = assembly._edit_request
+
+    def strict_edit_request(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return original_edit_request(*args, **kwargs)
+        except ValueError as error:
+            raise AssertionError(
+                f"synthetic pass fixture must produce a valid request: {error}"
+            ) from error
+
+    monkeypatch.setattr(assembly, "_edit_request", strict_edit_request)
+    editor, visual = editor or EditorDouble(), visual or VisualDouble()
+    from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+
+    strategy = replace(_strategy(), max_image_pixels=64) if composite else NATIVE_ONLY_PRESERVATION
+    profile = TechnicalVerificationProfile(
+        max_candidate_bytes=1 << 20, max_image_pixels=64, preservation=strategy
+    )
+    route = CorrectionEditorRoute(
+        capabilities=support.capabilities,
+        editor=editor,
+        technical_profile=profile,
+        visual_verifier=visual,
+        cancel_and_cleanup=lambda: None,
+        verify_with_diagnostic_support=True,
+    )
+    composer = ReviewedCorrectionComposer(route_resolver=lambda _: route)
+    references = references_override or _references(
+        mode="off",
+        knowledge=None,
+        multipass={
+            "enabled": True,
+            "max_passes": 2,
+            "object_overflow_policy": "refuse",
+            "pass_timeout_seconds": 1.0,
+        },
+    )
+    resolved: Any = SimpleNamespace(
+        settings=SimpleNamespace(correction=SimpleNamespace(references=references))
+    )
+    authorization: Any = SimpleNamespace(
+        authorization_id="authorization",
+        job_id=support.job_id,
+        actor_id="test-reviewer",
+        support_request=support,
+    )
+
+    class ArtifactStoreDouble:
+        """Test-owned in-memory artifact recording, not a durable service claim."""
+
+        def __init__(self) -> None:
+            self.records: list[Any] = []
+            self.remaining: int | None = None
+            self.claims: set[str] = set()
+
+        def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int) -> None:
+            if self.remaining is None:
+                self.remaining = extra_calls
+
+        def claim_multipass_vlm_call(self, job_id: str, call_id: str) -> None:
+            assert self.remaining is not None
+            if call_id in self.claims:
+                if self.remaining == 0:
+                    raise TimeoutError("multipass shared VLM budget exhausted")
+                self.remaining -= 1
+            self.claims.add(call_id)
+
+        def add_artifact(self, job_id: Any, kind: Any, media_type: Any, data: Any) -> Any:
+            self.records.append((job_id, kind, media_type, data))
+            return SimpleNamespace(artifact_id=hashlib.sha256(data).hexdigest()), True
+
+    registry: Any = registry_override or SimpleNamespace(
+        resolve_placement=lambda *args, **kwargs: None, store=ArtifactStoreDouble()
+    )
+    editor.artifact_store = registry.store
+    sources: list[Any] = []
+    cancellation = [False]
+
+    def select_source(source: bytes, deadline: float) -> None:
+        sources.append(hashlib.sha256(source).hexdigest())
+        if cancel_at_second and len(sources) == 2:
+            cancellation[0] = True
+
+    result = run_reference_passes(
+        composer=composer,
+        registry=registry,
+        authorization=authorization,
+        resolved=resolved,
+        support=support,
+        service_id="route",
+        visual=visual,
+        deadline_monotonic=time.monotonic() + deadline_seconds,
+        cancelled=lambda: cancellation[0],
+        select_transport_source=select_source,
+    )
+    assert result is not None or allow_single
+    return result, editor, visual, admissions, sources
+
+
+def test_two_object_chain_original_preservation_raw_provenance_and_whole_verification(
+    monkeypatch: Any,
+) -> None:
+    result, editor, visual, admissions, sources = execute(monkeypatch)
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, (
+        result.reason_codes,
+        visual.errors,
+    )
+    assert len(editor.requests) == len(result.multipass) == 2
+    assert all(len(plan.edits) == 2 for plan in admissions)
+    assert editor.requests[0].source.descriptor.sha256 == SOURCE_SHA
+    assert (
+        editor.requests[1].source.descriptor.sha256
+        == result.multipass[0].final_candidate.descriptor.sha256
+    )
+    assert sources[:2] == [SOURCE_SHA, result.multipass[0].final_candidate.descriptor.sha256]
+    assert [[item.reference_id for item in request.references] for request in editor.requests] == [
+        ["ref1"],
+        ["ref2"],
+    ]
+    assert len(visual.calls) == 3 and all(source == SOURCE_SHA for source, _ in visual.calls)
+    assert visual.whole_reference_ids == ("ref1", "ref2")
+    assert result.multipass_whole_verified and len(result.multipass_final_verifications) == 2
+    for item in result.multipass:
+        assert item.technical_report.source_sha256 == SOURCE_SHA
+        assert (
+            item.editor_result.provenance.source_sha256
+            == item.compiled_instruction.images[0].descriptor.sha256
+        )
+    with (
+        Image.open(io.BytesIO(SOURCE)) as source,
+        Image.open(io.BytesIO(result.final_candidate.data)) as final,
+    ):
+        assert source.getpixel((4, 0)) == final.getpixel((4, 0))
+    fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
+    tampered = result.multipass[1].model_copy(
+        update={
+            "technical_report": result.multipass[1].technical_report.model_copy(
+                update={"source_sha256": "e" * 64}
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="preservation source differs"):
+        CorrectionPipelineResult(**(fields | {"multipass": (result.multipass[0], tampered)}))
+
+
+@pytest.mark.parametrize("composite", [True, False])
+def test_original_preservation_detects_or_reconstitutes_raw_background_drift(
+    monkeypatch: Any, composite: Any
+) -> None:
+    result, editor, _, _, _ = execute(
+        monkeypatch, editor=EditorDouble(drift=True), composite=composite
+    )
+    if composite:
+        assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+        assert (
+            result.multipass[0].editor_result.candidate.data
+            != result.multipass[0].composite.final.data
+        )
+    else:
+        assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+        assert len(editor.requests) == 1
+        assert "technical_candidate_rejected" in result.reason_codes
+        assert any(
+            check.check_id.value == "outside_support_changes" and check.status.value == "failed"
+            for check in result.technical_report.checks
+        )
+        assert "technical_verifier_failed" not in result.reason_codes
+
+
+def test_unverifiable_intermediate_halts_chain(monkeypatch: Any) -> None:
+    result, editor, _, _, _ = execute(monkeypatch, visual=VisualDouble(unknown=True))
+    assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS and len(editor.requests) == 1
+    assert not result.multipass_whole_verified
+    assert result.final_candidate is not None
+    assert "multipass_partial_candidate" in result.reason_codes
+
+
+def test_middle_timeout_never_returns_completed_partial_edit(monkeypatch: Any) -> None:
+    result, editor, _, _, _ = execute(monkeypatch, editor=EditorDouble(fail_second=True))
+    assert result.status is PipelineStatus.TIMED_OUT and len(editor.requests) == 2
+    assert len(result.multipass) == 2 and not result.multipass_whole_verified
+    assert any(row[1].value == "raw_candidate" for row in editor.artifact_store.records)
+    assert any(row[1].value == "final_report" for row in editor.artifact_store.records)
+
+
+def test_cancellation_between_passes_stops_before_second_editor(monkeypatch: Any) -> None:
+    result, editor, _, _, _ = execute(monkeypatch, cancel_at_second=True)
+    assert result.status is PipelineStatus.CANCELLED and len(editor.requests) == 1
+    assert not result.multipass_whole_verified
+
+
+def test_intermediate_source_hash_tamper_fails_closed(monkeypatch: Any) -> None:
+    result, _, _, _, _ = execute(monkeypatch)
+    fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
+    compiled = result.multipass[1].compiled_instruction
+    first = compiled.images[0]
+    wrong_image = first.descriptor.model_copy(update={"sha256": "f" * 64})
+    wrong_first = replace(first, descriptor=wrong_image)
+    wrong = replace(compiled, images=(wrong_first, *compiled.images[1:]))
+    tampered = result.multipass[1].model_copy(update={"compiled_instruction": wrong})
+    with pytest.raises(ValueError, match="source chain differs"):
+        CorrectionPipelineResult(**(fields | {"multipass": (result.multipass[0], tampered)}))
+
+
+@pytest.mark.parametrize("kind,text", [("count", "Exactly one cup."), ("negative", "No rug.")])
+def test_whole_request_rechecks_quantity_and_negation(
+    monkeypatch: Any, kind: str, text: str
+) -> None:
+    support = support_request()
+    original = support.reviewed_plan.plan
+    global_requirement = original.requirements[0].model_copy(
+        update={
+            "id": "q-global",
+            "kind": original.requirements[0].kind.__class__(kind),
+            "text": text,
+            "depends_on": (),
+            "status": original.requirements[0].status.__class__("satisfied"),
+            "observation_type": original.requirements[0].observation_type.__class__("visible"),
+        }
+    )
+    plan = original.model_copy(
+        update={"requirements": (*original.requirements, global_requirement)}
+    )
+    replay = ReviewedPlanReplay(
+        plan=plan,
+        provenance=support.reviewed_plan.provenance.model_copy(
+            update={"plan_sha256": canonical_plan_sha256(plan)}
+        ),
+    )
+    assert support.evidence is not None
+    support = replace(
+        support,
+        reviewed_plan=replay,
+        evidence=replace(support.evidence, plan_sha256=replay.provenance.plan_sha256),
+    )
+
+    class WholeViolationDouble(VisualDouble):
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            result = super().__call__(*args, **kwargs)
+            checks = tuple(
+                check.model_copy(update={"status": check.status.__class__("violated")})
+                if check.requirement_id == "q-global"
+                and kwargs.get("verification_suffix", "").startswith("whole")
+                else check.model_copy(update={"status": check.status.__class__("satisfied")})
+                if check.requirement_id == "q-global"
+                and check.requirement_id not in kwargs.get("pending_requirement_ids", ())
+                else check
+                for check in result.payload.checks
+            )
+            return result.model_copy(
+                update={"payload": result.payload.model_copy(update={"checks": checks})}
+            )
+
+    result, editor, _, _, _ = execute(
+        monkeypatch, visual=WholeViolationDouble(), support_override=support
+    )
+    assert len(editor.requests) == 2 and result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert "mandatory_requirement_failed" in result.reason_codes
+
+
+def test_final_whole_request_identity_count_negation_failure_never_passes(monkeypatch: Any) -> None:
+    result, _, visual, _, _ = execute(monkeypatch, visual=VisualDouble(fail_whole=True))
+    assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert len(result.multipass) == 2 and len(visual.calls) == 3
+    assert not result.multipass_whole_verified
+
+
+def test_full_plan_admission_refusal_stops_before_any_editor(monkeypatch: Any) -> None:
+    result, editor, _, admissions, _ = execute(monkeypatch, refuse_admission=True)
+    assert result.status is PipelineStatus.UNSUPPORTED and not editor.requests
+    assert len(admissions) == 1 and len(admissions[0].edits) == 2
+
+
+def test_same_canvas_and_encoded_hash_are_required_for_next_source() -> None:
+    from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+    from image_correction.reference_multipass import retarget_pass_source
+    from image_correction.support_assembly import (
+        _source_payload,
+        assemble_correction_pipeline_input,
+    )
+    from tests.unit.test_support_assembly import SamExecutor, _approved, _mask
+
+    request = _approved(_request(), SamExecutor((_mask((1, 1, 5, 6)),)))
+    work = assemble_correction_pipeline_input(
+        request,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        sam_executor=SamExecutor((_mask((1, 1, 5, 6)),)),
+    )
+    assert work.edit_request is not None
+    source = _source_payload(request)
+    bad_geometry = source.model_copy(
+        update={
+            "descriptor": source.descriptor.model_copy(
+                update={"size": source.descriptor.size.model_copy(update={"width": 7})}
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="geometry_changed"):
+        retarget_pass_source(work.edit_request, bad_geometry)
+    bad_hash = source.model_copy(update={"data": _png((0, 0, 0))})
+    with pytest.raises(ValueError, match="descriptor"):
+        retarget_pass_source(work.edit_request, bad_hash)
+
+
+def test_later_pass_rechecks_real_reference_horizon_and_lease_material(tmp_path: Any) -> None:
+    from datetime import timedelta
+
+    from image_correction.correction_jobs import AutoReferenceRevokedError
+    from image_correction.reference_multipass import ReferencePass
+    from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
+
+    original_support = _support()
+    stored = Stored(tmp_path, original_support)
+    support, first = _prepare(stored, original_support, _resolved())
+    assert first is not None and first.bindings
+    scope = ReferencePass(
+        "q1", tuple(edit.id for edit in support.reviewed_plan.plan.edits), tuple(first.images), ()
+    )
+    scoped, second = _prepare(stored, original_support, _resolved(), reference_pass=scope)
+    assert second is not None and second.use is not first.use
+    assert scoped.auto_reference_use is second.use
+    expiry = stored.built.bundle.expires_at
+    stored.registry._now = lambda: expiry - timedelta(seconds=30)
+    try:
+        _, expired = _prepare(stored, original_support, _resolved(), reference_pass=scope)
+    except AutoReferenceRevokedError:
+        return
+    assert expired is not None and not expired.bindings
+    assert all(item.outcome == "dropped_rights_expiring" for item in expired.overlay.allocations)
+
+
+def test_whole_verification_admits_same_authority_carriers_without_expanding_editor_scope(
+    tmp_path: Any,
+) -> None:
+    from image_correction.correction_jobs import AutoReferenceRevokedError
+    from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+    from image_correction.reference_multipass import ReferencePass
+    from image_correction.support_assembly import assemble_correction_pipeline_input
+    from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
+
+    support = _support()
+    stored = Stored(tmp_path, support)
+    _, full = _prepare(stored, support, _resolved())
+    ids = tuple(full.images)
+    edit_ids = tuple(edit.id for edit in support.reviewed_plan.plan.edits)
+    first_support, first = _prepare(
+        stored, support, _resolved(), reference_pass=ReferencePass("q1", edit_ids, (ids[0],), ())
+    )
+    _, second = _prepare(
+        stored, support, _resolved(), reference_pass=ReferencePass("q1", edit_ids, (ids[1],), ())
+    )
+    second_image = second.images[ids[1]].image
+    with pytest.raises(AutoReferenceRevokedError, match="outside the allocation"):
+        stored.registry.validate_auto_reference_image(first.use, second_image)
+    stored.registry.bind_auto_reference_whole_verification(first.use, (first, second))
+    stored.registry.validate_auto_reference_image(first.use, second_image)
+    work = assemble_correction_pipeline_input(
+        first_support,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        placement_authority=stored.placement_authority,
+    )
+    assert work.edit_request is not None
+    stored.registry.validate_auto_reference_request(first.use, work.edit_request)
+    other_reference = work.edit_request.references[0].model_copy(
+        update={"reference_id": ids[1], "image": second_image}
+    )
+    changed = work.edit_request.model_copy(update={"references": (other_reference,)})
+    with pytest.raises(AutoReferenceRevokedError, match="scope differs"):
+        stored.registry.validate_auto_reference_request(first.use, changed)
+
+
+@pytest.mark.parametrize("timeout,expected", [(0.25, 0.25), (9.0, 5.0)])
+def test_sync_inline_vlm_timeout_override_is_bounded(
+    tmp_path: Any, timeout: float, expected: float
+) -> None:
+    from image_correction.qwen_client import InlineImageAttachment, QwenClient
+    from tests.config_factories import TestQwenClientConfig
+    from tests.unit.test_qwen_client import FakeTransport, _response
+
+    transport = FakeTransport([_response('{"ok":true}')])
+    image = InlineImageAttachment("SOURCE", "source-1", SOURCE_SHA, "image/png", 8, 8, SOURCE)
+    with QwenClient(
+        project_root=tmp_path,
+        config=TestQwenClientConfig(
+            base_url="http://127.0.0.1:8080/v1", expected_model="qwen-local", timeout_seconds=5.0
+        ),
+        transport=transport,
+    ) as client:
+        client.request_inline_completion(
+            system_text="Return JSON.",
+            user_text="Inspect SOURCE.",
+            images=(image,),
+            owner_run_id="pass-test",
+            stage="verify",
+            response_schema={"type": "object"},
+            timeout_seconds=timeout,
+        )
+    assert transport.calls[0]["timeout_seconds"] == expected and transport.closed
+
+
+@pytest.mark.parametrize("timeout", [True, 0.0, -1.0, float("inf"), float("nan")])
+def test_invalid_inline_vlm_timeout_refuses_before_transport(tmp_path: Any, timeout: Any) -> None:
+    from image_correction.qwen_client import InlineImageAttachment, QwenClient
+    from tests.config_factories import TestQwenClientConfig
+    from tests.unit.test_qwen_client import FakeTransport
+
+    transport = FakeTransport()
+    image = InlineImageAttachment("SOURCE", "source-1", SOURCE_SHA, "image/png", 8, 8, SOURCE)
+    with (
+        QwenClient(
+            project_root=tmp_path,
+            config=TestQwenClientConfig(
+                base_url="http://127.0.0.1:8080/v1",
+                expected_model="qwen-local",
+                timeout_seconds=5.0,
+            ),
+            transport=transport,
+        ) as client,
+        pytest.raises(ValueError, match="timeout"),
+    ):
+        client.request_inline_completion(
+            system_text="Return JSON.",
+            user_text="Inspect SOURCE.",
+            images=(image,),
+            owner_run_id="pass-test",
+            stage="verify",
+            response_schema={"type": "object"},
+            timeout_seconds=timeout,
+        )
+    assert not transport.calls and transport.closed
+
+
+@pytest.mark.parametrize("failed_calls", [False, True])
+def test_enabled_stage_binds_remaining_extra_budget_including_failed_calls(
+    tmp_path: Any, failed_calls: bool
+) -> None:
+    from tests.unit.auto_reference_doubles import ScriptedJudge
+    from tests.unit.test_auto_reference_stage import Harness, _ledger, _run, _source
+
+    original, ledger = _ledger()
+    references = _references(
+        multipass={
+            "enabled": True,
+            "max_passes": 2,
+            "object_overflow_policy": "refuse",
+            "pass_timeout_seconds": 1.0,
+        }
+    )
+    judge = ScriptedJudge(default="mismatch", fail=failed_calls)
+    harness = Harness(tmp_path, ledger, settings=references, judge=judge)
+    evidence = _run(harness, ledger, original, _source(tmp_path)).evidence
+    assert judge.calls
+    assert evidence.execution_extra_vlm_calls_remaining == max(0, 1 - max(0, len(judge.calls) - 1))
+
+
+def test_whole_reference_hash_tamper_fails_closed(monkeypatch: Any) -> None:
+    result, *_ = execute(monkeypatch)
+    checked = result.multipass_final_verifications[0]
+    manifest = checked.multipass_verification_reference_inputs
+    tampered = checked.model_copy(
+        update={
+            "multipass_verification_reference_inputs": (
+                manifest[0].model_copy(update={"sha256": "e" * 64}),
+                *manifest[1:],
+            )
+        }
+    )
+    fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
+    fields["multipass_final_verifications"] = (
+        tampered,
+        *result.multipass_final_verifications[1:],
+    )
+    with pytest.raises(ValueError, match="whole verification"):
+        CorrectionPipelineResult(**fields)

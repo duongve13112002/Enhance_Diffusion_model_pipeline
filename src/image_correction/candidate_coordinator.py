@@ -1122,6 +1122,29 @@ class CandidateCoordinator:
                 candidate.data,
             )
             raw_artifact_id = raw_artifact.artifact_id
+        for pass_result in result.multipass:
+            pass_candidate = pass_result.final_candidate
+            raw = None if pass_result.editor_result is None else pass_result.editor_result.candidate
+            if raw is not None:
+                self._store.add_artifact(
+                    result.job_id,
+                    CorrectionArtifactKind.RAW_CANDIDATE,
+                    raw.descriptor.media_type.value,
+                    raw.data,
+                )
+            if pass_candidate is not None and pass_result.composite is not None:
+                self._store.add_artifact(
+                    result.job_id,
+                    CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+                    pass_candidate.descriptor.media_type.value,
+                    pass_candidate.data,
+                )
+                self._store.add_artifact(
+                    result.job_id,
+                    CorrectionArtifactKind.SUPPORT_MASK,
+                    "image/png",
+                    pass_result.composite.support_mask_png,
+                )
         composite_artifact_id: str | None = None
         support_mask_artifact_id: str | None = None
         reviewed_mask_artifact_id: str | None = None
@@ -1931,6 +1954,29 @@ def _result_summary(
         # R3-A3: present only when the job has automatic reference evidence, so
         # earlier summaries keep their shape.
         summary["auto_references"] = result.auto_references.model_dump(mode="json")
+    if result.reference_pass is not None:
+        summary["reference_pass"] = asdict(result.reference_pass)
+        summary["multipass_inputs"] = (
+            []
+            if compiled is None
+            else [
+                {"label": item.label, "descriptor": item.descriptor.model_dump(mode="json")}
+                for item in compiled.images
+            ]
+        )
+    if result.multipass:
+        summary["multipass"] = [
+            _result_summary(item, composite_artifact_id=None) for item in result.multipass
+        ]
+        summary["multipass_final_verifications"] = [
+            _result_summary(item, composite_artifact_id=None)
+            for item in result.multipass_final_verifications
+        ]
+        summary["multipass_whole_verified"] = result.multipass_whole_verified
+    if result.multipass_verification_reference_inputs:
+        summary["multipass_verification_reference_inputs"] = [
+            item.model_dump(mode="json") for item in result.multipass_verification_reference_inputs
+        ]
     prompt_record = None if compiled is None else editor_prompt_record(compiled)
     if prompt_record is not None:
         # R3-A1: the exact sent text, its tag style and the ordered image hashes with the

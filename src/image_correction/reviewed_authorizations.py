@@ -997,6 +997,27 @@ class ReviewedExecutionRegistry:
         if grant.allocation != [replace(prepared, use=None)]:
             raise AutoReferenceRevokedError("automatic reference prepared allocation differs")
 
+    def bind_auto_reference_whole_verification(
+        self, use: AutoReferenceUse, prepared_sets: tuple[PreparedAutoReferences, ...]
+    ) -> None:
+        """Admit prior pass carriers for verification under the same current authority.
+
+        Editor request validation stays exact to its allocation. No new editor inputs
+        or rights are granted; all carriers already belong to validated pass grants.
+        """
+        target = self._auto_reference_grant(use)
+        self._check_auto_reference_grant(use)
+        images: list[AutomaticReferenceImage] = []
+        for prepared in prepared_sets:
+            if prepared.use is None:
+                raise AutoReferenceRevokedError("whole verification reference authority missing")
+            self.validate_auto_reference_prepared(prepared.use, prepared)
+            source = self._auto_reference_grant(prepared.use)
+            if source.authorization != target.authorization or source.material != target.material:
+                raise AutoReferenceRevokedError("whole verification reference authority differs")
+            images.extend(item.image for item in prepared.images.values())
+        target.images.update(images)
+
     def store_auto_reference_replies(
         self,
         authorization: ReviewedExecutionAuthorization,

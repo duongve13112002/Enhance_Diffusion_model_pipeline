@@ -5171,6 +5171,16 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
         return self
 
 
+class CorrectionReferenceMultipassSettings(FrozenConfigModel):
+    """Required object-pass policy, with no operational source defaults."""
+
+    enabled: StrictBool
+    # Protocol-bound inventory bound, matching the maximum reference inventory.
+    max_passes: StrictInt = Field(ge=1, le=64)
+    object_overflow_policy: Literal["refuse", "subset_non_mandatory"]
+    pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
+
+
 class CorrectionReferenceSettings(FrozenConfigModel):
     """Automatic reference retrieval in correction (R3-A3, decisions 155-157).
 
@@ -5219,6 +5229,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
         gt=0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS, allow_inf_nan=False
     )
     knowledge: CorrectionReferenceKnowledgeSettings | None
+    multipass: CorrectionReferenceMultipassSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -5251,7 +5262,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
 def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
     """Omit an absent or ``off`` reference block from dumps (configuration digest)."""
 
-    return value is None or value.mode == "off"
+    return value is None or (value.mode == "off" and not value.multipass.enabled)
 
 
 class CorrectionSettings(FrozenConfigModel):
@@ -5268,6 +5279,22 @@ class CorrectionSettings(FrozenConfigModel):
     references: CorrectionReferenceSettings | None = Field(
         default=None, exclude_if=_omit_off_references
     )
+
+    @model_validator(mode="after")
+    def validate_multipass_deadlines(self) -> CorrectionSettings:
+        if self.references is not None and self.references.multipass.enabled:
+            multipass = self.references.multipass
+            # Reserve one pass-sized final verification window and owned cleanup.
+            required = (
+                self.service.support_timeout_seconds
+                + 2 * multipass.max_passes * multipass.pass_timeout_seconds
+                + self.service.cleanup_timeout_seconds
+            )
+            if required > self.service.candidate_timeout_seconds:
+                raise ValueError(
+                    "multipass passes and final verification cannot fit candidate deadline"
+                )
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -6577,6 +6604,11 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
     payload = settings.model_dump(mode="json")
     if settings.correction is not None:
         payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
+        references = settings.correction.references
+        if references is not None and not references.multipass.enabled:
+            block = payload["correction"].get("references")
+            if block is not None:
+                block.pop("multipass", None)
     return payload
 
 
