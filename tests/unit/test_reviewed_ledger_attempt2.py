@@ -48,7 +48,13 @@ from image_correction.reviewed_ledger import (
 )
 from image_correction.reviewed_plan_lineage import decode_lineage
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
-from tests.unit.test_reviewed_fork import QWEN_ALIAS, _decision, _packet, _refuse_fork, _register
+from tests.unit.test_reviewed_fork import (
+    QWEN_MODEL_ID,
+    _decision,
+    _packet,
+    _refuse_fork,
+    _register,
+)
 from tests.unit.test_reviewed_ledger_simulation import (
     _attempts,
     _build,
@@ -364,7 +370,7 @@ def test_property_terminal_proof_binds_exact_untrusted_ledger(
         "ledger": ledger,
         "attempts": attempts,
         "qwen_provider": "configured_vision",
-        "qwen_model": QWEN_ALIAS,
+        "qwen_model": QWEN_MODEL_ID,
     }
     if fault == "valid" and state == "terminal":
         require_qwen_failure_proof(**kwargs)
@@ -539,7 +545,7 @@ def test_every_qwen_response_failure_requires_output_proof(
         "ledger": None,
         "attempts": attempts,
         "qwen_provider": "configured_vision",
-        "qwen_model": QWEN_ALIAS,
+        "qwen_model": QWEN_MODEL_ID,
     }
     if hashed and code in {
         PlannerQwenFailureCode.INVALID_COMPLETION,
@@ -600,7 +606,7 @@ async def test_reviewer_corrected_ledger_cannot_name_configured_qwen(
                 proposal,
                 ledger_source="reviewer_corrected",
                 plan_source="reviewer_corrected",
-                planner_model_id=QWEN_ALIAS,
+                planner_model_id=QWEN_MODEL_ID,
             ),
             "reviewed fork lineage is invalid",
         )

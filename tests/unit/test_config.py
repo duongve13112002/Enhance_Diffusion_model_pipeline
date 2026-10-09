@@ -36,6 +36,7 @@ from image_correction.config import (
 from image_correction.local_editor import SDXL_MODEL_ID
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
+from image_correction.vlm_selection import VlmSelectionSettings
 from tests.config_factories import managed_segmentation_settings, managed_vision_payload
 from tests.support.tracked_profiles import NONCOMPOSABLE_TRACKED_PROFILES, is_noncomposable
 
@@ -138,6 +139,7 @@ def test_qwen_multi_gpu_replica_and_sharded_topologies_validate_strictly() -> No
         verification={"independence_scope": "model"},
         profile="qwen-topology",
         segmentation=managed_segmentation_settings(),
+        vlm=VlmSelectionSettings.model_validate(_profile_payload("configs/dev.yaml")["vlm"]),
         vision=config_module.VisionSettings.model_validate(managed_vision_payload()),
     ).model_dump(mode="python")
     vision = payload["vision"]
@@ -176,6 +178,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "verification": {"independence_scope": "model"},
                 "profile": "tensor-main-gpu",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+                "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload()
                 | {
                     "server_strategy": "sharded",
@@ -194,6 +197,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                     "verification": {"independence_scope": "model"},
                     "profile": "invalid-device-selector",
                     "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+                    "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                     "vision": managed_vision_payload()
                     | {"server_gpu_devices": devices, "server_device": devices[0]},
                 }
@@ -204,6 +208,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "verification": {"independence_scope": "model"},
                 "profile": "device-mismatch",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+                "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload() | {"server_gpu_devices": ("CUDA0", "CUDA1")},
             }
         )
@@ -213,6 +218,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "verification": {"independence_scope": "model"},
                 "profile": "port-collision",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+                "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload()
                 | {"server_gpu_devices": tuple(f"CUDA{index}" for index in range(11))},
                 "execution": {
@@ -250,7 +256,7 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
     assert resolved.settings.editor.gemini.max_calls_per_run == 5
     planner = resolved.settings.requirement_planner
     assert planner is not None
-    assert planner.qwen_provider == "configured_vision"
+    assert planner.provider == "qwen-requirement-planner"
     assert planner.max_concurrent_requests == 2
     assert planner.max_queue_depth == 16
     assert planner.gemini_fallback.enabled is False
@@ -669,6 +675,7 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
         {
             "verification": {"independence_scope": "model"},
             "profile": "strict",
+            "vlm": _profile_payload("configs/dev.yaml")["vlm"],
             "vision": {"thinking": 0},
         },
         {
@@ -880,7 +887,7 @@ def test_loaded_qwen_profile_rejects_omitted_inference_setting(
 
 def test_enabled_qwen_planner_rejects_implicit_vision_profile(project_tmp: Path) -> None:
     payload = _profile_payload("configs/external-editor.example.yaml")
-    assert payload["requirement_planner"]["qwen_provider"] == "configured_vision"
+    assert payload["requirement_planner"]["provider"] == "qwen-requirement-planner"
     del payload["vision"]
     # A dump omits a null placement block; a profile file must still declare it.
     payload["placement_planning"] = None
@@ -1201,6 +1208,7 @@ def test_external_qwen_profile_rejects_insecure_or_unpinned_local_claims() -> No
             {
                 "verification": {"independence_scope": "model"},
                 "profile": "bad-external",
+                "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": vision
                 | {
                     "base_url": "http://qwen.internal.example:8080/v1",
@@ -1565,6 +1573,7 @@ def test_vision_profile_rejects_invalid_runtime_invariants(
             {
                 "verification": {"independence_scope": "model"},
                 "profile": "invalid-vision",
+                "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload() | vision,
             }
         )
@@ -1576,6 +1585,7 @@ def test_cpu_vision_placement_is_authoritative() -> None:
             "verification": {"independence_scope": "model"},
             "profile": "cpu-qwen",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+            "vlm": _profile_payload("configs/dev.yaml")["vlm"],
             "vision": managed_vision_payload()
             | {
                 "placement": "cpu",
@@ -1596,6 +1606,7 @@ def test_cpu_vision_placement_is_authoritative() -> None:
             {
                 "verification": {"independence_scope": "model"},
                 "profile": "bad-cpu-qwen",
+                "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload() | {"placement": "cpu"},
             }
         )

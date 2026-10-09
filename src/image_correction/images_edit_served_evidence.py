@@ -230,6 +230,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "qwen21_component_mapping.py",
     "qwen21_editor.py",
     "qwen21_qualification.py",
+    "prompt_enhancement.py",
     "qwen_client.py",
     "qwen_smoke.py",
     "r1_cli_manifests.py",
@@ -311,6 +312,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "vlm_evidence.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    "vlm_selection.py",
     # B2f: withdrawn definitions-only exclusions and their import closure.
     "correction_review_operator.py",
     "embedding_live_smoke.py",

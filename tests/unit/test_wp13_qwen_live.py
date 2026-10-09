@@ -217,9 +217,10 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
         yaml.safe_dump(
             {
                 "requirement_planner": {
-                    "qwen_provider": "configured_vision",
+                    "provider": "qwen-requirement-planner",
                     "gemini_fallback": {"enabled": False},
                 },
+                "vlm": {"roles": {"planner": "qwen-requirement-planner"}},
                 "vlm_diagnostic": {"enabled": False},
                 "vision": {"deployment_mode": "managed_local", "runtime": "llama_cpp"},
             }

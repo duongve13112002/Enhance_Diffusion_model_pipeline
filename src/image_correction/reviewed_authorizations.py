@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, Self, get_type
 from weakref import WeakKeyDictionary
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.vlm_selection import configured_planner_identity
 
 if TYPE_CHECKING:
     from image_correction.auto_reference_audit import JudgeReply
@@ -1947,8 +1948,8 @@ class ReviewedExecutionRegistry:
             reason_codes=outcome.reason_codes,
             ledger=ledger,
             attempts=attempts,
-            qwen_provider=planner.qwen_provider,
-            qwen_model=self._resolved.settings.require_vision().model_alias,
+            qwen_provider=configured_planner_identity(self._resolved)[0],
+            qwen_model=configured_planner_identity(self._resolved)[1],
         )
         computed = construct_reviewed_ledger(
             review.proposal,

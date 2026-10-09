@@ -126,6 +126,7 @@ class VlmPromptRenderer:
         "base": ("VLM_BASE_V06", Path("prompts/vlm/base.md"), 1),
         "audit_plan": ("AUDIT_PLAN_V06", Path("prompts/vlm/audit-plan.md"), 2),
         "schema_repair": ("SCHEMA_REPAIR_V06", Path("prompts/vlm/schema-repair.md"), 1),
+        "prompt_enhancer": ("PROMPT_ENHANCER_V06", Path("prompts/vlm/prompt-enhancer.md"), 1),
     }
 
     def __init__(self, project_root: str | Path, *, budget: PromptBudget | None = None) -> None:
@@ -221,6 +222,12 @@ class VlmPromptRenderer:
             images=(),
             templates=(base.provenance, repair.provenance),
         )
+
+    def prompt_enhancer_system(self) -> tuple[str, PromptTemplateProvenance]:
+        """Return the approved enhancer system prompt with its revision and file hash."""
+
+        template = self._templates["prompt_enhancer"]
+        return template.blocks[0], template.provenance
 
     def _load_approved(self, name: str) -> _LoadedTemplate:
         try:

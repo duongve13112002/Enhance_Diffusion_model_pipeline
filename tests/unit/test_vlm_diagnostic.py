@@ -107,7 +107,7 @@ def settings(**overrides: Any) -> VlmDiagnosticSettings:
     block = copy.deepcopy(
         yaml.safe_load((ROOT / "configs/dev.yaml").read_text("utf-8"))["vlm_diagnostic"]
     )
-    block.update(enabled=True, stage_providers=dict(ALL_GEMINI), max_paid_calls=3)
+    block.update(enabled=True, stage_routes=dict(ALL_GEMINI), max_paid_calls=3)
     block.update(overrides)
     return VlmDiagnosticSettings.model_validate(block)
 
@@ -827,7 +827,7 @@ async def test_routing_is_explicit_per_stage(tmp_path: Path) -> None:
     request, validator_for = planner_request()
     mock = MockGemini(reply(gemini_body(valid_payload())))
     only_audit = settings(
-        stage_providers={
+        stage_routes={
             "planner": "configured_vision",
             "audit": "gemini_diagnostic",
             "verification": "configured_vision",
@@ -862,7 +862,7 @@ def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id="run1")
     disabled = settings(
         enabled=False,
-        stage_providers={
+        stage_routes={
             "planner": "configured_vision",
             "audit": "configured_vision",
             "verification": "configured_vision",
@@ -1226,7 +1226,7 @@ def test_tracked_cases_and_plan_are_bounded(tmp_path: Path) -> None:
         }
     )
     audit_only = settings(
-        stage_providers={
+        stage_routes={
             "planner": "configured_vision",
             "audit": "gemini_diagnostic",
             "verification": "configured_vision",
@@ -1341,7 +1341,7 @@ async def test_gemini_and_qwen_are_judged_by_the_same_full_contract(tmp_path: Pa
     reply_text = json.dumps(answers)
     mock = MockGemini(reply(gemini_body(reply_text)))
     only_audit = settings(
-        stage_providers={
+        stage_routes={
             "planner": "configured_vision",
             "audit": "gemini_diagnostic",
             "verification": "configured_vision",

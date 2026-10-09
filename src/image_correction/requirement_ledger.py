@@ -35,7 +35,7 @@ from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, 
 LEDGER_CONTRACT_VERSION: Literal["2"] = "2"
 MAX_LEDGER_REQUIREMENTS = 512
 MAX_LEDGER_TEXT = 4_096
-# Protocol identity of the provider selected by requirement_planner.qwen_provider.
+# Protocol identity of the provider selected by requirement_planner.provider.
 QWEN_PLANNER_PROVIDER_ID = "qwen-requirement-planner"
 # Fixed schema-failure labels. The wire-v1 labels remain valid so that durable
 # evidence recorded before planner wire v2 can still be revalidated.

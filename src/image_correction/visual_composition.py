@@ -737,7 +737,7 @@ def visual_pipeline_verifier_from_settings(
     if vision.deployment_mode == "managed_local":
         clients = managed_clients
         if clients is None:
-            clients = managed_qwen_client_pool_from_settings(resolved)
+            clients = managed_qwen_client_pool_from_settings(resolved, stage="verification")
             owned_clients = clients
         client_context: ClientContextFactory = clients.lease_factory("verification")
     else:

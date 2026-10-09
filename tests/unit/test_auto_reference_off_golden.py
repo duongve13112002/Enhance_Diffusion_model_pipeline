@@ -18,6 +18,13 @@ automatic_* keys) in five profiles; their pins change and the other four are
 unchanged (attribution: tasks/R3_AUTO_MODE_TASK.md). Attempt 2 (decision 215, R-192)
 changes the declared protected-evidence value in the same five profiles, so those five
 pins change again; the attribution is in the same task file.
+R3-VLM-SELECT a2 recomputes all nine pins with this test's own procedure after
+the role-based VLM selection keys (vlm.providers/roles/connections/enhancement,
+canonical model id qwen35-2b) and the removal of vlm.roles.verifier; attribution
+is in tasks/R3_VLM_SELECT_TASK.md (a2). Gate fixture pins are unchanged.
+The merge of R3-AUTO-MODE into the integration branch recomputes the five automatic
+profile pins from both changes with this test's own procedure (attribution:
+tasks/R3_AUTO_MODE_TASK.md, integration merge).
 """
 
 from __future__ import annotations
@@ -34,28 +41,28 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "5a05f065022d289ffe59b69870f9ffbc44e3e9857a37bad29428e3d1e8e2f192",
-    "configs/linux-h200.yaml": "bb2dccea11d8146821766456bc20b90dea166f76fd767f7abcd93ee1f342dfdf",
+    "configs/dev.yaml": "233601d40d64537306874c3425d1314e4832108af4add6efe029b6077013c057",
+    "configs/linux-h200.yaml": "6455aa0ba691ee2f4fd3cd205d44e2e8d41961024509eca6ea25c8d4ffe4bdc7",
     "configs/services/correction.example.yaml": (
-        "28ba1aa7a3729e6367de60271a4ba8d84dc69778c2ce119a62372cae6a37c9b0"
+        "67ba760c81f8d2c363ab4ff0a9852945bb9770604f7636f0e82063ba2501b5b7"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "25233b1d9bf4564bba4d6b621f25834c0594a181ae37a7a3ab47b7e8ae631dd3"
+        "e956ccb05de46b7a6f1592f615ed3b6dcf5386bcac55ef9e8ce346dc5392a7ea"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "3d46a3de9d94da5f4f878bc296ae2972bfaea324098766018e8a24c5576262fe"
+        "c915437631960969dd8a7b2fc5d8073f9e791b12061e85dada9730c6ac92f76e"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "9c6a956f82027c60385a0e68178f7bc65ea34a24bb8947feec9358b798a76e96"
+        "3360f2fe9816fe8260a29c41393e2ba84bb98de8c41ad51dfad121852bcdc16a"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "05fca7e3ec18ebf77335d63691c82c24fc43dca14f17dd26fc282b7a3bba644f"
+        "38e77cab15a54ede064e9d3b68f7c31099c8ebcf75f1e6a1eeb5ad936c090e10"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "7fb7575057b86eef99d50f4949d55f5d0108b01e3a1fe10999f22a4bcdcd74a1"
+        "c3bab2286264ec57eae7921b704984772d9f15e5a6bc9a5c4d92b80f23af774f"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "df2673005a332c6f1c8ead824007d70d4873dbdab9c6ff45146d7fe5673abcb9"
+        "4302306f4897733dbca9ed49d24e810770124f6ab85bb94691d9809f9b13f059"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

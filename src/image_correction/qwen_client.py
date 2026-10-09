@@ -18,7 +18,7 @@ from contextlib import (
     contextmanager,
     suppress,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from threading import Event
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -64,6 +64,12 @@ from image_correction.vlm_runtime import (
     VlmRuntimeAdapter,
     VlmStageRole,
     runtime_adapter,
+)
+from image_correction.vlm_selection import (
+    VERIFICATION_STAGE,
+    role_call_identity,
+    role_settings,
+    validate_role_call_identity,
 )
 
 if TYPE_CHECKING:
@@ -229,6 +235,7 @@ class QwenClientConfig:
     # Resolved, preflighted CA bundle (``vision.tls_ca_bundle_file``); None keeps the
     # default trust store.
     tls_ca_bundle: Path | None = None
+    call_identity_json: str | None = None
 
     def __post_init__(self) -> None:
         normalized = validate_base_url(
@@ -237,6 +244,13 @@ class QwenClientConfig:
         )
         require_https_for_bundle(self.tls_ca_bundle, normalized, "Qwen")
         object.__setattr__(self, "base_url", normalized)
+        if self.call_identity_json is not None:
+            validate_role_call_identity(
+                loads_bounded(self.call_identity_json, max_depth=MAX_STORED_JSON_DEPTH),
+                model=self.expected_model,
+                runtime=self.runtime,
+            )
+
         if not self.expected_model or len(self.expected_model) > 256:
             raise ValueError("expected_model must be an explicit bounded model identifier")
         if any(character in self.expected_model for character in "\r\n\x00"):
@@ -449,6 +463,9 @@ class OwnedRawResponse:
     # True only under ``on_write_failure: warn_and_continue`` when the evidence record
     # could not be written; the completion itself was kept.
     evidence_write_failed: bool = False
+    # Qualified application identity; model remains the observed wire alias.
+    # None retains low-level/legacy response semantics, never inferred from an alias.
+    model_identity: str | None = None
 
     def __repr__(self) -> str:
         return (
@@ -1155,6 +1172,11 @@ def _normalize_completion_response(
     usage = _usage_record(adapter, _field(response, "usage"), reasoning_bytes)
     answer_sha256 = hashlib.sha256(answer.encode("utf-8")).hexdigest()
     evidence_write_failed = False
+    call_identity = (
+        loads_bounded(config.call_identity_json, max_depth=MAX_STORED_JSON_DEPTH)
+        if config.call_identity_json is not None
+        else None
+    )
     if evidence_sink is not None:
         # Recorded before any answer check, so a thinking stage that spent its whole
         # budget on reasoning still leaves its token counts behind.
@@ -1171,6 +1193,7 @@ def _normalize_completion_response(
                 content_utf8_bytes=byte_count,
                 usage=usage,
                 reasoning_text=reasoning_text,
+                call_identity=call_identity,
             )
         except VlmEvidenceError as error:
             if evidence_sink.on_write_failure == "fail":
@@ -1209,6 +1232,11 @@ def _normalize_completion_response(
         finish_reason=finish_reason,
         usage=usage,
         evidence_write_failed=evidence_write_failed,
+        model_identity=(
+            call_identity["descriptor"]["model_id"]
+            if call_identity is not None and response_model == config.expected_model
+            else None
+        ),
     )
     if foreign_reasoning:
         raise QwenClientError(
@@ -1291,6 +1319,7 @@ def qwen_client_config_from_settings(
 
     from image_correction.config import project_service_secret_loader
 
+    resolved = role_settings(resolved, stage)
     if resolved.settings.loopback_test_security is not None:
         project_service_secret_loader(resolved)
     vision = resolved.settings.require_vision()
@@ -1306,14 +1335,31 @@ def qwen_client_config_from_settings(
         else None
     )
     return QwenClientConfig(
+        # The verification stage has no role descriptor, so it records no role identity.
+        call_identity_json=(
+            None
+            if stage == VERIFICATION_STAGE
+            else json.dumps(role_call_identity(resolved, stage), sort_keys=True)
+        ),
         tls_ca_bundle=ca_bundle,
         base_url=vision.base_url if base_url is None else base_url,
         expected_model=vision.model_alias,
         structured_output=vision.structured_output,
         runtime=vision.runtime,
         stage_role=stage,
-        request=vision.request_parameters(stage),
-        timeout_seconds=vision.request_timeout_seconds,
+        request=(
+            replace(
+                vision.request_parameters(stage),
+                max_output_tokens=resolved.settings.vlm.enhancement.max_output_tokens,
+            )
+            if stage == "prompt_enhancer" and resolved.settings.vlm is not None
+            else vision.request_parameters(stage)
+        ),
+        timeout_seconds=(
+            resolved.settings.vlm.enhancement.call_timeout_seconds
+            if stage == "prompt_enhancer" and resolved.settings.vlm is not None
+            else vision.request_timeout_seconds
+        ),
         max_response_bytes=vision.max_response_bytes,
         max_image_bytes=vision.max_image_bytes,
         max_total_image_bytes=vision.max_total_image_bytes,
@@ -1350,6 +1396,7 @@ def qwen_client_from_settings(
 
     from image_correction.config import project_service_secret_loader
 
+    resolved = role_settings(resolved, stage)
     credential_provider: CredentialProvider | None = None
     vision = resolved.settings.require_vision()
     if vision.deployment_mode == "external":
@@ -1411,6 +1458,12 @@ class ManagedQwenClientPool:
         self._pool = pool
         self._evidence_sink = vlm_evidence_sink_from_settings(resolved)
         self._client_context_builder = client_context_builder or self._default_client_context
+
+    @property
+    def connection_digest(self) -> str:
+        from .vlm_selection import connection_payload, identity_digest
+
+        return identity_digest(connection_payload(self._resolved.settings.require_vision()))
 
     @property
     def pool(self) -> QwenSupervisorPool:
@@ -1635,9 +1688,15 @@ def managed_qwen_client_pool_from_settings(
     *,
     pool: QwenSupervisorPool | None = None,
     client_context_builder: ManagedClientContextBuilder | None = None,
+    stage: VlmStageRole = "planner",
 ) -> ManagedQwenClientPool:
-    """Build a reusable managed client pool without starting a model process."""
+    """Build a reusable managed client pool without starting a model process.
 
+    The pool is bound to the connection that ``stage`` selects, so the verification
+    stage never leases a planner-only connection.
+    """
+
+    resolved = role_settings(resolved, stage)
     return ManagedQwenClientPool(
         resolved,
         pool=pool,
@@ -1654,6 +1713,7 @@ def async_managed_qwen_client_pool_from_settings(
 ) -> AsyncManagedQwenClientPool:
     """Build the cancellation-aware stage view over one shared managed pool."""
 
+    resolved = role_settings(resolved, stage)
     return AsyncManagedQwenClientPool(
         resolved,
         pool=pool,
@@ -1671,6 +1731,7 @@ def async_qwen_client_from_settings(
 
     from image_correction.config import project_service_secret_loader
 
+    resolved = role_settings(resolved, stage)
     credential_provider: CredentialProvider | None = None
     vision = resolved.settings.require_vision()
     if vision.deployment_mode == "external":

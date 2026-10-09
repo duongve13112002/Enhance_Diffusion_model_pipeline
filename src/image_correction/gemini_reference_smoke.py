@@ -309,6 +309,7 @@ IMPLEMENTATION_FILES = (
     "qwen21_component_mapping.py",
     "qwen21_editor.py",
     "qwen21_qualification.py",
+    "prompt_enhancement.py",
     "qwen_client.py",
     "qwen_embedding_artifacts.py",
     "qwen_embedding_backend.py",
@@ -366,6 +367,7 @@ IMPLEMENTATION_FILES = (
     "vlm_identity.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    "vlm_selection.py",
     "json_depth.py",
     # R3 Claude: retain the complete project import closure.
     "claude_audit.py",

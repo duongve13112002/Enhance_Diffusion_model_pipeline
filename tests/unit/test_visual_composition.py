@@ -27,7 +27,7 @@ from image_correction.audit_plan import (
     RequirementKind,
     RequirementStatus,
 )
-from image_correction.config import load_runtime_settings
+from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
 from image_correction.contracts import ImageSize
 from image_correction.editor_contracts import (
     CancellationSupport,
@@ -820,7 +820,11 @@ def test_external_factory_uses_https_client_context_without_managed_pool(
     opened: list[str] = []
 
     def open_external(actual: object, *, stage: str) -> Any:
-        assert actual is resolved
+        assert isinstance(actual, ResolvedRuntimeSettings)
+        assert actual.settings == resolved.settings
+        assert actual.project_paths == resolved.project_paths
+        # The verifier is not role-selected: it receives the unmodified resolved settings.
+        assert actual == resolved
         assert stage == "verification"
         opened.append(resolved.settings.vision.base_url)
         return _client_context(
