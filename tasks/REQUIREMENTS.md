@@ -261,3 +261,11 @@ ot_run there. | 217 | open | R3-VAST-READY |
 | R-207 | A Commons file dual-licensed GFDL plus an allowlisted CC licence is accepted under the CC branch only when the CC licence is explicitly offered as an alternative; both licences are recorded in the manifest. | 220 | open | R3-COLLECTOR-YIELD |
 | R-208 | Jurisdiction ports of an allowlisted CC licence and version (for example CC BY-SA 3.0 DE) are accepted for internal evaluation; the port is recorded in the manifest. | 220 | open | R3-COLLECTOR-YIELD |
 | R-209 | A `Permission` field holding only standard boilerplate pointing to the licence section ("See below", "see license section") or a Wikimedia VRT ticket confirmation is accepted when every licence field still names one allowlisted licence; any other `Permission` text and any `DeletionReason` stay refused. | 220 | open | R3-COLLECTOR-YIELD |
+
+## Decision 221 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-210 | The Vast host session is planned for about 6 hours (setup, qualification of every dev GPU service including SGLang and vLLM, then the R3-E2E pass), with a cut order for overruns. | 221 | open | R3-VAST-READY |
+| R-211 | The Vast run plan includes an SDXL inpainting GPU smoke (pinned `sdxl-inpaint` manifest). | 221 | open | R3-VAST-READY |
+| R-212 | FLUX.2 Klein 9B (gated, non-commercial) stays out of the Vast inventory; FLUX.2 Klein 4B only. | 221 | done | R3-VAST-READY |
