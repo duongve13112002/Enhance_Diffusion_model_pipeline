@@ -488,7 +488,7 @@ def test_settings_build_every_selected_gpu_worker_without_loading_models(
     monkeypatch.setattr(
         service_module,
         "verify_sdxl_inpaint_snapshot",
-        lambda _: snapshot,
+        lambda _, **_precision: snapshot,
     )
 
     config = editor_service_config_from_settings(resolved)

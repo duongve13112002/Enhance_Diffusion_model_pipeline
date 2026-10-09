@@ -1,0 +1,79 @@
+import json
+from pathlib import Path
+import subprocess
+
+import yaml
+
+ROOT = Path.cwd()
+REPORTS = ROOT / '.tmp/r3-stage-merge/reports'
+BASE = '1173d30a7f61446e7870881e5a9afa369f92bb78'
+PARENTS = {'integration': 'ca68ebdfbfa2e059171fbf7eeae6334f4e67ac7a', 'semantic': '6c41b1849dc1b283e2305ac295d77f1e93a647b8'}
+
+def git(*args):
+    return subprocess.check_output(['git', *args])
+
+def flatten(value, prefix=''):
+    if isinstance(value, dict) and value:
+        return {k: v for key, child in value.items() for k, v in flatten(child, f'{prefix}.{key}' if prefix else key).items()}
+    if isinstance(value, list) and value:
+        return {k: v for index, child in enumerate(value) for k, v in flatten(child, f'{prefix}[{index}]').items()}
+    return {prefix: value}
+
+overlap = json.loads((REPORTS / 'overlap-files.json').read_text())
+rows = []
+for name in overlap:
+    if not name.endswith('.yaml'):
+        continue
+    base = flatten(yaml.safe_load(git('show', f'{BASE}:{name}')))
+    merged = flatten(yaml.safe_load((ROOT / name).read_bytes()))
+    row = {'profile': name}
+    for label, commit in PARENTS.items():
+        parent = flatten(yaml.safe_load(git('show', f'{commit}:{name}')))
+        changes = {key: value for key, value in parent.items() if base.get(key, '<absent>') != value}
+        losses = {key: {'parent': value, 'merged': merged.get(key, '<absent>')} for key, value in changes.items() if merged.get(key, '<absent>') != value}
+        assert not losses, (name, label, losses)
+        row[label] = changes
+    rows.append(row)
+(REPORTS / 'profile-preservation.json').write_text(json.dumps(rows, indent=2) + '\n')
+docs = ['README.md', 'docs/note/README.md', 'implementation-notes.md', 'tasks/LESSONS_LEARNED.md']
+preservation = {}
+for name in docs:
+    merged_lines = (ROOT / name).read_text().splitlines()
+    result = {}
+    for label, commit in PARENTS.items():
+        lines = git('show', f'{commit}:{name}').decode().splitlines()
+        missing = [line for line in lines if line.strip() and line not in merged_lines]
+        if name == 'implementation-notes.md' and missing == ['# Implementation Notes and Decision Log']:
+            assert '# Implementation Notes' in merged_lines and '## Decision Log' in merged_lines
+            missing = []
+        if missing:
+            assert name == 'docs/note/README.md' and len(missing) == 1 and missing[0].startswith('| N070 |'), (name, label, missing)
+            combined = next(line for line in merged_lines if line.startswith('| N070 |'))
+            assert all(token in combined for token in ['bounded selected-driver ledger', 'driver policy', 'delta review', 'Fix-round and integration-residual CPU/source evidence', 'live qualification and independent acceptance pending'])
+            result[label] = 'all nonblank parent lines retained except N070 row semantically combined without duplicated facts'
+        else:
+            result[label] = 'all nonblank parent lines retained'
+    preservation[name] = result
+(REPORTS / 'docs-preservation.json').write_text(json.dumps(preservation, indent=2) + '\n')
+changed = set(git('diff', '--name-only', BASE, 'HEAD', '--', 'src', 'tests', 'configs', 'docs', 'tasks', 'README.md', 'implementation-notes.md').decode().splitlines()) | set(git('diff', '--name-only', BASE, 'MERGE_HEAD', '--', 'src', 'tests', 'configs', 'docs', 'tasks', 'README.md', 'implementation-notes.md').decode().splitlines())
+markers = []
+for name in sorted(changed):
+    p = ROOT / name
+    if p.is_file():
+        for line, value in enumerate(p.read_text(encoding='utf-8', errors='replace').splitlines(), 1):
+            if value.startswith(('<<<<<<< ', '>>>>>>> ')) or value == '=======':
+                markers.append(f'{name}:{line}')
+assert not markers, markers
+print(f'{len(rows)} overlapping YAML profiles preserve every changed parent leaf; all four docs retain both parent lines; {len(changed)} affected files have no markers.')
+attribution = json.loads((REPORTS / 'digest-attribution.json').read_text())
+text = '\n## Digest attribution\n\nBoth parent pins were independently reproduced using each parent’s exported `src/` and `configs/`; each child asserted its exact import origin. The merged identities use the same loader and `runtime_config_sha256`.\n\n| Profile | Integration old | Semantic old | Merged new | Exact added/changed identity leaves |\n|---|---|---|---|---|\n'
+for row in attribution:
+    reasons = '; '.join(f'from {label}: ' + ', '.join(f'`{key}` → `{json.dumps(change["new"])}`' for key, change in row[f'{label}_to_merged'].items()) for label in PARENTS)
+    text += f'| `{row["profile"]}` | `{row["integration"]}` | `{row["semantic"]}` | `{row["new"]}` | {reasons} |\n'
+text += '\nFull old/new leaves: [digest-attribution.json](reports/r3-stage-merge/digest-attribution.json). “from integration” means the merged result compared with integration, adding semantic leaves; “from semantic” means compared with semantic, adding integration leaves. No unrelated identity leaf changed. The approved decision 202j authorization re-pin is a separate fixture identity; it is never silently rewritten by profile pin recomputation.\n\n| Gate fixture | Both parents and merged SHA-256 | Result |\n|---|---|---|\n'
+pins = json.loads((REPORTS / 'parent-pins.json').read_text())['integration']
+for key in ['BASE_EDIT_BUNDLE', 'BASE_EDIT_OUTCOME', 'BASE_NO_OP_OUTCOME']:
+    text += f'| `{key}` | `{pins[key]}` | unchanged; golden execution PASS |\n'
+report = ROOT / 'tasks/R3_STAGE_MERGE.md'
+raw = report.read_text().split('\n## Digest attribution\n')[0]
+report.write_text(raw + text, encoding='utf-8', newline='\n')

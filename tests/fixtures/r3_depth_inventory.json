@@ -167,6 +167,16 @@
   },
   {
     "file": "candidate_coordinator.py",
+    "function": "_requires_global_structure",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(record.payload_artifact_id), object_pairs_hook=unique, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored authorization artifact read stays behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and the unique object-pairs hook rejects duplicate keys before plan inspection."
+  },
+  {
+    "file": "candidate_coordinator.py",
     "function": "_has_durable_composite_integrity",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -245,13 +255,23 @@
   },
   {
     "file": "config.py",
-    "function": "load_runtime_settings",
-    "parser": "yaml.safe_load",
+    "function": "<module>",
+    "parser": "class-base:yaml.SafeLoader",
     "ordinal": 1,
-    "call": "yaml.safe_load(encoded.decode('utf-8'))",
+    "call": "class UniqueKeySafeLoader(yaml.SafeLoader)",
     "bounded": false,
     "class": "YAML-separate",
-    "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+    "reason": "PyYAML 6.0.3 SafeConstructor only; UniqueKeySafeLoader rejects duplicates, caps physical/alias container depth at 64 and refuses cycles before construction. load_runtime_settings reads at most MAX_CONFIG_BYTES + 1 and refuses above 262144 bytes. yaml.constructor.ConstructorError and mapping/sequence start events are passive types, individually enumerated in SAFE_MEMBERS; unsafe constructors remain inventoried/refused."
+  },
+  {
+    "file": "config.py",
+    "function": "load_runtime_settings",
+    "parser": "yaml.load",
+    "ordinal": 1,
+    "call": "yaml.load(encoded.decode('utf-8'), Loader=UniqueKeySafeLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "PyYAML 6.0.3 SafeConstructor only; UniqueKeySafeLoader rejects duplicates, caps physical/alias container depth at 64 and refuses cycles before construction. load_runtime_settings reads at most MAX_CONFIG_BYTES + 1 and refuses above 262144 bytes. yaml.constructor.ConstructorError and mapping/sequence start events are passive types, individually enumerated in SAFE_MEMBERS; unsafe constructors remain inventoried/refused."
   },
   {
     "file": "correction_api.py",
@@ -432,6 +452,67 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "dino_artifacts.py",
+    "function": "verify_fp16_evidence",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "DINO 6a246ac: relative .json_depth import is the project-owned bounded decoder: metadata depth 64 / read_metadata cap 1048576; server admission depth 16 / configured max_request_bytes read bound precede decode. The static resolver records the relative spelling without claiming bounded=True; no parser or dynamic import allowance is added."
+  },
+  {
+    "file": "dino_artifacts.py",
+    "function": "stage_dino_snapshot",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "DINO 6a246ac: relative .json_depth import is the project-owned bounded decoder: metadata depth 64 / read_metadata cap 1048576; server admission depth 16 / configured max_request_bytes read bound precede decode. The static resolver records the relative spelling without claiming bounded=True; no parser or dynamic import allowance is added."
+  },
+  {
+    "file": "dino_artifacts.py",
+    "function": "stage_dino_snapshot",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded(read_metadata(staged.directory / 'config.json'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "DINO 6a246ac: relative .json_depth import is the project-owned bounded decoder: metadata depth 64 / read_metadata cap 1048576; server admission depth 16 / configured max_request_bytes read bound precede decode. The static resolver records the relative spelling without claiming bounded=True; no parser or dynamic import allowance is added."
+  },
+  {
+    "file": "dino_artifacts.py",
+    "function": "stage_dino_snapshot",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 3,
+    "call": "loads_bounded(read_metadata(staged.directory / 'preprocessor_config.json'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "DINO 6a246ac: relative .json_depth import is the project-owned bounded decoder: metadata depth 64 / read_metadata cap 1048576; server admission depth 16 / configured max_request_bytes read bound precede decode. The static resolver records the relative spelling without claiming bounded=True; no parser or dynamic import allowance is added."
+  },
+  {
+    "file": "dino_server.py",
+    "function": "create_dino_app.embed",
+    "parser": "json_depth.validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(DinoRequest, raw, max_depth=MAX_DINO_REQUEST_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "DINO 6a246ac: relative .json_depth import is the project-owned bounded decoder: metadata depth 64 / read_metadata cap 1048576; server admission depth 16 / configured max_request_bytes read bound precede decode. The static resolver records the relative spelling without claiming bounded=True; no parser or dynamic import allowance is added."
+  },
+  {
+    "file": "dino_smoke.py",
+    "function": "run_smoke",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(read_metadata(paths.resolve('configs/artifacts/dino-service-catalog.json', approved_directories={'configs'}, require_exists=True)))",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "Accepted DINO 6a246ac smoke-only committed catalog reader; read_metadata caps bytes before json.loads. No request decoder or library allowance. Explicit inherited residual: this reader has no JSON depth guard; byte-bound inventory classification does not claim depth safety.",
+    "byte_cap": "dino_artifacts.read_metadata / MAX_DINO_METADATA_BYTES=1048576"
   },
   {
     "file": "editor_client.py",

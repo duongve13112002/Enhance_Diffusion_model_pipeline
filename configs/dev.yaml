@@ -124,6 +124,7 @@ segmentation:
   offline_only_startup: true
   device: cuda
   dtype: bfloat16
+  allow_tf32: false
   attention_backend: sdpa
   instance_threshold: 0.5
   mask_threshold: 0.5
@@ -511,6 +512,9 @@ editor:
     mask_white_means_edit: true
     device: cuda
     dtype: float16
+    allow_tf32: false
+    weights_variant: fp16
+    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
     source_min_side: 64
     source_max_side: 1536
     source_max_pixels: 1572864
@@ -601,6 +605,53 @@ editor:
     sdxl: *sdxl_editor
     flux2-klein:
       backend: flux2_klein_native_mask
+      flux_global_edit:
+        guidance_scale: 1.0
+        inference_steps: 4
+        reference_hard_limit: 0
+        reference_soft_limit: 0
+        reference_overflow_mode: strict
+        max_total_reference_pixels: 1
+        mode: disabled
+        evidence_path: null
+        evidence_sha256: null
+      images_generations:
+        mode: disabled
+        geometry_multiple: 16
+        guidance_mode: distilled
+        min_seed: 0
+        size: 1024x1024
+        num_inference_steps: 4
+        true_cfg_scale: 1.0
+        negative_prompt: null
+        seed: 42
+        n: 1
+        output_format: png
+        precision: bfloat16
+        min_side: 64
+        max_side: 1536
+        max_pixels: 1572864
+        min_steps: 1
+        max_steps: 100
+        min_cfg: 1.0
+        max_cfg: 1.0
+        max_seed: 2147483647
+        max_n: 2
+        max_prompt_characters: 16384
+        max_prompt_tokens: 512
+        output_formats:
+        - png
+        - jpeg
+        - webp
+        encoding:
+          png_compress_level: 6
+          jpeg_quality: 95
+          jpeg_subsampling: 0
+          webp_quality: 95.0
+          webp_lossless: true
+          webp_method: 4
+        evidence_path: null
+        evidence_sha256: null
       flux_prompt_contract:
         max_tokens: 512
         repository: black-forest-labs/FLUX.2-klein-4B
@@ -650,6 +701,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 64
       source_max_side: 1536
       source_max_pixels: 1572864
@@ -791,6 +845,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 256
       # R2 WP12-B2 (user decisions 28, 50 and 53): 1536x1024 is the largest size at which a
       # two-request batch runs without memory thrash on the 8 GB profile. 2048x2048 passed
@@ -981,6 +1038,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 256
       # R2 WP12-B2b decision 56: a separate listener that serves 2048x2048 one request
       # at a time. A batch of two thrashed at this size on the 8 GB profile (WP12-B2),
@@ -1385,6 +1445,7 @@ knowledge:
     allow_download: false
     device_ids: [CUDA0]
     dtype: float16
+    allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
     worker_count: 1
@@ -1532,9 +1593,11 @@ policy:
   allow_cloud: false
   allow_pose_change: false
   allow_layout_change: false
-  allow_global_edit: false
+  allow_global_edit: true
   placement_approval: review_required
-  preservation_mode: pixel_exact
+  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
+  # Missing structural evidence completes unverified; these invariants have no threshold.
+  preservation_mode: semantic
   require_same_size: true
   reference_asset_paste: false
   generated_region_reinsert: false
@@ -1622,6 +1685,7 @@ correction:
     flux2-klein-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -1630,6 +1694,7 @@ correction:
     sdxl-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -1638,6 +1703,7 @@ correction:
     qwen-image-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -1728,6 +1794,11 @@ correction:
     retention_sweep_interval_seconds: 1.0
     expiry_safety_margin_seconds: 1.0
     use_lease_ttl_seconds: 300.0
+    multipass:
+      enabled: false
+      max_passes: 2
+      object_overflow_policy: refuse
+      pass_timeout_seconds: 60.0
     knowledge: null
 
 # Claude production option; enable only with policy.allow_cloud and explicit roles.
@@ -1757,6 +1828,9 @@ claude:
   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
   ledger:
     path: ./runs/claude-provider/call-ledger.sqlite3
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
     busy_timeout_ms: 5000
     max_successful_calls: 60
     max_api_errors: 20

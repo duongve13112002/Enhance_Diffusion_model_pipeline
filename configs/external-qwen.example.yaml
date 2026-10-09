@@ -1,5 +1,6 @@
 schema_version: "0.5"
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:
@@ -155,6 +156,8 @@ requirement_planner:
 # Autonomous placement is single-object in this release (safety invariant I1), so
 # max_placements_per_audit accepts only 1; two or more objects go to review.
 policy:
+  preservation_mode: semantic
+  allow_global_edit: false
   placement_approval: review_required
 placement_planning:
   enabled: true

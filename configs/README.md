@@ -1,5 +1,7 @@
 # Configuration Specification
 
+Managed FLUX listeners now require explicit `images_generations` and `flux_global_edit` blocks. Their committed mode is `disabled`; qualification enables the real operation without advertising it, while qualified mode requires current operation-specific evidence. Geometry, seeds, count, precision and global reference policy are validated and bound. [Operation guide](../docs/note/flux2-image-operations.md). H200 includes a separate two-device FLUX listener selection without changing correction route order.
+
 D2 Gemini reference discovery requires paired route fields `gemini_reference_evidence_path` and `gemini_reference_evidence_sha256`; both are explicitly null in the C06 example. Reports resolve only under `runs/`, digests are lowercase SHA-256, and these fields cannot bind another protocol. No report means zero advertised references even when the configured ceiling is four. A valid influence report grants only its exercised count (zero or four, never a partial count) and mask profile, capped by that ceiling; instruction-only evidence grants zero to soft-guide routes. See [the PM command and metric](../docs/editors.md#d2-reference-influence-gate-and-pm-command). Stage a profile under `configs/evaluation/` with `correction.cloud_budget.max_safe_transport_attempts: 1`; the harness requires explicit cloud allowance and the preserved canonical R2 ledger from `requirement_planner.gemini_call_ledger_path`. Run the separate `--provision-ledger` step only once: it refuses when the canonical ledger is missing (it never creates one), leaves no partial state on refusal and prints the ledger instance ID to record in `tasks/STATUS.md`. Preserve `.tmp/gemini-reference-evidence-v2/` and the ledger together. No `--ledger` override or implicit repair exists. The report loader checks only portable facts (ledger path, instance ID, call count and the exact per-call reservation rows; witness files only add rollback detection), so a byte-identical copy or a restore with the same instance ID still loads; the file-identity check applies only to execution. Almost any later commit to the hashed scope stales a report and renewal needs a new budget decision. D2 reservations count under `reference_evidence` toward the R2 50-call allocation, with six total for D2. Staged settings must equal the target route profile except key path and reference ceiling. Binding reference evidence does not certify concurrency, preservation or production eligibility.
 
 Configuration is validated as immutable schema 0.5 data. Unknown fields, type coercion, paths outside the repository and contradictory deployment permissions fail closed. Files contain only credential paths, never credential values.
@@ -147,7 +149,7 @@ For managed SAM, `worker_max_response_bytes` is a separate aggregate mask/candid
 
 `max_image_pixels` bounds declared and container source dimensions before inference. Managed profiles and the external-client example use 16,777,216 pixels. The API parent, direct managed-service admission, external client and live smoke all enforce the same cap. Wire-facing validation reads lazy format/size headers and at most 256 KiB of already-parsed EXIF bytes to apply orientation; it must not load, copy or transpose untrusted image pixels. Full decode belongs to the bounded transient worker or the explicitly configured external service.
 
-`pixel_exact` and `semantic` are user-selectable preservation policies. On a `native_only` route, `pixel_exact` requires editor-specific evidence and returns unsupported/review when that is unavailable. On a `deterministic_composite` route, only the verified, provenance-visible composite final can meet it. Hidden source-pixel reinsertion is never permitted. Reference asset paste and generated-region reinsertion remain exactly false.
+`pixel_exact` and `semantic` are user-selectable preservation policies. Runtime policy blocks require explicit `preservation_mode` and `allow_global_edit`; committed correction profiles select `semantic`. Dev/H200 select global permission; admission still requires the request flag and an untargeted GL scene-wide requirement. Per-route `technical_verification` requires `outside_support_mode` (quoted `'off'` or `report`) and the finite ratio. Uncalibrated `gate` refuses. See [scope and AUTO-MODE contract](../docs/note/R3-semantic-default.md). On a `native_only` route, `pixel_exact` requires editor-specific evidence and returns unsupported/review when that is unavailable. On a `deterministic_composite` route, only the verified, provenance-visible composite final can meet it. Hidden source-pixel reinsertion is never permitted. Reference asset paste and generated-region reinsertion remain exactly false.
 
 Every profile with a `correction` section declares `correction.preservation`: exactly one entry per route in `correction.technical_verification`. Each entry sets five keys:
 
@@ -364,3 +366,43 @@ The bounded smoke command is `python scripts/claude_vlm_smoke.py --project-root 
 Qwen generation settings are explicit under local `images_generations` and root `generation`. Checked-in modes are disabled; external extension maps remain empty until runtime-specific evidence exists. Explicit `generation.server_fixed_fields` binds fields fixed by an external server to their exact configured policy values; overrides refuse. Managed profiles declare `[]`; external templates declare `[precision]` pending effective-value qualification. See [N072](../docs/note/N072-qwen21-images-generations.md).
 
 SQLite store/ledger owners require explicit driver, minimum version and accepted-risk reason (or null). Shipped profiles select pysqlite3 / 3.51.3 / null. See [policy and part-2 gate](../docs/note/sqlite-driver-part1.md).
+
+The Claude ledger declares these as `claude.ledger.sqlite_driver`, `sqlite_minimum_version` and `sqlite_accepted_risk`; missing fields refuse configuration. Its selected driver owns every connection and DB-API error type. Operational driver changes retain the existing budget hash and spend/error history. See [the residuals audit](../tasks/R3_INTEGRATION_TASK.md#residuals-round-a1-2026-10-09).
+
+## Explicit Torch precision (decision 179)
+
+| Configuration | Declared profile default | Validation / behavior |
+|---|---|---|
+| editor.local.dtype and editor.local_services.<id>.dtype | Existing profile values; FLUX/Qwen bfloat16 | SDXL float16/bfloat16/float32; FLUX/Qwen bfloat16/float32, float16 refused as not source-qualified. CPU SDXL requires float32. No automatic dtype substitution. |
+| editor.local.weights_variant and editor.local_services.<id>.weights_variant | fp16 for SDXL; null for other backends | SDXL fp16 or none, required explicitly. none means no filename variant. It must equal manifest weights_variant; no mapping from dtype, inference from a filename, fallback or checkpoint substitution. |
+| editor.local.artifact_manifest_sha256 and editor.local_services.<id>.artifact_manifest_sha256 | Reviewed SDXL variant-metadata manifest digest; null for others | Lowercase SHA-256 binds the configured manifest (artifact_manifest_path); complete exact file closure, casing, sizes and hashes verified before load. The existing fp16 file hashes remain unchanged. A none selection requires its own complete pinned local manifest/files. |
+| segmentation.allow_tf32 | false | Strict boolean; the owned worker establishes cuDNN conv/rnn once from configuration and verifies them. Per-operation scopes write/read/restore only CUDA matmul. External segmentation cannot select a local true policy. |
+| editor.local.allow_tf32 and editor.local_services.<id>.allow_tf32 | false | Same semantics; external bindings cannot select local true. The selected listener and qualification parents initialize before model-class preflight; compute children initialize separately. Candidate provenance contains observed flags and process ownership. |
+| knowledge.embedding.allow_tf32 | false | Same semantics for managed Qwen/Gemma. Other providers cannot select local true. Embedding dtype defaults remain unchanged; Gemma float16 still refuses. |
+
+Changing precision or artifact selection invalidates bound qualification configuration hashes.
+F32 requires a fitting configured RAM/VRAM envelope; safetensors counts four bytes per
+floating parameter, GGUF F32 conservatively counts the expanded full component closure
+plus the configured reserve. Same-policy scopes may overlap under `allow_tf32: false`.
+Under `true`, a process refuses an overlapping scope (it does not queue it) because the independent legacy
+matmul selector becomes unobservable during a scope. Managed embedding therefore
+requires `knowledge.embedding.worker_count: 1` when `allow_tf32: true`; larger values
+are refused at validation/startup with `unsupported_precision_topology`. One worker
+still accepts concurrent requests and micro-batches them. Multiple embedding workers
+remain supported under `false`. One owned process accepts only one policy for its
+entire lifetime.
+
+| Managed embedding configuration | Supported in-process topology |
+|---|---|
+| `knowledge.embedding.allow_tf32: false` | Validated `worker_count`/`device_ids`, including multiple workers. |
+| `knowledge.embedding.allow_tf32: true` | `worker_count: 1`; multiple workers refuse with `unsupported_precision_topology`. Concurrent admission and one-worker micro-batching remain supported. |
+Mixed hosted policies refuse before Torch/model loading; use independent owned workers
+for different policies. Library processes without verified startup refuse with
+`unsupported_precision_baseline`. SDXL retains Diffusers'
+documented VAE force_upcast behavior, without replacing its VAE or modifying settings.
+See [N065](../docs/note/N065-explicit-model-precision.md) for source evidence and limits.
+
+Managed Images Edit responses disclose the observed policy and compute/cast metadata in
+`x_torch_execution_precision`. Managed embedding run identities require `allow_tf32`
+even when false; older missing-field identities are unqualified. Both false and true
+identity digests need fresh threshold and role evidence.

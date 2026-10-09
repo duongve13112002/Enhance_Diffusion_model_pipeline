@@ -17,10 +17,12 @@ from image_correction.qwen_embedding_backend import (
     TransformersQwenEmbeddingBackendFactory,
 )
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.support.precision import configured_cudnn, precision_backends
 
 
 def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
     values: dict[str, object] = {
+        "allow_tf32": False,
         "provider": "managed_local",
         "model": "Qwen/Qwen3-Embedding-0.6B",
         "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
@@ -225,6 +227,10 @@ async def test_factory_loads_offline_and_encodes_with_official_query_shape(
 
     assert len(result.vectors) == 2
     assert result.token_counts == (3, 2)
+    from image_correction.resources import configured_tf32
+
+    assert result.execution_precision is not None
+    assert result.execution_precision["tf32"] == configured_tf32(False)
     assert all(len(vector) == 32 for vector in result.vectors)
     assert all(
         sum(value * value for value in vector) == pytest.approx(1.0) for vector in result.vectors
@@ -310,6 +316,7 @@ async def test_close_releases_model_before_clearing_cuda_cache(project_tmp: Path
     events: list[str] = []
     libraries = QwenEmbeddingLibraries(
         torch=SimpleNamespace(  # type: ignore[arg-type]
+            backends=precision_backends(),
             cuda=_ObservedCuda(events),
             _C=_ObservedCore(events),
         ),
@@ -351,6 +358,7 @@ async def test_failed_model_evaluation_releases_partial_runtime_allocations(
 
     libraries = QwenEmbeddingLibraries(
         torch=SimpleNamespace(  # type: ignore[arg-type]
+            backends=precision_backends(),
             cuda=_ObservedCuda(events),
             _C=_ObservedCore(events),
             float16=object(),
@@ -422,6 +430,7 @@ async def test_cleanup_failure_still_shuts_down_owned_executor(project_tmp: Path
         ({"max_ram_bytes": 1_000_000_000}, _inventory(), "managed_embedding_ram_unavailable"),
         (
             {
+                "allow_tf32": False,
                 "device_ids": ("CUDA0",),
                 "dtype": "float16",
                 "max_vram_bytes_per_worker": 1_000_000_000,
@@ -501,3 +510,10 @@ async def test_factory_rejects_wrong_device_dimension_and_runtime_without_payloa
     with pytest.raises(QwenEmbeddingBackendError) as runtime:
         await incompatible_factory(compatible_settings, device_id="cpu")
     assert runtime.value.code == "managed_embedding_runtime_incompatible"
+
+
+@pytest.fixture(autouse=True)
+def explicit_cudnn_test_baseline():
+    """Test-only legacy baseline; pristine production refusal has separate coverage."""
+    with configured_cudnn(torch, False):
+        yield

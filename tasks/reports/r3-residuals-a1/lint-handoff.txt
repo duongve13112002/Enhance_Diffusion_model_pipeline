@@ -1,0 +1,41 @@
+I001 [*] Import block is un-sorted or un-formatted
+ --> tasks\reports\r3-residuals-a1\handoff_evidence.py:3:1
+  |
+1 |   """Record exact deferred nodes from scoped collection and prior PM-owned evidence."""
+2 |
+3 | / from __future__ import annotations
+4 | |
+5 | | import json
+6 | | from check import REPORTS, ROOT
+  | |_______________________________^
+help: Organize imports
+  |
+5 | import json
+6 +
+7 | from check import REPORTS, ROOT
+  |
+
+E501 Line too long (106 > 100)
+  --> tasks\reports\r3-residuals-a1\handoff_evidence.py:51:101
+   |
+49 |                 "node": line,
+50 |                 "status": "not_run",
+51 |                 "reason": "Broad interrupted selection not completed; focused changed-branch checks used",
+   |                                                                                                     ^^^^^^
+52 |             }
+53 |         )
+   |
+
+E501 Line too long (115 > 100)
+  --> tasks\reports\r3-residuals-a1\handoff_evidence.py:65:101
+   |
+63 |             "old_mutants_and_probes": "Unchanged targets; no redundant replay",
+64 |             "fresh_independent_reviews": "PM owns review routing; this is implementer self-review",
+65 |             "full_legacy_conftest_strict_mypy": "Expansive import check stopped; exact hook/test checked strictly",
+   |                                                                                                     ^^^^^^^^^^^^^^^
+66 |         },
+67 |     }
+   |
+
+Found 3 errors.
+[*] 1 fixable with the `--fix` option.

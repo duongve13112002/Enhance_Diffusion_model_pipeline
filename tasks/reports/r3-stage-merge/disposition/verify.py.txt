@@ -1,0 +1,89 @@
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import psutil
+
+ROOT = Path.cwd()
+SCRATCH = ROOT / '.tmp/r3-stage-merge-disposition'
+REPORTS = SCRATCH / 'reports'
+PYTHON = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+env = os.environ.copy()
+env.update(PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=(ROOT / 'src').as_posix(), TEMP=(SCRATCH / 'temp').as_posix(), TMP=(SCRATCH / 'temp').as_posix(), HYPOTHESIS_STORAGE_DIRECTORY=(SCRATCH / 'hypothesis').as_posix(), RUFF_CACHE_DIR=(SCRATCH / 'ruff-cache').as_posix())
+for name in list(env):
+    if name.startswith('ANTHROPIC_'):
+        del env[name]
+import image_correction
+assert Path(image_correction.__file__).resolve() == ROOT / 'src/image_correction/__init__.py'
+before = json.loads((SCRATCH / 'before.json').read_text())
+for name, digest in before['fixtures'].items():
+    assert hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == digest
+source = (ROOT / 'tests/unit/test_reviewed_authorizations.py').read_text()
+tree = ast.parse(source)
+historical = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'test_recorded_qwen_local_authorization_is_refused_without_remapping')
+assert hashlib.sha256(ast.get_source_segment(source, historical).encode()).hexdigest() == before['historical_test_sha256']
+assert hashlib.sha256((ROOT / 'tests/unit/test_auto_reference_off_golden.py').read_bytes()).hexdigest() == before['golden_file_sha256']
+current = json.loads((ROOT / 'tests/fixtures/r3_depth_inventory.json').read_text())
+added = [row for row in current if row not in before['manifest_rows']]
+assert len(current) == len(before['manifest_rows']) + 1 and len(added) == 1
+assert [row for row in current if row != added[0]] == before['manifest_rows']
+assert added[0]['function'] == '_requires_global_structure' and added[0]['class'] == 'BOUNDED'
+REPORTS.joinpath('preservation.json').write_text(json.dumps({'fixtures_sha256_unchanged': before['fixtures'], 'historical_test_sha256_unchanged': before['historical_test_sha256'], 'golden_file_sha256_unchanged': before['golden_file_sha256'], 'old_manifest_rows': len(before['manifest_rows']), 'new_manifest_rows': len(current), 'all_old_rows_unchanged_and_order_preserved': True, 'added_row': added[0]}, indent=2) + '\n')
+mode = sys.argv[1]
+if mode == 'tests':
+    nodes = ['tests/unit/test_reviewed_authorizations.py::test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields', 'tests/unit/test_json_depth.py::test_closed_capability_inventory', 'tests/unit/test_auto_reference_off_golden.py']
+    command = [PYTHON, '-s', '-B', '-X', 'faulthandler', '-m', 'pytest', '-q', *[str(ROOT / node) for node in nodes], '-n', '0', '-o', f'pythonpath={env["PYTHONPATH"]}', '-o', f'cache_dir={(SCRATCH / "pytest-cache").as_posix()}', '--basetemp', (SCRATCH / 'pytest').as_posix()]
+elif mode == 'format':
+    command = [PYTHON, '-s', '-B', '-m', 'ruff', 'format', '--check', 'tests/unit/test_reviewed_authorizations.py']
+elif mode == 'ruff':
+    command = [PYTHON, '-s', '-B', '-m', 'ruff', 'check', 'tests/unit/test_reviewed_authorizations.py', '--no-cache']
+elif mode == 'mypy':
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields')
+    prefix = 'from dataclasses import replace\nfrom datetime import UTC, datetime\nfrom pathlib import Path\nfrom test_reviewed_authorizations import _stored_review_probe\nfrom image_correction.reviewed_authorizations import encode_reviewed_execution_authorization\n\n'
+    excerpt = SCRATCH / 'pin_excerpt.py'
+    excerpt.write_text(prefix + ast.get_source_segment(source, node) + '\n')
+    config = SCRATCH / 'mypy.ini'
+    config.write_text('[mypy]\npython_version = 3.12\nstrict = true\nwarn_unused_configs = true\n\n[mypy-image_correction.*]\nfollow_imports = skip\n\n[mypy-test_reviewed_authorizations]\nfollow_imports = skip\n')
+    env['MYPYPATH'] = os.pathsep.join([(ROOT / 'src').as_posix(), (ROOT / 'tests/unit').as_posix()])
+    command = [PYTHON, '-s', '-B', '-m', 'mypy', str(excerpt), '--config-file', str(config), '--cache-dir', str(SCRATCH / 'mypy-cache')]
+else:
+    raise ValueError(mode)
+receipt = {'argv': command, 'cwd': str(ROOT), 'origin': image_correction.__file__, 'environment': {k: env[k] for k in ['PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPATH', 'TEMP', 'TMP', 'HYPOTHESIS_STORAGE_DIRECTORY', 'RUFF_CACHE_DIR']}, 'environment_adjustment': 'ANTHROPIC_* names removed from child environment without reading or printing values; global environment unchanged'}
+owned = []
+start = time.monotonic()
+with (REPORTS / f'{mode}.txt').open('w') as output:
+    proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)
+    receipt['pid'] = proc.pid
+    try:
+        while proc.poll() is None:
+            try:
+                for child in psutil.Process(proc.pid).children(recursive=True):
+                    if child not in owned:
+                        owned.append(child)
+            except psutil.NoSuchProcess:
+                pass
+            if time.monotonic() - start > 300:
+                receipt['timeout'] = True
+                proc.terminate()
+                break
+            time.sleep(0.25)
+        receipt['exit_code'] = proc.wait(timeout=10)
+    finally:
+        for child in reversed(owned):
+            if child.is_running():
+                child.terminate()
+        _, alive = psutil.wait_procs(owned, timeout=5)
+        for child in alive:
+            child.kill()
+        _, alive = psutil.wait_procs(alive, timeout=5)
+        receipt['descendants_remaining'] = len(alive)
+        receipt['seconds'] = round(time.monotonic() - start, 2)
+        (REPORTS / f'{mode}-command.json').write_text(json.dumps(receipt, indent=2) + '\n')
+print((REPORTS / f'{mode}.txt').read_text())
+print(json.dumps({'exit_code': receipt['exit_code'], 'descendants_remaining': receipt['descendants_remaining'], 'seconds': receipt['seconds']}))
+sys.exit(receipt['exit_code'])

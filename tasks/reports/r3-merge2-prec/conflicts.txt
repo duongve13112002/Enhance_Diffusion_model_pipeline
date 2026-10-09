@@ -1,0 +1,1628 @@
+........................................................................ [  9%]
+........................................................................ [ 19%]
+........................................................................ [ 29%]
+....................................ss.ss...............F.F.....FFFFFFFF [ 39%]
+FFFF.F.................................................................. [ 49%]
+........................................................................ [ 59%]
+......................FFF............................................... [ 68%]
+........................................................................ [ 78%]
+........................................................................ [ 88%]
+........................................F............................... [ 98%]
+............                                                             [100%]
+================================== FAILURES ===================================
+______ test_windows_editor_callsite_owns_venv_interpreter_and_descendant ______
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001B6DF1A2E10>
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
+    def test_windows_editor_callsite_owns_venv_interpreter_and_descendant(
+        project_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FixtureProcess(project_root)
+        executable = project_root / ".venv" / "Scripts" / "python.exe"
+        monkeypatch.setattr(
+            adapter, "_command", lambda _generation: [str(executable), "-c", _OWNED_DESCENDANT_PROGRAM]
+        )
+        job = None
+        try:
+>           process = adapter._start()
+                      ^^^^^^^^^^^^^^^^
+
+tests\unit\test_editor_process.py:165: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+__________ test_transient_process_reaps_each_generation_and_recovers __________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+
+    def test_transient_process_reaps_each_generation_and_recovers(project_root: Path) -> None:
+        adapter = FixtureProcess(project_root)
+        adapter.config = replace(
+            adapter.config, request_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS
+        )
+        try:
+>           assert adapter.edit_batch((work(),))[0].reason_codes == ("fixture_result",)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\unit\test_editor_process.py:215: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_ test_crash_corrupt_oom_and_hang_are_reaped_then_recover[crash-EditorWorkerProtocolError] _
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+mode = 'crash'
+exception = <class 'image_correction.editor_worker_protocol.EditorWorkerProtocolError'>
+
+    @pytest.mark.parametrize(
+        ("mode", "exception"),
+        [
+            ("crash", EditorWorkerProtocolError),
+            ("malformed", EditorWorkerProtocolError),
+            ("oom", LocalEditorError),
+            ("hang", ServiceDeadlineError),
+        ],
+    )
+    def test_crash_corrupt_oom_and_hang_are_reaped_then_recover(
+        project_root: Path, mode: str, exception: type[BaseException]
+    ) -> None:
+        adapter = FixtureProcess(project_root, mode)
+        if mode == "hang":
+            adapter.config = replace(adapter.config, request_timeout_seconds=0.5)
+        try:
+            with pytest.raises(exception):
+>               adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:375: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_ test_crash_corrupt_oom_and_hang_are_reaped_then_recover[malformed-EditorWorkerProtocolError] _
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+mode = 'malformed'
+exception = <class 'image_correction.editor_worker_protocol.EditorWorkerProtocolError'>
+
+    @pytest.mark.parametrize(
+        ("mode", "exception"),
+        [
+            ("crash", EditorWorkerProtocolError),
+            ("malformed", EditorWorkerProtocolError),
+            ("oom", LocalEditorError),
+            ("hang", ServiceDeadlineError),
+        ],
+    )
+    def test_crash_corrupt_oom_and_hang_are_reaped_then_recover(
+        project_root: Path, mode: str, exception: type[BaseException]
+    ) -> None:
+        adapter = FixtureProcess(project_root, mode)
+        if mode == "hang":
+            adapter.config = replace(adapter.config, request_timeout_seconds=0.5)
+        try:
+            with pytest.raises(exception):
+>               adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:375: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_ test_crash_corrupt_oom_and_hang_are_reaped_then_recover[oom-LocalEditorError] _
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+mode = 'oom'
+exception = <class 'image_correction.local_editor.LocalEditorError'>
+
+    @pytest.mark.parametrize(
+        ("mode", "exception"),
+        [
+            ("crash", EditorWorkerProtocolError),
+            ("malformed", EditorWorkerProtocolError),
+            ("oom", LocalEditorError),
+            ("hang", ServiceDeadlineError),
+        ],
+    )
+    def test_crash_corrupt_oom_and_hang_are_reaped_then_recover(
+        project_root: Path, mode: str, exception: type[BaseException]
+    ) -> None:
+        adapter = FixtureProcess(project_root, mode)
+        if mode == "hang":
+            adapter.config = replace(adapter.config, request_timeout_seconds=0.5)
+        try:
+            with pytest.raises(exception):
+>               adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:375: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_ test_crash_corrupt_oom_and_hang_are_reaped_then_recover[hang-ServiceDeadlineError] _
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+mode = 'hang'
+exception = <class 'image_correction.concurrency.ServiceDeadlineError'>
+
+    @pytest.mark.parametrize(
+        ("mode", "exception"),
+        [
+            ("crash", EditorWorkerProtocolError),
+            ("malformed", EditorWorkerProtocolError),
+            ("oom", LocalEditorError),
+            ("hang", ServiceDeadlineError),
+        ],
+    )
+    def test_crash_corrupt_oom_and_hang_are_reaped_then_recover(
+        project_root: Path, mode: str, exception: type[BaseException]
+    ) -> None:
+        adapter = FixtureProcess(project_root, mode)
+        if mode == "hang":
+            adapter.config = replace(adapter.config, request_timeout_seconds=0.5)
+        try:
+            with pytest.raises(exception):
+>               adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:375: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_ test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped __
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+
+    def test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped(
+        project_root: Path,
+    ) -> None:
+        adapter = FixtureProcess(project_root, "hang_startup")
+        adapter.config = replace(adapter.config, startup_timeout_seconds=0.6)
+        try:
+            with pytest.raises(WorkerStartupTimeoutError) as raised:
+>               adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:393: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_ test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped _
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001B6DF1B1CA0>
+
+    def test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped(
+        project_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FixtureProcess(project_root, "hang_startup")
+        adapter.config = replace(
+            adapter.config, startup_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS
+        )
+        checks: list[bool] = []
+    
+        def exceed_budget() -> int:
+            checks.append(True)
+            raise LocalEditorError("resource_limited", "test-owned RAM budget breach")
+    
+        monkeypatch.setattr(adapter, "_enforce_process_memory", exceed_budget)
+        try:
+            with pytest.raises(LocalEditorError) as raised:
+>               adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:426: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+________ test_editor_inference_budget_after_ready_is_deadline_exceeded ________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+
+    def test_editor_inference_budget_after_ready_is_deadline_exceeded(project_root: Path) -> None:
+        adapter = FixtureProcess(project_root, "hang")
+        adapter.config = replace(adapter.config, request_timeout_seconds=0.5)
+        try:
+            with pytest.raises(ServiceDeadlineError) as raised:
+>               adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:445: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_______ test_editor_caller_deadline_during_startup_is_deadline_exceeded _______
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+
+    def test_editor_caller_deadline_during_startup_is_deadline_exceeded(project_root: Path) -> None:
+        adapter = FixtureProcess(project_root, "hang_startup")
+        try:
+            with pytest.raises(ServiceDeadlineError) as raised:
+>               adapter.edit_batch((work(deadline=time.monotonic() + 0.5),))
+
+tests\unit\test_editor_process.py:460: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_________ test_editor_result_without_ready_frame_is_a_protocol_error __________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+
+    def test_editor_result_without_ready_frame_is_a_protocol_error(project_root: Path) -> None:
+        adapter = FixtureProcess(project_root, "result_without_ready")
+        try:
+            with pytest.raises(EditorWorkerProtocolError, match="readiness"):
+>               adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:472: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+____________ test_editor_progress_before_ready_is_a_protocol_error ____________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+
+    def test_editor_progress_before_ready_is_a_protocol_error(project_root: Path) -> None:
+        adapter = FixtureProcess(project_root, "progress_before_ready")
+        try:
+            with pytest.raises(EditorWorkerProtocolError, match="readiness"):
+>               adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:482: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+____________ test_editor_progress_frames_drive_live_step_telemetry ____________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+
+    def test_editor_progress_frames_drive_live_step_telemetry(project_root: Path) -> None:
+        adapter = FixtureProcess(project_root, "progress")
+        assert adapter.step_telemetry().phase == "idle"
+        try:
+>           assert adapter.edit_batch((work(),))[0].reason_codes == ("fixture_result",)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\unit\test_editor_process.py:492: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_____ test_editor_completed_batch_records_startup_and_inference_durations _____
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+
+    def test_editor_completed_batch_records_startup_and_inference_durations(
+        project_root: Path,
+    ) -> None:
+        adapter = FixtureProcess(project_root)
+        assert adapter.end_to_end_timeout_seconds == CI_NORMAL_CHILD_DEADLINE_SECONDS + 5.0
+        try:
+>           adapter.edit_batch((work(),))
+
+tests\unit\test_editor_process.py:513: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:620: in edit_batch
+    results = self._execute_batch(work_items)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:704: in _execute_batch
+    process = self._start()
+              ^^^^^^^^^^^^^
+tests\unit\test_editor_process.py:136: in _start
+    process = super()._start(deadline=deadline)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:909: in _start
+    environment = project_editor_environment(self.config)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+____ test_worker_environment_is_offline_project_local_and_credential_free _____
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001B6DDF0AC60>
+
+    def test_worker_environment_is_offline_project_local_and_credential_free(
+        project_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HF_TOKEN", "dummy-test-token")
+        monkeypatch.setenv("GEMINI_API_KEY", "dummy-test-key")
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
+        monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
+        adapter = FixtureProcess(project_root)
+    
+        with pytest.raises(ResourceAdmissionError, match="visibility remapping"):
+            project_editor_environment(adapter.config)
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+        with pytest.raises(ResourceAdmissionError, match="PCI_BUS_ID"):
+            project_editor_environment(adapter.config)
+        monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+        cache_root = project_root / ".cache" / "r1-editor-process"
+        temp_root = project_root / ".tmp" / "r1-editor-process"
+        monkeypatch.setenv("IMAGE_CORRECTION_MANAGED_CACHE_ROOT", str(cache_root))
+        monkeypatch.setenv("IMAGE_CORRECTION_MANAGED_TEMP_ROOT", str(temp_root))
+>       environment = project_editor_environment(adapter.config)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\unit\test_editor_process.py:549: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_process.py:374: in project_editor_environment
+    executable = project_editor_python(root)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\image_correction\editor_process.py:316: in project_editor_python
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+candidate = '.venv', approved_directories = None, allow_root = False
+require_exists = True
+
+    def resolve_project_path(
+        root: str | Path,
+        candidate: str | Path,
+        *,
+        approved_directories: Iterable[str] | None = None,
+        allow_root: bool = False,
+        require_exists: bool = False,
+    ) -> Path:
+        """Resolve a path and prove that its real target stays below ``root``.
+    
+        Traversal is rejected before resolving, while resolving existing components
+        catches symlink and Windows junction escapes.  When approved directories are
+        supplied, the first component below the root must be one of them.
+        """
+    
+        resolved_root = resolve_project_root(root)
+        if _contains_parent_reference(candidate):
+            raise ProjectPathError("Path traversal is not permitted.")
+        if _has_foreign_windows_drive(candidate, resolved_root):
+            raise ProjectPathError("A path on another drive is not permitted.")
+    
+        supplied = Path(candidate).expanduser()
+        combined = supplied if supplied.is_absolute() else resolved_root / supplied
+        try:
+            resolved = combined.resolve(strict=False)
+        except OSError as error:
+            raise ProjectPathError("Path could not be resolved safely.") from error
+    
+        try:
+            relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+                Path(_without_extended_drive_prefix(resolved_root))
+            )
+        except ValueError as error:
+            raise ProjectPathError("Path must remain inside the project root.") from error
+    
+        if not relative.parts and not allow_root:
+            raise ProjectPathError("The project root itself is not an artifact path.")
+        if approved_directories is not None and relative.parts:
+            approved = frozenset(approved_directories)
+            if relative.parts[0] not in approved:
+                raise ProjectPathError("Path is not in an approved project directory.")
+        if require_exists and not resolved.exists():
+>           raise ProjectPathError("Required project path does not exist.")
+E           image_correction.paths.ProjectPathError: Required project path does not exist.
+
+src\image_correction\paths.py:103: ProjectPathError
+_____ test_independent_materialized_budgets_before_loader_or_device[ram] ______
+
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-prec-20261009/pytest-conflicts/test_independent_materialized_0')
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001B685523950>
+ram = 4.0, vram = 6.0, reserve = 1.0
+
+    @pytest.mark.parametrize(
+        "ram,vram,reserve",
+        [(4.0, 6.0, 1.0), (16.0, 5.0, 1.0), (16.0, 6.0, 2.0)],
+        ids=["ram", "vram", "nondefault_reserve"],
+    )
+    def test_independent_materialized_budgets_before_loader_or_device(
+        tmp_path: Path,
+        project_root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        ram: float,
+        vram: float,
+        reserve: float,
+    ) -> None:
+        selection = _package(
+            tmp_path, "flux2_klein_native_mask", "complete_diffusers_snapshot", monkeypatch
+        )
+        raw, _ = _local_settings(project_root, "flux2_klein_native_mask", "complete_diffusers_snapshot")
+        raw.update(
+            weellm_ram_budget_gb=ram,
+            weellm_vram_budget_gb=vram,
+            weellm_vram_reserve_gb=reserve,
+        )
+        settings = LocalEditorSettings.model_validate(raw)
+        proof = loaders.preflight_safetensors_package(
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+        )
+        # Labelled footprint double: exercise valid deployment budgets without creating
+        # GiB fixtures. Real tiny-header byte accounting is tested separately.
+        monkeypatch.setattr(
+            loaders,
+            "preflight_safetensors_package",
+            lambda *_: replace(proof, materialized_weight_bytes=5 << 30),
+        )
+        config = SimpleNamespace(
+            dtype="bfloat16",
+            allow_tf32=False,
+            project_root=tmp_path,
+            safetensors_package_json=selection.model_dump_json(),
+            ram_budget_gb=settings.weellm_ram_budget_gb,
+            vram_budget_gb=settings.weellm_vram_budget_gb,
+            vram_reserve_gb=settings.weellm_vram_reserve_gb,
+        )
+        # Fixture preflight is header-only with synthetic shapes. Any loader import or
+        # device access after admission would reach this sentinel and fail the test.
+        calls = []
+        original = loaders.importlib.import_module
+    
+        def no_loader(name: str) -> object:
+            if name in {"torch", "diffusers"}:
+                calls.append(name)
+                raise AssertionError("loader/device reached after insufficient admission")
+            return original(name)
+    
+        monkeypatch.setattr(loaders.importlib, "import_module", no_loader)
+        with pytest.raises(EditorModelPackageError) as error:
+>           loaders.load_safetensors_pipeline(config, "flux2_klein_native_mask")
+
+tests\unit\test_editor_safetensors.py:1345: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_safetensors.py:901: in load_safetensors_pipeline
+    torch = importlib.import_module("torch")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+name = 'torch'
+
+    def no_loader(name: str) -> object:
+        if name in {"torch", "diffusers"}:
+            calls.append(name)
+>           raise AssertionError("loader/device reached after insufficient admission")
+E           AssertionError: loader/device reached after insufficient admission
+
+tests\unit\test_editor_safetensors.py:1340: AssertionError
+_____ test_independent_materialized_budgets_before_loader_or_device[vram] _____
+
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-prec-20261009/pytest-conflicts/test_independent_materialized_1')
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001B68563F650>
+ram = 16.0, vram = 5.0, reserve = 1.0
+
+    @pytest.mark.parametrize(
+        "ram,vram,reserve",
+        [(4.0, 6.0, 1.0), (16.0, 5.0, 1.0), (16.0, 6.0, 2.0)],
+        ids=["ram", "vram", "nondefault_reserve"],
+    )
+    def test_independent_materialized_budgets_before_loader_or_device(
+        tmp_path: Path,
+        project_root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        ram: float,
+        vram: float,
+        reserve: float,
+    ) -> None:
+        selection = _package(
+            tmp_path, "flux2_klein_native_mask", "complete_diffusers_snapshot", monkeypatch
+        )
+        raw, _ = _local_settings(project_root, "flux2_klein_native_mask", "complete_diffusers_snapshot")
+        raw.update(
+            weellm_ram_budget_gb=ram,
+            weellm_vram_budget_gb=vram,
+            weellm_vram_reserve_gb=reserve,
+        )
+        settings = LocalEditorSettings.model_validate(raw)
+        proof = loaders.preflight_safetensors_package(
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+        )
+        # Labelled footprint double: exercise valid deployment budgets without creating
+        # GiB fixtures. Real tiny-header byte accounting is tested separately.
+        monkeypatch.setattr(
+            loaders,
+            "preflight_safetensors_package",
+            lambda *_: replace(proof, materialized_weight_bytes=5 << 30),
+        )
+        config = SimpleNamespace(
+            dtype="bfloat16",
+            allow_tf32=False,
+            project_root=tmp_path,
+            safetensors_package_json=selection.model_dump_json(),
+            ram_budget_gb=settings.weellm_ram_budget_gb,
+            vram_budget_gb=settings.weellm_vram_budget_gb,
+            vram_reserve_gb=settings.weellm_vram_reserve_gb,
+        )
+        # Fixture preflight is header-only with synthetic shapes. Any loader import or
+        # device access after admission would reach this sentinel and fail the test.
+        calls = []
+        original = loaders.importlib.import_module
+    
+        def no_loader(name: str) -> object:
+            if name in {"torch", "diffusers"}:
+                calls.append(name)
+                raise AssertionError("loader/device reached after insufficient admission")
+            return original(name)
+    
+        monkeypatch.setattr(loaders.importlib, "import_module", no_loader)
+        with pytest.raises(EditorModelPackageError) as error:
+>           loaders.load_safetensors_pipeline(config, "flux2_klein_native_mask")
+
+tests\unit\test_editor_safetensors.py:1345: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_safetensors.py:901: in load_safetensors_pipeline
+    torch = importlib.import_module("torch")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+name = 'torch'
+
+    def no_loader(name: str) -> object:
+        if name in {"torch", "diffusers"}:
+            calls.append(name)
+>           raise AssertionError("loader/device reached after insufficient admission")
+E           AssertionError: loader/device reached after insufficient admission
+
+tests\unit\test_editor_safetensors.py:1340: AssertionError
+_ test_independent_materialized_budgets_before_loader_or_device[nondefault_reserve] _
+
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-prec-20261009/pytest-conflicts/test_independent_materialized_2')
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001B68563C500>
+ram = 16.0, vram = 6.0, reserve = 2.0
+
+    @pytest.mark.parametrize(
+        "ram,vram,reserve",
+        [(4.0, 6.0, 1.0), (16.0, 5.0, 1.0), (16.0, 6.0, 2.0)],
+        ids=["ram", "vram", "nondefault_reserve"],
+    )
+    def test_independent_materialized_budgets_before_loader_or_device(
+        tmp_path: Path,
+        project_root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        ram: float,
+        vram: float,
+        reserve: float,
+    ) -> None:
+        selection = _package(
+            tmp_path, "flux2_klein_native_mask", "complete_diffusers_snapshot", monkeypatch
+        )
+        raw, _ = _local_settings(project_root, "flux2_klein_native_mask", "complete_diffusers_snapshot")
+        raw.update(
+            weellm_ram_budget_gb=ram,
+            weellm_vram_budget_gb=vram,
+            weellm_vram_reserve_gb=reserve,
+        )
+        settings = LocalEditorSettings.model_validate(raw)
+        proof = loaders.preflight_safetensors_package(
+            tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
+        )
+        # Labelled footprint double: exercise valid deployment budgets without creating
+        # GiB fixtures. Real tiny-header byte accounting is tested separately.
+        monkeypatch.setattr(
+            loaders,
+            "preflight_safetensors_package",
+            lambda *_: replace(proof, materialized_weight_bytes=5 << 30),
+        )
+        config = SimpleNamespace(
+            dtype="bfloat16",
+            allow_tf32=False,
+            project_root=tmp_path,
+            safetensors_package_json=selection.model_dump_json(),
+            ram_budget_gb=settings.weellm_ram_budget_gb,
+            vram_budget_gb=settings.weellm_vram_budget_gb,
+            vram_reserve_gb=settings.weellm_vram_reserve_gb,
+        )
+        # Fixture preflight is header-only with synthetic shapes. Any loader import or
+        # device access after admission would reach this sentinel and fail the test.
+        calls = []
+        original = loaders.importlib.import_module
+    
+        def no_loader(name: str) -> object:
+            if name in {"torch", "diffusers"}:
+                calls.append(name)
+                raise AssertionError("loader/device reached after insufficient admission")
+            return original(name)
+    
+        monkeypatch.setattr(loaders.importlib, "import_module", no_loader)
+        with pytest.raises(EditorModelPackageError) as error:
+>           loaders.load_safetensors_pipeline(config, "flux2_klein_native_mask")
+
+tests\unit\test_editor_safetensors.py:1345: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_safetensors.py:901: in load_safetensors_pipeline
+    torch = importlib.import_module("torch")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+name = 'torch'
+
+    def no_loader(name: str) -> object:
+        if name in {"torch", "diffusers"}:
+            calls.append(name)
+>           raise AssertionError("loader/device reached after insufficient admission")
+E           AssertionError: loader/device reached after insufficient admission
+
+tests\unit\test_editor_safetensors.py:1340: AssertionError
+______________________ test_closed_capability_inventory _______________________
+
+    def test_closed_capability_inventory() -> None:
+        source = Path(image_correction.__file__).parent
+        actual = inventory(source)
+        manifest = json.loads(
+            (Path(__file__).parents[1] / "fixtures/r3_depth_inventory.json").read_text(encoding="utf-8")
+        )
+        expected = [
+            {
+                key: value
+                for key, value in row.items()
+                if key not in {"class", "reason", "upstream", "byte_cap"}
+            }
+            for row in manifest
+        ]
+>       assert actual == expected
+E       assert [{'file': 'ap... 1, ...}, ...] == [{'file': 'ap... 1, ...}, ...]
+E         
+E         At index 23 diff: {'file': 'config.py', 'function': '<module>', 'parser': 'class-base:yaml.SafeLoader', 'ordinal': 1, 'call': 'class UniqueKeySafeLoader(yaml.SafeLoader)', 'bounded': False} != {'file': 'config.py', 'function': 'load_runtime_settings', 'parser': 'yaml.safe_load', 'ordinal': 1, 'call': "yaml.safe_load(encoded.decode('utf-8'))", 'bounded': False}
+E         Left contains 4 more items, first extra item: {'file': 'wp8_live_io.py', 'function': 'submission_metadata', 'parser': 'loads_bounded', 'ordinal': 1, ...}
+E         Use -v to get more diff
+
+tests\unit\test_json_depth.py:391: AssertionError
+============================== warnings summary ===============================
+tests/unit/test_json_depth.py::test_jsonl_units_are_guarded_independently
+  D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Lib\site-packages\starlette\testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [1] tests\unit\test_qwen21_editor.py:980: pinned Qwen-Image-2.1 processor files are not present locally
+SKIPPED [1] tests\unit\test_qwen21_editor.py:1016: pinned Qwen-Image-2.1 processor files are not present locally
+SKIPPED [1] tests\unit\test_qwen21_editor.py:1069: pinned Qwen-Image-2.1 processor files are not present locally
+SKIPPED [1] tests\unit\test_qwen21_editor.py:1087: pinned Qwen-Image-2.1 processor files are not present locally
+FAILED tests/unit/test_editor_process.py::test_windows_editor_callsite_owns_venv_interpreter_and_descendant
+FAILED tests/unit/test_editor_process.py::test_transient_process_reaps_each_generation_and_recovers
+FAILED tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[crash-EditorWorkerProtocolError]
+FAILED tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[malformed-EditorWorkerProtocolError]
+FAILED tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[oom-LocalEditorError]
+FAILED tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[hang-ServiceDeadlineError]
+FAILED tests/unit/test_editor_process.py::test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped
+FAILED tests/unit/test_editor_process.py::test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped
+FAILED tests/unit/test_editor_process.py::test_editor_inference_budget_after_ready_is_deadline_exceeded
+FAILED tests/unit/test_editor_process.py::test_editor_caller_deadline_during_startup_is_deadline_exceeded
+FAILED tests/unit/test_editor_process.py::test_editor_result_without_ready_frame_is_a_protocol_error
+FAILED tests/unit/test_editor_process.py::test_editor_progress_before_ready_is_a_protocol_error
+FAILED tests/unit/test_editor_process.py::test_editor_progress_frames_drive_live_step_telemetry
+FAILED tests/unit/test_editor_process.py::test_editor_completed_batch_records_startup_and_inference_durations
+FAILED tests/unit/test_editor_process.py::test_worker_environment_is_offline_project_local_and_credential_free
+FAILED tests/unit/test_editor_safetensors.py::test_independent_materialized_budgets_before_loader_or_device[ram]
+FAILED tests/unit/test_editor_safetensors.py::test_independent_materialized_budgets_before_loader_or_device[vram]
+FAILED tests/unit/test_editor_safetensors.py::test_independent_materialized_budgets_before_loader_or_device[nondefault_reserve]
+FAILED tests/unit/test_json_depth.py::test_closed_capability_inventory - asse...
+19 failed, 709 passed, 4 skipped, 1 warning in 324.37s (0:05:24)

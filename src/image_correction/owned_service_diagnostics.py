@@ -170,6 +170,8 @@ def select_listener(
             if knowledge is None
             else (knowledge.embedding_service if kind == "embedding" else knowledge.api)
         )
+    elif kind == "dino":
+        api = settings.dino.api if settings.dino is not None else None
     else:
         api = settings.correction.service if settings.correction is not None else None
     if api is None:
@@ -226,12 +228,15 @@ def run_with_diagnostics(
     invoke: Callable[[], int],
     *,
     require_test_security: bool,
+    settings_loader: Callable[[str | Path, str | Path, ServiceProfileKind], ResolvedRuntimeSettings]
+    | None = None,
 ) -> int:
     path = ProjectPaths(root).resolve(log_path, approved_directories={"runs"})
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as log, _capture(log) as event, event_sink(event):
         try:
-            resolved = load_service_settings(config, root, kind)
+            loader = load_service_settings if settings_loader is None else settings_loader
+            resolved = loader(config, root, kind)
         except (OSError, ValueError, RuntimeError):
             emit_failure("configuration")
             return 2
@@ -268,7 +273,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--require-test-security", action="store_true")
-    parser.add_argument("command", choices=[kind + "-serve" for kind in SERVICE_PROFILE_KINDS])
+    parser.add_argument(
+        "command", choices=[kind + "-serve" for kind in SERVICE_PROFILE_KINDS if kind != "dino"]
+    )
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--service-id")

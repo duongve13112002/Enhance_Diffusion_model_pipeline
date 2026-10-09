@@ -1,0 +1,56 @@
+unformatted: File would be reformatted
+   --> tests\unit\test_r3_precision_merge.py:31:17
+    |
+30  |     backend = Qwen21ReferenceEditBackend(
+    -         replace(qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()), allow_tf32=policy),
+31  +         replace(
+32  +             qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()),
+33  +             allow_tf32=policy,
+34  +         ),
+35  |         tokenizer_loader=_tokenizer_loader,
+--------------------------------------------------------------------------------
+58  |         else:
+    -             assert len(backend.generate_batch((GenerationWorkItem(request, time.monotonic() + 10),))) == 1
+59  +             assert (
+60  +                 len(backend.generate_batch((GenerationWorkItem(request, time.monotonic() + 10),)))
+61  +                 == 1
+62  +             )
+63  |         assert resources._precision_snapshot(torch) == before
+--------------------------------------------------------------------------------
+78  |     for name, value in {
+    -         "_TF32_OWNER": None, "_TF32_STARTED": False, "_TF32_POISONED": False,
+    -         "_TF32_BASELINE": None, "_TF32_ACTIVE": None, "_TF32_LEASES": set(),
+    -         "_TF32_USERS": 0, "_TF32_POLICY": None, "_TF32_TORCH": None,
+79  +         "_TF32_OWNER": None,
+80  +         "_TF32_STARTED": False,
+81  +         "_TF32_POISONED": False,
+82  +         "_TF32_BASELINE": None,
+83  +         "_TF32_ACTIVE": None,
+84  +         "_TF32_LEASES": set(),
+85  +         "_TF32_USERS": 0,
+86  +         "_TF32_POLICY": None,
+87  +         "_TF32_TORCH": None,
+88  |     }.items():
+--------------------------------------------------------------------------------
+104 |     config = SimpleNamespace(
+    -         backend=replace(qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()), allow_tf32=policy),
+    -         max_batch_size=1, cpu_threads=1, request_timeout_seconds=1,
+105 +         backend=replace(
+106 +             qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()),
+107 +             allow_tf32=policy,
+108 +         ),
+109 +         max_batch_size=1,
+110 +         cpu_threads=1,
+111 +         request_timeout_seconds=1,
+112 |     )
+113 |     request = normalize_generation({"prompt": "p"}, settings())
+114 |     expected = resources.TorchPrecisionError if refuse else BackendReached
+115 |     with pytest.raises(expected):
+    -         editor_worker._run_text_generation(config, generation_batch_payload((request,), 1), 1, io.BytesIO(), 100000)
+116 +         editor_worker._run_text_generation(
+117 +             config, generation_batch_payload((request,), 1), 1, io.BytesIO(), 100000
+118 +         )
+119 |     assert len(observed) == (0 if refuse else 1)
+    |
+
+1 file would be reformatted, 99 files already formatted

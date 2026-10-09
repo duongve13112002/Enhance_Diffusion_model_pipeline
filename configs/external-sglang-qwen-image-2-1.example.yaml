@@ -122,6 +122,7 @@ segmentation:
   offline_only_startup: true
   device: cuda
   dtype: bfloat16
+  allow_tf32: false
   attention_backend: sdpa
   instance_threshold: 0.5
   mask_threshold: 0.5
@@ -345,6 +346,7 @@ knowledge:
     allow_download: false
     device_ids: [CUDA0]
     dtype: float16
+    allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
     worker_count: 1
@@ -580,6 +582,7 @@ correction:
     sglang-qwen-image-2-1:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -633,6 +636,11 @@ correction:
     retention_sweep_interval_seconds: 1.0
     expiry_safety_margin_seconds: 1.0
     use_lease_ttl_seconds: 300.0
+    multipass:
+      enabled: false
+      max_passes: 2
+      object_overflow_policy: refuse
+      pass_timeout_seconds: 60.0
     knowledge: null
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

@@ -1,0 +1,41 @@
+{
+  "argv": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/unit/test_claude_call_ledger.py::test_selected_driver_owns_connections_and_errors",
+    "tests/unit/test_claude_call_ledger.py::test_driver_switch_preserves_pre_selection_budget_hash_and_history",
+    "tests/unit/test_a3_synthesized_placement.py::test_user_cancel_during_child_editor_call_is_acknowledged",
+    "tests/unit/test_a3_synthesized_placement.py::test_child_use_holds_parent_lease_against_job_ended_drain",
+    "tests/unit/test_reviewed_authorizations.py::test_recorded_qwen_local_authorization_is_refused_without_remapping",
+    "tests/unit/test_residual_yaml.py::test_config_byte_cap_precedes_decoder_and_loader",
+    "tests/unit/test_residual_yaml.py::test_yaml_container_depth_boundary_property",
+    "tests/unit/test_residual_yaml.py::test_alias_graph_depth_counts_aliased_containers",
+    "tests/unit/test_residual_yaml.py::test_config_constructor_allowlist_is_exactly_safe_loader",
+    "tests/unit/test_residual_yaml.py::test_config_loader_refuses_arbitrary_object_tags",
+    "-n",
+    "0",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/mutant-tree/src",
+    "-o",
+    "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-cache",
+    "--basetemp",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-mutant-control"
+  ],
+  "cwd": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/mutant-tree",
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-residuals-a1\\mutant-tree\\src\\image_correction\\__init__.py",
+  "environment": {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/mutant-tree/src",
+    "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp",
+    "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp"
+  },
+  "pid": 33472,
+  "exit_code": 0
+}

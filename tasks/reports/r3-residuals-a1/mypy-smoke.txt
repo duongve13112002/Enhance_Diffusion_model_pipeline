@@ -1,0 +1,12 @@
+scripts\claude_vlm_smoke.py:17: error: Skipping analyzing "image_correction.claude_call_ledger": module is installed, but missing library stubs or py.typed marker  [import-untyped]
+scripts\claude_vlm_smoke.py:17: note: See https://mypy.readthedocs.io/en/stable/running_mypy.html#missing-imports
+scripts\claude_vlm_smoke.py:18: error: Skipping analyzing "image_correction.claude_capabilities": module is installed, but missing library stubs or py.typed marker  [import-untyped]
+scripts\claude_vlm_smoke.py:19: error: Skipping analyzing "image_correction.claude_client": module is installed, but missing library stubs or py.typed marker  [import-untyped]
+scripts\claude_vlm_smoke.py:25: error: Skipping analyzing "image_correction.claude_runtime": module is installed, but missing library stubs or py.typed marker  [import-untyped]
+scripts\claude_vlm_smoke.py:26: error: Skipping analyzing "image_correction.claude_settings": module is installed, but missing library stubs or py.typed marker  [import-untyped]
+scripts\claude_vlm_smoke.py:32: error: Skipping analyzing "image_correction.config": module is installed, but missing library stubs or py.typed marker  [import-untyped]
+scripts\claude_vlm_smoke.py:33: error: Skipping analyzing "image_correction.resources": module is installed, but missing library stubs or py.typed marker  [import-untyped]
+scripts\claude_vlm_smoke.py:34: error: Skipping analyzing "image_correction.secrets": module is installed, but missing library stubs or py.typed marker  [import-untyped]
+scripts\claude_vlm_smoke.py:35: error: Skipping analyzing "image_correction.sqlite_driver": module is installed, but missing library stubs or py.typed marker  [import-untyped]
+pyproject.toml: note: unused section(s): module = ['transformers', 'yaml']
+Found 9 errors in 1 file (checked 1 source file)

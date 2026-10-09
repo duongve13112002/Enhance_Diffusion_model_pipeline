@@ -5,6 +5,7 @@
 # the all-zero digest fails closed until then.
 schema_version: "0.5"
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:
@@ -264,6 +265,9 @@ editor:
     mask_white_means_edit: true
     device: cuda
     dtype: bfloat16
+    allow_tf32: false
+    weights_variant: null
+    artifact_manifest_sha256: null
     source_min_side: 256
     source_max_side: 1024
     source_max_pixels: 1048576
@@ -368,6 +372,10 @@ vlm_diagnostic: null
 # C2: added-object placement is not configured here; null routes every object a
 # requirement adds to review (placement_not_configured).
 placement_planning: null
+# Explicit correction policy: semantic does not grant global permission.
+policy:
+  preservation_mode: semantic
+  allow_global_edit: false
 
 # D3 safetensors examples: merge ONE override below into editor.local.
 # Supply a separately reviewed ArtifactManifest and matching .artifact-manifest.json

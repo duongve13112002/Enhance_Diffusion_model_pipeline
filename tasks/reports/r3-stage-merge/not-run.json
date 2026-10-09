@@ -1,0 +1,130 @@
+{
+  "native_deferred": [
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[sam3_worker-False]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[sam3_worker-True]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[editor_worker-False]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[editor_worker-True]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[editor_smoke-False]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[editor_smoke-True]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[flux2_smoke-False]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_r3_precision_a2_fix1.py::test_real_entrypoint_owned_startup_without_test_baseline[flux2_smoke-True]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_windows_editor_callsite_owns_venv_interpreter_and_descendant",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_transient_process_reaps_each_generation_and_recovers",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[crash-EditorWorkerProtocolError]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[malformed-EditorWorkerProtocolError]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[oom-LocalEditorError]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[hang-ServiceDeadlineError]",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_inference_budget_after_ready_is_deadline_exceeded",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_caller_deadline_during_startup_is_deadline_exceeded",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_result_without_ready_frame_is_a_protocol_error",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_progress_before_ready_is_a_protocol_error",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_progress_frames_drive_live_step_telemetry",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_editor_completed_batch_records_startup_and_inference_durations",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_editor_process.py::test_worker_environment_is_offline_project_local_and_credential_free",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    },
+    {
+      "node": "tests/unit/test_flux2_private_http.py::test_windows_venv_launcher_and_real_child_share_the_owned_job",
+      "status": "not_run",
+      "reason": "User forbids worktree run; PM canonical-root code freeze"
+    }
+  ],
+  "unchanged_mutants": {
+    "residuals": 8,
+    "semantic": 10,
+    "status": "not_run",
+    "reason": "No runtime target change; no redundant replay"
+  }
+}

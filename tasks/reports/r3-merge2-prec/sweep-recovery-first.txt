@@ -1,0 +1,774 @@
+.FFFFFFFFFFFFF.                                                          [100%]
+================================== FAILURES ===================================
+_______________ test_base_service_and_route_binding_contract[1] _______________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/b7f290c15e07-6ef6d887')
+run_dir = 'runs/test-qwen21-8b0a56ca0f96'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D292C12B40>
+rejected = 1
+
+    @pytest.mark.parametrize("rejected", [0, 1])
+    def test_base_service_and_route_binding_contract(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+        rejected: int,
+    ) -> None:
+        source = project_root / run_dir / "input" / "source.png"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(_png((40, 80, 120), size=_profile_size(qwen_resolved)))
+    
+>       base = q.run_qwen21_live_qualification(
+            qwen_resolved,
+            f"{run_dir}/input/source.png",
+            f"{run_dir}/base",
+            prompt="Paint the mug cobalt blue.",
+            seed=7,
+            resource_inventory_probe=_probe,
+        )
+
+tests\unit\test_qwen21_qualification.py:408: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+__ test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_two ___
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/78889ce3b959-53a025a7')
+run_dir = 'runs/test-qwen21-75d402f6c429'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C280A180>
+
+    def test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_two(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """WP12-B2d severity, part 2: no function of the four modules runs on the Qwen path.
+    
+        Traced on every thread: the base and service qualifications, the managed listener the
+        HTTP serve child builds (``serve_editor_service`` with ``http_qualification_child``),
+        the HTTP driver and its validator, and the production route composition that consumes
+        the HTTP report. Part 1 (``test_evidence_hash_scopes.py``) shows which of those entries
+        cannot import without each module. Together: an edit to one of them could only break an
+        import loudly, not change what the exercised Qwen path computes. A positive control
+        proves the trace sees calls into these files.
+        """
+    
+        from image_correction import editor_service as editor_service_module
+        from image_correction import (
+            external_openai_services,
+            flux_prompt_tokens,
+            flux_reference_prompt,
+            reference_downscale,
+        )
+        from image_correction import managed_service_server as server_module
+        from image_correction.correction_production import _load_route_capabilities
+    
+        watched = (
+            external_openai_services,
+            flux_prompt_tokens,
+            flux_reference_prompt,
+            reference_downscale,
+        )
+        doubles = _install_managed_qwen_doubles(project_root, monkeypatch)
+        # Test double: the child composition must not query a physical NVIDIA inventory.
+        monkeypatch.setattr(editor_service_module, "discover_resource_inventory", _probe)
+        monkeypatch.setattr(
+            server_module, "managed_runtime_environment", lambda *_args: contextlib.nullcontext()
+        )
+        apps: list[object] = []
+        try:
+            with _functions_started_in(watched) as started:
+>               payload, bound, _base, _service = _bound_qwen_route(
+                    project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+                )
+
+tests\unit\test_qwen21_qualification.py:681: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+___________ test_base_runner_exercises_the_profile_reference_limit ____________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/df78dac1c819-08469a5e')
+run_dir = 'runs/test-qwen21-1a6a14fecc22', fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C2844B30>
+
+    def test_base_runner_exercises_the_profile_reference_limit(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        loaded = load_runtime_settings("configs/qwen-image-2-1.example.yaml", project_root)
+        resolved = q._route_resolved(loaded, loaded.settings.editor.local_services["qwen-image"])
+        monkeypatch.setattr(q, "EditorProcessAdapter", lambda _config: ReferenceAdapter(project_tmp))
+        inputs = project_root / run_dir / "input"
+        inputs.mkdir(parents=True)
+        (inputs / "source.png").write_bytes(_png((40, 80, 120)))
+        (inputs / "reference.png").write_bytes(_png((200, 30, 30), size=512))
+    
+>       report = q.run_qwen21_live_qualification(
+            resolved,
+            f"{run_dir}/input/source.png",
+            f"{run_dir}/base",
+            prompt="Paint the mug cobalt blue.",
+            seed=11,
+            reference_images=(f"{run_dir}/input/reference.png",),
+            reference_prompt="Put the emblem from the reference image on the mug.",
+            resource_inventory_probe=_probe,
+        )
+
+tests\unit\test_qwen21_qualification.py:1183: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+____ test_dev_base_runner_counts_the_two_references_in_the_position_budget ____
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/d6e47a24df52-7b01cc5a')
+run_dir = 'runs/test-qwen21-f7aa30e5259b', fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C2844B60>
+
+    def test_dev_base_runner_counts_the_two_references_in_the_position_budget(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """R2 P4b: the dev listener's N = 2 references raise the recorded RoPE frames."""
+    
+        loaded = _dev_settings(project_root, references=True)
+        local = loaded.settings.editor.local_services["qwen-image"]
+        assert local.reference_hard_limit == 2 and local.reference_evaluation_enabled
+        resolved = q._route_resolved(loaded, local)
+        monkeypatch.setattr(q, "EditorProcessAdapter", lambda _config: TwoReferenceAdapter(project_tmp))
+        inputs = project_root / run_dir / "input"
+        inputs.mkdir(parents=True)
+        (inputs / "source.png").write_bytes(_png((40, 80, 120), size=_profile_size(resolved)))
+        sizes = ((512, 512), (640, 320))
+        names = []
+        for index, size in enumerate(sizes):
+            (inputs / f"reference-{index}.png").write_bytes(_png((200, 30, 30 + index), size=size))
+            names.append(f"{run_dir}/input/reference-{index}.png")
+>       report = q.run_qwen21_live_qualification(
+            resolved,
+            f"{run_dir}/input/source.png",
+            f"{run_dir}/base",
+            prompt="Paint the mug cobalt blue.",
+            seed=11,
+            reference_images=tuple(names),
+            reference_prompt="Put the emblems from the reference images on the mug.",
+            resource_inventory_probe=_probe,
+        )
+
+tests\unit\test_qwen21_qualification.py:1244: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+_______ test_a_report_json_file_read_revalidates_nested_geometry[base] ________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/91ff7f107262-30cfd826')
+run_dir = 'runs/test-qwen21-735e9d58a7d3'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C27F26C0>
+kind = 'base'
+
+    @pytest.mark.parametrize("kind", ["base", "service"])
+    def test_a_report_json_file_read_revalidates_nested_geometry(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+    ) -> None:
+        from test_qwen_condition_size import observation, plan
+    
+        # Build new, test-owned reports with the existing labelled process/resource
+        # doubles. This tests the file codec, not qualification or historical rebinding.
+>       _, _, base_path, service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+        )
+
+tests\unit\test_qwen21_qualification.py:1509: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+______ test_a_report_json_file_read_revalidates_nested_geometry[service] ______
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/98edd5656f28-5429a37a')
+run_dir = 'runs/test-qwen21-93d03ecc62aa'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C27F0350>
+kind = 'service'
+
+    @pytest.mark.parametrize("kind", ["base", "service"])
+    def test_a_report_json_file_read_revalidates_nested_geometry(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+    ) -> None:
+        from test_qwen_condition_size import observation, plan
+    
+        # Build new, test-owned reports with the existing labelled process/resource
+        # doubles. This tests the file codec, not qualification or historical rebinding.
+>       _, _, base_path, service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+        )
+
+tests\unit\test_qwen21_qualification.py:1509: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+_________________ test_report_models_reject_untruthful_claims _________________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/7388dcf37c3a-86afbde5')
+run_dir = 'runs/test-qwen21-d5a2fc7f89e0'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C28168A0>
+
+    def test_report_models_reject_untruthful_claims(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+>       _payload, _bound, base_path, service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+        )
+
+tests\unit\test_qwen21_qualification.py:1545: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+____ test_report_file_validators_fail_closed_on_stale_or_foreign_evidence _____
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/8dc2526bbf6a-0d032991')
+run_dir = 'runs/test-qwen21-fd18e7e4aff9'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C28164B0>
+
+    def test_report_file_validators_fail_closed_on_stale_or_foreign_evidence(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+>       payload, bound, base_path, service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+        )
+
+tests\unit\test_qwen21_qualification.py:1645: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+_ test_http_runner_refuses_a_batch_without_caller_admission_times[batch_admission] _
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/315056dbef8b-390bb38a')
+run_dir = 'runs/test-qwen21-23159152873e'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C28164E0>
+check = 'batch_admission'
+
+    @pytest.mark.parametrize("check", ["batch_admission", "rejected"])
+    def test_http_runner_refuses_a_batch_without_caller_admission_times(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+        check: str,
+    ) -> None:
+        """R2 P2-A: an observed batch without per-caller admission times publishes nothing."""
+    
+>       _payload, bound, _base_path, _service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+        )
+
+tests\unit\test_qwen21_qualification.py:1843: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+__ test_http_runner_refuses_a_batch_without_caller_admission_times[rejected] __
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/d6fd622ad4c4-01a24222')
+run_dir = 'runs/test-qwen21-c207befad3c2'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C28140E0>
+check = 'rejected'
+
+    @pytest.mark.parametrize("check", ["batch_admission", "rejected"])
+    def test_http_runner_refuses_a_batch_without_caller_admission_times(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+        check: str,
+    ) -> None:
+        """R2 P2-A: an observed batch without per-caller admission times publishes nothing."""
+    
+>       _payload, bound, _base_path, _service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+        )
+
+tests\unit\test_qwen21_qualification.py:1843: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+__________ test_http_runner_publishes_a_report_its_validator_accepts __________
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/928fc05887d2-553e65ab')
+run_dir = 'runs/test-qwen21-5837a0735e8b'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C27F1D60>
+
+    def test_http_runner_publishes_a_report_its_validator_accepts(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+>       payload, bound, _base_path, _service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+        )
+
+tests\unit\test_qwen21_qualification.py:1895: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+____ test_http_runner_records_a_server_that_exits_before_readiness[win32] _____
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/4ec4d4571514-71e6fc1a')
+run_dir = 'runs/test-qwen21-8c5eb4d67426'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C4BDECF0>
+linux_guardian_setup_failure = <function linux_guardian_setup_failure.<locals>.install at 0x000001D2C4C95080>
+platform = 'win32'
+
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    def test_http_runner_records_a_server_that_exits_before_readiness(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+        linux_guardian_setup_failure,
+        platform: str,
+    ) -> None:
+>       _payload, bound, _base_path, _service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="failed"
+        )
+
+tests\unit\test_qwen21_qualification.py:2012: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+____ test_http_runner_records_a_server_that_exits_before_readiness[linux] _____
+
+project_root = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration')
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/3982d3e1cfc5-45232968')
+run_dir = 'runs/test-qwen21-f7889e6d2215'
+qwen_resolved = ResolvedRuntimeSettings(settings=RuntimeSettings(schema_version='0.5', profile='dev_gemini_8gb', service_profile=None,.../r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json')}), config_path=None, service_credential_root=None)
+fakes = []
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001D2C5557C50>
+linux_guardian_setup_failure = <function linux_guardian_setup_failure.<locals>.install at 0x000001D2C50300E0>
+platform = 'linux'
+
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    def test_http_runner_records_a_server_that_exits_before_readiness(
+        project_root: Path,
+        project_tmp: Path,
+        run_dir: str,
+        qwen_resolved: Any,
+        fakes: list[FakeAdapter],
+        monkeypatch: pytest.MonkeyPatch,
+        linux_guardian_setup_failure,
+        platform: str,
+    ) -> None:
+>       _payload, bound, _base_path, _service_path = _bound_qwen_route(
+            project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="failed"
+        )
+
+tests\unit\test_qwen21_qualification.py:2012: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\unit\test_qwen21_qualification.py:1410: in _bound_qwen_route
+    q.run_qwen21_live_qualification(
+src\image_correction\qwen21_qualification.py:1085: in run_qwen21_live_qualification
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+src\image_correction\resources.py:521: in initialize_owned_torch_precision
+    marker = torch_precision_ownership(torch, policy)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = <module 'torch' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\torch\\__init__.py'>
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+=========================== short test summary info ===========================
+FAILED tests/unit/test_qwen21_qualification.py::test_base_service_and_route_binding_contract[1]
+FAILED tests/unit/test_qwen21_qualification.py::test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_two
+FAILED tests/unit/test_qwen21_qualification.py::test_base_runner_exercises_the_profile_reference_limit
+FAILED tests/unit/test_qwen21_qualification.py::test_dev_base_runner_counts_the_two_references_in_the_position_budget
+FAILED tests/unit/test_qwen21_qualification.py::test_a_report_json_file_read_revalidates_nested_geometry[base]
+FAILED tests/unit/test_qwen21_qualification.py::test_a_report_json_file_read_revalidates_nested_geometry[service]
+FAILED tests/unit/test_qwen21_qualification.py::test_report_models_reject_untruthful_claims
+FAILED tests/unit/test_qwen21_qualification.py::test_report_file_validators_fail_closed_on_stale_or_foreign_evidence
+FAILED tests/unit/test_qwen21_qualification.py::test_http_runner_refuses_a_batch_without_caller_admission_times[batch_admission]
+FAILED tests/unit/test_qwen21_qualification.py::test_http_runner_refuses_a_batch_without_caller_admission_times[rejected]
+FAILED tests/unit/test_qwen21_qualification.py::test_http_runner_publishes_a_report_its_validator_accepts
+FAILED tests/unit/test_qwen21_qualification.py::test_http_runner_records_a_server_that_exits_before_readiness[win32]
+FAILED tests/unit/test_qwen21_qualification.py::test_http_runner_records_a_server_that_exits_before_readiness[linux]
+13 failed, 2 passed in 9.64s

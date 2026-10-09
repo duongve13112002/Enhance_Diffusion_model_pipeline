@@ -166,6 +166,7 @@ def process_config(root: Path, **updates: object) -> EditorProcessConfig:
 )
 def test_technical_profile_rejects_unsafe_limits(updates: dict[str, object], message: str) -> None:
     values: dict[str, object] = {
+        "outside_support_mode": "gate",
         "max_candidate_bytes": 1_000,
         "max_image_pixels": 1_000,
         "preservation": NATIVE_ONLY_PRESERVATION,
@@ -211,7 +212,10 @@ def test_composition_adapters_preserve_identity_and_deadline() -> None:
 def test_composition_route_and_canvas_fail_closed() -> None:
     request = make_request()
     profile = TechnicalVerificationProfile(
-        max_candidate_bytes=1_000, max_image_pixels=1_000, preservation=NATIVE_ONLY_PRESERVATION
+        outside_support_mode="gate",
+        max_candidate_bytes=1_000,
+        max_image_pixels=1_000,
+        preservation=NATIVE_ONLY_PRESERVATION,
     )
     verifier = PipelineTechnicalVerifier(profile)
     with pytest.raises(ValueError, match="completed raw candidate"):
@@ -836,6 +840,14 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         "project_root": str(project_tmp),
         "backend_id": "sdxl_inpaint",
         "backend": {
+            "allow_tf32": False,
+            "weights_variant": "fp16",
+            "artifact_manifest_path": (
+                "./configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json"
+            ),
+            "artifact_manifest_sha256": (
+                "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+            ),
             "project_root": str(project_tmp),
             "snapshot_path": str(backend.snapshot_path),
             "device": backend.device,

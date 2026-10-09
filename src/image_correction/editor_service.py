@@ -36,7 +36,6 @@ from .config import (
     FLUX2_KLEIN_TEXT_ENCODER_PATH,
     FLUX2_KLEIN_TRANSFORMER_PATH,
     QWEN21_MAX_REFERENCE_IMAGES,
-    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     ManagedImagesEditSettings,
 )
 from .editor_artifacts import verify_sdxl_inpaint_snapshot
@@ -69,6 +68,11 @@ from .flux2_editor import (
     FLUX2_FINITE_FAILURE_CODES,
     FLUX2_PROVIDER_ID,
     Flux2BackendConfig,
+)
+from .flux2_operations import (
+    FluxGlobalEditSettings,
+    global_edit_capability,
+    require_global_edit_evidence,
 )
 from .gpu_lease import (
     GPU_LEASE_CONFLICT_CODE,
@@ -297,6 +301,8 @@ class EditorManagedService:
         self.config = config
         self.capabilities = capabilities
         self.generation_settings: GenerationSettings | None = None
+        self.global_capabilities: EditorCapabilities | None = None
+        self.global_settings: FluxGlobalEditSettings | None = None
         if capabilities.max_reference_images > config.reference_hard_limit:
             raise ValueError("editor reference capability exceeds configured reference limit")
         base_prefix = _QUALIFICATION_BASE_PREFIXES.get(capabilities.backend_id)
@@ -413,7 +419,10 @@ class EditorManagedService:
                     raise ValueError("editor remaining timeout is invalid")
                 timeout = float(timeout_seconds)
             key = self._registries[0].compatibility_key(request)
-            if reference_admitted:
+            if reference_admitted or (
+                self.global_capabilities is not None
+                and request.capabilities == self.global_capabilities
+            ):
                 key = (key, object())
             admitted = time.monotonic()
             return cast(
@@ -594,11 +603,11 @@ class EditorManagedService:
             raise RuntimeError("editor service cleanup failed") from errors[0]
 
     def _validate_request(self, request: EditRequest) -> None:
-        if request.capabilities != self.capabilities:
+        if request.capabilities not in (self.capabilities, self.global_capabilities):
             raise LocalEditorError("capability_mismatch", "Editor capability identity changed.")
         if request.source.descriptor.byte_count > self.config.max_image_bytes:
             raise LocalEditorError("request_too_large", "Editor source exceeds its bound.")
-        instruction_only = self.capabilities.mask_transport is MaskTransport.NONE
+        instruction_only = request.capabilities.mask_transport is MaskTransport.NONE
         if request.region_guide is not None or (request.native_mask is None) != instruction_only:
             raise LocalEditorError(
                 "unsupported", "Editor request mask transport differs from its capability."
@@ -615,13 +624,38 @@ class EditorManagedService:
             > self.config.max_request_body_bytes
         ):
             raise LocalEditorError("request_too_large", "Editor request exceeds its body bound.")
+        reference_policy = (
+            self.global_settings if request.capabilities == self.global_capabilities else None
+        )
+        hard_limit = (
+            self.config.reference_hard_limit
+            if reference_policy is None
+            else reference_policy.reference_hard_limit
+        )
+        soft_limit = (
+            self.config.reference_soft_limit
+            if reference_policy is None
+            else reference_policy.reference_soft_limit
+        )
+        overflow_mode = (
+            self.config.reference_overflow_mode
+            if reference_policy is None
+            else reference_policy.reference_overflow_mode
+        )
+        pixel_limit = (
+            self.config.max_total_reference_pixels
+            if reference_policy is None
+            else reference_policy.max_total_reference_pixels
+        )
+        enabled = (
+            self.config.reference_evaluation_enabled
+            if reference_policy is None
+            else reference_policy.mode != "disabled"
+        )
         if (
-            len(request.references) > self.config.reference_hard_limit
-            or (request.references and not self.config.reference_evaluation_enabled)
-            or (
-                len(request.references) > self.config.reference_soft_limit
-                and self.config.reference_overflow_mode == "strict"
-            )
+            len(request.references) > hard_limit
+            or (request.references and not enabled)
+            or (len(request.references) > soft_limit and overflow_mode == "strict")
         ):
             raise LocalEditorError("unsupported", "Editor references exceed evaluation policy.")
         if any(reference.role not in EDITOR_INPUT_ROLES for reference in request.references):
@@ -636,7 +670,7 @@ class EditorManagedService:
                 ref.image.descriptor.size.width * ref.image.descriptor.size.height
                 for ref in request.references
             )
-            > self.config.max_total_reference_pixels
+            > pixel_limit
         ):
             raise LocalEditorError("resource_limited", "Editor references exceed pixel budget.")
         if (
@@ -1015,8 +1049,12 @@ def editor_resource_envelope_from_settings(
         maximum_ram_fraction=settings.maximum_ram_fraction,
         maximum_vram_fraction=settings.maximum_vram_fraction,
         requested_host_ram_gb=(settings.weellm_ram_budget_gb if weellm else None),
-        requested_device_vram_gb=(settings.weellm_vram_budget_gb if weellm else None),
-        device_vram_reserve_gb=(settings.weellm_vram_reserve_gb if weellm else None),
+        requested_device_vram_gb=(
+            settings.weellm_vram_budget_gb if weellm and settings.device == "cuda" else None
+        ),
+        device_vram_reserve_gb=(
+            settings.weellm_vram_reserve_gb if weellm and settings.device == "cuda" else None
+        ),
         host_worker_count=(
             settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
         ),
@@ -1099,6 +1137,7 @@ def qwen21_backend_config_from_settings(
         else bundle.vae,
         device=settings.device,
         dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
         gpu_id=gpu_id,
         source_min_side=settings.source_min_side,
         source_max_side=settings.source_max_side,
@@ -1161,17 +1200,21 @@ def _registry_factory_from_settings(
     assert settings.enable_vae_tiling is not None
     assert settings.enable_vae_slicing is not None
     assert settings.worker_startup_timeout_seconds is not None
-    gpu_ids = settings.gpu_ids or (None,)
+    gpu_ids = settings.gpu_ids or (None,) * settings.max_cpu_workers
 
     if settings.backend in _WEELLM_SETTINGS_BACKENDS:
-        assert resource_envelope.effective_device_vram_bytes is not None
-        effective_vram_budget_gb = resource_envelope.effective_device_vram_bytes / GIB_BYTES
+        if settings.device == "cuda":
+            assert resource_envelope.effective_device_vram_bytes is not None
+            effective_vram_budget_gb = resource_envelope.effective_device_vram_bytes / GIB_BYTES
+        else:
+            # The library's VRAM budget argument applies only on accelerator devices.
+            effective_vram_budget_gb = settings.weellm_vram_budget_gb
         effective_ram_budget_gb = resource_envelope.per_worker_host_ram_bytes / GIB_BYTES
     proof = None
     qwen_bundle: Qwen21RuntimeBundle | SafetensorsPackageProof
     if getattr(settings, "safetensors_package", None) is not None:
         proof = preflight_safetensors_package(
-            paths.root, settings.safetensors_package, settings.backend
+            paths.root, settings.safetensors_package, settings.backend, settings.dtype
         )
         qwen_bundle = proof
     elif settings.backend == "qwen_image_2_1":
@@ -1199,14 +1242,13 @@ def _registry_factory_from_settings(
                 text_encoder_gguf_path=settings.text_encoder_gguf_path,
             )
     else:
-        configured_snapshot = getattr(settings, "model_snapshot_path", None)
-        if configured_snapshot in (None, SDXL_INPAINT_MODEL_SNAPSHOT_PATH):
-            snapshot = verify_sdxl_inpaint_snapshot(paths)
-        else:
-            snapshot = verify_sdxl_inpaint_snapshot(
-                paths,
-                snapshot_path=configured_snapshot,
-            )
+        snapshot = verify_sdxl_inpaint_snapshot(
+            paths,
+            snapshot_path=settings.model_snapshot_path,
+            weights_variant=settings.weights_variant,
+            manifest_path=settings.artifact_manifest_path,
+            manifest_sha256=settings.artifact_manifest_sha256,
+        )
 
     def registry_factory(slot: int) -> EditorBackendRegistry:
         backend_config: SdxlBackendConfig | Flux2BackendConfig | Qwen21BackendConfig
@@ -1240,6 +1282,7 @@ def _registry_factory_from_settings(
                 else bundle.text_encoder_gguf,
                 device=settings.device,
                 dtype=settings.dtype,
+                allow_tf32=settings.allow_tf32,
                 gpu_id=gpu_ids[slot],
                 source_min_side=settings.source_min_side,
                 source_max_side=settings.source_max_side,
@@ -1265,13 +1308,23 @@ def _registry_factory_from_settings(
                 safetensors_package_json=settings.safetensors_package.model_dump_json()
                 if getattr(settings, "safetensors_package", None) is not None
                 else None,
+                generation_settings_json=None
+                if settings.images_generations is None
+                else settings.images_generations.model_dump_json(),
+                global_edit_settings_json=None
+                if settings.flux_global_edit is None
+                else settings.flux_global_edit.model_dump_json(),
             )
         else:
             backend_config = SdxlBackendConfig(
                 project_root=paths.root,
                 snapshot_path=snapshot,
+                weights_variant=settings.weights_variant,
+                artifact_manifest_path=settings.artifact_manifest_path,
+                artifact_manifest_sha256=settings.artifact_manifest_sha256,
                 device=settings.device,
                 dtype=settings.dtype,
+                allow_tf32=settings.allow_tf32,
                 gpu_id=gpu_ids[slot],
                 source_min_side=settings.source_min_side,
                 source_max_side=settings.source_max_side,
@@ -1321,6 +1374,8 @@ def create_editor_app(
     images_generations: GenerationSettings | None = None,
     generation_root: Path | None = None,
     generation_deployment: dict[str, Any] | None = None,
+    flux_global_edit: FluxGlobalEditSettings | None = None,
+    global_configuration: dict[str, Any] | None = None,
 ) -> Any:
     """Expose the versioned editor contract and, when configured, OpenAI Images Edit.
 
@@ -1331,6 +1386,8 @@ def create_editor_app(
 
     if service._concurrency_qualification:
         raise ValueError("qualification-only editor service cannot be exposed over ASGI")
+    if flux_global_edit is not None and service.capabilities.backend_id != FLUX2_BACKEND_ID:
+        raise ValueError("global Klein policy requires a FLUX listener")
     endpoint_config = (
         None if images_edit is None else ImagesEditEndpointConfig.from_settings(images_edit)
     )
@@ -1346,8 +1403,10 @@ def create_editor_app(
         raise ValueError("WeeLLM service requires its evidence-bound managed capability")
 
     def bound_generation_deployment() -> dict[str, Any]:
-        assert images_generations is not None and generation_deployment is not None
-        if images_generations.mode != "qualified":
+        assert generation_deployment is not None
+        if (images_generations is None or images_generations.mode != "qualified") and (
+            flux_global_edit is None or flux_global_edit.mode != "qualified"
+        ):
             return generation_deployment
         from .images_edit_served_evidence import ServedReportError, served_runtime_identity
 
@@ -1359,18 +1418,11 @@ def create_editor_app(
 
     generation_evidence: dict[str, Any] | None = None
     if images_generations is not None:
-        if service.capabilities.backend_id != "qwen_image_2_1" or endpoint_config is None:
-            raise ValueError("generation requires the same Qwen Images Edit listener")
-        from .config import QWEN21_REVISION
-        from .qwen21_editor import QWEN21_MODEL_ID, QWEN21_RUNTIME_REVISION
-
-        if images_generations.mode != "disabled" and service.generation_identity() != {
-            "model": QWEN21_MODEL_ID,
-            "provider_id": QWEN21_PROVIDER_ID,
-            "model_revision": QWEN21_REVISION,
-            "runtime_revision": QWEN21_RUNTIME_REVISION,
-        }:
-            raise ValueError("generation package identity is unsupported")
+        if (
+            service.capabilities.backend_id not in _WEELLM_SERVICE_BACKENDS
+            or endpoint_config is None
+        ):
+            raise ValueError("generation requires the same managed Images Edit listener")
         if generation_root is None or generation_deployment is None:
             raise ValueError("generation needs a root and deployment binding")
         generation_evidence = require_generation_evidence(
@@ -1380,6 +1432,32 @@ def create_editor_app(
             deployment=bound_generation_deployment(),
         )
         service.generation_settings = images_generations
+
+    def check_global_evidence() -> None:
+        if flux_global_edit is None or flux_global_edit.mode == "disabled":
+            return
+        if (
+            service.capabilities.backend_id != FLUX2_BACKEND_ID
+            or endpoint_config is None
+            or generation_root is None
+            or generation_deployment is None
+            or global_configuration is None
+        ):
+            raise ValueError("global edit requires the bound FLUX Images Edit listener")
+        require_global_edit_evidence(
+            generation_root,
+            flux_global_edit,
+            identity=service.generation_identity(),
+            configuration=global_configuration,
+            deployment=bound_generation_deployment(),
+        )
+
+    check_global_evidence()
+    if flux_global_edit is not None and flux_global_edit.mode != "disabled":
+        service.global_settings = flux_global_edit
+        service.global_capabilities = global_edit_capability(
+            service.capabilities, reference_cap=flux_global_edit.reference_hard_limit
+        )
 
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import JSONResponse
@@ -1424,6 +1502,11 @@ def create_editor_app(
     @app.get("/v1/service-info")
     async def service_info(request: Request) -> dict[str, Any]:
         authorize(request)
+        global_evidence_valid = True
+        try:
+            check_global_evidence()
+        except (ValueError, GenerationError):
+            global_evidence_valid = False
         result: dict[str, Any] = {
             "schema_version": "0.1",
             "request_schema_versions": (
@@ -1459,6 +1542,14 @@ def create_editor_app(
                     if service.config.reference_evaluation_enabled
                     else 0
                 ),
+            )
+        if flux_global_edit is not None:
+            result["global_edit"] = (
+                service.global_capabilities.model_dump(mode="json")
+                if global_evidence_valid
+                and service.global_capabilities is not None
+                and flux_global_edit.mode == "qualified"
+                else None
             )
         return result
 
@@ -1512,7 +1603,13 @@ def create_editor_app(
         limits = ImagesEditLimits(
             max_image_bytes=service.config.max_image_bytes,
             max_request_body_bytes=service.config.max_request_body_bytes,
-            max_images=1 + service.capabilities.max_reference_images,
+            max_images=1
+            + max(
+                service.capabilities.max_reference_images,
+                service.global_capabilities.max_reference_images
+                if service.global_capabilities
+                else 0,
+            ),
         )
 
         def openai_error(status: int, code: str) -> Any:
@@ -1534,10 +1631,29 @@ def create_editor_app(
             try:
                 async with asyncio.timeout_at(deadline):
                     upload = await read_images_edit_upload(request, limits)
+                    if (
+                        upload.mask is None
+                        and flux_global_edit is not None
+                        and service.capabilities.backend_id == FLUX2_BACKEND_ID
+                        and flux_global_edit.mode == "disabled"
+                    ):
+                        return openai_error(503, "global_edit_disabled")
+                    selected_capability = service.capabilities
+                    selected_config = endpoint_config
+                    if upload.mask is None and service.global_capabilities is not None:
+                        try:
+                            check_global_evidence()
+                        except (ValueError, GenerationError):
+                            return openai_error(503, "global_edit_evidence_invalid")
+                        selected_capability = service.global_capabilities
+                        selected_config = ImagesEditEndpointConfig(
+                            mask_encoding="none",
+                            extension_fields=endpoint_config.extension_fields - {"strength"},
+                        )
                     edit_request = build_images_edit_request(
                         upload,
-                        capabilities=service.capabilities,
-                        config=endpoint_config,
+                        capabilities=selected_capability,
+                        config=selected_config,
                         max_image_pixels=service.config.max_image_pixels,
                     )
                     result = await run_non_abandonable_thread(

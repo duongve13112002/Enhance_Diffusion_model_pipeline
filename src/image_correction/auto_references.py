@@ -336,6 +336,8 @@ class PreparedAutoReferences:
     identity_items: tuple[DeferredIdentityItem, ...]
     # Registry-minted dispatch authority for these bytes; None only without a bundle.
     use: AutoReferenceUse | None = None
+    # Separate from immutable planning evidence; None preserves the single-route contract.
+    selected_edit_ids: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,6 +391,8 @@ def allocate_references(
     per_keyword_max_references: int,
     cloud_route: bool,
     horizon: datetime,
+    selected_edit_ids: frozenset[str] | None = None,
+    selected_reference_ids: frozenset[str] | None = None,
 ) -> PreparedAutoReferences:
     """Allocate the frozen bundle to one route attempt (decision D14)."""
 
@@ -400,7 +404,12 @@ def allocate_references(
         else capabilities.max_reference_images
     )
     cap = min(policy.max_reference_images, route_max, total_reference_limit)
-    edited = [item for item in evidence.keywords if item.decision == "reference_edit"]
+    edited = [
+        item
+        for item in evidence.keywords
+        if item.decision == "reference_edit"
+        and (selected_edit_ids is None or set(item.edit_ids) & selected_edit_ids)
+    ]
     allocations: dict[tuple[str, str], AutoReferenceAllocation] = {}
     sent: dict[str, _Sent] = {}
     keyword_assets: dict[str, list[str]] = {item.keyword_id: [] for item in edited}
@@ -421,6 +430,12 @@ def allocate_references(
     for outcome in edited:
         assert bundle is not None
         entries = editor_entries(bundle, outcome.requirement_id)
+        if selected_reference_ids is not None:
+            entries = tuple(
+                (entry, projection)
+                for entry, projection in entries
+                if entry.binding.reference_asset_id in selected_reference_ids
+            )
         if not entries:
             raise AutoReferenceIntegrityError("a reference edit lost its editor entries")
         entries_by_keyword[outcome.keyword_id] = entries
@@ -607,6 +622,7 @@ def allocate_references(
         bindings=bindings,
         images=images,
         identity_items=tuple(identity_items),
+        selected_edit_ids=selected_edit_ids,
     )
 
 
@@ -632,7 +648,12 @@ def finalize_result(
     template: str | None = None
     digests: tuple[str, ...] = ()
     caps = set(prepared.evidence.cap_reasons)
-    edited = [item for item in prepared.evidence.keywords if item.decision == "reference_edit"]
+    edited = [
+        item
+        for item in prepared.evidence.keywords
+        if item.decision == "reference_edit"
+        and (prepared.selected_edit_ids is None or set(item.edit_ids) & prepared.selected_edit_ids)
+    ]
     if result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS and edited:
         delivered = _delivered_attachment(result)
         targets = {item.keyword_id: item for item in prepared.overlay.identity_targets}

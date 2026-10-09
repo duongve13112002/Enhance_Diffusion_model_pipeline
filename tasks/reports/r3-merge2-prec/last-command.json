@@ -1,0 +1,26 @@
+{
+  "label": "last",
+  "args": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "-n",
+    "0",
+    "-p",
+    "no:cacheprovider",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "--basetemp=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\pytest-last",
+    "--junitxml=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tasks\\reports\\r3-merge2-prec\\last.xml",
+    "tests/unit/test_r3_precision_merge.py",
+    "tests/unit/test_qwen21_qualification.py",
+    "tests/unit/test_auto_reference_a8_fix1.py::test_configured_handoff_retry_precedes_transport"
+  ],
+  "exit_code": 0,
+  "seconds": 37.07799999974668
+}

@@ -1,0 +1,13 @@
+unformatted: File would be reformatted
+   --> scripts\claude_vlm_smoke.py:167:12
+    |
+166 |         # type back to the declared state union without changing its runtime value.
+    -         if cast(ClaudeCallState, metadata_state) == "ambiguous" and metadata_client.http_200_received:
+167 +         if (
+168 +             cast(ClaudeCallState, metadata_state) == "ambiguous"
+169 +             and metadata_client.http_200_received
+170 +         ):
+171 |             metadata_state = "succeeded"
+    |
+
+1 file would be reformatted

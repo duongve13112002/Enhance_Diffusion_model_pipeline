@@ -1,0 +1,32 @@
+[
+  {
+    "name": "M1-budget",
+    "file": "src/image_correction/claude_call_ledger.py",
+    "original": "                \"sqlite_driver\",\n",
+    "replacement": "",
+    "nodes": [
+      "tests/unit/test_claude_call_ledger.py::test_driver_switch_preserves_pre_selection_budget_hash_and_history"
+    ],
+    "exit_code": 1
+  },
+  {
+    "name": "M2-owner",
+    "file": "src/image_correction/correction_jobs.py",
+    "original": "stack.enter_context(self._auto_reference_lease(job_id))",
+    "replacement": "stack.enter_context(self._auto_reference_lease(consumer_job_id or job_id))",
+    "nodes": [
+      "tests/unit/test_a3_synthesized_placement.py::test_child_use_holds_parent_lease_against_job_ended_drain"
+    ],
+    "exit_code": 1
+  },
+  {
+    "name": "M3-alias",
+    "file": "src/image_correction/config.py",
+    "original": "                if depth > MAX_CONFIG_DEPTH:",
+    "replacement": "                if False:",
+    "nodes": [
+      "tests/unit/test_review_probes.py::test_alias_graph_depth_refuses_with_shallow_physical_nesting"
+    ],
+    "exit_code": 1
+  }
+]

@@ -1,0 +1,55 @@
+import ast
+from pathlib import Path
+import re
+import subprocess
+import textwrap
+
+root = Path.cwd()
+incoming = '6ea809109e44959008a08ab79fef9e694d4a1dbd'
+pattern = re.compile(r'^<<<<<<< HEAD\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]+\n', re.M | re.S)
+for name in ['README.md', 'docs/note/README.md', 'tasks/LESSONS_LEARNED.md']:
+    path = root / name
+    raw = path.read_text(encoding='utf-8')
+    raw, count = pattern.subn(lambda m: m[1].rstrip() + '\n\n' + m[2].rstrip() + '\n', raw)
+    assert count == 1
+    path.write_text(raw, encoding='utf-8', newline='\n')
+path = root / 'src/image_correction/config.py'
+raw = path.read_text()
+raw, count = pattern.subn(lambda m: '                (self.device != "cuda" and not (self.device == "cpu" and flux_regular_float32))\n                or self.dtype not in {"bfloat16", "float32"}\n                or (self.device == "cuda" and self.gpu_count == 0)\n', raw)
+assert count == 1
+path.write_text(raw, encoding='utf-8', newline='\n')
+
+path = root / 'src/image_correction/editor_safetensors.py'
+raw = path.read_text()
+matches = list(pattern.finditer(raw))
+assert len(matches) == 2
+selection = matches[0][2].replace('    torch = importlib.import_module("torch")\n', '')
+raw = pattern.sub(lambda m: '    device = f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu"\n    validate_device_dtype(torch, device, config.dtype)\n' + selection if 'default_pipeline' in m[2] else m[1], raw)
+raw = raw.replace('            pipeline.to(f"cuda:{config.gpu_id}")', '            pipeline.to(device)')
+ast.parse(raw)
+path.write_text(raw, encoding='utf-8', newline='\n')
+
+path = root / 'src/image_correction/flux2_editor.py'
+raw = path.read_text()
+matches = list(pattern.finditer(raw))
+assert len(matches) == 5
+first = matches[0]
+admission = first[2]
+admission = '        if type(self.allow_tf32) is not bool:\n            raise ValueError("FLUX allow_tf32 must be a strict boolean")\n        editor_compute_bytes(self.dtype)\n' + admission
+admission = admission.replace('(self.dtype != "bfloat16" and not (generation_float32 and self.dtype == "float32"))', 'self.dtype not in {"bfloat16", "float32"}').replace('(self.device == "cpu" and not generation_float32)', '(self.device == "cpu" and not (generation_float32 and self.dtype == "float32"))')
+raw = pattern.sub(lambda m: admission if m.start() == first.start() else m[1], raw)
+parent = subprocess.check_output(['git', '--no-optional-locks', 'show', f'{incoming}:src/image_correction/flux2_editor.py']).decode()
+parent_tree = ast.parse(parent)
+node = next(n for n in parent_tree.body if isinstance(n, ast.FunctionDef) and n.name == '_load_pinned_weellm_pipeline')
+parent_function = ast.get_source_segment(parent, node)
+tail = parent_function[parent_function.index('    device = f"cuda:{config.gpu_id}"'):]
+device, rest = tail.split('\n', 1)
+merged_tree = ast.parse(raw)
+node = next(n for n in merged_tree.body if isinstance(n, ast.FunctionDef) and n.name == '_load_pinned_weellm_pipeline')
+function = ast.get_source_segment(raw, node)
+prefix = function[:function.index('    device = f"cuda:{config.gpu_id}"')]
+combined = prefix + device + '\n    with torch_tf32_scope(torch, config.allow_tf32):\n' + textwrap.indent(rest, '    ')
+raw = raw.replace(function, combined)
+ast.parse(raw)
+path.write_text(raw, encoding='utf-8', newline='\n')
+print('Resolved three documents and three runtime files; AST syntax checks passed.')

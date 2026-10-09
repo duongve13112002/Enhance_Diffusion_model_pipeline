@@ -1,0 +1,34 @@
+.F                                                                       [100%]
+================================== FAILURES ===================================
+_______ test_user_cancel_during_child_editor_call_is_acknowledged[True] _______
+
+inherited = namespace(composition=CorrectionProductionComposition(app=<fastapi.applications.FastAPI object at 0x000001983856A030>,...: 'string', 'enum': ['proposed', 'unresolved']}}}, 'extra_call_budget': 1, 'timeout_seconds': 30.0}]), editor_calls=[])
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000019830EBB800>
+editor_fails = True
+
+    @pytest.mark.parametrize("editor_fails", [False, True])
+    async def test_user_cancel_during_child_editor_call_is_acknowledged(
+        inherited, monkeypatch, editor_fails
+    ):
+        value = inherited
+        runtime = value.composition.runtime
+        store = runtime.store
+        parent_before = store.get_job(value.parent.job_id)
+        child = store.get_job(value.authorization.job_id)
+    
+        def cancelled_transport(*_):
+            runtime.request_cancel(child.job_id, expected_etag=store.get_job(child.job_id).etag)
+            if editor_fails:
+                raise RuntimeError("labelled editor failed after user cancellation")
+    
+        monkeypatch.setattr(f"{__name__}.release_to_transport", cancelled_transport)
+        result = await runtime.run_candidates(child.job_id, expected_etag=child.etag)
+>       assert result.state is CorrectionJobState.CANCELLED
+E       AssertionError: assert <CorrectionJobState.FAILED: 'failed'> is <CorrectionJobState.CANCELLED: 'cancelled'>
+E        +  where <CorrectionJobState.FAILED: 'failed'> = DurableCorrectionJob(job_id='placement-ed1f58ad73074438a33ddab2392074d7', actor_id='actor-1', request_sha256='ad278719...nfo=datetime.timezone.utc), deadline_at=datetime.datetime(2026, 10, 9, 1, 6, 47, 742313, tzinfo=datetime.timezone.utc)).state
+E        +  and   <CorrectionJobState.CANCELLED: 'cancelled'> = CorrectionJobState.CANCELLED
+
+tests\unit\test_a3_synthesized_placement.py:506: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/unit/test_a3_synthesized_placement.py::test_user_cancel_during_child_editor_call_is_acknowledged[True]
+1 failed, 1 passed in 44.26s

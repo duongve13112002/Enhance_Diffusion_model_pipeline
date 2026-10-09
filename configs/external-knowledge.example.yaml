@@ -1,5 +1,6 @@
 schema_version: "0.5"
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:
@@ -97,6 +98,7 @@ knowledge:
     allow_download: null
     device_ids: null
     dtype: null
+    allow_tf32: false
     attention_implementation: null
     max_length_tokens: null
     worker_count: null
@@ -260,3 +262,8 @@ retrieval:
   max_response_bytes: null
   transport_retries: null
   backend_extension_policy: null
+
+# Explicit correction policy: semantic does not grant global permission.
+policy:
+  preservation_mode: semantic
+  allow_global_edit: false

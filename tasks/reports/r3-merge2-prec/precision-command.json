@@ -1,0 +1,31 @@
+{
+  "label": "precision",
+  "args": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "-n",
+    "2",
+    "-p",
+    "no:cacheprovider",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "--basetemp=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\pytest-precision",
+    "--junitxml=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tasks\\reports\\r3-merge2-prec\\precision.xml",
+    "tests/unit/test_r3_precision.py",
+    "tests/unit/test_r3_precision_a2.py",
+    "tests/unit/test_r3_precision_a2_fix1.py",
+    "tests/unit/test_r3_precision_a2_followup.py",
+    "tests/unit/test_r3_precision_attacks.py",
+    "tests/unit/test_r3_precision_fix1.py",
+    "tests/unit/test_resources.py",
+    "tests/unit/test_sam3_parity.py"
+  ],
+  "exit_code": 1,
+  "seconds": 202.89099999982864
+}

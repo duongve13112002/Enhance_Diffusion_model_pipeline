@@ -1,0 +1,6 @@
+{
+  "changed_after_profile_computation": [
+    "src/image_correction/editor_safetensors.py"
+  ],
+  "reason": "budget refusal precedes Torch import; no settings/identity projection change"
+}

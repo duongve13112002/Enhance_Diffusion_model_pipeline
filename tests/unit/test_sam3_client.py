@@ -84,6 +84,13 @@ def response(item: SamWorkItem, *, digest_override: str | None = None) -> SamRes
             ),
         ),
         provenance=SamProvenance(
+            tf32={
+                "requested_allow_tf32": False,
+                "cuda_matmul_allow_tf32": False,
+                "cudnn_allow_tf32": False,
+                "cuda_matmul_fp32_tf32": False,
+                "cpu_mkldnn_untouched": True,
+            },
             model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
             transformers_version="5.17.0",
             device="cuda",
@@ -357,6 +364,13 @@ def test_external_client_preserves_exif_orientation_without_loading_pixels(
         image_id=item.request.image_id,
         results=(SamQueryResult(query_id="query-oriented", status="not_detected"),),
         provenance=SamProvenance(
+            tf32={
+                "requested_allow_tf32": False,
+                "cuda_matmul_allow_tf32": False,
+                "cudnn_allow_tf32": False,
+                "cuda_matmul_fp32_tf32": False,
+                "cpu_mkldnn_untouched": True,
+            },
             model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
             transformers_version="5.17.0",
             device="cuda",

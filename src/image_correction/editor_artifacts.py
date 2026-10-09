@@ -58,7 +58,10 @@ class SdxlArtifactError(RuntimeError):
     """Raised when the approved managed SDXL snapshot is unavailable or invalid."""
 
     def __init__(self) -> None:
-        super().__init__("The managed SDXL inpainting snapshot is unavailable or invalid.")
+        super().__init__(
+            "The managed SDXL snapshot or weights_variant manifest binding "
+            "is unavailable or invalid."
+        )
 
 
 class _RejectingOfflineDownloader:
@@ -71,17 +74,40 @@ def verify_sdxl_inpaint_snapshot(
     *,
     snapshot_path: str | Path = SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     bootstrapper: ArtifactBootstrapper | None = None,
+    weights_variant: str,
+    manifest_path: str | Path,
+    manifest_sha256: str,
 ) -> Path:
-    """Return the exact local FP16 snapshot without network or credential access."""
+    """Return the exact explicitly selected local snapshot without network or credential access."""
 
     try:
-        source_manifest = _load_approved_manifest(paths)
+        if (
+            not isinstance(manifest_sha256, str)
+            or len(manifest_sha256) != 64
+            or any(value not in "0123456789abcdef" for value in manifest_sha256)
+        ):
+            raise ValueError("SDXL verifier requires an explicit lowercase SHA-256 digest")
+        source_manifest = load_artifact_manifest(paths, manifest_path)
+        _validate_manifest(
+            source_manifest, weights_variant=weights_variant, expected_sha256=manifest_sha256
+        )
         expected_directory = paths.resolve(
             snapshot_path,
             approved_directories={"models"},
         )
         manifest = relocate_artifact_manifest(paths, source_manifest, expected_directory)
         _reject_links_and_junctions(expected_directory)
+        expected_names = {item.filename for item in manifest.files}
+        if expected_directory.is_dir():
+            actual_names = {
+                item.relative_to(expected_directory).as_posix()
+                for item in expected_directory.rglob("*")
+                if item.is_file()
+            }
+            if not expected_names <= actual_names or {
+                name for name in actual_names if name.endswith(".safetensors")
+            } != {name for name in expected_names if name.endswith(".safetensors")}:
+                raise ArtifactVerificationError("SDXL variant disk closure/casing differs")
         verifier = bootstrapper or ArtifactBootstrapper(
             paths,
             _RejectingOfflineDownloader(),
@@ -152,26 +178,35 @@ def _load_approved_manifest(paths: ProjectPaths) -> ArtifactManifest:
     return manifest
 
 
-def _validate_manifest(manifest: ArtifactManifest) -> None:
+def _validate_manifest(
+    manifest: ArtifactManifest,
+    *,
+    weights_variant: str = "fp16",
+    expected_sha256: str | None = None,
+) -> None:
+    if weights_variant not in {"fp16", "none"} or manifest.weights_variant != weights_variant:
+        raise ArtifactManifestError("SDXL configured weights_variant differs from manifest")
+    expected_files = {
+        (role, name if weights_variant == "fp16" else name.replace(".fp16.", "."))
+        for role, name in _SDXL_DIFFUSERS_FP16_FILES
+    }
     files = {(item.role, item.filename) for item in manifest.files}
     if (
         manifest.source is not ArtifactSource.HUGGING_FACE
         or manifest.repository != SDXL_INPAINT_REPOSITORY
         or manifest.revision != SDXL_INPAINT_REVISION
-        or manifest.sha256 != SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256
-        or manifest.destination != SDXL_INPAINT_MODEL_SNAPSHOT_PATH.removeprefix("./")
+        or manifest.sha256 != (expected_sha256 or SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256)
+        or (
+            expected_sha256 is None
+            and manifest.destination != SDXL_INPAINT_MODEL_SNAPSHOT_PATH.removeprefix("./")
+        )
         or manifest.archives
-        or files != _SDXL_DIFFUSERS_FP16_FILES
+        or files != expected_files
         or any(item.size_bytes is None for item in manifest.files)
     ):
         raise ArtifactManifestError(
-            "SDXL manifest does not match the approved minimal FP16 Diffusers snapshot"
+            "SDXL manifest does not match the selected complete Diffusers weight variant"
         )
-    if any(
-        item.filename.endswith(("model.safetensors", "diffusion_pytorch_model.safetensors"))
-        for item in manifest.files
-    ):
-        raise ArtifactManifestError("SDXL manifest contains duplicate full-precision weights")
 
 
 def _reject_links_and_junctions(directory: Path) -> None:

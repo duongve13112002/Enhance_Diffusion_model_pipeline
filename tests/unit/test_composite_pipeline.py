@@ -78,6 +78,9 @@ from image_correction.editor_contracts import (
 )
 from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
 from image_correction.verification_contracts import (
+    PreservationStatus,
+    StructuralComparison,
+    StructuralObjectCount,
     VerificationPayload,
     VerificationProvenance,
     VerificationReport,
@@ -107,6 +110,7 @@ def _strategy(
 
 def _profile(strategy: PreservationStrategy) -> TechnicalVerificationProfile:
     return TechnicalVerificationProfile(
+        outside_support_mode="gate",
         max_candidate_bytes=BYTE_BOUND,
         max_image_pixels=PIXEL_BOUND,
         preservation=strategy,
@@ -169,6 +173,7 @@ class Visual:
     def __init__(self, work: CorrectionPipelineInput | None = None) -> None:
         self.work = work
         self.judged: list[str] = []
+        self.structure: StructuralComparison | None = None
 
     def __call__(
         self,
@@ -219,6 +224,7 @@ class Visual:
                 "new_issues": [],
                 "uncertainties": [],
                 "recommendation": "accept",
+                "structural_comparison": self.structure,
             },
             context=context,
         )
@@ -264,12 +270,33 @@ def _compose(
         request = _pixel_exact(request)
     active_editor = editor or Editor()
     visual = Visual()
+    if kind == "global":
+        # Explicit accepting structural judge double, not live inventory evidence.
+        visual.structure = StructuralComparison(
+            schema_version="global-structure-v1",
+            source_inventory_complete=True,
+            candidate_inventory_complete=True,
+            objects=(
+                StructuralObjectCount(
+                    object_id="scene-plane",
+                    description="Synthetic scene plane",
+                    source_count=1,
+                    candidate_count=1,
+                ),
+            ),
+            protected_identity=PreservationStatus.PASSED,
+            layout=PreservationStatus.PASSED,
+            inventory_evidence="Synthetic fixture observes one scene plane in each image.",
+            identity_evidence="The synthetic plane identity is unchanged.",
+            layout_evidence="Synthetic scene layout is unchanged.",
+        )
     route = CorrectionEditorRoute(
         capabilities=capability,
         editor=adapt_contract_editor(active_editor),
         technical_profile=_profile(strategy)
         if strategy.is_composite
         else TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND,
             max_image_pixels=PIXEL_BOUND,
             preservation=strategy,
@@ -779,12 +806,14 @@ def test_technical_verifier_and_profile_guard_the_composite_contract() -> None:
         )
     with pytest.raises(TypeError, match="preservation strategy"):
         TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND,
             max_image_pixels=PIXEL_BOUND,
             preservation="native_only",  # type: ignore[arg-type]
         )
     with pytest.raises(ValueError, match="technical bounds"):
         TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND - 1,
             max_image_pixels=PIXEL_BOUND,
             preservation=_strategy(),

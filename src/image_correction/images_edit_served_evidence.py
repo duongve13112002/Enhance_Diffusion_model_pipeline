@@ -152,6 +152,8 @@ _GPU_LEASE_CONFIG_KEYS: Final = ("mode", "lease_timeout_seconds", "slot_gpu_ids"
 # other CLI commands, services and routes); ``tests/unit/test_evidence_hash_scopes.py``
 # checks that the list equals that closure.
 MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
     "images_edit_qualification.py",
@@ -215,6 +217,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "flux2_private_http.py",
     "flux2_service_concurrency_smoke.py",
     "flux2_smoke.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "model_artifacts.py",
@@ -258,6 +261,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
+    "reference_multipass.py",
+    "reference_pass_execution.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
@@ -297,6 +302,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",

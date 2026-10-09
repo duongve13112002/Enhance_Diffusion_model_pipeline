@@ -793,7 +793,12 @@ def test_worker_text_branch_success_failure_and_unload(project_tmp: Path, monkey
     monkeypatch.setitem(
         sys.modules,
         "torch",
-        SimpleNamespace(set_num_threads=lambda _: None, set_num_interop_threads=lambda _: None),
+        SimpleNamespace(
+            backends=fake_torch().backends,
+            get_float32_matmul_precision=lambda: "highest",
+            set_num_threads=lambda _: None,
+            set_num_interop_threads=lambda _: None,
+        ),
     )
     request = normalize_generation({"prompt": "p"}, settings())
     wire = io.BytesIO()
@@ -1101,23 +1106,15 @@ def test_precision_guard_uses_configured_device(
         with _generation_precision_scope(cfg, torch):
             assert events == [("enter", 1)]
     assert events == [("enter", 1), ("exit", 1)]
-    if precision == "float32":
-        with pytest.raises(ValueError, match="dtype"):
-            replace(
-                cfg,
-                generation_settings_json=settings(
-                    mode="disabled", precision=precision
-                ).model_dump_json(),
-            )
-    else:
-        disabled = replace(
-            cfg,
-            generation_settings_json=settings(
-                mode="disabled", precision=precision
-            ).model_dump_json(),
-        )
-        with _generation_precision_scope(disabled, SimpleNamespace()):
-            pass
+    disabled = replace(
+        cfg,
+        generation_settings_json=settings(mode="disabled", precision=precision).model_dump_json(),
+    )
+    assert disabled.dtype == precision
+    with _generation_precision_scope(disabled, SimpleNamespace()):
+        pass
+    with pytest.raises(ValueError, match="dtype"):
+        replace(disabled, dtype="float16")
 
 
 @pytest.mark.asyncio

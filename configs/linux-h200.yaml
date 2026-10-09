@@ -116,6 +116,7 @@ segmentation:
   offline_only_startup: true
   device: cuda
   dtype: bfloat16
+  allow_tf32: false
   attention_backend: sdpa
   instance_threshold: 0.5
   mask_threshold: 0.5
@@ -234,7 +235,7 @@ editor:
     max_output_pixels: 4194304
     request_timeout_seconds: 180.0
     transport_retries: 0
-  local:
+  local: &sdxl_h200
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -270,6 +271,9 @@ editor:
     mask_white_means_edit: true
     device: cuda
     dtype: bfloat16
+    allow_tf32: false
+    weights_variant: fp16
+    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
     source_min_side: 64
     source_max_side: 2048
     source_max_pixels: 4194304
@@ -356,7 +360,215 @@ editor:
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
       concurrency_evidence_path: ./runs/linux-h200-sdxl-requal/service-concurrency/sdxl-editor-service-concurrency.json
       concurrency_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  local_services:
+    sdxl: *sdxl_h200
+    flux2-klein:
+      backend: flux2_klein_native_mask
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
+      flux_global_edit:
+        guidance_scale: 1.0
+        inference_steps: 4
+        reference_hard_limit: 0
+        reference_soft_limit: 0
+        reference_overflow_mode: strict
+        max_total_reference_pixels: 1
+        mode: disabled
+        evidence_path: null
+        evidence_sha256: null
+      images_generations:
+        mode: disabled
+        geometry_multiple: 16
+        guidance_mode: distilled
+        min_seed: 0
+        size: 1024x1024
+        num_inference_steps: 4
+        true_cfg_scale: 1.0
+        negative_prompt: null
+        seed: 42
+        n: 1
+        output_format: png
+        precision: bfloat16
+        min_side: 64
+        max_side: 2048
+        max_pixels: 4194304
+        min_steps: 1
+        max_steps: 100
+        min_cfg: 1.0
+        max_cfg: 1.0
+        max_seed: 2147483647
+        max_n: 4
+        max_prompt_characters: 16384
+        max_prompt_tokens: 512
+        output_formats:
+        - png
+        - jpeg
+        - webp
+        encoding:
+          png_compress_level: 6
+          jpeg_quality: 95
+          jpeg_subsampling: 0
+          webp_quality: 95.0
+          webp_lossless: true
+          webp_method: 4
+        evidence_path: null
+        evidence_sha256: null
+      flux_prompt_contract:
+        max_tokens: 512
+        repository: black-forest-labs/FLUX.2-klein-4B
+        revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+        manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
+        files:
+          added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
+          chat_template.jinja: a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8
+          merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
+          special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
+          tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+          tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
+          vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
+        chat_template_revision: transformers-5.17.0-flux-chat-v1
+      flux_prompt_projections:
+      - flux_correction_compact_v1
+      - flux_reference_compact_v1
+      model_package_id: flux2-klein-4b-distilled-native-mask-gguf-v1
+      model_family: flux2
+      model_variant: flux2_klein_4b_distilled
+      model_task: native_mask_edit
+      model_package_layout: architecture_components
+      model_primary_format: gguf
+      model_quantization_profile: transformer-q4-k-m-text-encoder-q5-k-m
+      model_source_key_convention: bfl_flux2
+      model_package_support_status: implemented
+      deployment_mode: managed_local
+      external_protocol: null
+      images_edit:
+        mask_encoding: openai_alpha
+        extension_fields:
+        - seed
+        - strength
+      base_url: http://127.0.0.1:8101/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      artifact_repository: black-forest-labs/FLUX.2-klein-4B
+      artifact_revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+      artifact_manifest_path: ./configs/artifacts/flux2-klein-components-e7b7dc27f91deacad38e78976d1f2b499d76a294.json
+      model_snapshot_path: ./models/editors/flux2-klein-native-mask/components
+      transformer_artifact_repository: unsloth/FLUX.2-klein-4B-GGUF
+      transformer_artifact_revision: 0084d1df98e2e2137fe776d55170bc4792ec1d66
+      transformer_artifact_manifest_path: ./configs/artifacts/flux2-klein-transformer-q4-k-m-0084d1df98e2e2137fe776d55170bc4792ec1d66.json
+      transformer_gguf_path: ./models/editors/flux2-klein-native-mask/transformer/flux-2-klein-4b-Q4_K_M.gguf
+      text_encoder_artifact_repository: unsloth/Qwen3-4B-GGUF
+      text_encoder_artifact_revision: 22c9fc8a8c7700b76a1789366280a6a5a1ad1120
+      text_encoder_artifact_manifest_path: ./configs/artifacts/flux2-klein-text-encoder-q5-k-m-22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json
+      text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
+      weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
+      qwen_image: null
+      local_files_only: true
+      offline_only_startup: true
+      mask_white_means_edit: true
+      device: cuda
+      dtype: bfloat16
+      source_min_side: 64
+      source_max_side: 2048
+      source_max_pixels: 4194304
+      source_size_multiple: 16
+      reference_max_aspect_error: 0.02
+      inference_steps: 4
+      guidance_scale: 8.0
+      strength: 0.8
+      enable_model_cpu_offload: false
+      enable_vae_tiling: true
+      enable_vae_slicing: true
+      weellm_prefetch: false
+      weellm_cache_to_ram: false
+      weellm_vram_budget_gb: 64.0
+      weellm_vram_reserve_gb: 4.0
+      weellm_ram_budget_gb: 64.0
+      minimum_host_ram_gb: 64.0
+      minimum_device_vram_gb: 80.0
+      maximum_ram_fraction: 0.85
+      maximum_vram_fraction: 0.85
+      resource_probe_timeout_seconds: 5.0
+      max_image_bytes: 16777216
+      max_image_pixels: 16777216
+      max_request_body_bytes: 67108864
+      reference_evaluation_enabled: false
+      reference_hard_limit: 0
+      reference_soft_limit: 0
+      reference_overflow_mode: strict
+      max_total_reference_pixels: 1
+      max_pixels_per_reference: null
+      max_output_bytes: 16777216
+      max_prompt_characters: 16384
+      max_queue_depth: 16
+      max_batch_size: 4
+      max_concurrent_requests: 4
+      batch_window_milliseconds: 100
+      request_deadline_seconds: 600.0
+      worker_startup_timeout_seconds: 300.0
+      gpu_ids:
+      - 0
+      - 1
+      gpu_count: 2
+      max_gpu_workers: 2
+      max_cpu_workers: 1
+      worker_shutdown_seconds: 5.0
+      worker_kill_seconds: 5.0
+      worker_max_frame_bytes: 134217728
+      worker_cpu_threads: 8
+      resource_residency: unload_when_idle
+      idle_grace_seconds: 0
+      allow_warm_pool: false
+      gpu_sharing:
+        mode: host_lease
+        lease_directory: ./.tmp/gpu-leases
+        lease_timeout_seconds: 120.0
+        host_service_set: null
+      service:
+        service_id: flux2-klein-editor
+        bind_host: 127.0.0.1
+        port: 8101
+        allow_remote_bind: false
+        server_workers: 1
+        server_backlog: 256
+        keep_alive_timeout_seconds: 5
+        graceful_shutdown_seconds: 20
+        access_log_enabled: true
+        proxy_headers_enabled: false
+        inbound_api_key_file: null
+        tls:
+          mode: none
+          certificate_file: null
+          private_key_file: null
+          trusted_proxy_addresses: []
+        server_header_enabled: false
+        capability_evidence_path: ./runs/linux-h200-flux2/capability_evidence.json
+        capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+        concurrency_evidence_path: ./runs/linux-h200-flux2/concurrency_evidence.json
+        concurrency_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
   services:
+    flux2-klein:
+      protocol: project_editor_v1
+      backend: flux2_klein_native_mask
+      model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
+      base_url: http://127.0.0.1:8101/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: false
+      evaluation_only: true
+      reference_evaluation_enabled: false
+      http_evidence_path: ./runs/linux-h200-flux2/http/qualification.json
+      http_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+      http_qualification:
+        output_directory: ./runs/linux-h200-flux2/http
+        startup_timeout_seconds: 120.0
+        readiness_poll_milliseconds: 200
+        teardown_timeout_seconds: 30.0
+      resource_domain: gpu-0-1-flux2
     sdxl:
       protocol: project_editor_v1
       backend: sdxl_inpainting
@@ -464,6 +676,7 @@ knowledge:
     allow_download: false
     device_ids: [CUDA0]
     dtype: bfloat16
+    allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
     worker_count: 1
@@ -691,6 +904,7 @@ correction:
     sdxl-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -741,6 +955,11 @@ correction:
     retention_sweep_interval_seconds: 1.0
     expiry_safety_margin_seconds: 1.0
     use_lease_ttl_seconds: 300.0
+    multipass:
+      enabled: false
+      max_passes: 2
+      object_overflow_policy: refuse
+      pass_timeout_seconds: 60.0
     knowledge: null
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
@@ -748,6 +967,10 @@ vlm_diagnostic: null
 # The 60 s call and one repair fit this profile's 600 s planning stage. These are
 # configured limits, not measured H200 qualification or placement quality evidence.
 policy:
+  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
+  # Missing structural evidence completes unverified; these invariants have no threshold.
+  preservation_mode: semantic
+  allow_global_edit: true
   placement_approval: review_required
 placement_planning:
   enabled: true
@@ -821,6 +1044,9 @@ claude:
   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
   ledger:
     path: ./runs/claude-provider/call-ledger.sqlite3
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
     busy_timeout_ms: 5000
     max_successful_calls: 60
     max_api_errors: 20

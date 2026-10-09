@@ -44,6 +44,9 @@ OVERRIDES: dict[str, tuple[Any, Any]] = {
     "capability_snapshot_sha256": ("b" * 64, "bad"),
     "evidence_directory": ("./runs/claude-test-evidence", "./.tmp/evidence"),
     "ledger.path": ("./runs/other/ledger.sqlite3", "./.tmp/ledger.sqlite3"),
+    "ledger.sqlite_driver": ("stdlib", "unselected"),
+    "ledger.sqlite_minimum_version": ("3.50.7", "3.51"),
+    "ledger.sqlite_accepted_risk": ("CPU test accepts old SQLite", " "),
     "ledger.busy_timeout_ms": (1200, 0),
     "ledger.max_successful_calls": (40, 61),
     "ledger.max_api_errors": (12, 21),
@@ -153,6 +156,14 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
         }
     )
     assert leaves(profile()) == covered
+
+
+@pytest.mark.parametrize("key", ["sqlite_driver", "sqlite_minimum_version", "sqlite_accepted_risk"])
+def test_claude_ledger_missing_driver_policy_refuses(key: str) -> None:
+    raw = profile()
+    del raw["ledger"][key]
+    with pytest.raises(ValidationError, match="declare every setting"):
+        ClaudeSettings.model_validate(raw)
 
 
 @pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"])

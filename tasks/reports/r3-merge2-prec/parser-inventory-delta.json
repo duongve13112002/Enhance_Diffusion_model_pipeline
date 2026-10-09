@@ -1,0 +1,56 @@
+{
+  "added": [
+    {
+      "file": "config.py",
+      "function": "<module>",
+      "parser": "class-base:yaml.SafeLoader",
+      "ordinal": 1,
+      "call": "class UniqueKeySafeLoader(yaml.SafeLoader)",
+      "bounded": false
+    },
+    {
+      "file": "config.py",
+      "function": "construct_mapping",
+      "parser": "UNKNOWN-PARSER-CAPABILITY",
+      "ordinal": 1,
+      "call": "yaml.constructor.ConstructorError",
+      "bounded": false
+    },
+    {
+      "file": "config.py",
+      "function": "construct_mapping",
+      "parser": "UNKNOWN-PARSER-CAPABILITY",
+      "ordinal": 2,
+      "call": "yaml.constructor.ConstructorError",
+      "bounded": false
+    },
+    {
+      "file": "config.py",
+      "function": "construct_mapping",
+      "parser": "UNKNOWN-PARSER-CAPABILITY",
+      "ordinal": 3,
+      "call": "yaml.constructor.ConstructorError",
+      "bounded": false
+    },
+    {
+      "file": "config.py",
+      "function": "load_runtime_settings",
+      "parser": "yaml.load",
+      "ordinal": 1,
+      "call": "yaml.load(encoded.decode('utf-8'), Loader=UniqueKeySafeLoader)",
+      "bounded": false
+    }
+  ],
+  "removed": [
+    {
+      "file": "config.py",
+      "function": "load_runtime_settings",
+      "parser": "yaml.safe_load",
+      "ordinal": 1,
+      "call": "yaml.safe_load(encoded.decode('utf-8'))",
+      "bounded": false,
+      "class": "YAML-separate",
+      "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+    }
+  ]
+}

@@ -478,6 +478,10 @@ def images_edit_response(
         "data": [{"b64_json": base64.b64encode(candidate.data).decode("ascii")}],
         "output_format": "png",
     }
+    if result.provenance is not None and result.provenance.execution_precision is not None:
+        body["x_torch_execution_precision"] = result.provenance.execution_precision.model_dump(
+            mode="json"
+        )
     contract = request.capabilities.qwen_prompt_contract
     if contract is not None and contract.condition_size_policy != "runtime_default":
         if result.provenance is None or result.provenance.qwen_geometry is None:

@@ -1,0 +1,18 @@
+{
+  "README.md": {
+    "integration": "all nonblank parent lines retained",
+    "semantic": "all nonblank parent lines retained"
+  },
+  "docs/note/README.md": {
+    "integration": "all nonblank parent lines retained except N070 row semantically combined without duplicated facts",
+    "semantic": "all nonblank parent lines retained except N070 row semantically combined without duplicated facts"
+  },
+  "implementation-notes.md": {
+    "integration": "all nonblank parent lines retained",
+    "semantic": "all nonblank parent lines retained"
+  },
+  "tasks/LESSONS_LEARNED.md": {
+    "integration": "all nonblank parent lines retained",
+    "semantic": "all nonblank parent lines retained"
+  }
+}

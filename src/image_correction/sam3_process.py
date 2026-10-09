@@ -474,7 +474,12 @@ class Sam3ProcessAdapter:
                 if payload.get("kind") == "error":
                     check_envelope(payload, self._generation, "error", {"code"})
                     code = payload["code"]
-                    if code not in {"out_of_memory", "setup_required", "runtime_failed"}:
+                    if code not in {
+                        "out_of_memory",
+                        "setup_required",
+                        "runtime_failed",
+                        "unsupported_precision_baseline",
+                    }:
                         raise WorkerProtocolError("SAM 3 worker error code is invalid")
                     reason = code
                     raise Sam3AdapterError(code, "SAM 3 compute worker failed.")

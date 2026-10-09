@@ -11,6 +11,8 @@ in tasks/R3_INTEGRATION_TASK.md, Merge round 2. All profile pins bind both
 accepted changes; gate fixture pins remain at their original baseline.
 SQLite-P2 adds explicit selected-driver policies. All nine combined pins are
 computed and attributed against both archived parents in the same task section.
+Semantic-default and integration pins are recomputed from the merged settings;
+field-level attribution and unchanged gate BASE values: tasks/R3_STAGE_MERGE.md.
 """
 
 from __future__ import annotations
@@ -27,28 +29,28 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "89451288d8159339670b0a8cefcf21a658bb25c80731eed86ad71a191fcac489",
-    "configs/linux-h200.yaml": "f4dc9f617bc572275f7d114d7e2a956d86ac3e30a0c57478f36fbaf81bf28135",
+    "configs/dev.yaml": "ea1f5a8139d1d08c01169c245a1676695bba807cd98277135ee907d480809060",
+    "configs/linux-h200.yaml": "5ac457cce7728fc97951fbc3bee2d4b93d2b3ec3816e8f61e5f264787f2b7005",
     "configs/services/correction.example.yaml": (
-        "663bcfd9984a719a04ac241aed5ebb56a57a451fe244ca280a6b33b85e8d2152"
+        "310f25ed63bf25df339da1bea94c85a21b61286245c02a7dc225bc263dbd5c27"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "ca7ea287046b1ce15a739f9f737834572a50175abd183fb18790aaa1edbc2d54"
+        "25233b1d9bf4564bba4d6b621f25834c0594a181ae37a7a3ab47b7e8ae631dd3"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "6a0cd939e40b6cfef53d0156e093c63e6028ef244ef3c7458b0fc98266c34871"
+        "3d46a3de9d94da5f4f878bc296ae2972bfaea324098766018e8a24c5576262fe"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "70e19ba53bcdc819dd92ff39c5ffab76a92545916d4fd61fa0f5a41d2b531142"
+        "9c6a956f82027c60385a0e68178f7bc65ea34a24bb8947feec9358b798a76e96"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "c6975402d7289bad279397a757e16e1be572158744f578b7a01ddc7a3ac34506"
+        "27002a0536bb22e0697b2ccafa853a4f4efd7fbff4500d8153a327729bd2a2e3"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "3721753df54e8dc846ecd839929662258a3ae10856d5d96f62d543b499536fe5"
+        "7fb7575057b86eef99d50f4949d55f5d0108b01e3a1fe10999f22a4bcdcd74a1"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "041492e0a3d2d720d0e7e7e3e54eabaea41ffb6dd61af278591b09290b0861e3"
+        "c681b18d656f051a067af26ecb48fd834d5a62be48e6c1f9c93341319820ba03"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

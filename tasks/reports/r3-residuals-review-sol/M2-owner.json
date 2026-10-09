@@ -1,0 +1,25 @@
+{
+  "argv": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "-n",
+    "0",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-review-sol/copy/src",
+    "-o",
+    "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-review-sol/cache-M2-owner",
+    "--basetemp=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-residuals-review-sol\\base-M2-owner",
+    "tests/unit/test_a3_synthesized_placement.py::test_child_use_holds_parent_lease_against_job_ended_drain"
+  ],
+  "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-residuals-review-sol\\copy",
+  "source_root": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-review-sol/copy/src",
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe 3.12.10 6.0.3 9.1.1 25.0.1",
+  "exit_code": 1,
+  "elapsed_seconds": 26.734000000171363
+}

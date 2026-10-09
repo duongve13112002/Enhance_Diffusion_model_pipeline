@@ -11,11 +11,12 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from PIL import Image, ImageOps
 
 from .masking import encode_binary_mask, normalized_box_to_pixels, validate_mask_png
+from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
 from .sam3_contracts import (
     PixelBox,
     SamCandidate,
@@ -55,6 +56,7 @@ class Sam3AdapterConfig:
     device: str
     dtype: str
     attention_backend: str
+    allow_tf32: bool
     instance_threshold: float = 0.5
     mask_threshold: float = 0.5
     reuse_vision_features: bool = True
@@ -66,6 +68,8 @@ class Sam3AdapterConfig:
     max_response_bytes: int = 128 * 1024 * 1024
 
     def __post_init__(self) -> None:
+        if type(self.allow_tf32) is not bool:
+            raise ValueError("SAM allow_tf32 must be a strict boolean")
         snapshot = self.snapshot_path.resolve(strict=False)
         object.__setattr__(self, "snapshot_path", snapshot)
         if self.device != "cpu" and not self.device.startswith("cuda:"):
@@ -111,11 +115,18 @@ class TransformersSam3RuntimeLoader:
         self._torch_module = torch_module
 
     def __call__(self, config: Sam3AdapterConfig) -> tuple[Any, Any, Any]:
+        tf32_environment(config.allow_tf32)
         torch_module = self._torch_module
         processor_class = self._processor_class
         model_class = self._model_class
         if torch_module is None:
             import torch as torch_module
+        from .resources import TorchPrecisionError, require_owned_torch_precision
+
+        try:
+            require_owned_torch_precision(torch_module, config.allow_tf32)
+        except TorchPrecisionError as error:
+            raise Sam3AdapterError(error.code, str(error)) from error
         if processor_class is None or model_class is None:
             import transformers
 
@@ -127,6 +138,10 @@ class TransformersSam3RuntimeLoader:
 
             processor_class = processor_class or Sam3Processor
             model_class = model_class or Sam3Model
+        try:
+            validate_device_dtype(torch_module, config.device, config.dtype)
+        except RuntimeError as error:
+            raise Sam3AdapterError("unsupported_precision", str(error)) from error
         dtype = getattr(torch_module, config.dtype)
         common = {
             "local_files_only": True,
@@ -135,17 +150,18 @@ class TransformersSam3RuntimeLoader:
         }
         processor_factory: Any = processor_class
         model_factory: Any = model_class
-        processor = processor_factory.from_pretrained(config.snapshot_path, **common)
-        model = model_factory.from_pretrained(
-            config.snapshot_path,
-            **common,
-            use_safetensors=True,
-            dtype=dtype,
-            attn_implementation=config.attention_backend,
-        )
-        model.eval()
-        model.to(config.device)
-        return processor, model, torch_module
+        with torch_tf32_scope(torch_module, config.allow_tf32):
+            processor = processor_factory.from_pretrained(config.snapshot_path, **common)
+            model = model_factory.from_pretrained(
+                config.snapshot_path,
+                **common,
+                use_safetensors=True,
+                dtype=dtype,
+                attn_implementation=config.attention_backend,
+            )
+            model.eval()
+            model.to(config.device)
+            return processor, model, torch_module
 
 
 class Sam3Adapter:
@@ -190,6 +206,10 @@ class Sam3Adapter:
             except Sam3AdapterError:
                 raise
             except (MemoryError, RuntimeError) as error:
+                from .resources import TorchPrecisionError
+
+                if isinstance(error, TorchPrecisionError):
+                    raise Sam3AdapterError(error.code, str(error)) from error
                 if "out of memory" in str(error).casefold():
                     raise Sam3AdapterError(
                         "out_of_memory", "SAM 3 exhausted its configured device memory."
@@ -268,7 +288,14 @@ class Sam3Adapter:
             self.config.device,
             getattr(torch_module, self.config.dtype),
         )
-        with torch_module.inference_mode():
+        with (
+            torch_module.inference_mode(),
+            torch_tf32_scope(torch_module, self.config.allow_tf32) as tf32,
+        ):
+            from .resources import torch_precision_ownership
+
+            precision_owner = torch_precision_ownership(torch_module, self.config.allow_tf32)
+            precision_environment = tf32_environment(self.config.allow_tf32)
             flat_queries: list[SamQuery] = []
             image_indices: list[int] = []
             target_sizes: list[tuple[int, int]] = []
@@ -310,12 +337,15 @@ class Sam3Adapter:
                 "transformers_version": self.config.transformers_version,
                 "device": "cuda" if self.config.device.startswith("cuda:") else "cpu",
                 "dtype": self.config.dtype,
+                "tf32": tf32,
             }
         )
         responses = [
             SamResponse(
                 request_id=item.request.request_id,
                 image_id=item.request.image_id,
+                tf32_environment=cast(dict[str, Literal["0", "1"] | None], precision_environment),
+                precision_owner=precision_owner,
                 results=tuple(
                     SamQueryResult(query_id=query.query_id, status="resource_limited")
                     for query in item.request.queries
@@ -543,6 +573,7 @@ def sam3_adapter_config_from_settings(resolved: Any, *, worker_index: int = 0) -
         snapshot_path=resolved.component_paths["segmentation_snapshot"],
         device=device,
         dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
         attention_backend=settings.attention_backend,
         instance_threshold=settings.instance_threshold,
         mask_threshold=settings.mask_threshold,

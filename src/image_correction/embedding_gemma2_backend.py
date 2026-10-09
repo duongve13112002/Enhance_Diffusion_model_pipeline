@@ -65,6 +65,14 @@ from .resource_envelope import (
     discover_resource_inventory,
     validate_managed_cuda_environment,
 )
+from .resources import (
+    TorchPrecisionError,
+    require_owned_torch_precision,
+    tf32_environment,
+    torch_precision_ownership,
+    torch_tf32_scope,
+    validate_device_dtype,
+)
 
 # Runtime pins of requirements-embedding-gemma2.txt; 5.17.0 has no embedding_gemma2.
 EMBEDDINGGEMMA2_TRANSFORMERS_VERSION: Final = "5.19.0"
@@ -177,6 +185,7 @@ class TransformersEmbeddingGemma2BackendFactory:
         failure: EmbeddingGemma2BackendError | None = None
         try:
             selection = _parse_device(device_id)
+            tf32_environment(settings.allow_tf32)
             snapshot = self._artifact_verifier(settings)
             prompts = self._prompt_loader(settings)
             pooling = self._pooling_loader(settings)
@@ -205,46 +214,47 @@ class TransformersEmbeddingGemma2BackendFactory:
             config_overrides: dict[str, object] = {"audio_config": None}
             if not images_enabled:
                 config_overrides["vision_config"] = None
-            config = libraries.auto_config.from_pretrained(
-                str(snapshot),
-                cache_dir=str(settings.cache_path),
-                local_files_only=True,
-                trust_remote_code=False,
-                **config_overrides,
-            )
-            _validate_config(config, images_enabled=images_enabled)
-            processor = libraries.auto_processor.from_pretrained(
-                str(snapshot),
-                cache_dir=str(settings.cache_path),
-                local_files_only=True,
-                trust_remote_code=False,
-            )
-            if type(processor).__name__ != _PROCESSOR_CLASS:
-                raise EmbeddingGemma2BackendError(
-                    "managed_embedding_runtime_incompatible",
-                    "Managed embedding processor class is not the approved processor.",
+            with torch_tf32_scope(libraries.torch, settings.allow_tf32):
+                config = libraries.auto_config.from_pretrained(
+                    str(snapshot),
+                    cache_dir=str(settings.cache_path),
+                    local_files_only=True,
+                    trust_remote_code=False,
+                    **config_overrides,
                 )
-            model = libraries.auto_model.from_pretrained(
-                str(snapshot),
-                config=config,
-                attn_implementation=settings.attention_implementation,
-                cache_dir=str(settings.cache_path),
-                device_map=selection.torch_device,
-                dtype=torch_dtype,
-                local_files_only=True,
-                low_cpu_mem_usage=True,
-                max_memory=_max_memory(settings, selection),
-                offload_folder=str(settings.temp_path),
-                trust_remote_code=False,
-                use_safetensors=True,
-            )
-            evaluator = getattr(model, "eval", None)
-            if not callable(evaluator) or evaluator() is not model:
-                raise EmbeddingGemma2BackendError(
-                    "managed_embedding_runtime_incompatible",
-                    "Managed embedding model does not expose the required evaluation mode.",
+                _validate_config(config, images_enabled=images_enabled)
+                processor = libraries.auto_processor.from_pretrained(
+                    str(snapshot),
+                    cache_dir=str(settings.cache_path),
+                    local_files_only=True,
+                    trust_remote_code=False,
                 )
-            forward_parameters = _validate_model(model, images_enabled=images_enabled)
+                if type(processor).__name__ != _PROCESSOR_CLASS:
+                    raise EmbeddingGemma2BackendError(
+                        "managed_embedding_runtime_incompatible",
+                        "Managed embedding processor class is not the approved processor.",
+                    )
+                model = libraries.auto_model.from_pretrained(
+                    str(snapshot),
+                    config=config,
+                    attn_implementation=settings.attention_implementation,
+                    cache_dir=str(settings.cache_path),
+                    device_map=selection.torch_device,
+                    dtype=torch_dtype,
+                    local_files_only=True,
+                    low_cpu_mem_usage=True,
+                    max_memory=_max_memory(settings, selection),
+                    offload_folder=str(settings.temp_path),
+                    trust_remote_code=False,
+                    use_safetensors=True,
+                )
+                evaluator = getattr(model, "eval", None)
+                if not callable(evaluator) or evaluator() is not model:
+                    raise EmbeddingGemma2BackendError(
+                        "managed_embedding_runtime_incompatible",
+                        "Managed embedding model does not expose the required evaluation mode.",
+                    )
+                forward_parameters = _validate_model(model, images_enabled=images_enabled)
             backend = EmbeddingGemma2Backend(
                 settings=settings,
                 device=selection,
@@ -257,6 +267,8 @@ class TransformersEmbeddingGemma2BackendFactory:
                 host_memory_releaser=self._host_memory_releaser,
             )
             ownership_transferred = True
+        except TorchPrecisionError as error:
+            failure = EmbeddingGemma2BackendError(error.code, str(error))
         except EmbeddingGemma2BackendError as error:
             failure = EmbeddingGemma2BackendError(error.code, str(error))
         except QwenEmbeddingBackendError as error:
@@ -362,75 +374,88 @@ class EmbeddingGemma2Backend:
         inputs: tuple[object, ...],
         role: ManagedEmbeddingRole,
     ) -> ManagedEmbeddingBackendResult:
-        model = self._model
-        processor = self._processor
-        if self._closed or model is None or processor is None:
-            raise EmbeddingGemma2BackendError(
-                "managed_embedding_backend_closed",
-                "Managed embedding backend is closed.",
-            )
-        torch = self._libraries.torch
-        try:
-            if role == "image":
-                # One image per sample (max_images_per_input is 1); with text=None the
-                # processor builds each sample's placeholder text, and images take no
-                # prompt prefix (N060 section 7).
-                encoded = cast(Any, processor)(
-                    images=[[cast(EmbeddingImage, item).pixels] for item in inputs],
-                    max_soft_tokens=self._settings.image_max_soft_tokens,
-                    return_tensors="pt",
+        with torch_tf32_scope(self._libraries.torch, self._settings.allow_tf32) as tf32:
+            model = self._model
+            processor = self._processor
+            if self._closed or model is None or processor is None:
+                raise EmbeddingGemma2BackendError(
+                    "managed_embedding_backend_closed",
+                    "Managed embedding backend is closed.",
                 )
-                required = _IMAGE_KEYS
-            else:
-                prompt = self._prompts.query if role == "query" else self._prompts.document
-                encoded = cast(Any, processor)(
-                    text=[prompt + cast(str, item) for item in inputs],
-                    max_length=self._settings.max_length_tokens,
-                    padding=True,
-                    return_tensors="pt",
-                    truncation=True,
+            torch = self._libraries.torch
+            try:
+                if role == "image":
+                    # One image per sample (max_images_per_input is 1); with text=None the
+                    # processor builds each sample's placeholder text, and images take no
+                    # prompt prefix (N060 section 7).
+                    encoded = cast(Any, processor)(
+                        images=[[cast(EmbeddingImage, item).pixels] for item in inputs],
+                        max_soft_tokens=self._settings.image_max_soft_tokens,
+                        return_tensors="pt",
+                    )
+                    required = _IMAGE_KEYS
+                else:
+                    prompt = self._prompts.query if role == "query" else self._prompts.document
+                    encoded = cast(Any, processor)(
+                        text=[prompt + cast(str, item) for item in inputs],
+                        max_length=self._settings.max_length_tokens,
+                        padding=True,
+                        return_tensors="pt",
+                        truncation=True,
+                    )
+                    required = _TEXT_KEYS
+                batch = _forward_batch(
+                    encoded,
+                    unused=tuple(getattr(processor, "unused_input_names", ())),
+                    allowed=self._forward_parameters,
+                    required=required,
                 )
-                required = _TEXT_KEYS
-            batch = _forward_batch(
-                encoded,
-                unused=tuple(getattr(processor, "unused_input_names", ())),
-                allowed=self._forward_parameters,
-                required=required,
-            )
-            moved = {
-                name: (
-                    value.to(device=self._device.torch_device, dtype=self._torch_dtype)
-                    if name in _FLOATING_KEYS
-                    else value.to(device=self._device.torch_device)
+                moved = {
+                    name: (
+                        value.to(device=self._device.torch_device, dtype=self._torch_dtype)
+                        if name in _FLOATING_KEYS
+                        else value.to(device=self._device.torch_device)
+                    )
+                    for name, value in batch.items()
+                }
+                attention_mask = moved["attention_mask"]
+                token_counts = tuple(
+                    int(value)
+                    for value in attention_mask.detach().to(device="cpu").sum(dim=1).tolist()
                 )
-                for name, value in batch.items()
-            }
-            attention_mask = moved["attention_mask"]
-            token_counts = tuple(
-                int(value) for value in attention_mask.detach().to(device="cpu").sum(dim=1).tolist()
+                with torch.inference_mode():
+                    outputs = cast(Any, model)(**moved)
+                pooled = masked_mean_pool(outputs.last_hidden_state, attention_mask, torch)
+                normalized = slice_and_normalize(pooled, self._settings.dimensions, torch)
+                rows = normalized.detach().to(device="cpu", dtype=torch.float32).tolist()
+                vectors = tuple(tuple(float(value) for value in row) for row in rows)
+            except EmbeddingGemma2BackendError:
+                raise
+            except Exception:
+                raise EmbeddingGemma2BackendError(
+                    "managed_embedding_inference_failed",
+                    "Managed embedding inference failed.",
+                ) from None
+            validate_unit_vectors(vectors, len(inputs), self._settings.dimensions)
+            if len(token_counts) != len(inputs) or any(
+                not 1 <= value <= self._settings.max_length_tokens for value in token_counts
+            ):
+                raise EmbeddingGemma2BackendError(
+                    "managed_embedding_output_invalid",
+                    "Managed embedding tokenizer usage is invalid.",
+                )
+            return ManagedEmbeddingBackendResult(
+                vectors=vectors,
+                token_counts=token_counts,
+                execution_precision={
+                    "compute_dtype": self._settings.dtype,
+                    "tf32": dict(tf32),
+                    "precision_owner": torch_precision_ownership(
+                        self._libraries.torch, self._settings.allow_tf32
+                    ),
+                    "tf32_environment": tf32_environment(self._settings.allow_tf32),
+                },
             )
-            with torch.inference_mode():
-                outputs = cast(Any, model)(**moved)
-            pooled = masked_mean_pool(outputs.last_hidden_state, attention_mask, torch)
-            normalized = slice_and_normalize(pooled, self._settings.dimensions, torch)
-            rows = normalized.detach().to(device="cpu", dtype=torch.float32).tolist()
-            vectors = tuple(tuple(float(value) for value in row) for row in rows)
-        except EmbeddingGemma2BackendError:
-            raise
-        except Exception:
-            raise EmbeddingGemma2BackendError(
-                "managed_embedding_inference_failed",
-                "Managed embedding inference failed.",
-            ) from None
-        validate_unit_vectors(vectors, len(inputs), self._settings.dimensions)
-        if len(token_counts) != len(inputs) or any(
-            not 1 <= value <= self._settings.max_length_tokens for value in token_counts
-        ):
-            raise EmbeddingGemma2BackendError(
-                "managed_embedding_output_invalid",
-                "Managed embedding tokenizer usage is invalid.",
-            )
-        return ManagedEmbeddingBackendResult(vectors=vectors, token_counts=token_counts)
 
     async def aclose(self) -> None:
         if self._closed:
@@ -684,6 +709,7 @@ def _release_runtime_allocations(
 def _load_optional_libraries() -> EmbeddingGemma2Libraries:
     try:
         torch = importlib.import_module("torch")
+        require_owned_torch_precision(torch)
         transformers = importlib.import_module("transformers")
         transformers_version = transformers.__version__
         torch_version = torch.__version__
@@ -763,6 +789,13 @@ def _validate_libraries(
             "managed_embedding_device_unavailable",
             "Managed embedding CUDA device is unavailable in the selected runtime.",
         )
+
+    try:
+        validate_device_dtype(libraries.torch, selection.torch_device, settings.dtype)
+    except RuntimeError as error:
+        raise EmbeddingGemma2BackendError(
+            "managed_embedding_dtype_unsupported", str(error)
+        ) from error
 
 
 def _admit_resources(

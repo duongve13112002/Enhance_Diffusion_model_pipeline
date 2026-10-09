@@ -151,12 +151,23 @@ def test_disabled_generation_cannot_relax_edit_precision(project_tmp: Path) -> N
         "qwen-image"
     ]
     local["dtype"] = "float32"
+    assert LocalEditorSettings.model_validate(local).dtype == "float32"
+    assert (
+        qwen_config(
+            project_tmp,
+            dtype="float32",
+            generation_settings_json=settings(mode="disabled").model_dump_json(),
+        ).dtype
+        == "float32"
+    )
+    # PREC explicitly qualifies the F32 source path; generation cannot admit F16.
+    local["dtype"] = "float16"
     with pytest.raises(ValueError, match="dtype"):
         LocalEditorSettings.model_validate(local)
     with pytest.raises(ValueError):
         qwen_config(
             project_tmp,
-            dtype="float32",
+            dtype="float16",
             generation_settings_json=settings(mode="disabled").model_dump_json(),
         )
 

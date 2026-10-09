@@ -1,0 +1,424 @@
+[
+  {
+    "profile": "configs/dev.yaml",
+    "new": "2a78a4351dd76d4a2c2c6c948c8bf1ace52ab1d795750f91d7aa7fdeceac8fc6",
+    "integration": "f205260bc239b44dd7542cb7742b4a0d8e38121bd0c75494999f0eea7736a232",
+    "integration_to_merged": {
+      "correction.technical_verification.flux2-klein-images-edit.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      },
+      "correction.technical_verification.qwen-image-images-edit.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      },
+      "correction.technical_verification.sdxl-images-edit.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      },
+      "policy.allow_global_edit": {
+        "old": false,
+        "new": true
+      },
+      "policy.preservation_mode": {
+        "old": "pixel_exact",
+        "new": "semantic"
+      }
+    },
+    "semantic": "0bbde077bb9f1f9b4322ab2f30a64c3185ee0143510af53586dd615b4ecd93fc",
+    "semantic_to_merged": {
+      "claude.ledger.sqlite_accepted_risk": {
+        "old": "<absent>",
+        "new": null
+      },
+      "claude.ledger.sqlite_driver": {
+        "old": "<absent>",
+        "new": "pysqlite3"
+      },
+      "claude.ledger.sqlite_minimum_version": {
+        "old": "<absent>",
+        "new": "3.51.3"
+      },
+      "editor.local.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+      },
+      "editor.local.weights_variant": {
+        "old": "<absent>",
+        "new": "fp16"
+      },
+      "editor.local_services.flux2-klein.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local_services.flux2-klein.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.flux2-klein.weights_variant": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.qwen-image-2048.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local_services.qwen-image-2048.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.qwen-image-2048.weights_variant": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.qwen-image.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local_services.qwen-image.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.qwen-image.weights_variant": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.sdxl.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local_services.sdxl.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+      },
+      "editor.local_services.sdxl.weights_variant": {
+        "old": "<absent>",
+        "new": "fp16"
+      },
+      "knowledge.embedding.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "segmentation.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      }
+    }
+  },
+  {
+    "profile": "configs/linux-h200.yaml",
+    "new": "3355f42450706756d2a3437d03d4478935f99ec284879cd16b0efb038fec7c5f",
+    "integration": "6e111fe0f0d3d7f75c523730cea7a31f04734b6b60f8bf10d335a9cf50d6edf6",
+    "integration_to_merged": {
+      "correction.technical_verification.sdxl-images-edit.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      },
+      "policy.allow_global_edit": {
+        "old": false,
+        "new": true
+      },
+      "policy.preservation_mode": {
+        "old": "pixel_exact",
+        "new": "semantic"
+      }
+    },
+    "semantic": "49678ab2a1335ca5945ebdb36e6b6f3d7cd000a2d42af7c44d4c657c298fc1c5",
+    "semantic_to_merged": {
+      "claude.ledger.sqlite_accepted_risk": {
+        "old": "<absent>",
+        "new": null
+      },
+      "claude.ledger.sqlite_driver": {
+        "old": "<absent>",
+        "new": "pysqlite3"
+      },
+      "claude.ledger.sqlite_minimum_version": {
+        "old": "<absent>",
+        "new": "3.51.3"
+      },
+      "editor.local.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+      },
+      "editor.local.weights_variant": {
+        "old": "<absent>",
+        "new": "fp16"
+      },
+      "knowledge.embedding.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "segmentation.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      }
+    }
+  },
+  {
+    "profile": "configs/services/correction.example.yaml",
+    "new": "310f25ed63bf25df339da1bea94c85a21b61286245c02a7dc225bc263dbd5c27",
+    "integration": "0d187d9bfe26c2a6465f3b2cb24d1ecb5af6e53eeb7e0557fd100c5facdd2ed0",
+    "integration_to_merged": {
+      "correction.technical_verification.editor-images-edit.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      },
+      "policy.preservation_mode": {
+        "old": "pixel_exact",
+        "new": "semantic"
+      }
+    },
+    "semantic": "0a681d3e9ea05bdbebcf668d208003b606ba28948e28d8f6b26b5029c0635add",
+    "semantic_to_merged": {
+      "segmentation.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      }
+    }
+  },
+  {
+    "profile": "configs/external-vllm-omni-flux2-klein-9b.example.yaml",
+    "new": "25233b1d9bf4564bba4d6b621f25834c0594a181ae37a7a3ab47b7e8ae631dd3",
+    "integration": "6c3708d9d6bf92ceaf2874ef39a9a71a86d6e56f67990616bc35435442618497",
+    "integration_to_merged": {
+      "correction.technical_verification.vllm-omni-flux2-klein-9b.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      }
+    },
+    "semantic": "711b5842654c71f65ce56c2782c153edd82727a7d4ceee474dbe8e05ad4fdacb",
+    "semantic_to_merged": {
+      "knowledge.embedding.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "segmentation.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      }
+    }
+  },
+  {
+    "profile": "configs/external-vllm-omni-flux2-klein.example.yaml",
+    "new": "3d46a3de9d94da5f4f878bc296ae2972bfaea324098766018e8a24c5576262fe",
+    "integration": "3e8a091833e10bb328f035c6ff4d51f412ec229be387b5c2e514523089a7c853",
+    "integration_to_merged": {
+      "correction.technical_verification.vllm-omni-flux2-klein.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      }
+    },
+    "semantic": "7063bc8d2bb7ce2a11b3ee9715cc3acca3f082b493df06515e24f22df3e06269",
+    "semantic_to_merged": {
+      "knowledge.embedding.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "segmentation.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      }
+    }
+  },
+  {
+    "profile": "configs/r1-c06-three-route-evaluation.example.yaml",
+    "new": "6357c1ccbcf16ec936ab27e8d12a33915f4e3ea601f147f8b84341ab0d5aa6a7",
+    "integration": "801cb931f0c817557cf438f9b2e12117401b504e06e5a36c9488ad22b21f3240",
+    "integration_to_merged": {
+      "correction.technical_verification.flux2-klein.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      },
+      "correction.technical_verification.gemini-c06.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      },
+      "correction.technical_verification.sdxl.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      }
+    },
+    "semantic": "b3515dc543e53afca8bc0bad129619fd7606820bc632846579e95acc66de3e5a",
+    "semantic_to_merged": {
+      "editor.local.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+      },
+      "editor.local.weights_variant": {
+        "old": "<absent>",
+        "new": "fp16"
+      },
+      "editor.local_services.flux2-klein.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local_services.flux2-klein.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.flux2-klein.weights_variant": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.sdxl.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local_services.sdxl.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+      },
+      "editor.local_services.sdxl.weights_variant": {
+        "old": "<absent>",
+        "new": "fp16"
+      },
+      "knowledge.embedding.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "segmentation.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      }
+    }
+  },
+  {
+    "profile": "configs/r1-gemini-planner-e2e.example.yaml",
+    "new": "27002a0536bb22e0697b2ccafa853a4f4efd7fbff4500d8153a327729bd2a2e3",
+    "integration": "cb8998f6e35dd79c2a9249b01621ede0f0a8913012478a5e9a2788b3ca191df2",
+    "integration_to_merged": {
+      "correction.technical_verification.sdxl.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      }
+    },
+    "semantic": "730494d3533d41003b8ab8dff6f5a983b9c71b6295ad2dc44236cc7aa6bef29c",
+    "semantic_to_merged": {
+      "editor.local.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+      },
+      "editor.local.weights_variant": {
+        "old": "<absent>",
+        "new": "fp16"
+      },
+      "knowledge.embedding.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "segmentation.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      }
+    }
+  },
+  {
+    "profile": "configs/r1-private-flux-evaluation.example.yaml",
+    "new": "2749f51bb5e440b300358031fb61a458b3b714ab8238d8904174e77b64ab0943",
+    "integration": "4ff4f3640f15962a0335b5ac79417c6ded287117b0c75a809a07a248173d8cba",
+    "integration_to_merged": {
+      "correction.technical_verification.flux2-klein-images-edit.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      }
+    },
+    "semantic": "36bf8b2ba53ee405cfa5d5081eee371a6eee2df09a171cdca6c26c092eb99324",
+    "semantic_to_merged": {
+      "editor.local.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+      },
+      "editor.local.weights_variant": {
+        "old": "<absent>",
+        "new": "fp16"
+      },
+      "editor.local_services.flux2-klein.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local_services.flux2-klein.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.flux2-klein.weights_variant": {
+        "old": "<absent>",
+        "new": null
+      },
+      "editor.local_services.sdxl.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local_services.sdxl.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+      },
+      "editor.local_services.sdxl.weights_variant": {
+        "old": "<absent>",
+        "new": "fp16"
+      },
+      "knowledge.embedding.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "segmentation.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      }
+    }
+  },
+  {
+    "profile": "configs/r1-white-mug-e2e.example.yaml",
+    "new": "c681b18d656f051a067af26ecb48fd834d5a62be48e6c1f9c93341319820ba03",
+    "integration": "1270d5f690d94ec0cbb922dd95661bb810853090d1dacd69cec4ca289e4db1ad",
+    "integration_to_merged": {
+      "correction.technical_verification.sdxl.outside_support_mode": {
+        "old": "<absent>",
+        "new": "off"
+      }
+    },
+    "semantic": "c4266882b601c21987eab7d43494ac0493263f57aa92ff192c36de3c09850a77",
+    "semantic_to_merged": {
+      "editor.local.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "editor.local.artifact_manifest_sha256": {
+        "old": "<absent>",
+        "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+      },
+      "editor.local.weights_variant": {
+        "old": "<absent>",
+        "new": "fp16"
+      },
+      "knowledge.embedding.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      },
+      "segmentation.allow_tf32": {
+        "old": "<absent>",
+        "new": false
+      }
+    }
+  }
+]

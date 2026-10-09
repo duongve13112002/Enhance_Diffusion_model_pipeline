@@ -1,0 +1,31 @@
+{
+  "argv": [
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe",
+    "-B",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/pm-scripts/test_slot.py",
+    "--",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-n",
+    "2",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/src",
+    "--basetemp",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/stage-fix/pytest-delta",
+    "tests/unit/test_flux2_generation_a2.py",
+    "tests/unit/test_editor_safetensors.py",
+    "tests/unit/test_r3_stage_fix.py",
+    "tests/unit/test_r3_precision_a2_fix1.py::test_unowned_safetensors_loader_refuses_before_meta_model_preflight"
+  ],
+  "pythonpath": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/src",
+  "exit_code": 0,
+  "seconds": 210.16
+}

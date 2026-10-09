@@ -88,6 +88,7 @@ knowledge:
     device_ids:
     - CUDA3
     dtype: float16
+    allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
     worker_count: 1

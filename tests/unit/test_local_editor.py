@@ -52,6 +52,24 @@ from image_correction.local_editor import (
     _request_seed,
     sdxl_native_prompt,
 )
+from tests.support.precision import precision_backends
+
+
+@pytest.fixture(autouse=True)
+def injected_snapshot_verifier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Loader doubles exercise compute only; real manifest tests live in test_r3_precision."""
+    from image_correction import editor_artifacts
+
+    monkeypatch.setattr(
+        editor_artifacts,
+        "verify_sdxl_inpaint_snapshot",
+        lambda _paths, *, snapshot_path, **_kwargs: snapshot_path,
+    )
+
+
+def fake_precision_backends() -> SimpleNamespace:
+    """Labelled Torch global-state double for CPU loader/inference tests."""
+    return precision_backends()
 
 
 def png(width: int = 8, height: int = 6, *, color: int | tuple[int, int, int] = 255) -> bytes:
@@ -223,6 +241,14 @@ def backend_config(root: Path, **updates: object) -> SdxlBackendConfig:
     values = {
         "project_root": root,
         "snapshot_path": snapshot,
+        "allow_tf32": False,
+        "weights_variant": "fp16",
+        "artifact_manifest_path": (
+            "./configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json"
+        ),
+        "artifact_manifest_sha256": (
+            "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        ),
         "device": "cuda",
         "dtype": "float16",
         "gpu_id": 0,
@@ -324,6 +350,7 @@ def test_sdxl_uses_exact_loader_options_and_one_real_list_batch(project_tmp: Pat
         return pipeline
 
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         float16="torch.float16",
         Generator=Generator,
         cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
@@ -383,6 +410,7 @@ def test_sdxl_source_size_preserves_landscape_and_portrait_geometry(
             return SimpleNamespace(images=[Image.new("RGB", (width, height), (4, 5, 6))])
 
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
         cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
@@ -486,6 +514,7 @@ def test_sdxl_rejects_decoded_mask_geometry_and_reports_oom(project_tmp: Path) -
             raise MemoryError("out of memory")
 
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
         cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
@@ -562,6 +591,7 @@ def test_sdxl_rejects_a_prompt_the_text_encoder_would_truncate(project_tmp: Path
             raise AssertionError("inference must not run with a truncated prompt")
 
     torch = SimpleNamespace(
+        backends=fake_precision_backends(),
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
         cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),

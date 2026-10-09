@@ -878,6 +878,26 @@ identity. Do not infer production authority from a locally constructed plan toke
 
 ## Merge round 2
 
+### PREC resolution brief (PM-started merge, 2026-10-09)
+
+- **Task name / role:** PREC integration; integration developer, Codex Sol, high effort as assigned. No additional skill or delegation.
+- **Objective:** union seven conflicts, audit already-merged entrypoints for owned precision before backend construction, run scoped CPU checks, attribute profile pins. PM owns Git metadata and publication.
+- **Current status:** IMPLEMENTING. Parent `1173d30`; actual incoming `6eb90e6` is the review-only successor of accepted runtime tip `a5bcf92` (`git log a5bcf92..MERGE_HEAD`).
+- **What was already done:** accepted A2 task and Claude follow-up read; conflict inventory and generation worker call path inspected. Earlier GEN/SAM/SQLite/E2E work is committed by PM.
+- **Scope / output:** conflicted documentation/config/local/Qwen modules; added generation worker startup and precision regressions if needed; audit/report under this section and `tasks/reports/r3-merge2-prec/`.
+- **Acceptance / constraints:** preserve GEN policy bounds, explicit float32 PREC support, process ownership and exact restoration; immutable gate fixtures; no evidence rewrite, installs, live work, Git writes or PM-owned file edits. Direct sequential pytest under the Codex slot-limiter exception, at most two workers.
+- **What must not be repeated:** earlier full selections/mutants without changed coverage; guard-doubled native acceptance; R1 Claude ledger chokepoint and R2 reviewed-authorization fixture repair (separately assigned after DINO).
+
+**Research required before code:** reuse accepted PREC research; no new external API. Verify merged project-owned startup paths and bounded policy parsers from source.
+
+**Configuration impact (before runtime edits):** retain PREC's explicit `segmentation.allow_tf32`, `editor.local{,_services.*}.allow_tf32`, managed embedding `allow_tf32`, SDXL `weights_variant`/manifest SHA-256 and supported dtype declarations. Generation workers use their existing validated backend `allow_tf32`, no new setting/default/entrypoint vocabulary. Combine GEN enabled-generation policy parsing with PREC float32 edit support; preserve depth 64 and configuration byte ceiling. Other provider/model/path/device/resource/inference/deadline settings remain selected by their merged profiles. Record every profile leaf differing from either parent and a validating test in the generated configuration audit.
+
+| Research question | Source / version | Read | Finding | Evidence class |
+|---|---|---|---|---|
+| Owned startup and precise restoration | `tasks/R3_PREC_A2_TASK.md`, `tasks/R3_PREC_A2_FOLLOWUP_REVIEW_CLAUDE.md`, incoming `resources.py` | raw | One policy per process; owned conv/rnn baseline precedes backend creation; operation scopes only write CUDA matmul and restore exact state; true overlap/topology refused | source-verified; reused installed Torch 2.14 research |
+| GEN startup ordering | `editor_worker.py::_run_text_generation`, `qwen21_editor.py::generate_batch` | raw | Generation dispatch returns before PREC Edit startup and its pipeline call lacks the operation scope; repair both using existing ownership/scope APIs | source-verified |
+| HTTP smoke and labels | `scripts/qwen21_generation_smoke.py`, `scripts/claude_vlm_smoke.py`, `scripts/r3_e2e/generate_label_page.py` | raw | HTTP SDK/client and static label-page work require caller/import-closure audit before N/A classification | source-verified; final sweep below |
+
 ### SQLite-P2 resolution session (PM update 2, 2026-10-09)
 
 Task-template brief: integration developer; assigned Codex Sol/high effort; resolve the six PM-started conflicts only, bound/classify the nine GEN parser sites, correct SQLite F2/N3 claims, repair Claude child source identity, run focused CPU checks plus source mypy, leave all Git writes to PM. Parent `e497e86c00d1005aaa225d4d8c62d104b291c0b1`, incoming `32d68ad6d23777418a8caa51c10b597e0b9a7db1`. GEN resolution is PM commit `b5fc9ff`; SAM is PM commit `e497e86`. No delegation or external research needed; existing accepted parser/lifecycle contracts and source are authoritative.
@@ -1143,3 +1163,244 @@ F2/N3 resolved in their owning files; not a remaining residual. Current source c
 - **What must not be repeated:** passing same-byte checks/old mutants/full suite; duplicate incoming export; protected fixture or gate re-pin without attributed authority; driver/parser allowance widening; PM Git/live-file writes from this sandbox; real credentials/network/GPU/model calls or unavailable-worktree-venv workarounds.
 
 Owned scratch cleanup reclaimed **583,705,526 bytes**, removing 24,775 files and 6,217 directories; the owned root is absent. Containment and no-link/reparse preflight passed before deletion. [Cleanup](reports/r3-merge2-sqlite/cleanup.json). No detached server/process started; all test workers and intentionally faulted children finished before cleanup. Only small cited reports/scripts remain.
+
+### PREC completion report (PM-started merge, 2026-10-09)
+
+**Result:** seven conflict files resolved in the working tree; **NOT READY for an all-green integration verdict**. Latest result per unique node: **2,424 passed, 15 skipped, 18 failed** (16 missing-worktree-venv failures, retained R1, closed YAML inventory). No final errors, crashes or hangs. Two copied-source mutants killed. PM owns staging/commit; the index still correctly records the seven unmerged paths until PM stages them.
+
+**Conflicts:** additive union in `configs/README.md`, `docs/note/README.md`, `implementation-notes.md`, `tasks/LESSONS_LEARNED.md`; preserve local-editor automatic-reference import; take PREC F32/BF16 dtype policy in `config.py` and backend validation, keep both independent Claude/generation after validators; Qwen constructor keeps depth-64/262,144-byte generation-policy bounds, loader combines selected-device generation context with the PREC Torch scope and keeps component checks inside it. No marker remains.
+
+**Merge repairs:** generation worker owns `config.backend.allow_tf32` before Torch/backend creation; generation pipeline executes inside the restoring scope. Safetensors refuses insufficient RAM/VRAM before Torch import, while keeping the ownership gate before model loading. Claude example declares required `segmentation.allow_tf32: false`. Generation tests now assert accepted PREC F32 and retain unsupported-F16 refusals. Claude-required verification is explicit in the SAM child fixture; the automatic-reference double declares false precision. Qwen qualification doubles own their selected fake Torch, preserve both reference subclasses and protect the fixture ownership registry during concurrent admission; procfs monkeypatch restores before fixture cleanup. These are labelled CPU/contract doubles, not live qualification.
+
+**Entrypoint sweep:** [file:line/status inventory](reports/r3-merge2-prec/entrypoint-sweep.md). Added generation compute is fixed; selected editor listener, Qwen/SDXL/FLUX qualification parents and managed embedding/curator startup already own before adapters. Claude, generation HTTP smoke/client, SQLite/llama.cpp orchestration and label scripts have no in-process Torch compute (imports/callers inspected). Eight native nodes were selected with the real guard, no location or ownership double added; all eight skipped because canonical `.venv` and worktree source roots differ.
+
+#### Pin reconciliation
+
+Read-only archives: parent `1173d30a7f61446e7870881e5a9afa369f92bb78`, incoming `6eb90e659cef0b56dab56a13f837e366af2683a3`; incoming runtime equals `a5bcf92` (`git diff --quiet a5bcf92 MERGE_HEAD -- src configs tests`: exit 0). Candidate is an explicitly uncommitted overlay of the two archived trees, with isolated source-root imports asserted in each child. All nine parent pins reproduce. Incoming has no golden test module; its values are computed digests, not reproduced pins. Every parent-to-candidate identity change is a PREC `allow_tf32`, SDXL `weights_variant` or selected manifest-SHA field; exact per-field old/new values and both-parent deltas: [attribution](reports/r3-merge2-prec/pin-attribution.json).
+
+Command for each pin: canonical Python `-s -B -X faulthandler tasks/reports/r3-merge2-prec/evidence.py`, which executes `git archive --format=zip --output=<task>/<parent|incoming>.zip <ref> src configs`, copies candidate tracked source/config bytes, then invokes an isolated `child <tree> <identity.json>` and calls `runtime_config_sha256(load_runtime_settings(profile, tree))`. [Exact archive/child argv](reports/r3-merge2-prec/commands.json), [origins](reports/r3-merge2-prec/origins.json), [265-file final freeze](reports/r3-merge2-prec/candidate-files.json). PM must verify the committed result by archive after committing; no committed-merge-result claim is made here.
+
+| Profile | Old parent pin | New combined pin | Cause / command |
+|---|---|---|---|
+| configs/dev.yaml | `89451288d8159339670b0a8cefcf21a658bb25c80731eed86ad71a191fcac489` | `0499bc54011faa82d2b3e8de928143e23cc029e9665b63953d16557babfd5f99` | PREC: editor.local.allow_tf32, editor.local.artifact_manifest_sha256, editor.local.weights_variant, editor.local_services.flux2-klein.allow_tf32, editor.local_services.flux2-klein.artifact_manifest_sha256, editor.local_services.flux2-klein.weights_variant, editor.local_services.qwen-image-2048.allow_tf32, editor.local_services.qwen-image-2048.artifact_manifest_sha256, editor.local_services.qwen-image-2048.weights_variant, editor.local_services.qwen-image.allow_tf32, editor.local_services.qwen-image.artifact_manifest_sha256, editor.local_services.qwen-image.weights_variant, editor.local_services.sdxl.allow_tf32, editor.local_services.sdxl.artifact_manifest_sha256, editor.local_services.sdxl.weights_variant, knowledge.embedding.allow_tf32, segmentation.allow_tf32; evidence.py above |
+| configs/linux-h200.yaml | `f4dc9f617bc572275f7d114d7e2a956d86ac3e30a0c57478f36fbaf81bf28135` | `1facabcaafa2f7c03e143a9bae91fd81bd9fe6b42b89af356abbe37ee5337f9c` | PREC: editor.local.allow_tf32, editor.local.artifact_manifest_sha256, editor.local.weights_variant, knowledge.embedding.allow_tf32, segmentation.allow_tf32; evidence.py above |
+| configs/services/correction.example.yaml | `663bcfd9984a719a04ac241aed5ebb56a57a451fe244ca280a6b33b85e8d2152` | `0d187d9bfe26c2a6465f3b2cb24d1ecb5af6e53eeb7e0557fd100c5facdd2ed0` | PREC: segmentation.allow_tf32; evidence.py above |
+| configs/external-vllm-omni-flux2-klein-9b.example.yaml | `ca7ea287046b1ce15a739f9f737834572a50175abd183fb18790aaa1edbc2d54` | `6c3708d9d6bf92ceaf2874ef39a9a71a86d6e56f67990616bc35435442618497` | PREC: knowledge.embedding.allow_tf32, segmentation.allow_tf32; evidence.py above |
+| configs/external-vllm-omni-flux2-klein.example.yaml | `6a0cd939e40b6cfef53d0156e093c63e6028ef244ef3c7458b0fc98266c34871` | `3e8a091833e10bb328f035c6ff4d51f412ec229be387b5c2e514523089a7c853` | PREC: knowledge.embedding.allow_tf32, segmentation.allow_tf32; evidence.py above |
+| configs/r1-c06-three-route-evaluation.example.yaml | `70e19ba53bcdc819dd92ff39c5ffab76a92545916d4fd61fa0f5a41d2b531142` | `801cb931f0c817557cf438f9b2e12117401b504e06e5a36c9488ad22b21f3240` | PREC: editor.local.allow_tf32, editor.local.artifact_manifest_sha256, editor.local.weights_variant, editor.local_services.flux2-klein.allow_tf32, editor.local_services.flux2-klein.artifact_manifest_sha256, editor.local_services.flux2-klein.weights_variant, editor.local_services.sdxl.allow_tf32, editor.local_services.sdxl.artifact_manifest_sha256, editor.local_services.sdxl.weights_variant, knowledge.embedding.allow_tf32, segmentation.allow_tf32; evidence.py above |
+| configs/r1-gemini-planner-e2e.example.yaml | `c6975402d7289bad279397a757e16e1be572158744f578b7a01ddc7a3ac34506` | `cb8998f6e35dd79c2a9249b01621ede0f0a8913012478a5e9a2788b3ca191df2` | PREC: editor.local.allow_tf32, editor.local.artifact_manifest_sha256, editor.local.weights_variant, knowledge.embedding.allow_tf32, segmentation.allow_tf32; evidence.py above |
+| configs/r1-private-flux-evaluation.example.yaml | `3721753df54e8dc846ecd839929662258a3ae10856d5d96f62d543b499536fe5` | `4ff4f3640f15962a0335b5ac79417c6ded287117b0c75a809a07a248173d8cba` | PREC: editor.local.allow_tf32, editor.local.artifact_manifest_sha256, editor.local.weights_variant, editor.local_services.flux2-klein.allow_tf32, editor.local_services.flux2-klein.artifact_manifest_sha256, editor.local_services.flux2-klein.weights_variant, editor.local_services.sdxl.allow_tf32, editor.local_services.sdxl.artifact_manifest_sha256, editor.local_services.sdxl.weights_variant, knowledge.embedding.allow_tf32, segmentation.allow_tf32; evidence.py above |
+| configs/r1-white-mug-e2e.example.yaml | `041492e0a3d2d720d0e7e7e3e54eabaea41ffb6dd61af278591b09290b0861e3` | `1270d5f690d94ec0cbb922dd95661bb810853090d1dacd69cec4ca289e4db1ad` | PREC: editor.local.allow_tf32, editor.local.artifact_manifest_sha256, editor.local.weights_variant, knowledge.embedding.allow_tf32, segmentation.allow_tf32; evidence.py above |
+
+The three gate digests remain exactly the `6eb159b` baseline (`e4bdfdcb…`, `d7eaaf40…`, `b4984302…`), verified against parent constants and by `test_off_mode_gate_bytes_equal_the_base_bytes`. No historical qualification/evidence pin or `runs/` evidence was rewritten. Tests created and removed their own synthetic fixtures.
+
+#### Configuration audit and research
+
+[Every differing profile leaf, validation/test/literal class](reports/r3-merge2-prec/configuration-audit.md): **1,379 rows**; [exact candidate/parent values](reports/r3-merge2-prec/configuration-audit.json). Retained parent leaves are identified separately from PREC changes; A3 handoff settings trace to `f4864d3`. No new deployment key beyond the accepted branches.
+
+| Changed operational behavior | Configuration / validation | Example/profile | Override/refusal test | Literal class |
+|---|---|---|---|---|
+| Generation owned startup and scope | `editor.local{,_services.*}.allow_tf32`, existing strict boolean; one policy/process, exact restoration and unsupported baseline refusal | Existing Qwen/dev/H200 blocks | `test_r3_precision_merge.py` false/true success/error and before-backend refusal (8 nodes) | configurable policy; protocol-bound `editor_worker`; safety-bound ownership/restoration |
+| F32 editing / selected generation device | Existing Qwen dtype allowlist BF16/F32, F16 refused; existing generation selection and parser caps preserved | Existing Qwen profiles | `test_precision_guard_uses_configured_device`; `test_disabled_generation_cannot_relax_edit_precision`; all 9 SQLite generation-bound tests | configurable dtype/device; safety-bound admission; parser limits protocol-bound |
+| Admission before loader import | Existing `weellm_ram_budget_gb`, `weellm_vram_budget_gb`, `weellm_vram_reserve_gb` bounds and package proof | Existing editor profiles | `test_independent_materialized_budgets_before_loader_or_device` (ram/vram/nondefault_reserve) | configurable budgets; safety-bound refusal order |
+| Claude SAM declaration | `segmentation.allow_tf32`, required strict bool | `claude-vlm.example.yaml`: false, matches VLM sibling | Complete Claude/config/profile selections | configurable; test override/failure in PREC config tests |
+| Fixture ownership, verifier trust and embedding identity | Test-only exact policy/marker/required schema; real production startup unchanged | Synthetic profiles/doubles | SAM follow-up; full Qwen qualification module; threshold double regression; A8 handoff retry | test-only fixtures/ports/seeds/timeouts; protocol-bound schema keys |
+
+| Research supplement | Source/version | Finding | Class |
+|---|---|---|---|
+| YAML capabilities | `config.py:304,6902-6907`; PyYAML 6.0.3 `constructor.py:16`, `error.py` | SafeLoader input capped at 262,144 bytes; ConstructorError is an error object, not a parser; inherited YAML-depth residual remains | source-verified |
+| Scoped patch cleanup | pytest 9.1.1 `_pytest/monkeypatch.py:135-157` | `context()` creates its own patch owner and calls undo in finally, before outer fixture teardown | installed source-verified |
+| Temp finding | Installed pytest `_pytest/tmpdir.py` getbasetemp/mktemp and saved precision XML | 56 xdist setup errors were access denied on owned temp paths; serial fresh-basetemp recovery passes. Exact ACL cause unverified; no permissions altered | observed experiment; root cause unverified |
+
+#### Tests and commands
+
+Canonical Python: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`; Python 3.12.10 / pip 25.0.1, exact worktree import asserted. Every test uses `-s -B -X faulthandler`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONFAULTHANDLER=1`, exact forward-slash `PYTHONPATH`/`-o pythonpath`, owned TEMP/TMP/basetemp/caches, and removes `ANTHROPIC_BASE_URL` by name. Sequential direct commands under the Codex slot-limiter exception; initial runs `-n 2`, later runs `-n 0` following temp-access finding. Each row’s exact absolute argv, selection and counts are saved under the linked command receipt/XML; [latest unique-node summary and every remaining node](reports/r3-merge2-prec/test-summary.json).
+
+| Selection / exact command receipt | Result (raw run) |
+|---|---|
+| [Generation](reports/r3-merge2-prec/generation-command.json): GEN three modules, new precision merge module, SQLite generation JSON | 407 passed, 2 failed (old F32 expectation, repaired) |
+| [PREC](reports/r3-merge2-prec/precision-command.json): all `test_r3_precision_*.py` except separately selected merge module; resources; SAM parity | XML: 340 passed, 2 failed, 56 errors, 8 skipped; session cleanup access denied. No clean stdout summary; retained XML/log |
+| [PREC recovery](reports/r3-merge2-prec/precision-recovery-command.json): only the 58 failed/errored nodes, serial/fresh temp and fixed fixture | 57 passed, 1 skipped |
+| [Conflicts](reports/r3-merge2-prec/conflicts-command.json): config/noncomposable/local/Qwen/worker/process/server/safetensors/golden/hash scopes/JSON depth | 709 passed, 19 failed, 4 skipped; 3 budget failures repaired, 15 native environment failures and inventory remain |
+| [Reconciliation](reports/r3-merge2-prec/reconcile-command.json): changed GEN dtype nodes + safetensors budget nodes | 7 passed |
+| [Sweep](reports/r3-merge2-prec/sweep-command.json): Claude, labels, SQLite, existing owner/caller modules and A8 retry | 891 passed, 16 failed, 2 skipped, 1 teardown error; duplicate call/teardown status counted once in unique summary |
+| [Sweep recovery](reports/r3-merge2-prec/sweep-recovery-command.json): 14 Qwen nodes and procfs teardown | 15 passed |
+| [Final fixture selection](reports/r3-merge2-prec/last-command.json): full Qwen qualification module + all nine new precision regressions + A8 retry | 57 passed |
+| [Two copied-source mutants](reports/r3-merge2-prec/mutants.json) | startup removal: 2 failed/2 passed, killed; generation scope removal: 2 failed/2 passed, killed. Original tree untouched |
+| [Ruff](reports/r3-merge2-prec/ruff-command.json) / [format](reports/r3-merge2-prec/format-command.json), plus late modified-file checks | `All checks passed!`; exact initial full final output `102 files already formatted`; two late three-file groups each `All checks passed!` / `3 files already formatted`. All 104 changed Python files covered; no CRLF |
+| [Mypy src](reports/r3-merge2-prec/mypy-command.json) + targeted import-order delta | `Success: no issues found in 208 source files`; after the budget-order repair, exact targeted command `python -s -B -m mypy --config-file pyproject.toml src/image_correction/editor_safetensors.py`: `Success: no issues found in 1 source file` |
+
+Development findings remain distinct from acceptance: initial format `1 file would be reformatted, 99 files already formatted`; corrected formatting/imports. First sweep aborted collection (missing false-precision argument), no tests accepted from it; [collection XML](reports/r3-merge2-prec/sweep-collection-error.xml) and command preserved, original stdout overwritten before rerun and not claimed retained. Fixture repair intermediate results: 13 failed/2 passed, then 4 failed/11 passed, then 15 passed; [first](reports/r3-merge2-prec/sweep-recovery-first-command.json), [second](reports/r3-merge2-prec/sweep-recovery-second-command.json). Early evidence helper failures (shell quoting, older identity API and absent incoming golden module) ran no pytest and supplied no pin acceptance; corrected isolated runs supply the pin evidence.
+
+#### Residuals / not_run / handoff
+
+- **Closed YAML inventory:** one failed test. PREC replaces one safe-load record with five bindings in existing `config.py`: SafeLoader subclass, three ConstructorError references and custom `yaml.load`. [Exact delta](reports/r3-merge2-prec/parser-inventory-delta.json). Input byte bound is 262,144; class/error bindings derive from that operator YAML path; no YAML depth bound added/claimed. Inventory still calls the three exception bindings UNKNOWN. Fixture and resolver remain unchanged because the brief says inventory edits “may only change where a merged branch legitimately added a module”; `config.py` is existing. PM must explicitly reconcile this existing-module capability delta; no allowlist widened.
+- **Native environment:** 15 editor-process failures plus one FLUX private-HTTP launcher failure require `<worktree>/.venv`; eight requested native precision nodes skipped on the same-root guard. No guard/source/venv bypass or alternate interpreter. PM must run on integrated canonical root. Exact 16 failed and eight skipped node names are in the summary.
+- **R1/R2:** R1 import-chokepoint failure remains (`claude_call_ledger.py:8`). R2 protected authorization fixture not_run in this step as explicitly excluded; no fixture/assertion edit. PM assigns both after DINO.
+- **Other seven skips:** four pinned Qwen tokenizer tests (artifact unavailable), one embedding leaf hash case (editor schema not applicable), one Linux-native tracker test (Windows), one existing marked diagnostic test. Exact names/reasons in summary/XML; not passes.
+- **not_run:** full suite/CI (forbidden worktree scope), all Linux native qualification, GPU/model/provider/network/quality/performance and N065 true-policy qualification (unavailable/unauthorized); old accepted PREC mutants/probes (unchanged targets, no replay), live generation qualification and stale runtime/evidence regeneration. Only the two new-line mutants above ran.
+- Self-review covered both validators, selected generation device context, strict dtype and budgets, ownership before compute, exact restoration/failure refusal, parser byte/depth preservation, immutable gates/pins, configuration/literal audit, all scoped test callers, documentation union, no historical evidence/Git/PM-file writes and owned cleanup. [Freeze/self-review](reports/r3-merge2-prec/self-review.json).
+
+- **Current status:** content conflicts resolved; CPU/static delta implemented; integration remains NOT READY for all-green acceptance (closed YAML inventory, R1 and native-root blocks).
+- **What was already done:** nine attributable profile pins, unchanged gate digests, entrypoint sweep/repairs, fixture class fixes, focused checks, two killed mutants and report.
+- **What the next agent must do:** PM reviews/stages/commits the resolved files, verifies committed src/config archives, reconciles the YAML inventory under explicit scope, runs deferred native nodes at canonical root, then assigns R1/R2 after DINO and regenerates stale qualification.
+- **What must not be repeated:** unchanged broad selections/mutants, invalid temp/fixture development runs, guard doubles as native acceptance, unowned Torch startup, arbitrary pin updates, historical evidence edits, Git metadata writes or unauthorized live work.
+
+**Cleanup:** reclaimed **362,665,241 bytes**, removing 12,616 files and 3,832 directories plus the journaled procfs-fixture leftover. Copies, archives, mutants, caches and accessible basetemps are gone; no links/junctions traversed and no permissions altered. Two owned xdist basetemps (`pytest-generation`, `pytest-precision`) remain inaccessible with WinError 5 for PM cleanup; the task root remains solely for those directories. [Exact cleanup receipt](reports/r3-merge2-prec/cleanup.json). All owned tool sessions, test workers and child commands completed; no detached process/server was started or left running. Only cited reports/scripts remain outside the inaccessible scratch.
+
+### Residuals round (a1, 2026-10-09)
+
+#### Task brief (AGENT_TASK_TEMPLATE)
+
+- **Task name:** R3-INTEGRATION residuals a1.
+- **Responsible role:** implementer; PM owns Git and independent acceptance.
+- **Task difficulty and assigned model:** high-risk; user brief Sol/high, Codex host; no Claude definition or preloaded skill.
+- **Reasoning effort and reason:** high requested for evidence, authorization and parser allowlists.
+- **Preloaded skills:** none; project-owned code and installed library research.
+- **Objective:** R1 selected Claude SQLite driver; R2 attributed authorization pin and legacy refusal; A3 cancellation/parent-lease regressions; closed safe YAML inventory.
+- **Current status:** IMPLEMENTING; baseline HEAD `6a246ac`, clean initial working tree.
+- **What was already done:** accepted R3 merges; required digest, residuals, PREC handoff, Claude review and PM inputs read.
+- **Scope and affected files:** Claude settings/ledger/profiles, correction_jobs failure recording, focused tests/fixtures, YAML loader/inventory, this report and accepted-change documentation.
+- **Expected output:** scoped source/test delta, evidence tables, 4-8 copied-source mutants, cleaned scratch.
+- **Acceptance criteria:** all four objectives; no driver allowance, changed byte attribution, owner-bound lease, real revocation refusal, bounded safe parser; focused checks only.
+- **Constraints and security cautions:** no credential inspection, installs, network/provider/GPU/model calls, Git metadata or PM-owned-file writes; canonical Python, isolated source/temp, serial direct tests under Codex limiter exception.
+- **What must not be repeated:** full suite, 16 native-root editor nodes, eight native precision nodes, historical evidence rebind or broad old mutant replay.
+
+#### Research required before code / evidence
+
+| Question | Source (installed version / baseline) | Read | Finding | Class |
+|---|---|---|---|---|
+| Gemini driver acquisition | `gemini_call_ledger.py:117-130`, `sqlite_driver.py:101-174` at `6a246ac` | raw | Required SqlitePolicy constructs SqliteDriver before files; driver owns connection/error types and qualifies engine with a closed private connection | source-verified |
+| Claude lifecycle | `claude_call_ledger.py:54-95,106-148` | raw | One closing connection per BEGIN IMMEDIATE transaction; rollback on BaseException, durable reservation/spend states; direct stdlib import is R1 | source-verified |
+| Byte drift path | `test_reviewed_authorizations.py:136-225`, `test_support_assembly.py:271`, `reviewed_authorizations.py:2269`, PM drift JSON; Git `29305d0` and `d8839ac` | raw | Dynamic support/provenance and visual context are canonically serialized; legacy pin contains qwen-local at two fields. Exact attribution recorded at completion | source-verified |
+| Child cancellation | `correction_jobs.py:1941-2002`, `candidate_coordinator.py:605-652`; Claude F1/N1/MX2 | raw | Post-error recheck writes consumer revoked before coordinator cancel ordering; owner lease must remain on job_id | source-verified |
+| SafeLoader constructor registration | canonical `.venv/Lib/site-packages/yaml/loader.py:31-39`, `constructor.py:67-104,426-480,713-747`, PyYAML 6.0.3 | raw | SafeConstructor accepts standard YAML tags and unknown-tag refusal; unsafe Python object constructors are separate. Subclass only changes mapping construction | source-verified |
+| YAML input/depth bounds | `config.py:92,7018-7027`, `tests/fixtures/r3_depth_inventory.json:246-254`; installed `yaml/composer.py:63-138` | raw | 262,144-byte cap precedes decode/load. YAML depth was an explicit residual, not an existing guarded contract; add a 64-container safety bound before construction rather than claim JSON scanning protects YAML | source-verified |
+
+#### Configuration impact
+
+R1 adds required `claude.ledger.sqlite_driver`, `sqlite_minimum_version`, `sqlite_accepted_risk` in `claude_settings.py`; each present Claude block (`dev.yaml`, `linux-h200.yaml`, `claude-vlm.example.yaml`) declares the policy. Validate with the shared SqlitePolicy, test non-default overrides/missing fields and real selected drivers. No new path/budget/timeout/model/lifecycle default. Operational driver policy must not reset existing spend history.
+
+R2 and A3: None; pin/provider refusal and outcome ordering introduce no deployment choices. YAML: None; byte cap and the 64-container depth guard are parser safety limits, not deployment choices. Other YAML callers retain their separately inventoried residuals.
+
+PM interruption supplement: `tests/conftest.py` refuses positive `faulthandler_timeout` before collection. The threshold `0` is safety-bound (Windows CPython 3.12.10 delayed-timer crash reported by PM), not a deployment choice. Tests prove both ini and `-o` paths and zero admission. Runners use only synchronous `-X faulthandler`; test-local waits and subprocess deadlines bound execution.
+
+#### Plan and fail-closed invariant
+
+1. Route every Claude connection/error through the configured adapter; retain transactions, ceilings and persisted budget hash by excluding operational driver fields.
+2. Re-pin only the approved exact bytes, recording each changed field and commit; prove a recorded qwen-local identity refuses without aliasing.
+3. Preserve owner-lease checks; let coordinator label non-interrupt child refusal. Test cancel success/failure, terminal child, real owner revocation/purge/expiry and owner lease exclusion.
+4. Bound YAML composition/alias graph before construction, retain safe constructors and duplicate rejection, account each parser capability explicitly without allowing unknowns.
+5. Focused tests, 4-8 copied mutants, Ruff format/check/mypy, self-review, cleanup and final audit. Independent reviews and native-root checks belong to PM.
+
+#### Agent brief footer (decision 183; rule 6 superseded by PM interruption)
+
+Rules that agents most often break. Breaking one fails the handoff.
+
+1. **Environment:** project `.venv` only; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`; `PYTHONPATH` and `pytest -o pythonpath` set to your worktree `src` with forward slashes; assert the `image_correction` import origin first; pytest `-n` at most 2; basetemp, `TEMP` and `TMP` under `<worktree>/.tmp/<task>/`. No installs, GPU, model loading, downloads, provider or network calls unless the brief allows them.
+2. **Never** open, list, search, copy or print `.secrets/`; never run Git commands that write `.git` (the PM stages and commits); never edit PM-owned files (`tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md`, `tasks/IMPLEMENTATION_PLAN.md`, `tasks/DECISIONS_INDEX.md`).
+3. **Do not assume.** Verify every library behaviour, default and file claim against installed source or a primary document and cite it; label anything unverified as an assumption. If the brief is ambiguous about product semantics, permissions or model identity, stop and report the question instead of guessing.
+4. **Report truthfully:** quote the exact output of `ruff format --check`; list every test and mutant not run as `not_run` with a reason; never describe a test double as live evidence.
+5. **Mutants and probes** run on a copied source tree under your scratch directory, never in place (another agent may be reading the worktree).
+6. **Subprocess and multi-process tests:** faulthandler only as `-X faulthandler` / `faulthandler.enable()`; never `faulthandler_timeout`, `dump_traceback_later` or repeating timers; bound hangs with the tests' own timeouts. A worker crash, access violation or hang is a finding to diagnose and report, never ignored or retried away.
+7. **Leave nothing running:** stop every server, worker, test runner and background command you started; no detached processes after your reply.
+8. **Clean up** your own scratch before the handoff, keeping only small reports the handoff cites; never recurse through links or junctions.
+9. **Configuration:** no hardcoded deployment or user choice; every new or changed setting is validated, in the relevant example or profile, and has an override and a refusal test; classify every retained literal.
+10. **Test concurrency (decision 197):** run every pytest, mutant or probe test command through the machine-wide slot limiter: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/pm-scripts/test_slot.py -- <absolute interpreter path> -m pytest ...` (absolute paths only). It allows at most 4 test commands at once (2 while a GPU job runs); never bypass it or run test commands in parallel outside it. Exception: a Codex sandbox cannot write the shared lock directory, so Codex agents run tests directly (one test command at a time, -n at most 2) and the PM enforces the limit by scheduling at most 4 test-running agents (2 during GPU jobs).
+
+One-line form for Gemini prompts (agy accepts one line without double quotes):
+
+Rules: work and read only inside your workspace; no subagents, file explorers, web, URL or network tools, read the exact files the task names and finish in this one session; never read or mention any .secrets path; run no commands unless the task says so; do not assume - cite the file or primary source for every claim and label anything unverified as an assumption; if the task is ambiguous, write the question instead of guessing; report truthfully and list what you could not check; leave nothing running.
+
+#### Completion / research supplement
+
+- **R1:** PASS in scoped CPU checks. Claude ledger and smoke accounting use selected `SqliteDriver`; no chokepoint allowance added. Shared policy refuses omitted/invalid/unavailable selection; original 60-success/20-error ceilings, transactions, crash charging and persistence pass existing tests. Driver changes retain the pre-selection budget hash.
+- **R2:** PASS. Approved current-byte pin regenerated; original record retained separately and refused. A current-schema record with only the two old provider IDs also refuses registry admission and provider allowlisting, without remapping.
+- **A3 F1/N1:** PASS. Non-interrupt child failures reach the coordinator's cancellation/deadline/authority ordering; interrupts and owner failures retain durable refusal. Explicit cancel plus editor success/failure ends `cancelled/cancellation_acknowledged`; actual owner revocation/purge/expiry refuses. Tracked wrong-label assertion fixed. The physical PARENT lease regression kills MX2.
+- **Closed YAML inventory:** PASS. SafeLoader's constructor registries remain exact; byte cap retained; the previously missing YAML depth guard is now enforced at composition and alias-graph stages before construction. Cycles, deep aliases and arbitrary Python/unknown tags refuse. Inventory explicitly records subclass/load and only enumerated passive event/error types. The accepted DINO merge's six missing inventory records were also reconciled: five existing bounded JSON calls, one byte-capped operator catalog with its inherited JSON-depth residual stated explicitly. No DINO runtime or general unknown-parser allowance changed.
+- **Timer guard:** PASS. Positive ini/`-o` values raise `pytest.UsageError` before collection; zero permits collection. The unsafe runner timer was removed after PM interruption.
+
+| Question / supplement | Source/version, read raw | Finding | Class |
+|---|---|---|---|
+| Current serialization path | `test_reviewed_authorizations.py:136-225`; `test_support_assembly.py:268-276`; `reviewed_authorizations.py:2005-2020,2209-2217,2269-2276` | Support adapter dumps fields, byte encoding and canonical sorted compact JSON preserve exact identity/provenance; no alias repair | source-verified |
+| TF32 field source | `resources.py:584-600`; Git `8b053a6`, `d937a46`, PREC merge `c5c0fd6` | Three original flags plus two scope/selector flags explain the new object | source-verified |
+| Driver sibling | `scripts/claude_vlm_smoke.py:48-62`; shared adapter | Dry-run reads existing ledger via selected driver, read-only URI and configured busy timeout; tests use native engines with synthetic spend | source-verified / CPU experiment |
+| Safe YAML bounds | `config.py:92-95,307-371,7066-7086`; PyYAML 6.0.3 loader/composer/constructor sources above | Physical and memoized graph depth stop at 64 before constructors; inherited SafeConstructor registry has no Python-object multi-constructor | source-verified / CPU property tests |
+| Pytest timer lifecycle | pytest 9.1.1 `.venv/Lib/site-packages/_pytest/faulthandler.py:27-29,78-100`; `tests/conftest.py:38-47` | Plugin converts ini/override to float and arms delayed timer only in runtest protocol; configure guard refuses first | source-verified / subprocess startup experiment |
+| Interrupted runner closure | CPython 3.12.10 `Lib/subprocess.py:548-570`; psutil 7.2.2 `__init__.py:951-976,1332-1365`; process receipts | subprocess.run kills/waits after timeout; exact-basetemp scan found no old survivor. Later runner PID recorded before execute; owned child tree explicitly stopped | source-verified / process observation |
+| Typing-only widening | CPython 3.12.10 `Lib/typing.py:2187-2195` | cast returns its value unchanged; smoke finally state/validator/image annotations add no runtime choice | source-verified |
+
+#### Field-level pin attribution (decision 202j / R-170)
+
+[Exact field diff and payload hashes](reports/r3-residuals-a1/authorization-pin-attribution.json); hashes exclude the fixture's final LF. The recorded pre-PREC mismatch is **4906**; after accepted PREC's earlier-sorting field addition the current mismatch is **3049**. These are different byte snapshots, not competing diagnoses.
+
+| Field under `support_request.expected_sam_provenance.tf32` unless qualified | Old → current | Merged cause |
+|---|---|---|
+| `requested_allow_tf32` | absent → false | PREC `8b053a6`, merged `c5c0fd6` |
+| `cuda_matmul_allow_tf32` | absent → false | same |
+| `cudnn_allow_tf32` | absent → false | same |
+| `cuda_matmul_fp32_tf32` | absent → false | PREC `d937a46`, merged `c5c0fd6` |
+| `cpu_mkldnn_untouched` | absent → true | same |
+| `support_request.reviewed_plan.provenance.planner_provider_id` | qwen-local → qwen-requirement-planner | Test helper `_reviewed_plan`, `29305d0`, merged `f9b2441` |
+| `visual_context.planner_provider_id` | qwen-local → qwen-requirement-planner | Same helper feeds `ReviewedVisualContext.from_reviewed_plan` |
+
+The provider drift is test-helper canonicalization; the production canonical identity predates that helper change. The protected test still compares exact encoded bytes and empty A3 route-attempt fields. Only three JSON paths changed (the TF32 object and two IDs). The two additional off-mode profile pins change solely for the nine new Claude policy leaves: [field attribution](reports/r3-residuals-a1/profile-attribution.json), [old/new pins](reports/r3-residuals-a1/profile-pins.json). Other profile and gate digests remain unchanged.
+
+#### Configuration audit
+
+| Operational value/behavior | Configuration / validation | Example/profile | Override/refusal test | Retained-literal class |
+|---|---|---|---|---|
+| Driver selection (dev) | `claude.ledger.sqlite_driver`; Literal + shared SqlitePolicy, no fallback | dev: pysqlite3 | leaf override/refusal, missing-policy case, native driver/unavailable driver tests | configurable |
+| Engine floor (dev) | `claude.ledger.sqlite_minimum_version`; exact dotted version + shared qualification | dev: 3.51.3 | leaf override 3.50.7/refusal 3.51, missing-policy case, shared qualification tests | configurable |
+| Risk acceptance (dev) | `claude.ledger.sqlite_accepted_risk`; explicit null/nonempty qualified risk | dev: null | leaf override/refusal, missing-policy case, native old-engine stdlib test | configurable |
+| Driver selection (H200) | Same required `claude.ledger.sqlite_driver` validation | linux-h200: pysqlite3 | same leaf/missing/native tests; tracked-profile load | configurable |
+| Engine floor (H200) | Same required `claude.ledger.sqlite_minimum_version` validation | linux-h200: 3.51.3 | same override/refusal/qualification tests; tracked-profile load | configurable |
+| Risk acceptance (H200) | Same required `claude.ledger.sqlite_accepted_risk` validation | linux-h200: null | same override/refusal/missing tests; tracked-profile load | configurable |
+| Driver selection (Claude example) | Same required `claude.ledger.sqlite_driver` validation | claude-vlm.example: pysqlite3 | same leaf/missing/native tests; tracked-profile load | configurable |
+| Engine floor (Claude example) | Same required `claude.ledger.sqlite_minimum_version` validation | claude-vlm.example: 3.51.3 | same override/refusal/qualification tests; tracked-profile load | configurable |
+| Risk acceptance (Claude example) | Same required `claude.ledger.sqlite_accepted_risk` validation | claude-vlm.example: null | same override/refusal/missing tests; tracked-profile load | configurable |
+| Connection timeout | Existing `claude.ledger.busy_timeout_ms`, strict 1..60000; smoke now obeys it too | existing three blocks | smoke spy proves 1200 ms → 1.2 s; existing leaf override/refusal | configurable; 1000 conversion protocol-bound |
+| Driver/budget boundary | Policy excluded from hash; paths, budgets, roles and settlement unchanged | existing ledger blocks | pre-selection hash and switch history; existing 60/20, accounting/property/concurrency/crash tests | hash/schema/state keys protocol-bound; ceilings safety-bound |
+| Smoke read-only lifecycle | Existing configured ledger path; selected adapter, closing connection, URI mode=ro | existing profiles | native-driver dry-run bytes/counts unchanged; zero provider calls | URI mode protocol-bound |
+| Child outcome / owner lease | No setting; only coordinator precedence on non-interrupt child failure | None: authorization contract | wrong-label regression, cancel success/failure, actual parent loss, parent lease exclusion/MX2 | state/outcome strings protocol-bound; lease/refusal safety-bound |
+| YAML input cap | Existing `MAX_CONFIG_BYTES=262144`, read cap+1 before decode | None: parser safety invariant | exact byte boundary and invalid UTF-8 over cap; M6 | safety-bound |
+| YAML depth/cycles | `MAX_CONFIG_DEPTH=64`, physical + graph guard before constructor | None: parser safety invariant | Hypothesis boundary, 1000 levels, alias chain/cycles; M7 | safety-bound; node-kind tags protocol-bound |
+| Safe constructor/inventory bindings | Exact inherited SafeLoader registry; passive types enumerated individually | Closed inventory fixture | Python/unknown tags, exact registries, unsafe-capability refusal, inventory/indirection tests; M8 | allowlist safety-bound; inventory evidence test-only |
+| Pytest delayed-timer refusal | `faulthandler_timeout > 0` forbidden in startup hook | No new deployment setting; existing pytest ini/override parsed | four real ini/override/zero/positive startup cases | **0 safety-bound**; option name protocol-bound |
+| Pins, dummy inputs, runner bounds/paths | Approved exact synthetic fixtures; no production default | test fixtures/reports only | exact-byte, legacy refusal/M5, profile-only diff assertion | test-only |
+
+Items R2/A3/inventory introduce no configurable deployment value: they bind exact test bytes, enforce existing authorization ordering, and classify parser capabilities. All runtime driver policy fields are explicit and validated, with override and missing-key refusal tests. No model/device/resource/concurrency/inference/path budget was added or hidden.
+
+#### Checks and findings
+
+Canonical Python 3.12.10 / pytest 9.1.1 / PyYAML 6.0.3; worktree source origin asserted before each runner. `check.py` stores absolute argv/environment/PID receipts; serial `-n 0`, task-owned TEMP/TMP/cache/basetemp, disabled user site/bytecode, direct Codex limiter exception. Fixtures/editor responses are labelled CPU doubles; SQLite and YAML libraries are real installed implementations. Historical timer-bearing receipts remain evidence of the mistake.
+
+| Check / report | Observed result |
+|---|---|
+| [Core](reports/r3-residuals-a1/core-command.json) / [output](reports/r3-residuals-a1/core.txt): six Claude modules, authorizations, A3, YAML, depth/inventory/indirection, driver | 962 passed, 5 failed, 1 warning; failures handled below, not an all-green run |
+| [Focused repair](reports/r3-residuals-a1/repairs-command.json) | 10 passed: historical refusal, chokepoint, native-driver smoke, original A3 positive, cancel success/failure, actual parent loss |
+| [Affected focused callers](reports/r3-residuals-a1/affected-focused-command.json) | **323 passed**: config/binding/golden modules, four YAML precision nodes, failed-parent consumer and lease-I/O/active-purge tests |
+| [Timer startup](reports/r3-residuals-a1/safety-command.json) | **4 passed**, both ini/override sources; no delayed timer armed |
+| [Copied-source control](reports/r3-residuals-a1/mutant-control-command.json) | **17 passed**, copied-source origin asserted |
+| [Eight mutants](reports/r3-residuals-a1/mutants.json) | **8 killed**, failure traces inspected: M1 forced driver; M2 hash reset; M3 premature child revocation; MX2 consumer lease; M5 legacy alias; M6 byte bypass; M7 both depth bypasses; M8 UnsafeLoader |
+| [Ruff](reports/r3-residuals-a1/lint-final-command.json) and later safety/helper deltas | `All checks passed!`; initial import/format issues repaired |
+| [Format](reports/r3-residuals-a1/format-command.json), [safety](reports/r3-residuals-a1/format-safety-command.json), [later helpers](reports/r3-residuals-a1/format-final-helpers-command.json), [handoff helpers](reports/r3-residuals-a1/format-handoff-command.json) | Exact outputs: `17 files already formatted`; `4 files already formatted`; both two-file helper groups `2 files already formatted`. Smoke, process-audit and handoff-evidence late deltas each `1 file already formatted`. All 23 changed Python files covered by these scoped checks |
+| [Production mypy](reports/r3-residuals-a1/mypy-final-command.json) | `Success: no issues found in 5 source files` |
+| [Safety hook/test strict mypy](reports/r3-residuals-a1/mypy-safety-exact-command.json) | `Success: no issues found in 2 source files`; exact hook lines extracted into owned copy and full new test copied. Full legacy conftest import-graph check stopped; weakened skip-import check had ten errors and is not acceptance |
+| [Scoped collection](reports/r3-residuals-a1/residual-collection-command.json) / [deferred nodes](reports/r3-residuals-a1/not-run.json) | 536 collected, not executed by collection; exact deferred node inventory retained |
+
+Core findings: the historical record also lacked required TF32 (test corrected to prove refusal, plus isolated legacy-ID boundary); two cancellation doubles patched the wrong module (bound to `__name__`); smoke's direct import violated chokepoint (shared driver and real native read tests added). The unchanged original A3 positive initially hit `candidate_deadline_exceeded`, then its focused run passed; host slowness is observed, exact cause **unverified**, no deadline relaxed. One guessed precision node caused a collection error; exact collected name fixed.
+
+PM interruption: `affected-corrected` exceeded the runner's 1200-second limit and has no pytest summary; its test result is **unknown**. An attempted CIM query was denied. psutil exact task-basetemp scan found no survivor. The timer-free `affected-store` recorded 39 passes and one skip before an explicit stop; its first pipeline test eventually passed, so no deadlock/native crash is claimed. The group remains non-acceptance evidence; remaining broad cases were not replayed. Parent-failure branches were checked by the final focused selection. Mypy import-graph traversal was also stopped with its known child tree; exact hook/test strict check passed separately. No access violation was observed in this task; PM's other-run crash is reported evidence, not a reproduction here.
+
+#### Self-review / handoff
+
+Self-review covered configuration completeness/strict missing fields; every connection/error/lifecycle sibling; persisted budget identity; authorization byte attribution/no aliasing; cancellation success/error/terminal/interrupt and genuine owner loss; owner lease/drain race; safe constructors, bytes, nesting, aliases/cycles, duplicates/merge overrides; closed inventory/unsafe capability siblings; process safety; docs, literal classes, scoped tests/mutants, historical pins and PM/Git boundaries. No additional runtime defect found in the changed lines. Fresh cross-family pre-mortem/reviews were not performed by this implementer; existing Claude F1/N1/MX2 and Gemini drift findings supplied the attack cases, and PM owns independent review routing.
+
+- **not_run:** the exact **16 native-root editor-process and eight native precision nodes** in [not-run.json](reports/r3-residuals-a1/not-run.json): explicitly forbidden here; PM runs canonical-root freeze. Also listed there: **174** uncompleted broad-selection nodes (one observed skip included), with reasons. Full suite/CI, Linux native, GPU/model/provider/network/quality/performance and stale evidence regeneration are not authorized/available. Old unchanged mutants/probes were not replayed; all eight new mutants ran.
+- **Current status:** four residuals plus timer guard implemented; scoped CPU/static checks PASS, **READY FOR PM REVIEW**. Integration release acceptance remains pending PM reviews, canonical-root deferred nodes and live qualification.
+- **What was already done:** source/test/profile/docs delta, attributed pin, exact historic fixture, owner regression, bounded safe YAML/inventory, fail-closed timer startup, focused checks and eight killed copied mutants.
+- **What the next agent must do:** PM independently reviews this diff, stages/commits locally, runs the 24 deferred nodes on canonical root at freeze, and requalifies source/profile-bound runtime evidence. Preserve the unrelated operator-catalog JSON-depth residual; this task supplies no live acceptance.
+- **What must not be repeated:** unknown/partial outputs as passes, timer-based faulthandler, full worktree suite, unchanged broad sweeps/mutants, guard doubles as native evidence, arbitrary byte/profile pin updates, historical evidence rewrites, PM-file or Git metadata writes.
+
+Cleanup: [receipt](reports/r3-residuals-a1/cleanup.json) confirms the owned scratch is removed, reclaiming **at least 240,711,010 bytes** across 2,522 counted files; generated credential directories were not inspected or included in that lower bound. CPython 3.12.10 `shutil.py:605-645` / `os.py:387-388` treat symlinks/junctions as unlink-only entries; none were traversed. Only small reports/reproduction scripts remain under `tasks/reports/r3-residuals-a1/`. [Final exact-task process scan](reports/r3-residuals-a1/process-all.json) is empty; all owned tool sessions completed, no detached server/worker was started or left running. Read-only Git checks: branch `r3-integration-20261008`, HEAD `6a246ac`, `git diff --check` clean; no Git metadata or PM-owned-file writes.

@@ -1,0 +1,26 @@
+{
+  "label": "reconcile",
+  "args": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "-n",
+    "0",
+    "-p",
+    "no:cacheprovider",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "--basetemp=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\pytest-reconcile",
+    "--junitxml=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tasks\\reports\\r3-merge2-prec\\reconcile.xml",
+    "tests/unit/test_image_generation.py::test_precision_guard_uses_configured_device",
+    "tests/unit/test_image_generation_fix_round.py::test_disabled_generation_cannot_relax_edit_precision",
+    "tests/unit/test_editor_safetensors.py::test_independent_materialized_budgets_before_loader_or_device"
+  ],
+  "exit_code": 0,
+  "seconds": 4.594000000040978
+}

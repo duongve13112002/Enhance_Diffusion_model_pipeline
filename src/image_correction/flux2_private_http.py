@@ -153,6 +153,8 @@ _REFERENCE_TRANSPOSES = (
     ("rotate", "ROTATE_180"),
 )
 IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "owned_service_diagnostics.py",
     "images_edit_qualification.py",
     "image_generation.py",
@@ -222,6 +224,7 @@ IMPLEMENTATION_FILES = (
     # R2 P4a (D3): the package identity every managed report records.
     "editor_package_identity.py",
     "editor_smoke.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "images_edit_served_evidence.py",
@@ -260,6 +263,8 @@ IMPLEMENTATION_FILES = (
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
+    "reference_multipass.py",
+    "reference_pass_execution.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
@@ -299,6 +304,7 @@ IMPLEMENTATION_FILES = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",

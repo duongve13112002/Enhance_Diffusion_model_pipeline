@@ -92,6 +92,16 @@ class CorrectionJobReceipt(CorrectionJobsApiModel):
     cancel_requested: bool
     etag: str
     version: int
+    effective_preservation_mode: Literal["semantic", "pixel_exact"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    preservation_mode_source: Literal["request", "deployment_default"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
 
 
 class CorrectionAuthorizationReceipt(CorrectionJobsApiModel):
@@ -1286,6 +1296,9 @@ def _job_response(
         cancel_requested=job.cancel_requested,
         etag=job.etag,
         version=job.version,
+        effective_preservation_mode=job.effective_preservation_mode,
+        preservation_mode_source=job.preservation_mode_source,
+        candidate_review_mode=job.candidate_review_mode,
     ).model_dump(mode="json")
     encoded = json.dumps(content, separators=(",", ":")).encode()
     if len(encoded) > limits.max_response_bytes:

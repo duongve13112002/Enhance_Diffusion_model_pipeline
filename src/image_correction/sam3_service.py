@@ -37,6 +37,7 @@ from .gpu_lease import (
     earliest_deadline,
 )
 from .image_headers import validate_encoded_image_header
+from .resources import configured_tf32
 from .sam3_adapter import Sam3AdapterError, sam3_adapter_config_from_settings
 from .sam3_artifacts import verify_sam3_snapshot
 from .sam3_client import validate_sam_response
@@ -633,6 +634,7 @@ def sam3_service_from_settings(resolved: object) -> Sam3ManagedService:
             transformers_version="5.17.0",
             device=settings.device,
             dtype=settings.dtype,
+            tf32=configured_tf32(settings.allow_tf32),
         ),
     )
 

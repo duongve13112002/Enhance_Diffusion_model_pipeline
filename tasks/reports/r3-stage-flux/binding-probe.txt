@@ -1,0 +1,27 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+_____________ test_generation_listener_binds_selected_tf32_policy _____________
+
+    def test_generation_listener_binds_selected_tf32_policy():
+        assert Path(image_correction.__file__).resolve() == (
+            Path(__file__).parent / "src/image_correction/__init__.py"
+        )
+        from image_correction.config import LocalEditorSettings, load_runtime_settings
+        from image_correction.managed_service_server import generation_listener_digest
+    
+        local = load_runtime_settings("configs/dev.yaml", Path.cwd()).settings.editor.local_services[
+            "flux2-klein"
+        ]
+        raw = local.model_dump()
+        raw["allow_tf32"] = True
+        changed = LocalEditorSettings.model_validate(raw)
+        assert local.allow_tf32 is False and changed.allow_tf32 is True
+>       assert generation_listener_digest(changed) != generation_listener_digest(local)
+E       AssertionError: assert '52e0b6a548ecfa6f956441a1c2e00052b91f8b54e36e6f1542a27e9ba44e26b3' != '52e0b6a548ecfa6f956441a1c2e00052b91f8b54e36e6f1542a27e9ba44e26b3'
+E        +  where '52e0b6a548ecfa6f956441a1c2e00052b91f8b54e36e6f1542a27e9ba44e26b3' = <function generation_listener_digest at 0x0000025CFEC77380>(LocalEditorSettings(safetensors_package=None, backend='flux2_klein_native_mask', flux_prompt_contract=FluxPromptContra...magesEditSettings(mask_encoding='openai_alpha', extension_fields=('seed', 'strength')), concurrency_mode='micro_batch'))
+E        +  and   '52e0b6a548ecfa6f956441a1c2e00052b91f8b54e36e6f1542a27e9ba44e26b3' = <function generation_listener_digest at 0x0000025CFEC77380>(LocalEditorSettings(safetensors_package=None, backend='flux2_klein_native_mask', flux_prompt_contract=FluxPromptContra...magesEditSettings(mask_encoding='openai_alpha', extension_fields=('seed', 'strength')), concurrency_mode='micro_batch'))
+
+.tmp\r3-stage-flux-merge\probe\test_cpu_streaming.py:50: AssertionError
+=========================== short test summary info ===========================
+FAILED .tmp/r3-stage-flux-merge/probe/test_cpu_streaming.py::test_generation_listener_binds_selected_tf32_policy
+1 failed in 2.90s

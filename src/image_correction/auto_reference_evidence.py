@@ -328,6 +328,10 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     # digest names a stored ``auto_reference_reply`` job artifact.
     audit_calls: StrictInt = Field(ge=0, le=64)
     audit_response_sha256s: tuple[Sha256Digest, ...] = Field(default=(), max_length=64)
+    # Enabled multi-pass binds the planning debit; legacy/off evidence omits this field.
+    execution_extra_vlm_calls_remaining: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     # Every received placement reply of absent-object ADD synthesis (T1, decision 162b),
     # accepted or refused, in call order; each also names a stored reply artifact.
     placement_response_sha256s: tuple[Sha256Digest, ...] = Field(

@@ -40,6 +40,8 @@ _IMPLEMENTATION_FILES = (
     "qwen_embedding_artifacts.py",
     "qwen_embedding_backend.py",
     "resource_envelope.py",
+    "resources.py",
+    "config.py",
     "json_depth.py",
 )
 
@@ -180,6 +182,9 @@ async def run_managed_embedding_live_smoke(
     managed = runtime.managed_embedding
     if managed is None:
         raise EmbeddingLiveSmokeError("managed embedding is not configured")
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((managed.allow_tf32,), "embedding_live_smoke")
     if managed.family != "qwen3_embedding":
         # This smoke's semantic cases, evidence schema and implementation hash are the
         # Qwen ones; the embeddinggemma2 GPU comparison is R3-E3, not this smoke.

@@ -163,6 +163,7 @@ class Flux2GenerationEvidence(_Model):
     """Evidence from one production-shaped, single-call transient child."""
 
     runtime: Flux2RuntimeIdentity
+    precision_owner: dict[str, object]
     cases: tuple[Flux2CaseEvidence, ...]
     call: Flux2CallEvidence
     inference_complete: Literal[True]
@@ -170,6 +171,11 @@ class Flux2GenerationEvidence(_Model):
 
     @model_validator(mode="after")
     def validate_generation(self) -> Self:
+        from .resources import validate_precision_owner
+
+        validate_precision_owner(
+            self.precision_owner, cast(bool, self.precision_owner.get("policy"))
+        )
         names = tuple(item.name for item in self.cases)
         if names != self.call.case_names or names not in _CASE_GROUPS:
             raise ValueError("FLUX transient generation evidence is inconsistent")
@@ -178,6 +184,7 @@ class Flux2GenerationEvidence(_Model):
 
 class Flux2ChildEvidence(_Model):
     runtime: Flux2RuntimeIdentity
+    precision_owners: tuple[dict[str, object], ...]
     cases: tuple[Flux2CaseEvidence, ...]
     calls: tuple[Flux2CallEvidence, ...]
     inference_complete: Literal[True]
@@ -185,12 +192,30 @@ class Flux2ChildEvidence(_Model):
 
     @model_validator(mode="after")
     def validate_completion(self) -> Self:
+        _validate_precision_owners(self.precision_owners, self.calls)
         if {item.name for item in self.cases} != _CASE_NAMES:
             raise ValueError("FLUX evaluation has incomplete cases")
         batches = [item for item in self.calls if item.batch_size == 2]
         if len(batches) != 1 or set(batches[0].case_names) != {"batch_a", "batch_b"}:
             raise ValueError("FLUX evaluation lacks a true two-item microbatch")
         return self
+
+
+def _validate_precision_owners(
+    owners: tuple[dict[str, object], ...], calls: tuple[Flux2CallEvidence, ...]
+) -> None:
+    from .resources import validate_precision_owner
+
+    if (
+        len(owners) != len(calls)
+        or len(calls) != len(_CASE_GROUPS)
+        or {call.case_names for call in calls} != set(_CASE_GROUPS)
+    ):
+        raise ValueError("FLUX ownership must bind each transient call in order")
+    for owner in owners:
+        validate_precision_owner(owner, cast(bool, owners[0].get("policy")))
+    if len({owner["owner_id"] for owner in owners}) != len(owners):
+        raise ValueError("FLUX transient calls require distinct process ownership")
 
 
 class GpuSample(_Model):
@@ -202,6 +227,7 @@ class GpuSample(_Model):
 
 
 class Flux2QualificationReport(_Model):
+    precision_owners: tuple[dict[str, object], ...]
     schema_version: Literal["0.1"]
     evidence_type: Literal["gpu_live"]
     test: Literal["flux2_native_mask_qualification"]
@@ -243,6 +269,7 @@ class Flux2QualificationReport(_Model):
 
     @model_validator(mode="after")
     def require_truthful_evidence(self) -> Self:
+        _validate_precision_owners(self.precision_owners, self.calls)
         require_served_labels(
             self.package_identity,
             backend_id=self.backend_id,
@@ -367,6 +394,7 @@ class SubprocessFlux2QualificationRunner:
         if len(runtimes) != 1:
             raise Flux2QualificationError("FLUX transient children used different runtimes")
         child = Flux2ChildEvidence(
+            precision_owners=tuple(generation.precision_owner for generation in generations),
             runtime=generations[0].runtime,
             cases=tuple(case for generation in generations for case in generation.cases),
             calls=tuple(generation.call for generation in generations),
@@ -470,6 +498,11 @@ class SubprocessFlux2QualificationRunner:
                 self.plan.output_directory / _generation_report_name(case_names),
                 Flux2GenerationEvidence,
             )
+            from .resources import validate_precision_owner
+
+            validate_precision_owner(generation.precision_owner, self.plan.backend.allow_tf32)
+            if generation.precision_owner["process_id"] != pid:
+                raise Flux2QualificationError("FLUX ownership belongs to a different child")
         finally:
             self._reap_active_child()
         after = _gpu_sample(self.plan.backend)
@@ -580,6 +613,9 @@ def run_flux2_live_qualification(
         raise Flux2QualificationError(
             "FLUX qualification requires a prompt within the configured bound"
         )
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((local.allow_tf32,), "flux2_qualification")
     from .editor_service import editor_resource_envelope_from_settings
 
     resource_envelope = editor_resource_envelope_from_settings(
@@ -644,12 +680,17 @@ def run_flux2_live_qualification(
         _write_failure(output, "ResourceReturnError", runner.teardown_complete)
         raise Flux2QualificationError("FLUX qualification resources did not return")
     try:
+        from .resources import validate_precision_owner
+
+        for owner in evidence.child.precision_owners:
+            validate_precision_owner(owner, backend.allow_tf32)
         if (evidence.child.runtime.provider_id, evidence.child.runtime.runtime_revision) != (
             identity.provider_id,
             identity.runtime_revision,
         ):
             raise Flux2QualificationError("FLUX child ran another runtime than its package")
         report = Flux2QualificationReport(
+            precision_owners=evidence.child.precision_owners,
             schema_version="0.1",
             evidence_type="gpu_live",
             test="flux2_native_mask_qualification",
@@ -732,6 +773,13 @@ def validate_flux2_qualification_report(
         or report.config_sha256 != _config_sha256(backend)
     ):
         raise Flux2QualificationError("FLUX report is stale")
+    from .resources import validate_precision_owner
+
+    try:
+        for owner in report.precision_owners:
+            validate_precision_owner(owner, backend.allow_tf32)
+    except ValueError as error:
+        raise Flux2QualificationError("FLUX ownership differs from configured precision") from error
     if (
         local.source_max_side > max(report.source_width, report.source_height)
         or local.source_max_pixels > report.source_width * report.source_height
@@ -784,7 +832,9 @@ def _verified_package(paths: Any, local: Any) -> Flux2ArtifactBundle | Safetenso
             text_encoder_gguf_path=local.text_encoder_gguf_path,
         )
     try:
-        return preflight_safetensors_package(paths.root, selection, "flux2_klein_native_mask")
+        return preflight_safetensors_package(
+            paths.root, selection, "flux2_klein_native_mask", local.dtype
+        )
     except EditorModelPackageError as error:
         raise Flux2QualificationError("FLUX safetensors package is unavailable") from error
 
@@ -851,6 +901,7 @@ def _backend_config(
         text_encoder_gguf_path=text_encoder,
         device=cast(str, values["device"]),
         dtype=cast(str, values["dtype"]),
+        allow_tf32=cast(Any, settings).allow_tf32,
         gpu_id=cast(tuple[int, ...], values["gpu_ids"])[0],
         source_min_side=cast(int, values["source_min_side"]),
         source_max_side=cast(int, values["source_max_side"]),
@@ -1063,6 +1114,11 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
         for name in ("component_snapshot_path", "transformer_gguf_path", "text_encoder_gguf_path"):
             raw_backend[name] = Path(raw_backend[name])
         config = Flux2BackendConfig(**raw_backend)
+        from .resources import initialize_owned_torch_precision
+
+        precision_owner = initialize_owned_torch_precision((config.allow_tf32,), "flux2_smoke")
+        if precision_owner is None:
+            raise RuntimeError("Qualification startup did not produce precision ownership")
         source_bytes = source_path.read_bytes()
         if _sha256(source_bytes) != launch["source_sha256"]:
             raise ValueError("FLUX source changed")
@@ -1132,6 +1188,7 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
         _write_new_json(
             output / _generation_report_name(case_names),
             Flux2GenerationEvidence(
+                precision_owner=precision_owner,
                 runtime=runtime,
                 cases=tuple(cases),
                 call=call,
@@ -1244,11 +1301,16 @@ def _implementation_sha256() -> str:
         b"\0editor_package_identity.py\0"
         + Path(__file__).with_name("editor_package_identity.py").read_bytes()
     )
+    for name in ("resources.py", "editor_contracts.py"):
+        material += b"\0" + name.encode() + b"\0" + Path(__file__).with_name(name).read_bytes()
     return _sha256(material)
 
 
 def _config_sha256(config: Flux2BackendConfig) -> str:
     payload = asdict(config)
+    # Independent operation qualifications cannot invalidate native-mask policy bytes.
+    payload.pop("generation_settings_json", None)
+    payload.pop("global_edit_settings_json", None)
     payload["project_root"] = "."
     for name in ("component_snapshot_path", "transformer_gguf_path", "text_encoder_gguf_path"):
         payload[name] = getattr(config, name).relative_to(config.project_root).as_posix()

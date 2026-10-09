@@ -559,6 +559,7 @@ def test_flux_service_orchestration_and_report_validation_are_cpu_bound(
         max_concurrent_requests=2,
         max_batch_size=2,
         max_gpu_workers=1,
+        allow_tf32=False,
         request_deadline_seconds=1.0,
         worker_startup_timeout_seconds=2.0,
         end_to_end_deadline_seconds=3.0,

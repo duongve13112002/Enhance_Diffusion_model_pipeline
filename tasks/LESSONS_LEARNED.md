@@ -63,6 +63,26 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 ## Recent entries
 
+### 2026-10-09: synchronous faulthandler and exact test bindings
+
+- **Symptom:** a runner armed a delayed faulthandler timer; PM reported a Windows native crash in another run. A cancellation double patched a separately imported test module, so the intended consumer never ran.
+- **Root cause:** treating pytest's timer as safe crash diagnostics and guessing the loaded module name.
+- **Prevention:** only `-X faulthandler`/`enable()`; reject positive `faulthandler_timeout` at startup, bound waits locally, record/close the owned process tree. Patch the consumer in `__name__`, verify collected node names, and keep interrupted output out of acceptance counts.
+- **Evidence:** [residuals round](R3_INTEGRATION_TASK.md#residuals-round-a1-2026-10-09), real startup-refusal and cancellation regressions.
+
+### 2026-10-09: sparse allowlist properties and fixture lifecycle
+- Symptom: three of ten mutants survived a compound randomized allowlist property; the durable integration test initially guessed a tuple helper's interface and skipped the submitted-to-queued transition.
+- Root cause: random inputs rarely satisfied all other conjuncts, and test-helper setup was insufficiently inspected.
+- Prevention: vary each authorization conjunct while fixing the others true; inspect helper ownership/interfaces and the full state-transition sequence before integration setup. Enter owned fixture cleanup immediately.
+- Evidence: [R3 semantic task](R3_SEMANTIC_DEFAULT_TASK.md); three focused survivors rerun after strengthening, all ten killed; durable integration passed with explicit cleanup.
+
+### R3-FLUX2-GEN: schema extensions and mutation log predicates (2026-10-09)
+
+- **Symptom:** adding FLUX-only fields to the shared generation schema broke existing required-field fixtures; mutation report predicates rejected real intended failures rendered in different pytest forms.
+- **Root cause:** the legacy schema's required-field contract was broadened, and log classifiers assumed one assertion rendering or exception class. A CPU fixture also retained dev geometry/GPU lease values.
+- **Prevention:** keep backend-specific required fields in a validated variant schema; prove legacy fixtures unchanged. Read the full selected-platform configuration contract before creating an override. Inspect the intended assertion/exception in each mutant log, accept actual pytest rendering variants, and never replay a killed mutant merely to repair reporting.
+- **Evidence:** [R3-FLUX2-GEN task](R3_FLUX2_GEN_TASK.md), copied-source mutant logs and legacy compatibility checks cited there.
+
 ### 2026-10-09: classify pytest assertion output before counting mutants
 
 - **Symptom:** the mutation harness marked a killed reservation mutant as unclassified.
@@ -76,6 +96,20 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 - **Root cause:** the helper had already applied its early replacements before failing.
 - **Prevention:** assert source match counts, make every step independently restartable, and inspect the resulting diff before rerunning.
 - **Evidence:** [Claude attempt 1](R3_CLAUDE_PROVIDER_TASK.md), corrected static checks and fixtures.
+
+### 2026-10-09 Deferred precision entrypoint harnesses
+
+- **Symptom:** eight deferred tests had five independent harness defects; the repair also exposed a missing `runs` parent and a location double patched at an unused import binding.
+- **Root cause:** the deferral described only the environment guard without proving the underlying fixture, complete configuration or exact import site.
+- **Prevention:** prove a deferred harness once with only its named guard doubled, from pristine library state; validate complete configs and patch the actual consumer. Stop before models, retain the failure record, rerun only changed failing cases, and require unguarded integration separately.
+- **Evidence:** [R1–R5 follow-up](R3_PREC_A2_TASK.md#bounded-follow-up-r1r5-2026-10-09). Guard doubles are harness evidence, never live qualification.
+
+### 2026-10-08 R3 precision identity and CPU-double omissions
+
+- **Symptom:** accepted TF32/variant settings mismatched expected identities; old test dictionaries omitted newly required fields. A loader double reached a real CUDA device check.
+- **Root cause:** default-valued precision fields hid missing propagation; only typed constructor calls were swept, not dictionary/IPC factories or device-check seams.
+- **Prevention:** require precision identity parameters; sweep constructors, dictionaries, IPC and YAML aliases together; double every newly added hardware API before CPU tests. Restore full numerical state, not its boolean projection.
+- **Evidence:** [fix-round dispositions and development results](R3_PREC_TASK.md#fix-round-1).
 
 Add new full entries here (newest first).
 
@@ -1166,3 +1200,17 @@ Add new full entries here (newest first).
 - **Symptom:** `e2e-label-impl-g` returned status SUCCESS with an empty response and `denied_actions: read_file`; nothing was written. The same failure mode (subagent or explorer read auto-denied in headless mode) was already in PM memory, and a pre-mortem reported readable workspace notes as absent.
 - **Root cause:** the brief did not forbid subagents and file explorers or list the exact files; the Gemini footer form lacked those clauses, so the PM depended on remembering them.
 - **Prevention rule:** the Gemini one-line footer in [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md) now forbids subagents, explorers and web tools and requires the exact named files in one session; Gemini reports start with the files they opened; on any Gemini result check `response` length and `denied_actions` before trusting it.
+
+## 2026-10-08 R3-PREC: precision fixture and script drift
+
+- Symptom: scoped verifier keyword additions broke injected lambdas; budget doubles lacked dtype/TF32; asserted edit scripts stopped on duplicate matches or an EOF function.
+- Root cause: caller/fixture inventories and exact source boundaries were incomplete before mechanical edits.
+- Prevention: inventory every injected boundary and caller first; validate all match counts and AST boundaries before applying a script, including EOF; keep synthetic manifests complete with their provenance marker. Run delta callers after shared fixture changes.
+- Evidence: [R3-PREC task](R3_PREC_TASK.md); final regressions replace earlier failed runs.
+
+## 2026-10-09 R3-PREC: logging probes and owned-baseline fixtures
+
+- Symptom: a logging-alias probe patched shared `logging.getLogger`, breaking pytest's root logger and an xdist worker; an old test helper read the aggregate cuDNN getter after new-API IEEE initialization and failed during setup.
+- Root cause: a module's imported logging object is shared process state; test setup retained a legacy getter outside the new op-qualified contract.
+- Prevention: replace only the tested module's logging binding or install a bounded handler with teardown. Inventory fixture getters, required policy fields and optional-import stubs alongside runtime getters. Patch module bindings rather than shared importlib; a synthetic layout test must not fall through to GPU-capable converter imports. Fresh startup tests must use real entrypoint initialization without autouse cuDNN prerequisites; classify worker source/venv guards as not_run rather than bypassing them.
+- Evidence: [A2 fix round 1](R3_PREC_A2_TASK.md#attempt-2-fix-round-1--merged-first-review-findings); the failed development run remains reported, not retried away as acceptance evidence.

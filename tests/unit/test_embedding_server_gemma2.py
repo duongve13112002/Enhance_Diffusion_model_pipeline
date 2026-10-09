@@ -181,6 +181,7 @@ def test_service_info_reports_the_family_modalities_and_prompt_identity(
         info = client.get("/v1/service-info").json()
 
     expected = embeddinggemma2_prompt_identity(
+        allow_tf32=False,
         query_prompt=_PROMPTS.query,
         document_prompt=_PROMPTS.document,
         dtype="bfloat16",
@@ -652,6 +653,7 @@ def test_the_app_derives_the_served_identity_and_takes_no_supplied_one(
     api = composition.api_settings
     qwen = _qwen_composition(project_root, project_tmp)
     supplied = embeddinggemma2_prompt_identity(
+        allow_tf32=False,
         query_prompt=_PROMPTS.query,
         document_prompt=_PROMPTS.document,
         dtype="bfloat16",
@@ -725,6 +727,7 @@ def test_the_app_derives_the_served_identity_and_takes_no_supplied_one(
             assert direct.get("/v1/service-info").json()["identity"] == expected
             assert composed.get("/v1/service-info").json()["identity"] == expected
         assert set(expected) == {
+            "allow_tf32",
             "family",
             "model",
             "revision",

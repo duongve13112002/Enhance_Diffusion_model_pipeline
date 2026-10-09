@@ -1,0 +1,77 @@
+[
+  {
+    "mutant": "M1-no-regular-scope",
+    "file": "src/image_correction/flux2_image_backend.py",
+    "tests": [
+      "tests/unit/test_r3_stage_fix.py::test_regular_operations_run_inside_owned_precision_scope",
+      "tests/unit/test_r3_stage_fix.py::test_regular_operation_without_owned_precision_refuses_before_inference"
+    ],
+    "exit_code": 1,
+    "verdict": "killed"
+  },
+  {
+    "mutant": "M2-no-precision-capture",
+    "file": "src/image_correction/flux2_image_backend.py",
+    "tests": [
+      "tests/unit/test_r3_stage_fix.py::test_regular_operations_run_inside_owned_precision_scope"
+    ],
+    "exit_code": 1,
+    "verdict": "killed"
+  },
+  {
+    "mutant": "M3-no-precision-error-mapping",
+    "file": "src/image_correction/flux2_image_backend.py",
+    "tests": [
+      "tests/unit/test_r3_stage_fix.py::test_regular_operation_without_owned_precision_refuses_before_inference"
+    ],
+    "exit_code": 1,
+    "verdict": "killed"
+  },
+  {
+    "mutant": "M4-generation-digest-drops-allow_tf32",
+    "file": "src/image_correction/managed_service_server.py",
+    "tests": [
+      "tests/unit/test_r3_stage_fix.py::test_listener_evidence_digests_bind_selected_tf32_policy"
+    ],
+    "exit_code": 1,
+    "verdict": "killed"
+  },
+  {
+    "mutant": "M5-cpu-bound-joint-minimum",
+    "file": "src/image_correction/editor_safetensors.py",
+    "tests": [
+      "tests/unit/test_r3_stage_fix.py::test_float32_streaming_admission_bound_follows_validated_device"
+    ],
+    "exit_code": 1,
+    "verdict": "killed"
+  },
+  {
+    "mutant": "M6-unknown-device-as-cuda",
+    "file": "src/image_correction/editor_safetensors.py",
+    "tests": [
+      "tests/unit/test_r3_stage_fix.py::test_float32_streaming_admission_bound_follows_validated_device",
+      "tests/unit/test_r3_stage_fix.py::test_safetensors_load_refuses_unknown_device_before_model_import"
+    ],
+    "exit_code": 1,
+    "verdict": "killed"
+  },
+  {
+    "mutant": "M7-ownership-after-preflight",
+    "file": "src/image_correction/editor_safetensors.py",
+    "tests": [
+      "tests/unit/test_r3_precision_a2_fix1.py::test_unowned_safetensors_loader_refuses_before_meta_model_preflight",
+      "tests/unit/test_editor_safetensors.py::test_independent_materialized_budgets_before_loader_or_device"
+    ],
+    "exit_code": 1,
+    "verdict": "killed"
+  },
+  {
+    "mutant": "M8-multipass-outside-support-off",
+    "file": "tests/unit/test_reference_pass_execution.py",
+    "tests": [
+      "tests/unit/test_reference_pass_execution.py"
+    ],
+    "exit_code": 1,
+    "verdict": "killed"
+  }
+]

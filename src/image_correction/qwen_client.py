@@ -733,6 +733,7 @@ class QwenClient:
         owner_run_id: str,
         stage: str,
         response_schema: Mapping[str, Any],
+        timeout_seconds: float | None = None,
     ) -> OwnedRawResponse:
         """Run one no-retry completion over reviewed inline bytes in exact supplied order."""
 
@@ -745,6 +746,7 @@ class QwenClient:
                 owner_run_id=owner_run_id,
                 stage=stage,
                 response_schema=response_schema,
+                timeout_seconds=timeout_seconds,
             )
 
     def _admitted_inline_completion(
@@ -756,7 +758,20 @@ class QwenClient:
         owner_run_id: str,
         stage: str,
         response_schema: Mapping[str, Any],
+        timeout_seconds: float | None = None,
     ) -> OwnedRawResponse:
+        if timeout_seconds is not None and (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("inline completion timeout must be finite and positive")
+        timeout = (
+            self._config.timeout_seconds
+            if timeout_seconds is None
+            else min(self._config.timeout_seconds, timeout_seconds)
+        )
         if not isinstance(owner_run_id, str) or not _OWNER_ID_PATTERN.fullmatch(owner_run_id):
             raise ValueError("owner_run_id must be a bounded non-empty identifier")
         if (
@@ -786,7 +801,7 @@ class QwenClient:
                 lambda wire_messages: self._transport.create_completion(
                     messages=wire_messages,
                     model=self._config.expected_model,
-                    timeout_seconds=self._config.timeout_seconds,
+                    timeout_seconds=timeout,
                     max_output_tokens=self._config.max_output_tokens,
                     response_schema=deep_thaw(response_schema),
                 ),

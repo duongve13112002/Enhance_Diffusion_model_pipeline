@@ -1,0 +1,40 @@
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+
+ROOT = Path.cwd()
+REPORTS = ROOT / '.tmp/r3-stage-flux-merge/reports'
+spec = importlib.util.spec_from_file_location('owned_inventory', ROOT / 'tests/support/json_parser_inventory.py')
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+actual = module.inventory(ROOT / 'src/image_correction')
+path = ROOT / 'tests/fixtures/r3_depth_inventory.json'
+existing = json.loads(path.read_text())
+def core(row):
+    return {k: v for k, v in row.items() if k not in {'class', 'reason', 'upstream', 'byte_cap'}}
+missing = [row for row in actual if row not in [core(item) for item in existing]]
+stale = [row for row in existing if core(row) not in actual]
+REPORTS.joinpath('inventory-delta.json').write_text(json.dumps({'missing': missing, 'stale': stale}, indent=2) + '\n')
+print(json.dumps({'missing': missing, 'stale': stale}, indent=2))
+if not stale and all(row['bounded'] and row['parser'] in {'loads_bounded', 'validate_json_bounded', 'decode_string_token'} for row in missing):
+    combined = []
+    for row in actual:
+        prior = next((entry for entry in existing if core(entry) == row), None)
+        if prior is not None:
+            combined.append(prior)
+        else:
+            combined.append({**row, 'class': 'BOUNDED', 'reason': 'Merged entry uses the shared bounded JSON parser with explicit depth ceiling; caller retains its configured byte, artifact and error boundary.'})
+    assert len(combined) == len(existing) + len(missing)
+    if missing:
+        path.write_text(json.dumps(combined, indent=2) + '\n', encoding='utf-8', newline='\n')
+else:
+    print('Non-mechanical inventory discrepancy: no manifest edits performed.')
+
+def changed(base, parent):
+    return set(subprocess.check_output(['git', '--no-optional-locks', 'diff', '--name-only', base, parent, '--', 'src', 'tests', 'configs']).decode().splitlines())
+flux = sorted(changed('1173d30', 'HEAD') & changed('1173d30', 'MERGE_HEAD'))
+multi = sorted(changed('1173d30', '5b69fbe') & changed('1173d30', '5001544'))
+REPORTS.joinpath('overlap-files.json').write_text(json.dumps({'multipass_vs_semantic': multi, 'flux_vs_integration': flux}, indent=2) + '\n')
+for label, before, after, names in [('semantic-overlap', '1173d30', '5b69fbe', multi), ('multipass-overlap', '1173d30', '5001544', multi), ('integration-overlap', '1173d30', 'HEAD', flux), ('flux-overlap', '1173d30', 'MERGE_HEAD', flux)]:
+    REPORTS.joinpath(label + '.diff').write_bytes(subprocess.check_output(['git', '--no-optional-locks', 'diff', '-U3', before, after, '--', *names]))

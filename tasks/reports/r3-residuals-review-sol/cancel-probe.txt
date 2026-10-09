@@ -1,0 +1,37 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+_________ test_user_cancellation_with_cancelled_error_is_acknowledged _________
+
+inherited = namespace(composition=CorrectionProductionComposition(app=<fastapi.applications.FastAPI object at 0x0000020A8D47C950>,...: 'string', 'enum': ['proposed', 'unresolved']}}}, 'extra_call_budget': 1, 'timeout_seconds': 30.0}]), editor_calls=[])
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000020A8C270350>
+
+    @pytest.mark.asyncio
+    async def test_user_cancellation_with_cancelled_error_is_acknowledged(inherited, monkeypatch):
+        value = inherited
+        runtime = value.composition.runtime
+        store = runtime.store
+        parent = store.get_job(value.parent.job_id)
+        child = store.get_job(value.authorization.job_id)
+        cancellation = asyncio.CancelledError('reviewer-labelled cancellation double')
+    
+        def cancel_transport(*_):
+            runtime.request_cancel(child.job_id, expected_etag=store.get_job(child.job_id).etag)
+            raise cancellation
+    
+        monkeypatch.setattr(support, 'release_to_transport', cancel_transport)
+        with pytest.raises(asyncio.CancelledError):
+            await runtime.run_candidates(child.job_id, expected_etag=child.etag)
+        actual = store.get_job(child.job_id)
+        print('OBSERVED:', actual.state.value, actual.reason_code, 'cancel_requested=', actual.cancel_requested)
+        assert store.get_job(parent.job_id) == parent
+>       assert actual.state is CorrectionJobState.CANCELLED
+E       AssertionError: assert <CorrectionJobState.FAILED: 'failed'> is <CorrectionJobState.CANCELLED: 'cancelled'>
+E        +  where <CorrectionJobState.FAILED: 'failed'> = DurableCorrectionJob(job_id='placement-ed1f58ad73074438a33ddab2392074d7', actor_id='actor-1', request_sha256='ad278719...fo=datetime.timezone.utc), deadline_at=datetime.datetime(2026, 10, 9, 1, 55, 41, 835254, tzinfo=datetime.timezone.utc)).state
+E        +  and   <CorrectionJobState.CANCELLED: 'cancelled'> = CorrectionJobState.CANCELLED
+
+tests\unit\test_review_cancel_probe.py:28: AssertionError
+---------------------------- Captured stdout call -----------------------------
+OBSERVED: failed auto_reference_authority_revoked cancel_requested= True
+=========================== short test summary info ===========================
+FAILED tests/unit/test_review_cancel_probe.py::test_user_cancellation_with_cancelled_error_is_acknowledged
+1 failed in 23.27s

@@ -122,6 +122,7 @@ segmentation:
   offline_only_startup: true
   device: cuda
   dtype: bfloat16
+  allow_tf32: false
   attention_backend: sdpa
   instance_threshold: 0.5
   mask_threshold: 0.5
@@ -233,6 +234,9 @@ editor:
     mask_white_means_edit: true
     device: cuda
     dtype: float16
+    allow_tf32: false
+    weights_variant: fp16
+    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
     source_min_side: 64
     source_max_side: 1536
     source_max_pixels: 1572864
@@ -317,6 +321,53 @@ editor:
     sdxl: *sdxl_editor
     flux2-klein:
       backend: flux2_klein_native_mask
+      flux_global_edit:
+        guidance_scale: 1.0
+        inference_steps: 4
+        reference_hard_limit: 0
+        reference_soft_limit: 0
+        reference_overflow_mode: strict
+        max_total_reference_pixels: 1
+        mode: disabled
+        evidence_path: null
+        evidence_sha256: null
+      images_generations:
+        mode: disabled
+        geometry_multiple: 16
+        guidance_mode: distilled
+        min_seed: 0
+        size: 1024x1024
+        num_inference_steps: 4
+        true_cfg_scale: 1.0
+        negative_prompt: null
+        seed: 42
+        n: 1
+        output_format: png
+        precision: bfloat16
+        min_side: 64
+        max_side: 1536
+        max_pixels: 1572864
+        min_steps: 1
+        max_steps: 100
+        min_cfg: 1.0
+        max_cfg: 1.0
+        max_seed: 2147483647
+        max_n: 2
+        max_prompt_characters: 16384
+        max_prompt_tokens: 512
+        output_formats:
+        - png
+        - jpeg
+        - webp
+        encoding:
+          png_compress_level: 6
+          jpeg_quality: 95
+          jpeg_subsampling: 0
+          webp_quality: 95.0
+          webp_lossless: true
+          webp_method: 4
+        evidence_path: null
+        evidence_sha256: null
       flux_prompt_contract:
         max_tokens: 512
         repository: black-forest-labs/FLUX.2-klein-4B
@@ -368,6 +419,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 64
       source_max_side: 1536
       source_max_pixels: 1572864
@@ -581,6 +635,7 @@ knowledge:
     allow_download: false
     device_ids: [CUDA0]
     dtype: float16
+    allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
     worker_count: 1
@@ -820,6 +875,7 @@ correction:
     sdxl:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -828,6 +884,7 @@ correction:
     flux2-klein:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -836,6 +893,7 @@ correction:
     gemini-c06:
       max_candidate_bytes: 16777216
       max_image_pixels: 4194304
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -906,6 +964,11 @@ correction:
     retention_sweep_interval_seconds: 1.0
     expiry_safety_margin_seconds: 1.0
     use_lease_ttl_seconds: 300.0
+    multipass:
+      enabled: false
+      max_passes: 2
+      object_overflow_policy: refuse
+      pass_timeout_seconds: 60.0
     knowledge: null
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
