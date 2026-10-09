@@ -36,6 +36,10 @@ class QwenServiceError(RuntimeError):
     """A redacted lifecycle error that never exposes local paths or output."""
 
 
+class QwenLeaseStrandedError(QwenServiceError):
+    """Owned process failed to stop; its GPU lease remains held."""
+
+
 @dataclass(frozen=True, slots=True)
 class QwenServerConfig:
     """Validated llama-server launch settings for one local model process."""
@@ -274,6 +278,7 @@ class QwenServerSupervisor:
         # start or stop that holds ``_lock`` across a spawn, readiness poll or lease wait.
         self._lease_state = threading.Lock()
         self._holds_gpu_lease = False
+        self._stop_failed = False
 
     def gpu_lease_snapshot(self) -> dict[str, Any] | None:
         """Return this replica's non-sensitive lease state, or ``None`` without sharing.
@@ -360,6 +365,10 @@ class QwenServerSupervisor:
         """Start and identify the configured service, or clean up on failure."""
 
         with self._lock:
+            if self._stop_failed:
+                if self._held_gpu_lease is not None:
+                    raise QwenLeaseStrandedError("gpu_lease_stranded")
+                raise QwenServiceError("service_cleanup_incomplete")
             if self.running:
                 return
             if cancel_event is not None and cancel_event.is_set():
@@ -456,7 +465,14 @@ class QwenServerSupervisor:
                     self._holds_gpu_lease = False
 
     def _stop_locked(self, *, deadline: float | None = None) -> None:
-        self._stop_process_locked(deadline=deadline)
+        try:
+            self._stop_process_locked(deadline=deadline)
+        except BaseException as error:
+            self._stop_failed = True
+            if isinstance(error, QwenServiceError) and self._held_gpu_lease is not None:
+                raise QwenLeaseStrandedError("gpu_lease_stranded") from error
+            raise
+        self._stop_failed = False
         # Reached only after the owned server was reaped (or never spawned).
         self._release_gpu_lease()
 

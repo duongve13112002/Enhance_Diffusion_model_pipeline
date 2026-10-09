@@ -435,7 +435,7 @@ def test_runtime_rejects_disabled_planner_and_missing_fallback_credentials(
             update={"editor": fallback.settings.editor.model_copy(update={"gemini": None})}
         ),
     )
-    with pytest.raises(ValueError, match="requires configured editor credentials"):
+    with pytest.raises(ValueError, match="requires the shared Gemini credential"):
         requirement_audit_runtime_from_settings(
             no_gemini,
             qwen_client_context=_unused_qwen_context,
@@ -447,15 +447,20 @@ def test_external_qwen_context_constructs_client_only_when_entered(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     resolved = _resolved(project_tmp)
-    external_vision = resolved.settings.vision.model_copy(
-        update={
-            "deployment_mode": "external",
-            "base_url": "https://qwen.internal.example:8443/v1",
-        }
-    )
+    external_vision = load_runtime_settings(
+        "configs/external-qwen.example.yaml", Path(__file__).resolve().parents[2]
+    ).settings.require_vision()
+    assert resolved.settings.vlm is not None
+    selection = resolved.settings.vlm.model_dump(mode="python")
+    selection["providers"]["qwen-requirement-planner"]["endpoint_mode"] = "external"
+    from image_correction.vlm_selection import VlmSelectionSettings
+
+    external_selection = VlmSelectionSettings.model_validate(selection)
     external = replace(
         resolved,
-        settings=resolved.settings.model_copy(update={"vision": external_vision}),
+        settings=resolved.settings.model_copy(
+            update={"vision": external_vision, "vlm": external_selection}
+        ),
     )
     calls = 0
     client = cast(QwenClient, object())

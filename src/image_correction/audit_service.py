@@ -591,7 +591,7 @@ class QwenAuditService:
                 invocation.request.original_prompt.encode("utf-8")
             ).hexdigest(),
             plan_sha256=canonical_plan_sha256(plan),
-            model_id=final_response.model,
+            model_id=final_response.model_identity or final_response.model,
             response_stage=cast(Literal["audit_plan", "schema_repair"], final_response.stage),
             response_sha256=final_artifact.sha256,
             response_artifact_relative_path=final_artifact.relative_path,

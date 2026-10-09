@@ -338,6 +338,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "private_flux_evaluation.py",
     "qwen21_capacity_one.py",
     "qwen21_component_mapping.py",
+    "prompt_enhancement.py",
     "qwen_client.py",
     "qwen_smoke.py",
     "r1_cli_manifests.py",
@@ -414,6 +415,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "vlm_evidence.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    "vlm_selection.py",
     # B2f: withdrawn definitions-only exclusions and their import closure.
     "correction_review_operator.py",
     "embedding_live_smoke.py",

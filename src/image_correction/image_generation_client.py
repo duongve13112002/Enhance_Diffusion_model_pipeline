@@ -143,6 +143,7 @@ class AsyncImageGenerationClient:
         transport: Any = None,
         ca_bundle: Path | None = None,
     ) -> None:
+        self._enhancer: Any = None
         self._settings, self.root = settings.model_copy(deep=True), root
         settings = self._settings
         self._evidence = require_generation_evidence(
@@ -197,7 +198,9 @@ class AsyncImageGenerationClient:
         return self._settings.model_copy(deep=True)
 
     @classmethod
-    def from_resolved(cls, resolved: Any) -> AsyncImageGenerationClient:
+    def from_resolved(
+        cls, resolved: Any, *, managed_clients: Any = None
+    ) -> AsyncImageGenerationClient:
         from .config import (
             ResolvedRuntimeSettings,
             outbound_ca_forbidden_secret_root,
@@ -224,12 +227,82 @@ class AsyncImageGenerationClient:
             settings.tls_ca_bundle_file,
             forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
         )
-        return cls(settings, resolved.project_paths.root, credential, ca_bundle=ca)
+        client = cls(settings, resolved.project_paths.root, credential, ca_bundle=ca)
+        if resolved.settings.vlm is not None:
+            from .prompt_enhancement import PromptEnhancer
+
+            client._enhancer = PromptEnhancer.from_resolved(
+                resolved, managed_clients=managed_clients
+            )
+        return client
 
     async def generate(
-        self, prompt: str, *, enhanced_prompt: str | None = None, **fields: Any
+        self,
+        prompt: str,
+        *,
+        enhanced_prompt: str | None = None,
+        original_ledger: Any = None,
+        generator_prompt_budget: Any = None,
+        **fields: Any,
     ) -> dict[str, Any]:
         deadline = asyncio.get_running_loop().time() + self._settings.request_timeout_seconds
+        async with self._condition:
+            if self._closed:
+                raise GenerationError("client_closed", 503)
+            if self._active >= self._settings.max_concurrent_requests:
+                raise GenerationError("overloaded", 429)
+            self._active += 1
+            self._idle.clear()
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await self._generate_admitted(
+                    prompt,
+                    enhanced_prompt=enhanced_prompt,
+                    original_ledger=original_ledger,
+                    generator_prompt_budget=generator_prompt_budget,
+                    deadline=deadline,
+                    **fields,
+                )
+        except TimeoutError:
+            raise GenerationError("deadline_exceeded", 504) from None
+        finally:
+            self._active -= 1
+            if self._active == 0:
+                self._idle.set()
+
+    async def _generate_admitted(
+        self,
+        prompt: str,
+        *,
+        enhanced_prompt: str | None = None,
+        original_ledger: Any = None,
+        generator_prompt_budget: Any = None,
+        deadline: float,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        enhancement_lineage = None
+        if enhanced_prompt is not None:
+            # Only the configured, proof-checked role may produce an enhanced prompt.
+            enhancement_lineage = {
+                "enhancement_status": "fallback",
+                "reason": "enhancement_origin_unverified",
+                "original_prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+                "candidate_prompt_sha256": hashlib.sha256(enhanced_prompt.encode()).hexdigest(),
+                "enhanced_prompt_sha256": None,
+                "calls": 0,
+            }
+            enhanced_prompt = None
+        elif self._enhancer is not None:
+            enhancement = await self._enhancer.enhance(
+                prompt,
+                ledger=original_ledger,
+                budget=generator_prompt_budget,
+                generator_identity=self._settings.identity,
+                generator_limit=self._settings.request.max_prompt_tokens,
+                request_id=uuid4().hex,
+            )
+            enhanced_prompt = enhancement.enhanced_prompt
+            enhancement_lineage = enhancement.lineage
         raw = {"prompt": prompt, **fields}
         if enhanced_prompt is not None:
             raw["enhanced_prompt"] = enhanced_prompt
@@ -295,126 +368,110 @@ class AsyncImageGenerationClient:
             body["prompt"] = prompt
             if enhanced_prompt is not None:
                 extension["enhanced_prompt"] = enhanced_prompt
-        async with self._condition:
-            if self._closed:
-                raise GenerationError("client_closed", 503)
-            if self._active >= self._settings.max_concurrent_requests:
-                raise GenerationError("overloaded", 429)
-            self._active += 1
-            self._idle.clear()
+        failure: str | None = None
+        failure_status = 502
+        failure_param: str | None = None
         try:
-            failure: str | None = None
-            failure_status = 502
-            failure_param: str | None = None
-            try:
-                async with asyncio.timeout_at(deadline):
-                    if self._transport is not None:
-                        response = await self._transport.generate(**body, extra_body=extension)
-                        data = (
-                            response
-                            if isinstance(response, bytes)
-                            else json.dumps(response, allow_nan=False).encode()
-                        )
-                    else:
-                        chunks = bytearray()
-                        async with self._client.images.with_streaming_response.generate(
-                            **body, extra_body=extension
-                        ) as exchange:
-                            async for chunk in exchange.iter_bytes():
-                                if len(chunks) + len(chunk) > self._settings.max_response_bytes:
-                                    raise GenerationError("response_too_large", 502)
-                                chunks.extend(chunk)
-                        data = bytes(chunks)
-                    if len(data) > self._settings.max_response_bytes:
-                        raise GenerationError("response_too_large", 502)
-                    decoded = strict_generation_json(data)
-                    if (
-                        not isinstance(decoded, dict)
-                        or type(decoded.get("created")) is not int
-                        or decoded["created"] < 0
-                        or not isinstance(decoded.get("data"), list)
-                        or len(decoded["data"]) != request.n
-                    ):
-                        raise GenerationError("invalid_output", 502)
-                    images = tuple(
-                        decode_image(
-                            row.get("b64_json"),
-                            request,
-                            max_bytes=self._settings.max_candidate_bytes,
-                        )
-                        for row in decoded["data"]
-                        if isinstance(row, dict) and row.get("url") is None
+            async with asyncio.timeout_at(deadline):
+                if self._transport is not None:
+                    response = await self._transport.generate(**body, extra_body=extension)
+                    data = (
+                        response
+                        if isinstance(response, bytes)
+                        else json.dumps(response, allow_nan=False).encode()
                     )
-                    if len(images) != request.n:
-                        raise GenerationError("invalid_output", 502)
-                    if self._settings.runtime == "managed_weellm":
-                        receipt = decoded.get("generation")
-                        if not isinstance(receipt, dict):
-                            raise GenerationError("generation_binding_mismatch", 502)
-                        # Server owns the request ID; wire/effective settings remain client-bound.
-                        server_request = request.model_copy(
-                            update={"request_id": receipt.get("request_id")}
-                        )
-                        result = validate_json_bounded(
-                            GenerationResult,
-                            json.dumps(
-                                {**receipt, "images": [row["b64_json"] for row in decoded["data"]]}
-                            ),
-                            max_depth=MAX_STORED_JSON_DEPTH,
-                        )
-                        result.validate_for(
-                            server_request,
-                            identity=self._settings.identity,
-                            max_bytes=self._settings.max_candidate_bytes,
-                        )
-                    delivery: dict[str, Any] = {
-                        "request": request.model_dump(mode="json"),
-                        "identity": dict(self._settings.identity),
-                        "images": images,
-                        "image_sha256s": tuple(
-                            hashlib.sha256(image).hexdigest() for image in images
-                        ),
-                        "qualified": evidence is not None,
-                        "quality_acceptance": "not_evaluated",
-                    }
-                    # Include bounded validation and metadata hashing in the same deadline.
-                    if asyncio.get_running_loop().time() >= deadline:
-                        raise GenerationError("deadline_exceeded", 504)
-                    return delivery
-            except GenerationError:
-                raise
-            except TimeoutError:
-                failure = "deadline_exceeded"
-                failure_status = 504
-            except Exception as error:
-                # Only fixed, known API codes/field names survive an SDK status error.
-                error_body = getattr(error, "body", None)
-                status = getattr(error, "status_code", None)
-                payload = (
-                    error_body.get("error", error_body) if isinstance(error_body, dict) else None
-                )
-                code = payload.get("code") if isinstance(payload, dict) else None
-                param = payload.get("param") if isinstance(payload, dict) else None
-                if (
-                    isinstance(code, str)
-                    and code in SERVER_ERROR_CODES
-                    and type(status) is int
-                    and 400 <= status <= 599
-                ):
-                    failure = code
-                    failure_status = status
-                    failure_param = param if isinstance(param, str) else None
                 else:
-                    failure = "generation_transport_failed"
-            # Do not expose SDK exception/headers or credential-bearing traceback chaining.
-            raise GenerationError(
-                failure or "generation_transport_failed", failure_status, param=failure_param
-            )
-        finally:
-            # This event-loop-owned counter release has no cancellation point.
-            self._active -= 1
-            if self._active == 0:
-                self._idle.set()
+                    chunks = bytearray()
+                    async with self._client.images.with_streaming_response.generate(
+                        **body, extra_body=extension
+                    ) as exchange:
+                        async for chunk in exchange.iter_bytes():
+                            if len(chunks) + len(chunk) > self._settings.max_response_bytes:
+                                raise GenerationError("response_too_large", 502)
+                            chunks.extend(chunk)
+                    data = bytes(chunks)
+                if len(data) > self._settings.max_response_bytes:
+                    raise GenerationError("response_too_large", 502)
+                decoded = strict_generation_json(data)
+                if (
+                    not isinstance(decoded, dict)
+                    or type(decoded.get("created")) is not int
+                    or decoded["created"] < 0
+                    or not isinstance(decoded.get("data"), list)
+                    or len(decoded["data"]) != request.n
+                ):
+                    raise GenerationError("invalid_output", 502)
+                images = tuple(
+                    decode_image(
+                        row.get("b64_json"),
+                        request,
+                        max_bytes=self._settings.max_candidate_bytes,
+                    )
+                    for row in decoded["data"]
+                    if isinstance(row, dict) and row.get("url") is None
+                )
+                if len(images) != request.n:
+                    raise GenerationError("invalid_output", 502)
+                if self._settings.runtime == "managed_weellm":
+                    receipt = decoded.get("generation")
+                    if not isinstance(receipt, dict):
+                        raise GenerationError("generation_binding_mismatch", 502)
+                    # Server owns the request ID; wire/effective settings remain client-bound.
+                    server_request = request.model_copy(
+                        update={"request_id": receipt.get("request_id")}
+                    )
+                    result = validate_json_bounded(
+                        GenerationResult,
+                        json.dumps(
+                            {**receipt, "images": [row["b64_json"] for row in decoded["data"]]}
+                        ),
+                        max_depth=MAX_STORED_JSON_DEPTH,
+                    )
+                    result.validate_for(
+                        server_request,
+                        identity=self._settings.identity,
+                        max_bytes=self._settings.max_candidate_bytes,
+                    )
+                delivery: dict[str, Any] = {
+                    "request": request.model_dump(mode="json"),
+                    "identity": dict(self._settings.identity),
+                    "images": images,
+                    "image_sha256s": tuple(hashlib.sha256(image).hexdigest() for image in images),
+                    "qualified": evidence is not None,
+                    "quality_acceptance": "not_evaluated",
+                    "prompt_enhancement": enhancement_lineage,
+                }
+                # Include bounded validation and metadata hashing in the same deadline.
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise GenerationError("deadline_exceeded", 504)
+                return delivery
+        except GenerationError:
+            raise
+        except TimeoutError:
+            failure = "deadline_exceeded"
+            failure_status = 504
+        except Exception as error:
+            # Only fixed, known API codes/field names survive an SDK status error.
+            error_body = getattr(error, "body", None)
+            status = getattr(error, "status_code", None)
+            payload = error_body.get("error", error_body) if isinstance(error_body, dict) else None
+            code = payload.get("code") if isinstance(payload, dict) else None
+            param = payload.get("param") if isinstance(payload, dict) else None
+            if (
+                isinstance(code, str)
+                and code in SERVER_ERROR_CODES
+                and type(status) is int
+                and 400 <= status <= 599
+            ):
+                failure = code
+                failure_status = status
+                failure_param = param if isinstance(param, str) else None
+            else:
+                failure = "generation_transport_failed"
+        # Do not expose SDK exception/headers or credential-bearing traceback chaining.
+        raise GenerationError(
+            failure or "generation_transport_failed", failure_status, param=failure_param
+        )
 
     async def close(self) -> None:
         async with self._close_lock:
@@ -430,6 +487,11 @@ class AsyncImageGenerationClient:
     async def _close_when_idle(self) -> None:
         await self._idle.wait()
         failure = False
+        if self._enhancer is not None:
+            try:
+                await self._enhancer.close()
+            except Exception:
+                failure = True
         try:
             if self._client is not None:
                 await self._client.close()

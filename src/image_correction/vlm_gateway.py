@@ -41,7 +41,12 @@ from .concurrency import ServiceBusyError
 from .gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS, GpuLeaseConflictError
 from .image_headers import read_encoded_image_header
 from .owned_service_events import run_listener
-from .qwen_service import QwenServiceError, QwenSupervisorPool, managed_qwen_supervisor_pool
+from .qwen_service import (
+    QwenLeaseStrandedError,
+    QwenServiceError,
+    QwenSupervisorPool,
+    managed_qwen_supervisor_pool,
+)
 from .service_boundary import (
     ServiceBoundaryError,
     load_inbound_security,
@@ -287,6 +292,8 @@ def create_vlm_gateway_app(
             return _error(GPU_LEASE_CONFLICT_STATUS, GPU_LEASE_CONFLICT_CODE)
         except _ResponseTooLargeError:
             return _error(502, "response_too_large")
+        except QwenLeaseStrandedError:
+            return _error(503, "gpu_lease_stranded")
         except (QwenServiceError, httpx.HTTPError):
             return _error(503, "upstream_unavailable")
         finally:

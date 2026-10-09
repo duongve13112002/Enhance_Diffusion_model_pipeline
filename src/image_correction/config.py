@@ -57,7 +57,7 @@ from .outbound_tls import (
     validate_ca_bundle_location,
     validate_ca_bundle_setting,
 )
-from .paths import ProjectPathError, ProjectPaths
+from .paths import APPROVED_PROJECT_DIRECTORIES, ProjectPathError, ProjectPaths
 from .qwen_prompt_contract import (
     QwenPromptContract,
     require_supported_condition_transport,
@@ -88,6 +88,7 @@ from .vlm_runtime import (
     runtime_adapter,
     validate_stop_sequences,
 )
+from .vlm_selection import VlmSelectionSettings
 
 MAX_CONFIG_BYTES = 262_144
 # Safety-bound: cap YAML container nesting, including paths through aliases,
@@ -1062,7 +1063,9 @@ class VisionSettings(FrozenConfigModel):
         """Return the effective request settings for one stage (overrides over base)."""
 
         override: VisionStageOverrides | None = (
-            None if stage == "base" else getattr(self.stage_overrides, stage)
+            None
+            if stage == "base"
+            else getattr(self.stage_overrides, "planner" if stage == "prompt_enhancer" else stage)
         )
 
         def pick[T](name: str, base: T) -> T:
@@ -3657,7 +3660,7 @@ class RequirementPlannerSettings(SqliteSettings):
     """Qwen-first requirement planning admission and fallback policy."""
 
     enabled: Literal[True] = True
-    qwen_provider: Literal["configured_vision"] = "configured_vision"
+    provider: str = Field(min_length=1, max_length=256)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=64)
     max_queue_depth: StrictInt = Field(default=16, ge=0, le=1_024)
     request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
@@ -3679,6 +3682,10 @@ class RequirementPlannerSettings(SqliteSettings):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "qwen_provider" in value:
+            raise ValueError(
+                "legacy qwen_provider is refused; migrate to provider and vlm.roles.planner"
+            )
         if not isinstance(value, Mapping):
             return value
         missing = set(cls.model_fields).difference(value)
@@ -3761,11 +3768,13 @@ class VlmDiagnosticSettings(SqliteSettings):
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     evidence_directory: str = Field(min_length=1, max_length=512)
-    stage_providers: VlmDiagnosticStageProviders
+    stage_routes: VlmDiagnosticStageProviders
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "stage_providers" in value:
+            raise ValueError("legacy stage_providers is refused; migrate to stage_routes")
         if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("VLM diagnostic profile must declare every setting explicitly")
         return value
@@ -3792,7 +3801,7 @@ class VlmDiagnosticSettings(SqliteSettings):
 
     @model_validator(mode="after")
     def stage_routing_matches_switch(self) -> VlmDiagnosticSettings:
-        routed = self.stage_providers.gemini_stages()
+        routed = self.stage_routes.gemini_stages()
         if self.enabled and not routed:
             raise ValueError("an enabled VLM diagnostic must route at least one stage to Gemini")
         if not self.enabled and routed:
@@ -5680,6 +5689,7 @@ class RuntimeSettings(FrozenConfigModel):
     # Null when the profile acquires no model artifact (bootstrap commands refuse it).
     model_setup: ModelSetupSettings | None = None
     vision: VisionSettings | None = None
+    vlm: VlmSelectionSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     verification: VerificationSettings
     segmentation: SegmentationSettings | None = None
     editor: EditorSettings = EditorSettings()
@@ -5918,12 +5928,14 @@ class RuntimeSettings(FrozenConfigModel):
         if not isinstance(kind, str) or kind not in STANDALONE_SECTIONS:
             return value
         sections = STANDALONE_SECTIONS[kind]
+        allowed_selection = frozenset({"vlm"}) if "vision" in sections else frozenset()
         # A section counts as declared unless it is null or exactly its unset default,
         # so a dumped standalone profile validates again without carrying other roles.
         unrelated = {
             key
             for key in set(value).difference(
                 STANDALONE_COMMON_SECTIONS
+                | allowed_selection
                 | sections
                 | STANDALONE_OPTIONAL_SECTIONS.get(kind, frozenset())
             )
@@ -5971,6 +5983,18 @@ class RuntimeSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def require_configured_qwen_profile(self) -> RuntimeSettings:
+        if self.vision is not None and self.vlm is None:
+            raise ValueError("vision requires explicit vlm role descriptors; migrate the profile")
+        if self.vlm is not None:
+            if self.vision is None:
+                raise ValueError("VLM selection requires an explicit vision profile")
+            for connection in self.vlm.connections.values():
+                VisionSettings.model_validate(connection)
+            if (
+                self.requirement_planner is not None
+                and self.requirement_planner.provider != self.vlm.roles.planner
+            ):
+                raise ValueError("requirement planner provider must match vlm.roles.planner")
         if self.requirement_planner is not None and self.vision is None:
             raise ValueError("configured Qwen planner requires an explicit vision profile")
         return self
@@ -6533,6 +6557,7 @@ class ResolvedRuntimeSettings:
     # host service sets name their members by it (R2 WP12-A1).
     config_path: Path | None = None
     service_credential_root: Path | None = None
+    vlm_source_config_json: str | None = None
 
 
 def placement_host_contact_fraction(settings: RuntimeSettings) -> float | None:
@@ -6692,6 +6717,22 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    if settings.vlm is not None:
+
+        def resolve_connection_paths(value: object) -> None:
+            if isinstance(value, dict):
+                for name, item in value.items():
+                    if isinstance(item, str) and name.endswith(("_path", "_file", "_directory")):
+                        project_paths.resolve(
+                            item, approved_directories=APPROVED_PROJECT_DIRECTORIES | {"configs"}
+                        )
+                    elif isinstance(item, dict):
+                        resolve_connection_paths(item)
+
+        for connection in settings.vlm.connections.values():
+            resolve_connection_paths(
+                VisionSettings.model_validate(connection).model_dump(mode="json")
+            )
     if settings.dino is not None:
         # Resolve links/junctions as part of configuration loading, before any worker.
         for name, directories in (
@@ -7085,6 +7126,16 @@ def load_runtime_settings(
         raise ConfigurationError("configuration could not be loaded") from error
     if not isinstance(raw, dict):
         raise ConfigurationError("configuration root must be a mapping")
+    for section, old, new in (
+        ("requirement_planner", "qwen_provider", "provider and vlm.roles.planner"),
+        ("vlm_diagnostic", "stage_providers", "stage_routes"),
+    ):
+        if isinstance(raw.get(section), dict) and old in raw[section]:
+            raise ConfigurationError(f"legacy {section}.{old} is refused; migrate to {new}")
+    if isinstance(raw.get("vision"), dict) and "vlm" not in raw:
+        raise ConfigurationError(
+            "vision requires explicit vlm role descriptors; migrate the profile"
+        )
     # R2 WP12-A1: every YAML profile states whether it is a full single-host profile
     # (null) or one standalone service, and a full profile states its SAM 3 binding.
     # Omission would otherwise silently select the full-profile composition.
@@ -7137,7 +7188,7 @@ def load_runtime_settings(
     if (
         isinstance(planner_profile, dict)
         and planner_profile.get("enabled") is True
-        and planner_profile.get("qwen_provider") == "configured_vision"
+        and planner_profile.get("provider") is not None
         and not isinstance(vision_profile, dict)
     ):
         raise ConfigurationError(

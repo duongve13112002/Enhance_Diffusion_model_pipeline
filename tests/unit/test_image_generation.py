@@ -554,7 +554,8 @@ async def test_client_enhanced_round_trip_and_quality_separation(tmp_path: Path)
         config, tmp_path, lambda: "dummy", transport=TransportBoundaryDouble()
     ) as client:
         result = await client.generate("plain", enhanced_prompt="enhanced")
-        assert result["request"]["prompt"] == "enhanced" and not result["qualified"]
+        assert result["prompt_enhancement"]["reason"] == "enhancement_origin_unverified"
+        assert result["request"]["prompt"] == "plain" and not result["qualified"]
         assert result["quality_acceptance"] == "not_evaluated"
     with pytest.raises(GenerationError, match="client_closed"):
         await client.generate("plain")
@@ -843,7 +844,8 @@ async def test_sdk_json_wire_and_bounded_response(tmp_path: Path) -> None:
     )
     async with client:
         result = await client.generate("plain", enhanced_prompt="enhanced")
-        assert sent[0]["prompt"] == "enhanced" and sent[0]["num_inference_steps"] == 3
+        assert result["prompt_enhancement"]["reason"] == "enhancement_origin_unverified"
+        assert sent[0]["prompt"] == "plain" and sent[0]["num_inference_steps"] == 3
         assert result["quality_acceptance"] == "not_evaluated"
 
 
@@ -1143,7 +1145,7 @@ def test_generation_factory_uses_resolved_client_boundary(monkeypatch: Any) -> N
     )
 
     sentinel = object()
-    monkeypatch.setattr(AsyncImageGenerationClient, "from_resolved", lambda value: value)
+    monkeypatch.setattr(AsyncImageGenerationClient, "from_resolved", lambda value, **_kwargs: value)
     assert create_async_openai_images_generation_client(sentinel) is sentinel
 
 

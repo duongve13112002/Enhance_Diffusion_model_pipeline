@@ -201,12 +201,16 @@ def requirement_audit_runtime_from_settings(
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
         raise TypeError("resolved settings are invalid")
+    from image_correction.vlm_selection import role_settings
+
     settings = resolved.settings
     planner_settings = settings.requirement_planner
     if planner_settings is None:
         raise ValueError("requirement planning is not configured")
     if not planner_settings.enabled:
         raise ValueError("requirement planning is disabled")
+    resolved = role_settings(resolved, "planner")
+    settings = resolved.settings
     vision = settings.require_vision()
 
     managed_clients: ManagedQwenClientPool | None = None
@@ -473,19 +477,25 @@ def placement_limits_from_settings(
 
 
 def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescriptor:
+    from image_correction.vlm_selection import role_settings
+
+    resolved = role_settings(resolved, "planner")
     vision = resolved.settings.require_vision()
+    selected = resolved.settings.vlm
+    assert selected is not None
+    descriptor = selected.descriptor("planner")
     if vision.deployment_mode == "managed_local":
         return PlannerProviderDescriptor(
             provider_id=QWEN_PLANNER_PROVIDER_ID,
             provider_kind=PlannerProviderKind.QWEN,
-            model_id=vision.model_alias,
+            model_id=descriptor.model_id,
             deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
             production_eligible=True,
         )
     return PlannerProviderDescriptor(
         provider_id=QWEN_PLANNER_PROVIDER_ID,
         provider_kind=PlannerProviderKind.QWEN,
-        model_id=vision.model_alias,
+        model_id=descriptor.model_id,
         deployment_mode=PlannerDeploymentMode.EXTERNAL,
         production_eligible=True,
         endpoint=vision.base_url,

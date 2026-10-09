@@ -156,6 +156,7 @@ from image_correction.support_preview import (
     validate_frozen_preview,
 )
 from image_correction.visual_composition import ReviewedVisualContext
+from image_correction.vlm_selection import configured_planner_identity, is_configured_planner_model
 
 # Safety-bound: the only project-local roots an operator file may name for reviewed
 # reference bytes (Sprint 4 fixtures under outputs/, run-owned copies under runs/).
@@ -254,7 +255,7 @@ def preview_reviewed_support(
     lineage_record = _lineage_record(composition, packet.job_id)
     source = PlannerEvidenceSource.QWEN_LIVE
     provider: str = QWEN_PLANNER_PROVIDER_ID
-    model = resolved.settings.require_vision().model_alias
+    model = configured_planner_identity(resolved)[1]
     if lineage_record is not None:
         lineage = decode_lineage(
             composition.runtime.store.read_artifact(lineage_record.artifact_id)
@@ -678,7 +679,7 @@ def propose_relation_envelope(
     # review data and is never stored or registered.
     evidence_source = PlannerEvidenceSource.QWEN_LIVE
     provider: str = QWEN_PLANNER_PROVIDER_ID
-    model = settings.require_vision().model_alias
+    model = configured_planner_identity(resolved)[1]
     lineage_record = _lineage_record(composition, packet.job_id)
     if lineage_record is not None:
         lineage = decode_lineage(
@@ -1054,7 +1055,7 @@ def register_human_reviewed_plan(
         _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
         evidence_source = PlannerEvidenceSource.QWEN_LIVE
         planner_provider_id: str = QWEN_PLANNER_PROVIDER_ID
-        planner_model_id = settings.require_vision().model_alias
+        planner_model_id = configured_planner_identity(resolved)[1]
         reference_images: dict[str, ReferenceImageEvidence] = {}
     else:
         lineage = _verify_child_lineage(
@@ -1248,7 +1249,7 @@ def fork_reviewed_child(
     planner = settings.requirement_planner
     if planner is None or not planner.enabled or correction is None:
         raise OperatorReviewError("current requirement planner is unavailable")
-    vision = settings.require_vision()
+
     store = composition.runtime.store
     if store.placement_for_parent(packet.parent_job_id) is not None:
         raise OperatorReviewError("placement proposals refuse caller-supplied reviewed plans")
@@ -1287,8 +1288,8 @@ def fork_reviewed_child(
                 reason_codes=parent.lineage_parent.failure_codes,
                 ledger=parent.ledger,
                 attempts=parent.planner_attempts,
-                qwen_provider=planner.qwen_provider,
-                qwen_model=vision.model_alias,
+                qwen_provider=configured_planner_identity(resolved)[0],
+                qwen_model=configured_planner_identity(resolved)[1],
             )
             original, enhanced = request_prompt_envelopes(parent.assets.request)
             ledger = construct_reviewed_ledger(
@@ -1320,12 +1321,12 @@ def fork_reviewed_child(
         raise OperatorReviewError("ledger_replacement_required")
     if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT and (
         packet.planner_provider_id != QWEN_PLANNER_PROVIDER_ID
-        or packet.planner_model_id != vision.model_alias
+        or packet.planner_model_id != configured_planner_identity(resolved)[1]
     ):
         raise OperatorReviewError("an unchanged Qwen fork must name the configured Qwen identity")
     if (
         packet.plan_source is ReviewedPlanSource.STRONGER_MODEL_SIMULATION
-        and packet.planner_model_id == vision.model_alias
+        and is_configured_planner_model(resolved, packet.planner_model_id)
     ):
         raise OperatorReviewError("a simulation must name a model other than the configured Qwen")
     # A child is created only for the route its profile selects first; registration
@@ -1606,9 +1607,9 @@ def _verify_child_lineage(
     if lineage.placement_proposal_id is not None:
         _verify_placement_lineage(composition, lineage, evaluated_at=evaluated_at)
         return lineage
-    vision = resolved.settings.require_vision()
+
     if lineage.plan_source is ReviewedPlanSource.STRONGER_MODEL_SIMULATION and (
-        lineage.planner_model_id == vision.model_alias
+        is_configured_planner_model(resolved, lineage.planner_model_id)
     ):
         raise OperatorReviewError("a simulation must name a model other than the configured Qwen")
     parent = _load_parent_evidence(
@@ -1640,8 +1641,8 @@ def _verify_child_lineage(
                 reason_codes=parent.lineage_parent.failure_codes,
                 ledger=parent.ledger,
                 attempts=parent.planner_attempts,
-                qwen_provider=planner.qwen_provider,
-                qwen_model=vision.model_alias,
+                qwen_provider=configured_planner_identity(resolved)[0],
+                qwen_model=configured_planner_identity(resolved)[1],
             )
             original, enhanced = request_prompt_envelopes(parent.assets.request)
             computed = construct_reviewed_ledger(
@@ -1708,7 +1709,7 @@ def _load_parent_evidence(
     context = AuditPlanValidationContext(
         original_prompt=request.original_prompt, policy=request.policy
     )
-    vision = resolved.settings.require_vision()
+
     if bundles:
         if len(bundles) != 1 or bundles[0].sha256 != evidence_sha256:
             raise OperatorReviewError("fork parent review bundle is missing or changed")
@@ -1753,7 +1754,7 @@ def _load_parent_evidence(
     )
     ledger = outcome.ledger
     attempts = outcome.planner_attempts if ledger is None else ledger.planner_attempts
-    if any(attempt.model_id != vision.model_alias for attempt in attempts):
+    if any(attempt.model_id != configured_planner_identity(resolved)[1] for attempt in attempts):
         raise OperatorReviewError("fork parent was planned by another Qwen model")
     lineage_parent = LineageParent(
         job_id=parent_job_id,
@@ -1767,7 +1768,7 @@ def _load_parent_evidence(
         ledger_sha256=None if ledger is None else ledger.sha256,
         plan_sha256=outcome.audit_plan_sha256,
         semantic_content_sha256=None,
-        qwen_model_id=vision.model_alias,
+        qwen_model_id=configured_planner_identity(resolved)[1],
         qwen_receipt=None,
         failure_codes=outcome.reason_codes,
     )
@@ -1985,7 +1986,7 @@ def _verify_qwen_live_receipt(
 ) -> None:
     receipt = bundle.qwen_live_receipt
     vision = resolved.settings.require_vision()
-    if receipt is None or receipt.model_id != vision.model_alias:
+    if receipt is None or receipt.model_id != configured_planner_identity(resolved)[1]:
         raise OperatorReviewError("a validated live Qwen audit receipt is unavailable")
     try:
         run_path = resolved.project_paths.resolve(

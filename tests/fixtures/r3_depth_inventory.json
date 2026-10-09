@@ -923,7 +923,7 @@
   },
   {
     "file": "image_generation_client.py",
-    "function": "generate",
+    "function": "_generate_admitted",
     "parser": "validate_json_bounded",
     "ordinal": 1,
     "call": "validate_json_bounded(GenerationResult, json.dumps({**receipt, 'images': [row['b64_json'] for row in decoded['data']]}), max_depth=MAX_STORED_JSON_DEPTH)",
@@ -1329,6 +1329,36 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "prompt_enhancement.py",
+    "function": "preserved_prompt",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(RequirementLedger, ledger.model_dump_json(), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
+  },
+  {
+    "file": "prompt_enhancement.py",
+    "function": "enhance",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._identity_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
+  },
+  {
+    "file": "prompt_enhancement.py",
+    "function": "enhance",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(EnhancementOutput, raw.content, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
+  },
+  {
     "file": "prompt_segments.py",
     "function": "_json_string",
     "parser": "decode_string_token",
@@ -1566,6 +1596,16 @@
   },
   {
     "file": "qwen_client.py",
+    "function": "__post_init__",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self.call_identity_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
+  },
+  {
+    "file": "qwen_client.py",
     "function": "create_completion",
     "parser": "self._client.chat.completions.create",
     "ordinal": 1,
@@ -1585,6 +1625,16 @@
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
     "byte_cap": "QwenClientConfig.max_response_bytes (post-SDK content cap; SDK container parsing remains internal)"
+  },
+  {
+    "file": "qwen_client.py",
+    "function": "_normalize_completion_response",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(config.call_identity_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
   },
   {
     "file": "qwen_client.py",
@@ -2025,6 +2075,26 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "vlm_selection.py",
+    "function": "role_settings",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(RuntimeSettings, source_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
+  },
+  {
+    "file": "vlm_selection.py",
+    "function": "source_config_digest",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(RuntimeSettings, resolved.vlm_source_config_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
   },
   {
     "file": "wp8_contracts.py",
