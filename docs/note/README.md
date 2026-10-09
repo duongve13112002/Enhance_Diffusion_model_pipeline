@@ -99,4 +99,4 @@ Record important unverified assumptions as such. Do not invent an access date, c
 
 - [SQLite driver part 1](sqlite-driver-part1.md): explicit policies, DB-API identity and mixed-WAL limits; Attempt-2 synchronous dispatch admission and whole-string ASCII policy, tracked regressions and targeted mutants; Windows CPU probes, qualified P3 follow-up review and precise attempt-2 dispositions; Linux/CI and correction-job part 2 pending.
 
-- [R3-E2E acquisition and generation](r3-e2e-acquisition-and-generation.md): licence/quarantine, aggregate storage, frozen Haiku sample, configured prompts and ADD audit; used by scripts/r3_e2e; a2 source/synthetic CPU and Node export double, API/browser/live quality unverified.
+- [R3-E2E acquisition and generation](r3-e2e-acquisition-and-generation.md): licence/quarantine, aggregate storage, frozen Haiku sample, configured prompts and ADD audit; used by scripts/r3_e2e; a2 source/synthetic CPU and Node export double, API/browser/live quality unverified; yield rules: port codes from a secondary list, field shapes await the live metadata-only report.

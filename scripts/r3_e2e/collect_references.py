@@ -9,6 +9,7 @@ import http.client
 import io
 import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
@@ -22,7 +23,7 @@ from email.utils import format_datetime, parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, Self, cast
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
@@ -78,11 +79,21 @@ EVIDENCE_CATEGORIES = 40
 
 
 class RefusalError(ToolError):
-    """A refusal that names the decision site and the matched text, for the rejection report."""
+    """A refusal that names the decision site, the matched text and the field it was found in
+    with a bounded window of that field's text, for the rejection report."""
 
-    def __init__(self, reason: str, site: str, excerpt: str = "") -> None:
+    def __init__(
+        self,
+        reason: str,
+        site: str,
+        excerpt: str = "",
+        *,
+        field: str | None = None,
+        context: str = "",
+    ) -> None:
         super().__init__(reason)
         self.site, self.excerpt = site, excerpt[:EVIDENCE_TEXT]
+        self.field, self.context = field, context[:EVIDENCE_TEXT]
 
 
 class _Views(HTMLParser):
@@ -455,7 +466,18 @@ DEED_SUFFIX = re.compile(r"(?:/|/deed\.[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,2}|/
 # source read 2026-10-09). Ports exist for CC 2.0, 2.5 and 3.0; CC 1.0 and 4.0 are admitted only
 # in their international form (assumption: CC announced no new ports for 4.0; 1.0 is excluded
 # fail-closed). The port is recorded beside the base licence, never folded into it.
-PORT = re.compile(r"[a-z]{2}|scotland")
+# The machine name only has the shape "-<two letters>" (CommonsMetadata reads any two word
+# characters), so the codes are an allowlist: a licence element code (nc, nd, sa, by, cc) is never
+# a port. Codes are the ISO 3166-1 alpha-2 codes of Creative Commons URLs, "uk" for England and
+# Wales and "scotland"; the list is the CC jurisdiction ports as compiled on Wikipedia
+# "Creative Commons jurisdiction ports" (read 2026-10-09). Assumption, not a primary list: the
+# CC wiki and licence pages did not list the codes. A real port missing here is refused
+# (yield cost only, never a wrong licence); the metadata-only report names any such refusal.
+PORT_CODES = (
+    "ar au at be bg br ca ch cl cn co cr cz de dk ec ee eg es fi fr gr gt hk hr hu il in it jp"
+    " kr lu mk mt mx my nl no nz pe ph pl pt pr ro rs scotland se sg si th tw uk us vn za"
+)
+PORTS = frozenset(PORT_CODES.split())
 PORT_VERSIONS = frozenset({"2.0", "2.5", "3.0"})
 
 
@@ -473,7 +495,7 @@ def license_identity(tag: str, deed: str, port: str | None = None) -> str:
         kind, version = match.groups()
         base = f"/licenses/{kind.lower()}/{version}"
     if port is not None:
-        if kind == "CC0" or version not in PORT_VERSIONS or PORT.fullmatch(port) is None:
+        if kind == "CC0" or version not in PORT_VERSIONS or port not in PORTS:
             raise ToolError("invalid_license")
         base += "/" + port
     # Exact prefix comparison, not urlsplit: it lowercases schemes and drops tab/CR/LF.
@@ -522,7 +544,7 @@ def machine_identity(machine: str) -> tuple[str, str | None]:
     if match is None:
         raise ToolError("invalid_machine_license")
     kind, version, port = match.groups()
-    if port is not None and version not in PORT_VERSIONS:
+    if port is not None and (version not in PORT_VERSIONS or port not in PORTS):
         raise ToolError("invalid_machine_license")
     return f"CC-{kind.upper()}-{version}", port
 
@@ -703,6 +725,47 @@ def refuse_foreign_claims(view: str, code: str, port: str | None = None) -> str:
     return text
 
 
+def evidence_window(text: str, needle: str = "") -> str:
+    """At most EVIDENCE_TEXT characters of text, around the first hit of needle when found."""
+    start = 0
+    if needle:
+        hit = text.casefold().find(needle.casefold())
+        start = max(0, hit - EVIDENCE_TEXT // 2) if hit > 0 else 0
+    return text[start : start + EVIDENCE_TEXT]
+
+
+def scan_field(leaf: str, code: str, port: str | None, field: str) -> None:
+    """refuse_foreign_claims on every reading of one field's text; a refusal names the field and
+    a window of its text, so the rejection report can decide the site from real values."""
+    try:
+        for view in text_views(leaf):
+            refuse_foreign_claims(view, code, port)
+    except RefusalError as error:
+        context = evidence_window(leaf, error.excerpt)
+        raise RefusalError(
+            str(error), error.site, error.excerpt, field=field, context=context
+        ) from error
+    except ToolError as error:
+        raise RefusalError(
+            str(error), "text_view", "", field=field, context=evidence_window(leaf)
+        ) from error
+
+
+def keyed_leaves(value: Any, path: str = "") -> Iterator[tuple[str, str]]:
+    """(field path, text) of every key and string value of a nested record."""
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            child = f"{path}.{key}" if path and isinstance(key, str) else str(key)
+            if isinstance(key, str):
+                yield child, key
+            yield from keyed_leaves(item, child)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from keyed_leaves(item, f"{path}[{index}]")
+
+
 def public_url(value: str, hosts: frozenset[str] | None = None) -> str:
     if not isinstance(value, str) or any(ord(ch) <= 32 or ord(ch) == 127 for ch in value):
         raise ToolError("unsafe_url")
@@ -812,8 +875,7 @@ class Candidate(StrictModel):
         if self.api == "wikimedia":
             # The Commons page title is non-rights text outside the retained extmetadata
             # (an Openverse title is part of its evidence and scanned there).
-            for view in text_views(self.title):
-                refuse_foreign_claims(view, self.license, self.license_port)
+            scan_field(self.title, self.license, self.license_port, "title")
         public_url(self.source_url)
         public_url(self.download_url, DOWNLOAD_HOSTS)
         public_url(self.original_url, DOWNLOAD_HOSTS)
@@ -897,9 +959,16 @@ class ReferenceManifest(Candidate):
 def policy_check(record: dict[str, Any]) -> None:
     # Scan all metadata keys and strings, including extensions (e.g. explicit brand fields)
     # and markup-borne text such as alt/title attributes and comments.
-    for leaf in string_leaves(record, keys=True):
-        if any(POLICY_WORDS.search(view) for view in text_views(leaf)):
-            raise ToolError("prohibited_metadata")
+    for field, leaf in keyed_leaves(record):
+        for view in text_views(leaf):
+            if found := POLICY_WORDS.search(view):
+                raise RefusalError(
+                    "prohibited_metadata",
+                    "policy_word",
+                    found.group(0),
+                    field=field,
+                    context=evidence_window(leaf, found.group(0)),
+                )
 
 
 def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidate:
@@ -925,6 +994,10 @@ def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidat
     credit = plain(ext["Credit"]["value"])
     if not author:
         raise ToolError("missing_attribution")
+    # The title is non-rights text outside the retained extmetadata; scanned here so a refusal
+    # keeps its field (the Candidate validator scans it again for cached manifests).
+    title = plain(page["title"])
+    scan_field(title, license_code, rights.port, "title")
     return Candidate(
         api="wikimedia",
         source_url=info["descriptionurl"],
@@ -936,7 +1009,7 @@ def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidat
         author_or_attribution=plain(ext["Attribution"]["value"])
         if "Attribution" in ext
         else "; ".join(filter(None, (author, credit))),
-        title=plain(page["title"]),
+        title=title,
         pageid=page.get("pageid"),
         file_timestamp=info.get("timestamp"),
         remote_sha1=info.get("sha1"),
@@ -1168,14 +1241,24 @@ def commons_rights_detail(ext: dict[str, Any]) -> Rights:
         raise ToolError("missing_or_nonempty_restrictions")
     if "DeletionReason" in ext and value("DeletionReason") != "":
         raise RefusalError(
-            "unverified_rights_restriction", "deletion_reason", value("DeletionReason")
+            "unverified_rights_restriction",
+            "deletion_reason",
+            value("DeletionReason"),
+            field="DeletionReason",
+            context=value("DeletionReason"),
         )
     if (
         "Permission" in ext
         and value("Permission") != ""
         and not permission_is_boilerplate(value("Permission"), code, port)
     ):
-        raise RefusalError("unverified_rights_restriction", "permission", value("Permission"))
+        raise RefusalError(
+            "unverified_rights_restriction",
+            "permission",
+            value("Permission"),
+            field="Permission",
+            context=value("Permission"),
+        )
     for key in ext:
         if (
             re.search(r"licen[cs]e|rights|copyright|permission|restriction|attribution", key, re.I)
@@ -1199,6 +1282,46 @@ def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
 # else (description, credit, permission, URL, any other category) still refuses. The dual-licence
 # category form is recorded from a Commons mirror (assumption).
 GFDL_CATEGORY = "gfdl"
+# Explicit multi/dual-licensing and other-licence signals searched in the whole retained evidence.
+MULTI_LICENCE_SIGNAL = re.compile(
+    r"(?:multi|dual|multiple)[\s_-]*licen[cs]|licen[cs][\w\s-]*migration", re.I
+)
+OTHER_LICENCE_TOKEN = re.compile(r"\b(?:GFDL|FAL|LGPL|GPL|PDM)\b|public[ _-]domain[ _-]mark", re.I)
+
+
+def locate_text(evidence: dict[str, Any], matches: Callable[[str], bool]) -> tuple[str, str]:
+    """Field and original text of the first retained string whose NFKC reading satisfies
+    matches; the whole-evidence regex sites use it to name where their match came from."""
+
+    def hit(text: str) -> bool:
+        return matches(unicodedata.normalize("NFKC", text))
+
+    for key, raw in evidence["extmetadata"].items():
+        for text in (key, *string_leaves(raw)):
+            if hit(text):
+                return f"extmetadata.{key}", text
+    for row in evidence["categories"]:
+        for text in string_leaves(row, keys=True):
+            if hit(text):
+                return "categories", text
+    return "evidence", ""
+
+
+def refuse_at(
+    site: str, found: str, evidence: dict[str, Any], matches: Callable[[str], bool]
+) -> NoReturn:
+    field, text = locate_text(evidence, matches)
+    raise RefusalError(
+        "multiple_license_claims",
+        site,
+        found,
+        field=field,
+        context=evidence_window(text or found, found),
+    )
+
+
+def contains(needle: str) -> Callable[[str], bool]:
+    return lambda text: needle.casefold() in text.casefold()
 
 
 def category_key(name: str) -> str | None:
@@ -1258,16 +1381,23 @@ def commons_evidence_detail(evidence: dict[str, Any]) -> Rights:
     for key, raw in ext.items():
         if (key not in RIGHTS_FIELDS and key != "Categories") or key == "Attribution":
             for leaf in string_leaves(raw):
-                for view in text_views(leaf):
-                    refuse_foreign_claims(view, code, port)
+                scan_field(leaf, code, port, f"extmetadata.{key}")
     # Explicit multi/dual-licensing signals cannot be overridden by a singular field.
     text = unicodedata.normalize("NFKC", json.dumps(evidence, ensure_ascii=False))
-    if found := re.search(
-        r"(?:multi|dual|multiple)[\s_-]*licen[cs]|licen[cs][\w\s-]*migration", text, re.I
-    ):
-        raise RefusalError("multiple_license_claims", "multi_licence_signal", found.group(0))
-    if found := re.search(r"\b(?:GFDL|FAL|LGPL|GPL|PDM)\b|public[ _-]domain[ _-]mark", text, re.I):
-        raise RefusalError("multiple_license_claims", "other_licence_token", found.group(0))
+    if found := MULTI_LICENCE_SIGNAL.search(text):
+        refuse_at(
+            "multi_licence_signal",
+            found.group(0),
+            evidence,
+            lambda t: MULTI_LICENCE_SIGNAL.search(t) is not None,
+        )
+    if found := OTHER_LICENCE_TOKEN.search(text):
+        refuse_at(
+            "other_licence_token",
+            found.group(0),
+            evidence,
+            lambda t: OTHER_LICENCE_TOKEN.search(t) is not None,
+        )
     claims = re.findall(r"\bCC[ -]BY(?:[ -](?:SA|NC|ND))*[ -][0-9]+\.[0-9]+\b", text, re.I)
     urls = [
         url.rstrip(URL_TRAILER)
@@ -1277,14 +1407,20 @@ def commons_evidence_detail(evidence: dict[str, Any]) -> Rights:
     # LicenseUrl was reconciled above.
     for claim in claims:
         if not same_licence(code, deed, port, claim):
-            raise RefusalError("multiple_license_claims", "unreconciled_cc_claim", claim)
+            refuse_at("unreconciled_cc_claim", claim, evidence, contains(claim))
     for url in urls:
         if not same_licence(code, url, port):
-            raise RefusalError("multiple_license_claims", "unreconciled_cc_claim", url)
+            refuse_at("unreconciled_cc_claim", url, evidence, contains(url))
     for name in names:
         normalized = name.strip().upper().replace(" ", "-")
         if re.search(r"\bLICEN[CS](?:E|ED|ES|ING)\b", normalized):
-            raise RefusalError("ambiguous_supplementary_rights", "category_licence_word", name)
+            raise RefusalError(
+                "ambiguous_supplementary_rights",
+                "category_licence_word",
+                name,
+                field="categories",
+                context=evidence_window(name),
+            )
         if re.search(r"\b(?:CC|CC0|GFDL|FAL|GPL|LGPL|PD|PDM|PUBLIC-DOMAIN)(?:-|\b)", normalized):
             # Rights-bearing categories must identify exactly the same licence/version.
             category = "CC0-1.0" if normalized in {"CC0", "CC-ZERO"} else normalized
@@ -1293,11 +1429,22 @@ def commons_evidence_detail(evidence: dict[str, Any]) -> Rights:
             try:
                 same = license_identity(category, deed, port) == code
             except ToolError as error:
-                raise RefusalError(str(error), "category_licence", name) from error
+                raise RefusalError(
+                    str(error),
+                    "category_licence",
+                    name,
+                    field="categories",
+                    context=evidence_window(name),
+                ) from error
             if not same:
-                raise RefusalError("multiple_license_claims", "category_licence", name)
-        for view in text_views(name):
-            refuse_foreign_claims(view, code, port)
+                raise RefusalError(
+                    "multiple_license_claims",
+                    "category_licence",
+                    name,
+                    field="categories",
+                    context=evidence_window(name),
+                )
+        scan_field(name, code, port, "categories")
     return rights
 
 
@@ -1383,9 +1530,9 @@ def openverse_rights_detail(record: dict[str, Any]) -> Rights:
         supplementary["meta_data"] = {
             k: v for k, v in supplementary["meta_data"].items() if k != "license_url"
         }
-    for leaf in string_leaves(supplementary):
-        for view in text_views(leaf):
-            refuse_foreign_claims(view, license_code)
+    for key, value in supplementary.items():
+        for leaf in string_leaves(value):
+            scan_field(leaf, license_code, None, key)
     return Rights(license_code, deed)
 
 
@@ -1751,6 +1898,24 @@ def atomic_json(
         temporary.unlink(missing_ok=True)
 
 
+def create_json(
+    root: Path, path: Path, value: Any, *, before_write: Callable[[int], None] | None = None
+) -> None:
+    """Write a new file only: an existing file is never overwritten."""
+    path = project_path(root, path)
+    payload = json.dumps(value, ensure_ascii=True, indent=2, allow_nan=False).encode("utf-8")
+    if before_write is not None:
+        before_write(len(payload))
+    try:
+        with path.open("xb") as handle:
+            handle.write(payload)
+    except FileExistsError as error:
+        raise ToolError("report_file_exists") from error
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
 @contextmanager
 def output_lock(root: Path, output: Path) -> Iterator[None]:
     output = project_path(root, output)
@@ -1839,14 +2004,22 @@ def rejection_evidence(prompt_id: str, api: str, raw: Any, error: BaseException)
         "reason": str(error) if isinstance(error, ToolError) else "invalid_candidate",
         "site": error.site if isinstance(error, RefusalError) else None,
         "excerpt": error.excerpt if isinstance(error, RefusalError) else None,
+        "field": error.field if isinstance(error, RefusalError) else None,
+        "context": (error.context or None) if isinstance(error, RefusalError) else None,
     }
     if not isinstance(raw, dict):
         return entry
 
-    def bounded(value: Any) -> Any:
+    def scalar(value: Any) -> Any:
         if isinstance(value, str):
             return value[:EVIDENCE_TEXT]
         return value if isinstance(value, bool | int | float) or value is None else None
+
+    def bounded(value: Any) -> Any:
+        # A list-valued field (Restrictions) is kept as a bounded list of bounded scalars.
+        if isinstance(value, list):
+            return [scalar(item) for item in value[:EVIDENCE_CATEGORIES]]
+        return scalar(value)
 
     if api == "wikimedia":
         info = raw.get("imageinfo")
@@ -2036,6 +2209,11 @@ def collect(
             target = project_path(root, cast(str, report_path), area=PRIVATE_AREA)
             if any(target.is_relative_to(directory) for directory in storage_directories):
                 raise ToolError("report_file_in_reference_storage")
+            reports = project_path(root, config.report_directory, area=PRIVATE_AREA)
+            if target == reports or not target.is_relative_to(reports):
+                raise ToolError("report_file_outside_report_directory")
+            if os.path.lexists(target):
+                raise ToolError("report_file_exists")
         else:
             before_write(0)
         if assets.keys() & previously_approved.keys():
@@ -2260,7 +2438,9 @@ def collect(
             and all(c["status"] == "complete" for c in report["concepts"])
             else "incomplete"
         )
-        if hard_cases is not None:
+        # Hard-case selection reads the stores, which a metadata-only run does not touch: its
+        # report has no hard cases rather than misleading empty ones.
+        if hard_cases is not None and not metadata_only:
             if selection_seed is None:
                 raise ToolError("selection_seed_required")
             report["hard_cases"] = hard_case_selection(
@@ -2288,7 +2468,7 @@ def collect(
                 if extra > config.max_total_bytes:
                     raise ToolError("total_byte_cap_exceeded")
 
-            atomic_json(root, target, report, before_write=report_cap)
+            create_json(root, target, report, before_write=report_cap)
         else:
             report["stored_bytes_before_report"] = storage_bytes(root, storage_directories)
             store_json(output / "collection-report.json", report)
@@ -2308,7 +2488,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--report-file",
-        help="Private-area JSON report path; required with, and only valid for, --metadata-only.",
+        help="New JSON report file inside collector.report_directory; required with, and only"
+        " valid for, --metadata-only.",
     )
     parser.add_argument(
         "--purge-quarantine",

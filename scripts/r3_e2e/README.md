@@ -152,6 +152,26 @@ are never usable references. Approved cache entries are verified on collector re
 stays immutable: new concept query hits go into the collection report with
 requires_concept_review=true and do not expand an earlier review's scope.
 
+Yield features (R-203, R-204, R-207, R-208, R-209; [task](../../tasks/R3_COLLECTOR_YIELD_TASK.md)):
+
+- Renditions: an original longer than `collector.rendition_long_side` is fetched only as the
+  source API thumbnail, bound by URL width, derived height and the
+  `rendition_max_long_side` ceiling; the manifest keeps the original's API SHA1 and size.
+  Openverse images are stored only when the original already fits.
+- Licences are allowlist rules: spelling variants of one licence, jurisdiction ports of an
+  allowlisted base licence (`PORTS` in `collect_references.py`, recorded in the manifest),
+  a GFDL offer beside the file's own CC licence, and a Permission licence-section pointer or
+  VRT sentence. Everything else still refuses.
+- `--metadata-only --report-file <path>` runs the same search and admission without any
+  download or quarantine write. The path must be a new file inside
+  `collector.report_directory`; an existing file is never overwritten. Each rejection lists
+  the decision site, matched text, the field it came from and a bounded text window
+  (`field`, `context`), plus the raw rights fields and categories. The report has no
+  hard-case selection.
+- `--purge-quarantine` (dry run) and `--purge-quarantine --confirm-purge` remove only the
+  collector's own quarantine entries before a re-collection; anything unexpected refuses
+  the whole purge.
+
 Review/promotion and generation commands are documented below. External API shapes
 remain unverified in this offline implementation; see the [research note](../../docs/note/r3-e2e-acquisition-and-generation.md)
 and [task audit/evidence](../../tasks/R3_E2E_COLLECTOR_TASK.md).

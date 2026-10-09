@@ -63,6 +63,13 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 ## Recent entries
 
+### 2026-10-09: refusal evidence must carry the field that decided it
+
+- **Symptom:** the metadata-only report named the decision site and matched word of a refusal, but not the field or text, so the unnarrowed sites could not be decided from it.
+- **Root cause:** the field context was dropped where an exception crossed a loop (non-rights `extmetadata`) or a validator boundary (title scan inside the pydantic validator became `invalid_candidate`).
+- **Prevention:** every refusal site that scans a keyed record attaches the key and a bounded text window; scan before building the model; one test per scan site asserting field and context in the report entry.
+- **Evidence:** [Claude a1 review F-1](R3_COLLECTOR_YIELD_A1_REVIEW_CLAUDE.md), [a2 tests](../tests/unit/test_r3_e2e_yield_a2.py).
+
 ### 2026-10-09: classify pytest assertion output before counting mutants
 
 - **Symptom:** the mutation harness marked a killed reservation mutant as unclassified.

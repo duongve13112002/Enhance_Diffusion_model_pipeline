@@ -183,3 +183,79 @@ Run from the worktree root in PowerShell (set `$root`, `$python`, the project en
 - **What was already done:** implementation, tests, 14 mutants, lint, types, the affected test modules; the PM commands are above.
 - **What the next agent must do:** review the diff of `collect_references.py` and the two new test modules (reviewers: rendition binding, Permission audit, GFDL offer, purge); then the PM runs commands 2-4, reads the metadata report, decides the unnarrowed sites from real shapes, purges and re-collects; the accepted attempt updates README/docs/notes/`implementation-notes.md`/lessons once.
 - **What must not be repeated:** the a7 Unicode sweep; a download before the metadata report is reviewed; admitting a site without a recorded field shape.
+
+## a2 (Claude Sonnet 5.5, `sonnet-implementer-medium`): review fixes and docs
+
+Brief: `.tmp/codex-prompts/r3-collector-yield-a2-sonnet.md`. Requirements R-203..R-209. Current status: READY FOR DELTA REVIEW (CPU/source only; nothing committed, nothing running).
+
+### Configuration impact (a2)
+
+`collector.report_directory` (new, required `StrictStr`, `CollectorConfig`; `validate_paths` requires it inside the private area and apart from quarantine, approved, generated, records and the add-review paths). Example YAML carries it. The ignored local YAML must gain it (not touched).
+
+### Changes
+
+| Item | Change | Tests (`test_r3_e2e_yield_a2.py` unless noted) |
+|---|---|---|
+| F-1 (P2) | `RefusalError.field` and `.context`; `scan_field` (ext loop, categories, title, Openverse record keys), `refuse_at`/`locate_text` (multi-licence, other-licence, unreconciled CC claim and URL), `keyed_leaves` (policy check path), field on Permission and DeletionReason; title scanned in `commons_candidate` before `Candidate`; `bounded` keeps list-valued fields as bounded lists; report entries gain `field`, `context` | one test per site: `test_non_rights_extmetadata_refusal_*`, `test_the_text_window_is_bounded_*`, `test_whole_evidence_regex_sites_*` (2), `test_category_sites_*`, `test_title_refusal_*`, `test_policy_refusal_*`, `test_rights_field_refusals_*`, `test_openverse_refusal_*`, `test_list_valued_restrictions_*` |
+| N-1 | `PORTS` allowlist replaces any-two-letters; used in `license_identity` and `machine_identity` | `test_the_port_allowlist_*`, `test_a_licence_element_or_unknown_code_is_not_a_port`, `test_license_identity_refuses_*`, `test_a_listed_port_*` |
+| N-9 | metadata-only report has no `hard_cases` | `test_metadata_only_report_has_no_hard_cases` |
+| N-6 | `collector.report_directory`; report must be a new file inside it; exclusive create (`create_json`) | `test_a_report_*`, `test_an_existing_report_*`, `test_a_non_default_report_directory_*`, `test_the_report_directory_setting_*`, `test_the_default_report_directory_*` |
+| N-5 | correction below | n/a |
+| Docs | `scripts/r3_e2e/README.md`, `docs/note/r3-e2e-acquisition-and-generation.md` and its index row, `implementation-notes.md`, `tasks/LESSONS_LEARNED.md` | n/a |
+
+Older tests changed (N-5, corrected list; a1 listed only two): in a1, `_a2::test_total_stored_cap_before_write` (matching API sha1), `_a3::test_rights_sibling_refusal_before_binary` (no `License=CC-BY-4.0`), the three CC0 `UsageTerms` refusal rows dropped from `_a4` (R-204) and two `_a7` tests edited. In a2: `test_r3_e2e_yield.py::test_a_malformed_record_is_reported_without_rights` (entry gains `field`, `context`), the `REPORT` constant (now inside the report directory) and `test_metadata_only_applies_the_same_caps` (second run writes another report file).
+
+Sibling sweep of the bug class (decision-site evidence lost across a loop or validator boundary): all `RefusalError`/`ToolError` raises in the scan paths were listed. Fixed: ext loop, category names, title, Openverse keyed scan, regex sites, policy check, Permission, DeletionReason. Kept as reason-only (the report's `rights` block already shows the field and value): `invalid_machine_license`, `license_metadata_mismatch`, `usage_terms_mismatch`, `rights_flag_mismatch`, `nonfree_rights`, `missing_or_nonempty_restrictions`, `unknown_rights_field`, `invalid_categories`, `license_url_mismatch`.
+
+### Research evidence (a2)
+
+| Question | Source (read 2026-10-09) | Raw or summary | Finding | Class |
+|---|---|---|---|---|
+| CC jurisdiction port codes | CC wiki Jurisdiction_Database and Jurisdiction_Database/Research, creativecommons.org/licenses/by-sa/3.0/, GitHub cc-legal-tools-data listing | summary | none lists the URL codes; the DB page says no new ports for 4.0 | documented (absence) |
+| Same | Wikipedia "Creative Commons jurisdiction ports" | summary | list of 57 jurisdictions incl. England and Wales, Scotland; codes derived as ISO 3166-1 alpha-2 plus `uk`, `scotland` | secondary plus assumption |
+| Region shape in machine names | CommonsMetadata `LicenseParser.php` (master) | summary | any two word characters or `scotland`; no region list | source-verified |
+
+I could not reach a primary list of the codes. Residual: a real port missing from `PORTS` is refused (yield cost, never a wrong licence).
+
+### Configuration audit (a2)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Report directory | `collector.report_directory` | `StrictStr`, required; inside private area, no overlap with stores, records, add-review paths | example `data/private/r3-e2e/reports` | `test_a_non_default_report_directory_moves_the_boundary`, `test_the_report_directory_setting_is_validated`, `test_the_default_report_directory_validates_and_is_required` | configurable |
+| Report is a new file | CLI `--report-file` | refuses outside the directory or existing file | n/a | `test_a_report_outside_*`, `test_an_existing_report_is_never_overwritten`, `test_a_report_created_during_the_run_is_not_overwritten` | configurable (CLI) |
+| `PORTS` / `PORT_CODES` | none | exact allowlist | n/a | `test_a_licence_element_or_unknown_code_is_not_a_port`, `test_license_identity_refuses_*` | protocol-bound (list is an assumption, recorded) |
+| `EVIDENCE_TEXT` 300, `EVIDENCE_CATEGORIES` 40 (now also window and list bounds) | none | truncation | n/a | `test_the_text_window_is_bounded_*`, `test_list_valued_restrictions_*` | safety-bound |
+| `MULTI_LICENCE_SIGNAL`, `OTHER_LICENCE_TOKEN` | none | regexes moved to module level, unchanged | n/a | existing yield and a5 tests | protocol-bound |
+
+No hidden default, ignored field or unclassified literal; no `defect` row.
+
+### Tests run (a2)
+
+Through `.tmp/collector-yield-a2/run.py` (project `.venv`, slot limiter, `-n 2`, import origin asserted): 13 modules (`test_r3_e2e_{a2,a3,a3_followup,a4,a5,a7,add_review,collector,generator,yield,yield_a2,yield_licences}.py`, `test_e2e_label_tooling.py`): 2936 passed, 1 skipped (symlink test). `ruff format --check`: `4 files already formatted` (changed source and test files); `ruff check`: `All checks passed!`; flake8 (`--isolated --max-line-length 100 --extend-ignore E203,W503`): clean; mypy (`--explicit-package-bases`, `MYPYPATH=src;.;tests/unit`) on `collect_references.py`, `tool_config.py`, the new test module: `Success: no issues found in 3 source files`. Hypothesis `explore` profile: not_run (no property changed).
+
+### Mutants (a2; copied allowlisted tree, focused modules, `-x`, `-n 2`)
+
+M1 scan_field drops field; M2 regex sites never locate; M3 title pre-scan removed; M4 machine port allowlist removed; M5 identity port allowlist removed; M6 report-directory check removed; M7 exclusive create replaced by overwrite; M8 list evidence dropped; M9 policy field dropped; M10 hard cases computed in metadata-only: 10 of 10 killed.
+
+### Final SHA-256 (a2)
+
+`collect_references.py` 760df73f65ed351fec6115a90f95d09ef4d4c55aefe0cc5349542672f84cf8c2; `tool_config.py` 39051eeafbbe79419daee54f2dc5ea58618584c4230c753cdc0ea22bbf31c132; example YAML f7b325de94bccc1ad542f19912ff10708b693d4475d31195a0cbb52099edbbd9; `test_r3_e2e_yield.py` e232ca6ce2db368407eb96f42ff258cb856b75d208ae1995c3c3a724ca95e6db; `test_r3_e2e_yield_a2.py` 19ddd7301a35ca582e49f62075e6a55affee233141c78357a1a8b1e084da25e6.
+
+### Not run (a2)
+
+Live `--metadata-only` and collection (no network by brief); full repository suite; Windows/Ubuntu CI; Hypothesis `explore`; real-symlink purge test (skipped here).
+
+### Residuals recorded, not fixed (per brief)
+
+N-2 (EXIF-rotated renditions refused fail-closed after download), N-3 (Permission `class`/`id`/`rel` scanned against licence vocabulary only), N-4 (PM deletes `needs-user-label-manifest.json` before purge; purge dry run briefly creates `.collector.lock`), N-7 (`iiurlwidth` renders up to 50 thumbnails per call; throttling risk unverified), N-8 (stored long side up to the 1920 ceiling), Gemini P3 free-text port and dual-offer wording.
+
+### PM commands (a2 delta)
+
+Add `report_directory: data/private/r3-e2e/reports` to the local YAML, then command 3 of a1 with `--report-file data/private/r3-e2e/reports/metadata-only-report.json` (a new file per run; pick another name for a rerun).
+
+### Handoff (a2)
+
+- **Current status:** READY FOR DELTA REVIEW.
+- **What was already done:** all five fix items and docs; tests, lint, types, 10 mutants.
+- **What the next agent must do:** delta review of the F-1 sites, `PORTS`, `create_json` and the report-directory validation; then the PM runs the live metadata-only report and decides the unnarrowed sites.
+- **What must not be repeated:** the a7 Unicode sweep; a download before the metadata report is read; widening a site without a recorded field shape; trusting `PORTS` as a primary list.

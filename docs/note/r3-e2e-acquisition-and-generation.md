@@ -73,6 +73,16 @@ accuracy or rate entitlement. Independent review remains required before downloa
 this attempt made no live calls. All acquired images still require the unchanged
 hash-bound review while quarantined. CPU tests do not prove content safety.
 
+## Yield rules (R3-COLLECTOR-YIELD a2)
+
+- Jurisdiction port codes are an allowlist in the collector. The codes were taken from the
+  Wikipedia list of Creative Commons jurisdiction ports (read 2026-10-09, secondary); the CC
+  wiki Jurisdiction Database and licence pages (read 2026-10-09) do not list the URL codes.
+  CommonsMetadata `LicenseParser` (master, read 2026-10-09) accepts any two word characters
+  or `scotland` as a region, which is why the collector must not.
+- Verification status: CPU/source tests only; the live `--metadata-only` report decides
+  whether a real port or a field shape is missing.
+
 ## Authority and evaluation
 
 - Limits stay at at most 300 images and 600000000 stored reference bytes, including

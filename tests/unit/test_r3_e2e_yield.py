@@ -43,7 +43,7 @@ from scripts.r3_e2e import review_references as r
 from scripts.r3_e2e.tool_config import CollectorConfig, EvaluationConfig, ToolError
 
 ORIGINAL = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Big.png"
-REPORT = "data/private/r3-e2e/yield/metadata-report.json"
+REPORT = "data/private/r3-e2e/reports/metadata-report.json"
 ORIGINAL_SHA1 = "1" * 40
 
 
@@ -911,6 +911,8 @@ def test_a_malformed_record_is_reported_without_rights(tmp_path: Path) -> None:
         "reason": "invalid_candidate",
         "site": None,
         "excerpt": None,
+        "field": None,
+        "context": None,
     }
 
 
@@ -1010,7 +1012,9 @@ def test_metadata_only_applies_the_same_caps(tmp_path: Path) -> None:
     # The total limit stops the search before the next concept asks for anything.
     one = config(per_concept_limit=1, total_limit=1).collector
     client = ReplayClient(records=records)
-    report = c.collect(tmp_path, one, prompts(2), client, metadata_only=True, report_path=REPORT)
+    # A report is a new file: the second run writes another one.
+    second = REPORT.replace(".json", "-2.json")
+    report = c.collect(tmp_path, one, prompts(2), client, metadata_only=True, report_path=second)
     assert report["total_images"] == 1
     assert [(x["count"], x["status"]) for x in report["concepts"]] == [
         (1, "complete"),

@@ -22,6 +22,7 @@ collector:
   requests_per_second: 1.0
   max_consecutive_throttles: 3
   output_directory: data/private/r3-e2e/references/quarantine
+  report_directory: data/private/r3-e2e/reports  # New --metadata-only report files only.
   network_enabled: false
 
 generator:

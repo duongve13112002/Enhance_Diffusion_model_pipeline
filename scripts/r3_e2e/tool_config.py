@@ -123,6 +123,8 @@ class CollectorConfig(StrictModel):
     requests_per_second: StrictFloat = Field(gt=0, le=1.0)  # PM conservative client ceiling.
     max_consecutive_throttles: StrictInt = Field(ge=1)
     output_directory: StrictStr
+    # Directory of --metadata-only reports: each run writes one new file inside it (N-6).
+    report_directory: StrictStr
     network_enabled: StrictBool = False  # Safety-bound opt-in, also explicit in example.
 
     @model_validator(mode="after")
@@ -275,6 +277,12 @@ class EvaluationConfig(StrictModel):
         ):
             raise ToolError("evaluation_paths_overlap_outputs")
         project_path(root, self.review.model_profile, area=Path("configs"))
+        reports = project_path(root, self.collector.report_directory, area=PRIVATE_AREA)
+        if any(
+            reports.is_relative_to(other) or other.is_relative_to(reports)
+            for other in (quarantine, approved, generated, records, *destinations)
+        ):
+            raise ToolError("report_directory_overlaps_outputs")
         if (
             refs != quarantine
             or approved == quarantine
