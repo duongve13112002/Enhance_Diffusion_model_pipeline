@@ -672,6 +672,9 @@ def _validate_planning_identity(
     ):
         raise ValueError("planning enhanced prompt does not match correction request")
     image = planning.source_image
+    if image is None:
+        # Correction is image-grounded; a text-only invocation belongs to generation.
+        raise ValueError("planning image is missing for correction request")
     if (
         image.image_id != request.source_image_id
         or image.sha256 != request.source_sha256

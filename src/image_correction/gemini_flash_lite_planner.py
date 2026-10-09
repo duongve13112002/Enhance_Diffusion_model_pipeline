@@ -30,12 +30,14 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_planner import (
     MAX_PLANNER_RESPONSE_BYTES,
     PlannerDeploymentMode,
+    PlannerImage,
     PlannerProviderCompletion,
     PlannerProviderDescriptor,
     PlannerProviderError,
     PlannerProviderKind,
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
+    require_prompt_source_image,
 )
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
@@ -166,7 +168,7 @@ class GeminiFlashLitePlannerProvider:
         permitted transport attempt before this method is reached.
         """
 
-        _validate_request(invocation, prompt, attempt)
+        source = _validate_request(invocation, prompt, attempt)
         remaining = (
             self._settings.timeout_seconds
             if work_deadline is None
@@ -188,14 +190,14 @@ class GeminiFlashLitePlannerProvider:
                         parts=[
                             types.Part.from_text(text=prompt.user_text),
                             *(
-                                [
+                                []
+                                if source is None
+                                else [
                                     types.Part.from_bytes(
-                                        data=invocation.source_image.data,
-                                        mime_type=invocation.source_image.media_type,
+                                        data=source.data,
+                                        mime_type=source.media_type,
                                     )
                                 ]
-                                if prompt.include_source_image
-                                else []
                             ),
                         ],
                     ),
@@ -298,7 +300,9 @@ def _validate_request(
     invocation: RequirementPlanningInvocation,
     prompt: RenderedPlannerPrompt,
     attempt: PlannerAttemptKind,
-) -> None:
+) -> PlannerImage | None:
+    """Validate the request and return the SOURCE image to send, or ``None`` if text-only."""
+
     if not isinstance(invocation, RequirementPlanningInvocation):
         raise TypeError("invocation must be RequirementPlanningInvocation")
     if not isinstance(prompt, RenderedPlannerPrompt):
@@ -307,8 +311,10 @@ def _validate_request(
         raise ValueError("Gemini Flash-Lite planner is permitted only for fallback")
     if prompt.stage != "requirement_planning" or not isinstance(prompt.response_schema, dict):
         raise ValueError("Gemini Flash-Lite planner prompt binding is invalid")
-    if invocation.source_image.media_type not in _ALLOWED_SOURCE_MEDIA_TYPES:
+    source = require_prompt_source_image(invocation, prompt)
+    if source is not None and source.media_type not in _ALLOWED_SOURCE_MEDIA_TYPES:
         raise ValueError("Gemini Flash-Lite planner source media type is unsupported")
+    return source
 
 
 _CURRENT_PROVIDER_JSON_SCHEMA_KEYWORDS = frozenset(

@@ -92,6 +92,7 @@ from image_correction.requirement_planner import (
     PlannerImage,
     RequirementPlanningInvocation,
     render_requirement_planner_prompt,
+    require_prompt_source_image,
 )
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import LoadedSecret
@@ -1539,9 +1540,11 @@ def planner_stage(
         include_source_image=include_source_image,
         max_atomic_excerpt_units=max_atomic_excerpt_units,
     )
-    source = invocation.source_image
+    source = require_prompt_source_image(invocation, prompt)
     images = (
-        (
+        ()
+        if source is None
+        else (
             InlineImageAttachment(
                 label=source.label,
                 image_id=source.image_id,
@@ -1552,8 +1555,6 @@ def planner_stage(
                 data=source.data,
             ),
         )
-        if prompt.include_source_image
-        else ()
     )
     request = VlmStageRequest.build(
         stage_role="planner",
