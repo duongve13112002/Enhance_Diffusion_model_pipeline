@@ -1,0 +1,377 @@
+"""Route-owned multi-pass execution through the existing support and dispatch gates."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+from image_correction.auto_reference_execution import (
+    finalize_auto_reference_result,
+    prepare_auto_reference_support,
+)
+from image_correction.auto_references import PreparedAutoReferences, editor_entries
+from image_correction.config import ResolvedRuntimeSettings
+from image_correction.correction_composition import ReviewedCorrectionComposer
+from image_correction.correction_jobs import CorrectionArtifactKind
+from image_correction.correction_pipeline import CorrectionPipelineResult, PipelineStatus
+from image_correction.reference_multipass import (
+    ReferencePassExecution,
+    ReferencePassRefusalError,
+    SharedVlmCallBudget,
+    objects_from_plan,
+    plan_reference_passes,
+)
+from image_correction.references import BindingStrength
+from image_correction.reviewed_authorizations import (
+    ReviewedExecutionAuthorization,
+    ReviewedExecutionRegistry,
+)
+from image_correction.support_assembly import SupportAssemblyRequest, _source_payload
+from image_correction.visual_composition import PipelineVisualVerifier
+
+if TYPE_CHECKING:
+    from image_correction.correction_api import ReviewedCorrectionBinding
+
+
+def run_reference_passes(
+    *,
+    composer: ReviewedCorrectionComposer,
+    registry: ReviewedExecutionRegistry,
+    authorization: ReviewedExecutionAuthorization,
+    resolved: ResolvedRuntimeSettings,
+    support: SupportAssemblyRequest,
+    service_id: str,
+    visual: PipelineVisualVerifier,
+    deadline_monotonic: float,
+    cancelled: Callable[[], bool],
+    select_transport_source: Callable[[bytes, float], None],
+) -> CorrectionPipelineResult | None:
+    """Return None for the exact single-pass path; never send a partial refused plan."""
+
+    correction = resolved.settings.correction
+    settings = None if correction is None else correction.references
+    if settings is None or not settings.multipass.enabled:
+        return None
+    capabilities = support.capabilities
+    if capabilities is None:
+        return None
+    plan = support.reviewed_plan.plan
+    by_edit = {item.id: item.reference_ids for item in plan.edits}
+    strengths: dict[str, set[BindingStrength]] = {}
+    if support.evidence is not None:
+        for reference_binding in support.evidence.reference_bindings:
+            strengths.setdefault(reference_binding.reference_asset_id, set()).add(
+                reference_binding.binding_strength
+            )
+    material = registry.auto_reference_material(authorization) if settings.mode == "auto" else None
+    if material is not None and material.bundle is not None:
+        for outcome in material.evidence.keywords:
+            if outcome.decision != "reference_edit":
+                continue
+            entries = editor_entries(material.bundle, outcome.requirement_id)
+            assets = tuple(entry.binding.reference_asset_id for entry, _ in entries)
+            for edit_id in outcome.edit_ids:
+                by_edit[edit_id] = tuple(dict.fromkeys((*by_edit[edit_id], *assets)))
+            for entry, _ in entries:
+                strengths.setdefault(entry.binding.reference_asset_id, set()).add(
+                    entry.binding.binding_strength
+                )
+    all_refs = frozenset(value for values in by_edit.values() for value in values)
+    cap = min(
+        capabilities.max_reference_images,
+        support.policy.max_reference_images,
+        settings.total_reference_limit,
+    )
+    if len(all_refs) <= cap:
+        return None
+
+    def refusal(code: str) -> CorrectionPipelineResult:
+        # Capability absence guarantees no editor call, even before support is assembled.
+        binding = composer.compose(
+            authorization.authorization_id,
+            replace(support, capabilities=None),
+            external_cancel_requested=cancelled,
+        )
+        result = binding.runner(binding.work)
+        return result.model_copy(
+            update={"status": PipelineStatus.UNSUPPORTED, "reason_codes": (code,)}
+        )
+
+    try:
+        mandatory = frozenset(
+            value
+            for value in all_refs
+            if not strengths.get(value)
+            or not strengths[value].issubset(
+                {BindingStrength.SHOULD_GUIDE, BindingStrength.CONTEXT_ONLY}
+            )
+        )
+        objects = objects_from_plan(
+            plan, references_by_edit=by_edit, mandatory_reference_ids=mandatory
+        )
+        passes = plan_reference_passes(objects, reference_cap=cap, settings=settings.multipass)
+    except ReferencePassRefusalError as error:
+        return refusal(error.code)
+    # One monotonic pool across every execution identity call, including failed calls.
+    extra_budget = support.policy.max_extra_vlm_calls
+    if material is not None:
+        remaining = material.evidence.execution_extra_vlm_calls_remaining
+        if remaining is None or remaining > extra_budget:
+            return refusal("multipass_vlm_budget_unbound")
+        extra_budget = remaining
+    identity_budget = SharedVlmCallBudget(extra_budget)
+
+    def identity_judge(**kwargs: Any) -> tuple[str, str]:
+        if cancelled() or time.monotonic() >= deadline_monotonic:
+            raise TimeoutError("multipass shared identity budget or deadline exhausted")
+        identity_budget.spend()
+        return visual.complete_inline(**kwargs, deadline_monotonic=active_deadline)
+
+    previous = _source_payload(support)
+    active_deadline = deadline_monotonic
+    masks: list[bytes] = []
+    results: list[CorrectionPipelineResult] = []
+    bindings: list[ReviewedCorrectionBinding] = []
+    prepared_sets: list[PreparedAutoReferences | None] = []
+    supports: list[SupportAssemblyRequest] = []
+    placement_authority = registry.resolve_placement(
+        authorization.job_id, actor_id=authorization.actor_id
+    )
+    for ordinal, scope in enumerate(passes, start=1):
+        if cancelled():
+            stopped = (results[-1] if results else refusal("multipass_cancelled")).model_copy(
+                update={
+                    "status": PipelineStatus.CANCELLED,
+                    "reason_codes": ("multipass_cancelled",),
+                    "final_decision": None,
+                }
+            )
+            return _chain(stopped, results, ()) if results else stopped
+        # Every still-unexecuted pass and final verification receives a bounded window.
+        remaining_windows = len(passes) - ordinal + 1 + len(passes)
+        if (
+            time.monotonic() + remaining_windows * settings.multipass.pass_timeout_seconds
+            > deadline_monotonic
+        ):
+            return (
+                refusal("multipass_deadline_budget_unavailable")
+                if not results
+                else _chain(
+                    results[-1].model_copy(
+                        update={
+                            "status": PipelineStatus.TIMED_OUT,
+                            "reason_codes": ("multipass_deadline_budget_unavailable",),
+                        }
+                    ),
+                    results,
+                    (),
+                )
+            )
+        pass_deadline = min(
+            deadline_monotonic, time.monotonic() + settings.multipass.pass_timeout_seconds
+        )
+        select_transport_source(previous.data, pass_deadline)
+        active_deadline = pass_deadline
+        pending = frozenset(
+            value
+            for later in passes[ordinal:]
+            for edit in plan.edits
+            if edit.id in later.edit_ids
+            for value in edit.requirement_ids
+        )
+        # Global/dependent checks involving a later object belong to whole-request verification.
+        while True:
+            expanded = pending | frozenset(
+                item.id for item in plan.requirements if set(item.depends_on) & pending
+            )
+            if expanded == pending:
+                break
+            pending = expanded
+        scoped_support, prepared = prepare_auto_reference_support(
+            registry=registry,
+            authorization=authorization,
+            support=replace(
+                support,
+                deadline_monotonic=pass_deadline,
+                sam_timeout_seconds=min(
+                    support.sam_timeout_seconds, max(0.0, pass_deadline - time.monotonic())
+                ),
+            ),
+            resolved=resolved,
+            service_id=service_id,
+            capabilities=capabilities,
+            # Rights must cover the whole candidate horizon, not only this pass.
+            deadline_monotonic=deadline_monotonic,
+            reference_pass=scope,
+        )
+        binding = composer.compose(
+            authorization.authorization_id,
+            scoped_support,
+            external_cancel_requested=cancelled,
+            placement_authority=placement_authority,
+            auto_reference_store=registry.store if prepared is not None else None,
+            reference_pass=ReferencePassExecution(scope, ordinal, previous, pending, tuple(masks)),
+        )
+        work = binding.work.model_copy(update={"deadline_monotonic": pass_deadline})
+        raw_result = binding.runner(work)
+        _persist_pass(registry, raw_result, ordinal)
+        result = finalize_auto_reference_result(
+            raw_result,
+            prepared,
+            registry=registry,
+            authorization=authorization,
+            resolved=resolved,
+            support=scoped_support,
+            judge=identity_judge if prepared is not None else None,
+            owner_run_id=f"{support.job_id}.multipass-{ordinal}",
+            deadline_monotonic=pass_deadline,
+        )
+        results.append(result)
+        _persist_pass(registry, result, ordinal)
+        bindings.append(binding)
+        prepared_sets.append(prepared)
+        supports.append(scoped_support)
+        if (
+            result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+            or result.final_candidate is None
+        ):
+            return _chain(result, results, ())
+        previous = result.final_candidate
+        mask = (
+            result.composite.support_mask_png
+            if result.composite
+            else binding.work.diagnostic_support_mask_png
+        )
+        if mask is not None:
+            masks.append(mask)
+    final = results[-1]
+    final_verifications: list[CorrectionPipelineResult] = []
+    terminal_binding = bindings[-1]
+    whole_references = tuple(
+        reference
+        for binding in bindings
+        if binding.work.edit_request is not None
+        for reference in binding.work.edit_request.references
+    )
+    terminal_prepared = prepared_sets[-1]
+    if terminal_prepared is not None:
+        if terminal_prepared.use is None:
+            raise ValueError("whole verification needs current reference authority")
+        registry.bind_auto_reference_whole_verification(
+            terminal_prepared.use,
+            tuple(prepared for prepared in prepared_sets if prepared is not None),
+        )
+    whole_deadline = min(
+        deadline_monotonic, time.monotonic() + settings.multipass.pass_timeout_seconds
+    )
+    select_transport_source(previous.data, whole_deadline)
+    active_deadline = whole_deadline
+    whole_work = terminal_binding.work.model_copy(update={"deadline_monotonic": whole_deadline})
+    if terminal_binding.whole_verifier is None:
+        raise ValueError("multipass route has no whole-request verifier")
+    whole = terminal_binding.whole_verifier(whole_work, final, whole_references)
+    _persist_pass(registry, whole, len(passes), phase="whole")
+    if whole.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS:
+        return _chain(whole, results, [whole])
+    # One whole-request visual call, then every automatic identity against that final.
+    for ordinal, (prepared, scoped_support) in enumerate(
+        zip(prepared_sets, supports, strict=True), start=1
+    ):
+        verify_deadline = (
+            whole_deadline
+            if ordinal == 1
+            else min(deadline_monotonic, time.monotonic() + settings.multipass.pass_timeout_seconds)
+        )
+        select_transport_source(previous.data, verify_deadline)
+        active_deadline = verify_deadline
+        checked = finalize_auto_reference_result(
+            whole,
+            prepared,
+            registry=registry,
+            authorization=authorization,
+            resolved=resolved,
+            support=scoped_support,
+            judge=identity_judge if prepared is not None else None,
+            owner_run_id=f"{support.job_id}.multipass-final-{ordinal}",
+            deadline_monotonic=verify_deadline,
+        )
+        final_verifications.append(checked)
+        _persist_pass(registry, checked, ordinal, phase="identity")
+        if checked.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS:
+            return _chain(checked, results, final_verifications)
+        final = checked
+    return _chain(final, results, final_verifications)
+
+
+def _persist_pass(
+    registry: ReviewedExecutionRegistry,
+    result: CorrectionPipelineResult,
+    ordinal: int,
+    *,
+    phase: str = "pass",
+) -> None:
+    """Retain before the next dispatch; the store's revocation/purge gate still applies."""
+    from image_correction.candidate_coordinator import _result_summary
+
+    editor = result.editor_result
+    if editor is not None and editor.candidate is not None:
+        registry.store.add_artifact(
+            result.job_id,
+            CorrectionArtifactKind.RAW_CANDIDATE,
+            editor.candidate.descriptor.media_type.value,
+            editor.candidate.data,
+        )
+    composite_id = None
+    mask_id = None
+    if result.composite is not None:
+        artifact, _ = registry.store.add_artifact(
+            result.job_id,
+            CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+            "image/png",
+            result.composite.final.data,
+        )
+        composite_id = artifact.artifact_id
+        artifact, _ = registry.store.add_artifact(
+            result.job_id,
+            CorrectionArtifactKind.SUPPORT_MASK,
+            "image/png",
+            result.composite.support_mask_png,
+        )
+        mask_id = artifact.artifact_id
+    summary = _result_summary(
+        result, composite_artifact_id=composite_id, support_mask_artifact_id=mask_id
+    )
+    report = json.dumps(
+        {
+            "schema_version": "multipass-pass-v1",
+            "ordinal": ordinal,
+            "phase": phase,
+            "result": summary,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode()
+    registry.store.add_artifact(
+        result.job_id, CorrectionArtifactKind.FINAL_REPORT, "application/json", report
+    )
+
+
+def _chain(
+    result: CorrectionPipelineResult,
+    passes: list[CorrectionPipelineResult],
+    final_verifications: list[CorrectionPipelineResult] | tuple[()],
+) -> CorrectionPipelineResult:
+    fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
+    fields.update(
+        multipass=tuple(passes),
+        multipass_final_verifications=tuple(final_verifications),
+        multipass_whole_verified=len(final_verifications) == len(passes)
+        and all(
+            item.status is PipelineStatus.PASSED_AUTOMATED_CHECKS for item in final_verifications
+        ),
+    )
+    return CorrectionPipelineResult(**fields)

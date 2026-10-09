@@ -38,6 +38,7 @@ from image_correction.editor_contracts import (
     RegionSupportKind,
 )
 from image_correction.reference_downscale import ReferenceCap
+from image_correction.reference_multipass import ReferencePassExecution, retarget_pass_source
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
 from image_correction.support_assembly import (
     SamSupportExecutor,
@@ -403,6 +404,7 @@ class ReviewedCorrectionComposer:
         external_cancel_requested: Callable[[], bool] | None = None,
         placement_authority: object = None,
         auto_reference_store: CorrectionJobStore | None = None,
+        reference_pass: ReferencePassExecution | None = None,
     ) -> ReviewedCorrectionBinding:
         """Assemble trusted support and return an exact pre-registered API binding."""
 
@@ -432,7 +434,9 @@ class ReviewedCorrectionComposer:
             cancel_requested=cancel_requested,
             min_host_contact_fraction=self._min_host_contact_fraction,
             placement_authority=placement_authority,
+            reference_pass=None if reference_pass is None else reference_pass.scope,
         )
+        work._reference_pass = reference_pass
         edit_request = work.edit_request
         if edit_request is None:
             pipeline = CorrectionPipeline(
@@ -482,7 +486,12 @@ class ReviewedCorrectionComposer:
         ) -> EditorResult:
             # F4 currently qualifies source-canvas box support only. Compare after
             # every pipeline transform; resizing or mask drift needs a new proposal.
-            if placement_authority is not None and request != edit_request:
+            expected_request = (
+                edit_request
+                if reference_pass is None
+                else retarget_pass_source(edit_request, reference_pass.previous_source)
+            )
+            if placement_authority is not None and request != expected_request:
                 return EditorResult(
                     request_id=request.request_id,
                     capability_id=request.capabilities.capability_id,
@@ -516,6 +525,7 @@ class ReviewedCorrectionComposer:
             work,
             pipeline.run,
             cancel_and_cleanup,
+            whole_verifier=pipeline.verify_multipass_whole,
         )
 
 

@@ -36,7 +36,12 @@ from image_correction.correction_pipeline import (
     CorrectionPipelineResult,
     PipelineStatus,
 )
-from image_correction.editor_contracts import EditorCapabilities, EditRequest, ImagePayload
+from image_correction.editor_contracts import (
+    EditorCapabilities,
+    EditorReferenceBinding,
+    EditRequest,
+    ImagePayload,
+)
 from image_correction.image_headers import validate_encoded_image_header
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, validate_json_bounded
 
@@ -215,6 +220,13 @@ class ReviewedCorrectionBinding:
     work: CorrectionPipelineInput
     runner: PipelineRunner
     cancel_and_cleanup: Callable[[], None] | None = None
+    whole_verifier: (
+        Callable[
+            [CorrectionPipelineInput, CorrectionPipelineResult, tuple[EditorReferenceBinding, ...]],
+            CorrectionPipelineResult,
+        ]
+        | None
+    ) = None
     _availability_lock: threading.Lock = field(
         default_factory=threading.Lock,
         init=False,

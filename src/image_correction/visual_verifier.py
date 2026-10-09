@@ -6,8 +6,9 @@ import asyncio
 import hashlib
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
@@ -329,6 +330,7 @@ class VisualVerifierCall:
     response_schema: Mapping[str, JsonValue]
     prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02"] = "V06"
     allow_cloud: bool = False
+    deadline_monotonic: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "response_schema", deep_freeze(self.response_schema))
@@ -390,7 +392,9 @@ class VisualVerifier:
         self._verify_system = verify_blocks[0]
         self._verify_user = verify_blocks[1]
 
-    async def verify_live(self, request: VisualVerificationRequest) -> VerificationReport:
+    async def verify_live(
+        self, request: VisualVerificationRequest, *, deadline_monotonic: float | None = None
+    ) -> VerificationReport:
         """Run one bounded configured-provider call with no automatic retry."""
 
         if self._settings.verifier_provider_id == "claude-api":
@@ -423,10 +427,16 @@ class VisualVerifier:
         call = (
             self.build_observation_call(request) if observation_first else self.build_call(request)
         )
+        timeout = self._settings.timeout_seconds
+        if deadline_monotonic is not None:
+            timeout = min(timeout, deadline_monotonic - time.monotonic())
+            if timeout <= 0:
+                raise VisualVerifierError("visual_verifier_timeout", "Visual deadline expired.")
+            call = replace(call, deadline_monotonic=deadline_monotonic)
         try:
             raw = await asyncio.wait_for(
                 self._transport(call),
-                timeout=self._settings.timeout_seconds,
+                timeout=timeout,
             )
         except asyncio.CancelledError:
             raise

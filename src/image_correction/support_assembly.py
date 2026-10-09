@@ -73,6 +73,7 @@ from .masking import (
     validate_mask_png,
 )
 from .observation_audit import MIN_HOST_SUPPORT_FRACTION
+from .reference_multipass import ReferencePass
 from .reference_prompt_compiler import reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
 from .sam3_contracts import (
@@ -378,6 +379,7 @@ def assemble_correction_pipeline_input(
     monotonic: Callable[[], float] = time.monotonic,
     min_host_contact_fraction: float | None = None,
     placement_authority: object = None,
+    reference_pass: ReferencePass | None = None,
 ) -> CorrectionPipelineInput:
     """Create one pipeline input, stopping conservatively on missing support.
 
@@ -405,6 +407,7 @@ def assemble_correction_pipeline_input(
         monotonic=monotonic,
         min_host_contact_fraction=min_host_contact_fraction,
         placement_authority=placement_authority,
+        reference_pass=reference_pass,
     )
     # The single completion guard: every READY return of ``_assemble_support`` (visible,
     # host subregion, approved placement, global, frozen preview and plural) passes here.
@@ -441,6 +444,7 @@ def _assemble_support(
     monotonic: Callable[[], float],
     min_host_contact_fraction: float | None,
     placement_authority: object,
+    reference_pass: ReferencePass | None,
 ) -> CorrectionPipelineInput:
     """Build the pipeline input; the public wrapper enforces the completion deadline."""
 
@@ -509,7 +513,7 @@ def _assemble_support(
             preflight.reason,
             None,
         )
-    references = _reference_bindings(request, source.descriptor.size)
+    references = _reference_bindings(request, source.descriptor.size, reference_pass)
     if isinstance(references, _SupportFailure):
         return _pipeline_input(
             request,
@@ -561,10 +565,26 @@ def _assemble_support(
             references,
             region_masks,
             relation_masks=relation_masks,
+            reference_pass=reference_pass,
         )
         diagnostic_support = combine_masks(
             (
-                *(region_masks[region_id].png for region_id in _effective_region_ids(plan)),
+                *(
+                    region_masks[region_id].png
+                    for region_id in _effective_region_ids(
+                        plan
+                        if reference_pass is None
+                        else plan.model_copy(
+                            update={
+                                "edits": tuple(
+                                    edit
+                                    for edit in plan.edits
+                                    if edit.id in reference_pass.edit_ids
+                                )
+                            }
+                        )
+                    )
+                ),
                 *relation_masks,
             ),
             width=source.descriptor.size.width,
@@ -1432,15 +1452,25 @@ def effective_reference_ids(request: SupportAssemblyRequest) -> dict[str, tuple[
 def _reference_bindings(
     request: SupportAssemblyRequest,
     _source_size: ImageSize,
+    reference_pass: ReferencePass | None = None,
 ) -> tuple[EditorReferenceBinding, ...] | _SupportFailure:
     plan = request.reviewed_plan.plan
     effective = effective_reference_ids(request)
     ordered_assets = tuple(
         dict.fromkeys(reference_id for edit in plan.edits for reference_id in effective[edit.id])
     )
+    if reference_pass is not None:
+        ordered_assets = reference_pass.reference_ids
+        plan = plan.model_copy(
+            update={
+                "edits": tuple(edit for edit in plan.edits if edit.id in reference_pass.edit_ids)
+            }
+        )
     if not ordered_assets:
-        if request.evidence is not None and (
-            request.evidence.reference_bindings or request.evidence.reference_images
+        if (
+            reference_pass is None
+            and request.evidence is not None
+            and (request.evidence.reference_bindings or request.evidence.reference_images)
         ):
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "unreferenced_reference_evidence")
         return ()
@@ -1455,9 +1485,17 @@ def _reference_bindings(
     bindings_by_asset: dict[str, list[ReferenceBinding]] = {}
     for binding in request.evidence.reference_bindings:
         bindings_by_asset.setdefault(binding.reference_asset_id, []).append(binding)
-    if set(bindings_by_asset) != set(ordered_assets) or set(
-        request.evidence.reference_images
-    ) != set(ordered_assets):
+    if (
+        (
+            reference_pass is None
+            and (
+                set(bindings_by_asset) != set(ordered_assets)
+                or set(request.evidence.reference_images) != set(ordered_assets)
+            )
+        )
+        or not set(ordered_assets).issubset(bindings_by_asset)
+        or not set(ordered_assets).issubset(request.evidence.reference_images)
+    ):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_evidence_scope_mismatch")
     result: list[EditorReferenceBinding] = []
     for asset_id in ordered_assets:
@@ -1562,8 +1600,21 @@ def _edit_request(
     region_masks: Mapping[str, ValidatedMask],
     *,
     relation_masks: tuple[bytes, ...] = (),
+    reference_pass: ReferencePass | None = None,
 ) -> EditRequest:
     plan = request.reviewed_plan.plan
+    if reference_pass is not None:
+        # A derivation after full-plan support/placement admission, never a new authority.
+        selected_edits = tuple(edit for edit in plan.edits if edit.id in reference_pass.edit_ids)
+        selected_regions = {value for edit in selected_edits for value in edit.region_ids}
+        plan = plan.model_copy(
+            update={
+                "edits": selected_edits,
+                "regions": tuple(
+                    region for region in plan.regions if region.id in selected_regions
+                ),
+            }
+        )
     assert request.capabilities is not None
     repair_ids = {requirement_id for edit in plan.edits for requirement_id in edit.requirement_ids}
     requirements = tuple(
@@ -1608,8 +1659,16 @@ def _edit_request(
             edit_id=edit.id,
             requirement_ids=edit.requirement_ids,
             region_ids=edit.region_ids,
-            reference_ids=effective[edit.id],
-            preservation_ids=tuple(preservation_by_text[item] for item in edit.preserve_content),
+            reference_ids=tuple(
+                value
+                for value in effective[edit.id]
+                if reference_pass is None or value in reference_pass.reference_ids
+            ),
+            preservation_ids=(
+                tuple(preservation_by_text.values())
+                if reference_pass is not None
+                else tuple(preservation_by_text[item] for item in edit.preserve_content)
+            ),
             change_instruction=edit.change_instruction,
         )
         for edit in plan.edits

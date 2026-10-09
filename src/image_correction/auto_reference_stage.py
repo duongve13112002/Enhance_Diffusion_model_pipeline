@@ -315,6 +315,16 @@ class AutoReferenceStage:
             retrieval_failure=failure,
             audit_template_sha256=audit_template,
             audit_calls=len(audit_digests),
+            execution_extra_vlm_calls_remaining=(
+                max(
+                    0,
+                    request.policy.max_extra_vlm_calls
+                    - audit_extra_spent
+                    - max(0, len(placement_replies) - 1),
+                )
+                if settings.multipass.enabled
+                else None
+            ),
             audit_response_sha256s=audit_digests,
             placement_response_sha256s=tuple(item.sha256 for item in placement_replies),
             plan_synthesis=decided.synthesis,

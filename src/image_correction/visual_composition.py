@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -312,6 +313,13 @@ class QwenVisualVerifierTransport:
         )
         try:
             with self._client_context() as client:
+                timeout = (
+                    None
+                    if call.deadline_monotonic is None
+                    else call.deadline_monotonic - time.monotonic()
+                )
+                if timeout is not None and timeout <= 0:
+                    raise TimeoutError("Qwen visual deadline expired before dispatch")
                 raw = client.request_inline_completion(
                     system_text=call.system_text,
                     user_text=call.user_text,
@@ -319,6 +327,7 @@ class QwenVisualVerifierTransport:
                     owner_run_id=call.request_id,
                     stage="verify",
                     response_schema=call.response_schema,
+                    **({"timeout_seconds": timeout} if timeout is not None else {}),
                 )
         except QwenClientError as error:
             for response in error.raw_responses:
@@ -339,6 +348,7 @@ class QwenVisualVerifierTransport:
         images: Sequence[InlineImageAttachment],
         owner_run_id: str,
         response_schema: Mapping[str, Any],
+        deadline_monotonic: float | None = None,
     ) -> tuple[str, str]:
         """One R3-A3 identity judgement through this route's selected Qwen client.
 
@@ -361,6 +371,7 @@ class QwenVisualVerifierTransport:
                 images=images,
                 owner_run_id=owner_run_id,
                 response_schema=response_schema,
+                deadline_monotonic=deadline_monotonic,
             )
 
     def _record(self, call: VisualVerifierCall, response: OwnedRawResponse) -> None:
@@ -400,6 +411,7 @@ class VisualProviderTransport(Protocol):
         images: Sequence[InlineImageAttachment],
         owner_run_id: str,
         response_schema: Mapping[str, Any],
+        deadline_monotonic: float | None = None,
     ) -> tuple[str, str]: ...
 
 
@@ -434,6 +446,10 @@ class PipelineVisualVerifier:
         technical: TechnicalVerificationReport,
         *,
         final_candidate: ImagePayload | None = None,
+        pending_requirement_ids: frozenset[str] = frozenset(),
+        verification_suffix: str = "",
+        verification_reference_inputs: tuple[EditorReferenceBinding, ...] | None = None,
+        deadline_monotonic: float | None = None,
     ) -> VerificationReport:
         verification_request = build_visual_verification_request(
             self._context,
@@ -445,10 +461,46 @@ class PipelineVisualVerifier:
             final_candidate=final_candidate,
             allow_cloud=self._allow_cloud,
         )
+        updates: dict[str, Any] = {}
+        if pending_requirement_ids:
+            updates["requirements"] = tuple(
+                item.model_copy(update={"applicable": False})
+                if item.requirement_id in pending_requirement_ids
+                else item
+                for item in verification_request.requirements
+            )
+        if verification_suffix:
+            updates["request_id"] = f"{verification_request.request_id}.{verification_suffix}"
+        if verification_reference_inputs is not None:
+            updates["references"] = tuple(
+                VerificationReference(
+                    reference_id=item.reference_id,
+                    image=item.image,
+                    role_description=_reference_role(item),
+                    requirement_ids=item.requirement_ids,
+                    preservation_ids=(),
+                )
+                for item in verification_reference_inputs
+            )
+        if updates:
+            fields = {
+                name: getattr(verification_request, name)
+                for name in VisualVerificationRequest.model_fields
+            }
+            verification_request = VisualVerificationRequest(**(fields | updates))
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(self._verifier.verify_live(verification_request))
+            return asyncio.run(
+                self._verifier.verify_live(
+                    verification_request,
+                    **(
+                        {"deadline_monotonic": deadline_monotonic}
+                        if deadline_monotonic is not None
+                        else {}
+                    ),
+                )
+            )
         raise VisualCompositionError(
             "visual_sync_event_loop_active",
             "Synchronous visual verification must run in the pipeline worker thread.",
@@ -462,6 +514,7 @@ class PipelineVisualVerifier:
         images: Sequence[InlineImageAttachment],
         owner_run_id: str,
         response_schema: Mapping[str, Any],
+        deadline_monotonic: float | None = None,
     ) -> tuple[str, str]:
         """Delegate an R3-A3 identity judgement to the verification transport."""
 
@@ -471,6 +524,9 @@ class PipelineVisualVerifier:
             images=images,
             owner_run_id=owner_run_id,
             response_schema=response_schema,
+            **(
+                {"deadline_monotonic": deadline_monotonic} if deadline_monotonic is not None else {}
+            ),
         )
 
     def close(self) -> None:
