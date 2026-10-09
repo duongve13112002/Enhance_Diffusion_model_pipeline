@@ -72,11 +72,12 @@ def commons(
                     "Copyrighted": {"value": "True"},
                     "AttributionRequired": {"value": "true"},
                     "Restrictions": {"value": ""},
+                    # Template:Cc-by-layout output (raw source read 2026-10-09).
                     "LicenseShortName": {"value": "CC BY 4.0"},
-                    "LicenseUrl": {"value": "https://creativecommons.org/licenses/by/4.0/"},
+                    "LicenseUrl": {"value": "https://creativecommons.org/licenses/by/4.0"},
                     "Artist": {"value": "<a>Fixture author</a>"},
                     "Credit": {"value": "Fixture credit"},
-                    "UsageTerms": {"value": "Creative Commons Attribution"},
+                    "UsageTerms": {"value": "Creative Commons Attribution 4.0"},
                 },
             }
         ],
@@ -176,7 +177,19 @@ def test_reject_missing_nc_nd_unverified_license(tag: str) -> None:
 @pytest.mark.parametrize(
     "url",
     [
-        "http://creativecommons.org/licenses/by/4.0/",
+        "ftp://creativecommons.org/licenses/by/4.0/",
+        "HTTPS://creativecommons.org/licenses/by/4.0",
+        "https://www.creativecommons.org/licenses/by/4.0",
+        "creativecommons.org/licenses/by/4.0",
+        "https://creativecommons.org:443/licenses/by/4.0",
+        "https://creativecommons.org/licenses/by/4.0/deed.en/",
+        "https://creativecommons.org/licenses/by/4.0/legalcode.en",
+        "https://creativecommons.org/licenses/by/4.0//",
+        "https://creativecommons.org/licenses/by/4.0/de/deed.en",
+        "https://creativecommons.org/licenses/by/4.0?",
+        "https://creativecommons.org/licen\tses/by/4.0",
+        "https://creativecommons.org/licenses/by/4.0.1",
+        "https://creativecommons.org/licenses/by/4.0 ",
         "https://creativecommons.org/licenses/by-nc/4.0/",
         "https://creativecommons.org.evil.test/licenses/by/4.0/",
         "https://creativecommons.org/licenses/by/4.0/?other=nc",
@@ -204,6 +217,13 @@ def test_license_parser_allowlist_invariant(tag: str) -> None:
     [
         ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0/"),
         ("CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/deed.en"),
+        # Documented template forms (a4): no trailing slash; CC0 http deed.en.
+        ("CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0"),
+        ("CC0-1.0", "http://creativecommons.org/publicdomain/zero/1.0/deed.en"),
+        # Assumed CC deed conventions (a4): scheme-relative, other deed languages, legalcode.
+        ("CC BY-SA 3.0", "//creativecommons.org/licenses/by-sa/3.0/"),
+        ("CC BY-SA 3.0", "http://creativecommons.org/licenses/by-sa/3.0/deed.pt_BR"),
+        ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0/legalcode"),
     ],
 )
 def test_canonical_licenses(tag: str, url: str) -> None:

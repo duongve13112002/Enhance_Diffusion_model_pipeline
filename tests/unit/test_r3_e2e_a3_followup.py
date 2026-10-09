@@ -35,13 +35,20 @@ def rights_page(code: str) -> dict[str, Any]:
     ext = page["imageinfo"][0]["extmetadata"]
     family, version = code.rsplit("-", 1)
     zero = family == "CC0"
+    # Documented Template:Cc-zero / Cc-by-layout / Cc-by-sa-layout output (a4 research).
+    long_name = {
+        "CC-BY": "Creative Commons Attribution",
+        "CC-BY-SA": "Creative Commons Attribution-Share Alike",
+    }
     for key, value in {
         "License": "cc0" if zero else code.lower(),
-        "LicenseShortName": code,
-        "LicenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/"
+        "LicenseShortName": "CC0" if zero else f"{family.replace('-', ' ', 1)} {version}",
+        "LicenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en"
         if zero
-        else f"https://creativecommons.org/licenses/{family[3:].lower()}/{version}/",
-        "UsageTerms": code,
+        else f"https://creativecommons.org/licenses/{family[3:].lower()}/{version}",
+        "UsageTerms": "Creative Commons Zero, Public Domain Dedication"
+        if zero
+        else f"{long_name[family]} {version}",
         "Copyrighted": "False" if zero else "True",
         "AttributionRequired": "false" if zero else "true",
         "Restrictions": "",
@@ -477,7 +484,8 @@ def test_serial_requests_and_pacing_under_concurrent_callers():
         def release(self):
             self.inner.release()
 
-    client._request_lock = ObservedLock()  # type: ignore[assignment]  # Labelled admission observer.
+    # Labelled admission observer.
+    client._request_lock = ObservedLock()  # type: ignore[assignment]
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(client.get, "https://commons.wikimedia.org/w/api.php")

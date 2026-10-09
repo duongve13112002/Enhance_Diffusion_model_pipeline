@@ -777,3 +777,110 @@ or retry-away. All launched commands completed.
 
 Cleanup is limited to owned follow-up scratch, retaining cited small reports;
 prior a3/reviewer evidence untouched. Receipt records exact reclaimed bytes.
+
+## a4
+
+### Task brief
+
+- **Task name / role:** R3-E2E collector a4; delegated implementer, PM owns review and Git.
+- **Model / tier / effort:** Claude Opus 5.5 (`opus-implementer-high`), tier 3; high-risk (licence compliance, network acquisition). No subagents.
+- **Objective:** fix the PM-triaged list as classes: S-07 (P2), secondary licence claims (P2; Gemini G-P2-2 plus S-08), policy attribute text (P3; G-P2-1), redirect and mixed-source pacing test gaps (P3), S-07 literal classification. Requirements R-185 (210c) and 207b, quoted in the brief, unchanged.
+- **Scope:** `scripts/r3_e2e/collect_references.py`; new `tests/unit/test_r3_e2e_a4.py`; fixtures in `test_r3_e2e_collector.py`, `test_r3_e2e_a3.py`, `test_r3_e2e_a3_followup.py`; this section. Docs/notes untouched (docs once, at acceptance).
+- **Base:** HEAD `263016e`. Changes uncommitted; no Git writes.
+
+### Research evidence
+
+| Question | Source (accessed 2026-10-09, WebFetch, raw wikitext summarised by the fetch tool) | Exact strings found | Class |
+|---|---|---|---|
+| BY-SA deed and names | https://commons.wikimedia.org/w/index.php?title=Template:Cc-by-sa-layout&action=raw | `licensetpl_link`: `<nowiki>https://</nowiki>creativecommons.org/licenses/by-sa/` + version, then `/{country}/deed.en` only when a country is set; no trailing slash. `licensetpl_short`: `CC BY-SA ` + version + ` {{{country\|}}}`; `licensetpl_long`: `Creative Commons Attribution-Share Alike ` + version + ` {{{country\|}}}`; `link_req`/`attr_req` `true`. `deed.en` is hardcoded. | documented |
+| BY deed and names | https://commons.wikimedia.org/w/index.php?title=Template:Cc-by-layout&action=raw | Same structure: `https://creativecommons.org/licenses/by/` + version; short `CC BY ` + version + country; long `Creative Commons Attribution ` + version + country. | documented |
+| CC0 deed and names | https://commons.wikimedia.org/w/index.php?title=Template:Cc-zero&action=raw | link `http://creativecommons.org/publicdomain/zero/1.0/deed.en`; short `CC0`; long `Creative Commons Zero, Public Domain Dedication`; `link_req` and `attr_req` `false`; includes `{{CC-Layout}}` (not read). | documented |
+| Class semantics | https://commons.wikimedia.org/wiki/Commons:Machine-readable_data (last edited 4 October 2026, 20:14) | `licensetpl_link` "The link to the license deed", example `www.creativecommons.org/licenses/by-sa/XXX/YYY` (no scheme, no trailing slash); `licensetpl` "should be a SINGLE license, not a multi license"; `licensetpl_long` example "Creative Commons Attribution-Share Alike 3.0". No example HTML block. | documented |
+| CommonsMetadata copies span text verbatim into `LicenseUrl`/`LicenseShortName`/`UsageTerms`; whether it trims the trailing `{{{country}}}` space | Reasoned from class names (a3 review); extension source not read | Whitespace folded on short name and usage terms, so either output is admitted. | assumption |
+| HTML parser failure mode | Installed CPython 3.12.10 `Lib/_markupbase.py:130-390`; probe: `HTMLParser().feed("<![foo[ x ]]>")` | Raises `AssertionError` (not `ValueError`); `close()` is required to flush text held behind an unterminated tag or entity. | source-verified; experiment |
+| Openverse `attribution` text shape | Not read (network limited to the four pages above) | Fixture uses the assumed form "... is marked with CC BY 4.0 ... visit <deed>". | assumption |
+
+Forms **confirmed** from documentation: `https://creativecommons.org/licenses/{by,by-sa}/<version>` (no slash) and `http://creativecommons.org/publicdomain/zero/1.0/deed.en`; short names `CC BY <v>`, `CC BY-SA <v>`, `CC0`; long names above. Forms **assumed** (PM-mandated in the brief, not observed in CommonsMetadata output): other scheme per family, `//`, trailing `/`, `/deed.<lang>` other than `en`, `/legalcode`; trimmed versus untrimmed country space.
+
+### Configuration impact
+
+None for user settings: no new or changed configuration field, profile or default. The accepted deed grammar, licence vocabulary and decode bound are fixed protocol/safety literals, not deployment choices (classified below). `collector.accepted_licenses`, pacing, throttle and byte settings are unchanged.
+
+### Fix table and sibling sweep
+
+| Finding / class | Root cause and class fix (`collect_references.py`) | Sibling sweep | Tracked tests (`test_r3_e2e_a4.py` unless named) |
+|---|---|---|---|
+| S-07 P2: real Commons rights forms refused | `license_identity` compared `urlsplit` parts to an invented `https` + trailing-slash path. Now an exact prefix (`https://`, `http://`, `//` + `creativecommons.org/`) plus exact family/version base plus an allowlisted suffix (empty, `/`, `/deed.<lang>`, `/legalcode`); `urlsplit` was dropped because it lowercases schemes and deletes tab/CR/LF. `commons_rights` folds whitespace in short name and usage terms; CC0 long name is the documented one; the invented `Creative Commons CC0 Waiver` is removed. | Openverse canonical deed (trailing slash, still admitted); cached-manifest revalidation (`Candidate.validate_identity` uses the same function); raw-JSON URL claim scan now strips trailing punctuation and reports `multiple_license_claims` instead of `license_url_mismatch` (Gemini P3); host case, `www.`, port, userinfo, query/fragment, `%2e`, `/./`, `//`, country ports, `legalcode.<lang>`, `/deed.en/`, combining marks refuse. | documented_commons_template_values_are_admitted (11 licences x country space); documented_commons_collection_outcome (3 images, 0 rejections); cc0_usage_terms_allowlist; usage_terms_whitespace_insensitive; deed_forms_never_cross_identity (property); collector `reject_license_url_mismatch` (+13 forms), `canonical_licenses` (+5) |
+| Secondary licence claims P2 (G-P2-2, S-08) | Claim scan ran on raw JSON and only for `CC BY...`. New `text_views` reads every string as: fully entity-decoded source, and per decoding layer (at most 4, deeper refuses) the HTML data glued, data spaced, and markup text (tag/attribute names and values, comments, declarations); `fold` applies NFKD/NFKC, drops format (zero-width) and combining marks, casefolds and collapses whitespace. `refuse_foreign_claims` blanks only exact own mentions (own deed URL, own documented long name, own `CC` claim with exact family and version) and refuses any remaining licence sign: CC tokens incl. CC0/zero/NC/ND/PDM, NC/ND glued before CC/BY/SA or after BY/SA, `NonCommercial`, `NoDeriv`, `ShareAlike`, `public domain`, `Creative Commons`, GFDL/GPL/FAL/copyleft, `PD-*`, multi/dual licensing, foreign or unparsable CC URLs. Licence-word refusal now runs on the remainder, so own deed URLs (`/licenses/`) are no longer refused. | Commons supplementary fields (ImageDescription, Credit, Artist, Attribution, ObjectName, any non-rights key), page categories and `Categories`; **Openverse** non-rights fields (title, creator, tags, attribution, `meta_data` except `license_url`), inside `openverse_rights` so cached Openverse origins are revalidated too; `plain()` now flushes with `close()`. | second_licence_in_non_rights_field_refuses_before_fetch (44 forms x 6 fields); openverse_second_licence_refuses_before_fetch (44 x 4); own_licence_mention_is_not_a_second_claim (21 own forms + 9 category forms); obfuscated_second_claim_property; nc_nd_cannot_hide_in_supplementary_text (property); cached_openverse_origin_revalidates_supplementary_claims; openverse_own_attribution_text_admitted |
+| Policy attribute text P3 (G-P2-1) | `policy_check` parsed a JSON dump and dropped attributes. Now scans every key and string leaf through `text_views`. | Commons and Openverse records; entity-encoded markup, comments, glued tags, fullwidth, zero-width. | policy_scans_markup_attribute_text (10 x 2 sources); policy_markup_control_admitted |
+| New (found in sweep), P3: parser crash | CPython 3.12 `HTMLParser` raises `AssertionError` on `<![foo[`; it escaped every `except` in `collect` and would end the whole run. `_parse` converts it to `ToolError("unparseable_markup")`, a per-candidate rejection. | `plain()` (author/title/attribution) and all views share `_parse`. | unparseable_or_deep_markup_is_a_candidate_refusal |
+| Test gaps P3 | No tracked 3xx or mixed-source pacing tests. | API and image hosts; real `_exchange` with a labelled connection double. | cross_host_redirect_refused_without_follow (301/302/303/307/308 x 4 hosts, one exchange); real_exchange_returns_redirect_without_second_request; openverse_to_commons_mix_keeps_configured_pacing (rates 0.25 and 1.0: every gap equals `1/rate`, Openverse Retry-After delays only Openverse, upload origin keeps pacing) |
+| S-07 literal classification | Rows below split confirmed and assumed deed forms. | | |
+
+Fail-closed invariant: in non-rights text the only admitted licence signs are exact mentions of the image's own reconciled identity; any other licence vocabulary, or an unparsable claim, refuses before the binary fetch. Known over-refusals (accepted, fail-closed): own licence named without its version for BY/BY-SA, "photo by NC/ND ...", "125 cc by ...", accented policy words, attribute values containing policy words (for example `title='User:Brandon'`). Residual (not fixed, no wrong-rights outcome because the reconciled rights fields still agree): cross-script confusables such as Cyrillic `СС0` are not mapped (NFKC does not fold them).
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Accepted licences | `collector.accepted_licenses` (unchanged) | existing strict canonical subset | example YAML unchanged | existing every_configuration_override/refusal; `all_licences()` override admits all 11 documented identities | configurable |
+| Documented deed forms (`https://.../licenses/{by,by-sa}/<v>`, `http://.../publicdomain/zero/1.0/deed.en`), short and long names | none (`DEED_PREFIXES`, `DEED_SUFFIX`, `LONG_WORDS`, CC0 terms) | exact host/family/version; suffix allowlist | not a setting | documented_commons_template_values_are_admitted; deed_forms_never_cross_identity | protocol-bound (confirmed from template source) |
+| Assumed deed forms: other scheme per family, `//`, trailing `/`, `/deed.<lang>` other than `en`, `/legalcode` | none (same constants) | same exact host/family/version; cannot change identity | not a setting | canonical_licenses (assumed rows); deed_forms_never_cross_identity | **defect (open, fail-safe)** until confirmed from documentation: accepted on PM instruction; resolve by confirming CC/CommonsMetadata output or removing |
+| Retained a3 usage-term forms (short name, canonical code, BY/BY-SA long name without version) | none | exact after whitespace folding | not a setting | rights_reconciliation_property; machine_license_versions_local_contract | protocol-bound (assumed, identity-equivalent) |
+| Licence vocabulary and separators (`SEP`, `CC_CLAIM`, `CC_URL`, `FOREIGN_CLAIM`, `LICENCE_WORD`, `URL_TRAILER`, `OPENVERSE_RIGHTS_KEYS`) | none | regex grammar on folded text | not a setting | second_licence_*; own_licence_mention_*; properties | protocol-bound vocabulary; refusal is safety-bound |
+| Decode depth `MAX_DECODE_ROUNDS = 4` | none | deeper nesting refuses `unbounded_markup_encoding` | not a setting | unparseable_or_deep_markup_is_a_candidate_refusal | safety-bound (bounded parser limit) |
+| Parser failure category `unparseable_markup` | none | AssertionError from CPython parser mapped to a refusal | not a setting | same test; mutant M8 | protocol-bound category |
+| CC0 `Copyrighted == "False"` expectation (unchanged a3 literal) | none | exact | not a setting | existing flag tests | safety-bound; upstream value unverified (open question 2) |
+| Pacing, throttle, retries, timeout | unchanged settings | unchanged | unchanged | new mixed-source test overrides `requests_per_second` 0.25 and `max_backoff_seconds` 10 | configurable |
+| Test fixtures (documented template strings, attack strings, transport doubles) | tests only | | | | test-only |
+
+No hidden default, ignored field or new deployment literal. Literal scan of the runtime diff found only the rows above.
+
+### Checks and evidence
+
+Canonical `.venv` Python 3.12.10; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH` and `-o pythonpath` at the tree's `src`; import origin asserted before every pytest run; every pytest command through `.tmp/pm-scripts/test_slot.py`, `-n 2`, `-o addopts=`, `-p no:cacheprovider`, basetemp/TEMP/TMP/Hypothesis storage under `.tmp/a4/`. No faulthandler timer. Runner: `.tmp/a4/run.py`; reports: `.tmp/a4/reports/` (argv in `*-command.json`).
+
+| Check | Result (label) |
+|---|---|
+| Affected modules: a4, collector, a2, a3, a3_followup, add_review, generator | **1050 passed in 21.61s** (`affected-2.txt`; unit/mock_contract) |
+| Copied-tree final baseline (a4 module) | 549 passed (`copy-baseline.txt`) |
+| New regressions on HEAD collector source | 256 failed, 293 passed (`copy-head-source.txt`); Commons claim cases masked by the S-07 refusal of the new documented fixture |
+| Same, with the HEAD-era trailing-slash fixture | **395 failed, 154 passed** (`copy-head-old-fixture.txt`): 138 Commons and 172 Openverse second-licence cases admitted, 31 own-mention cases refused, policy-attribute and parser cases fail; redirect and pacing tests pass on HEAD (test-gap closure, not behaviour change) |
+| Targeted mutants (copied tree, focused tests only) | **10/10 killed** by the intended assertions (`mutants.json`, `M*.txt`): M1 deed suffix (DID NOT RAISE), M2 usage-terms whitespace, M3 format/combining-mark folding, M4 glued data view, M5 claim tail, M6 licence word on raw view (own URL refused), M7 policy without markup, M8 parser AssertionError (escaped), M9 Openverse sibling scan, M10 glued NC before CC |
+| Ruff check (5 changed files) | `All checks passed!` |
+| Ruff format --check | exact stdout: `5 files already formatted` |
+| flake8 (5 changed files) | exit 0 (fixed a pre-existing E501 at `test_r3_e2e_a3_followup.py` admission-observer line) |
+| mypy runtime / tests | `Success: no issues found in 1 source file` / `Success: no issues found in 4 source files` (`test-mypy.ini` from the a3 follow-up) |
+| CRLF | none in changed files |
+
+Final SHA-256: `collect_references.py` 40093b6b814ba6d33f481cf862f8a42731610aee3b2a9846d89c669e7f43d35a; `test_r3_e2e_a4.py` af356e3e4157c7421020838940b35e42c11d5242e99b100edb14ddb953bc0889.
+
+### not_run
+
+- Live Commons/Openverse API, downloads, DNS/TLS: prohibited. Template strings are documented; their exact CommonsMetadata output (trimming, scheme) is not observed.
+- Reviewer probe files (`.tmp/review-claude-a3/reports/test_review_claude_a3.py`, Gemini table items): superseded by tracked a4 tests (decision 111).
+- Explore-profile Hypothesis hunt: reviewer's role; derandomized `ci` properties only.
+- Historical a1-a3 and reviewer mutants: targets unchanged except `license_identity`/`commons_rights` (covered by M1/M2 and the full affected selection).
+- Full suite, CI, Linux, GPU, provider calls, browser: out of scope.
+- Docs/notes/index/implementation-notes/lessons: deferred to the accepted attempt (decision 113).
+
+### Open questions for the PM
+
+1. Assumed deed forms (row marked defect): confirm from CC or CommonsMetadata documentation (needs WebFetch beyond the four pages) or remove them; they cannot change identity either way.
+2. CC0 `Copyrighted`: the code requires `False` for CC0; the CommonsMetadata value for `{{Cc-zero}}` is unverified. If it is `True`, every Commons CC0 file still refuses (fail-closed, zero CC0 yield).
+3. Openverse `attribution` text and `license_url` exact shapes (for example a `?ref=` query) are unverified; a query would refuse every Openverse candidate.
+
+### Handoff
+
+- **Current status:** REVIEWING; a4 fix ready for delta re-review (two reviewers, high-risk). No download authorization inferred.
+- **What was already done:** all five triaged items fixed as classes plus one found sibling (parser crash); 1050 affected tests, HEAD baselines, 10 killed mutants, Ruff/format/flake8/mypy pass; research recorded above.
+- **What the next agent must do:** re-review only this delta (decision 112); resolve the three open questions; then the accepted attempt or PM updates the acquisition note, notes index, `implementation-notes.md` and lessons.
+- **What must not be repeated:** invented upstream shapes in rights fixtures; scanning licence claims on raw JSON only; `urlsplit` for deed identity; live calls before acceptance.
+
+### Lessons learned (PM to append)
+
+- Edit/Write tool input turned single-backslash `\uXXXX` escapes into literal characters (Ruff RUF001 caught it; a doubled backslash stayed literal text). Prevention: write non-ASCII test strings through a patch script using `chr(92)`, then check bytes or Ruff before tests.
+- CPython 3.12 `HTMLParser` raises `AssertionError` for malformed marked sections, which escapes `ValueError` handlers. Prevention: wrap every metadata parser call and map it to a fixed refusal.
+- A shared fixture change (S-07) masked the old-code baseline of unrelated regressions. Prevention: when a fix changes what a shared fixture is, also run the old code with the old-accepted fixture.
+
+Cleanup: removed 9,699 owned scratch files, 430,488,723 bytes; zero links seen or traversed. Kept 45 files, 1,476,984 bytes (`.tmp/a4/reports/`, runner, mutant, HEAD-fixture and cleanup scripts, `test-mypy.ini`). Receipt: `.tmp/a4/reports/cleanup.json`. Nothing left running.

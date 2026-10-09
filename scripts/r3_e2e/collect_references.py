@@ -73,21 +73,114 @@ POLICY_WORDS = re.compile(
 )
 
 
-class _Text(HTMLParser):
+class _Views(HTMLParser):
+    """Text data plus every markup-borne string (tag, attribute, comment, declaration)."""
+
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
+        self.data: list[str] = []
+        self.markup: list[str] = []
 
     def handle_data(self, data: str) -> None:
-        self.parts.append(data)
+        self.data.append(data)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.markup.append(tag)
+        for name, value in attrs:
+            self.markup.extend((name, value or ""))
+
+    def handle_comment(self, data: str) -> None:
+        self.markup.append(data)
+
+    def handle_decl(self, decl: str) -> None:
+        self.markup.append(decl)
+
+    def handle_pi(self, data: str) -> None:
+        self.markup.append(data)
+
+    def unknown_decl(self, data: str) -> None:
+        self.markup.append(data)
+
+
+def _parse(value: str) -> _Views:
+    parser = _Views()
+    try:
+        parser.feed(value)
+        # close() flushes text held back behind an unterminated tag or entity.
+        parser.close()
+    except AssertionError as error:
+        # CPython 3.12 _markupbase reports malformed declarations with AssertionError.
+        raise ToolError("unparseable_markup") from error
+    return parser
 
 
 def plain(value: Any) -> str:
     if not isinstance(value, str):
         raise ToolError("missing_metadata")
-    parser = _Text()
-    parser.feed(value)
-    return html.unescape(" ".join(parser.parts)).strip()
+    return html.unescape(" ".join(_parse(value).data)).strip()
+
+
+# Safety-bound: nested entity encodings deeper than this refuse rather than being guessed.
+MAX_DECODE_ROUNDS = 4
+
+
+def fold(text: str) -> str:
+    """Compatibility-folded (NFKD/NFKC), without format characters (zero-width) or combining
+    marks, casefolded and whitespace-collapsed."""
+    text = "".join(
+        ch
+        for ch in unicodedata.normalize("NFKD", text)
+        if unicodedata.category(ch) not in {"Cf", "Mn"}
+    )
+    return " ".join(unicodedata.normalize("NFKC", text.casefold()).split())
+
+
+def text_views(value: Any) -> list[str]:
+    """Every reading of one metadata string: rendered text, markup text, decoded source.
+
+    Each entity-decoding layer is parsed as HTML (a renderer's reading); the fully decoded
+    layer is also read verbatim, so markup that was itself entity-encoded stays visible.
+    """
+    if not isinstance(value, str):
+        raise ToolError("missing_metadata")
+    layers = [value]
+    while (decoded := html.unescape(layers[-1])) != layers[-1]:
+        if len(layers) > MAX_DECODE_ROUNDS:
+            raise ToolError("unbounded_markup_encoding")
+        layers.append(decoded)
+    views = [layers[-1]]
+    for layer in layers:
+        parsed = _parse(layer)
+        # Glued data catches claims split by tags; spaced data keeps tag word boundaries.
+        views.extend(("".join(parsed.data), " ".join(parsed.data), " ".join(parsed.markup)))
+    return [fold(view) for view in views]
+
+
+def string_leaves(value: Any, *, keys: bool = False) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if keys and isinstance(key, str):
+                yield key
+            yield from string_leaves(item, keys=keys)
+    elif isinstance(value, list):
+        for item in value:
+            yield from string_leaves(item, keys=keys)
+
+
+# Protocol-bound Creative Commons deed grammar. Confirmed from the raw source of
+# Template:Cc-by-layout, Template:Cc-by-sa-layout and Template:Cc-zero (2026-10-09):
+# "https://creativecommons.org/licenses/{by,by-sa}/<version>" with no trailing slash, and
+# "http://creativecommons.org/publicdomain/zero/1.0/deed.en". Assumed from CC deed URL
+# conventions, not observed in CommonsMetadata output: "//" scheme-relative, trailing "/",
+# "/deed.<lang>" for other languages and "/legalcode". Host, family and version stay exact.
+DEED_PREFIXES = (
+    "https://creativecommons.org",
+    "http://creativecommons.org",
+    "//creativecommons.org",
+)
+DEED_SUFFIX = re.compile(r"(?:/|/deed\.[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,2}|/legalcode)?")
 
 
 def license_identity(tag: str, deed: str) -> str:
@@ -96,23 +189,101 @@ def license_identity(tag: str, deed: str) -> str:
         raise ToolError("invalid_license")
     normalized = tag.strip().upper().replace(" ", "-")
     if normalized == "CC0-1.0":
-        kind, version, expected = "CC0", "1.0", "/publicdomain/zero/1.0/"
+        kind, version, base = "CC0", "1.0", "/publicdomain/zero/1.0"
     else:
         match = re.fullmatch(r"CC-(BY|BY-SA)-(1\.0|2\.0|2\.5|3\.0|4\.0)", normalized)
         if match is None:
             raise ToolError("invalid_license")
         kind, version = match.groups()
-        expected = f"/licenses/{kind.lower()}/{version}/"
-    url = urlsplit(deed)
+        base = f"/licenses/{kind.lower()}/{version}"
+    # Exact prefix comparison, not urlsplit: it lowercases schemes and drops tab/CR/LF.
+    prefix = next((p for p in DEED_PREFIXES if deed.startswith(p + "/")), None)
+    path = deed[len(prefix) :] if prefix is not None else ""
     if (
-        url.scheme != "https"
-        or url.netloc != "creativecommons.org"
-        or url.query
-        or url.fragment
-        or url.path not in {expected, expected + "deed.en"}
+        prefix is None
+        or not path.startswith(base)
+        or DEED_SUFFIX.fullmatch(path[len(base) :]) is None
     ):
         raise ToolError("license_url_mismatch")
     return f"{kind if kind in {'CC0'} else 'CC-' + kind}-{version}"
+
+
+# Protocol-bound licence vocabulary for claims in non-rights text, matched on fold() output.
+SEP = r"[\s_.,:;/\-\u2010-\u2015\u2212]*"
+SEP1 = r"[\s_.,:;/\-\u2010-\u2015\u2212]+"
+CC_CLAIM = re.compile(
+    rf"(?<![a-z0-9])cc(?P<body>(?:{SEP}(?:by|sa|nc|nd|zero|pdm|0))+)"
+    rf"(?:{SEP}(?P<version>[0-9]+\.[0-9]+))?"
+    rf"(?P<tail>(?:{SEP}(?:sa|nc|nd|pdm)(?![a-z0-9]))*)"
+)
+CC_URL = re.compile(r"(?:https?:)?(?://)?(?:www\.)?creativecommons\.org[^\s\"'<>\\|()\[\]{}]*")
+URL_TRAILER = ".,;:!?)]}"
+# Any licence sign left after the image's own exact mentions were removed.
+FOREIGN_CLAIM = re.compile(
+    rf"creative{SEP}commons|(?<![a-z0-9])cc{SEP}(?:by|sa|nc|nd|zero|pdm|pd|0)"
+    rf"|(?<![a-z0-9])(?:nc|nd){SEP}(?:cc|by|sa)"
+    rf"|(?<![a-z0-9])(?:by|sa){SEP1}(?:nc|nd)(?![a-z0-9])"
+    rf"|non{SEP}commercial|(?<![a-z0-9])no{SEP}deriv|share{SEP}alike|public{SEP}domain"
+    rf"|(?<![a-z0-9])(?:gfdl|lgpl|gpl|fal|pdm|copyleft)(?![a-z0-9])"
+    rf"|gnu{SEP}free{SEP}doc|free{SEP}art{SEP}licen|art{SEP}libre|(?<![a-z0-9])pd[-_][a-z]"
+    rf"|(?:multi|dual|multiple){SEP}licen[cs]"
+)
+LICENCE_WORD = re.compile(r"(?<![a-z0-9])licen[cs](?:e|ed|es|ing)(?![a-z0-9])")
+# Documented licensetpl_long values (templates above), lowercase words.
+LONG_WORDS = {
+    "CC0": "creative commons zero public domain dedication",
+    "CC-BY": "creative commons attribution",
+    "CC-BY-SA": "creative commons attribution share alike",
+}
+LONG_FOLLOWERS = (
+    rf"(?!{SEP}(?:share|alike|non{SEP}commercial|no{SEP}deriv|sa(?![a-z])|nc(?![a-z])"
+    rf"|nd(?![a-z])|zero|[0-9]))"
+)
+
+
+def _claim_identity(match: re.Match[str]) -> str | None:
+    tokens = re.findall(r"by|sa|nc|nd|zero|pdm|0", match.group("body"))
+    version = match.group("version")
+    if match.group("tail"):
+        return None
+    if tokens in (["0"], ["zero"]) and version in {None, "1.0"}:
+        return "CC0-1.0"
+    if version is not None and tokens in (["by"], ["by", "sa"]):
+        return f"CC-{'-'.join(tokens).upper()}-{version}"
+    return None
+
+
+def refuse_foreign_claims(view: str, code: str) -> str:
+    """Refuse any licence sign in folded non-rights text except exact own mentions.
+
+    Returns the text with the image's own exact mentions blanked, for further checks.
+    """
+
+    def own_url(match: re.Match[str]) -> str:
+        url = match.group(0).rstrip(URL_TRAILER)
+        try:
+            same = license_identity(code, url) == code
+        except ToolError:
+            same = False
+        if not same:
+            raise ToolError("multiple_license_claims")
+        return " " + match.group(0)[len(url) :]
+
+    def own_claim(match: re.Match[str]) -> str:
+        if _claim_identity(match) != code:
+            raise ToolError("multiple_license_claims")
+        return " "
+
+    family, version = code.rsplit("-", 1)
+    long_name = SEP.join(map(re.escape, LONG_WORDS[family].split()))
+    if family != "CC0":
+        long_name += rf"(?:{SEP}{re.escape(version)})?"
+    text = CC_URL.sub(own_url, view)
+    text = re.sub(long_name + LONG_FOLLOWERS, " ", text)
+    text = CC_CLAIM.sub(own_claim, text)
+    if FOREIGN_CLAIM.search(text):
+        raise ToolError("multiple_license_claims")
+    return text
 
 
 def public_url(value: str, hosts: frozenset[str] | None = None) -> str:
@@ -199,10 +370,11 @@ class ReferenceManifest(Candidate):
 
 
 def policy_check(record: dict[str, Any]) -> None:
-    # Scan all metadata, including extensions (e.g. explicit brand fields).
-    text = unicodedata.normalize("NFKC", json.dumps(record, ensure_ascii=False)).casefold()
-    if POLICY_WORDS.search(plain(text)):
-        raise ToolError("prohibited_metadata")
+    # Scan all metadata keys and strings, including extensions (e.g. explicit brand fields)
+    # and markup-borne text such as alt/title attributes and comments.
+    for leaf in string_leaves(record, keys=True):
+        if any(POLICY_WORDS.search(view) for view in text_views(leaf)):
+            raise ToolError("prohibited_metadata")
 
 
 def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidate:
@@ -280,21 +452,22 @@ def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
         raise ToolError("invalid_machine_license")
     deed = value("LicenseUrl")
     license_identity(code, deed)
-    short = value("LicenseShortName")
+    # Template short/long names end with an empty "{{{country|}}}" parameter, so trailing
+    # and repeated whitespace is not identity; names themselves stay exact.
+    short = " ".join(value("LicenseShortName").split())
     if license_identity("CC0-1.0" if short == "CC0" else short, deed) != code:
         raise ToolError("license_metadata_mismatch")
-    family = code.rsplit("-", 1)[0]
-    long_name = {
-        "CC0": "Creative Commons CC0 Waiver",
-        "CC-BY": "Creative Commons Attribution",
-        "CC-BY-SA": "Creative Commons Attribution-Share Alike",
-    }[family]
-    if value("UsageTerms") not in {
-        short,
-        code,
-        long_name,
-        long_name + " " + code.rsplit("-", 1)[1],
-    }:
+    family, version = code.rsplit("-", 1)
+    # Documented licensetpl_long values; short name and canonical code are retained a3 forms.
+    if family == "CC0":
+        terms = {short, code, "Creative Commons Zero, Public Domain Dedication"}
+    else:
+        long_name = {
+            "CC-BY": "Creative Commons Attribution",
+            "CC-BY-SA": "Creative Commons Attribution-Share Alike",
+        }[family]
+        terms = {short, code, long_name, long_name + " " + version}
+    if " ".join(value("UsageTerms").split()) not in terms:
         raise ToolError("usage_terms_mismatch")
     expected = "False" if family == "CC0" else "True"
     for key in ("Copyrighted", "AttributionRequired"):
@@ -335,25 +508,33 @@ def commons_evidence_rights(evidence: dict[str, Any]) -> tuple[str, str]:
             raise ToolError("invalid_categories")
         names.extend(raw["value"].split("|"))
     # Unstructured supplementary terms cannot supply a canonical identity.
-    # Refuse licence prose rather than guessing which unfamiliar licences it names.
+    # Refuse licence prose rather than guessing which unfamiliar licences it names, and
+    # refuse any second licence sign, read through entities, markup, NFKC and zero-width.
     for key, raw in ext.items():
         if (key not in RIGHTS_FIELDS and key != "Categories") or key == "Attribution":
-            supplementary = unicodedata.normalize(
-                "NFKC", plain(json.dumps(raw, ensure_ascii=False))
-            )
-            if re.search(r"\blicen[cs](?:e|ed|es|ing)\b", supplementary, re.I):
-                raise ToolError("ambiguous_supplementary_rights")
+            for leaf in string_leaves(raw):
+                for view in text_views(leaf):
+                    # Own deed URLs (".../licenses/...") are not licence prose.
+                    if LICENCE_WORD.search(refuse_foreign_claims(view, identity[0])):
+                        raise ToolError("ambiguous_supplementary_rights")
     # Explicit multi/dual-licensing signals cannot be overridden by a singular field.
     text = unicodedata.normalize("NFKC", json.dumps(evidence, ensure_ascii=False))
     if re.search(r"(?:multi|dual|multiple)[\s_-]*licen[cs]|licen[cs][\w\s-]*migration", text, re.I):
         raise ToolError("multiple_license_claims")
     if re.search(r"\b(?:GFDL|FAL|LGPL|GPL|PDM)\b|public[ _-]domain[ _-]mark", text, re.I):
         raise ToolError("multiple_license_claims")
-    for claim in re.findall(r"\bCC[ -]BY(?:[ -](?:SA|NC|ND))*[ -][0-9]+\.[0-9]+\b", text, re.I):
-        if license_identity(claim, identity[1]) != identity[0]:
-            raise ToolError("multiple_license_claims")
-    for claim in re.findall(r"https?://creativecommons\.org/[^\s\"'<>\\]+", text):
-        if license_identity(identity[0], claim) != identity[0]:
+    claims = re.findall(r"\bCC[ -]BY(?:[ -](?:SA|NC|ND))*[ -][0-9]+\.[0-9]+\b", text, re.I)
+    urls = [
+        url.rstrip(URL_TRAILER)
+        for url in re.findall(r"https?://creativecommons\.org/[^\s\"'<>\\]+", text)
+    ]
+    pairs = [(claim, identity[1]) for claim in claims] + [(identity[0], url) for url in urls]
+    for claim, deed in pairs:
+        try:
+            same = license_identity(claim, deed) == identity[0]
+        except ToolError:
+            same = False
+        if not same:
             raise ToolError("multiple_license_claims")
     for name in names:
         normalized = name.strip().upper().replace(" ", "-")
@@ -364,7 +545,13 @@ def commons_evidence_rights(evidence: dict[str, Any]) -> tuple[str, str]:
             category = "CC0-1.0" if normalized in {"CC0", "CC-ZERO"} else normalized
             if license_identity(category, identity[1]) != identity[0]:
                 raise ToolError("multiple_license_claims")
+        for view in text_views(name):
+            refuse_foreign_claims(view, identity[0])
     return identity
+
+
+# Protocol-bound Openverse rights fields, reconciled by openverse_rights.
+OPENVERSE_RIGHTS_KEYS = frozenset({"license", "license_version", "license_url"})
 
 
 def openverse_rights(record: dict[str, Any]) -> tuple[str, str]:
@@ -396,10 +583,22 @@ def openverse_rights(record: dict[str, Any]) -> tuple[str, str]:
         ):
             raise ToolError("unknown_rights_field")
     for key in record:
-        if re.search(
-            r"licen[cs]e|rights|copyright|permission|restriction", key, re.I
-        ) and key not in {"license", "license_version", "license_url"}:
+        if (
+            re.search(r"licen[cs]e|rights|copyright|permission|restriction", key, re.I)
+            and key not in OPENVERSE_RIGHTS_KEYS
+        ):
             raise ToolError("unknown_rights_field")
+    # Sibling of the Commons supplementary scan (also on cached-manifest revalidation): a
+    # second licence named in any non-rights field (title, creator, tags, attribution text)
+    # refuses before the fetch.
+    supplementary = {k: v for k, v in record.items() if k not in OPENVERSE_RIGHTS_KEYS}
+    if isinstance(supplementary.get("meta_data"), dict):
+        supplementary["meta_data"] = {
+            k: v for k, v in supplementary["meta_data"].items() if k != "license_url"
+        }
+    for leaf in string_leaves(supplementary):
+        for view in text_views(leaf):
+            refuse_foreign_claims(view, license_code)
     return license_code, deed
 
 

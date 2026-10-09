@@ -270,9 +270,10 @@ def test_cc0_and_attribution_override():
     ext = page["imageinfo"][0]["extmetadata"]
     for key, value in {
         "License": "cc0",
-        "LicenseShortName": "CC0-1.0",
-        "UsageTerms": "Creative Commons CC0 Waiver",
-        "LicenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+        # Documented Template:Cc-zero output (a4 research, raw source 2026-10-09).
+        "LicenseShortName": "CC0",
+        "UsageTerms": "Creative Commons Zero, Public Domain Dedication",
+        "LicenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
         "Copyrighted": "False",
         "AttributionRequired": "false",
         "Attribution": "Custom credit",
