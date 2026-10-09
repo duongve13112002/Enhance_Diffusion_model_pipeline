@@ -5389,14 +5389,14 @@ class CorrectionSettings(FrozenConfigModel):
                     "composite (inner_feather_px + 2 * mask_dilation_px) times "
                     "max_image_pixels exceeds max_feather_pixel_passes"
                 )
-        ordered = self.candidate_policy.ordered_service_ids
-        strategies = {
-            self.preservation[item].strategy for item in ordered if item in self.preservation
-        }
-        # User decision 114: one strategy per ordered policy, so advancing to
-        # the next route can never silently change how a job's final image is produced.
-        if len(strategies) > 1:
-            raise ValueError("ordered correction routes must share one preservation strategy")
+        # R-025 (decisions 156 and 203a) replaced the decision-114 refusal: an ordered
+        # chain may mix strategies. Admission is an allowlist decided per route, never
+        # per chain: the Literal strategy type, the per-route strategy rules above and
+        # the exact-route-set check admit a route on its own entry (a chain order never
+        # makes an entry valid or invalid), and RuntimeSettings requires every ordered
+        # route to have an entry. The runtime binds each candidate's own strategy and
+        # hashes (candidate_coordinator.py), so advancing to the next route changes
+        # how the final image is produced only visibly, by that route's strategy.
         return self
 
 

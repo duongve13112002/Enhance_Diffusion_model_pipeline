@@ -18,7 +18,7 @@ Prompt classes: MO missing object, CT count, AT attribute, SP spatial relation, 
 | S2 | Unknown or disabled route, missing technical settings, capacity-one Images Edit route refused (decision 56) | profile composition error | invariant | none | config.py:4904-5103 |
 | S3 | `max_edit_rounds < len(ordered routes)`, concurrency, `save_artifacts` must be true, planner required | profile values | invariant | none | config.py:4904-5103 |
 | S4 | Timeout nesting (planning, support >= SAM end-to-end, candidate >= support+editor+cleanup, job >= planning+n*candidate) | profile values | invariant | none | config.py:4904-5103 |
-| S5 | One preservation strategy per ordered policy (decision 114) | mixed native_only and composite routes | invariant | blocks route fallback mixing strategies | config.py:4381-4407; DI 114 |
+| S5 | ~~One preservation strategy per ordered policy (decision 114)~~ lifted by R-025 (decisions 156, 203a) | mixed native_only and composite routes | removed | none: each route is validated alone | config.py:4381-4407; DI 114 |
 | S6 | Automatic review refused with a non-production route | `review.mode: automatic` plus evaluation route | invariant | none | config.py:5080-5083 |
 | S7 | Cloud: Gemini route needs `allow_cloud`; third-party images need cloud policy; Gemini planner fallback rules | `allow_cloud` false (default) | policy (`policy.allow_cloud`, default false) | none locally; no cloud fallback by design | config.py:4888-4902, 4972, 5217-5224 |
 | S8 | `reference_asset_paste` and `generated_region_reinsert` | any value but false | invariant (pixel integrity, CLAUDE.md s10) | none | config.py:4031-4047 (`Literal[False]`) |

@@ -106,7 +106,7 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 
 | # | Feature | Class | Key path(s) | Default (where) | Status | Evidence |
 |---|---|---|---|---|---|---|
-| 4.1 | Per-route preservation strategy | choice | `correction.preservation.<route>.strategy` native_only / deterministic_composite; all ordered routes must share one | dev: composite for sdxl, flux, qwen (D:1487, 1501, 1515; I:dev.yaml:1578-1606); H: native_only (H:651); no src default | main | C:4295, R:157 |
+| 4.1 | Per-route preservation strategy | choice | `correction.preservation.<route>.strategy` native_only / deterministic_composite; ordered routes may mix (R-025) | dev: composite for sdxl, native_only for flux and qwen (R-024) (D:1487, 1501, 1515; I:dev.yaml:1578-1606); H: native_only (H:651); no src default | main | C:4295, R:157 |
 | 4.2 | Composite seam and cost bounds | mandatory-config | `inner_feather_px`, `png_compress_level`, `max_feather_pixel_passes` (null for native_only) | 0 / 6 / 1,073,741,824 (D:1488-1490) | main | C:4296-4298 |
 | 4.3 | Candidate colour declaration | mandatory-config | `candidate_color_metadata` untagged / undeclared (null for native_only) | untagged (D:1495) | main | C:4299, R:148 |
 | 4.4 | Mask dilation and downscale | optional-default-off | `mask_dilation_px`, `max_resolution` (need composite) | 0 / null (D:1498-1499); src defaults C:4300-4301 | main | C:4300-4301, DI:30-35 |

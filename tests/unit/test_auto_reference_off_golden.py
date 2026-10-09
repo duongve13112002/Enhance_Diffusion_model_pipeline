@@ -29,16 +29,16 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "ea1f5a8139d1d08c01169c245a1676695bba807cd98277135ee907d480809060",
+    "configs/dev.yaml": "804f09ae5004407f0b74000a20822659b05a582070c5971bf51a3f41ad455b14",
     "configs/linux-h200.yaml": "5ac457cce7728fc97951fbc3bee2d4b93d2b3ec3816e8f61e5f264787f2b7005",
     "configs/services/correction.example.yaml": (
         "310f25ed63bf25df339da1bea94c85a21b61286245c02a7dc225bc263dbd5c27"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "25233b1d9bf4564bba4d6b621f25834c0594a181ae37a7a3ab47b7e8ae631dd3"
+        "d6bcea48378d56a5ed1f820e2a020e1ea80daff54304be86ea3249af80e98e8b"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "3d46a3de9d94da5f4f878bc296ae2972bfaea324098766018e8a24c5576262fe"
+        "c46bfd78b3e40eebf120c9837f725f4fca1010dbe688ec005870a442c6f8943d"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
         "9c6a956f82027c60385a0e68178f7bc65ea34a24bb8947feec9358b798a76e96"

@@ -1685,7 +1685,10 @@ correction:
     flux2-klein-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
-      outside_support_mode: 'off'
+      # R-172 (decision 203a): the native_only route records its outside-support
+      # drift as a diagnostic that never changes the outcome; gate needs the 184
+      # calibration and is refused until then.
+      outside_support_mode: report
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -1703,35 +1706,34 @@ correction:
     qwen-image-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
-      outside_support_mode: 'off'
+      outside_support_mode: report
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
       fixed_canvas_width: null
       fixed_canvas_height: null
   # R2 WP11: explicit per-route strategy (native_only | deterministic_composite),
-  # no default and no fallback. User decision (2026-09-25): every dev local route
-  # composites a local, masked edit through the reviewed support mask. The raw candidate
-  # is retained; the final PNG takes candidate pixels only inside the mask and source
-  # pixels elsewhere, and never claims that the editor preserved them. A global edit
-  # keeps the raw candidate with semantic preservation. inner_feather_px stays 0 (hard
-  # edge) after the PM's real-raster review (N035). max_feather_pixel_passes bounds
-  # inner_feather_px x max_image_pixels: 2^30 is about 19 s of band work at the measured
-  # 17 ns per pixel-pass, so with 67,108,864 pixels a feather above 16 fails to load.
-  # Ordered routes must share one strategy. qwen-image-images-edit is not in
-  # ordered_service_ids yet but carries its strategy for WP8 (docs/editors.md,
-  # "Deterministic composite"). R2 WP12-A2: these keys name the Images Edit routes.
+  # no default and no fallback. R-024/R-172 (decisions 153a, 154, 203a): the Qwen-Image
+  # and FLUX.2 Klein routes are native_only, so the raw editor output is the final
+  # image; their outside-support drift is recorded in technical_verification
+  # (outside_support_mode: report) until the 184 calibration and gates nothing. SDXL
+  # keeps deterministic_composite (user decision 2026-09-25): a local, masked edit
+  # keeps the raw candidate, and the final PNG takes candidate pixels only inside the
+  # mask and source pixels elsewhere, never claiming that the editor preserved them.
+  # A global edit keeps the raw candidate with semantic preservation. inner_feather_px
+  # stays 0 (hard edge) after the PM's real-raster review (N035).
+  # max_feather_pixel_passes bounds inner_feather_px x max_image_pixels: 2^30 is about
+  # 19 s of band work at the measured 17 ns per pixel-pass, so with 67,108,864 pixels a
+  # feather above 16 fails to load. Ordered routes may mix strategies (R-025, decision
+  # 156): each candidate records its own route's strategy. R2 WP12-A2: these keys name
+  # the Images Edit routes.
   preservation:
     flux2-klein-images-edit:
-      strategy: deterministic_composite
-      inner_feather_px: 0
-      png_compress_level: 6
-      max_feather_pixel_passes: 1073741824
-      # PM decision pending user review (R2 WP12-A0 P3-A): the managed editor
-      # writes candidate PNGs without colour chunks (code inspection, confirmed by
-      # the raw candidates in runs/r2-wp11-live), so a colour-tagged source is
-      # refused before the editor call.
-      candidate_color_metadata: untagged
+      strategy: native_only
+      inner_feather_px: null
+      png_compress_level: null
+      max_feather_pixel_passes: null
+      candidate_color_metadata: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -1751,15 +1753,11 @@ correction:
       mask_dilation_px: 0
       max_resolution: null
     qwen-image-images-edit:
-      strategy: deterministic_composite
-      inner_feather_px: 0
-      png_compress_level: 6
-      max_feather_pixel_passes: 1073741824
-      # PM decision pending user review (R2 WP12-A0 P3-A): the managed editor
-      # writes candidate PNGs without colour chunks (code inspection only; no
-      # Qwen-Image raw candidate was checked), so a colour-tagged source is
-      # refused before the editor call.
-      candidate_color_metadata: untagged
+      strategy: native_only
+      inner_feather_px: null
+      png_compress_level: null
+      max_feather_pixel_passes: null
+      candidate_color_metadata: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0

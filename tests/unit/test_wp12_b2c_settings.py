@@ -259,7 +259,15 @@ def test_reference_cap_and_composite_max_resolution_are_exclusive() -> None:
 
     payload = _raw(VLLM_OMNI)
     preservation = payload["correction"]["preservation"][VLLM_ROUTE]
-    assert preservation["strategy"] == "deterministic_composite"
+    # R-024/R-172: the example is native_only; max_resolution needs the composite.
+    assert preservation["strategy"] == "native_only"
+    preservation.update(
+        strategy="deterministic_composite",
+        inner_feather_px=0,
+        png_compress_level=6,
+        max_feather_pixel_passes=1073741824,
+        candidate_color_metadata="undeclared",
+    )
     preservation["max_resolution"] = 512
     _refused(payload, "cannot combine reference_max_pixels with composite max_resolution")
     # Override: the same downscale loads on a reference-free route.

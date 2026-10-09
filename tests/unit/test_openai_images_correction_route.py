@@ -409,6 +409,7 @@ def resolved_for(
     model_variant: str = "flux2-klein-4b",
     model_license_acknowledgement: str | None = None,
     preservation: dict[str, Any] | None = None,
+    composite: bool = False,
     reference_max_pixels: int | None = None,
     max_raw_reference_pixels: int | None = None,
     reference_free: bool = False,
@@ -468,8 +469,19 @@ def resolved_for(
     route["production_eligible"] = production_eligible
     route["evaluation_only"] = not production_eligible
     payload["policy"]["allow_cloud"] = allow_cloud
-    if preservation is not None:
-        payload["correction"]["preservation"][ROUTE].update(preservation)
+    if composite or preservation is not None:
+        # R-024/R-172: the example is native_only; these tests exercise the
+        # selectable deterministic_composite strategy on the same route.
+        payload["correction"]["preservation"][ROUTE] = {
+            "strategy": "deterministic_composite",
+            "inner_feather_px": 0,
+            "png_compress_level": 6,
+            "max_feather_pixel_passes": 1073741824,
+            "candidate_color_metadata": "undeclared",
+            "mask_dilation_px": 0,
+            "max_resolution": None,
+            **(preservation or {}),
+        }
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
 
 
@@ -654,7 +666,9 @@ async def test_verified_candidate_awaits_review_and_seed_reaches_the_server(
     with running_mock(
         VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
     ) as mock:
-        executor, registry, runtime, capabilities = build_executor(project_tmp, mock, monkeypatch)
+        executor, registry, runtime, capabilities = build_executor(
+            project_tmp, mock, monkeypatch, composite=True
+        )
         mock.candidate_factory = paint_box_candidate(support_box(capabilities))
         store = job_store(project_tmp)
         job = queue_candidate(store, "verified-job", ROUTE)
@@ -664,7 +678,7 @@ async def test_verified_candidate_awaits_review_and_seed_reaches_the_server(
     assert outcome.reason_code == "candidate_review_required"
     (candidate,) = store.candidates_for_job(job.job_id)
     assert candidate.reviewable is True
-    # The example profile selects deterministic_composite: the raw candidate and the
+    # The composite override selects deterministic_composite: the raw candidate and the
     # composite final are separate artifacts, bound by the hash-bound final report.
     summary = json.loads(store.read_artifact(candidate.result_artifact_id))
     assert summary["preservation_strategy"] == "deterministic_composite"
