@@ -3036,6 +3036,11 @@ class CorrectionJobStore:
                     )
                 )
             except CorrectionJobConflictError:
+                if job.candidate_review_mode == "automatic":
+                    _LOGGER.error(
+                        "automatic_recovery_conflict_unsettled",
+                        extra={"job_id": job.job_id, "state": job.state.value},
+                    )
                 continue
         return tuple(recovered)
 
@@ -3103,6 +3108,12 @@ class CorrectionJobStore:
                 try:
                     settled.append(self._settle_ambiguous_automatic(job, settler))
                 except CorrectionJobConflictError:
+                    # A concurrent writer won every bounded re-read: the job stays in its
+                    # ambiguous state for the next recovery pass. Never skip it silently.
+                    _LOGGER.error(
+                        "automatic_recovery_conflict_unsettled",
+                        extra={"job_id": cursor, "state": job.state.value},
+                    )
                     continue
 
     def _submitted_inputs_complete(self, job_id: str) -> bool:

@@ -1436,8 +1436,17 @@ class DurableCorrectionRuntime:
                 reason_code=AUTOMATIC_AUTHORIZATION_REFUSED,
             )
 
-    def settle_resting_automatic(self, job: DurableCorrectionJob) -> DurableCorrectionJob:
-        """Move an automatic job found resting at a review pause to its automatic outcome."""
+    def settle_resting_automatic(
+        self, job: DurableCorrectionJob, *, allow_work: bool = True
+    ) -> DurableCorrectionJob:
+        """Move an automatic job found resting at a review pause to its automatic outcome.
+
+        ``allow_work=False`` is the refused-startup path (R-070): only outcomes that need
+        no work are settled (a candidate-review rest via G26, a stopped or past-deadline
+        job via G36). A plan-review or route-authorization rest would need the authorizer
+        (SAM inference, durable grant minting), so it stays untouched, is logged, and is
+        settled by the next startup that is not refused.
+        """
 
         if job.candidate_review_mode != "automatic":
             return job
@@ -1448,7 +1457,21 @@ class DurableCorrectionRuntime:
                 gate_id="G26",
                 reason_code=job.reason_code or "candidate_review_required",
             )
-        return self.authorize_automatically(job.job_id)
+        if allow_work:
+            return self.authorize_automatically(job.job_id)
+        if job.cancel_requested or job.deadline_expired:
+            return settle_automatic_exit(
+                self._store,
+                job.job_id,
+                gate_id="G36",
+                reason_code=AUTOMATIC_NOT_ATTEMPTED,
+                expected_etag=job.etag,
+            )
+        _LOGGER.warning(
+            "automatic_rest_deferred_startup_refused",
+            extra={"job_id": job.job_id, "state": job.state.value},
+        )
+        return job
 
     def settle_recovered_automatic(self, job: DurableCorrectionJob) -> DurableCorrectionJob:
         """Restart recovery of an automatic job: never re-dispatch, never rest for review."""

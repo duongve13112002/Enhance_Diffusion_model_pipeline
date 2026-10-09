@@ -129,6 +129,7 @@ def queue_candidate(
     effective_preservation_mode: str | None = None,
     preservation_mode_source: str | None = None,
     candidate_review_mode: str | None = None,
+    deadline_seconds: float = 120.0,
 ):
     job = store.create_job(
         job_id,
@@ -138,7 +139,7 @@ def queue_candidate(
         effective_preservation_mode=effective_preservation_mode,
         preservation_mode_source=preservation_mode_source,
         candidate_review_mode=candidate_review_mode,
-        deadline_at=datetime.now(UTC) + timedelta(minutes=2),
+        deadline_at=datetime.now(UTC) + timedelta(seconds=deadline_seconds),
     )[0]
     for state in (
         CorrectionJobState.QUEUED,

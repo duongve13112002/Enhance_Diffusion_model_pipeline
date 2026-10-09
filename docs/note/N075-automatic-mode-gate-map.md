@@ -11,7 +11,7 @@
 
 Supports R-070 to R-075, R-160, R-163 and decisions 148, 153b, 180a, 190a, 191d, 192, 195, 196, 199d, 202a, 202d. Scope: production planning, support assembly, candidate coordination and final gating. Evaluation and replay reviewer machinery is excluded unless it controls a production job.
 
-Evidence tags: **[CI]** code inspection, **[DOC]** requirement or decision text. Line numbers are pre-change. The implemented, authoritative inventory (G01-G36 plus out-of-allowlist H01-H04, with test names) is the gate table in the task file; the allowlist is `AUTOMATIC_GATES` in `automatic_review.py`.
+Evidence tags: **[CI]** code inspection, **[DOC]** requirement or decision text. Line numbers are pre-change. The implemented, authoritative inventory (G01-G37 plus out-of-allowlist H01-H04, with test names) is the gate table in the task file; the allowlist is `AUTOMATIC_GATES` in `automatic_review.py`.
 
 ## Correction record
 
@@ -58,6 +58,18 @@ An independent review (`.tmp/pm-input/n075-review-gemini-20261009.md`, PM-triage
 | `support_assembly.py:921-950` | plural interaction envelope | G29, G32 |
 | `result_gate.py:128-133,138` | technical evidence unresolved, visual verification missing | G22 (candidate returned unverified) |
 | `candidate_coordinator.py` cleanup, probe and unsupported branches | cleanup failed, capability probe raised, last route unsupported | G11-G13, G23 |
+
+## P3 follow-up (NATIVE-ONLY resolution, deadline exits, reference refusals)
+
+| Topic | Behaviour [CI], tests in `test_automatic_native_resolution.py` and `test_automatic_p3_lifecycle.py` |
+|---|---|
+| Route eligibility (R-025, R-172) | The mint grants only routes the coordinator would run (`_first_eligible_service_id` per index); the cursor path stays bound to the cursor route. An ineligible route is skipped with no grant and no editor call. |
+| All routes ineligible | Mint refuses G34 `candidate_route_unsupported` (job `FAILED`, hard-refusal disposition); the coordinator uses G34 when every skip was an eligibility refusal, G25 once a real attempt exists (`completed_unverified`, never review). |
+| Deadline (R-205) | New gate G37 (`AutomaticGate.deadline`): a deliverable candidate ends `completed_unverified`, none ends `TIMED_OUT`; a hard refusal (G34) at the deadline stays `FAILED`. Non-automatic modes end `TIMED_OUT` at the deadline (unchanged; `candidate_coordinator.py` loop top, in-run and window exits). The `job_deadline_exceeded` disposition reason is added only when the job deadline has passed, not for a candidate-window exit. |
+| Reference refusals (R-190) | Unsupported reference codes are G34 `FAILED`; `NEEDS_REVIEW` reference codes are G23 `FAILED` with the precise reason kept in the disposition (`extra_reasons`). |
+| Scope facts (N-b) | The coordinator reads the global fact from the reviewed plan stored on the authorization, the mint's source; absent facts fail closed at G09 (F2). |
+| Reserved namespace (N2) | `is_reserved_reviewer_id` is an allowlist: an identity that is not pure ASCII after NFKC is reserved (stored ids are ASCII-only), and an ASCII identity is compared as a folded skeleton (case, width, control removal) with `automatic-mode` and `auto-`; the lookalike table is defence in depth only. |
+| Recovery (N3) | A human-queue (or runnable) `CorrectionJobLimitError` refuses startup and runs no work: only candidate-review rests (G26) and stopped or past-deadline jobs (G36) are settled; plan-review and route-authorization rests stay untouched, logged `automatic_rest_deferred_startup_refused`, and settle at the next startup (PM decision pending user review). |
 
 ## Closed questions
 

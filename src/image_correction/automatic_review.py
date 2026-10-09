@@ -7,7 +7,8 @@ needs a human (R-070, R-074). Every former human exit maps to exactly one outcom
 - ``PROCEED``: the plan-review and route-authorization steps continue automatically.
 - ``UNVERIFIED_ELSE_TERMINAL``: the best retained candidate ends ``completed_unverified``
   with every reason code (R-072); with no retained candidate the job ends ``failed`` with a
-  precise reason. An ambiguous outcome is never retried, so it can never double-dispatch.
+  precise reason (G37, a reached job or candidate deadline, times out instead, R-205). An
+  ambiguous outcome is never retried, so it can never double-dispatch.
 - ``TERMINAL``: a pre-candidate gate ends ``failed`` with a gate-specific reason.
 - ``HARD_REFUSAL``: permission, capability, rights and pixel-integrity failures stay refusals.
 
@@ -101,6 +102,9 @@ class AutomaticGate:
     gate_id: str
     outcome: GateOutcome
     description: str
+    # A deadline gate with no deliverable candidate ends TIMED_OUT with the caller's reason
+    # (R-205); every other gate times out only on an already expired job deadline.
+    deadline: bool = False
 
 
 def _gates(*items: AutomaticGate) -> Mapping[str, AutomaticGate]:
@@ -149,6 +153,9 @@ AUTOMATIC_GATES: Final[Mapping[str, AutomaticGate]] = _gates(
     AutomaticGate("G34", GateOutcome.HARD_REFUSAL, "permission, capability or rights refusal"),
     AutomaticGate("G35", GateOutcome.TERMINAL, "automatic authorizer unavailable"),
     AutomaticGate("G36", GateOutcome.TERMINAL, "automatic authorization could not be minted"),
+    AutomaticGate(
+        "G37", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "job or candidate deadline reached", True
+    ),
 )
 
 
@@ -216,15 +223,86 @@ def automatic_grant_expiry(destination_expiry: datetime | None, deadline_at: dat
     return min(destination_expiry, deadline_at)
 
 
+# Safety-bound, defence in depth behind the ASCII allowlist of ``is_reserved_reviewer_id``
+# (a non-ASCII identity is reserved before the skeleton is built): the Latin lookalikes of
+# the letters in the reserved namespace (``automatic-mode``, ``auto-``) from other
+# scripts, a bounded subset of the Unicode confusables data (UTS #39) that NFKC/NFKD does
+# not already fold. Code points, not literals, so no lookalike character sits in the source.
+_CONFUSABLE_CODE_POINTS: Final[tuple[tuple[int, str], ...]] = (
+    # Cyrillic a, ie, o, es, byelorussian-ukrainian i, komi de
+    (0x0430, "a"),
+    (0x0435, "e"),
+    (0x043E, "o"),
+    (0x0441, "c"),
+    (0x0456, "i"),
+    (0x0501, "d"),
+    # Greek alpha, omicron, iota, upsilon
+    (0x03B1, "a"),
+    (0x03BF, "o"),
+    (0x03B9, "i"),
+    (0x03C5, "u"),
+    # Armenian seh, oh
+    (0x057D, "u"),
+    (0x0585, "o"),
+    # Latin small capitals and variants
+    (0x1D00, "a"),
+    (0x1D04, "c"),
+    (0x1D05, "d"),
+    (0x1D07, "e"),
+    (0x1D0D, "m"),
+    (0x1D0F, "o"),
+    (0x1D1B, "t"),
+    (0x1D1C, "u"),
+    (0x026A, "i"),
+    (0x0251, "a"),
+    (0x0131, "i"),
+)
+_CONFUSABLE_LETTERS: Final[Mapping[str, str]] = {
+    chr(code): letter for code, letter in _CONFUSABLE_CODE_POINTS
+}
+# Safety-bound: character categories that render as nothing or combine with a neighbour.
+_INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Cc", "Cs", "Co", "Cn", "Mn", "Me"})
+_DASH_CATEGORY: Final = "Pd"
+_MINUS_SIGN: Final = chr(0x2212)
+
+
+def _reserved_skeleton(value: str) -> str:
+    """The folded form two visually identical identities share.
+
+    NFKC first (width, ligature and mathematical variants), then case folding, then NFKD so
+    accents separate, then every format, control, private, unassigned and combining
+    character is dropped and every dash-like character and bounded confusable letter is
+    mapped to its ASCII form. The result is compared with the reserved namespace only.
+    """
+
+    decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", value).casefold())
+    kept: list[str] = []
+    for char in decomposed:
+        category = unicodedata.category(char)
+        if category in _INVISIBLE_CATEGORIES:
+            continue
+        if category == _DASH_CATEGORY or char == _MINUS_SIGN:
+            kept.append("-")
+        else:
+            kept.append(_CONFUSABLE_LETTERS.get(char, char))
+    return "".join(kept).strip()
+
+
 def is_reserved_reviewer_id(value: str) -> bool:
     """Whether a human-supplied identity collides with the automatic namespace.
 
-    Compared after Unicode compatibility folding and case folding, so a width-, case- or
-    whitespace-variant spelling is reserved too (fail closed).
+    Allowlist: an identity that is not pure ASCII after NFKC is reserved (refused), because
+    every stored identity is ASCII-only (the durable store's identifier grammar), so no
+    non-ASCII spelling can be a legitimate human id and no lookalike table has to be
+    complete. An ASCII identity is compared on the folded skeleton, so a width-, case-,
+    whitespace-, control-character- or accent-free variant of a reserved spelling is
+    reserved too (fail closed).
     """
 
-    folded = unicodedata.normalize("NFKC", value).strip().casefold()
-    return folded == AUTOMATIC_REVIEWER_ID or folded.startswith(AUTOMATIC_REVIEWER_PREFIX)
+    if not unicodedata.normalize("NFKC", value).isascii():
+        return True
+    skeleton = _reserved_skeleton(value)
+    return skeleton == AUTOMATIC_REVIEWER_ID or skeleton.startswith(AUTOMATIC_REVIEWER_PREFIX)
 
 
 # Protocol-bound: the durable store's reason-code grammar.
@@ -687,12 +765,14 @@ def _settle_once(
                 reason_code=reason_code,
                 candidate_index=best.ordinal,
             )
-        except CorrectionJobConflictError:
+        except CorrectionJobStoreError:
+            # A stale ETag (conflict) re-raises for the caller's bounded re-read. Any other
+            # store refusal of the delivery (no reviewable candidate at the cursor, a
+            # placement child without its proof, a placement row that cannot be resolved)
+            # leaves the row unchanged and is the rule-3 terminal state, never a rest.
             fresh = store.get_job(job_id)
             if fresh is None or fresh.etag != current.etag:
                 raise
-            # The store refused to deliver this candidate (no reviewable candidate at the
-            # cursor, or a placement child without its proof): the rule-3 terminal state.
             best = None
             reasons = _unique((*reasons, CANDIDATE_NOT_DELIVERABLE))
         else:
@@ -700,15 +780,24 @@ def _settle_once(
             reasons = _unique((*reasons, *best.defect_reasons))
             outcome = "completed_unverified"
     if settled is None:
-        expired = gate.outcome is not GateOutcome.HARD_REFUSAL and current.deadline_expired
+        # A deadline gate names its own timeout reason (R-205); any other non-hard-refusal
+        # gate also times out when the job deadline has already passed.
+        expired = gate.deadline or (
+            gate.outcome is not GateOutcome.HARD_REFUSAL and current.deadline_expired
+        )
         settled = store.transition(
             job_id,
             CorrectionJobState.TIMED_OUT if expired else CorrectionJobState.FAILED,
             expected_etag=current.etag,
-            reason_code=JOB_DEADLINE_EXCEEDED if expired else reason_code,
+            reason_code=(
+                reason_code if gate.deadline else JOB_DEADLINE_EXCEEDED if expired else reason_code
+            ),
         )
         if expired:
-            reasons = _unique((JOB_DEADLINE_EXCEEDED, *reasons))
+            # The job-deadline reason is evidence only when the job deadline has passed; a
+            # candidate-window exit (the job deadline still ahead) names only its own reason.
+            if current.deadline_expired or not gate.deadline:
+                reasons = _unique((JOB_DEADLINE_EXCEEDED, *reasons))
             outcome = "timed_out"
         elif gate.outcome is GateOutcome.HARD_REFUSAL:
             outcome = "hard_refusal"
