@@ -690,7 +690,11 @@ def test_a2_invalid_recorded_review_mode_refused(project_tmp: Path) -> None:
 
 
 @pytest.mark.parametrize("mode_source", ["request", "deployment_default"])
-@pytest.mark.parametrize("recorded", ["automatic", "always_review"])
+# An automatic parent can never be a placement parent: the placement fixture parks the parent
+# in needs_review (the planner stop), and the store forbids that state for an automatic job
+# (R-070; the mint refuses placement plans with G31). The inheritance contract is therefore
+# pinned over the two human-review modes, and the automatic refusal has its own test below.
+@pytest.mark.parametrize("recorded", ["policy_selectable", "always_review"])
 @pytest.mark.asyncio
 async def test_a2_placement_inherits_exact_parent_choices(
     tmp_path: Path,
@@ -736,3 +740,16 @@ async def test_a2_placement_inherits_exact_parent_choices(
         assert not calls or len(calls) == 1
     finally:
         await composition.runtime.close()
+
+
+def test_a2_an_automatic_job_cannot_be_parked_as_a_placement_parent(tmp_path: Path) -> None:
+    """R-070: the placement fixture's needs_review stop is refused for an automatic parent."""
+
+    import test_reviewed_placement as placement
+
+    from image_correction.correction_jobs import CorrectionJobConflictError
+
+    with pytest.raises(CorrectionJobConflictError, match="cannot enter needs_review"):
+        placement.persist_placement_fixture(
+            tmp_path, mode_source="request", candidate_review_mode="automatic"
+        )

@@ -6,6 +6,12 @@ Implemented decisions 187/195/198b with the spec PM corrections and the PM scope
 
 - 153b continuation (2026-10-09): completed timer-free structural-gate validation; fixed the missing global_edits.py import-closure binding in all five top-level evidence scopes. Evidence, audit, mutations, limits and superseded checks live in [the task handoff](tasks/R3_SEMANTIC_DEFAULT_TASK.md#153b-continuation-completion). Historical evidence and verifier-independence policy remain unchanged.
 
+## R3-AUTO-MODE P3 follow-up a1 (2026-10-09)
+
+- Pins the NATIVE-ONLY merge resolution (`cddbb1a`) with tracked tests: the mint skips ineligible routes, an all-ineligible chain ends G34 `FAILED`, a skip after a real attempt ends G25 `completed_unverified`, the human path stays on the cursor route; F2 (`_stored_scope_facts` returns `(None, None)`) proven fail-closed (G09).
+- N5 chose a new deadline gate G37 over reusing G25 so the deadline reason and `TIMED_OUT` (no candidate) are kept; N3 settles resting automatic jobs even when the human-queue bound refuses startup (never strands them, never starts work); N6 widens the delivery fallback to every store refusal except a stale ETag; N7 keeps `frozen_registries` for automatic jobs only.
+- No setting, profile or digest changed; the literals are classified in the [task audit](tasks/R3_AUTO_MODE_P3_TASK.md). Gate map: [N075](docs/note/N075-automatic-mode-gate-map.md). No live evidence; all tests are CPU unit tests.
+
 ## Decision Log
 
 ## 2026-10-09 R3-PREC A2 bounded follow-up

@@ -91,7 +91,7 @@ N065: [DINO service](N065-dino-service.md) — standalone API, owned settings/di
 
 
 | N070 | [Claude provider implementation](N070-claude-provider-implementation.md) | Cloud planner/verifier, bounded selected-driver ledger, canonical identity and configured trust. | Setup, driver policy, unsupported audit boundary, delta review and bounded smoke. | Fix-round and integration-residual CPU/source evidence; live qualification and independent acceptance pending. |
-| N075 | [Automatic-mode human gate map](N075-automatic-mode-gate-map.md) | Map production correction-job human-stop/review gates to decisions and the implemented automatic dispositions (corrected citations, omitted gates added, open questions closed). | R3-AUTO-MODE review and future decision review. | Source inspection plus the a1 implementation mapping; tests are in the task file and are not live evidence. |
+| N075 | [Automatic-mode human gate map](N075-automatic-mode-gate-map.md) | Map production correction-job human-stop/review gates to decisions and the implemented automatic dispositions (corrected citations, omitted gates added, open questions closed). | R3-AUTO-MODE review and future decision review. | Source inspection plus the a1 implementation mapping and the P3 follow-up (G37, route eligibility, reference refusals); tests are in the task files and are not live evidence. |
 
 | N065 | [Explicit model precision](N065-explicit-model-precision.md) | Compute/storage identity, owned cuDNN baseline, restoration, overlap topology and bounded safe YAML. | Editor/SAM/embedding startup, configuration parsing and qualification. | A2 accepted CPU/source; integration YAML residual candidate; native integration and GPU pending. |
 

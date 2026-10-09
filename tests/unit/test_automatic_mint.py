@@ -55,12 +55,17 @@ def automatic_fixture(
     *,
     evidence: str | None = "deployment_attests_no_masks",
     mode: str = "automatic",
+    chain: tuple[str, ...] | None = None,
+    pixel_exact: bool = False,
 ) -> None:
     """Freeze jobs as automatic and resolve the dev profile with the given review keys.
 
-    ``evidence=None`` keeps the committed profile's own declaration (R-192).
+    ``evidence=None`` keeps the committed profile's own declaration (R-192). ``chain``
+    replaces the ordered route chain and ``pixel_exact`` freezes the parent request with
+    that preservation mode (both labelled test setup for the route-eligibility rows).
     """
 
+    from image_correction.contracts import CorrectionRequestV06
     from tests.unit import test_reviewed_fork as fork_module
 
     original_candidates = runtime_tests.candidate_settings
@@ -85,10 +90,22 @@ def automatic_fixture(
             committed_evidence if evidence is None else evidence
         )
         review["automatic_global_pass"] = "completed_unverified_only"
+        if chain is not None:
+            payload["correction"]["candidate_policy"]["ordered_service_ids"] = list(chain)
         return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
+
+    original_request = fork_module._v06_request
+
+    def frozen_request(source: bytes, *, output_dir: str) -> Any:
+        base = original_request(source, output_dir=output_dir)
+        payload = base.model_dump(mode="python")
+        payload["policy"]["preservation_mode"] = "pixel_exact"
+        return CorrectionRequestV06.model_validate(payload)
 
     monkeypatch.setattr(runtime_tests, "candidate_settings", candidates)
     monkeypatch.setitem(fork_module._planned_parent.__globals__, "_resolved", resolved)
+    if pixel_exact:
+        monkeypatch.setitem(fork_module._planned_parent.__globals__, "_v06_request", frozen_request)
 
 
 async def planned(project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, **kw):

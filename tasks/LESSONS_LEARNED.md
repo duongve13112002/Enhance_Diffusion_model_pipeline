@@ -63,6 +63,13 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 ## Recent entries
 
+### 2026-10-09: editor tools decode unicode escapes into literals
+
+- **Symptom:** ruff RUF001 on lookalike characters; invisible characters sat in source after a Write/Edit of a test table written as escape sequences.
+- **Root cause:** the Write and Edit tools decode a backslash-u sequence in the supplied text, so the file held the literal character, not the escape.
+- **Prevention:** build invisible or confusable characters with `chr(code)` (or a tuple of code points) in a Write-tool patch script, then check the file for non-ASCII bytes and CR bytes before running ruff.
+- **Evidence:** [R3-AUTO-MODE P3 task](R3_AUTO_MODE_P3_TASK.md), `tests/unit/test_automatic_p3_lifecycle.py`.
+
 ### 2026-10-09: synchronous faulthandler and exact test bindings
 
 - **Symptom:** a runner armed a delayed faulthandler timer; PM reported a Windows native crash in another run. A cancellation double patched a separately imported test module, so the intended consumer never ran.

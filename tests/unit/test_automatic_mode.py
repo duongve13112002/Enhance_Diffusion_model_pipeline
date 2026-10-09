@@ -187,9 +187,12 @@ def disposition(store: CorrectionJobStore, job_id: str) -> dict[str, Any]:
 
 
 def test_allowlist_is_total_and_only_the_three_continuations_proceed() -> None:
-    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 37)]
+    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 38)]
     proceed = {key for key, gate in AUTOMATIC_GATES.items() if gate.outcome is GateOutcome.PROCEED}
     assert proceed == {"G03", "G27", "G33"}
+    # R-205: only the deadline gate times a job out when no candidate can be delivered.
+    assert {key for key, gate in AUTOMATIC_GATES.items() if gate.deadline} == {"G37"}
+    assert AUTOMATIC_GATES["G37"].outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL
     for key, gate in AUTOMATIC_GATES.items():
         assert gate.gate_id == key and gate.description
         assert gate.outcome in set(GateOutcome)

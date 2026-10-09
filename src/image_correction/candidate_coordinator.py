@@ -482,6 +482,11 @@ class CandidateCoordinator:
                     reason_code="cancellation_acknowledged",
                 )
             if job.deadline_expired:
+                if automatic_exits:
+                    # R-205: an earlier route's deliverable candidate is returned unverified.
+                    return self._automatic_exit(
+                        job_id, "G37", "job_deadline_exceeded", expected_etag=job.etag
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.TIMED_OUT,
@@ -597,6 +602,13 @@ class CandidateCoordinator:
                 max(0.0, remaining_job_seconds),
             )
             if timeout_seconds <= self._settings.shutdown_timeout_seconds:
+                if automatic_exits:
+                    return self._automatic_exit(
+                        job_id,
+                        "G37",
+                        "candidate_deadline_unavailable",
+                        expected_etag=running.etag,
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.TIMED_OUT,
@@ -721,6 +733,10 @@ class CandidateCoordinator:
                     reason_code="cancellation_acknowledged",
                 )
             if deadline_reached.is_set():
+                if automatic_exits:
+                    return self._automatic_exit(
+                        job_id, "G37", "candidate_deadline_exceeded", expected_etag=current.etag
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.TIMED_OUT,
@@ -764,12 +780,19 @@ class CandidateCoordinator:
                     expected_etag=current.etag,
                     reason_code="candidate_job_identity_mismatch",
                 )
-            # The durable admission choice owns result provenance, never the callback.
+            # The durable admission choice owns result provenance, never the callback. The
+            # frozen registries are automatic-mode ranking input only; other modes drop them
+            # (N7), as the stored summary already does.
             result = result.model_copy(
                 update={
                     "effective_preservation_mode": current.effective_preservation_mode,
                     "preservation_mode_source": current.preservation_mode_source,
                     "candidate_review_mode": current.candidate_review_mode,
+                    **(
+                        {}
+                        if current.candidate_review_mode == "automatic"
+                        else {"frozen_registries": None}
+                    ),
                 }
             )
             composite_automation = (
@@ -1032,13 +1055,20 @@ class CandidateCoordinator:
                     if result.status is PipelineStatus.UNSUPPORTED and result.reason_codes:
                         # A permission, capability or rights refusal stays a refusal.
                         return self._automatic_exit(
-                            job_id, "G34", result.reason_codes[0], expected_etag=current.etag
+                            job_id,
+                            "G34",
+                            result.reason_codes[0],
+                            expected_etag=current.etag,
+                            extra_reasons=result.reason_codes,
                         )
+                    # A reference or other support refusal never rests the job: it ends
+                    # terminal here, with the stage's precise reasons in the disposition.
                     return self._automatic_exit(
                         job_id,
                         "G23",
                         "candidate_outcome_not_retry_safe",
                         expected_etag=current.etag,
+                        extra_reasons=result.reason_codes,
                     )
                 state = (
                     CorrectionJobState.CANCELLED
@@ -1063,11 +1093,17 @@ class CandidateCoordinator:
                 unsupported = _is_eligibility_refusal(result) and self._only_unsupported_records(
                     job_id
                 )
-                # A chain no route could serve ends unsupported in either review mode;
-                # only an exhausted chain of real attempts takes the automatic exit.
-                if automatic_exits and not unsupported:
+                # A chain no route could serve ends unsupported in either review mode (an
+                # automatic job through its hard-refusal gate); only an exhausted chain of
+                # real attempts takes the unverified exit.
+                if automatic_exits:
                     return self._automatic_exit(
-                        job_id, "G25", "candidate_routes_exhausted", expected_etag=current.etag
+                        job_id,
+                        "G34" if unsupported else "G25",
+                        CANDIDATE_ROUTE_UNSUPPORTED
+                        if unsupported
+                        else "candidate_routes_exhausted",
+                        expected_etag=current.etag,
                     )
                 return self._store.transition(
                     job_id,
@@ -1376,8 +1412,14 @@ class CandidateCoordinator:
         next_index = ordinal + 1
         if next_index >= len(routes):
             unsupported = self._only_unsupported_records(job_id)
-            if automatic_exits and not unsupported:
-                # Earlier real attempts exist: an automatic job settles, never rests.
+            if automatic_exits:
+                # An automatic job settles, never rests: earlier real attempts give the best
+                # candidate (G25); a chain of eligibility refusals only is a hard refusal
+                # (FAILED, G34) with its disposition recorded.
+                if unsupported:
+                    return self._automatic_exit(
+                        job_id, "G34", CANDIDATE_ROUTE_UNSUPPORTED, expected_etag=current.etag
+                    )
                 return self._automatic_exit(
                     job_id, "G25", "candidate_routes_exhausted", expected_etag=current.etag
                 )
@@ -1436,17 +1478,20 @@ class CandidateCoordinator:
         *,
         exclude: frozenset[int] = frozenset(),
         expected_etag: str | None = None,
+        extra_reasons: tuple[str, ...] = (),
     ) -> DurableCorrectionJob:
         """Settle one former human exit of an automatic job (PM rule 1).
 
         ``expected_etag`` is the snapshot the coordinator decided on: a concurrent
         change raises a conflict instead of being overwritten, as on the human path.
+        ``extra_reasons`` are the precise stage reason codes kept in the disposition.
         """
         return settle_automatic_exit(
             self._store,
             job_id,
             gate_id=gate_id,
             reason_code=reason_code,
+            extra_reasons=extra_reasons,
             integrity_check=self._candidate_integrity,
             exclude_ordinals=exclude,
             expected_etag=expected_etag,

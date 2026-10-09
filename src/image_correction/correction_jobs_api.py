@@ -397,11 +397,18 @@ class DurableCorrectionDispatcher:
         """Pause ambiguous work and resume only integrity-checked queued jobs."""
 
         async with self._lock:
-            await run_non_abandonable_thread(
-                lambda: self._runtime.store.recover_interrupted(
-                    automatic_settler=self._runtime.settle_recovered_automatic
+            try:
+                await run_non_abandonable_thread(
+                    lambda: self._runtime.store.recover_interrupted(
+                        automatic_settler=self._runtime.settle_recovered_automatic
+                    )
                 )
-            )
+            except CorrectionJobLimitError:
+                # The human-queue bound refuses startup, but an automatic job must not stay
+                # parked behind it (R-070): settle every resting one (no new work is
+                # started on a refused startup), then surface the same refusal.
+                await self._settle_resting_automatic_locked(start_candidates=False)
+                raise
             # R3-A3 T11: purge the automatic reference images of ended jobs and of
             # expired or unverifiable bundles. Each failure was already logged per job,
             # its job stays a purge target and its material reload fails closed, so a
@@ -475,12 +482,14 @@ class DurableCorrectionDispatcher:
             )
         await wait_non_abandonable_task(self._close_task)
 
-    async def _settle_resting_automatic_locked(self) -> None:
+    async def _settle_resting_automatic_locked(self, *, start_candidates: bool = True) -> None:
         """Settle every resting automatic job, one bounded store batch at a time.
 
         Each job is attempted once (the cursor only moves forward). A job that cannot be
         settled normally is failed closed through the background-failure path; neither
-        outcome aborts recovery or starts a job twice.
+        outcome aborts recovery or starts a job twice. ``start_candidates=False`` settles
+        without launching candidate work (a refused startup leaves the queued job for the
+        next recovery).
         """
 
         cursor: str | None = None
@@ -498,7 +507,7 @@ class DurableCorrectionDispatcher:
                     settled = await run_non_abandonable_thread(
                         self._runtime.settle_resting_automatic, rested
                     )
-                    if settled.state is CorrectionJobState.CANDIDATE_QUEUED:
+                    if start_candidates and settled.state is CorrectionJobState.CANDIDATE_QUEUED:
                         self._start_candidates_locked(settled)
                 except Exception:
                     try:
