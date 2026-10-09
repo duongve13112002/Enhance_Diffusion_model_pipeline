@@ -110,6 +110,11 @@ class CollectorConfig(StrictModel):
     max_bytes: StrictInt = Field(ge=1)
     max_pixels: StrictInt = Field(ge=1)
     max_api_bytes: StrictInt = Field(ge=1)
+    # Long side requested from the source API (Commons iiurlwidth/iiurlheight). Commons may
+    # round a request up to a pregenerated size (T360589), so the accepted delivered long
+    # side has its own ceiling. Both are user storage/quality choices, declared in every profile.
+    rendition_long_side: StrictInt = Field(ge=512, le=2048)
+    rendition_max_long_side: StrictInt = Field(ge=512, le=4096)
     accepted_licenses: list[StrictStr] = Field(min_length=1)
     request_timeout: StrictFloat = Field(gt=0)
     retries: StrictInt = Field(ge=0, le=10)
@@ -133,6 +138,8 @@ class CollectorConfig(StrictModel):
             raise ToolError("invalid_limits")
         if self.backoff_seconds > self.max_backoff_seconds:
             raise ToolError("invalid_backoff")
+        if self.rendition_max_long_side < self.rendition_long_side:
+            raise ToolError("invalid_rendition_bounds")
         if (
             len(set(self.accepted_licenses)) != len(self.accepted_licenses)
             or not set(self.accepted_licenses) <= LICENSES

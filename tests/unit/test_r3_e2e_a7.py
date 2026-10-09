@@ -203,7 +203,12 @@ def test_every_non_number_in_the_enclosed_blocks_refuses() -> None:
 
 
 def test_circled_numbers_are_numbers_not_signs() -> None:
-    numbers = [cp for cp in block_points() if unicodedata.category(chr(cp)) == "No"]
+    # Circled zeros are the exception (a7 residual): they fold to the digit 0 and are signs.
+    numbers = [
+        cp
+        for cp in block_points()
+        if unicodedata.category(chr(cp)) == "No" and unicodedata.numeric(chr(cp), None) != 0
+    ]
     assert numbers and not any(c.is_licence_sign(chr(cp)) for cp in numbers)
     assert commons_admits("CC-BY-4.0", "Basenji " + chr(0x2460))
 
@@ -387,10 +392,11 @@ def test_bracketed_c_forms_refuse(code: str) -> None:
 
 
 def test_bracket_class_covers_the_ucd() -> None:
-    opening = re.compile(f"[{c.OPENING}]")
-    closing = re.compile(f"[{c.CLOSING}]")
-    assert [hex(cp) for cp in code_points("Ps", "Pi") if not opening.match(chr(cp))] == []
-    assert [hex(cp) for cp in code_points("Pe", "Pf") if not closing.match(chr(cp))] == []
+    # Any bracket category on either side (a7 F-C residual), so one class covers all four.
+    brackets = re.compile(f"[{c.BRACKETS}]")
+    assert [
+        hex(cp) for cp in code_points("Ps", "Pi", "Pe", "Pf") if not brackets.match(chr(cp))
+    ] == []
 
 
 def test_bracket_letters_without_a_bracket_are_admitted() -> None:

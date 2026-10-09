@@ -1,5 +1,7 @@
 # R3-E2E collector and generator task
 
+Follow-up on collection yield (renditions, licence admission, metadata-only, purge): [R3_COLLECTOR_YIELD_TASK.md](R3_COLLECTOR_YIELD_TASK.md).
+
 ## Task brief
 
 - **Task name / responsible role:** decisions 182/200, AI engineer; requested Codex Sol/high effort. No subagents or skills required; actual session model metadata was not independently inspected.

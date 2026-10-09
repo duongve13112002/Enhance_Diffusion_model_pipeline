@@ -195,7 +195,6 @@ async def test_promotion_rejects_new_unreviewed_concept(tmp_path):
         ("License", "pdm"),
         ("License", "cc0"),
         ("License", "<b>cc-by-4.0</b>"),
-        ("License", "CC-BY-4.0"),
         ("License", "cc-by-4.0|cc-by-sa-4.0"),
         ("LicenseShortName", "CC BY-SA 4.0"),
         ("LicenseShortName", "<b>CC BY 4.0</b>"),

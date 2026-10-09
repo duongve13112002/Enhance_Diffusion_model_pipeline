@@ -15,7 +15,8 @@ import ssl
 import time
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import format_datetime, parsedate_to_datetime
 from html.parser import HTMLParser
@@ -26,7 +27,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from PIL import Image, ImageOps
-from pydantic import Field, StrictInt, StrictStr, model_validator
+from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
 
 if TYPE_CHECKING or __package__:
     from .tool_config import (
@@ -71,6 +72,17 @@ POLICY_WORDS = re.compile(
     r"|emblem\w*|copyright\w*|watermark\w*|stock|alamy|getty|laion)\b"
     r"|no freedom of panorama|contemporary art"
 )
+# Safety-bound bounds of the evidence a rejection record keeps (no image bytes, no full pages).
+EVIDENCE_TEXT = 300
+EVIDENCE_CATEGORIES = 40
+
+
+class RefusalError(ToolError):
+    """A refusal that names the decision site and the matched text, for the rejection report."""
+
+    def __init__(self, reason: str, site: str, excerpt: str = "") -> None:
+        super().__init__(reason)
+        self.site, self.excerpt = site, excerpt[:EVIDENCE_TEXT]
 
 
 class _Views(HTMLParser):
@@ -133,12 +145,14 @@ MAX_DECODE_ROUNDS = 4
 # Unicode security data confusables.txt, Version 18.0.0, dated 2026-08-06 (a pre-release
 # header; accessed 2026-10-09 through WebFetch, which returns summaries). The test
 # test_confusable_map_matches_ucd_names derives the 25 small capitals from their exact UCD
-# names and, for every other key, checks only that it is a letter (Cherokee and Lisu keys: the
-# script prefix of the UCD name) mapped to one ASCII character; the Latin target of the other
-# entries rests on the summarised listing. Cherokee keys
-# are the capital forms because casefold() maps Cherokee small letters to them. Not a complete
-# confusables table: entries whose target is not a Latin letter, digits other than U+13CE, and
-# any entry the summaries did not show are residuals (recorded in the a6 task file).
+# names and checks, for every key, only that the value is one ASCII character; for Cherokee and
+# Lisu keys it also checks the script prefix of the UCD name. The Cyrillic, Greek and other
+# Latin-lookalike keys and every target letter rest on the summarised listing and are not
+# derived from names. Cherokee keys are the capital forms because casefold() maps Cherokee
+# small letters to them. Not a complete confusables table: entries whose target is not a Latin
+# letter and any entry the summaries did not show are residuals (recorded in the a6 task file).
+# Digits of other scripts are not listed here: DIGIT_TABLE maps every character with a UCD
+# decimal or digit value, except the Cherokee four above, to its ASCII digit.
 CONFUSABLES = str.maketrans(
     {
         # Latin small capitals (UCD names)
@@ -295,7 +309,8 @@ CONFUSABLES = str.maketrans(
 #      keycaps as a class;
 #   3. any character other than a number in the Enclosed Alphanumerics (U+2460-24FF) and Enclosed
 #      Alphanumeric Supplement (U+1F100-1F1FF) blocks, which NEUTRAL_SYMBOLS cannot override
-#      (enclosed letters spell element codes such as nc, nd, by and sa);
+#      (enclosed letters spell element codes such as nc, nd, by and sa), and any circled or
+#      squared zero in them (U+24EA, 24FF, 1F10B, 1F10C: "CC" plus a circled zero spells CC0);
 #   4. a circled or squared mathematical operator (Sm; U+229C is the ND sign) or a combining
 #      overlay (Mn; a stroke or solidus turns "$" or "C" into a prohibition or reservation sign).
 # Safety-bound (R-185, 207b); over-refusal is accepted and recorded in the a7 task section.
@@ -305,6 +320,7 @@ NEUTRAL_SYMBOLS = {
     0x00B0: "degree: temperatures, camera and GPS angles (25 C, 52 N)",
     0x2116: "numero: Cyrillic and Romance numbering (No. 3)",
 }
+# Safety-bound (UCD block ranges used only by the licence-sign rule).
 ENCLOSED_BLOCKS = ((0x2460, 0x24FF), (0x1F100, 0x1F1FF))
 ENCLOSURE_NAME = re.compile(r"\b(?:CIRCLED|SQUARED)\b")
 OVERLAY_NAME = re.compile(r"\bOVERLAY$")
@@ -317,7 +333,7 @@ def is_licence_sign(ch: str) -> bool:
     if category in {"Me", "Co", "Cn", "Cs"}:
         return True
     if any(low <= ord(ch) <= high for low, high in ENCLOSED_BLOCKS):
-        return category != "No"
+        return category != "No" or unicodedata.numeric(ch, None) == 0
     if category == "So":
         return ord(ch) not in NEUTRAL_SYMBOLS
     name = unicodedata.name(ch, "")
@@ -337,6 +353,22 @@ class SignTable(dict[int, int | str]):
 
 
 SIGN_TABLE = SignTable()
+
+
+class DigitTable(dict[int, int | str]):
+    """str.translate table filled on demand: any character with a UCD decimal or digit value
+    becomes its ASCII digit, so a look-alike version number ("2.0" written with Arabic-Indic or
+    dingbat digits) is read as the version it renders as. Safety-bound: the fold may only create
+    more licence-version matches, never fewer."""
+
+    def __missing__(self, code_point: int) -> int | str:
+        digit = unicodedata.digit(chr(code_point), None)
+        value = str(digit) if digit is not None else code_point
+        self[code_point] = value
+        return value
+
+
+DIGIT_TABLE = DigitTable()
 
 
 def fold(text: str, *, isolate_symbols: bool = False) -> str:
@@ -367,7 +399,7 @@ def fold(text: str, *, isolate_symbols: bool = False) -> str:
         if unicodedata.category(ch) not in {"Cf", "Mn"}
     )
     folded = unicodedata.normalize("NFKC", text.casefold()).translate(CONFUSABLES)
-    return " ".join(folded.split())
+    return " ".join(folded.translate(DIGIT_TABLE).split())
 
 
 def text_views(value: Any) -> list[str]:
@@ -417,9 +449,17 @@ DEED_PREFIXES = (
     "//creativecommons.org",
 )
 DEED_SUFFIX = re.compile(r"(?:/|/deed\.[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,2}|/legalcode)?")
+# Protocol-bound jurisdiction ports (R-208). CommonsMetadata LicenseParser (master, read
+# 2026-10-09) reads the region of a machine name as two word characters or "scotland"; the
+# Commons layout templates append "/<country>" to the deed path (Template:Cc-by-sa-layout, raw
+# source read 2026-10-09). Ports exist for CC 2.0, 2.5 and 3.0; CC 1.0 and 4.0 are admitted only
+# in their international form (assumption: CC announced no new ports for 4.0; 1.0 is excluded
+# fail-closed). The port is recorded beside the base licence, never folded into it.
+PORT = re.compile(r"[a-z]{2}|scotland")
+PORT_VERSIONS = frozenset({"2.0", "2.5", "3.0"})
 
 
-def license_identity(tag: str, deed: str) -> str:
+def license_identity(tag: str, deed: str, port: str | None = None) -> str:
     """Accept only explicit ASCII canonical identifiers reconciled with a CC deed."""
     if not isinstance(tag, str) or not isinstance(deed, str) or not tag.isascii():
         raise ToolError("invalid_license")
@@ -432,6 +472,10 @@ def license_identity(tag: str, deed: str) -> str:
             raise ToolError("invalid_license")
         kind, version = match.groups()
         base = f"/licenses/{kind.lower()}/{version}"
+    if port is not None:
+        if kind == "CC0" or version not in PORT_VERSIONS or PORT.fullmatch(port) is None:
+            raise ToolError("invalid_license")
+        base += "/" + port
     # Exact prefix comparison, not urlsplit: it lowercases schemes and drops tab/CR/LF.
     prefix = next((p for p in DEED_PREFIXES if deed.startswith(p + "/")), None)
     path = deed[len(prefix) :] if prefix is not None else ""
@@ -442,6 +486,92 @@ def license_identity(tag: str, deed: str) -> str:
     ):
         raise ToolError("license_url_mismatch")
     return f"{kind if kind in {'CC0'} else 'CC-' + kind}-{version}"
+
+
+def same_licence(code: str, deed: str, port: str | None, tag: str | None = None) -> bool:
+    """A tag (default: the code) and deed in a text name the image's own licence: with its
+    port, or in the international form of the same licence and version."""
+    for candidate_port in dict.fromkeys((port, None)):
+        try:
+            if license_identity(code if tag is None else tag, deed, candidate_port) == code:
+                return True
+        except ToolError:
+            continue
+    return False
+
+
+# Protocol-bound machine names (CommonsMetadata LicenseParser, master, read 2026-10-09): lowercase
+# "cc0", or "cc-" + "by" or "by-sa" + "-" + numeric version + optional "-<region>". The parser
+# returns no name for NC/ND licences and for multi-version strings, so those never reach here.
+MACHINE_LICENCE = re.compile(r"cc-(by|by-sa)-(1\.0|2\.0|2\.5|3\.0|4\.0)(?:-([a-z]{2}|scotland))?")
+CC0_MACHINE_NAMES = frozenset({"cc0", "cc0-1.0", "cc-zero"})
+
+
+def machine_identity(machine: str) -> tuple[str, str | None]:
+    """Canonical code and port of one machine licence name, case and edge spaces normalised.
+
+    ASCII is required before case folding, so no non-ASCII letter can fold into a licence name.
+    """
+    text = machine.strip()
+    if not text.isascii():
+        raise ToolError("invalid_machine_license")
+    text = text.lower()
+    if text in CC0_MACHINE_NAMES:
+        return "CC0-1.0", None
+    match = MACHINE_LICENCE.fullmatch(text)
+    if match is None:
+        raise ToolError("invalid_machine_license")
+    kind, version, port = match.groups()
+    if port is not None and version not in PORT_VERSIONS:
+        raise ToolError("invalid_machine_license")
+    return f"CC-{kind.upper()}-{version}", port
+
+
+# Protocol-bound spellings of one licence name (R-204): the documented Commons template output
+# (licensetpl_short and licensetpl_long), the canonical code, and the official Creative Commons
+# titles. Compared after dropping case, whitespace, hyphens, commas and underscores of an ASCII
+# text, so a different spelling of the same licence, version and port is the same licence while
+# any extra or missing word is not.
+OFFICIAL_SUFFIX = {"1.0": "generic", "2.0": "generic", "2.5": "generic", "3.0": "unported"}
+
+
+def squash(text: str) -> str | None:
+    collapsed = " ".join(text.split())
+    if not collapsed.isascii():
+        return None
+    return re.sub(r"[\s_,\-]+", "", collapsed.lower())
+
+
+def name_forms(code: str, port: str | None) -> frozenset[str]:
+    family, version = code.rsplit("-", 1)
+    if family == "CC0":
+        return frozenset(
+            {
+                "cc0",
+                "cc01.0",
+                "cc01.0universal",
+                "creativecommonszero",
+                "creativecommonszero1.0",
+                "creativecommonszero1.0universal",
+                "creativecommonszeropublicdomaindedication",
+                "creativecommonszeropublicdomaindedication1.0",
+            }
+        )
+    share = "sharealike" if family == "CC-BY-SA" else ""
+    tail = port or ""
+    short = f"ccby{'sa' if share else ''}{version}{tail}"
+    long_name = f"creativecommonsattribution{share}{version}{tail}"
+    official = f"attribution{share}{version}{tail}"
+    forms = {short, long_name, official}
+    if port is None:
+        suffix = OFFICIAL_SUFFIX.get(version, "international")
+        forms |= {f"{form}{suffix}" for form in (short, long_name, official)}
+    return frozenset(forms)
+
+
+def names_licence(code: str, port: str | None, text: str) -> bool:
+    squashed = squash(text)
+    return squashed is not None and squashed in name_forms(code, port)
 
 
 # Protocol-bound separators between the words of one licence name, on fold() output.
@@ -509,22 +639,47 @@ LICENCE_VERSION = re.compile(
 
 
 # A copyright sign: the sign itself, or "c", the reversed c (U+2184, copyleft; casefold target of
-# U+2183) or the open o (U+0254; casefold target of U+0186) inside any Unicode opening and closing
-# bracket (Ps/Pi, Pe/Pf: ornament, fullwidth, small and spaced forms). Brackets all lie in planes
-# 0-1 (UCD 15.0.0); test_bracket_class_covers_the_ucd rescans the whole range.
+# U+2183) or the open o (U+0254; casefold target of U+0186) between any two Unicode brackets
+# (Ps/Pe/Pi/Pf: ornament, fullwidth, small and spaced forms). A category does not give the side
+# of a bracket (U+FD3E/FD3F swapped Ps and Pe in Unicode 14, and right-to-left text mirrors
+# pairs), so both sides accept every bracket category. Brackets all lie in planes 0-1
+# (UCD 15.0.0); test_bracket_class_covers_the_ucd rescans the whole range.
 def bracket_class(categories: frozenset[str]) -> str:
     return "".join(
         re.escape(chr(cp)) for cp in range(0x20000) if unicodedata.category(chr(cp)) in categories
     )
 
 
-OPENING = bracket_class(frozenset({"Ps", "Pi"}))
-CLOSING = bracket_class(frozenset({"Pe", "Pf"}))
+BRACKETS = bracket_class(frozenset({"Ps", "Pe", "Pi", "Pf"}))
 C_SHAPES = "c" + chr(0x2184) + chr(0x0254)
-COPYRIGHT_SIGN = re.compile(rf"{SIGN_MARK}|[{OPENING}]\s*[{C_SHAPES}]\s*[{CLOSING}]")
+COPYRIGHT_SIGN = re.compile(rf"{SIGN_MARK}|[{BRACKETS}]\s*[{C_SHAPES}]\s*[{BRACKETS}]")
 
 
-def refuse_foreign_claims(view: str, code: str) -> str:
+def residual_licence_claim(text: str, words: list[str]) -> tuple[str, str] | None:
+    """The first licence-family claim left in a remainder: (decision site, matched text)."""
+    for word in words:
+        if word in LICENCE_TOKENS:
+            return "licence_token", word
+        if LICENCE_STEMS.search(word):
+            return "licence_stem", word
+        if GLUED_CODE.search(word):
+            return "glued_code", word
+        if (
+            LICENCE_ELEMENTS.fullmatch(word)
+            and not word.isdigit()
+            and word not in ELEMENT_RUN_WORDS
+        ):
+            return "element_run", word
+    if found := LICENCE_PHRASES.search(" ".join(words)):
+        return "licence_phrase", found.group(0)
+    if found := LICENCE_VERSION.search(text):
+        return "licence_version", found.group(0)
+    if COPYRIGHT_SIGN.search(text):
+        return "copyright_sign", SIGN_MARK
+    return None
+
+
+def refuse_foreign_claims(view: str, code: str, port: str | None = None) -> str:
     """Admission invariant for one folded non-rights text view; anything else refuses.
 
     After the image's own exact canonical mentions (own deed URL, own names) are removed, the
@@ -534,35 +689,17 @@ def refuse_foreign_claims(view: str, code: str) -> str:
 
     def own_url(match: re.Match[str]) -> str:
         url = match.group(0).rstrip(URL_TRAILER)
-        try:
-            same = license_identity(code, url) == code
-        except ToolError:
-            same = False
-        if not same:
-            raise ToolError("multiple_license_claims")
+        if not same_licence(code, url, port):
+            raise RefusalError("multiple_license_claims", "foreign_deed_url", url)
         return " " + match.group(0)[len(url) :]
 
     text = own_mentions(code).sub(" ", CC_URL.sub(own_url, view))
     words = re.findall(r"[^\W_]+", text)
-    if any(LICENCE_WORD.search(word) for word in words):
-        raise ToolError("ambiguous_supplementary_rights")
-    if (
-        any(
-            word in LICENCE_TOKENS
-            or LICENCE_STEMS.search(word)
-            or GLUED_CODE.search(word)
-            or (
-                LICENCE_ELEMENTS.fullmatch(word)
-                and not word.isdigit()
-                and word not in ELEMENT_RUN_WORDS
-            )
-            for word in words
-        )
-        or LICENCE_PHRASES.search(" ".join(words))
-        or LICENCE_VERSION.search(text)
-        or COPYRIGHT_SIGN.search(text)
-    ):
-        raise ToolError("multiple_license_claims")
+    for word in words:
+        if LICENCE_WORD.search(word):
+            raise RefusalError("ambiguous_supplementary_rights", "licence_word", word)
+    if (found := residual_licence_claim(text, words)) is not None:
+        raise RefusalError("multiple_license_claims", *found)
     return text
 
 
@@ -591,38 +728,135 @@ def public_url(value: str, hosts: frozenset[str] | None = None) -> str:
     return value
 
 
+# Protocol-bound Wikimedia upload paths (R-203). An original is
+# /wikipedia/commons/<h>/<hh>/<file>; the thumbnail MediaWiki derives from it is
+# /wikipedia/commons/thumb/<h>/<hh>/<file>/<width>px-<file>, with the raster format appended to
+# the leaf for converted files ("<width>px-<file>.png" or ".jpg"). Page-prefixed leaves
+# (multi-page files) and every other form are refused.
+ORIGINAL_PATH = re.compile(r"/wikipedia/commons/([0-9a-f])/([0-9a-f]{2})/([^/]+)")
+THUMB_PATH = re.compile(
+    r"/wikipedia/commons/thumb/([0-9a-f])/([0-9a-f]{2})/([^/]+)/([0-9]{2,5})px-([^/]+)"
+)
+THUMB_FORMAT_SUFFIXES = ("", ".png", ".jpg")
+
+
+def rendition_width(original: str, thumbnail: str) -> int:
+    """Width encoded in a thumbnail URL that provably derives from the original URL."""
+    public_url(original, DOWNLOAD_HOSTS)
+    public_url(thumbnail, DOWNLOAD_HOSTS)
+    source, derived = urlsplit(original), urlsplit(thumbnail)
+    kept = ORIGINAL_PATH.fullmatch(source.path)
+    thumb = THUMB_PATH.fullmatch(derived.path)
+    if (
+        source.query
+        or derived.query
+        or source.hostname != derived.hostname
+        or kept is None
+        or thumb is None
+        or kept.groups() != thumb.groups()[:3]
+        or thumb.group(5) not in {kept.group(3) + suffix for suffix in THUMB_FORMAT_SUFFIXES}
+    ):
+        raise ToolError("invalid_rendition_url")
+    return int(thumb.group(4))
+
+
+def scaled_height(original_width: int, original_height: int, width: int) -> int:
+    """Height MediaWiki derives for a thumbnail of the given width (rounded, at least 1)."""
+    return max(1, round(original_height * width / original_width))
+
+
 class Candidate(StrictModel):
     api: Literal["wikimedia", "openverse"]
     source_url: StrictStr
+    # The URL actually fetched: the scaled rendition, or the original when it already fits.
     download_url: StrictStr
     license: StrictStr
     license_url: StrictStr
+    # Jurisdiction port of the licence (R-208) and other licences the file offers beside the
+    # selected one (R-207); both are recorded, neither widens the accepted licence set.
+    license_port: StrictStr | None
+    license_alternatives: list[StrictStr]
     license_evidence: dict[StrictStr, Any]
     author_or_attribution: StrictStr = Field(min_length=1)
     title: StrictStr = Field(min_length=1)
+    # Original file as the source API reports it: page id, version timestamp, API SHA1 (of the
+    # original, never of a rendition), URL and pixel size.
+    pageid: StrictInt | None
+    file_timestamp: StrictStr | None
     remote_sha1: StrictStr | None
+    original_url: StrictStr
+    original_width: StrictInt = Field(gt=0)
+    original_height: StrictInt = Field(gt=0)
+    # Rendition pixel size as derived before download (checked against the decoded image) and
+    # the size the API reported for it, which Commons may report differently (T360589).
+    scaled: StrictBool
+    rendition_width: StrictInt = Field(gt=0)
+    rendition_height: StrictInt = Field(gt=0)
+    api_thumb_width: StrictInt | None
+    api_thumb_height: StrictInt | None
 
     @model_validator(mode="after")
     def validate_identity(self) -> Self:
-        if license_identity(self.license, self.license_url) != self.license:
+        if license_identity(self.license, self.license_url, self.license_port) != self.license:
             raise ToolError("invalid_license_identity")
-        identity = (
-            commons_evidence_rights(self.license_evidence)
-            if self.api == "wikimedia"
-            else openverse_rights(self.license_evidence)
-        )
-        if identity != (self.license, self.license_url):
+        if self.api == "wikimedia":
+            rights = commons_evidence_detail(self.license_evidence)
+        else:
+            rights = openverse_rights_detail(self.license_evidence)
+        if (
+            (rights.code, rights.deed) != (self.license, self.license_url)
+            or rights.port != self.license_port
+            or list(rights.alternatives) != self.license_alternatives
+        ):
             raise ToolError("license_evidence_mismatch")
         if self.api == "wikimedia":
             # The Commons page title is non-rights text outside the retained extmetadata
             # (an Openverse title is part of its evidence and scanned there).
             for view in text_views(self.title):
-                refuse_foreign_claims(view, self.license)
+                refuse_foreign_claims(view, self.license, self.license_port)
         public_url(self.source_url)
         public_url(self.download_url, DOWNLOAD_HOSTS)
+        public_url(self.original_url, DOWNLOAD_HOSTS)
         if not self.author_or_attribution.strip() or not self.title.strip():
             raise ToolError("missing_attribution")
+        self.validate_binding()
         return self
+
+    def validate_binding(self) -> None:
+        """The rendition belongs to the original it claims, and Openverse has no rendition."""
+        thumbnail = (self.api_thumb_width, self.api_thumb_height)
+        if self.api == "wikimedia":
+            stamp = datetime.fromisoformat(self.file_timestamp or "")
+            if self.pageid is None or self.pageid <= 0 or stamp.tzinfo is None:
+                raise ToolError("invalid_file_binding")
+            if self.remote_sha1 is None:
+                raise ToolError("invalid_file_binding")
+        elif (
+            (self.pageid, self.file_timestamp, self.remote_sha1) != (None, None, None)
+            or self.license_evidence.get("url") != self.original_url
+            or (self.license_evidence.get("width"), self.license_evidence.get("height"))
+            != (self.original_width, self.original_height)
+        ):
+            raise ToolError("invalid_file_binding")
+        if not self.scaled:
+            if (
+                self.download_url != self.original_url
+                or thumbnail != (None, None)
+                or (self.rendition_width, self.rendition_height)
+                != (self.original_width, self.original_height)
+            ):
+                raise ToolError("invalid_rendition_binding")
+            return
+        if (
+            self.api != "wikimedia"
+            or self.download_url == self.original_url
+            or None in thumbnail
+            or rendition_width(self.original_url, self.download_url) != self.rendition_width
+            or self.rendition_width >= self.original_width
+            or self.rendition_height
+            != scaled_height(self.original_width, self.original_height, self.rendition_width)
+        ):
+            raise ToolError("invalid_rendition_binding")
 
 
 class ReferenceManifest(Candidate):
@@ -646,6 +880,12 @@ class ReferenceManifest(Candidate):
             raise ToolError("invalid_manifest")
         if any(not re.fullmatch(r"[A-Za-z0-9_-]+", item) for item in self.prompt_ids_requested):
             raise ToolError("invalid_manifest")
+        # The stored pixels are the rendition the candidate claimed (height may differ by the
+        # rounding of one pixel); an original that fits is bounded by its own size instead.
+        if self.scaled and (
+            self.width != self.rendition_width or abs(self.height - self.rendition_height) > 1
+        ):
+            raise ToolError("rendition_mismatch")
         if (
             Candidate.model_validate(self.model_dump(include=set(Candidate.model_fields)))
             not in self.origins
@@ -668,7 +908,8 @@ def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidat
     info = page["imageinfo"][0]
     ext = info["extmetadata"]
     evidence = {"extmetadata": ext, "categories": page["categories"]}
-    license_code, deed = commons_evidence_rights(evidence)
+    rights = commons_evidence_detail(evidence)
+    license_code, deed = rights.code, rights.deed
     # Rights flags are reconciled separately; their key names are not image content.
     policy_check(
         {
@@ -687,16 +928,81 @@ def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidat
     return Candidate(
         api="wikimedia",
         source_url=info["descriptionurl"],
-        download_url=info["url"],
         license=license_code,
         license_url=deed,
+        license_port=rights.port,
+        license_alternatives=list(rights.alternatives),
         license_evidence=evidence,
         author_or_attribution=plain(ext["Attribution"]["value"])
         if "Attribution" in ext
         else "; ".join(filter(None, (author, credit))),
         title=plain(page["title"]),
+        pageid=page.get("pageid"),
+        file_timestamp=info.get("timestamp"),
         remote_sha1=info.get("sha1"),
+        **commons_rendition(info, config),
     )
+
+
+def api_pixels(value: Any) -> int:
+    """A pixel size from an API: a real positive integer, never a bool, float or string."""
+    if type(value) is not int or value <= 0:
+        raise ToolError("missing_dimensions")
+    return value
+
+
+def commons_rendition(info: dict[str, Any], config: CollectorConfig) -> dict[str, Any]:
+    """Which URL to fetch and the pixel size it must decode to (R-203).
+
+    An original whose long side fits the configured long side is fetched as it is, verified by
+    its API SHA1. A larger original is fetched only as the thumbnail MediaWiki derived from it
+    (imageinfo iiurlwidth/iiurlheight), whose width is read from the URL because Commons may
+    round a request up and report another size in thumbwidth (T360589). The thumbnail must be
+    smaller than the original and within the configured delivered ceiling; otherwise the
+    candidate is refused, and the original is never fetched instead.
+    """
+    original = info.get("url")
+    if not isinstance(original, str):
+        raise ToolError("unsafe_url")
+    width, height = api_pixels(info.get("width")), api_pixels(info.get("height"))
+    public_url(original, DOWNLOAD_HOSTS)
+    fields: dict[str, Any] = {
+        "original_url": original,
+        "original_width": width,
+        "original_height": height,
+    }
+    if max(width, height) <= config.rendition_long_side:
+        return {
+            **fields,
+            "download_url": original,
+            "scaled": False,
+            "rendition_width": width,
+            "rendition_height": height,
+            "api_thumb_width": None,
+            "api_thumb_height": None,
+        }
+    thumbnail = info.get("thumburl")
+    if not isinstance(thumbnail, str):
+        raise RefusalError(
+            "rendition_unavailable", "rendition", "no thumburl for an oversize original"
+        )
+    thumb_width = rendition_width(original, thumbnail)
+    thumb_height = scaled_height(width, height, thumb_width)
+    if thumb_width >= width:
+        raise RefusalError("rendition_not_downscaled", "rendition", f"{thumb_width} of {width}")
+    if max(thumb_width, thumb_height) > config.rendition_max_long_side:
+        raise RefusalError(
+            "rendition_exceeds_ceiling", "rendition", f"{thumb_width}x{thumb_height}"
+        )
+    return {
+        **fields,
+        "download_url": thumbnail,
+        "scaled": True,
+        "rendition_width": thumb_width,
+        "rendition_height": thumb_height,
+        "api_thumb_width": api_pixels(info.get("thumbwidth")),
+        "api_thumb_height": api_pixels(info.get("thumbheight")),
+    }
 
 
 # Protocol fields documented by CommonsMetadata. Unknown rights fields refuse.
@@ -717,7 +1023,115 @@ RIGHTS_FIELDS = frozenset(
 )
 
 
-def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
+@dataclass(frozen=True)
+class Rights:
+    """The one licence a file is admitted under: code, deed, jurisdiction port (R-208) and the
+    other licences it offers beside it (R-207)."""
+
+    code: str
+    deed: str
+    port: str | None = None
+    alternatives: tuple[str, ...] = ()
+
+
+# Protocol-bound Permission boilerplate (R-209). {{Information}} documents Permission as "License
+# and other usage limitations and warnings" and tells editors with a long licence section to leave
+# it blank (Template:Information, read 2026-10-09), so pointers to that section are a known
+# shape. The VRT sentence is the English text of Template:PermissionTicket/en (raw source read
+# 2026-10-09). Both are assumptions about the rendered extmetadata value until the metadata-only
+# report shows real values; any other text, tag, attribute or link refuses.
+PERMISSION_POINTER = re.compile(
+    r"see (?:the )?(?:below|(?:licen[cs]e|licen[cs]ing)(?: section| below))\.?"
+)
+PERMISSION_VRT = re.compile(
+    r"this correspondence has been reviewed by a volunteer response team \(vrt\) member and "
+    r"stored in our permission archive\.? the correspondence is available to trusted "
+    r"volunteers as ticket ?#[0-9]{8,20}\.?"
+)
+PERMISSION_TAGS = frozenset({"a", "b", "i", "em", "strong", "p", "br", "span", "div", "small"})
+PERMISSION_HREF = re.compile(
+    r"(?:https:)?//(?:commons\.wikimedia\.org/(?:wiki/|w/index\.php\?title=)"
+    r"|ticket\.wikimedia\.org/)[A-Za-z0-9_:%()./,=&?#+-]{1,200}"
+    r"|/wiki/[A-Za-z0-9_:%()./,-]{1,200}"
+)
+# Only attributes that carry no human text. A title or alt attribute is a tooltip, so it refuses.
+PERMISSION_TOKEN = re.compile(r"[A-Za-z0-9_ -]{1,60}")
+PERMISSION_ATTRIBUTES = {
+    "href": PERMISSION_HREF,
+    "class": PERMISSION_TOKEN,
+    "id": PERMISSION_TOKEN,
+    "rel": PERMISSION_TOKEN,
+    "lang": re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{1,8})*"),
+    "dir": re.compile(r"ltr|rtl"),
+}
+PERMISSION_BYTES = 4000  # Safety-bound: a pointer or ticket sentence is short.
+
+
+class _PermissionAudit(HTMLParser):
+    """Collects the text and attributes of a Permission value; any markup it cannot account for
+    (unlisted tag or attribute, comment, declaration, processing instruction) marks it unsafe."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.data: list[str] = []
+        self.attributes: list[tuple[str, str]] = []
+        self.safe = True
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.safe &= tag in PERMISSION_TAGS
+        for name, value in attrs:
+            pattern = PERMISSION_ATTRIBUTES.get(name)
+            if pattern is not None and value is not None and pattern.fullmatch(value):
+                self.attributes.append((name, value))
+            else:
+                self.safe = False
+
+    def handle_endtag(self, tag: str) -> None:
+        self.safe &= tag in PERMISSION_TAGS
+
+    def handle_data(self, data: str) -> None:
+        self.data.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        self.safe = False
+
+    def handle_decl(self, decl: str) -> None:
+        self.safe = False
+
+    def handle_pi(self, data: str) -> None:
+        self.safe = False
+
+    def unknown_decl(self, data: str) -> None:
+        self.safe = False
+
+
+def permission_is_boilerplate(value: str, code: str, port: str | None) -> bool:
+    """True only for a licence-section pointer or a VRT ticket confirmation (R-209)."""
+    if len(value) > PERMISSION_BYTES:
+        return False
+    audit = _PermissionAudit()
+    try:
+        audit.feed(value)
+        audit.close()
+    except AssertionError:
+        return False
+    text = " ".join("".join(audit.data).split())
+    if not audit.safe or not text.isascii():
+        return False
+    text = text.lower()
+    if not (PERMISSION_POINTER.fullmatch(text) or PERMISSION_VRT.fullmatch(text)):
+        return False
+    # The values already match their attribute grammar; they are scanned as any other text too.
+    for _, attribute in audit.attributes:
+        try:
+            for view in text_views(attribute):
+                refuse_foreign_claims(view, code, port)
+        except ToolError:
+            return False
+    return True
+
+
+def commons_rights_detail(ext: dict[str, Any]) -> Rights:
     """PM readiness policy: independently reconcile the singular rights claims."""
     if not isinstance(ext, dict):
         raise ToolError("missing_rights_metadata")
@@ -728,31 +1142,16 @@ def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
             raise ToolError("missing_rights_metadata")
         return str(raw["value"])
 
-    machine = value("License")
-    if machine == "cc0":
-        code = "CC0-1.0"
-    elif re.fullmatch(r"cc-(?:by|by-sa)-(?:1\.0|2\.0|2\.5|3\.0|4\.0)", machine):
-        code = machine.upper()
-    else:
-        raise ToolError("invalid_machine_license")
+    code, port = machine_identity(value("License"))
     deed = value("LicenseUrl")
-    license_identity(code, deed)
-    # Template short/long names end with an empty "{{{country|}}}" parameter, so trailing
-    # and repeated whitespace is not identity; names themselves stay exact.
-    short = " ".join(value("LicenseShortName").split())
-    if license_identity("CC0-1.0" if short == "CC0" else short, deed) != code:
+    license_identity(code, deed, port)
+    # The same licence, version and port may be spelled differently (case, separators, official
+    # Creative Commons title, Commons template output); a different licence, version, port or an
+    # extra word is not a spelling (R-204).
+    if not names_licence(code, port, value("LicenseShortName")):
         raise ToolError("license_metadata_mismatch")
-    family, version = code.rsplit("-", 1)
-    # Documented licensetpl_long values; short name and canonical code are retained a3 forms.
-    if family == "CC0":
-        terms = {short, code, "Creative Commons Zero, Public Domain Dedication"}
-    else:
-        long_name = {
-            "CC-BY": "Creative Commons Attribution",
-            "CC-BY-SA": "Creative Commons Attribution-Share Alike",
-        }[family]
-        terms = {short, code, long_name, long_name + " " + version}
-    if " ".join(value("UsageTerms").split()) not in terms:
+    family = code.rsplit("-", 1)[0]
+    if not names_licence(code, port, value("UsageTerms")):
         raise ToolError("usage_terms_mismatch")
     # CommonsMetadata TemplateParser::parseLicenses sets Copyrighted to 'False' only when
     # UsageTerms === 'Public domain' (src/TemplateParser.php, master, read 2026-10-09), which
@@ -767,24 +1166,66 @@ def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
     restrictions = ext.get("Restrictions")
     if not isinstance(restrictions, dict) or restrictions.get("value") not in ("", []):
         raise ToolError("missing_or_nonempty_restrictions")
-    for key in ("Permission", "DeletionReason"):
-        if key in ext and value(key) != "":
-            raise ToolError("unverified_rights_restriction")
+    if "DeletionReason" in ext and value("DeletionReason") != "":
+        raise RefusalError(
+            "unverified_rights_restriction", "deletion_reason", value("DeletionReason")
+        )
+    if (
+        "Permission" in ext
+        and value("Permission") != ""
+        and not permission_is_boilerplate(value("Permission"), code, port)
+    ):
+        raise RefusalError("unverified_rights_restriction", "permission", value("Permission"))
     for key in ext:
         if (
             re.search(r"licen[cs]e|rights|copyright|permission|restriction|attribution", key, re.I)
             and key not in RIGHTS_FIELDS
         ):
             raise ToolError("unknown_rights_field")
-    return code, deed
+    return Rights(code, deed, port)
 
 
-def commons_evidence_rights(evidence: dict[str, Any]) -> tuple[str, str]:
+def commons_rights(ext: dict[str, Any]) -> tuple[str, str]:
+    rights = commons_rights_detail(ext)
+    return rights.code, rights.deed
+
+
+# Protocol-bound GFDL offer (R-207). Commons lets a contributor offer several licences and the
+# re-user chooses (Commons:Multi-licensing, read 2026-10-09). CommonsMetadata keeps only the
+# highest-priority licence in License (DataCollector::selectLicense), so the other licence is
+# visible only in the categories its template adds: Template:GFDL "automatically sets
+# Category:GFDL" (documentation, read 2026-10-09). GFDL is therefore admitted only as exactly
+# these category names beside the category of the selected CC licence; the same word anywhere
+# else (description, credit, permission, URL, any other category) still refuses. The dual-licence
+# category form is recorded from a Commons mirror (assumption).
+GFDL_CATEGORY = "gfdl"
+
+
+def category_key(name: str) -> str | None:
+    collapsed = " ".join(name.split())
+    return collapsed.lower() if collapsed.isascii() else None
+
+
+def dual_offer_names(names: list[str], rights: Rights) -> set[str]:
+    """Exact category names that are a GFDL offer beside this image's own CC licence."""
+    own = rights.code.lower() if rights.code != "CC0-1.0" else "cc-zero"
+    own_keys = {own} | ({f"{own}-{rights.port}"} if rights.port else set())
+    keys = {name: category_key(name) for name in names}
+    if not own_keys & {key for key in keys.values() if key is not None}:
+        return set()
+    dual = {f"files dual-licensed under {key} and gfdl-1.2 and later versions" for key in own_keys}
+    return {
+        name for name, key in keys.items() if key is not None and (key == "gfdl" or key in dual)
+    }
+
+
+def commons_evidence_detail(evidence: dict[str, Any]) -> Rights:
     """Retain raw extmetadata and category claims, including unknown evidence fields."""
     if set(evidence) != {"extmetadata", "categories"}:
         raise ToolError("missing_raw_rights_evidence")
     ext = evidence["extmetadata"]
-    identity = commons_rights(ext)
+    rights = commons_rights_detail(ext)
+    code, deed, port = rights.code, rights.deed, rights.port
     categories = evidence["categories"]
     if not isinstance(categories, list) or any(
         not isinstance(row, dict) or not isinstance(row.get("title"), str) for row in categories
@@ -796,6 +1237,21 @@ def commons_evidence_rights(evidence: dict[str, Any]) -> tuple[str, str]:
         if not isinstance(raw, dict) or not isinstance(raw.get("value"), str):
             raise ToolError("invalid_categories")
         names.extend(raw["value"].split("|"))
+    # The GFDL offer is separated before any text scan; what is left is checked as before.
+    offered = dual_offer_names(names, rights)
+    if offered:
+        names = [name for name in names if name not in offered]
+        scanned_ext = dict(ext)
+        if "Categories" in ext:
+            joined = "|".join(t for t in ext["Categories"]["value"].split("|") if t not in offered)
+            scanned_ext["Categories"] = {**ext["Categories"], "value": joined}
+        evidence = {
+            "extmetadata": scanned_ext,
+            "categories": [
+                row for row in categories if row["title"].removeprefix("Category:") not in offered
+            ],
+        }
+        rights = Rights(code, deed, port, ("GFDL",))
     # Unstructured supplementary terms cannot supply a canonical identity. Every reading of
     # every non-rights string (entities, markup, NFKC, zero-width, confusables) must satisfy
     # the admission invariant of refuse_foreign_claims.
@@ -803,38 +1259,51 @@ def commons_evidence_rights(evidence: dict[str, Any]) -> tuple[str, str]:
         if (key not in RIGHTS_FIELDS and key != "Categories") or key == "Attribution":
             for leaf in string_leaves(raw):
                 for view in text_views(leaf):
-                    refuse_foreign_claims(view, identity[0])
+                    refuse_foreign_claims(view, code, port)
     # Explicit multi/dual-licensing signals cannot be overridden by a singular field.
     text = unicodedata.normalize("NFKC", json.dumps(evidence, ensure_ascii=False))
-    if re.search(r"(?:multi|dual|multiple)[\s_-]*licen[cs]|licen[cs][\w\s-]*migration", text, re.I):
-        raise ToolError("multiple_license_claims")
-    if re.search(r"\b(?:GFDL|FAL|LGPL|GPL|PDM)\b|public[ _-]domain[ _-]mark", text, re.I):
-        raise ToolError("multiple_license_claims")
+    if found := re.search(
+        r"(?:multi|dual|multiple)[\s_-]*licen[cs]|licen[cs][\w\s-]*migration", text, re.I
+    ):
+        raise RefusalError("multiple_license_claims", "multi_licence_signal", found.group(0))
+    if found := re.search(r"\b(?:GFDL|FAL|LGPL|GPL|PDM)\b|public[ _-]domain[ _-]mark", text, re.I):
+        raise RefusalError("multiple_license_claims", "other_licence_token", found.group(0))
     claims = re.findall(r"\bCC[ -]BY(?:[ -](?:SA|NC|ND))*[ -][0-9]+\.[0-9]+\b", text, re.I)
     urls = [
         url.rstrip(URL_TRAILER)
         for url in re.findall(r"https?://creativecommons\.org/[^\s\"'<>\\]+", text)
     ]
-    pairs = [(claim, identity[1]) for claim in claims] + [(identity[0], url) for url in urls]
-    for claim, deed in pairs:
-        try:
-            same = license_identity(claim, deed) == identity[0]
-        except ToolError:
-            same = False
-        if not same:
-            raise ToolError("multiple_license_claims")
+    # A claim in a text names the image's own licence with or without its port; the deed in
+    # LicenseUrl was reconciled above.
+    for claim in claims:
+        if not same_licence(code, deed, port, claim):
+            raise RefusalError("multiple_license_claims", "unreconciled_cc_claim", claim)
+    for url in urls:
+        if not same_licence(code, url, port):
+            raise RefusalError("multiple_license_claims", "unreconciled_cc_claim", url)
     for name in names:
         normalized = name.strip().upper().replace(" ", "-")
         if re.search(r"\bLICEN[CS](?:E|ED|ES|ING)\b", normalized):
-            raise ToolError("ambiguous_supplementary_rights")
+            raise RefusalError("ambiguous_supplementary_rights", "category_licence_word", name)
         if re.search(r"\b(?:CC|CC0|GFDL|FAL|GPL|LGPL|PD|PDM|PUBLIC-DOMAIN)(?:-|\b)", normalized):
             # Rights-bearing categories must identify exactly the same licence/version.
             category = "CC0-1.0" if normalized in {"CC0", "CC-ZERO"} else normalized
-            if license_identity(category, identity[1]) != identity[0]:
-                raise ToolError("multiple_license_claims")
+            if port and category.endswith("-" + port.upper()):
+                category = category[: -len(port) - 1]
+            try:
+                same = license_identity(category, deed, port) == code
+            except ToolError as error:
+                raise RefusalError(str(error), "category_licence", name) from error
+            if not same:
+                raise RefusalError("multiple_license_claims", "category_licence", name)
         for view in text_views(name):
-            refuse_foreign_claims(view, identity[0])
-    return identity
+            refuse_foreign_claims(view, code, port)
+    return rights
+
+
+def commons_evidence_rights(evidence: dict[str, Any]) -> tuple[str, str]:
+    rights = commons_evidence_detail(evidence)
+    return rights.code, rights.deed
 
 
 # Protocol-bound Openverse rights fields, reconciled by openverse_rights.
@@ -863,6 +1332,12 @@ def openverse_attribution(record: dict[str, Any], code: str, deed: str) -> str:
 
 
 def openverse_rights(record: dict[str, Any]) -> tuple[str, str]:
+    rights = openverse_rights_detail(record)
+    return rights.code, rights.deed
+
+
+def openverse_rights_detail(record: dict[str, Any]) -> Rights:
+    """Openverse records name the international licence only; ports and alternatives refuse."""
     code = record["license"]
     if code not in {"cc0", "by", "by-sa"} or record["license_version"] not in VERSIONS:
         raise ToolError("invalid_license")
@@ -911,26 +1386,47 @@ def openverse_rights(record: dict[str, Any]) -> tuple[str, str]:
     for leaf in string_leaves(supplementary):
         for view in text_views(leaf):
             refuse_foreign_claims(view, license_code)
-    return license_code, deed
+    return Rights(license_code, deed)
 
 
 def openverse_candidate(record: dict[str, Any], config: CollectorConfig) -> Candidate:
     policy_check(record)
     if record.get("mature") is not False or record.get("source") != "wikimedia":
         raise ToolError("unverified_source_or_maturity")
-    license_code, deed = openverse_rights(record)
+    rights = openverse_rights_detail(record)
+    license_code, deed = rights.code, rights.deed
     if license_code not in config.accepted_licenses:
         raise ToolError("license_not_configured")
+    # Openverse has no official rendition at a chosen size: its thumbnail endpoint renders a
+    # fixed thumbnail (full_size is its only size parameter, openverse
+    # media_serializers.MediaThumbnailRequestSerializer, main, read 2026-10-09) from an
+    # api.openverse.org host the collector never fetches. An image is therefore stored only
+    # when the original already fits the long side; a larger one is refused, never resized.
+    width, height = api_pixels(record.get("width")), api_pixels(record.get("height"))
+    if max(width, height) > config.rendition_long_side:
+        raise RefusalError("rendition_unavailable_oversize", "rendition", f"{width}x{height}")
     return Candidate(
         api="openverse",
         source_url=record["foreign_landing_url"],
         download_url=record["url"],
         license=license_code,
         license_url=deed,
+        license_port=None,
+        license_alternatives=[],
         license_evidence=record,
         author_or_attribution=plain(record["creator"]),
         title=plain(record["title"]),
+        pageid=None,
+        file_timestamp=None,
         remote_sha1=None,
+        original_url=record["url"],
+        original_width=width,
+        original_height=height,
+        scaled=False,
+        rendition_width=width,
+        rendition_height=height,
+        api_thumb_width=None,
+        api_thumb_height=None,
     )
 
 
@@ -1116,7 +1612,10 @@ class OfficialClient:
                 "gsrnamespace": 6,
                 "gsrlimit": self.config.page_size,
                 "prop": "imageinfo|categories",
-                "iiprop": "url|size|sha1|extmetadata",
+                "iiprop": "url|size|sha1|timestamp|extmetadata",
+                # MediaWiki scales to fit both bounds; the long side is the configured value.
+                "iiurlwidth": self.config.rendition_long_side,
+                "iiurlheight": self.config.rendition_long_side,
                 "cllimit": "max",
                 **cursor,
             }
@@ -1193,6 +1692,30 @@ def verify_remote_sha1(data: bytes, expected: str | None) -> None:
         raise ToolError("invalid_remote_sha1")
     if int(hashlib.sha1(data).hexdigest(), 16) != value:
         raise ToolError("remote_hash_mismatch")
+
+
+def verify_decoded_size(
+    candidate: Candidate, size: tuple[int, int], config: CollectorConfig
+) -> None:
+    """Bind the decoded pixels to the candidate before anything is stored (R-203).
+
+    An original (verified by its API SHA1 before decoding) must fit the configured long side. A
+    rendition cannot be verified by that SHA1, which is the original's, so its decoded size must
+    equal the size derived from its URL and stay within the delivered-size ceiling.
+    """
+    width, height = size
+    if not candidate.scaled:
+        if max(width, height) > config.rendition_long_side:
+            raise ToolError(
+                "rendition_unavailable_oversize"
+                if candidate.api == "openverse"
+                else "rendition_mismatch"
+            )
+        return
+    if width != candidate.rendition_width or abs(height - candidate.rendition_height) > 1:
+        raise ToolError("rendition_mismatch")
+    if max(width, height) > config.rendition_max_long_side:
+        raise ToolError("rendition_exceeds_ceiling")
 
 
 def storage_bytes(root: Path, directories: list[Path]) -> int:
@@ -1305,6 +1828,131 @@ def cached_assets(
     return result
 
 
+RIGHTS_EVIDENCE_KEYS = ("license", "license_version", "license_url", "source", "mature")
+
+
+def rejection_evidence(prompt_id: str, api: str, raw: Any, error: BaseException) -> dict[str, Any]:
+    """What decided a rejection: API, identity, decision site and the bounded raw rights fields."""
+    entry: dict[str, Any] = {
+        "prompt_id": prompt_id,
+        "api": api,
+        "reason": str(error) if isinstance(error, ToolError) else "invalid_candidate",
+        "site": error.site if isinstance(error, RefusalError) else None,
+        "excerpt": error.excerpt if isinstance(error, RefusalError) else None,
+    }
+    if not isinstance(raw, dict):
+        return entry
+
+    def bounded(value: Any) -> Any:
+        if isinstance(value, str):
+            return value[:EVIDENCE_TEXT]
+        return value if isinstance(value, bool | int | float) or value is None else None
+
+    if api == "wikimedia":
+        info = raw.get("imageinfo")
+        ext = info[0].get("extmetadata") if isinstance(info, list) and info else None
+        rights: dict[str, Any] = {}
+        if isinstance(ext, dict):
+            for key in sorted(ext):
+                if key in RIGHTS_FIELDS and key != "Attribution":
+                    cell = ext[key]
+                    rights[key] = bounded(cell.get("value") if isinstance(cell, dict) else cell)
+        categories = raw.get("categories")
+        entry.update(
+            title=bounded(raw.get("title")),
+            pageid=bounded(raw.get("pageid")),
+            rights=rights,
+            categories=[
+                bounded(row.get("title"))
+                for row in (categories if isinstance(categories, list) else [])[
+                    :EVIDENCE_CATEGORIES
+                ]
+                if isinstance(row, dict)
+            ],
+        )
+    else:
+        entry.update(
+            id=bounded(raw.get("id")),
+            title=bounded(raw.get("title")),
+            rights={key: bounded(raw.get(key)) for key in RIGHTS_EVIDENCE_KEYS if key in raw},
+            width=bounded(raw.get("width")),
+            height=bounded(raw.get("height")),
+        )
+    return entry
+
+
+PURGE_FILES = frozenset({"image.png", "manifest.json"})
+
+
+def purge_quarantine(
+    root: Path, config: CollectorConfig, *, confirm: bool, review_records: str | None = None
+) -> dict[str, Any]:
+    """Remove the collector's own quarantine entries so a re-collection starts empty (R-203).
+
+    Only directories named by their pixel SHA-256 that hold exactly image.png and manifest.json,
+    whose manifest names the same SHA-256, status quarantined and the stored size, are removed.
+    Anything else (approval or other files, staging, links, unknown names, review records) refuses
+    the whole purge before any file is deleted. The report file stays. Dry run unless confirmed.
+    """
+    output = project_path(root, config.output_directory, area=PRIVATE_AREA / "references")
+    summary: dict[str, Any] = {
+        "mode": "purge" if confirm else "purge_dry_run",
+        "directory": str(output.relative_to(root.resolve())),
+        "entries": [],
+        "removed": 0,
+    }
+    if not output.exists():
+        return summary
+    with output_lock(root, output):
+        if (
+            review_records is not None
+            and project_path(root, review_records, area=PRIVATE_AREA).exists()
+        ):
+            raise ToolError("review_records_present")
+        plan: list[Path] = []
+        for directory in sorted(output.iterdir()):
+            project_path(root, directory)
+            name = directory.name
+            if name == ".collector.lock" or (
+                name == "collection-report.json" and directory.is_file()
+            ):
+                continue
+            if not re.fullmatch(r"[0-9a-f]{64}", name) or not directory.is_dir():
+                raise ToolError("unexpected_reference_artifact")
+            if {child.name for child in directory.iterdir()} != PURGE_FILES:
+                raise ToolError("unexpected_quarantine_content")
+            manifest = strict_json(
+                read_bounded(project_path(root, directory / "manifest.json"), config.max_api_bytes)
+            )
+            image = read_bounded(project_path(root, directory / "image.png"), config.max_bytes)
+            if (
+                not isinstance(manifest, dict)
+                or manifest.get("schema_version") != SCHEMA
+                or manifest.get("sha256") != name
+                or manifest.get("status") != "quarantined"
+                or type(manifest.get("size_bytes")) is not int
+                or manifest["size_bytes"] != len(image)
+                or hashlib.sha256(image).hexdigest() != name
+            ):
+                raise ToolError("quarantine_entry_not_collector_bound")
+            plan.append(directory)
+            summary["entries"].append(
+                {
+                    "sha256": name,
+                    "api": manifest.get("api"),
+                    "size_bytes": len(image),
+                    "rendition_bound": "scaled" in manifest,
+                }
+            )
+        if confirm:
+            for directory in plan:
+                for filename in sorted(PURGE_FILES):
+                    project_path(root, directory / filename).unlink()
+                project_path(root, directory).rmdir()
+                summary["removed"] += 1
+    return summary
+
+
 def collect(
     root: Path,
     config: CollectorConfig,
@@ -1314,21 +1962,35 @@ def collect(
     hard_cases: HardCaseConfig | None = None,
     selection_seed: int | None = None,
     review_files: list[str] | None = None,
+    metadata_only: bool = False,
+    report_path: str | None = None,
 ) -> dict[str, Any]:
+    """Collect references; with metadata_only run the same admission without any download.
+
+    A metadata-only run uses the network, pacing, caps and User-Agent of a collection but fetches
+    no image and writes nothing to the quarantine or the approved directory: its single output is
+    the report at report_path (outside both reference stores), listing the admitted candidates
+    and each rejection with its evidence. Existing stores are not read, so its totals are the
+    yield of the queries alone.
+    """
     if not config.network_enabled:
         raise ToolError("network_disabled")
+    if metadata_only != (report_path is not None):
+        raise ToolError("report_file_requires_metadata_only")
     output = project_path(root, config.output_directory, area=PRIVATE_AREA / "references")
     report: dict[str, Any] = {
         "schema_version": SCHEMA,
         "evidence_class": "unqualified_collection",
+        "mode": "metadata_only" if metadata_only else "collect",
         "concepts": [],
         "rejections": [],
         "source_stops": {},
     }
-    with output_lock(root, output):
-        assets = cached_assets(root, output, config)
+    admitted: dict[str, Candidate] = {}
+    with nullcontext() if metadata_only else output_lock(root, output):
+        assets = {} if metadata_only else cached_assets(root, output, config)
         previously_approved: dict[str, ReferenceManifest] = {}
-        if approved_directory is not None:
+        if approved_directory is not None and not metadata_only:
             approved_path = project_path(root, approved_directory, area=PRIVATE_AREA / "references")
             if approved_path.exists():
                 previously_approved = cached_assets(
@@ -1365,10 +2027,20 @@ def collect(
         def store_json(path: Path, value: Any) -> None:
             atomic_json(root, path, value, before_write=before_write)
 
-        before_write(0)
+        def held() -> int:
+            return (
+                len(admitted) if metadata_only else len(assets.keys() | previously_approved.keys())
+            )
+
+        if metadata_only:
+            target = project_path(root, cast(str, report_path), area=PRIVATE_AREA)
+            if any(target.is_relative_to(directory) for directory in storage_directories):
+                raise ToolError("report_file_in_reference_storage")
+        else:
+            before_write(0)
         if assets.keys() & previously_approved.keys():
             raise ToolError("duplicate_quarantined_approved_asset")
-        if len(assets.keys() | previously_approved.keys()) > config.total_limit:
+        if held() > config.total_limit:
             raise ToolError("cached_total_exceeds_limit")
         for row in prompts:
             if not row["needs_reference"]:
@@ -1392,11 +2064,7 @@ def collect(
                             break
                         cursor: dict[str, Any] = {}
                         for page in range(1, config.max_pages_per_query + 1):
-                            if (
-                                count >= config.per_concept_limit
-                                or len(assets.keys() | previously_approved.keys())
-                                >= config.total_limit
-                            ):
+                            if count >= config.per_concept_limit or held() >= config.total_limit:
                                 break
                             try:
                                 payload = client.search(api, query, page, cursor)
@@ -1411,8 +2079,7 @@ def collect(
                             for raw in records:
                                 if (
                                     count >= config.per_concept_limit
-                                    or len(assets.keys() | previously_approved.keys())
-                                    >= config.total_limit
+                                    or held() >= config.total_limit
                                 ):
                                     break
                                 try:
@@ -1427,6 +2094,14 @@ def collect(
                                         if api == "wikimedia"
                                         else openverse_candidate(raw, config)
                                     )
+                                    if metadata_only:
+                                        admitted.setdefault(candidate.download_url, candidate)
+                                        counted.add(candidate.download_url)
+                                        count = len(counted)
+                                        concept.setdefault("admitted", []).append(
+                                            candidate.download_url
+                                        )
+                                        continue
                                     existing = next(
                                         (
                                             m
@@ -1445,12 +2120,16 @@ def collect(
                                         headers, data = client.get(
                                             candidate.download_url, image=True, source=api
                                         )
-                                        verify_remote_sha1(data, candidate.remote_sha1)
+                                        # An original is bound by its API SHA1 before it is
+                                        # decoded; a rendition by its decoded size (R-203).
+                                        if not candidate.scaled:
+                                            verify_remote_sha1(data, candidate.remote_sha1)
                                         clean, width, height = clean_image(
                                             data,
                                             headers.get("content-type", "").split(";")[0],
                                             config,
                                         )
+                                        verify_decoded_size(candidate, (width, height), config)
                                         digest = hashlib.sha256(clean).hexdigest()
                                         manifest = {**previously_approved, **assets}.get(digest)
                                         if manifest is None:
@@ -1545,13 +2224,8 @@ def collect(
                                     ValueError,
                                     OSError,
                                 ) as error:
-                                    reason = (
-                                        str(error)
-                                        if isinstance(error, ToolError)
-                                        else "invalid_candidate"
-                                    )
                                     report["rejections"].append(
-                                        {"prompt_id": prompt_id, "api": api, "reason": reason}
+                                        rejection_evidence(prompt_id, api, raw, error)
                                     )
                             if api in report["source_stops"]:
                                 break
@@ -1579,7 +2253,7 @@ def collect(
                 )
             except (ToolError, KeyError, IndexError, TypeError, ValueError, OSError):
                 concept.update(count=count, status="failed")
-        report["total_images"] = len(assets.keys() | previously_approved.keys())
+        report["total_images"] = held()
         report["status"] = (
             "complete"
             if config.minimum_total <= report["total_images"] <= config.total_limit
@@ -1593,8 +2267,31 @@ def collect(
                 hard_cases, prompts, {**previously_approved, **assets}, selection_seed
             )
         report["max_total_bytes"] = config.max_total_bytes
-        report["stored_bytes_before_report"] = storage_bytes(root, storage_directories)
-        store_json(output / "collection-report.json", report)
+        if metadata_only:
+            report["admitted"] = [
+                {
+                    "api": c.api,
+                    "title": c.title,
+                    "source_url": c.source_url,
+                    "license": c.license,
+                    "license_port": c.license_port,
+                    "license_alternatives": c.license_alternatives,
+                    "scaled": c.scaled,
+                    "original_size": [c.original_width, c.original_height],
+                    "rendition_size": [c.rendition_width, c.rendition_height],
+                }
+                for c in admitted.values()
+            ]
+            target.parent.mkdir(parents=True, exist_ok=True)
+
+            def report_cap(extra: int) -> None:
+                if extra > config.max_total_bytes:
+                    raise ToolError("total_byte_cap_exceeded")
+
+            atomic_json(root, target, report, before_write=report_cap)
+        else:
+            report["stored_bytes_before_report"] = storage_bytes(root, storage_directories)
+            store_json(output / "collection-report.json", report)
     return report
 
 
@@ -1604,8 +2301,31 @@ def main() -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--prompts", help="Optional exact configured prompt path assertion.")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--metadata-only",
+        action="store_true",
+        help="Run the search and admission without downloading images or writing the quarantine.",
+    )
+    parser.add_argument(
+        "--report-file",
+        help="Private-area JSON report path; required with, and only valid for, --metadata-only.",
+    )
+    parser.add_argument(
+        "--purge-quarantine",
+        action="store_true",
+        help="List the collector's quarantine entries a re-collection would remove (dry run).",
+    )
+    parser.add_argument(
+        "--confirm-purge",
+        action="store_true",
+        help="With --purge-quarantine, delete the listed entries.",
+    )
     args = parser.parse_args()
     try:
+        if args.confirm_purge and not args.purge_quarantine:
+            raise ToolError("confirm_purge_requires_purge_quarantine")
+        if args.purge_quarantine and (args.metadata_only or args.report_file or args.dry_run):
+            raise ToolError("purge_quarantine_is_exclusive")
         root = Path(args.project_root).absolute()
         evaluation = load_config(root, args.config)
         config = evaluation.collector
@@ -1626,6 +2346,19 @@ def main() -> int:
                 )
             )
             return 0
+        if args.purge_quarantine:
+            print(
+                json.dumps(
+                    purge_quarantine(
+                        root,
+                        config,
+                        confirm=args.confirm_purge,
+                        review_records=evaluation.review.records_file,
+                    ),
+                    indent=2,
+                )
+            )
+            return 0
         report = collect(
             root,
             config,
@@ -1635,11 +2368,31 @@ def main() -> int:
             evaluation.hard_cases,
             evaluation.review.sample_seed,
             [evaluation.review.selection_file, evaluation.review.records_file],
+            metadata_only=args.metadata_only,
+            report_path=args.report_file,
         )
-        print(json.dumps(report, indent=2))
+        # The full report, with every rejection's evidence, is on disk; print the totals.
+        reasons: dict[str, int] = {}
+        for rejection in report["rejections"]:
+            reasons[rejection["reason"]] = reasons.get(rejection["reason"], 0) + 1
+        print(
+            json.dumps(
+                {
+                    "mode": report["mode"],
+                    "status": report["status"],
+                    "total_images": report["total_images"],
+                    "concepts": report["concepts"],
+                    "rejections": len(report["rejections"]),
+                    "rejection_reasons": dict(sorted(reasons.items())),
+                    "source_stops": report["source_stops"],
+                },
+                indent=2,
+            )
+        )
         return 0 if report["status"] == "complete" else 2
     except (ValueError, OSError, KeyError) as error:
-        print(f"collector refused: {type(error).__name__}")
+        detail = f": {error}" if isinstance(error, ToolError) else ""
+        print(f"collector refused: {type(error).__name__}{detail}")
         return 2
 
 

@@ -30,7 +30,9 @@ def test_total_stored_cap_before_write(tmp_path: Path) -> None:
         buffer, format="PNG"
     )
     cfg = config().collector.model_copy(update={"max_total_bytes": 4000})
-    report = c.collect(tmp_path, cfg, prompts(), ReplayClient(data=buffer.getvalue()))
+    # The API SHA1 of the fixture names these exact bytes, so the cap is the deciding check.
+    client = ReplayClient(records=[commons(data=buffer.getvalue())], data=buffer.getvalue())
+    report = c.collect(tmp_path, cfg, prompts(), client)
     assert report["total_images"] == 0
     assert any(x["reason"] == "total_byte_cap_exceeded" for x in report["rejections"])
     assert not list((tmp_path / cfg.output_directory).glob("*/image.png"))

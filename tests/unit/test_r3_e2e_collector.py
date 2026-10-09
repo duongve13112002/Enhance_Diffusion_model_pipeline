@@ -36,12 +36,14 @@ REAL_EXCHANGE = c.OfficialClient._exchange
 def config(**collector: Any) -> EvaluationConfig:
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     raw["collector"].update(
-        network_enabled=True,
-        user_agent="Fixture/1.0 (fixture@example.org)",
-        per_concept_limit=1,
-        minimum_total=1,
-        total_limit=3,
-        **collector,
+        {
+            "network_enabled": True,
+            "user_agent": "Fixture/1.0 (fixture@example.org)",
+            "per_concept_limit": 1,
+            "minimum_total": 1,
+            "total_limit": 3,
+            **collector,
+        }
     )
     return EvaluationConfig.model_validate(raw)
 
@@ -59,13 +61,20 @@ def png(color: str = "red", *, metadata: bool = False) -> bytes:
 def commons(
     title: str = "File:Basenji.jpg",
     url: str = "https://upload.wikimedia.org/wikipedia/commons/a/ab/dog.png",
+    data: bytes | None = None,
 ) -> dict[str, Any]:
     return {
         "title": title,
+        "pageid": 12345,
         "categories": [{"title": "Category:Basenji dogs"}],
         "imageinfo": [
             {
                 "url": url,
+                # The original is the 8x8 fixture PNG, which fits any configured long side.
+                "width": 8,
+                "height": 8,
+                "sha1": hashlib.sha1(png() if data is None else data).hexdigest(),
+                "timestamp": "2026-01-02T03:04:05Z",
                 "descriptionurl": "https://commons.wikimedia.org/wiki/File:Dog.png",
                 "extmetadata": {
                     "License": {"value": "cc-by-4.0"},
@@ -95,6 +104,8 @@ def openverse() -> dict[str, Any]:
         "mature": False,
         "title": "Basenji",
         "url": commons()["imageinfo"][0]["url"],
+        "width": 8,
+        "height": 8,
     }
 
 
@@ -512,6 +523,8 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         "max_bytes": 1000000,
         "max_pixels": 2000000,
         "max_api_bytes": 2000000,
+        "rendition_long_side": 1024,
+        "rendition_max_long_side": 2048,
         "accepted_licenses": ["CC0-1.0"],
         "request_timeout": 7.0,
         "retries": 1,
@@ -638,7 +651,10 @@ def reviewed_assets(
     }
     cfg = EvaluationConfig.model_validate(raw)
     rows = [
-        commons(url=f"https://upload.wikimedia.org/wikipedia/commons/a/ab/{n}.png")
+        commons(
+            url=f"https://upload.wikimedia.org/wikipedia/commons/a/ab/{n}.png",
+            data=png("red" if n == 0 else "blue"),
+        )
         for n in range(count)
     ]
 

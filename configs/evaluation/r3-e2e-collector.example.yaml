@@ -12,6 +12,8 @@ collector:
   max_bytes: 52428800
   max_pixels: 100000000
   max_api_bytes: 4194304
+  rendition_long_side: 1536  # User value (decision 219): long side requested from the source API.
+  rendition_max_long_side: 1920  # Commons may round a request up to a pregenerated size.
   accepted_licenses: [CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0]
   request_timeout: 30.0
   retries: 3

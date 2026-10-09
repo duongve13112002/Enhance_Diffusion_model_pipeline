@@ -5,6 +5,7 @@ doubles only; no network.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import socket
 import unicodedata
@@ -89,11 +90,16 @@ def test_documented_commons_template_values_are_admitted(code: str, country_spac
 
 def test_documented_commons_collection_outcome(tmp_path: Any) -> None:
     cfg = all_licences().model_copy(update={"per_concept_limit": 3})
+    from test_r3_e2e_collector import png
+
+    colour_names = ["red", "green", "blue"]
     pages = [
         documented_page(code, f"https://upload.wikimedia.org/wikipedia/commons/a/ab/{n}.png")
         for n, code in enumerate(["CC-BY-4.0", "CC-BY-SA-4.0", "CC0-1.0"])
     ]
-    colours = iter(["red", "green", "blue"])
+    for page, colour in zip(pages, colour_names, strict=True):
+        page["imageinfo"][0]["sha1"] = hashlib.sha1(png(colour)).hexdigest()
+    colours = iter(colour_names)
 
     class Replay(ReplayClient):
         def get(self, url: str, *, image: bool = False, source: str | None = None):
@@ -111,9 +117,6 @@ def test_documented_commons_collection_outcome(tmp_path: Any) -> None:
     "terms",
     [
         "Creative Commons CC0 Waiver",  # invented a3 form, not documented
-        "Creative Commons Zero",
-        "Creative Commons Zero, Public Domain Dedication 1.0",
-        "creative commons zero, public domain dedication",
         "CC BY 4.0",
     ],
 )
