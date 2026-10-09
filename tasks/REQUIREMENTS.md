@@ -219,3 +219,10 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 |---|---|---|---|---|
 | R-192 | Committed automatic profiles declare `correction.review.automatic_protected_evidence: deployment_attests_no_masks`: the deployment owner declares once in configuration what the reviewer attests today (no protected masks); the declaration and its configuration hash are recorded in every automatic job's evidence; `refuse` stays available and fails closed. | 215 (Q1, D-A3) | in-progress | R3-AUTO-MODE |
 | R-193 | In automatic mode an ADD (missing-object) case does not end FAILED for want of a human placement decision: the system selects a placement from a bounded VLM proposal inside the approved host region and permissions, runs the edit and ends `completed_unverified` with reasons, never passed; the selection is recorded as automatic (actor, proposal, hashes), never as a human attestation; an empty or invalid proposal ends in a terminal non-success state (R-190). Implements R-163 and narrows R-189's "never mints placement" to human attestations. | 215 (Q2) | open | R3-AUTO-ADD |
+
+## Decision 216 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-194 | Automatic ADD also supports un-hosted (open-background) placements: the proposal is bounded by the plan's approved edit region, the image bounds, validated geometry limits (area, aspect) and zero protected-mask overlap; outcome as R-193. | 216 | open | R3-AUTO-ADD |
+| R-195 | Automatic ADD supports counted, plural and ordinal requests ("add 3 apples", "add a second mug"): the VLM proposes exactly the requested number of non-overlapping placements, each validated as R-193/R-194, with the count capped by a validated configuration setting; a wrong number of proposals ends terminal (R-190); the result is `completed_unverified` (final count unverified), never passed; recorded as automatic selections, never as a plural attestation. | 216 | open | R3-AUTO-ADD |
