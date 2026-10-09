@@ -413,11 +413,12 @@ correction:
     # as a pass; a gate without a candidate ends failed with a gate-specific reason.
     # always_review and policy_selectable stay available as explicit overrides.
     mode: automatic
+    # deployment_attests_no_masks (user decision 215, R-192): the deployment owner
+    # asserts that this deployment has no protected-region masks to supply; the
+    # declaration and the config hash are recorded in every automatic job's grant.
     # refuse: the runtime never attests that no protected regions exist, so the
     # automatic mint fails closed (automatic_protected_evidence_unattested).
-    # deployment_attests_no_masks: the deployment owner asserts that this
-    # deployment has no protected-region masks to supply.
-    automatic_protected_evidence: refuse
+    automatic_protected_evidence: deployment_attests_no_masks
     # completed_unverified_only: global edits never auto-pass.
     # structure_verified: needs a qualified, calibrated structural metric set.
     automatic_global_pass: completed_unverified_only

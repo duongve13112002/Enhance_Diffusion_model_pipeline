@@ -49,7 +49,12 @@ class StoredReviewProbe(CorrectionJobStore):
         self.payloads = {}
         self.records = {}
         self.authorization = None
-        self.job = SimpleNamespace(job_id="job-1", actor_id="actor-1", request_sha256="d" * 64)
+        self.job = SimpleNamespace(
+            job_id="job-1",
+            actor_id="actor-1",
+            request_sha256="d" * 64,
+            candidate_review_mode=None,
+        )
         self.put("review", CorrectionArtifactKind.PLAN_REVIEW_BUNDLE, bundle)
         request, source = request_artifacts(_request().reviewed_plan, review_context())
         self.put("request", CorrectionArtifactKind.REQUEST, request.model_dump_json().encode())

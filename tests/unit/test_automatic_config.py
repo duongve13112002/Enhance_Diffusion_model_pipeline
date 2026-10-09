@@ -46,7 +46,8 @@ def test_committed_profiles_default_to_automatic_with_explicit_keys(path: str) -
     raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
     review = raw["correction"]["review"]
     assert review["mode"] == "automatic"
-    assert review["automatic_protected_evidence"] == "refuse"
+    # R-192 (user decision 215): the deployment attests that it composes no protected masks.
+    assert review["automatic_protected_evidence"] == "deployment_attests_no_masks"
     assert review["automatic_global_pass"] == "completed_unverified_only"
     resolved = load_runtime_settings(path, ROOT)
     candidate = candidate_settings_from_runtime(resolved)

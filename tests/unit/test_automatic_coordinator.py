@@ -386,7 +386,11 @@ async def test_global_edit_passes_only_with_bound_structure_and_a_qualified_chec
     if state is CorrectionJobState.COMPLETED:
         assert disposition(store, job.job_id)["passed_automated_checks"] is True
     elif state is CorrectionJobState.COMPLETED_UNVERIFIED:
-        assert disposition(store, job.job_id)["passed_automated_checks"] is False
+        recorded = disposition(store, job.job_id)
+        assert recorded["passed_automated_checks"] is False
+        # G20: an unqualified global structure check is never recorded as a pass.
+        assert recorded["gate_id"] == "G20"
+        assert recorded["outcome"] != "passed_automated_checks"
 
 
 @pytest.mark.asyncio
@@ -482,6 +486,106 @@ async def test_composite_evidence_unbound_is_a_hard_refusal(
     assert final.state is CorrectionJobState.FAILED
     assert final.reason_code == "composite_evidence_unbound"
     assert store.candidates_for_job(job.job_id) == ()
+    # G15 is durable: the refusal is recorded as a non-pass disposition with no delivery.
+    recorded = disposition(store, job.job_id)
+    assert recorded["gate_id"] == "G15"
+    assert recorded["passed_automated_checks"] is False
+    assert recorded["delivered_candidate"] is None
+
+
+@pytest.mark.asyncio
+async def test_unprovable_composite_evidence_is_a_durable_g21_hard_refusal(
+    project_tmp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G21: a composite whose evidence cannot be proven is not delivered, even when stored."""
+
+    from test_support_assembly import SOURCE
+
+    result = composite_result("auto-g21")
+    store = job_store(project_tmp)
+    selected = replace(
+        composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+    )
+    job = queue_candidate(
+        store,
+        result.job_id,
+        capability_id=selected.capability_id,
+        candidate_review_mode="automatic",
+    )
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    for name in ("_has_automatic_composite_evidence", "_has_automatic_global_evidence"):
+        monkeypatch.setattr(CandidateCoordinator, name, lambda *_a, **_k: False)
+    coordinator = CandidateCoordinator(
+        store=store, routes=(selected,), settings=automatic_settings("sdxl")
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.FAILED
+    assert final.reason_code == "composite_evidence_unbound"
+    recorded = disposition(store, job.job_id)
+    assert recorded["gate_id"] == "G21" and recorded["passed_automated_checks"] is False
+    assert recorded["delivered_candidate"] is None
+    assert not {"needs_review", "awaiting_candidate_review"} & set(
+        visited_states(store, job.job_id)
+    )
+
+
+@pytest.mark.asyncio
+async def test_global_candidate_that_needs_review_is_never_a_pass_gate_g18(
+    project_tmp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G18: a global candidate that did not pass its structure check ends unverified or failed."""
+
+    monkeypatch.setattr(
+        CandidateCoordinator, "_has_automatic_global_evidence", lambda *_a, **_k: True
+    )
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        "auto-g18",
+        "route0",
+        authorization_payload=_authorization_payload("route0", "global", region_kind="global"),
+        candidate_review_mode="automatic",
+    )
+
+    def execute(context: CandidateExecutionContext) -> Any:
+        base = passed_result(context.job_id)
+        reasons = ("global_structure_not_passed",)
+        return base.model_copy(
+            update={"status": PipelineStatus.NEEDS_REVIEW, "reason_codes": reasons}
+        )
+
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("route0", execute, lambda: None),),
+        settings=automatic_settings("route0", automatic_global_pass="structure_verified"),
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state in {CorrectionJobState.COMPLETED_UNVERIFIED, CorrectionJobState.FAILED}
+    recorded = disposition(store, job.job_id)
+    assert recorded["gate_id"] == "G18" and recorded["passed_automated_checks"] is False
+    assert not {"needs_review", "awaiting_candidate_review"} & set(
+        visited_states(store, job.job_id)
+    )
+
+
+@pytest.mark.asyncio
+async def test_routes_exhausted_before_any_attempt_fail_with_gate_g10(
+    project_tmp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G10: no eligible route at start is a terminal failure, never a wait for a person."""
+
+    store = job_store(project_tmp)
+    job, coordinator, calls = build(store, "auto-no-routes", ("passed",))
+    monkeypatch.setattr(coordinator, "_eligible_routes", lambda _job_id: ())
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.FAILED
+    assert final.reason_code == "candidate_routes_exhausted"
+    assert calls == []
+    recorded = disposition(store, job.job_id)
+    assert recorded["gate_id"] == "G10" and recorded["delivered_candidate"] is None
+    assert not {"needs_review", "awaiting_candidate_review"} & set(
+        visited_states(store, job.job_id)
+    )
 
 
 def test_invalid_global_pass_setting_is_refused() -> None:
@@ -531,11 +635,7 @@ KINDS = ("passed", "not_completed", "violated", "technical_failure", "raises", "
 _COUNTER = itertools.count()
 
 
-@hypothesis_settings(
-    max_examples=40,
-    deadline=None,
-    suppress_health_check=[HealthCheck.function_scoped_fixture],
-)
+@hypothesis_settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(kinds=st.lists(st.sampled_from(KINDS), min_size=1, max_size=3))
 def test_property_no_automatic_run_needs_a_human_or_carries_a_false_pass(
     project_tmp, kinds
@@ -570,11 +670,7 @@ def test_property_no_automatic_run_needs_a_human_or_carries_a_false_pass(
         assert record["terminal_state"] == "completed_unverified"
 
 
-@hypothesis_settings(
-    max_examples=40,
-    deadline=None,
-    suppress_health_check=[HealthCheck.function_scoped_fixture],
-)
+@hypothesis_settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(authorized=st.lists(st.booleans(), min_size=1, max_size=3))
 def test_property_only_authorized_routes_are_ever_dispatched(project_tmp, authorized) -> None:
     """Authorization scope: a route outside the registered set never runs (R-074, D-A1)."""

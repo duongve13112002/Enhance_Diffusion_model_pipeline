@@ -104,6 +104,7 @@ from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
     VerificationReport,
+    VerificationValidationContext,
 )
 
 _REASON_CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
@@ -329,6 +330,11 @@ class CorrectionPipelineResult(PipelineModel):
     )
     candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
+    )
+    # R3-AUTO-MODE: the trusted frozen registries (mandatory and applicability flags) this
+    # attempt was gated against; automatic ranking reads them from the stored report.
+    frozen_registries: VerificationValidationContext | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
@@ -2206,6 +2212,9 @@ def _result(
         replay_key=key,
         replay_disposition=disposition,
         preservation_strategy=work.preservation_strategy,
+        frozen_registries=VerificationValidationContext(
+            requirements=work.requirements, preservation_goals=work.preservation_goals
+        ),
         support_envelopes=work.support_envelopes,
         relation_envelopes=work.relation_envelopes,
         compiled_instruction=compiled,

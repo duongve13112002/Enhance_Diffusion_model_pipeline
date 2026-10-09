@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -35,6 +36,7 @@ from image_correction.correction_jobs import (
     AutoReferencePurgeStateUnknownError,
     CorrectionArtifactKind,
     CorrectionJobConflictError,
+    CorrectionJobLimitError,
     CorrectionJobState,
     CorrectionJobStore,
     CorrectionJobStoreError,
@@ -413,27 +415,30 @@ class DurableCorrectionDispatcher:
                     "auto_reference_retention_sweep_incomplete",
                     extra={"error_type": type(error).__name__},
                 )
-            runnable = await run_non_abandonable_thread(self._runtime.store.runnable_jobs)
-            resting = await run_non_abandonable_thread(self._runtime.store.automatic_resting_jobs)
-            if len(runnable) + len(resting) > self._capacity:
+            # R3-AUTO-MODE: an automatic job never waits for a person after a restart; it
+            # proceeds (plan or route step) or ends unverified/terminal. Resting jobs are
+            # settled first, in bounded batches, and never counted against the human
+            # queue bound: recovery must not abort before every one is settled (R-070).
+            # The runnable snapshot is taken first so jobs settled below do not inflate
+            # its bound; its refusal is raised only after the resting jobs are settled.
+            runnable_error: CorrectionJobLimitError | None = None
+            runnable: tuple[DurableCorrectionJob, ...] = ()
+            try:
+                runnable = await run_non_abandonable_thread(self._runtime.store.runnable_jobs)
+            except CorrectionJobLimitError as error:
+                runnable_error = error
+            await self._settle_resting_automatic_locked()
+            if runnable_error is not None:
+                raise runnable_error
+            if sum(1 for item in runnable if item.candidate_review_mode != "automatic") > (
+                self._capacity
+            ):
                 raise CorrectionRuntimeAdmissionError(
                     "durable correction queue exceeds configured dispatcher capacity"
                 )
-            for rested in resting:
-                # R3-AUTO-MODE: an automatic job never waits for a person after a restart;
-                # it proceeds (plan or route step) or ends unverified (candidate pause).
-                try:
-                    settled = await run_non_abandonable_thread(
-                        self._runtime.settle_resting_automatic, rested
-                    )
-                    if settled.state is CorrectionJobState.CANDIDATE_QUEUED:
-                        self._start_candidates_locked(settled)
-                except Exception:
-                    await run_non_abandonable_thread(
-                        self._runtime.record_background_failure,
-                        rested.job_id,
-                    )
             for job in runnable:
+                if job.job_id in self._tasks:
+                    continue
                 try:
                     if job.state is CorrectionJobState.QUEUED:
                         submission = await run_non_abandonable_thread(
@@ -469,6 +474,43 @@ class DurableCorrectionDispatcher:
                 name="correction-dispatcher-close",
             )
         await wait_non_abandonable_task(self._close_task)
+
+    async def _settle_resting_automatic_locked(self) -> None:
+        """Settle every resting automatic job, one bounded store batch at a time.
+
+        Each job is attempted once (the cursor only moves forward). A job that cannot be
+        settled normally is failed closed through the background-failure path; neither
+        outcome aborts recovery or starts a job twice.
+        """
+
+        cursor: str | None = None
+        while True:
+            batch = await run_non_abandonable_thread(
+                functools.partial(self._runtime.store.automatic_resting_jobs, after_job_id=cursor)
+            )
+            if not batch:
+                return
+            for rested in batch:
+                cursor = rested.job_id
+                if rested.job_id in self._tasks:
+                    continue
+                try:
+                    settled = await run_non_abandonable_thread(
+                        self._runtime.settle_resting_automatic, rested
+                    )
+                    if settled.state is CorrectionJobState.CANDIDATE_QUEUED:
+                        self._start_candidates_locked(settled)
+                except Exception:
+                    try:
+                        await run_non_abandonable_thread(
+                            self._runtime.record_background_failure,
+                            rested.job_id,
+                        )
+                    except Exception as error:
+                        _LOGGER.error(
+                            "automatic_recovery_settle_failed",
+                            extra={"error_type": type(error).__name__},
+                        )
 
     async def _close_owned(self) -> None:
         async with self._lock:

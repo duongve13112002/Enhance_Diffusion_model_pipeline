@@ -17,7 +17,6 @@ from typing import Any
 import pytest
 import test_correction_runtime as runtime_tests
 from hypothesis import given
-from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
 import image_correction.correction_review_operator as operator_module
@@ -28,7 +27,11 @@ from image_correction.automatic_review import (
     GateOutcome,
 )
 from image_correction.candidate_coordinator import CandidateReviewMode
-from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_review_operator import (
     HumanPlanReview,
@@ -50,15 +53,21 @@ from tests.unit.test_support_preview_operator import SamDouble
 def automatic_fixture(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    evidence: str = "deployment_attests_no_masks",
+    evidence: str | None = "deployment_attests_no_masks",
     mode: str = "automatic",
 ) -> None:
-    """Freeze jobs as automatic and resolve the dev profile with the given review keys."""
+    """Freeze jobs as automatic and resolve the dev profile with the given review keys.
+
+    ``evidence=None`` keeps the committed profile's own declaration (R-192).
+    """
 
     from tests.unit import test_reviewed_fork as fork_module
 
     original_candidates = runtime_tests.candidate_settings
     original_resolved = fork_module._resolved
+    committed = load_runtime_settings("configs/dev.yaml", Path(__file__).resolve().parents[2])
+    committed_evidence = committed.settings.correction.review.automatic_protected_evidence
+    assert committed_evidence is not None
 
     def candidates() -> Any:
         return replace(
@@ -72,7 +81,9 @@ def automatic_fixture(
         payload = base.settings.model_dump(mode="python")
         review = payload["correction"]["review"]
         review["mode"] = "automatic"
-        review["automatic_protected_evidence"] = evidence
+        review["automatic_protected_evidence"] = (
+            committed_evidence if evidence is None else evidence
+        )
         review["automatic_global_pass"] = "completed_unverified_only"
         return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 
@@ -134,15 +145,21 @@ async def test_mint_registers_a_bounded_automatic_authorization_idempotently(
         assert stored.support_request.editor_seed is None
         assert set(evidence.accepted_candidates) == {"region-1"}
         assert evidence.accepted_candidates["region-1"].candidate_id == "c-0"
-        # Expiry never outlives the job deadline (A6) and the scope names the route (A7).
-        assert datetime.fromisoformat(result.scope_expires_at) <= job.deadline_at
+        # F3/A6: the stored grant expires exactly at the job deadline (no references
+        # here, so destination rights are unbounded) and the scope names the route (A7).
+        assert stored.expires_at == job.deadline_at
+        assert datetime.fromisoformat(result.scope_expires_at) == job.deadline_at
         assert result.scope()["authorized_by"] == "automatic-mode"
+        # R-192: the declaration and the config hash it was read from travel with the grant.
+        assert result.scope()["protected_evidence"] == "deployment_attests_no_masks"
+        assert result.scope()["config_sha256"] == runtime_config_sha256(h.resolved)
         # A second mint reuses the immutable record and spends no further SAM call.
         again = mint(h, sam)
         assert again.authorization_ids == result.authorization_ids
         assert sam.calls == 1 and len(routes_of(h)) == 1
         record = h.runtime.store.authorization_for_job_route(h.parent_id, ROUTE)
         assert record is not None and record.config_sha256 == runtime_config_sha256(h.resolved)
+        assert record.expires_at == job.deadline_at
         assert record.request_sha256 == job.request_sha256
     finally:
         await h.runtime.close()
@@ -269,12 +286,25 @@ async def test_reviewed_fork_and_placement_lineage_are_not_minted_over(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h = await planned(project_tmp, project_root, monkeypatch)
-    monkeypatch.setattr(operator_module, "_lineage_record", lambda *_args: object())
+    sam = SamDouble(count=1)
     try:
+        # A reviewed fork carries a person's plan: its own gate and reason (F2).
+        monkeypatch.setattr(operator_module, "_lineage_record", lambda *_args: object())
         with pytest.raises(AutomaticRefusal) as caught:
-            mint(h, SamDouble(count=1))
-        assert caught.value.gate_id == "G31"
-        assert routes_of(h) == []
+            mint(h, sam)
+        assert (caught.value.gate_id, caught.value.reason_code) == (
+            "G36",
+            "automatic_reviewed_fork_unavailable",
+        )
+        monkeypatch.undo()
+        # A placement child carries a person's attestation: the placement gate.
+        monkeypatch.setattr(
+            type(h.runtime.store), "placement_for_child", lambda _self, _job_id: object()
+        )
+        with pytest.raises(AutomaticRefusal) as placement:
+            mint(h, sam)
+        assert placement.value.gate_id == "G31"
+        assert sam.calls == 0 and routes_of(h) == []
     finally:
         await h.runtime.close()
 
@@ -415,7 +445,6 @@ def test_the_route_bound_never_exceeds_the_configured_order_or_round_budget() ->
     assert automatic_route_bound(["a"], 0) == ()
 
 
-@hypothesis_settings(max_examples=100, deadline=None)
 @given(
     ordered=st.lists(
         st.text("abcdef", min_size=1, max_size=3), min_size=1, max_size=6, unique=True
@@ -429,3 +458,373 @@ def test_property_authorization_scope_never_exceeds_the_configured_routes(
     assert bound == tuple(ordered)[: len(bound)]
     assert len(bound) <= min(len(ordered), rounds)
     assert set(bound) <= set(ordered)
+
+
+def _foreign_grant(h: Any) -> Any:
+    """A grant for this job and route that the automatic mint did not write (store level)."""
+
+    from datetime import timedelta
+
+    from image_correction.correction_jobs import CorrectionAuthorizationRecord
+
+    store = h.runtime.store
+    job = store.get_job(h.parent_id)
+    assert job is not None
+    bundle = next(
+        item
+        for item in store.artifacts_for_job(h.parent_id)
+        if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+    )
+    payload, _ = store.add_artifact(
+        h.parent_id,
+        CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
+        "application/json",
+        b'{"reviewed":"foreign-test-grant"}',
+    )
+    record = CorrectionAuthorizationRecord(
+        authorization_id="foreign-grant-1",
+        job_id=h.parent_id,
+        actor_id=job.actor_id,
+        service_id=ROUTE,
+        capability_id=h.composition.route_capability_ids[ROUTE],
+        request_sha256=job.request_sha256,
+        review_bundle_sha256=bundle.sha256,
+        config_sha256=runtime_config_sha256(h.resolved),
+        payload_artifact_id=payload.artifact_id,
+        etag="f" * 64,
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        created_at=datetime.now(UTC),
+    )
+    store.register_authorization(record, idempotency_key="foreign-grant-key")
+    return record
+
+
+@pytest.mark.asyncio
+async def test_the_mint_never_reuses_a_grant_it_did_not_write(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-A1: only an earlier mint of this exact plan is reused; any other grant is refused."""
+
+    h = await planned(project_tmp, project_root, monkeypatch)
+    foreign = _foreign_grant(h)
+    try:
+        with pytest.raises(AutomaticRefusal) as caught:
+            mint(h, SamDouble(count=1))
+        assert (caught.value.gate_id, caught.value.reason_code) == (
+            "G36",
+            "automatic_authorization_refused",
+        )
+        stored = h.runtime.store.authorization_for_job_route(h.parent_id, ROUTE)
+        assert stored is not None and stored.authorization_id == foreign.authorization_id
+        assert not stored.authorization_id.startswith("auto-")
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_the_mint_refuses_a_route_that_is_not_production_eligible(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-A1: the in-mint production-eligible check refuses before any SAM spend or grant."""
+
+    h = await planned(project_tmp, project_root, monkeypatch)
+    sam = SamDouble(count=1)
+    services = h.resolved.settings.editor.services
+    downgraded = services[ROUTE].model_copy(update={"production_eligible": False})
+    monkeypatch.setitem(services, ROUTE, downgraded)
+    try:
+        with pytest.raises(AutomaticRefusal) as caught:
+            mint(h, sam)
+        assert caught.value.gate_id == "G34"
+        assert caught.value.reason_code == "automatic_route_not_production_eligible"
+        assert sam.calls == 0 and routes_of(h) == []
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_the_mint_refuses_an_evaluation_only_route(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = await planned(project_tmp, project_root, monkeypatch)
+    services = h.resolved.settings.editor.services
+    monkeypatch.setitem(
+        services, ROUTE, services[ROUTE].model_copy(update={"evaluation_only": True})
+    )
+    try:
+        with pytest.raises(AutomaticRefusal) as caught:
+            mint(h, SamDouble(count=1))
+        assert caught.value.gate_id == "G34" and routes_of(h) == []
+    finally:
+        await h.runtime.close()
+
+
+def _wire_authorizer(h: Any, sam: Any) -> None:
+    # Test-only: the shared runtime fixture's coordinator route is a placeholder ("sdxl");
+    # align it with the composed route the mint authorizes so the real hand-off is exercised.
+    coordinator = h.runtime._candidates
+    coordinator._routes = tuple(
+        replace(
+            route,
+            service_id=ROUTE,
+            capability_id=h.composition.route_capability_ids[ROUTE],
+        )
+        for route in coordinator._routes
+    )
+    h.runtime._automatic_authorizer = lambda job: register_automatic_plan(
+        h.composition, job.job_id, evaluated_at=datetime.now(UTC), sam_executor=sam
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_real_mint_chains_through_authorize_automatically_to_candidate_queued(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chain: planned parent -> real mint -> stored scope -> CANDIDATE_QUEUED, no person."""
+
+    import json
+
+    h = await planned(project_tmp, project_root, monkeypatch)
+    _wire_authorizer(h, SamDouble(count=1))
+    try:
+        queued = h.runtime.authorize_automatically(h.parent_id)
+        assert queued.state is CorrectionJobState.CANDIDATE_QUEUED, queued.reason_code
+        assert queued.candidate_review_mode == "automatic"
+        scope_records = [
+            item
+            for item in h.runtime.store.artifacts_for_job(h.parent_id)
+            if item.kind is CorrectionArtifactKind.REVIEWED_PLAN
+        ]
+        assert len(scope_records) == 1
+        scope = json.loads(h.runtime.store.read_artifact(scope_records[0].artifact_id))
+        assert scope["automatic"]["authorized_by"] == "automatic-mode"
+        assert scope["automatic"]["protected_evidence"] == "deployment_attests_no_masks"
+        assert scope["automatic"]["config_sha256"] == runtime_config_sha256(h.resolved)
+        assert [item["service_id"] for item in scope["automatic"]["routes"]] == [ROUTE]
+        assert scope["authorization_id"] == scope["automatic"]["routes"][0]["authorization_id"]
+        job = h.runtime.store.get_job(h.parent_id)
+        assert job is not None
+        stored = h.runtime.store.get_authorization(scope["authorization_id"])
+        assert stored is not None and stored.expires_at == job.deadline_at
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_committed_profile_declaration_mints_and_queues_the_job(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R-192: with the committed profile's own declaration (no override) the mint passes."""
+
+    h = await planned(project_tmp, project_root, monkeypatch, evidence=None)
+    review = h.resolved.settings.correction.review
+    assert review.mode == "automatic"
+    assert review.automatic_protected_evidence == "deployment_attests_no_masks"
+    _wire_authorizer(h, SamDouble(count=1))
+    try:
+        queued = h.runtime.authorize_automatically(h.parent_id)
+        assert queued.state is CorrectionJobState.CANDIDATE_QUEUED, queued.reason_code
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "configs/dev.yaml",
+        "configs/linux-h200.yaml",
+        "configs/services/correction.example.yaml",
+        "configs/r1-gemini-planner-e2e.example.yaml",
+        "configs/r1-white-mug-e2e.example.yaml",
+    ],
+)
+def test_every_committed_automatic_profile_declares_the_deployment_attestation(
+    project_root: Path, name: str
+) -> None:
+    """R-192 (user decision 215): the five committed profiles no longer say ``refuse``."""
+
+    import yaml
+
+    document = yaml.safe_load((project_root / name).read_text(encoding="utf-8"))
+    review = document["correction"]["review"]
+    assert review["mode"] == "automatic"
+    assert review["automatic_protected_evidence"] == "deployment_attests_no_masks"
+
+
+@pytest.mark.asyncio
+async def test_refuse_still_fails_closed_for_every_automatic_job(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ``refuse`` value stays available and still ends the job at the mint (G28)."""
+
+    h = await planned(project_tmp, project_root, monkeypatch, evidence="refuse")
+    _wire_authorizer(h, SamDouble(count=1))
+    try:
+        settled = h.runtime.authorize_automatically(h.parent_id)
+        assert settled.state is CorrectionJobState.FAILED
+        assert settled.reason_code == "automatic_protected_evidence_unattested"
+        assert routes_of(h) == []
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.parametrize("rounds", [0, 1, 2, 5])
+@pytest.mark.asyncio
+async def test_the_real_mint_never_covers_more_than_the_configured_route_bound(
+    project_tmp: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rounds: int,
+) -> None:
+    """Scope property over the real mint: grants are a prefix of the configured order.
+
+    One planned parent is expensive (a full planning run), so the drawn dimension is the
+    round budget swept exhaustively over its relevant values instead of a Hypothesis loop;
+    the pure bound function keeps its own property above.
+    """
+
+    h = await planned(project_tmp, project_root, monkeypatch)
+    original = operator_module.automatic_route_bound
+    monkeypatch.setattr(
+        operator_module, "automatic_route_bound", lambda ordered, _rounds: original(ordered, rounds)
+    )
+    ordered = h.resolved.settings.correction.candidate_policy.ordered_service_ids
+    try:
+        if rounds == 0:
+            with pytest.raises(AutomaticRefusal):
+                mint(h, SamDouble(count=1))
+            assert routes_of(h) == []
+        else:
+            result = mint(h, SamDouble(count=1))
+            assert result.service_ids == tuple(ordered)[: len(result.service_ids)]
+            assert len(result.service_ids) <= min(len(ordered), rounds)
+            assert len(routes_of(h)) == len(result.service_ids)
+    finally:
+        await h.runtime.close()
+
+
+# --- F7: the automatic identity namespace is closed on every human path ------------------
+
+
+@pytest.mark.parametrize(
+    "reviewer",
+    ["automatic-mode", "auto-reviewer", "AUTO-x", "\uff21uto-fullwidth", " automatic-mode"],
+)
+@pytest.mark.asyncio
+async def test_no_human_path_accepts_a_reserved_reviewer_or_authorization_id(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, reviewer: str
+) -> None:
+    from image_correction.correction_review_operator import (
+        PlacementAcceptancePacket,
+        ReviewedForkPacketFile,
+        fork_reviewed_child,
+        record_placement_final_count,
+    )
+
+    h = await planned(project_tmp, project_root, monkeypatch)
+    store = h.runtime.store
+    now = datetime.now(UTC)
+    before = sorted((item.kind.value, item.sha256) for item in store.artifacts_for_job(h.parent_id))
+    try:
+        # Plan registration: the reviewer id and an auto- authorization id are both reserved.
+        job = store.get_job(h.parent_id)
+        assert job is not None
+        review = HumanPlanReview(
+            job_id=h.parent_id,
+            actor_id="actor-1",
+            reviewer_id=reviewer,
+            expected_job_etag=job.etag,
+            expected_bundle_sha256="a" * 64,
+            approved_plan_sha256="b" * 64,
+            authorization_id="authorization-human",
+            idempotency_key="human-key",
+            service_id=ROUTE,
+            capability_id="capability-1",
+            reviewed_at=now,
+            support_evidence=None,  # type: ignore[arg-type]
+            expected_sam_provenance=None,
+            editor_seed=None,
+        )
+        with pytest.raises(OperatorReviewError, match="reserved"):
+            register_human_reviewed_plan(h.composition, review, evaluated_at=now)
+        with pytest.raises(OperatorReviewError, match="reserved"):
+            register_human_reviewed_plan(
+                h.composition,
+                replace(review, reviewer_id="reviewer-1", authorization_id="auto-forged"),
+                evaluated_at=now,
+            )
+        # Reviewed-fork packet.
+        packet = ReviewedForkPacketFile.model_construct(
+            planner_provider_id="qwen-requirement-planner",
+            reviewed_at=now,
+            reviewer_id=reviewer,
+            fork_confirmed=True,
+            reviewed_plan_confirmed=True,
+            rights_confirmed=True,
+        )
+        with pytest.raises(OperatorReviewError, match="reserved"):
+            fork_reviewed_child(h.composition, packet, evaluated_at=now)
+        # Placement decision and final count.
+        decision = PlacementAcceptancePacket.model_validate(
+            {
+                "schema_version": "correction-placement-decision-v1",
+                "proposal_id": "proposal-1",
+                "proposal_sha256": "c" * 64,
+                "decision": "reject",
+            }
+        )
+        with pytest.raises(OperatorReviewError, match="reserved"):
+            fork_reviewed_child(h.composition, decision, evaluated_at=now, reviewer_id=reviewer)
+        with pytest.raises(OperatorReviewError, match="reserved"):
+            record_placement_final_count(
+                h.composition, b"{}", evaluated_at=now, reviewer_id=reviewer
+            )
+        after = sorted(
+            (item.kind.value, item.sha256) for item in store.artifacts_for_job(h.parent_id)
+        )
+        assert after == before, "a refused human path wrote nothing"
+    finally:
+        await h.runtime.close()
+
+
+# --- F2: reviewed forks under an automatic profile ----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_operator_refuses_a_reviewed_fork_under_an_automatic_profile(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.correction_review_operator import fork_reviewed_child
+    from tests.unit.test_reviewed_fork import _packet
+
+    h = await planned(project_tmp, project_root, monkeypatch)
+    packet = _packet(h, "automatic-fork")
+    try:
+        with pytest.raises(OperatorReviewError, match="automatic_reviewed_fork_unavailable"):
+            fork_reviewed_child(h.composition, packet, evaluated_at=datetime.now(UTC))
+        assert h.runtime.store.get_job(packet.child_job_id) is None
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_restart_settles_a_pre_existing_fork_child_without_a_person(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The restart-settle path: a fork child resting at plan review fails with its own reason."""
+
+    from tests.unit.test_correction_jobs_api import reviewed_dispatcher
+
+    h = await planned(project_tmp, project_root, monkeypatch)
+    _wire_authorizer(h, SamDouble(count=1))
+    monkeypatch.setattr(operator_module, "_lineage_record", lambda *_args: object())
+    dispatcher = reviewed_dispatcher(h.runtime, project_tmp)
+    try:
+        await dispatcher.recover()
+        settled = h.runtime.store.get_job(h.parent_id)
+        assert settled is not None and settled.state is CorrectionJobState.FAILED
+        assert settled.reason_code == "automatic_reviewed_fork_unavailable"
+        assert routes_of(h) == []
+    finally:
+        await dispatcher.close()
+        await h.runtime.close()

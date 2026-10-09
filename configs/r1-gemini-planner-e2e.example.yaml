@@ -643,7 +643,7 @@ correction:
   review:
     # Fully automatic mode (R-070/R-071); see configs/services/correction.example.yaml.
     mode: automatic
-    automatic_protected_evidence: refuse
+    automatic_protected_evidence: deployment_attests_no_masks
     automatic_global_pass: completed_unverified_only
   # WP12-A2 (user decision 9): this order names project_editor_v1 routes, so the
   # profile loads but durable correction refuses to compose it; correction reaches an

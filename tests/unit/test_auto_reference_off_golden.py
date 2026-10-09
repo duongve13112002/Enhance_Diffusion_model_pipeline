@@ -15,7 +15,9 @@ Semantic-default and integration pins are recomputed from the merged settings;
 field-level attribution and unchanged gate BASE values: tasks/R3_STAGE_MERGE.md.
 R3-AUTO-MODE sets correction.review.mode: automatic (with the two explicit
 automatic_* keys) in five profiles; their pins change and the other four are
-unchanged (attribution: tasks/R3_AUTO_MODE_TASK.md).
+unchanged (attribution: tasks/R3_AUTO_MODE_TASK.md). Attempt 2 (decision 215, R-192)
+changes the declared protected-evidence value in the same five profiles, so those five
+pins change again; the attribution is in the same task file.
 """
 
 from __future__ import annotations
@@ -32,10 +34,10 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "032e294094bf4e67f8432010feea1514f3a891ad30aaf491d01b487a8899e88b",
-    "configs/linux-h200.yaml": "96b3830f40a53deeb955fa375e463f94e02f65a25f3b48a6225a9f90b231c00a",
+    "configs/dev.yaml": "5a05f065022d289ffe59b69870f9ffbc44e3e9857a37bad29428e3d1e8e2f192",
+    "configs/linux-h200.yaml": "bb2dccea11d8146821766456bc20b90dea166f76fd767f7abcd93ee1f342dfdf",
     "configs/services/correction.example.yaml": (
-        "05b9c8571d78e3e12f1b61b07cbf7bdff375cc8b7e81398a69b0b6c1e36636fa"
+        "28ba1aa7a3729e6367de60271a4ba8d84dc69778c2ce119a62372cae6a37c9b0"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
         "25233b1d9bf4564bba4d6b621f25834c0594a181ae37a7a3ab47b7e8ae631dd3"
@@ -47,13 +49,13 @@ EXPECTED_PROFILE_DIGESTS = {
         "9c6a956f82027c60385a0e68178f7bc65ea34a24bb8947feec9358b798a76e96"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "b391509b8e889c8384dd074adeab70b936e31477b484cdb90a34a74abc665725"
+        "05fca7e3ec18ebf77335d63691c82c24fc43dca14f17dd26fc282b7a3bba644f"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
         "7fb7575057b86eef99d50f4949d55f5d0108b01e3a1fe10999f22a4bcdcd74a1"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "d1a11958076d84fcbb312ad9656fd7b72085d8169ddd32fa5bbd1075dfab7734"
+        "df2673005a332c6f1c8ead824007d70d4873dbdab9c6ff45146d7fe5673abcb9"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

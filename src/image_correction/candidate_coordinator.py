@@ -441,7 +441,9 @@ class CandidateCoordinator:
             raise CandidateCoordinatorError("candidate cursor would repeat stored evidence")
         if job.candidate_index >= len(routes):
             if automatic_exits:
-                return self._automatic_exit(job_id, "G10", "candidate_routes_exhausted")
+                return self._automatic_exit(
+                    job_id, "G10", "candidate_routes_exhausted", expected_etag=job.etag
+                )
             return self._store.transition(
                 job_id,
                 CorrectionJobState.NEEDS_REVIEW,
@@ -483,7 +485,10 @@ class CandidateCoordinator:
             ):
                 if automatic_exits:
                     return self._automatic_exit(
-                        job_id, "G09", "candidate_route_authorization_required"
+                        job_id,
+                        "G09",
+                        "candidate_route_authorization_required",
+                        expected_etag=job.etag,
                     )
                 return self._store.transition(
                     job_id,
@@ -504,7 +509,9 @@ class CandidateCoordinator:
                     raise TypeError("candidate capability predicate returned a non-boolean value")
             except Exception:
                 if automatic_exits:
-                    return self._automatic_exit(job_id, "G11", "candidate_support_probe_failed")
+                    return self._automatic_exit(
+                        job_id, "G11", "candidate_support_probe_failed", expected_etag=running.etag
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.NEEDS_REVIEW,
@@ -519,7 +526,9 @@ class CandidateCoordinator:
                 next_index = ordinal + 1
                 if next_index >= len(routes):
                     if automatic_exits:
-                        return self._automatic_exit(job_id, "G12", "candidate_routes_exhausted")
+                        return self._automatic_exit(
+                            job_id, "G12", "candidate_routes_exhausted", expected_etag=current.etag
+                        )
                     return self._store.transition(
                         job_id,
                         CorrectionJobState.NEEDS_REVIEW,
@@ -677,7 +686,9 @@ class CandidateCoordinator:
                 )
             if not cleanup_ok:
                 if automatic_exits:
-                    return self._automatic_exit(job_id, "G13", "candidate_cleanup_failed")
+                    return self._automatic_exit(
+                        job_id, "G13", "candidate_cleanup_failed", expected_etag=current.etag
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.NEEDS_REVIEW,
@@ -694,7 +705,9 @@ class CandidateCoordinator:
                     )
                 if automatic_exits:
                     # Never retried: the provider may have been reached (PM rule 6).
-                    return self._automatic_exit(job_id, "G14", "candidate_outcome_ambiguous")
+                    return self._automatic_exit(
+                        job_id, "G14", "candidate_outcome_ambiguous", expected_etag=current.etag
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.NEEDS_REVIEW,
@@ -739,7 +752,9 @@ class CandidateCoordinator:
                 if not composite_automation:
                     raise
                 if automatic_exits:
-                    return self._automatic_exit(job_id, "G15", COMPOSITE_EVIDENCE_UNBOUND)
+                    return self._automatic_exit(
+                        job_id, "G15", COMPOSITE_EVIDENCE_UNBOUND, expected_etag=current.etag
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.NEEDS_REVIEW,
@@ -755,9 +770,16 @@ class CandidateCoordinator:
                 if automatic_exits and result.relation_envelopes:
                     # No relation attestation is minted: the candidate is delivered as
                     # unverified, never passed (PM rule 1(b), R-163).
-                    return self._automatic_exit(job_id, "G16", RELATION_CANDIDATE_REVIEW_REQUIRED)
+                    return self._automatic_exit(
+                        job_id,
+                        "G16",
+                        RELATION_CANDIDATE_REVIEW_REQUIRED,
+                        expected_etag=current.etag,
+                    )
                 if automatic_exits and self._requires_final_count(job_id, route.service_id):
-                    return self._automatic_exit(job_id, "G17", PLACEMENT_FINAL_COUNT_REQUIRED)
+                    return self._automatic_exit(
+                        job_id, "G17", PLACEMENT_FINAL_COUNT_REQUIRED, expected_etag=current.etag
+                    )
                 if result.relation_envelopes:
                     return self._store.transition(
                         job_id,
@@ -795,12 +817,15 @@ class CandidateCoordinator:
                             route, ordinal, result, allow_unverified=True
                         )
                     ):
-                        return self._automatic_exit(job_id, "G18", first_code)
+                        return self._automatic_exit(
+                            job_id, "G18", first_code, expected_etag=current.etag
+                        )
                     return self._automatic_exit(
                         job_id,
                         "G19",
                         "global_structure_authorization_unbound",
                         exclude=frozenset({ordinal}),
+                        expected_etag=current.etag,
                     )
                 if review_mode is CandidateReviewMode.AUTOMATIC and (
                     result.technical_report is not None
@@ -858,6 +883,7 @@ class CandidateCoordinator:
                         "G19",
                         "global_structure_evidence_unbound",
                         exclude=frozenset({ordinal}),
+                        expected_etag=current.etag,
                     )
                 return self._store.transition(
                     job_id,
@@ -874,13 +900,17 @@ class CandidateCoordinator:
             ):
                 # PM rule 5: no calibrated structural metric set is qualified, so a global
                 # edit is delivered as unverified unless the deployment declares otherwise.
-                return self._automatic_exit(job_id, "G20", GLOBAL_STRUCTURE_CHECK_UNQUALIFIED)
+                return self._automatic_exit(
+                    job_id, "G20", GLOBAL_STRUCTURE_CHECK_UNQUALIFIED, expected_etag=current.etag
+                )
             if composite_automation and not (
                 self._has_automatic_composite_evidence(route, ordinal, result)
                 or self._has_automatic_global_evidence(route, ordinal, result)
             ):
                 if automatic_exits:
-                    return self._automatic_exit(job_id, "G21", COMPOSITE_EVIDENCE_UNBOUND)
+                    return self._automatic_exit(
+                        job_id, "G21", COMPOSITE_EVIDENCE_UNBOUND, expected_etag=current.etag
+                    )
                 records = [
                     item
                     for item in self._store.candidates_for_job(job_id)
@@ -938,6 +968,7 @@ class CandidateCoordinator:
                                 if route.production_eligible and not route.evaluation_only
                                 else "evaluation_candidate_not_production_eligible"
                             ),
+                            expected_etag=current.etag,
                         )
                 else:
                     return self._store.transition(
@@ -949,11 +980,23 @@ class CandidateCoordinator:
             if not rejected_after_review_checks and not _may_advance(result, route):
                 if automatic_exits and result.status is not PipelineStatus.CANCELLED:
                     if _is_empty_mask_no_op(result):
-                        return self._automatic_exit(job_id, "G24", COMPOSITE_EMPTY_MASK_JOB_REASON)
+                        return self._automatic_exit(
+                            job_id,
+                            "G24",
+                            COMPOSITE_EMPTY_MASK_JOB_REASON,
+                            expected_etag=current.etag,
+                        )
                     if result.status is PipelineStatus.UNSUPPORTED and result.reason_codes:
                         # A permission, capability or rights refusal stays a refusal.
-                        return self._automatic_exit(job_id, "G34", result.reason_codes[0])
-                    return self._automatic_exit(job_id, "G23", "candidate_outcome_not_retry_safe")
+                        return self._automatic_exit(
+                            job_id, "G34", result.reason_codes[0], expected_etag=current.etag
+                        )
+                    return self._automatic_exit(
+                        job_id,
+                        "G23",
+                        "candidate_outcome_not_retry_safe",
+                        expected_etag=current.etag,
+                    )
                 state = (
                     CorrectionJobState.CANCELLED
                     if result.status is PipelineStatus.CANCELLED
@@ -975,7 +1018,9 @@ class CandidateCoordinator:
             next_index = ordinal + 1
             if next_index >= len(routes):
                 if automatic_exits:
-                    return self._automatic_exit(job_id, "G25", "candidate_routes_exhausted")
+                    return self._automatic_exit(
+                        job_id, "G25", "candidate_routes_exhausted", expected_etag=current.etag
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.NEEDS_REVIEW,
@@ -1228,8 +1273,13 @@ class CandidateCoordinator:
         reason_code: str,
         *,
         exclude: frozenset[int] = frozenset(),
+        expected_etag: str | None = None,
     ) -> DurableCorrectionJob:
-        """Settle one former human exit of an automatic job (PM rule 1)."""
+        """Settle one former human exit of an automatic job (PM rule 1).
+
+        ``expected_etag`` is the snapshot the coordinator decided on: a concurrent
+        change raises a conflict instead of being overwritten, as on the human path.
+        """
         return settle_automatic_exit(
             self._store,
             job_id,
@@ -1237,6 +1287,7 @@ class CandidateCoordinator:
             reason_code=reason_code,
             integrity_check=self._candidate_integrity,
             exclude_ordinals=exclude,
+            expected_etag=expected_etag,
         )
 
     def _candidate_integrity(self, record: CandidateAttemptRecord) -> bool:
@@ -2149,6 +2200,10 @@ def _result_summary(
         summary["preservation_mode_source"] = result.preservation_mode_source
     if result.candidate_review_mode is not None:
         summary["candidate_review_mode"] = result.candidate_review_mode
+    if result.candidate_review_mode == "automatic" and result.frozen_registries is not None:
+        # R3-AUTO-MODE: ranking reads the frozen mandatory flags from the hash-bound report;
+        # other modes keep their earlier summary shape.
+        summary["frozen_registries"] = result.frozen_registries.model_dump(mode="json")
     return summary
 
 

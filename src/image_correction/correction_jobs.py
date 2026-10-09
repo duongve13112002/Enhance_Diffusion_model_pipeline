@@ -1369,6 +1369,18 @@ class CorrectionJobStore:
                     f"to {to_state.value}"
                 )
             next_index = current.candidate_index if candidate_index is None else candidate_index
+            if automatic and to_state is CorrectionJobState.COMPLETED_UNVERIFIED:
+                # Safety-bound: an unverified delivery needs a retained, reviewable candidate
+                # from a production-eligible route; otherwise the settler ends the job failed.
+                retained = connection.execute(
+                    "SELECT reviewable, production_eligible, evaluation_only "
+                    "FROM correction_candidates WHERE job_id = ? AND ordinal = ?",
+                    (job_id, next_index),
+                ).fetchone()
+                if retained is None or tuple(retained) != (1, 1, 0):
+                    raise CorrectionJobConflictError(
+                        "completed_unverified needs a retained reviewable production candidate"
+                    )
             now = datetime.now(UTC)
             self._placement_transition(connection, current, to_state, next_index, now)
             version = current.version + 1
@@ -2887,28 +2899,38 @@ class CorrectionJobStore:
             )
         return None if not rows else _authorization_from_row(rows[0])
 
-    def automatic_resting_jobs(self) -> tuple[DurableCorrectionJob, ...]:
-        """Automatic jobs left resting at a review pause by an interrupted process."""
+    def automatic_resting_jobs(
+        self, *, after_job_id: str | None = None
+    ) -> tuple[DurableCorrectionJob, ...]:
+        """One bounded batch of automatic jobs left resting at a review pause.
 
+        Cancellation-requested jobs are included: they settle as cancelled. A batch holds
+        at most ``max_recovery_jobs`` jobs, oldest first; a caller that settles a batch
+        continues after its last job (``after_job_id``) until the result is empty, so a
+        large backlog is recovered in bounded steps and never refused as a whole.
+        """
+
+        if after_job_id is not None:
+            _validate_identifier(after_job_id, "after_job_id")
         with self._connection() as connection:
             rows = connection.execute(
                 """
                 SELECT job_id FROM correction_jobs
-                WHERE candidate_review_mode = 'automatic' AND cancel_requested = 0
-                  AND state IN (?, ?, ?)
-                ORDER BY created_at LIMIT ?
+                WHERE candidate_review_mode = 'automatic' AND state IN (?, ?, ?)
+                  AND (? IS NULL OR (created_at, job_id) > (
+                      SELECT created_at, job_id FROM correction_jobs WHERE job_id = ?
+                  ))
+                ORDER BY created_at, job_id LIMIT ?
                 """,
                 (
                     CorrectionJobState.AWAITING_PLAN_REVIEW.value,
                     CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION.value,
                     CorrectionJobState.AWAITING_CANDIDATE_REVIEW.value,
-                    self._limits.max_recovery_jobs + 1,
+                    after_job_id,
+                    after_job_id,
+                    self._limits.max_recovery_jobs,
                 ),
             ).fetchall()
-            if len(rows) > self._limits.max_recovery_jobs:
-                raise CorrectionJobLimitError(
-                    "automatic resting recovery exceeds its configured bound"
-                )
             return tuple(self._load_job(connection, str(row[0])) for row in rows)
 
     def recover_interrupted(
@@ -2927,7 +2949,11 @@ class CorrectionJobStore:
             CorrectionJobState.PLANNING,
             CorrectionJobState.CANDIDATE_RUNNING,
         }
-        recovered: list[DurableCorrectionJob] = []
+        # Automatic jobs first, in bounded batches: the whole-recovery bound below must
+        # never strand them (R-070); the remaining scan then covers the other modes.
+        recovered: list[DurableCorrectionJob] = list(
+            self._recover_automatic_ambiguous(automatic_settler)
+        )
         with self._connection() as connection:
             rows = connection.execute(
                 """
@@ -2952,12 +2978,21 @@ class CorrectionJobStore:
                 continue
             try:
                 if self.placement_for_child(job.job_id) is not None:
+                    stopped = job.cancel_requested and job.state in ambiguous
                     recovered.append(
                         self.transition(
                             job.job_id,
-                            CorrectionJobState.FAILED,
+                            (
+                                CorrectionJobState.CANCELLED
+                                if stopped
+                                else CorrectionJobState.FAILED
+                            ),
                             expected_etag=job.etag,
-                            reason_code="interrupted_placement_fork",
+                            reason_code=(
+                                "cancellation_acknowledged"
+                                if stopped
+                                else "interrupted_placement_fork"
+                            ),
                         )
                     )
                     continue
@@ -2990,16 +3025,7 @@ class CorrectionJobStore:
                 if job.state not in ambiguous:
                     continue
                 if job.candidate_review_mode == "automatic":
-                    recovered.append(
-                        automatic_settler(job)
-                        if automatic_settler is not None
-                        else self.transition(
-                            job.job_id,
-                            CorrectionJobState.FAILED,
-                            expected_etag=job.etag,
-                            reason_code="restart_after_ambiguous_work",
-                        )
-                    )
+                    recovered.append(self._settle_ambiguous_automatic(job, automatic_settler))
                     continue
                 recovered.append(
                     self.transition(
@@ -3012,6 +3038,72 @@ class CorrectionJobStore:
             except CorrectionJobConflictError:
                 continue
         return tuple(recovered)
+
+    def _settle_ambiguous_automatic(
+        self,
+        job: DurableCorrectionJob,
+        settler: Callable[[DurableCorrectionJob], DurableCorrectionJob] | None,
+    ) -> DurableCorrectionJob:
+        """Never re-dispatch: cancelled stays cancelled, anything else fails closed."""
+
+        if settler is not None:
+            return settler(job)
+        if job.cancel_requested:
+            return self.transition(
+                job.job_id,
+                CorrectionJobState.CANCELLED,
+                expected_etag=job.etag,
+                reason_code="cancellation_acknowledged",
+            )
+        return self.transition(
+            job.job_id,
+            CorrectionJobState.FAILED,
+            expected_etag=job.etag,
+            reason_code="restart_after_ambiguous_work",
+        )
+
+    def _recover_automatic_ambiguous(
+        self,
+        settler: Callable[[DurableCorrectionJob], DurableCorrectionJob] | None,
+    ) -> tuple[DurableCorrectionJob, ...]:
+        """Settle automatic jobs interrupted mid-work, one bounded batch at a time."""
+
+        settled: list[DurableCorrectionJob] = []
+        cursor: str | None = None
+        while True:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    """
+                    SELECT job_id FROM correction_jobs
+                    WHERE candidate_review_mode = 'automatic' AND state IN (?, ?)
+                      AND (? IS NULL OR (created_at, job_id) > (
+                          SELECT created_at, job_id FROM correction_jobs WHERE job_id = ?
+                      ))
+                    ORDER BY created_at, job_id LIMIT ?
+                    """,
+                    (
+                        CorrectionJobState.PLANNING.value,
+                        CorrectionJobState.CANDIDATE_RUNNING.value,
+                        cursor,
+                        cursor,
+                        self._limits.max_recovery_jobs,
+                    ),
+                ).fetchall()
+            if not rows:
+                return tuple(settled)
+            for row in rows:
+                cursor = str(row[0])
+                job = self.get_job(cursor)
+                if (
+                    job is None
+                    or job.state.is_terminal
+                    or self.placement_for_child(cursor) is not None
+                ):
+                    continue
+                try:
+                    settled.append(self._settle_ambiguous_automatic(job, settler))
+                except CorrectionJobConflictError:
+                    continue
 
     def _submitted_inputs_complete(self, job_id: str) -> bool:
         artifacts = self.artifacts_for_job(job_id)

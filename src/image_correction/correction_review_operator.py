@@ -45,12 +45,15 @@ from image_correction.automatic_review import (
     AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE,
     AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED,
     AUTOMATIC_RELATION_UNAVAILABLE,
+    AUTOMATIC_REVIEWED_FORK_UNAVAILABLE,
     AUTOMATIC_REVIEWER_ID,
     AUTOMATIC_SAM_NO_CANDIDATES,
     AUTOMATIC_SAM_REVIEW_REQUIRED,
     AUTOMATIC_SAM_SELECTION_AMBIGUOUS,
     AutomaticAuthorizationResult,
     AutomaticRefusal,
+    automatic_grant_expiry,
+    is_reserved_reviewer_id,
 )
 from image_correction.config import (
     ResolvedRuntimeSettings,
@@ -1023,6 +1026,13 @@ def register_human_reviewed_plan(
         _route_index is not None and not automatic
     ):
         raise OperatorReviewError("the automatic reviewer identity is reserved for automatic mode")
+    if not automatic and (
+        is_reserved_reviewer_id(decision.reviewer_id)
+        or is_reserved_reviewer_id(decision.authorization_id)
+    ):
+        # The whole automatic namespace is reserved, not only the exact id, so a
+        # person cannot mimic a minted grant (checked before any lookup or write).
+        raise OperatorReviewError("the automatic reviewer namespace is reserved")
     placement = composition.runtime.store.placement_for_child(decision.job_id)
     if placement is not None and _placement_key is not _PLACEMENT_OPERATOR_KEY:
         raise OperatorReviewError("placement decisions accept only the frozen proposal")
@@ -1225,7 +1235,11 @@ def register_human_reviewed_plan(
         config_sha256=config_sha256,
         service_id=decision.service_id,
         capability_id=decision.capability_id,
-        expires_at=assets.references.expires_at,
+        expires_at=(
+            automatic_grant_expiry(assets.references.expires_at, job.deadline_at)
+            if automatic
+            else assets.references.expires_at
+        ),
         support_request=support,
         visual_context=ReviewedVisualContext.from_reviewed_plan(
             replay,
@@ -1325,9 +1339,13 @@ def register_automatic_plan(
         or job.deadline_at <= evaluated_at
     ):
         raise OperatorReviewError("job is not at the automatic authorization state")
-    if store.placement_for_child(job_id) is not None or _lineage_record(composition, job_id):
-        # A placement child or a reviewed fork carries a person's attestation already.
+    if store.placement_for_child(job_id) is not None:
+        # A placement child carries a person's attestation already.
         raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
+    if _lineage_record(composition, job_id):
+        # A reviewed fork carries a person's reviewed plan; import is refused under an
+        # automatic profile, so this is the defence for a pre-existing fork.
+        raise AutomaticRefusal("G36", AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
     ordered = correction.candidate_policy.ordered_service_ids
     routes = automatic_route_bound(ordered, settings.execution.max_edit_rounds)
     cursor = job.candidate_index
@@ -1511,6 +1529,8 @@ def register_automatic_plan(
         service_ids=tuple(service_ids),
         capability_ids=tuple(capability_ids),
         scope_expires_at=min(expiries).astimezone(UTC).isoformat(),
+        protected_evidence=review_settings.automatic_protected_evidence,
+        config_sha256=config_sha256,
     )
 
 
@@ -1547,6 +1567,8 @@ def fork_reviewed_child(
         raise OperatorReviewError("fork review time must include a timezone")
     if packet.reviewed_at > evaluated_at:
         raise OperatorReviewError("fork review time is in the future")
+    if is_reserved_reviewer_id(packet.reviewer_id):
+        raise OperatorReviewError("the automatic reviewer namespace is reserved")
     if not (packet.fork_confirmed and packet.reviewed_plan_confirmed and packet.rights_confirmed):
         raise OperatorReviewError("operator has not confirmed the complete fork scope")
     resolved = composition.resolved
@@ -1557,6 +1579,10 @@ def fork_reviewed_child(
     planner = settings.requirement_planner
     if planner is None or not planner.enabled or correction is None:
         raise OperatorReviewError("current requirement planner is unavailable")
+    if correction.review.mode == "automatic":
+        # A person-reviewed child would freeze the automatic mode and rest at plan
+        # review, a human exit automatic mode never has (R-074); refused before any write.
+        raise OperatorReviewError(AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
     vision = settings.require_vision()
     store = composition.runtime.store
     if store.placement_for_parent(packet.parent_job_id) is not None:
@@ -2489,6 +2515,8 @@ def _fork_accepted_placement(
 
     if not isinstance(composition, CorrectionProductionComposition) or not reviewer_id:
         raise OperatorReviewError("placement requires an authenticated operator identity")
+    if is_reserved_reviewer_id(reviewer_id):
+        raise OperatorReviewError("the automatic reviewer namespace is reserved")
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise OperatorReviewError("placement evaluation time must include a timezone")
     store = composition.runtime.store
@@ -2503,6 +2531,11 @@ def _fork_accepted_placement(
             max_metadata_bytes=_proposal_metadata_limit(resolved),
         )
         validate_proposal_configuration(proposal, resolved)
+        parent_job = store.get_job(proposal.parent_job_id)
+        if parent_job is not None and parent_job.candidate_review_mode == "automatic":
+            # The child inherits the parent's frozen mode; a person-attested child of an
+            # automatic job would rest at a human exit.
+            raise ValueError(AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
         if proposal_sha256(proposal) != packet.proposal_sha256:
             raise ValueError("placement operator hash differs from stored proposal")
         publication = store.get_placement_publication(packet.proposal_id)
@@ -2750,6 +2783,8 @@ def record_placement_final_count(
 
     if not isinstance(composition, CorrectionProductionComposition) or not reviewer_id:
         raise OperatorReviewError("placement final count requires an operator identity")
+    if is_reserved_reviewer_id(reviewer_id):
+        raise OperatorReviewError("the automatic reviewer namespace is reserved")
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise OperatorReviewError("placement final count time must include a timezone")
     store = composition.runtime.store

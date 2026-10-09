@@ -19,6 +19,8 @@ from image_correction.automatic_review import (
     AUTOMATIC_ADD_PARENT_UNAVAILABLE,
     AUTOMATIC_AUTHORIZATION_REFUSED,
     AUTOMATIC_AUTHORIZER_UNAVAILABLE,
+    AUTOMATIC_NOT_ATTEMPTED,
+    AUTOMATIC_REVIEWED_FORK_UNAVAILABLE,
     AutomaticAuthorizationResult,
     AutomaticRefusal,
     settle_automatic_exit,
@@ -504,6 +506,11 @@ class DurableCorrectionRuntime:
             raise TypeError("reviewed fork bundle is invalid")
         if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
             raise TypeError("correction request has an unsupported schema")
+        if self._candidates.review_mode.value == "automatic":
+            # Refused before any durable write, for ordinary and placement forks alike: a
+            # child would freeze the automatic mode and rest at plan review, a human exit
+            # that automatic mode never has (R-074).
+            raise CorrectionRuntimeError(AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
         request_bytes = request.model_dump_json().encode("utf-8")
         self._require_persistable_json(
             request_bytes,
@@ -565,6 +572,16 @@ class DurableCorrectionRuntime:
                 or review_bundle.audit_plan_sha256 != proposal.plan_sha256
             ):
                 raise CorrectionRuntimeError("placement fork has no exact reserved child")
+            if job.candidate_review_mode == "automatic":
+                # The child froze the automatic mode: a person-attested plan would rest at
+                # a human exit. It ends failed with a gate-specific reason, never queued.
+                self._store.transition(
+                    job.job_id,
+                    CorrectionJobState.FAILED,
+                    expected_etag=job.etag,
+                    reason_code=AUTOMATIC_REVIEWED_FORK_UNAVAILABLE,
+                )
+                raise CorrectionRuntimeError(AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
             self._store.add_artifact(
                 job.job_id,
                 CorrectionArtifactKind.REQUEST,
@@ -672,6 +689,14 @@ class DurableCorrectionRuntime:
             raise CorrectionRuntimeError("reviewed fork child is not queued")
         if job.deadline_expired:
             raise CorrectionRuntimeError("reviewed fork child deadline has expired")
+        if job.candidate_review_mode == "automatic":
+            self._store.transition(
+                job_id,
+                CorrectionJobState.FAILED,
+                expected_etag=job.etag,
+                reason_code=AUTOMATIC_REVIEWED_FORK_UNAVAILABLE,
+            )
+            raise CorrectionRuntimeError(AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
         if self._fork_evidence(job_id):
             raise CorrectionRuntimeError("reviewed fork child already has planning evidence")
         try:
@@ -1346,6 +1371,15 @@ class DurableCorrectionRuntime:
             CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
         }:
             return job
+        if job.cancel_requested or job.deadline_expired:
+            # A stop that arrived before the mint wins: nothing is minted for a stopped job.
+            return settle_automatic_exit(
+                self._store,
+                job_id,
+                gate_id="G36",
+                reason_code=AUTOMATIC_NOT_ATTEMPTED,
+                expected_etag=job.etag,
+            )
         if self._automatic_authorizer is None:
             return settle_automatic_exit(
                 self._store,
@@ -1374,6 +1408,16 @@ class DurableCorrectionRuntime:
         current = self._store.get_job(job_id)
         if current is None or current.state.is_terminal:
             return job if current is None else current
+        if current.cancel_requested or current.deadline_expired:
+            # A stop that arrived during the mint: the unused grant is bounded by the job
+            # deadline and no candidate is queued.
+            return settle_automatic_exit(
+                self._store,
+                job_id,
+                gate_id="G36",
+                reason_code=AUTOMATIC_NOT_ATTEMPTED,
+                expected_etag=current.etag,
+            )
         try:
             return self.authorize_registered_candidates(
                 job_id,

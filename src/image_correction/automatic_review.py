@@ -23,14 +23,17 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
 
 from image_correction.correction_jobs import (
     CandidateAttemptRecord,
     CorrectionArtifactKind,
+    CorrectionJobConflictError,
     CorrectionJobState,
     CorrectionJobStore,
     CorrectionJobStoreError,
@@ -43,6 +46,9 @@ _LOGGER = logging.getLogger(__name__)
 # Protocol-bound: the actor identity recorded on every automatically minted authorization
 # and disposition. The human operator path refuses this value, so a person cannot use it.
 AUTOMATIC_REVIEWER_ID: Final = "automatic-mode"
+# Protocol-bound: no human reviewer or authorization id may start with this, so a person
+# can never mimic an automatically minted grant (authorization ids are ``auto-<digest>``).
+AUTOMATIC_REVIEWER_PREFIX: Final = "auto-"
 AUTOMATIC_DISPOSITION_SCHEMA: Final = "correction-automatic-disposition-v1"
 AUTOMATIC_DISPOSITION_MEDIA_TYPE: Final = (
     "application/vnd.image-correction.automatic-disposition+json;version=1"
@@ -64,6 +70,14 @@ AUTOMATIC_RELATION_UNAVAILABLE = "automatic_relation_approval_unavailable"
 GLOBAL_STRUCTURE_CHECK_UNQUALIFIED = "global_structure_check_unqualified"
 MANDATORY_REQUIREMENT_VIOLATED = "mandatory_requirement_violated"
 PRESERVATION_CHECK_FAILED = "preservation_check_failed"
+AUTOMATIC_NOT_ATTEMPTED = "automatic_authorization_not_attempted"
+AUTOMATIC_REVIEWED_FORK_UNAVAILABLE = "automatic_reviewed_fork_unavailable"
+CANDIDATE_NOT_DELIVERABLE = "candidate_not_deliverable"
+# Protocol-bound: the human path's own stop codes, reused so every mode reports them alike.
+CANCELLATION_ACKNOWLEDGED = "cancellation_acknowledged"
+JOB_DEADLINE_EXCEEDED = "job_deadline_exceeded"
+# Safety-bound: ETag-race re-reads of one settlement before the conflict is surfaced.
+_MAX_SETTLE_ATTEMPTS: Final = 3
 
 # Safety-bound: a stored report larger than this cannot be ranked (it is excluded).
 _MAX_REPORT_BYTES: Final = 8 * 1024 * 1024
@@ -162,12 +176,18 @@ class AutomaticAuthorizationResult:
     service_ids: tuple[str, ...]
     capability_ids: tuple[str, ...]
     scope_expires_at: str
+    # R-192: the deployment owner's protected-evidence declaration and the config hash it
+    # was read from travel with every grant, so the evidence shows what was attested.
+    protected_evidence: str
+    config_sha256: str
 
     def __post_init__(self) -> None:
         if (
             not self.authorization_ids
             or len(self.authorization_ids) != len(self.service_ids)
             or len(self.authorization_ids) != len(self.capability_ids)
+            or not self.protected_evidence
+            or not self.config_sha256
         ):
             raise ValueError("automatic authorization result is inconsistent")
 
@@ -176,6 +196,8 @@ class AutomaticAuthorizationResult:
             "schema": AUTOMATIC_AUTHORIZATION_SCHEMA,
             "authorized_by": AUTOMATIC_REVIEWER_ID,
             "scope_expires_at": self.scope_expires_at,
+            "protected_evidence": self.protected_evidence,
+            "config_sha256": self.config_sha256,
             "routes": [
                 {"authorization_id": a, "service_id": s, "capability_id": c}
                 for a, s, c in zip(
@@ -183,6 +205,26 @@ class AutomaticAuthorizationResult:
                 )
             ],
         }
+
+
+def automatic_grant_expiry(destination_expiry: datetime | None, deadline_at: datetime) -> datetime:
+    """The stored expiry of an automatic grant: destination rights or the job deadline,
+    whichever ends first (R-189). Registration and re-validation share this one rule."""
+
+    if destination_expiry is None:
+        return deadline_at
+    return min(destination_expiry, deadline_at)
+
+
+def is_reserved_reviewer_id(value: str) -> bool:
+    """Whether a human-supplied identity collides with the automatic namespace.
+
+    Compared after Unicode compatibility folding and case folding, so a width-, case- or
+    whitespace-variant spelling is reserved too (fail closed).
+    """
+
+    folded = unicodedata.normalize("NFKC", value).strip().casefold()
+    return folded == AUTOMATIC_REVIEWER_ID or folded.startswith(AUTOMATIC_REVIEWER_PREFIX)
 
 
 # Protocol-bound: the durable store's reason-code grammar.
@@ -199,7 +241,12 @@ def _reason(value: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class CandidateRanking:
-    """The inputs that ordered one retained candidate (PM rule 4, decision 195)."""
+    """The inputs that ordered one retained candidate (PM rule 4, decision 195).
+
+    ``requirements_*`` count every applicable check for the record; ``mandatory_*`` count
+    only the checks the frozen registries mark mandatory, and they alone rank and define
+    the defect reasons. A failed optional preservation goal is recorded, never a defect.
+    """
 
     ordinal: int
     service_id: str
@@ -208,7 +255,12 @@ class CandidateRanking:
     requirements_satisfied: int
     requirements_violated: int
     requirements_unverifiable: int
+    mandatory_total: int
+    mandatory_satisfied: int
+    mandatory_violated: int
+    mandatory_unverifiable: int
     preservation_failed: int
+    mandatory_preservation_failed: int
     preservation_unverifiable: int
     outside_support_change_ratio: float | None
     candidate_sha256: str | None
@@ -220,9 +272,10 @@ class CandidateRanking:
 
     @property
     def satisfied_fraction(self) -> float:
-        if self.requirements_total == 0:
+        """The share of mandatory checks satisfied; zero when none is mandatory."""
+        if self.mandatory_total == 0:
             return 0.0
-        return self.requirements_satisfied / self.requirements_total
+        return self.mandatory_satisfied / self.mandatory_total
 
     @property
     def sort_key(self) -> tuple[int, float, float, int]:
@@ -233,14 +286,14 @@ class CandidateRanking:
             if self.outside_support_change_ratio is None
             else self.outside_support_change_ratio
         )
-        return (-self.requirements_satisfied, -self.satisfied_fraction, drift, self.ordinal)
+        return (-self.mandatory_satisfied, -self.satisfied_fraction, drift, self.ordinal)
 
     @property
     def defect_reasons(self) -> tuple[str, ...]:
         reasons: list[str] = []
-        if self.requirements_violated:
+        if self.mandatory_violated:
             reasons.append(MANDATORY_REQUIREMENT_VIOLATED)
-        if self.preservation_failed:
+        if self.mandatory_preservation_failed:
             reasons.append(PRESERVATION_CHECK_FAILED)
         return tuple(reasons)
 
@@ -253,8 +306,13 @@ class CandidateRanking:
             "requirements_satisfied": self.requirements_satisfied,
             "requirements_violated": self.requirements_violated,
             "requirements_unverifiable": self.requirements_unverifiable,
+            "mandatory_total": self.mandatory_total,
+            "mandatory_satisfied": self.mandatory_satisfied,
+            "mandatory_violated": self.mandatory_violated,
+            "mandatory_unverifiable": self.mandatory_unverifiable,
             "satisfied_fraction": self.satisfied_fraction,
             "preservation_failed": self.preservation_failed,
+            "mandatory_preservation_failed": self.mandatory_preservation_failed,
             "preservation_unverifiable": self.preservation_unverifiable,
             "outside_support_change_ratio": self.outside_support_change_ratio,
             "candidate_sha256": self.candidate_sha256,
@@ -313,6 +371,54 @@ def _delivered_hash(summary: dict[str, Any]) -> str | None:
     return digest if isinstance(digest, str) else None
 
 
+def _frozen_flags(
+    summary: dict[str, Any],
+    checks: list[dict[str, Any]],
+    preservation: list[dict[str, Any]],
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Mandatory requirement ids, mandatory preservation ids and applicable requirement ids.
+
+    The flags are the frozen registries the attempt was gated against, stored in the
+    hash-bound report. A report without them, or whose checks do not cover exactly those
+    registries, cannot be ranked (it is excluded, never guessed).
+    """
+    from image_correction.verification_contracts import VerificationValidationContext
+
+    raw = summary.get("frozen_registries")
+    if not isinstance(raw, dict):
+        raise AutomaticReviewError("candidate report lacks its frozen registries")
+    try:
+        registries = VerificationValidationContext.model_validate(raw)
+    except (ValueError, TypeError) as error:
+        raise AutomaticReviewError("candidate report frozen registries are invalid") from error
+    requirement_ids = [str(item.get("requirement_id")) for item in checks]
+    preservation_ids = [str(item.get("preservation_id")) for item in preservation]
+    if (
+        len(requirement_ids) != len(set(requirement_ids))
+        or len(preservation_ids) != len(set(preservation_ids))
+        or set(requirement_ids) != {item.requirement_id for item in registries.requirements}
+        or set(preservation_ids) != {item.preservation_id for item in registries.preservation_goals}
+    ):
+        raise AutomaticReviewError("candidate checks do not cover the frozen registries")
+    applicable = frozenset(
+        item.requirement_id for item in registries.requirements if item.applicable
+    )
+    if any(
+        (item.get("status") == "not_applicable") == (str(item.get("requirement_id")) in applicable)
+        for item in checks
+    ):
+        raise AutomaticReviewError("candidate check applicability differs from the registry")
+    return (
+        frozenset(
+            item.requirement_id
+            for item in registries.requirements
+            if item.mandatory and item.applicable
+        ),
+        frozenset(item.preservation_id for item in registries.preservation_goals if item.mandatory),
+        applicable,
+    )
+
+
 def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> CandidateRanking:
     """Derive ranking inputs from the hash-bound stored report; raises on any mismatch."""
     report = store.read_artifact(record.result_artifact_id)
@@ -330,9 +436,15 @@ def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> C
     visual = _as_dict(summary.get("visual_report"))
     payload = _as_dict(visual.get("payload"))
     checks = [item for item in payload.get("checks", ()) if isinstance(item, dict)]
-    applicable = [item for item in checks if item.get("status") != "not_applicable"]
     preservation = [
         item for item in payload.get("preservation_checks", ()) if isinstance(item, dict)
+    ]
+    mandatory_requirements, mandatory_preservation, applicable_ids = _frozen_flags(
+        summary, checks, preservation
+    )
+    applicable = [item for item in checks if item.get("requirement_id") in applicable_ids]
+    mandatory_checks = [
+        item for item in applicable if item.get("requirement_id") in mandatory_requirements
     ]
     technical = _as_dict(summary.get("technical_report"))
     metrics = _as_dict(technical.get("pixel_metrics"))
@@ -354,7 +466,16 @@ def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> C
         requirements_satisfied=sum(item.get("status") == "satisfied" for item in applicable),
         requirements_violated=len(violated),
         requirements_unverifiable=sum(item.get("status") == "unverifiable" for item in applicable),
+        mandatory_total=len(mandatory_checks),
+        mandatory_satisfied=sum(item.get("status") == "satisfied" for item in mandatory_checks),
+        mandatory_violated=len(_ids(mandatory_checks, "violated")),
+        mandatory_unverifiable=sum(
+            item.get("status") == "unverifiable" for item in mandatory_checks
+        ),
         preservation_failed=len(failed_preservation),
+        mandatory_preservation_failed=len(
+            [item for item in failed_preservation if item in mandatory_preservation]
+        ),
         preservation_unverifiable=sum(
             item.get("status") == "unverifiable" for item in preservation
         ),
@@ -478,20 +599,76 @@ def settle_automatic_exit(
     extra_reasons: tuple[str, ...] = (),
     integrity_check: Callable[[CandidateAttemptRecord], bool] | None = None,
     exclude_ordinals: frozenset[int] = frozenset(),
+    expected_etag: str | None = None,
 ) -> DurableCorrectionJob:
-    """Settle one former human exit of an automatic job into exactly one allowed state."""
+    """Settle one former human exit of an automatic job into exactly one allowed state.
+
+    A cancellation request wins over every gate (CANCELLED); an expired deadline ends a
+    job that has no deliverable candidate as TIMED_OUT. ``expected_etag`` keeps the human
+    path's guard: a caller that decided on a snapshot gets a conflict, never an overwrite
+    of a concurrent change. Without it the job is re-read and re-decided a bounded number
+    of times when a concurrent write wins the race.
+    """
     gate = AUTOMATIC_GATES.get(gate_id)
     if gate is None or gate.outcome is GateOutcome.PROCEED:
         raise AutomaticReviewError("automatic gate cannot settle a job")
-    current = store.get_job(job_id)
-    if current is None:
-        raise AutomaticReviewError("automatic job does not exist")
-    if current.candidate_review_mode != "automatic":
-        raise AutomaticReviewError("only an automatic job settles automatically")
-    if current.state.is_terminal:
-        return current
     reason_code = _reason(reason_code)
+    for attempt in range(_MAX_SETTLE_ATTEMPTS):
+        current = store.get_job(job_id)
+        if current is None:
+            raise AutomaticReviewError("automatic job does not exist")
+        if current.candidate_review_mode != "automatic":
+            raise AutomaticReviewError("only an automatic job settles automatically")
+        if current.state.is_terminal:
+            return current
+        if expected_etag is not None and current.etag != expected_etag:
+            raise CorrectionJobConflictError("automatic exit ETag is stale")
+        try:
+            return _settle_once(
+                store,
+                current,
+                gate,
+                reason_code=reason_code,
+                extra_reasons=extra_reasons,
+                integrity_check=integrity_check,
+                exclude_ordinals=exclude_ordinals,
+            )
+        except CorrectionJobConflictError:
+            if expected_etag is not None or attempt == _MAX_SETTLE_ATTEMPTS - 1:
+                raise
+    raise AutomaticReviewError("automatic settlement did not converge")
+
+
+def _settle_once(
+    store: CorrectionJobStore,
+    current: DurableCorrectionJob,
+    gate: AutomaticGate,
+    *,
+    reason_code: str,
+    extra_reasons: tuple[str, ...],
+    integrity_check: Callable[[CandidateAttemptRecord], bool] | None,
+    exclude_ordinals: frozenset[int],
+) -> DurableCorrectionJob:
+    job_id = current.job_id
     reasons = _unique((reason_code, *extra_reasons))
+    if current.cancel_requested:
+        cancelled = store.transition(
+            job_id,
+            CorrectionJobState.CANCELLED,
+            expected_etag=current.etag,
+            reason_code=CANCELLATION_ACKNOWLEDGED,
+        )
+        write_disposition(
+            store,
+            cancelled,
+            gate_id=gate.gate_id,
+            outcome="cancelled",
+            pool=None,
+            delivered=None,
+            reason_codes=_unique((CANCELLATION_ACKNOWLEDGED, *reasons)),
+            passed_automated_checks=False,
+        )
+        return cancelled
     pool: RankedPool | None = None
     best: CandidateRanking | None = None
     if gate.outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL:
@@ -499,32 +676,49 @@ def settle_automatic_exit(
             store, job_id, integrity_check=integrity_check, exclude_ordinals=exclude_ordinals
         )
         best = pool.best
+    settled: DurableCorrectionJob | None = None
+    outcome = "terminal"
     if best is not None:
+        try:
+            settled = store.transition(
+                job_id,
+                CorrectionJobState.COMPLETED_UNVERIFIED,
+                expected_etag=current.etag,
+                reason_code=reason_code,
+                candidate_index=best.ordinal,
+            )
+        except CorrectionJobConflictError:
+            fresh = store.get_job(job_id)
+            if fresh is None or fresh.etag != current.etag:
+                raise
+            # The store refused to deliver this candidate (no reviewable candidate at the
+            # cursor, or a placement child without its proof): the rule-3 terminal state.
+            best = None
+            reasons = _unique((*reasons, CANDIDATE_NOT_DELIVERABLE))
+        else:
+            # The unverifiable defects travel with the candidate, never as a pass.
+            reasons = _unique((*reasons, *best.defect_reasons))
+            outcome = "completed_unverified"
+    if settled is None:
+        expired = gate.outcome is not GateOutcome.HARD_REFUSAL and current.deadline_expired
         settled = store.transition(
             job_id,
-            CorrectionJobState.COMPLETED_UNVERIFIED,
+            CorrectionJobState.TIMED_OUT if expired else CorrectionJobState.FAILED,
             expected_etag=current.etag,
-            reason_code=reason_code,
-            candidate_index=best.ordinal,
+            reason_code=JOB_DEADLINE_EXCEEDED if expired else reason_code,
         )
-        # The unverifiable defects travel with the candidate, never as a pass.
-        reasons = _unique((*reasons, *best.defect_reasons))
-        outcome = "completed_unverified"
-    else:
-        settled = store.transition(
-            job_id,
-            CorrectionJobState.FAILED,
-            expected_etag=current.etag,
-            reason_code=reason_code,
-        )
-        outcome = "hard_refusal" if gate.outcome is GateOutcome.HARD_REFUSAL else "terminal"
+        if expired:
+            reasons = _unique((JOB_DEADLINE_EXCEEDED, *reasons))
+            outcome = "timed_out"
+        elif gate.outcome is GateOutcome.HARD_REFUSAL:
+            outcome = "hard_refusal"
     if settled.state is CorrectionJobState.FAILED and outcome == "completed_unverified":
         # The store converted the transition (revoked automatic-reference authority).
         outcome, best = "terminal", None
     write_disposition(
         store,
         settled,
-        gate_id=gate_id,
+        gate_id=gate.gate_id,
         outcome=outcome,
         pool=pool,
         delivered=best if settled.state is CorrectionJobState.COMPLETED_UNVERIFIED else None,
@@ -567,15 +761,21 @@ __all__ = [
     "AUTOMATIC_DISPOSITION_MEDIA_TYPE",
     "AUTOMATIC_DISPOSITION_SCHEMA",
     "AUTOMATIC_GATES",
+    "AUTOMATIC_NOT_ATTEMPTED",
     "AUTOMATIC_PLACEMENT_UNAVAILABLE",
     "AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE",
     "AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED",
     "AUTOMATIC_RELATION_UNAVAILABLE",
+    "AUTOMATIC_REVIEWED_FORK_UNAVAILABLE",
     "AUTOMATIC_REVIEWER_ID",
+    "AUTOMATIC_REVIEWER_PREFIX",
     "AUTOMATIC_SAM_NO_CANDIDATES",
     "AUTOMATIC_SAM_REVIEW_REQUIRED",
     "AUTOMATIC_SAM_SELECTION_AMBIGUOUS",
+    "CANCELLATION_ACKNOWLEDGED",
+    "CANDIDATE_NOT_DELIVERABLE",
     "GLOBAL_STRUCTURE_CHECK_UNQUALIFIED",
+    "JOB_DEADLINE_EXCEEDED",
     "MANDATORY_REQUIREMENT_VIOLATED",
     "PRESERVATION_CHECK_FAILED",
     "AutomaticAuthorizationResult",
@@ -585,6 +785,8 @@ __all__ = [
     "CandidateRanking",
     "GateOutcome",
     "RankedPool",
+    "automatic_grant_expiry",
+    "is_reserved_reviewer_id",
     "rank_candidates",
     "read_ranking",
     "record_automatic_pass",

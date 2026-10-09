@@ -48,6 +48,7 @@ from image_correction.auto_reference_access import (
     dispatch_scope,
 )
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
+from image_correction.automatic_review import automatic_grant_expiry
 from image_correction.config import (
     CorrectionReferenceSettings,
     ResolvedRuntimeSettings,
@@ -1214,16 +1215,21 @@ class ReviewedExecutionRegistry:
         _validate_sha256(authorization.config_sha256, "authorization config_sha256")
         if authorization.config_sha256 != self._config_sha256:
             raise ReviewedAuthorizationError("authorization config hash is stale")
-        if authorization.expires_at != destination_references.expires_at:
+        job = self._store.get_job(authorization.job_id)
+        if job is None:
+            raise ReviewedAuthorizationError("authorization job does not exist")
+        expected_expiry = destination_references.expires_at
+        if job.candidate_review_mode == "automatic":
+            # R3-AUTO-MODE (D-A1): an automatic grant is bounded by the job deadline as
+            # well as by destination rights; the stored record carries the earlier of both.
+            expected_expiry = automatic_grant_expiry(expected_expiry, job.deadline_at)
+        if authorization.expires_at != expected_expiry:
             raise ReviewedAuthorizationError("authorization destination expiry changed")
         if authorization.expires_at is not None:
             if authorization.expires_at.tzinfo is None:
                 raise ReviewedAuthorizationError("authorization expiry lacks a timezone")
             if self._now() >= authorization.expires_at:
                 raise ReviewedAuthorizationError("authorization destination rights have expired")
-        job = self._store.get_job(authorization.job_id)
-        if job is None:
-            raise ReviewedAuthorizationError("authorization job does not exist")
         if (
             job.actor_id != authorization.actor_id
             or job.request_sha256 != authorization.request_sha256

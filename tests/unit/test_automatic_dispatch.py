@@ -97,6 +97,8 @@ def automatic_runtime(
                 service_ids=("sdxl",),
                 capability_ids=("sdxl-capability",),
                 scope_expires_at=record.expires_at.isoformat(),
+                protected_evidence="deployment_attests_no_masks",
+                config_sha256=record.config_sha256,
             )
 
         authorizer = mint

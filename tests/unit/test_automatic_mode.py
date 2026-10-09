@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -68,7 +69,12 @@ def _report(
     scope: str = "model",
     same_model: bool = True,
     candidate_sha: str = "d" * 64,
+    optional: tuple[str, ...] = (),
+    optional_preservation: tuple[str, ...] = (),
+    registries: bool = True,
 ) -> dict[str, Any]:
+    """A stored attempt summary; ``optional`` ids are frozen as non-mandatory."""
+
     statuses = (
         ["satisfied"] * satisfied
         + ["violated"] * violated
@@ -83,9 +89,27 @@ def _report(
         {"preservation_id": f"p{index}", "status": "failed", "evidence": "e"}
         for index in range(preservation_failed)
     ]
+    frozen = {
+        "requirements": [
+            {
+                "requirement_id": item["requirement_id"],
+                "mandatory": item["requirement_id"] not in optional,
+                "applicable": item["status"] != "not_applicable",
+            }
+            for item in checks
+        ],
+        "preservation_goals": [
+            {
+                "preservation_id": item["preservation_id"],
+                "mandatory": item["preservation_id"] not in optional_preservation,
+            }
+            for item in preservation
+        ],
+    }
     return {
         "job_id": job_id,
         "candidate": {"sha256": candidate_sha},
+        **({"frozen_registries": frozen} if registries else {}),
         "technical_report": {"pixel_metrics": {"outside_support_change_ratio": drift}},
         "visual_report": {
             "payload": {"checks": checks, "preservation_checks": preservation},
@@ -104,9 +128,13 @@ def add_candidate(
     evaluation_only: bool = False,
     service_id: str = "sdxl",
     tamper: bool = False,
+    mutate: Callable[[dict[str, Any]], None] | None = None,
     **report: Any,
 ) -> CandidateAttemptRecord:
-    data = json.dumps(_report(job_id, **report)).encode()
+    summary = _report(job_id, **report)
+    if mutate is not None:
+        mutate(summary)
+    data = json.dumps(summary).encode()
     artifact, _ = store.add_artifact(
         job_id, CorrectionArtifactKind.FINAL_REPORT, "application/json", data
     )
@@ -256,6 +284,7 @@ def test_automatic_job_has_direct_unverified_edges_that_others_lack(project_tmp)
     store = job_store(project_tmp)
     automatic = queue_candidate(store, "job-edge", "sdxl", candidate_review_mode="automatic")
     legacy = queue_candidate(store, "job-legacy", "sdxl")
+    add_candidate(store, automatic.job_id, 0)
     settled = store.transition(
         automatic.job_id,
         CorrectionJobState.COMPLETED_UNVERIFIED,
@@ -613,9 +642,13 @@ def test_authorization_scope_result_is_consistent_and_names_the_automatic_actor(
         service_ids=("sdxl", "flux"),
         capability_ids=("sdxl-capability", "flux-capability"),
         scope_expires_at="2026-10-09T00:00:00+00:00",
+        protected_evidence="deployment_attests_no_masks",
+        config_sha256="a" * 64,
     )
     scope = result.scope()
     assert scope["authorized_by"] == "automatic-mode"
+    assert scope["protected_evidence"] == "deployment_attests_no_masks"
+    assert scope["config_sha256"] == "a" * 64
     assert [item["service_id"] for item in scope["routes"]] == ["sdxl", "flux"]  # type: ignore[index]
     with pytest.raises(ValueError, match="inconsistent"):
         AutomaticAuthorizationResult(
@@ -623,9 +656,13 @@ def test_authorization_scope_result_is_consistent_and_names_the_automatic_actor(
             service_ids=("sdxl", "flux"),
             capability_ids=("c",),
             scope_expires_at="x",
+            protected_evidence="deployment_attests_no_masks",
+            config_sha256="a" * 64,
         )
     with pytest.raises(ValueError, match="inconsistent"):
-        AutomaticAuthorizationResult((), (), (), "x")
+        AutomaticAuthorizationResult((), (), (), "x", "deployment_attests_no_masks", "a" * 64)
+    with pytest.raises(ValueError, match="inconsistent"):
+        AutomaticAuthorizationResult(("auto-1",), ("s",), ("c",), "x", "", "a" * 64)
 
 
 def test_wp8_outcome_review_collapse_documented() -> None:
