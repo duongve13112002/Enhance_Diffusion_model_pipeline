@@ -23,7 +23,15 @@ Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section
 - **Effort and skills:** the lowest effort that can credibly meet the gate, raised when evidence shows the need. On Claude Code each delegated task uses a checked-in `.claude/agents/*.md` definition whose frontmatter fixes an exact `model` ID, the `effort` and the `skills`; add a new definition rather than reuse one with a different effort. Preload `config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every delegated task, review skills for QA.
 - Attempts already spent count toward the matching tier. Historical records keep the model names that actually ran (for example GPT-6 Sol, `gpt-6-sol`); earlier GPT-5.6 and GPT-6 Luna evaluation artifacts are not relabelled. Model or effort preference never replaces economical delegation, decomposition, verification or review.
 
-## Claude+Gemini mode (decision 209, 2026-10-09; the default once the running Codex jobs finish)
+## Sonnet-first mode (decision 213, 2026-10-09; current default)
+
+Refines decision 209. **Why:** Sonnet and Haiku cost less quota, so more agents can run at once; Opus is kept for escalation. The PM makes Sonnet reliable by front-loading the hazards.
+- **Slots:** at most 4 Sonnet agents plus short Haiku helpers, and 1 Gemini job (test slots unchanged: 4, or 2 during GPU jobs). Opus agents already running finish and count toward the 4.
+- **Implementation:** Sonnet 5.5 first for every task, high-risk included, at most 2 attempts; escalate to Opus 5.5 earlier on a P0/P1 finding or when the same bug class recurs in attempt 2. Tier 4 Fable unchanged.
+- **Hazard pipeline per task:** (1) a Haiku scout writes a facts-only hazard map (callers, evidence-hashed files and digest scopes, affected tests and profiles, prior review findings and lessons for the touched modules; no judgments) from `.tmp/pm-scripts/haiku-scout-template.md`; (2) the PM writes the brief with a "Hazards" section built from the map and the Gemini pre-mortem, and keeps each task to one bug class or feature slice; (3) Sonnet implements and self-checks; (4) a Haiku checker runs the mechanical checklist `.tmp/pm-scripts/haiku-checker-template.md` (audit rows, literal classes, footer rules, cleanup, line endings). The Haiku checker is not a reviewer (decision 171).
+- **Reviews:** high-risk work gets a fresh `sonnet-qa-high` plus Gemini; Opus 5.5 (`opus-qa-high`) only when the two disagree on a P0-P2, when a P0/P1 is found, and once on the R3 batch merge candidate. Ordinary work gets one fresh reviewer (Gemini, or `sonnet-qa-high`). Delta-only re-reviews unchanged.
+
+## Claude+Gemini mode (decision 209; refined by decision 213, 2026-10-09; the default once the running Codex jobs finish)
 
 The user's Codex subscription ends after the jobs running on 2026-10-09; no new Codex task starts. Supersedes Claude-minimal mode as the default.
 - **Slots:** at most 2 Claude agents and 1 Gemini job at a time (test slots unchanged).
