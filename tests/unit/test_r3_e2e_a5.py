@@ -178,8 +178,12 @@ def test_nc_nd_next_to_own_claim_any_ascii_separator(code: str, template: str) -
     assert admitted == []
 
 
+# a7: Me, Co and Cn added (the explore profile missed the a6 escapes because they were absent).
 SEPARATOR_CHARS = st.characters(
-    categories=("Pd", "Ps", "Pe", "Pi", "Pf", "Po", "Pc", "Sm", "Sc", "Sk", "So", "Zs", "Cf", "Mn")
+    categories=(
+        *("Pd", "Ps", "Pe", "Pi", "Pf", "Po", "Pc", "Sm", "Sc", "Sk", "So", "Zs", "Cf", "Mn"),
+        *("Me", "Co", "Cn"),
+    )
 )
 
 
@@ -290,8 +294,9 @@ SIBLING_FORMS = [
 ]
 
 
-# These two spell CC0 itself (lookalike letters, U+33C4 SQUARE CC): own mentions of CC0 only.
-CC0_SPELLINGS = {CYRILLIC_ES * 2 + "0", chr(0x33C4) + " zero"}
+# This spells CC0 itself (lookalike letters): an own mention of CC0 only. U+33C4 SQUARE CC was
+# admitted on CC0 by a6; as a So character it is refused everywhere since a7.
+CC0_SPELLINGS = {CYRILLIC_ES * 2 + "0"}
 
 
 @pytest.mark.parametrize("text", SIBLING_FORMS)
@@ -414,6 +419,16 @@ FAMILY_FORMS = [
     *SYMBOL_FORMS,
     *LOOKALIKE_FORMS,
     "photoCC0",
+    # a7: enclosing marks and overlays on sign bases, enclosed-letter spellings, bracket forms.
+    *(base + chr(mark) for base in ("C", "$", "=", "0") for mark in (0x20DD, 0x20E0, 0x0338)),
+    chr(0x1F15D) + chr(0x1F153),
+    chr(0x1F1F3) + chr(0x1F1E9),
+    chr(0x24C3) + chr(0x24B9),
+    "(" + chr(0x2184) + ")",
+    "(" + chr(0x0254) + ")",
+    chr(0x2768) + "c" + chr(0x2769),
+    "( c )",
+    chr(0xAE),
 ]
 
 
@@ -655,11 +670,7 @@ def test_licence_symbol_refuses_before_fetch(tmp_path: Any, cp: int) -> None:
 @pytest.mark.parametrize(("cp", "name"), sorted(LICENCE_SYMBOLS.items()))
 def test_licence_symbol_names_are_ucd_names(cp: int, name: str) -> None:
     assert unicodedata.name(chr(cp)) == name
-    assert chr(cp) in "".join(map(chr, c.LICENCE_SYMBOL_POINTS))
-
-
-def test_runtime_symbol_set_equals_the_pinned_set() -> None:
-    assert set(c.LICENCE_SYMBOL_POINTS) == set(LICENCE_SYMBOLS)
+    assert c.is_licence_sign(chr(cp))
 
 
 # UCD sweep (class: licence and copyright symbols). Re-run on the interpreter's own Unicode
@@ -703,13 +714,12 @@ def test_no_codepoint_normalises_into_a_licence_symbol() -> None:
     assert leaks == []
 
 
-def test_parenthesized_c_keeps_its_copyright_form() -> None:
-    assert c.fold(chr(0x249E)) == "(c)" and c.fold(chr(0x1F112)) == "(c)"
-    assert view_refused(chr(0x249E)) and view_refused(chr(0x1F112))
+def test_parenthesized_letters_are_all_licence_signs() -> None:
+    # a7: parenthesized letters are So characters, so every one is a copyright sign.
     for base in (0x249C, 0x1F110):
         for offset in range(26):
-            if offset != 2:
-                assert c.fold(chr(base + offset)) == chr(ord("a") + offset)
+            assert c.fold(chr(base + offset)) == c.SIGN_MARK
+            assert view_refused(chr(base + offset))
 
 
 # a6 N-A: the confusable map against the UCD names and the Unicode security data.

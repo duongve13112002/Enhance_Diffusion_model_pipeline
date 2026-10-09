@@ -131,8 +131,11 @@ MAX_DECODE_ROUNDS = 4
 # are the UCD names "LATIN LETTER SMALL CAPITAL <letter>" (UCD 15.0.0 as shipped with CPython
 # 3.12.10); Cherokee, Lisu and the remaining Latin lookalikes are the Latin-letter targets of
 # Unicode security data confusables.txt, Version 18.0.0, dated 2026-08-06 (a pre-release
-# header; accessed 2026-10-09 through WebFetch, which returns summaries; every entry is
-# re-checked against its UCD name in test_confusable_map_matches_ucd_names). Cherokee keys
+# header; accessed 2026-10-09 through WebFetch, which returns summaries). The test
+# test_confusable_map_matches_ucd_names derives the 25 small capitals from their exact UCD
+# names and, for every other key, checks only that it is a letter (Cherokee and Lisu keys: the
+# script prefix of the UCD name) mapped to one ASCII character; the Latin target of the other
+# entries rests on the summarised listing. Cherokee keys
 # are the capital forms because casefold() maps Cherokee small letters to them. Not a complete
 # confusables table: entries whose target is not a Latin letter, digits other than U+13CE, and
 # any entry the summaries did not show are residuals (recorded in the a6 task file).
@@ -280,54 +283,66 @@ CONFUSABLES = str.maketrans(
 )
 
 
-# Safety-bound: symbols that state or negate a copyright or licence without any letter, plus
-# letters-in-a-shape that fold() would turn into a plain "c" and so erase. Each becomes a
-# copyright sign before normalisation, and refuse_foreign_claims refuses that sign in the
-# remainder. Sweep of UCD 15.0.0 (CPython 3.12.10 unicodedata; names below) for the names
-# CREATIVE COMMONS, COPYLEFT, COPYRIGHT, CIRCLED/SQUARED LATIN LETTER C and for single code
-# points whose NFKC form is "c" or "cc" and whose category is a symbol; plus the cross
-# references under U+00A9 in NamesList 18.0.0 (U+2117, U+1F12F, U+1F1AD, U+24B8) and the
-# confusables.txt 18.0.0 lines U+24B8 -> U+00A9, U+24C5 -> U+2117. U+33C4 SQUARE CC is
-# deliberately absent: it folds to "cc", which the vocabulary already refuses, and it is a
-# legitimate spelling of CC0 itself.
-LICENCE_SYMBOL_POINTS = (
-    0x2117,  # SOUND RECORDING COPYRIGHT
-    0x229C,  # CIRCLED EQUALS (Creative Commons NoDerivatives)
-    0x24B8,  # CIRCLED LATIN CAPITAL LETTER C
-    0x24C5,  # CIRCLED LATIN CAPITAL LETTER P
-    0x24D2,  # CIRCLED LATIN SMALL LETTER C
-    0x1F10D,  # CIRCLED ZERO WITH SLASH (Creative Commons Zero)
-    0x1F10E,  # CIRCLED ANTICLOCKWISE ARROW (Creative Commons ShareAlike)
-    0x1F10F,  # CIRCLED DOLLAR SIGN WITH OVERLAID BACKSLASH (Creative Commons NonCommercial)
-    0x1F12B,  # CIRCLED ITALIC LATIN CAPITAL LETTER C
-    0x1F12F,  # COPYLEFT SYMBOL
-    0x1F132,  # SQUARED LATIN CAPITAL LETTER C
-    0x1F152,  # NEGATIVE CIRCLED LATIN CAPITAL LETTER C
-    0x1F16D,  # CIRCLED CC
-    0x1F16E,  # CIRCLED C WITH OVERLAID BACKSLASH (Creative Commons PublicDomain)
-    0x1F16F,  # CIRCLED HUMAN FIGURE (Creative Commons Attribution)
-    0x1F172,  # NEGATIVE SQUARED LATIN CAPITAL LETTER C
-    0x1F1AD,  # MASK WORK SYMBOL
-)
+# Admission invariant over Unicode categories, not over a list of code points (a7). Every
+# character of every text view is classified on the raw text, before any normalisation can drop or
+# rewrite it; a licence sign becomes a copyright sign, which refuse_foreign_claims refuses in the
+# remainder. A character is a licence sign when it is
+#   1. of general category Me (combining enclosing marks turn any base into a sign: a circled C,
+#      a prohibited dollar), Co (private use), Cn (unassigned in the interpreter's UCD: a later
+#      Unicode version may give it a sign) or Cs (unpaired surrogate);
+#   2. of category So, unless listed in NEUTRAL_SYMBOLS: this covers the Creative Commons and
+#      copyright symbols, circled, squared, parenthesized and regional-indicator letters and
+#      keycaps as a class;
+#   3. any character other than a number in the Enclosed Alphanumerics (U+2460-24FF) and Enclosed
+#      Alphanumeric Supplement (U+1F100-1F1FF) blocks, which NEUTRAL_SYMBOLS cannot override
+#      (enclosed letters spell element codes such as nc, nd, by and sa);
+#   4. a circled or squared mathematical operator (Sm; U+229C is the ND sign) or a combining
+#      overlay (Mn; a stroke or solidus turns "$" or "C" into a prohibition or reservation sign).
+# Safety-bound (R-185, 207b); over-refusal is accepted and recorded in the a7 task section.
+# Reviewed neutral So characters that real own-work metadata carries; each needs a UCD name and a
+# reason pinned in tests, and none may be a letter-like enclosed character (rule 3).
+NEUTRAL_SYMBOLS = {
+    0x00B0: "degree: temperatures, camera and GPS angles (25 C, 52 N)",
+    0x2116: "numero: Cyrillic and Romance numbering (No. 3)",
+}
+ENCLOSED_BLOCKS = ((0x2460, 0x24FF), (0x1F100, 0x1F1FF))
+ENCLOSURE_NAME = re.compile(r"\b(?:CIRCLED|SQUARED)\b")
+OVERLAY_NAME = re.compile(r"\bOVERLAY$")
 SIGN_MARK = chr(0xA9)  # COPYRIGHT_SIGN matches it
-# Parenthesized letters decompose to "(x)", whose bare letter is then a one-letter word; setting
-# the letter free lets glued runs such as "(n)(d)" reach the element-run rule. U+249E and
-# U+1F112 (parenthesized c) are left alone: their decomposition "(c)" is a copyright sign.
-PRE_FOLD = str.maketrans(
-    dict.fromkeys(LICENCE_SYMBOL_POINTS, f" {SIGN_MARK} ")
-    | {
-        base + offset: chr(ord("a") + offset)
-        for base in (0x249C, 0x1F110)
-        for offset in range(26)
-        if offset != 2
-    }
-)
+
+
+def is_licence_sign(ch: str) -> bool:
+    """The category invariant above for one character."""
+    category = unicodedata.category(ch)
+    if category in {"Me", "Co", "Cn", "Cs"}:
+        return True
+    if any(low <= ord(ch) <= high for low, high in ENCLOSED_BLOCKS):
+        return category != "No"
+    if category == "So":
+        return ord(ch) not in NEUTRAL_SYMBOLS
+    name = unicodedata.name(ch, "")
+    return bool(
+        (category == "Sm" and ENCLOSURE_NAME.search(name))
+        or (category == "Mn" and OVERLAY_NAME.search(name))
+    )
+
+
+class SignTable(dict[int, int | str]):
+    """str.translate table filled on demand: a licence sign becomes a spaced copyright sign."""
+
+    def __missing__(self, code_point: int) -> int | str:
+        value = f" {SIGN_MARK} " if is_licence_sign(chr(code_point)) else code_point
+        self[code_point] = value
+        return value
+
+
+SIGN_TABLE = SignTable()
 
 
 def fold(text: str, *, isolate_symbols: bool = False) -> str:
     """Compatibility-folded (NFKD/NFKC), without format characters (zero-width) or combining
-    marks, casefolded, confusable-skeletonised and whitespace-collapsed. Licence symbols become
-    a copyright sign first, before normalisation can turn them into a plain letter.
+    marks, casefolded, confusable-skeletonised and whitespace-collapsed. Licence signs become
+    a copyright sign first (is_licence_sign), before normalisation can erase or rewrite them.
 
     With ``isolate_symbols``, a punctuation, symbol or separator character whose compatibility
     form contains letters or digits (U+2103 becomes a degree sign and "c") is set apart by
@@ -335,7 +350,7 @@ def fold(text: str, *, isolate_symbols: bool = False) -> str:
     combining mark becomes a space, so none of them can glue two words together. Without it,
     they are dropped, so they cannot split one word apart. Callers check both foldings.
     """
-    text = text.translate(PRE_FOLD)
+    text = text.translate(SIGN_TABLE)
     if isolate_symbols:
         text = "".join(
             " "
@@ -491,7 +506,22 @@ LICENCE_WORD = re.compile(r"licen[cs]")
 LICENCE_VERSION = re.compile(
     rf"(?<![0-9])(?<![0-9]\.)(?:{'|'.join(map(re.escape, sorted(VERSIONS)))})(?![0-9])"
 )
-COPYRIGHT_SIGN = re.compile(r"\u00a9|\(c\)")
+
+
+# A copyright sign: the sign itself, or "c", the reversed c (U+2184, copyleft; casefold target of
+# U+2183) or the open o (U+0254; casefold target of U+0186) inside any Unicode opening and closing
+# bracket (Ps/Pi, Pe/Pf: ornament, fullwidth, small and spaced forms). Brackets all lie in planes
+# 0-1 (UCD 15.0.0); test_bracket_class_covers_the_ucd rescans the whole range.
+def bracket_class(categories: frozenset[str]) -> str:
+    return "".join(
+        re.escape(chr(cp)) for cp in range(0x20000) if unicodedata.category(chr(cp)) in categories
+    )
+
+
+OPENING = bracket_class(frozenset({"Ps", "Pi"}))
+CLOSING = bracket_class(frozenset({"Pe", "Pf"}))
+C_SHAPES = "c" + chr(0x2184) + chr(0x0254)
+COPYRIGHT_SIGN = re.compile(rf"{SIGN_MARK}|[{OPENING}]\s*[{C_SHAPES}]\s*[{CLOSING}]")
 
 
 def refuse_foreign_claims(view: str, code: str) -> str:

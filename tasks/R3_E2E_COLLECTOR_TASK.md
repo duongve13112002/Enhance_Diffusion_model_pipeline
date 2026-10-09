@@ -998,7 +998,7 @@ Cleanup: removed 6,962 owned scratch files, 228,358,746 bytes (copied tree, base
 |---|---|---|---|
 | Which code points are licence or copyright symbols (F-A sweep) | UCD names and categories from CPython 3.12.10 `unicodedata` (Unicode 15.0.0), scan of all 0x110000 code points in `.tmp/a6/sweep.py`, `sweep2.py` | Names with COPYRIGHT/COPYLEFT: U+00A9, U+2117, U+1F12F. Creative Commons symbols (names carry no "CREATIVE COMMONS"): U+1F10D, 1F10E, 1F10F, 1F16D, 1F16E, 1F16F, U+229C. Circled/squared C that NFKC-folds to `c`: U+24B8, U+24D2, U+1F12B, U+1F132 (and U+1F152, U+1F172 by name). U+1F112 and U+249E decompose to `(c)`. U+33C4 folds to `cc` | UCD data (local, version 15.0.0) |
 | Anything added after 15.0.0 | WebFetch of `www.unicode.org/versions/Unicode16.0.0/`, `Unicode17.0.0/`, `Unicode18.0.0/` (page summaries) and `Public/UCD/latest/ucd/NamesList.txt` (header NamesList-18.0.0, first 100,000 of 2,103,340 characters only) | The version pages list no individual characters, so absence of new rights symbols in 16.0-18.0 is NOT verified. NamesList 18.0.0 (read part) cross-references under U+00A9: U+2117, U+1F12F, U+1F1AD, U+24B8 | summary by the fetch tool; partial |
-| Confusable letters for N-A | WebFetch of `Public/security/latest/confusables.txt`, header `Version: 18.0.0`, `Date: 2026-08-06, 01:05:35 GMT` (a pre-release header: the 18.0.0 page says "preliminary draft"; `security/17.0.0/confusables.txt` returned HTTP 404). Chunks 0-600,000 of 687,584 characters read with filtered line listings | Latin-letter targets for Cherokee (13A0-13F4), Lisu (A4D0-A4F4), IPA/Phonetic letters (for example `1D04 ; 0063`, `028F ; 0079`, `A731 ; 0073`, `A4E0 ; 004E`, `A4DA ; 0043`, `13DF ; 0043`) were taken from the listings. The file also has `24B8 ; 00A9` and `24C5 ; 2117`, which fed the symbol set. U+0274 is not a confusables.txt line, so Latin small capitals come from UCD names `LATIN LETTER SMALL CAPITAL <X>` | summary by the fetch tool (not raw bytes); every key re-checked against UCD names in a test |
+| Confusable letters for N-A | WebFetch of `Public/security/latest/confusables.txt`, header `Version: 18.0.0`, `Date: 2026-08-06, 01:05:35 GMT` (a pre-release header: the 18.0.0 page says "preliminary draft"; `security/17.0.0/confusables.txt` returned HTTP 404). Chunks 0-600,000 of 687,584 characters read with filtered line listings | Latin-letter targets for Cherokee (13A0-13F4), Lisu (A4D0-A4F4), IPA/Phonetic letters (for example `1D04 ; 0063`, `028F ; 0079`, `A731 ; 0073`, `A4E0 ; 004E`, `A4DA ; 0043`, `13DF ; 0043`) were taken from the listings. The file also has `24B8 ; 00A9` and `24C5 ; 2117`, which fed the symbol set. U+0274 is not a confusables.txt line, so Latin small capitals come from UCD names `LATIN LETTER SMALL CAPITAL <X>` | summary by the fetch tool (not raw bytes); a7 correction: the test checks the 25 small capitals against exact UCD names and, for every other key, only that it is a letter (Cherokee and Lisu: the script prefix of the UCD name) mapped to one ASCII character |
 | Reviewer reproduction | `tasks/R3_E2E_COLLECTOR_A5_REVIEW_CLAUDE.md` F-A, N-A, N-C, N-E | Reused, not refetched (decision 111) | documented (reviewer) |
 
 ### Fix table and sibling sweep
@@ -1078,3 +1078,127 @@ Final SHA-256: `collect_references.py` 6518999a604cb41d4c021f437708c0317046df6b6
 - WebFetch summaries of large data files are not raw data: list the coverage (character ranges read) and keep every derived key under a name-based test.
 
 Cleanup: removed about 5,900 owned scratch files, about 227 MB (copied tree, basetemps, Hypothesis and mypy caches); no links found or traversed. Mistake: the final sweep also deleted `.tmp/a6/reports/` (per-run outputs and `mutants.json`, `mutants2.json`); every result they held is recorded in this section, and only `reports/a5-final.txt` and `a5-final-command.json` were regenerated (rerun of the affected selection, same 1691 passed). Kept in `.tmp/a6/`: runner, mutant, sweep, closure and count scripts and the regenerated report. Nothing left running.
+
+## a7
+
+### Task brief
+
+- **Task / role:** R3-E2E collector a7, redesign of the symbol rule to a category invariant after the a6 Opus FAIL (Claude Sonnet 5.5, `sonnet-implementer-high`, Sonnet attempt 2 of 2; high-risk: licence compliance). Brief `.tmp/codex-prompts/r3-e2e-collector-a7-sonnet.md`. Inputs: `tasks/R3_E2E_COLLECTOR_A6_REVIEW_CLAUDE.md` (F-B, N-1..N-4), `tasks/R3_E2E_COLLECTOR_A6_REVIEW_GEMINI.md`, reviewer probes `.tmp/review-opus-a6/` (starting point of the tracked tests). Requirements R-185 (210c) and 207b unchanged. Base HEAD `fca45d9`, uncommitted, no Git writes, no live API calls, downloads or network.
+- **Scope:** `scripts/r3_e2e/collect_references.py`; `tests/unit/test_r3_e2e_a5.py` (obsolete list assertions replaced, generators widened); new `tests/unit/test_r3_e2e_a7.py`; this section. Out of scope, recorded residuals: N-4 dict keys, N-B, N-D, N-F, N-G.
+
+### Invariant as implemented (`is_licence_sign`, `SIGN_TABLE`, `COPYRIGHT_SIGN`)
+
+Every character of every scanned text view is classified on the raw text at the start of `fold()` (before NFKD, NFKC, casefold or the confusable map can drop or rewrite it, reviewer mutant RM1). A character is a **licence sign**, and is replaced by a spaced copyright sign that `refuse_foreign_claims` refuses in the remainder (after the image's own canonical mentions are removed), when it is:
+
+1. of general category **Me**, **Co**, **Cn** (unassigned in the interpreter's UCD) or **Cs** (unpaired surrogate; added by a7, a superset of the brief);
+2. of category **So** unless listed in `NEUTRAL_SYMBOLS` (below), which covers the CC and copyright symbols, circled, squared, parenthesized and regional-indicator letters and keycaps as a class;
+3. any non-number (category other than No) character of Enclosed Alphanumerics U+2460-24FF or Enclosed Alphanumeric Supplement U+1F100-1F1FF, which `NEUTRAL_SYMBOLS` cannot override;
+4. (sibling sweep, not in the brief) an **Sm** operator whose UCD name has the word CIRCLED or SQUARED (36 code points; U+229C CIRCLED EQUALS, the ND sign, is Sm, not So) or an **Mn** combining overlay (14 code points whose name ends in OVERLAY: `$` + U+0338 is a crossed dollar without any Me mark);
+5. words, copyright sign and version rules unchanged; `COPYRIGHT_SIGN` now also matches `c`, reversed c U+2184 or open o U+0254 (casefold targets of U+2183 and U+0186) inside any Ps/Pi ... Pe/Pf bracket pair with optional spaces (N-1).
+
+Unicode 15.0.0 (`unicodedata.unidata_version`, CPython 3.12.10): 971,556 of 1,114,112 code points are signs by rule (So 6,632, Cn 825,345, Co 137,468, Cs 2,048, Me 13, Sm 36, Mn 14). `LICENCE_SYMBOL_POINTS` and `PRE_FOLD` are deleted; the 17 reviewer/a6 points are now a pinned test subset (`LICENCE_SYMBOLS` in `test_r3_e2e_a5.py`) that must be signs by rule.
+
+**Deviation recorded:** the brief's rule 3 says to map enclosed letters to their bare letter first and then refuse them by rule 2. Both paths refuse the view, so the mapping cannot change an outcome and was not added; rule 3 is implemented as an override that the allowlist cannot weaken (`test_allowlist_cannot_override_the_enclosed_blocks`, mutant M7) and element-code spellings in all eight enclosed alphabets are tested directly.
+
+### So allowlist (`NEUTRAL_SYMBOLS`; each entry pinned in `test_neutral_symbol_allowlist_is_pinned_and_reasoned`)
+
+| Code point | UCD name | Reason (kept in the code) | Evidence class |
+|---|---|---|---|
+| U+00B0 | DEGREE SIGN | temperatures, camera and GPS angles; found by the reviewer in realistic own-work records | reviewer reproduction (a6 review), reasoned |
+| U+2116 | NUMERO SIGN | Cyrillic and Romance numbering ("No. 3"); found by the reviewer in realistic records | reviewer reproduction, reasoned |
+
+Nothing else was added: I have no observed Commons or Openverse payload that proves another symbol, so every other So character stays refused and is listed as an over-refusal below for the PM.
+
+### Research evidence
+
+| Question | Source and version (accessed 2026-10-09/10) | Finding | Class |
+|---|---|---|---|
+| Which characters are Me, Co, Cn, Cs, So, Sm-enclosed, Mn-overlay; which blocks hold enclosed letters | CPython 3.12.10 `unicodedata` (UCD 15.0.0), full scan of all 0x110000 code points (`.tmp/a7/counts.py`, output `reports/counts.txt`) | Me = 13 (U+0488-0489, 1ABE, 20DD-20E0, 20E2-20E4, A670-A672); So = 6,634; U+2460-24FF = 82 No + 78 So; U+1F100-1F1FF = 187 So, 56 Cn, 13 No; Ps/Pi = 91 and Pe/Pf = 87 characters, all in plane 0 | UCD data (local, version 15.0.0) |
+| Are the 17 a6 points covered by the category rule | same scan | 16 are So; U+229C is Sm (hence rule 4) | UCD data |
+| Remaining shapes outside the rule | `.tmp/a7/sweep.py` over every code point whose name mentions CIRCLED, SQUARED, PARENTHESI, NEGATIVE, REGIONAL, ENCLOS, SLASH, OVERLAY, STROKE, COPY, DOLLAR, EQUALS, PROHIBIT, HUMAN and similar | Not signs by rule and admitted: ordinary Sc/Sm/Sk, accents, letters with strokes, double-width punctuation; no further circled, squared, enclosing, overlay or copyright shape (report `sweep.json`) | UCD data, name-based sweep |
+| Unicode 16-18 additions | not fetched (version pages list no characters, a6 research) | Cn refusal makes any code point unassigned in the interpreter fail closed; a newer interpreter re-runs the sweeps | assumption, residual |
+| Reviewer reproductions (RM1, RM3, probes) | `tasks/R3_E2E_COLLECTOR_A6_REVIEW_CLAUDE.md`, `.tmp/review-opus-a6/` | Reused, replayed as M10 and M14 | documented (reviewer) |
+
+### Fix table and sibling sweep
+
+| Finding / class | Fix | Sibling sweep | Tracked tests (`test_r3_e2e_a7.py` unless named) |
+|---|---|---|---|
+| F-B P2: signs as a class (Me marks, enclosed letters without decomposition, regional indicators, U+1F15F) | Category invariant above, applied before any normalisation | Me x {C, c, $, =, P, 0, reversed c} for all 13 marks; So (all 6,632 non-allowlisted) in both positions; all non-number characters of both enclosed blocks; Co (all of the BMP private use area, samples from planes 15-16); Cn (every 997th unassigned code point over all planes plus noncharacters); Cs; Sm circled/squared (36); Mn overlay (14) x 6 bases; enclosed-letter spellings (nc, nd, by, sa, by-nc, sa nd) in 8 alphabets glued, mixed with plain letters and spaced; parenthesized letters; keycap; flags | every_me_mark_on_every_base_refuses (39: 13 marks x 3 licences x 7 bases x 2 positions x 2 sources); composed_sign_refuses_before_fetch (5); overlay_on_every_base_refuses (42); enclosed_operators_refuse; every_so_outside_the_allowlist_refuses_in_both_positions; sampled_so_characters_refuse_in_both_sources; every_non_number_in_the_enclosed_blocks_refuses; enclosed_letter_spellings_of_element_codes_refuse (24); enclosed_styles_are_consecutive_ucd_letters; private_use_*; unassigned_code_points_refuse_across_all_planes; allowlist_cannot_override_the_enclosed_blocks; allowlist_is_the_only_lever_for_other_so; signs_are_set_before_normalisation (RM1); no_codepoint_normalises_into_a_licence_sign (whole UCD, NFKC and NFKD); `test_r3_e2e_a5.py`: licence_symbol_names_are_ucd_names, parenthesized_letters_are_all_licence_signs |
+| Generators (why F-B was missed) | `SEPARATOR_CHARS` adds Me, Co, Cn (So was present); `FAMILY_FORMS` adds Me/overlay compositions, negative circled/regional/circled spellings of nd, bracket forms; new properties over arbitrary Me/Co/Cn/So characters, base + Me/Mn-overlay, enclosed spellings in 8 alphabets, 98 bracket forms | self-hunt: the 7 properties at 3,000 random examples each, 7 passed (`reports/hunt.txt`) | property_any_sign_character_beside_the_own_licence_refuses; property_base_plus_combining_mark_beside_the_own_licence_refuses; property_enclosed_letter_element_codes_refuse; property_bracketed_c_forms_refuse; a5 invariant and separator properties |
+| N-1 P3: `(ↄ)`, `(ɔ)`, ornament and spaced brackets | `COPYRIGHT_SIGN` matches the sign or [c, U+2184, U+0254] inside any Ps/Pi ... Pe/Pf pair with optional spaces | 7 bracket pairs (round, square, curly, fullwidth, ornament U+2768/2769, angle U+27E8/27E9, guillemets) x 7 c-shapes (c, C, U+2184, U+2183, U+0254, U+0186, Cyrillic es) x with and without spaces = 98, x 3 licences x 2 sources x 2 positions; bracket class vs whole UCD | bracketed_c_forms_refuse; bracket_class_covers_the_ucd; bracket_letters_without_a_bracket_are_admitted (controls) |
+| N-2 P3: RM3 survived | refusal case `"CC BY 2.0 " + U+13CE + ".0"` on CC-BY-2.0 | control: plain `CC BY 2.0` admitted | cherokee_digit_makes_a_foreign_version |
+| N-3 wording | comment in `collect_references.py` corrected (above `CONFUSABLES`); a6 research-table claim corrected in place | the test derives the 25 small capitals from exact UCD names and checks only letter category, script prefix (Cherokee, Lisu) and one ASCII target for every other key; not strengthened because most targets are not derivable from names | `test_confusable_map_matches_ucd_names` (unchanged) |
+| Changed a6 behaviour | U+33C4 SQUARE CC (So) is refused on CC0 too; a6 had admitted it as a spelling of CC0 | `chr(0x33C4) + " zero"` still refused everywhere (`CC0_SPELLINGS` in the a5 test shrinks to the Cyrillic spelling) | sibling_forms_refuse |
+
+### Known over-refusals (fail closed, yield only; pinned by `test_known_over_refused_symbols`)
+
+Every So character except the two allowlisted: male and female signs (U+2642/2640, for example "male (♂)" in species descriptions), registered and trade mark signs, degree Celsius and square units (U+2103, U+338F, U+33A1), parenthesized ideograph stock (U+3231, Japanese company names), stars, notes, check marks, emoji, keycaps, flags (regional indicator pairs), any private use or unassigned code point, any Sm circled/squared operator, any Mn overlay, bracketed or spaced `(c)`/`[c]`/`{c}` (a list item "(c)" was already refused), plus the a5/a6 list. Realistic own-work text in Latin, Cyrillic, Greek, Japanese, Devanagari, Arabic, Vietnamese, NBSP, U+2011, combining accents, degree and numero signs stays admitted (`test_realistic_own_work_text_is_admitted`, 11 texts x 3 licences x 2 sources). **I have no observed payload showing a whole source refused for documented output**; candidates for the allowlist if the PM sees them in a real payload: U+2642, U+2640, U+2103, U+2109, U+338F-33A1 (each a neutral So character, each needs a pinned name and reason). Decision for the PM; not added without evidence.
+
+### Residuals (recorded, not changed)
+
+- N-4 dict keys, N-B, N-D, N-F, N-G (out of scope, unchanged from a6).
+- Unicode 16-18 characters are unassigned (Cn) in this interpreter, so letters of scripts added after 15.0.0 are refused as well as any new sign (fail closed; a newer interpreter re-runs the UCD sweeps).
+- Signs rendered by sequences of ordinary characters ("(" + "c" + ")" is covered; "C" + ")" or a figure built from ASCII art is not), and bare lookalike letters outside the confusable map (a6 residual) remain.
+- Invisible tag characters (Cf, U+E0020-E007F) are dropped by `fold()` as before; they render nothing.
+
+### Configuration impact
+
+None for user settings: no new or changed configuration field, profile or default. The category rule and the So allowlist are safety-bound to R-185/207b and the Unicode data; the allowlist is not a deployment choice.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Category set Me, Co, Cn, Cs and the So rule (`is_licence_sign`) | none | fixed rule on the interpreter's UCD | not a setting | every_me_mark_on_every_base_refuses; private_use_*; unassigned_*; every_so_outside_the_allowlist_refuses_in_both_positions; mutants M1-M5 | safety-bound (R-185, 207b) |
+| `NEUTRAL_SYMBOLS` (U+00B0, U+2116) | none | pinned names and reasons in a test; cannot hold enclosed-block characters | not a setting | neutral_symbol_allowlist_is_pinned_and_reasoned; allowlisted_symbols_are_admitted_in_both_sources; allowlist_cannot_override_the_enclosed_blocks; allowlist_is_the_only_lever_for_other_so; mutants M6, M7, M15 | safety-bound (reviewed neutral symbols) |
+| `ENCLOSED_BLOCKS` (U+2460-24FF, U+1F100-1F1FF) | none | whole-block test over the UCD | not a setting | every_non_number_in_the_enclosed_blocks_refuses; circled_numbers_are_numbers_not_signs; mutant M7 | protocol-bound (Unicode block ranges) with safety-bound use |
+| `ENCLOSURE_NAME`, `OVERLAY_NAME` (Sm circled/squared, Mn overlay) | none | UCD names | not a setting | overlay_and_operator_sets_are_the_ucd_sets; overlay_on_every_base_refuses; enclosed_operators_refuse; mutants M8, M9 | safety-bound |
+| `SIGN_MARK` (U+00A9), `SignTable`, translate at the start of `fold()` | none | sign set before normalisation | not a setting | signs_are_set_before_normalisation; mutants M10 (RM1 replay), M16 | protocol-bound (the sign) and safety-bound (order) |
+| `bracket_class` scan bound `range(0x20000)`, `C_SHAPES` (c, U+2184, U+0254), `COPYRIGHT_SIGN` | none | whole-UCD coverage test for brackets | not a setting | bracketed_c_forms_refuse; bracket_class_covers_the_ucd; mutants M11-M13 | safety-bound (all current brackets are in planes 0-1; the test rescans the full range) |
+| `CONFUSABLES` key `0x13CE: "4"` (unchanged value) | none | map | not a setting | cherokee_digit_makes_a_foreign_version; mutant M14 (RM3 replay) | safety-bound |
+| Deleted: `LICENCE_SYMBOL_POINTS`, `PRE_FOLD`, parenthesized-letter range map | | | | covered by the rule; pinned subset in the a5 test | |
+| Test fixtures and attack strings (including the multilingual fixtures) | tests only | | | | test-only |
+
+Literal scan of the runtime diff (`git diff -U0 -- scripts/`): the literals are the rows above; no hidden default, ignored field or deployment literal.
+
+### Checks and evidence
+
+`.venv` Python 3.12.10, `unicodedata.unidata_version` 15.0.0; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH` and `-o pythonpath` at the tree `src`, import origin asserted by the runner (`.tmp/a7/run.py`) before every pytest; every pytest through `.tmp/pm-scripts/test_slot.py`, `-n 2`, `-o addopts=`, `-p no:cacheprovider`, basetemp/TEMP/TMP/Hypothesis storage under `.tmp/a7/`. No faulthandler timer. Reports in `.tmp/a7/reports/`.
+
+| Check | Result (label) |
+|---|---|
+| a7 module alone | **209 passed in 7.73s** (`a7-final.txt`; unit/mock_contract/property) |
+| Affected modules (a7, a5, a4, collector, a3, a3_followup, a2, add_review, generator), final code | **1899 passed in 29.22s** (`affected-final.txt`) |
+| a7 and a5 modules (copied tree) on HEAD (a6) collector source | **159 failed, 692 passed** (`tree-head-source.txt`; 31 fail on the missing `is_licence_sign` / `NEUTRAL_SYMBOLS` names and 128 are behavioural: a6 admits the Me-mark, overlay, enclosed-spelling, bracket, composed-sign and So cases, and the four new properties fail) |
+| Targeted mutants on changed lines (copied tree, focused a7 + a5, `-x`) | **16/16 killed** (`mutants-all.json`): M1 no Me, M2 no Co, M3 no Cn, M4 no Cs, M5 So never a sign, M6 allowlist ignored, M7 no block override (killed only by allowlist_cannot_override_the_enclosed_blocks), M8 no overlay clause, M9 no Sm-enclosed clause, **M10 = reviewer RM1 replay** (signs set after normalisation), M11 no Pi/Pf-style initial brackets, M12 no open o, M13 no spaced brackets, **M14 = reviewer RM3 replay** (drop the Cherokee four), M15 drop numero, M16 sign mark not a sign |
+| Self-hunt (7 properties x 3,000 random examples, seed 0; `hunt.py`) | 7 passed (`hunt.txt`); `--hypothesis-profile=explore` on the same selection: 7 passed (explicit per-test settings override the profile, so the hunt copies raise `max_examples`) |
+| Sibling sweep over every shape-named code point (`sweep.py`) | no further circled, squared, enclosing, overlay or copyright shape admitted (`sweep.json`) |
+| Ruff check (collector, a5, a7) | `All checks passed!` |
+| Ruff format --check (collector, a5, a7, a4, a3, a3_followup) | exact stdout: `6 files already formatted` |
+| flake8 (3 files) | exit 0 |
+| mypy (`.tmp/a4/test-mypy.ini`) collector, a5, a7 | `Success: no issues found in 3 source files` |
+| CRLF / non-ASCII bytes in changed files | none / the six multilingual fixture strings in `test_r3_e2e_a7.py` only (CLAUDE.md section 1) |
+
+Final SHA-256: `collect_references.py` 4637572adb79545083b7c1be1a88e683608123e48948e8c2a7770ecf2223cfab; `test_r3_e2e_a5.py` f50f545efae7c2903eb93049f3d590a7d7a0c3c9654bbc4ad72d62d84fee034b; `test_r3_e2e_a7.py` 0d3346c4150d2c17a6e22f34523baedd40f26e8c32e2a6c0cf8bb42f17d755f5 (other test files unchanged since a5).
+
+### not_run
+
+- Live Commons/Openverse calls, downloads, DNS/TLS: prohibited. Full suite, CI, Linux, GPU, provider calls: out of scope.
+- Unicode 16-18 data and raw confusables.txt (no network); Python 3.13+ re-run of the sweeps.
+- Reviewer probes `.tmp/review-opus-a6/`: superseded by tracked tests (decision 111); the probe's end-to-end collect cases are `test_composed_sign_refuses_before_fetch`.
+- a6 mutants M1-M11 and R1/R3: targets deleted or covered by the affected run; not replayed except the reviewer's RM1 (M10) and RM3 (M14).
+- Docs, notes, index, `implementation-notes.md`, lessons: deferred to acceptance (decision 113).
+
+### Handoff
+
+- **Current status:** REVIEWING; a7 ready for review (high-risk: licence compliance). No download authorization inferred.
+- **What was already done:** F-B closed as a class (category invariant before normalisation, UCD-derived tests, generators widened), N-1, N-2, N-3 fixed, sibling classes (Sm enclosed operators, Mn overlays, Cs) added, 16/16 mutants incl. RM1/RM3 killed, 1899 affected tests, HEAD baseline fails, lint/format/mypy clean.
+- **What the next agent must do:** review the a7 delta (`git diff -- scripts/r3_e2e/collect_references.py tests/unit/test_r3_e2e_a5.py` and the new `tests/unit/test_r3_e2e_a7.py`): hunt sign shapes outside categories Me/Co/Cn/Cs/So, Sm-enclosed and Mn-overlay; decide whether to add observed neutral So symbols (male/female, degree Celsius, square units) to the allowlist; if accepted, the PM updates the acquisition note, notes index, `implementation-notes.md` and lessons, then decides on the authorized download.
+- **What must not be repeated:** adding code points one by one from a review list; normalising before classifying; trusting a probe list instead of a whole-UCD test; a generator without Me, Co, Cn and enclosed letters.
+
+### Lessons learned (PM to append)
+
+- Symptom: licence signs escaped a third time (composed with combining enclosing marks, as enclosed letters without decomposition). Root cause: a code-point denylist instead of an invariant over Unicode categories. Prevention: classify by category and block on the raw text before normalisation, test against the interpreter's whole UCD, and put the same categories in the property generators.
+- A category rule needs an explicit, pinned allowlist for the symbols real data carries (name, reason, test) and a statement of which rules the allowlist cannot override.
+
+Cleanup: removed 6,120 owned scratch files, 227,391,720 bytes (copied tree, basetemps, Hypothesis, Ruff and mypy caches, superseded intermediate reports); no links found or traversed. Kept 57 files, 225,272 bytes, in `.tmp/a7/`: runner, mutant, baseline, hunt, sweep, count and patch scripts and `reports/` (cited results). Nothing left running.
