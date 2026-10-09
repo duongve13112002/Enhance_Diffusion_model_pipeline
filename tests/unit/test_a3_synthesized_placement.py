@@ -55,6 +55,7 @@ from image_correction.reviewed_placement import (
 )
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.vlm_prompts import ImageManifestEntry
+from image_correction.vlm_selection import configured_planner_identity
 from tests.unit.auto_reference_doubles import Ref, ScriptedJudge, ScriptedPlacement, build_bundle
 from tests.unit.reviewed_placement_fixtures import placement_fixture, valid_attestation
 from tests.unit.test_auto_reference_client import Service
@@ -102,9 +103,11 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
     references = _references(synthesize_absent_add=True)
     data = _resolved(project_root).settings.model_dump(mode="python")
     data["correction"]["references"] = references.model_dump(mode="python")
+    # The CPU double below serves only SDXL, and a placement proposal binds the first
+    # ordered route; dev has led with Qwen since R3-QPREF (c44532d).
+    data["correction"]["candidate_policy"]["ordered_service_ids"] = ["sdxl-images-edit"]
     data["placement_planning"] = fixture.proposal.placement_settings.model_dump()
     data["placement_semantic_guard"] = fixture.proposal.semantic_guard.model_dump()
-    data["vision"]["model_alias"] = "test-placement-double"
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(data), project_root)
     local_root = tmp_path / "project"
     local_root.mkdir()
@@ -129,7 +132,12 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
         ),
     )
     service = Service(built)
-    transport = ScriptedPlacement(reply=fixture.proposal.evidence.reply_payload)
+    # Acceptance compares the recorded planner model with the configured descriptor
+    # identity (6dfcecb), so the double reports that canonical identity.
+    transport = ScriptedPlacement(
+        reply=fixture.proposal.evidence.reply_payload,
+        model=configured_planner_identity(resolved)[1],
+    )
     stage = AutoReferenceStage(
         settings=references,
         planner_settings=resolved.settings.requirement_planner,

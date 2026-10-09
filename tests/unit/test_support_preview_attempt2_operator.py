@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from argparse import Namespace
 from dataclasses import replace
@@ -84,6 +85,16 @@ async def no_sam_child(project_tmp, project_root, monkeypatch, kind):
 
     def permitted_request(*args, **kwargs):
         request = original_request(*args, **kwargs)
+        if kind == "global":
+            # Since 65248d3 (R3-SEMANTIC-DEFAULT a1) a global edit must serve an
+            # untargeted GL requirement, so the parent's ledger declares one.
+            prompt = "global:twilight_lighting"
+            payload = request.model_dump(mode="python")
+            payload["original_prompt"] = prompt
+            payload["prompt_evidence"]["original"]["sha256"] = hashlib.sha256(
+                prompt.encode("utf-8")
+            ).hexdigest()
+            request = type(request).model_validate(payload)
         return request.model_copy(
             update={
                 "policy": request.policy.model_copy(
