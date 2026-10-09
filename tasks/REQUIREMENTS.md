@@ -242,5 +242,14 @@ ot_run there. | 217 | open | R3-VAST-READY |
 
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
-| R-201 | The Vast host profile selects Qwen3.8-27B GGUF 2-bit (unsloth/Qwen3.8-27B-GGUF, pinned commit and sha256, with its mmproj) as the VLM through the existing VLM selection configuration with its own canonical model id; the committed dev profile keeps Qwen3.5-2B. PM choice pending user review: UD-Q2_K_XL weights (9.83 GB) with mmproj-F16. A llama.cpp release that supports the architecture is required; otherwise unsupported, never substituted. | 218 | in progress | R3-VAST-READY |
+| R-201 | The Vast host profile selects Qwen3.8-27B GGUF 2-bit (unsloth/Qwen3.8-27B-GGUF, pinned commit and sha256, with its mmproj) as the VLM through the existing VLM selection configuration with its own canonical model id; the committed dev profile keeps Qwen3.5-2B. User-confirmed: UD-Q2_K_XL weights (9.83 GB) with mmproj-F16. A llama.cpp release that supports the architecture is required; otherwise unsupported, never substituted. | 218 | in progress | R3-VAST-READY |
 | R-202 | The Vast host is an NVIDIA L40S (48 GB, user-confirmed); its profile fits within a validated hard 45 GB VRAM budget (VLM weights, projector, KV cache at the configured context, plus any co-resident image service); on a card with less memory the budget is capped by the physical card minus headroom. | 218 | in progress | R3-VAST-READY |
+
+## Decision 219 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-203 | The reference collector stores scaled renditions from the official source API (Commons `iiurlwidth`/`iiurlheight`) with a validated, configured long side (user value 1536 px), binding the original's API hash and the rendition's sha256; the 55 full-size originals of the first run may be deleted and re-collected within the same 600 MB / 300-image limit. | 219 | open | R3-COLLECTOR-YIELD |
+| R-204 | The collector licence rule may accept a candidate whose rights fields name the same single allowlisted licence and version after normalisation (different spellings of one licence); genuinely different licences, restrictions or unverifiable rights stay refused; an independent review passes before any download. | 219 | open | R3-COLLECTOR-YIELD |
+| R-205 | Automatic mode at the job deadline: a hard refusal ends `FAILED`; a deliverable candidate ends `completed_unverified` (never passed), not `TIMED_OUT`. | 219 | done (AUTO-MODE a2) | R3-AUTO-MODE |
+| R-206 | The original prompt's requirement ledger is produced once per request by the requirement planner (shared with verification) and is not charged to the R-187 enhancement call budget. | 219 | open | R3-ENHANCE-WIRING |
