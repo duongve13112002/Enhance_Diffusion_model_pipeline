@@ -28,7 +28,7 @@ from image_correction.sam3_contracts import (
     SamWorkItem,
 )
 from image_correction.sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import managed_segmentation_settings, verification_settings
 
 
 def _png(color: str) -> bytes:
@@ -150,7 +150,7 @@ def _resolved(project_tmp: Path) -> object:
     root.mkdir(exist_ok=True)
     return resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="sam3-smoke",
             segmentation=managed_segmentation_settings(),
         ),

@@ -38,6 +38,10 @@ segmentation:
   request_deadline_seconds: 120.0
 profile: flux2_klein_native_mask_example
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
 vision:
@@ -50,7 +54,6 @@ vision:
   allow_remote_endpoint: false
   service_api_key_file: null
   model_alias: qwen35-2b
-  verification_protocol: observation_first_v1
   required_weight_format: gguf
   required_quantization_bits: 2
   quantization_variant: UD-Q2_K_XL

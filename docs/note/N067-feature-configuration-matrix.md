@@ -1,4 +1,4 @@
-﻿# N067 Feature configuration matrix: mandatory versus optional
+# N067 Feature configuration matrix: mandatory versus optional
 
 Status: documentation only (Sonnet 5.5, accessed 2026-10-08); read-only inspection of committed files; no code run, no model, no network; not independently reviewed.
 
@@ -38,7 +38,7 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 | 1.7 | VLM runtime | choice | `vision.runtime` llama_cpp / vllm / sglang (managed-local accepts only llama_cpp) | llama_cpp (D:23); no src default | main | C:757, R:15 |
 | 1.8 | Thinking per stage | optional-default-off | `vision.thinking`, `thinking_budget_tokens`, `stage_overrides.{planner,audit,verification}` | false / null / null (D:59-76); `thinking` has no src default (C:803) | main | D:58-76, DI:36 (decision 21) |
 | 1.9 | Structured-output mode | choice | `vision.structured_output` json_schema / json_object | json_schema (D:61); no src default | main | C:805, R:16 |
-| 1.10 | Verification protocol | choice | `vision.verification_protocol` observation_first_v1 / full_payload_v06 | observation_first_v1 (D:30); no src default | main | C:766, R:46 |
+| 1.10 | Verification protocol | choice | `verification.protocol` observation_first_v1 / full_payload_v06 | observation_first_v1 (D:30); no src default | main | C:766, R:46 |
 | 1.11 | Sampling and context | mandatory-config | `vision.{sampling_*,context_size,max_output_tokens,image_*_tokens,server_parallel_slots,server_gpu_layers}` | temp 0.0, top_p 0.95, top_k 40, min_p 0.05, ctx 16384, out 4096, image tokens 1024/1024, slots 2, GPU layers 25 (D:62-98); src GPU layers 99 (C:831) | main | D:61-98, C:806-831 |
 | 1.12 | VLM transport retries | required-invariant | `vision.transport_retries` | `Literal[0]` | main | C:829 |
 | 1.13 | Reasoning-text evidence | mandatory-config | `vision.reasoning_evidence.{persist_reasoning_text,output_directory,on_write_failure,retention_seconds,max_records}` | false / ./runs/vlm-evidence / fail / 604800 / 10000 (D:77-82); H uses `warn_and_continue` (H:72) | main | C:655-664, R:15 |

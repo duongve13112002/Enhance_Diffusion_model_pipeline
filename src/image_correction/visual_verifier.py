@@ -34,6 +34,7 @@ from image_correction.claude_capabilities import (
     ClaudeSpatialEvidenceError,
     refuse_noncanonical_spatial_exif,
 )
+from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
@@ -235,15 +236,20 @@ class VisualVerificationRequest(VerificationModel):
 
 
 class VisualVerifierSettings(VerificationModel):
-    """Finite Qwen live-call and prompt/image budgets."""
+    """Finite live-call and prompt/image budgets of the one configured verifier.
+
+    Provider, model, protocol and timeout come from ``verification.*`` (no source
+    defaults, so a missing value fails instead of silently selecting Qwen).
+    """
 
     independence_scope: VerificationIndependenceScope
-    verifier_provider_id: Literal["qwen", "claude-api"] = "qwen"
-    verifier_runtime_revision: Literal["anthropic-1.12.1"] | None = None
+    verifier_provider_id: Literal["qwen", "claude-api"]
+    # Artifact-bound: set exactly for claude-api, to the SDK-verified pinned revision.
+    verifier_runtime_revision: RegistryId | None = None
     verifier_model_id: RegistryId
     # Live-call protocol: app-assembled observations, or the model-authored V06 payload.
     protocol: Literal["observation_first_v1", "full_payload_v06"]
-    timeout_seconds: StrictFloat = Field(default=90.0, gt=0.0, le=3_600.0)
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
     max_prompt_bytes: StrictInt = Field(default=294_912, ge=1, le=1_048_576)
     max_image_bytes: StrictInt = Field(default=32 * 1024 * 1024, ge=1, le=134_217_728)
@@ -258,6 +264,14 @@ class VisualVerifierSettings(VerificationModel):
     def validate_image_budgets(self) -> Self:
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("total image budget cannot be smaller than the per-image budget")
+        return self
+
+    @model_validator(mode="after")
+    def validate_provider_revision(self) -> Self:
+        # Allowlist: the pinned SDK revision binds claude-api evidence and only that.
+        expected = CLAUDE_RUNTIME_REVISION if self.verifier_provider_id == "claude-api" else None
+        if self.verifier_runtime_revision != expected:
+            raise ValueError("verifier runtime revision does not match the verifier provider")
         return self
 
 

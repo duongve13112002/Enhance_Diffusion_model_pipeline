@@ -43,6 +43,10 @@ segmentation:
   request_deadline_seconds: 120.0
 profile: vlm_llamacpp_external_example
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
 vision:
@@ -55,7 +59,6 @@ vision:
   allow_remote_endpoint: true
   service_api_key_file: ./.secrets/qwen-service.api-key
   model_alias: qwen35-2b
-  verification_protocol: observation_first_v1
   # The approved Qwen3.5-2B identity is unchanged for every runtime; the operator must
   # serve that artifact. Another weight format needs a user decision (PM decision
   # pending user review, R2 WP10).

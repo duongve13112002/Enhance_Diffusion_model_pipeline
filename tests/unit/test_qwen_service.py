@@ -37,6 +37,7 @@ from tests.config_factories import (
     managed_segmentation_settings,
     managed_vision_payload,
     managed_vision_settings,
+    verification_settings,
 )
 
 
@@ -416,7 +417,7 @@ def test_managed_factory_selects_current_windows_runtime(
     root = project_tmp / "managed-factory"
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings(
-        verification={"independence_scope": "model"},
+        verification=verification_settings("model"),
         profile="managed-factory",
         segmentation=managed_segmentation_settings(),
         vlm=VlmSelectionSettings.model_validate(vlm_selection_payload()),
@@ -446,7 +447,7 @@ def test_managed_factory_honors_cpu_placement(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
-            "verification": {"independence_scope": "model"},
+            "verification": verification_settings("model"),
             "profile": "managed-cpu-factory",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),
@@ -484,7 +485,7 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
-            "verification": {"independence_scope": "model"},
+            "verification": verification_settings("model"),
             "profile": "managed-replicas",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),
@@ -535,7 +536,7 @@ def test_managed_factory_rejects_external_and_cross_os_profiles(
 
     resolved = resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="cross-os",
             segmentation=managed_segmentation_settings(),
             vlm=VlmSelectionSettings.model_validate(vlm_selection_payload()),
@@ -584,7 +585,7 @@ def test_managed_factory_rejects_unknown_os_and_missing_components(
     root.mkdir(exist_ok=True)
     resolved = resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="invalid-host",
             segmentation=managed_segmentation_settings(),
             vlm=VlmSelectionSettings.model_validate(vlm_selection_payload()),

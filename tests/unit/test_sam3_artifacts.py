@@ -18,7 +18,7 @@ from image_correction.model_artifacts import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.sam3_artifacts import Sam3ArtifactError, verify_sam3_snapshot
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import managed_segmentation_settings, verification_settings
 
 
 class FixtureDownloader:
@@ -70,7 +70,7 @@ def _manifest() -> tuple[ArtifactManifest, dict[str, bytes]]:
 def _resolved(root: Path):
     return resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="sam3-artifact-test",
             segmentation=managed_segmentation_settings(),
         ),

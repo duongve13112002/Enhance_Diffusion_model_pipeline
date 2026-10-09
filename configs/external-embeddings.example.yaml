@@ -38,6 +38,10 @@ segmentation:
   request_deadline_seconds: 120.0
 profile: external_openai_embeddings_example
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
 retrieval:

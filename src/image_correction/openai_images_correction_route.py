@@ -357,8 +357,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             cloud_editor=self._cloud_editor,
             evaluated_at=datetime.now(UTC),
         )
-        claude = self._resolved.settings.claude
-        cloud_verifier = claude is not None and claude.enabled and claude.roles.verification.enabled
+        cloud_verifier = self._resolved.settings.verification.provider_id == "claude-api"
         if cloud_verifier and not assets.request.policy.allow_cloud:
             raise OpenAIImagesCorrectionRouteError("Request policy forbids cloud verification")
         if (

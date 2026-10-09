@@ -7,6 +7,10 @@
 schema_version: '0.5'
 profile: knowledge_service_example
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: knowledge
 loopback_test_security: null

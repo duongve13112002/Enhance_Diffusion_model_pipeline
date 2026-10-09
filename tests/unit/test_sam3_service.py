@@ -30,7 +30,7 @@ from image_correction.sam3_service import (
     Sam3ServiceConfig,
     sam3_service_from_settings,
 )
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import managed_segmentation_settings, verification_settings
 
 
 def work_item(index: int) -> SamWorkItem:
@@ -373,7 +373,7 @@ def test_service_factory_rejects_missing_verified_snapshot_before_process_creati
     project_root.mkdir(exist_ok=True)
     resolved = resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="missing-sam3",
             segmentation=managed_segmentation_settings(),
         ),

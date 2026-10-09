@@ -11,7 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from image_correction.audit_plan import RequirementKind
-from image_correction.config import load_runtime_settings
+from image_correction.config import VerificationSettings, load_runtime_settings
 from image_correction.observation_verify import (
     OBSERVATION_VERIFY_REVISION,
     OTHER_KEY,
@@ -24,7 +24,7 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
-from tests.config_factories import managed_vision_settings
+from tests.config_factories import managed_vision_settings, verification_settings
 from tests.unit.test_visual_verifier import RecordingTransport, verification_request, verifier
 
 REQUIREMENTS = (
@@ -201,6 +201,8 @@ def test_no_spoon_maps_absence_to_satisfied_and_presence_to_violated(
 
 def _observation_settings(**changes: Any) -> VisualVerifierSettings:
     return VisualVerifierSettings(
+        verifier_provider_id="qwen",
+        timeout_seconds=90.0,
         independence_scope="model",
         protocol="observation_first_v1",
         verifier_model_id="qwen-model",
@@ -247,17 +249,30 @@ async def test_invalid_observation_reply_fails_closed_with_a_redacted_code() -> 
 
 
 def test_verification_protocol_is_explicit_validated_and_overridable(project_root: Path) -> None:
-    assert managed_vision_settings().verification_protocol == "observation_first_v1"
+    assert VerificationSettings.model_validate(verification_settings()).protocol == (
+        "observation_first_v1"
+    )
     assert (
-        managed_vision_settings(verification_protocol="full_payload_v06").verification_protocol
+        VerificationSettings.model_validate(
+            verification_settings(protocol="full_payload_v06")
+        ).protocol
         == "full_payload_v06"
     )
     with pytest.raises(ValidationError):
-        managed_vision_settings(verification_protocol="model_decides")
+        VerificationSettings.model_validate(verification_settings(protocol="model_decides"))
+    with pytest.raises(ValidationError, match="protocol"):
+        VerificationSettings.model_validate(
+            {key: value for key, value in verification_settings().items() if key != "protocol"}
+        )
     with pytest.raises(ValidationError):
         VisualVerifierSettings(  # type: ignore[call-arg]
-            independence_scope="model", verifier_model_id="qwen-model"
+            independence_scope="model",
+            verifier_provider_id="qwen",
+            verifier_model_id="qwen-model",
+            timeout_seconds=90.0,
         )
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
-    assert resolved.settings.vision is not None
-    assert resolved.settings.vision.verification_protocol == "observation_first_v1"
+    assert resolved.settings.verification.protocol == "observation_first_v1"
+    # The retired vision key is refused with a pointer to its new owner.
+    with pytest.raises(ValidationError, match=r"verification\.protocol"):
+        managed_vision_settings(verification_protocol="observation_first_v1")

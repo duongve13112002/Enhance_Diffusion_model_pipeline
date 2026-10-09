@@ -27,10 +27,25 @@ from image_correction.editor_safetensors import (
     SAFETENSORS_PROVIDER_ID,
     SAFETENSORS_RUNTIME_REVISION,
 )
+from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientConfig as RuntimeQwenClientConfig
 from image_correction.vlm_evidence import EvidenceWriteFailurePolicy, VlmCompletionEvidenceSink
 from image_correction.vlm_runtime import VlmRequestParameters
+
+
+def verification_settings(scope: str = "model", **overrides: object) -> dict[str, object]:
+    """Return an explicit test-owned ``verification`` block: the Qwen self-check."""
+
+    block: dict[str, object] = {
+        "provider_id": "qwen",
+        "model_id": APPROVED_QWEN_MODEL_ID,
+        "protocol": "observation_first_v1",
+        "timeout_seconds": 120.0,
+        "independence_scope": scope,
+    }
+    block.update(overrides)
+    return block
 
 
 def vlm_evidence_sink(

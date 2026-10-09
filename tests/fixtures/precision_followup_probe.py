@@ -46,7 +46,7 @@ if case == "sam3_parity":
         VerificationSettings,
         resolve_runtime_settings,
     )
-    from tests.config_factories import managed_segmentation_settings
+    from tests.config_factories import managed_segmentation_settings, verification_settings
 
     segmentation = managed_segmentation_settings()
     segmentation = type(segmentation).model_validate(
@@ -55,7 +55,7 @@ if case == "sam3_parity":
     settings = RuntimeSettings(
         profile="precision-followup",
         segmentation=segmentation,
-        verification=VerificationSettings(independence_scope="trust_all"),
+        verification=VerificationSettings.model_validate(verification_settings("trust_all")),
     )
     resolved = resolve_runtime_settings(settings, ROOT)
     output = ROOT / ".tmp" / "precision-probe" / ("parity-" + str(os.getpid()))

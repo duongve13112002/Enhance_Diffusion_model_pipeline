@@ -30,6 +30,7 @@ from image_correction.dino_server import DinoRequest, create_dino_app
 from image_correction.dino_service import DinoService
 from image_correction.dino_settings import DinoSettings, load_dino_service_settings
 from image_correction.embedding_inputs import EmbeddingImage
+from tests.config_factories import verification_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -149,7 +150,7 @@ def test_absent_block_preserves_old_serialization() -> None:
         RuntimeSettings.model_validate(raw)
     # Decision 194a/196 made the verification block required for every profile.
     old = RuntimeSettings.model_validate(
-        {"profile": "test", "verification": {"independence_scope": "trust_all"}}
+        {"profile": "test", "verification": verification_settings("trust_all")}
     )
     assert "dino" not in old.model_dump()
 
