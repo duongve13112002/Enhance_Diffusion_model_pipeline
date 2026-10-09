@@ -156,6 +156,8 @@ requirement_planner:
 # Autonomous placement is single-object in this release (safety invariant I1), so
 # max_placements_per_audit accepts only 1; two or more objects go to review.
 policy:
+  preservation_mode: semantic
+  allow_global_edit: false
   placement_approval: review_required
 placement_planning:
   enabled: true

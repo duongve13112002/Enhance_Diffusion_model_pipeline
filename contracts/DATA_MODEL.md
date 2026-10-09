@@ -19,7 +19,7 @@ Normalize EXIF orientation into the canonical image space, retain the original u
 | `allow_layout_change` | false; approved placement in free space is distinct from rearranging the scene. |
 | `allow_global_edit` | false; a full-frame proposal cannot grant permission. |
 | `placement_approval` | `review_required`; automatic approval needs a user-configured scope. |
-| `preservation_mode` | `semantic` or `pixel_exact`; these are different requirements. |
+| `preservation_mode` | `semantic` (request default) or `pixel_exact`; runtime profiles declare it explicitly. These are different requirements. |
 | `require_same_size` | true in the baseline profile. |
 | `reference_asset_paste` | false. |
 | `generated_region_reinsert` | false in the baseline. |

@@ -1,0 +1,148 @@
+"""Targeted mutants on changed lines, run on a copied tree under scratch (never the worktree).
+
+Each mutant asserts its exact match count, runs only its focused tests through run.py
+(slot limiter), and is restored afterwards. Results go to logs/mutants.json.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PROJECT = Path("D:/Project_github/Enhance_Diffusion_model_pipeline")
+WORKTREE = PROJECT / ".tmp/worktrees/r3-stage"
+SCRATCH = WORKTREE / ".tmp/stage-fix"
+TREE = SCRATCH / "mut/tree"
+PYTHON = (PROJECT / ".venv/Scripts/python.exe").as_posix()
+
+FIX = "tests/unit/test_r3_stage_fix.py"
+SAFE = "tests/unit/test_editor_safetensors.py::test_independent_materialized_budgets_before_loader_or_device"
+UNOWNED = (
+    "tests/unit/test_r3_precision_a2_fix1.py::"
+    "test_unowned_safetensors_loader_refuses_before_meta_model_preflight"
+)
+
+OWN_BLOCK = (
+    "    torch = importlib.import_module(\"torch\")\n"
+    "    from .resources import require_owned_torch_precision\n\n"
+    "    require_owned_torch_precision(torch, config.allow_tf32)\n"
+    "    selection = validate_json_bounded("
+)
+LATE_ANCHOR = "        )\n    diffusers = importlib.import_module(\"diffusers\")\n    verify_pinned_diffusers"
+
+MUTANTS = [
+    (
+        "M1-no-regular-scope",
+        "src/image_correction/flux2_image_backend.py",
+        [("with torch_tf32_scope(torch, self.config.allow_tf32) as tf32:",
+          "with contextlib.nullcontext({}) as tf32:", 1),
+         ("from __future__ import annotations\n",
+          "from __future__ import annotations\n\nimport contextlib\n", 1)],
+        [FIX + "::test_regular_operations_run_inside_owned_precision_scope",
+         FIX + "::test_regular_operation_without_owned_precision_refuses_before_inference"],
+    ),
+    (
+        "M2-no-precision-capture",
+        "src/image_correction/flux2_image_backend.py",
+        [("self._precision = dict(tf32)", "self._precision = {}", 1)],
+        [FIX + "::test_regular_operations_run_inside_owned_precision_scope"],
+    ),
+    (
+        "M3-no-precision-error-mapping",
+        "src/image_correction/flux2_image_backend.py",
+        [("if isinstance(error, TorchPrecisionError):", "if False:", 1)],
+        [FIX + "::test_regular_operation_without_owned_precision_refuses_before_inference"],
+    ),
+    (
+        "M4-generation-digest-drops-allow_tf32",
+        "src/image_correction/managed_service_server.py",
+        [("        \"allow_tf32\",\n", "", 1)],
+        [FIX + "::test_listener_evidence_digests_bind_selected_tf32_policy"],
+    ),
+    (
+        "M5-cpu-bound-joint-minimum",
+        "src/image_correction/editor_safetensors.py",
+        [("budget_gb = config.ram_budget_gb\n",
+          "budget_gb = min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb)\n",
+          1)],
+        [FIX + "::test_float32_streaming_admission_bound_follows_validated_device"],
+    ),
+    (
+        "M6-unknown-device-as-cuda",
+        "src/image_correction/editor_safetensors.py",
+        [("elif config.device == \"cuda\":", "elif config.device != \"cpu\":", 1)],
+        [FIX + "::test_float32_streaming_admission_bound_follows_validated_device",
+         FIX + "::test_safetensors_load_refuses_unknown_device_before_model_import"],
+    ),
+    (
+        "M7-ownership-after-preflight",
+        "src/image_correction/editor_safetensors.py",
+        [(OWN_BLOCK, "    selection = validate_json_bounded(", 1),
+         (LATE_ANCHOR,
+          "        )\n    torch = importlib.import_module(\"torch\")\n"
+          "    from .resources import require_owned_torch_precision\n\n"
+          "    require_owned_torch_precision(torch, config.allow_tf32)\n"
+          "    diffusers = importlib.import_module(\"diffusers\")\n    verify_pinned_diffusers",
+          1)],
+        [UNOWNED, SAFE],
+    ),
+    (
+        "M8-multipass-outside-support-off",
+        "tests/unit/test_reference_pass_execution.py",
+        [("outside_support_mode=\"gate\"", "outside_support_mode=\"off\"", 1)],
+        ["tests/unit/test_reference_pass_execution.py"],
+    ),
+]
+
+
+def build_tree() -> None:
+    if TREE.exists():
+        shutil.rmtree(TREE)
+    TREE.mkdir(parents=True)
+    for name in ("src", "tests", "configs", "contracts", "prompts"):
+        shutil.copytree(WORKTREE / name, TREE / name, symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    for path in WORKTREE.glob("*.toml"):
+        shutil.copy2(path, TREE / path.name)
+    for path in WORKTREE.glob("requirements*"):
+        shutil.copy2(path, TREE / path.name)
+
+
+def main() -> int:
+    selected = set(sys.argv[1:])
+    build_tree()
+    results = []
+    for label, relative, replacements, tests in MUTANTS:
+        if selected and label not in selected:
+            continue
+        target = TREE / relative
+        original = target.read_bytes()
+        text = original.decode("utf-8")
+        for old, new, count in replacements:
+            found = text.count(old)
+            assert found == count, (label, old, found)
+            text = text.replace(old, new)
+        target.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+        try:
+            src = (TREE / "src").as_posix()
+            code = subprocess.call([
+                PYTHON, "-s", "-B", (SCRATCH / "run.py").as_posix(), f"mutant-{label}",
+                "--src", src, "--", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-x",
+                "-n", "0", "-o", f"pythonpath={src}",
+                "--basetemp", (SCRATCH / f"pytest-mut-{label}").as_posix(), *tests,
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        finally:
+            target.write_bytes(original)
+        verdict = "killed" if code == 1 else ("survived" if code == 0 else f"error:{code}")
+        results.append({"mutant": label, "file": relative, "tests": tests,
+                        "exit_code": code, "verdict": verdict})
+        print(label, verdict, flush=True)
+    (SCRATCH / "logs/mutants.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

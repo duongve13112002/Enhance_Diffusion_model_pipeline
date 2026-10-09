@@ -177,6 +177,8 @@ _HOST_CHECK_DISTANCE = 0.08
 
 # Exact project-import closure of this entry point, independently tested.
 IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "owned_service_diagnostics.py",
     "images_edit_qualification.py",
     "image_generation.py",
@@ -198,6 +200,8 @@ IMPLEMENTATION_FILES = (
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
+    "reference_multipass.py",
+    "reference_pass_execution.py",
     "candidate_coordinator.py",
     "cli.py",
     "commit_identity.py",
@@ -255,6 +259,7 @@ IMPLEMENTATION_FILES = (
     "gemini_reference_smoke.py",
     "gemini_requirement_provider.py",
     "gemini_smoke.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "image_headers.py",
@@ -351,6 +356,7 @@ IMPLEMENTATION_FILES = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from collections.abc import Mapping, Sequence
 from threading import Lock
 from typing import TYPE_CHECKING, Any
@@ -109,6 +110,7 @@ class ClaudeVisualVerifierTransport:
         images: Sequence[InlineImageAttachment],
         owner_run_id: str,
         response_schema: Mapping[str, Any],
+        deadline_monotonic: float | None = None,
     ) -> tuple[str, str]:
         if not self._allow_cloud:
             raise ValueError("Request policy forbids cloud verification")
@@ -148,7 +150,14 @@ class ClaudeVisualVerifierTransport:
                     raise ValueError("Claude visual transport is closed")
                 self._active[task] = asyncio.get_running_loop()
             try:
-                return await self._client.complete(request, dict)
+                if deadline_monotonic is None:
+                    return await self._client.complete(request, dict)
+                remaining = deadline_monotonic - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Claude identity deadline expired")
+                return await asyncio.wait_for(
+                    self._client.complete(request, dict), timeout=remaining
+                )
             finally:
                 with self._lock:
                     self._active.pop(task, None)

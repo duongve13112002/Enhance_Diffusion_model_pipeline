@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -155,11 +156,20 @@ def inline_judgement(
     images: Sequence[InlineImageAttachment],
     owner_run_id: str,
     response_schema: Mapping[str, Any],
+    timeout_seconds: float | None = None,
+    deadline_monotonic: float | None = None,
 ) -> tuple[str, str]:
     """Lease one client for one inline completion; keep any reply a failure carried (T9)."""
 
     try:
         with client_context() as client:
+            if deadline_monotonic is not None:
+                remaining = deadline_monotonic - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("reference judgement deadline expired")
+                timeout_seconds = (
+                    remaining if timeout_seconds is None else min(timeout_seconds, remaining)
+                )
             raw = client.request_inline_completion(
                 system_text=system_text,
                 user_text=user_text,
@@ -167,6 +177,7 @@ def inline_judgement(
                 owner_run_id=owner_run_id,
                 stage=stage,
                 response_schema=response_schema,
+                **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
             )
     except QwenClientError as error:
         replies = tuple(

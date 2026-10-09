@@ -245,6 +245,8 @@ BASE_IMPLEMENTATION_FILES = (
     "editor_contracts.py",
 )
 SERVICE_IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
     "qwen21_qualification.py",
@@ -266,6 +268,8 @@ SERVICE_IMPLEMENTATION_FILES = (
     "resources.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "owned_service_diagnostics.py",
     "images_edit_qualification.py",
     "image_generation.py",
@@ -329,6 +333,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "flux2_smoke.py",
     "flux_prompt_tokens.py",
     "flux_reference_prompt.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "images_edit_served_evidence.py",
@@ -370,6 +375,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
+    "reference_multipass.py",
+    "reference_pass_execution.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
@@ -409,6 +416,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",

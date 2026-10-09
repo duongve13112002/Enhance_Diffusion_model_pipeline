@@ -1,0 +1,300 @@
+[
+  {
+    "profile": "configs/claude-vlm.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "claude.ledger.sqlite_driver": "pysqlite3",
+      "claude.ledger.sqlite_minimum_version": "3.51.3",
+      "claude.ledger.sqlite_accepted_risk": null
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/dev.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "editor.local.allow_tf32": false,
+      "editor.local.weights_variant": "fp16",
+      "editor.local.artifact_manifest_sha256": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd",
+      "editor.local_services.sdxl.allow_tf32": false,
+      "editor.local_services.sdxl.weights_variant": "fp16",
+      "editor.local_services.sdxl.artifact_manifest_sha256": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd",
+      "editor.local_services.flux2-klein.allow_tf32": false,
+      "editor.local_services.flux2-klein.weights_variant": null,
+      "editor.local_services.flux2-klein.artifact_manifest_sha256": null,
+      "editor.local_services.qwen-image.allow_tf32": false,
+      "editor.local_services.qwen-image.weights_variant": null,
+      "editor.local_services.qwen-image.artifact_manifest_sha256": null,
+      "editor.local_services.qwen-image-2048.allow_tf32": false,
+      "editor.local_services.qwen-image-2048.weights_variant": null,
+      "editor.local_services.qwen-image-2048.artifact_manifest_sha256": null,
+      "knowledge.embedding.allow_tf32": false,
+      "claude.ledger.sqlite_driver": "pysqlite3",
+      "claude.ledger.sqlite_minimum_version": "3.51.3",
+      "claude.ledger.sqlite_accepted_risk": null
+    },
+    "semantic": {
+      "policy.allow_global_edit": true,
+      "policy.preservation_mode": "semantic",
+      "correction.technical_verification.flux2-klein-images-edit.outside_support_mode": "off",
+      "correction.technical_verification.sdxl-images-edit.outside_support_mode": "off",
+      "correction.technical_verification.qwen-image-images-edit.outside_support_mode": "off"
+    }
+  },
+  {
+    "profile": "configs/external-editor.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "editor.local.allow_tf32": false,
+      "editor.local.weights_variant": null,
+      "editor.local.artifact_manifest_sha256": null,
+      "editor.local_services.external-editor.allow_tf32": false,
+      "editor.local_services.external-editor.weights_variant": null,
+      "editor.local_services.external-editor.artifact_manifest_sha256": null
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/external-embeddings.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/external-knowledge.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "knowledge.embedding.allow_tf32": false
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/external-openai-images.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/external-qwen.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/external-sam3.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/external-sglang-qwen-image-2-1.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "knowledge.embedding.allow_tf32": false
+    },
+    "semantic": {
+      "correction.technical_verification.sglang-qwen-image-2-1.outside_support_mode": "off"
+    }
+  },
+  {
+    "profile": "configs/external-vllm-omni-flux2-klein-9b.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "knowledge.embedding.allow_tf32": false
+    },
+    "semantic": {
+      "correction.technical_verification.vllm-omni-flux2-klein-9b.outside_support_mode": "off"
+    }
+  },
+  {
+    "profile": "configs/external-vllm-omni-flux2-klein.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "knowledge.embedding.allow_tf32": false
+    },
+    "semantic": {
+      "correction.technical_verification.vllm-omni-flux2-klein.outside_support_mode": "off"
+    }
+  },
+  {
+    "profile": "configs/flux2-klein-native-mask.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "editor.local.allow_tf32": false,
+      "editor.local.weights_variant": null,
+      "editor.local.artifact_manifest_sha256": null,
+      "editor.local_services.flux2-klein.allow_tf32": false,
+      "editor.local_services.flux2-klein.weights_variant": null,
+      "editor.local_services.flux2-klein.artifact_manifest_sha256": null
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/linux-h200.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "editor.local.allow_tf32": false,
+      "editor.local.weights_variant": "fp16",
+      "editor.local.artifact_manifest_sha256": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd",
+      "knowledge.embedding.allow_tf32": false,
+      "claude.ledger.sqlite_driver": "pysqlite3",
+      "claude.ledger.sqlite_minimum_version": "3.51.3",
+      "claude.ledger.sqlite_accepted_risk": null
+    },
+    "semantic": {
+      "correction.technical_verification.sdxl-images-edit.outside_support_mode": "off",
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": true
+    }
+  },
+  {
+    "profile": "configs/qwen-image-2-1.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "editor.local.allow_tf32": false,
+      "editor.local.weights_variant": null,
+      "editor.local.artifact_manifest_sha256": null,
+      "editor.local_services.qwen-image.allow_tf32": false,
+      "editor.local_services.qwen-image.weights_variant": null,
+      "editor.local_services.qwen-image.artifact_manifest_sha256": null
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/r1-c06-three-route-evaluation.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "editor.local.allow_tf32": false,
+      "editor.local.weights_variant": "fp16",
+      "editor.local.artifact_manifest_sha256": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd",
+      "editor.local_services.sdxl.allow_tf32": false,
+      "editor.local_services.sdxl.weights_variant": "fp16",
+      "editor.local_services.sdxl.artifact_manifest_sha256": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd",
+      "editor.local_services.flux2-klein.allow_tf32": false,
+      "editor.local_services.flux2-klein.weights_variant": null,
+      "editor.local_services.flux2-klein.artifact_manifest_sha256": null,
+      "knowledge.embedding.allow_tf32": false
+    },
+    "semantic": {
+      "correction.technical_verification.sdxl.outside_support_mode": "off",
+      "correction.technical_verification.flux2-klein.outside_support_mode": "off",
+      "correction.technical_verification.gemini-c06.outside_support_mode": "off"
+    }
+  },
+  {
+    "profile": "configs/r1-gemini-planner-e2e.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "editor.local.allow_tf32": false,
+      "editor.local.weights_variant": "fp16",
+      "editor.local.artifact_manifest_sha256": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd",
+      "knowledge.embedding.allow_tf32": false
+    },
+    "semantic": {
+      "correction.technical_verification.sdxl.outside_support_mode": "off"
+    }
+  },
+  {
+    "profile": "configs/r1-private-flux-evaluation.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "editor.local.allow_tf32": false,
+      "editor.local.weights_variant": "fp16",
+      "editor.local.artifact_manifest_sha256": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd",
+      "editor.local_services.sdxl.allow_tf32": false,
+      "editor.local_services.sdxl.weights_variant": "fp16",
+      "editor.local_services.sdxl.artifact_manifest_sha256": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd",
+      "editor.local_services.flux2-klein.allow_tf32": false,
+      "editor.local_services.flux2-klein.weights_variant": null,
+      "editor.local_services.flux2-klein.artifact_manifest_sha256": null,
+      "knowledge.embedding.allow_tf32": false
+    },
+    "semantic": {
+      "correction.technical_verification.flux2-klein-images-edit.outside_support_mode": "off"
+    }
+  },
+  {
+    "profile": "configs/r1-white-mug-e2e.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false,
+      "editor.local.allow_tf32": false,
+      "editor.local.weights_variant": "fp16",
+      "editor.local.artifact_manifest_sha256": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd",
+      "knowledge.embedding.allow_tf32": false
+    },
+    "semantic": {
+      "correction.technical_verification.sdxl.outside_support_mode": "off"
+    }
+  },
+  {
+    "profile": "configs/services/correction.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "correction.technical_verification.editor-images-edit.outside_support_mode": "off"
+    }
+  },
+  {
+    "profile": "configs/vlm-llamacpp.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/vlm-sglang.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  },
+  {
+    "profile": "configs/vlm-vllm.example.yaml",
+    "integration": {
+      "segmentation.allow_tf32": false
+    },
+    "semantic": {
+      "policy.preservation_mode": "semantic",
+      "policy.allow_global_edit": false
+    }
+  }
+]

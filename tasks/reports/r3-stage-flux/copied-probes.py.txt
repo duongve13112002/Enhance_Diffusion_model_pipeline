@@ -1,0 +1,50 @@
+"""CPU-only merge probe; tensor headers and package paths are labelled doubles."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import image_correction
+import pytest
+
+from image_correction import editor_safetensors, qwen21_artifacts
+
+
+def test_cpu_regular_float32_stream_uses_configured_host_budget(monkeypatch):
+    assert Path(image_correction.__file__).resolve() == (
+        Path(__file__).parent / "src/image_correction/__init__.py"
+    )
+    header = {"weight": SimpleNamespace(shape=(536_870_912,))}
+    monkeypatch.setattr(qwen21_artifacts, "read_gguf_header", lambda _: header)
+    monkeypatch.setattr(editor_safetensors, "_headers", lambda _: header)
+    config = SimpleNamespace(
+        dtype="float32",
+        device="cpu",
+        ram_budget_gb=16.0,
+        vram_budget_gb=6.0,
+        vram_reserve_gb=1.0,
+        transformer_gguf_path=Path("test-only-transformer.gguf"),
+        text_encoder_gguf_path=Path("test-only-text.gguf"),
+        component_snapshot_path=SimpleNamespace(
+            rglob=lambda _: (Path("test-only-vae.safetensors"),)
+        ),
+    )
+    # Three 2-GiB components fit the configured 16-GiB host budget. The unused
+    # CPU profile's 5-GiB accelerator working budget must not constrain host loading.
+    editor_safetensors.admit_float32_streaming(config, "flux2_klein_native_mask")
+
+
+def test_generation_listener_binds_selected_tf32_policy():
+    assert Path(image_correction.__file__).resolve() == (
+        Path(__file__).parent / "src/image_correction/__init__.py"
+    )
+    from image_correction.config import LocalEditorSettings, load_runtime_settings
+    from image_correction.managed_service_server import generation_listener_digest
+
+    local = load_runtime_settings("configs/dev.yaml", Path.cwd()).settings.editor.local_services[
+        "flux2-klein"
+    ]
+    raw = local.model_dump()
+    raw["allow_tf32"] = True
+    changed = LocalEditorSettings.model_validate(raw)
+    assert local.allow_tf32 is False and changed.allow_tf32 is True
+    assert generation_listener_digest(changed) != generation_listener_digest(local)

@@ -26,10 +26,12 @@ from image_correction.observation_audit import EVIDENCE_PATTERN, MAX_EVIDENCE_CH
 from image_correction.verification_contracts import (
     NewIssueSeverity,
     PreservationStatus,
+    StructuralComparison,
     VerificationRecommendation,
 )
 
 OBSERVATION_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V02"] = "OBSERVATION_VERIFY_V02"
+STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V03"] = "OBSERVATION_VERIFY_V03"
 OTHER_KEY = "other"
 
 _REQUIREMENT_ANSWERS: dict[str, RequirementStatus] = {
@@ -110,6 +112,8 @@ def _item(label: str, answers: Mapping[str, object]) -> dict[str, Any]:
 def verification_schema(
     requirements: tuple[tuple[str, bool, RequirementKind], ...],
     preservation_goals: tuple[str, ...],
+    *,
+    require_global_structure: bool = False,
 ) -> dict[str, Any]:
     """Return the grammar-ready schema.
 
@@ -136,12 +140,20 @@ def verification_schema(
             "answer": {"type": "string", "enum": [_NO_DAMAGE, _DAMAGE]},
         },
     }
-    return {
+    schema: dict[str, Any] = {
         "type": "object",
         "additionalProperties": False,
         "required": list(properties),
         "properties": properties,
     }
+    if require_global_structure:
+        comparison = StructuralComparison.model_json_schema()
+        schema["$defs"] = comparison.pop("$defs", {})
+        properties["structural_comparison"] = {
+            "anyOf": [comparison, {"type": "null"}],
+        }
+        schema["required"].append("structural_comparison")
+    return schema
 
 
 def render_verification_user_text(
@@ -152,11 +164,14 @@ def render_verification_user_text(
     change_scope: Mapping[str, Any],
     image_manifest: list[dict[str, Any]],
     schema: Mapping[str, Any],
+    require_global_structure: bool = False,
 ) -> str:
     """Render the canonical user payload; the schema is also sent as the grammar."""
 
     payload = {
-        "protocol_revision": OBSERVATION_VERIFY_REVISION,
+        "protocol_revision": (
+            STRUCTURAL_VERIFY_REVISION if require_global_structure else OBSERVATION_VERIFY_REVISION
+        ),
         "original_prompt": original_prompt,
         "requirements": [
             {"key": _requirement_key(index), "requirement": text}
@@ -205,6 +220,7 @@ def assemble_verification_payload(
     *,
     requirements: tuple[tuple[str, str, bool, bool, RequirementKind], ...],
     preservation_goals: tuple[tuple[str, str, bool], ...],
+    require_global_structure: bool = False,
 ) -> dict[str, Any]:
     """Map one reply to the unchanged ``VerificationPayload`` wire shape.
 
@@ -216,7 +232,12 @@ def assemble_verification_payload(
         tuple((text, applicable, kind) for _, text, _, applicable, kind in requirements),
         tuple(text for _, text, _ in preservation_goals),
     )
-    if not isinstance(payload, Mapping) or set(payload) != set(schema["properties"]):
+    # Missing structural evidence is unknown, never an implicit pass.
+    allowed = set(schema["properties"])
+    actual = set(payload) if isinstance(payload, Mapping) else set()
+    if require_global_structure:
+        actual.discard("structural_comparison")
+    if not isinstance(payload, Mapping) or actual != allowed:
         raise ObservationVerifyError("verification keys do not match the frozen registries")
     checks: list[dict[str, Any]] = []
     uncertainties: list[str] = []
@@ -289,4 +310,9 @@ def assemble_verification_payload(
         "new_issues": new_issues,
         "uncertainties": uncertainties,
         "recommendation": recommendation.value,
+        **(
+            {"structural_comparison": payload.get("structural_comparison")}
+            if require_global_structure
+            else {}
+        ),
     }

@@ -1,0 +1,34 @@
+{
+  "integration": {
+    "EXPECTED_PROFILE_DIGESTS": {
+      "configs/dev.yaml": "f205260bc239b44dd7542cb7742b4a0d8e38121bd0c75494999f0eea7736a232",
+      "configs/linux-h200.yaml": "6e111fe0f0d3d7f75c523730cea7a31f04734b6b60f8bf10d335a9cf50d6edf6",
+      "configs/services/correction.example.yaml": "0d187d9bfe26c2a6465f3b2cb24d1ecb5af6e53eeb7e0557fd100c5facdd2ed0",
+      "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "6c3708d9d6bf92ceaf2874ef39a9a71a86d6e56f67990616bc35435442618497",
+      "configs/external-vllm-omni-flux2-klein.example.yaml": "3e8a091833e10bb328f035c6ff4d51f412ec229be387b5c2e514523089a7c853",
+      "configs/r1-c06-three-route-evaluation.example.yaml": "801cb931f0c817557cf438f9b2e12117401b504e06e5a36c9488ad22b21f3240",
+      "configs/r1-gemini-planner-e2e.example.yaml": "cb8998f6e35dd79c2a9249b01621ede0f0a8913012478a5e9a2788b3ca191df2",
+      "configs/r1-private-flux-evaluation.example.yaml": "4ff4f3640f15962a0335b5ac79417c6ded287117b0c75a809a07a248173d8cba",
+      "configs/r1-white-mug-e2e.example.yaml": "1270d5f690d94ec0cbb922dd95661bb810853090d1dacd69cec4ca289e4db1ad"
+    },
+    "BASE_EDIT_BUNDLE": "e4bdfdcb036e5655ee13e00ba231bda5d59714cd6ac529e91013e94910535820",
+    "BASE_EDIT_OUTCOME": "d7eaaf40ea66f8c2d3a6b70fd20dc0228fed9c4e2044440c2d52a61ed5e07812",
+    "BASE_NO_OP_OUTCOME": "b4984302cfcf74433c79f069776544a56ae7b457b4a2201ba3e45838a36e8dd0"
+  },
+  "semantic": {
+    "EXPECTED_PROFILE_DIGESTS": {
+      "configs/dev.yaml": "0bbde077bb9f1f9b4322ab2f30a64c3185ee0143510af53586dd615b4ecd93fc",
+      "configs/linux-h200.yaml": "49678ab2a1335ca5945ebdb36e6b6f3d7cd000a2d42af7c44d4c657c298fc1c5",
+      "configs/services/correction.example.yaml": "0a681d3e9ea05bdbebcf668d208003b606ba28948e28d8f6b26b5029c0635add",
+      "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "711b5842654c71f65ce56c2782c153edd82727a7d4ceee474dbe8e05ad4fdacb",
+      "configs/external-vllm-omni-flux2-klein.example.yaml": "7063bc8d2bb7ce2a11b3ee9715cc3acca3f082b493df06515e24f22df3e06269",
+      "configs/r1-c06-three-route-evaluation.example.yaml": "b3515dc543e53afca8bc0bad129619fd7606820bc632846579e95acc66de3e5a",
+      "configs/r1-gemini-planner-e2e.example.yaml": "730494d3533d41003b8ab8dff6f5a983b9c71b6295ad2dc44236cc7aa6bef29c",
+      "configs/r1-private-flux-evaluation.example.yaml": "36bf8b2ba53ee405cfa5d5081eee371a6eee2df09a171cdca6c26c092eb99324",
+      "configs/r1-white-mug-e2e.example.yaml": "c4266882b601c21987eab7d43494ac0493263f57aa92ff192c36de3c09850a77"
+    },
+    "BASE_EDIT_BUNDLE": "e4bdfdcb036e5655ee13e00ba231bda5d59714cd6ac529e91013e94910535820",
+    "BASE_EDIT_OUTCOME": "d7eaaf40ea66f8c2d3a6b70fd20dc0228fed9c4e2044440c2d52a61ed5e07812",
+    "BASE_NO_OP_OUTCOME": "b4984302cfcf74433c79f069776544a56ae7b457b4a2201ba3e45838a36e8dd0"
+  }
+}

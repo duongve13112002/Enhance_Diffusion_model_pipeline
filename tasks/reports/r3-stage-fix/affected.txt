@@ -1,0 +1,137 @@
+test_slot: waiting for one of 1 test slots
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [  3%]
+.......................................................................s [  6%]
+........................................................................ [  9%]
+.................................ss.ss.................................. [ 13%]
+........................................................................ [ 16%]
+........................................................................ [ 19%]
+........................................................................ [ 23%]
+........................................................................ [ 26%]
+........................................................................ [ 29%]
+........................................................................ [ 33%]
+.F...................................................................... [ 36%]
+........................................................................ [ 39%]
+........................................................................ [ 43%]
+........................................................................ [ 46%]
+........................................................................ [ 49%]
+........................................................................ [ 53%]
+........................................................................ [ 56%]
+..................s..ss.ss............sss...ssssssssssssss.............. [ 59%]
+........................................................................ [ 63%]
+........................................................................ [ 66%]
+.....................s.................................................. [ 69%]
+........................................................................ [ 73%]
+........................................................................ [ 76%]
+........................................................................ [ 79%]
+........................................................................ [ 83%]
+........................................................................ [ 86%]
+........................................................................ [ 89%]
+........................................................................ [ 93%]
+........................................................................ [ 96%]
+........................................................................ [ 99%]
+.....                                                                    [100%]
+================================== FAILURES ===================================
+_ test_global_record_rechecked_per_request_native_discovery_survives[replace] _
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/tests/efdd3e58d246-be22f4dc')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001E8C25BE870>
+tamper = 'replace'
+
+    @pytest.mark.parametrize("tamper", ["delete", "replace"])
+    def test_global_record_rechecked_per_request_native_discovery_survives(
+        project_tmp: Path, monkeypatch, tamper
+    ):
+        import image_correction.images_edit_served_evidence as served
+    
+        runtime = {"labelled": "CPU-double"}
+        monkeypatch.setattr(served, "served_runtime_identity", lambda: runtime)
+        pipe = RegularPipeline()
+        core = backend(project_tmp, pipe)
+        managed = service(core)
+        target = project_tmp / "runs/global.json"
+        target.parent.mkdir()
+        report = {
+            "schema": GLOBAL_EDIT_EVIDENCE_SCHEMA,
+            "evidence_type": "gpu_live",
+            "identity": managed.generation_identity(),
+            "configuration_sha256": json_digest({}),
+            "implementation_sha256": implementation_digest(),
+            "deployment": {"runtime": runtime},
+            "passed": True,
+        }
+        data = json.dumps(report).encode()
+        target.write_bytes(data)
+        qualified = global_policy(
+            mode="qualified",
+            evidence_path="runs/global.json",
+            evidence_sha256=hashlib.sha256(data).hexdigest(),
+        )
+        app = create_editor_app(
+            managed,
+            images_edit=SimpleNamespace(mask_encoding="openai_alpha", extension_fields=("seed",)),
+            images_generations=None,
+            generation_root=project_tmp,
+            generation_deployment={},
+            flux_global_edit=qualified,
+            global_configuration={},
+        )
+    
+        async def run():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                assert (await client.get("/v1/service-info")).json()["global_edit"] is not None
+                if tamper == "delete":
+                    target.unlink()
+                else:
+                    target.write_text("{}")
+                response = await client.post(
+                    "/v1/images/edits",
+                    data={"model": managed.capabilities.model_id, "prompt": "change lighting"},
+                    files=[("image[]", ("source.png", _png((16, 16), (1, 2, 3)), "image/png"))],
+                )
+                assert response.status_code == 503 and "global_edit_evidence_invalid" in response.text
+                info = await client.get("/v1/service-info")
+                assert info.status_code == 200
+                assert info.json()["capabilities"] == managed.capabilities.model_dump(mode="json")
+                assert info.json()["global_edit"] is None
+                assert not core.loaded and not pipe.calls
+    
+        try:
+>           asyncio.run(run())
+
+tests\unit\test_flux2_generation_a2.py:360: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\ADMIN\AppData\Local\Programs\Python\Python312\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+>           assert (await client.get("/v1/service-info")).json()["global_edit"] is not None
+E           assert None is not None
+
+tests\unit\test_flux2_generation_a2.py:342: AssertionError
+=========================== short test summary info ===========================
+SKIPPED [1] tests\unit\test_flux2_editor.py:1015: pinned FLUX.2 Klein tokenizer files are not present locally
+SKIPPED [1] tests\unit\test_qwen21_editor.py:980: pinned Qwen-Image-2.1 processor files are not present locally
+SKIPPED [1] tests\unit\test_qwen21_editor.py:1016: pinned Qwen-Image-2.1 processor files are not present locally
+SKIPPED [1] tests\unit\test_qwen21_editor.py:1069: pinned Qwen-Image-2.1 processor files are not present locally
+SKIPPED [1] tests\unit\test_qwen21_editor.py:1087: pinned Qwen-Image-2.1 processor files are not present locally
+SKIPPED [22] tests\unit\test_wp12_a2_profiles.py:38: profile has no editor section
+SKIPPED [1] tests\unit\test_correction_jobs.py:172: directory links are unavailable on this test host
+FAILED tests/unit/test_flux2_generation_a2.py::test_global_record_rechecked_per_request_native_discovery_survives[replace]
+1 failed, 2136 passed, 28 skipped in 401.59s (0:06:41)

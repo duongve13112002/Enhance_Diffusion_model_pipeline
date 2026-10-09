@@ -1,0 +1,95 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import psutil
+
+ROOT = Path.cwd()
+SCRATCH = ROOT / '.tmp/r3-stage-flux-merge'
+REPORTS = SCRATCH / 'reports'
+PYTHON = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+env = os.environ.copy()
+env.update(PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=(ROOT / 'src').as_posix(), TEMP=(SCRATCH / 'temp').as_posix(), TMP=(SCRATCH / 'temp').as_posix(), HYPOTHESIS_STORAGE_DIRECTORY=(SCRATCH / 'hypothesis').as_posix(), RUFF_CACHE_DIR=(SCRATCH / 'ruff-cache').as_posix(), MYPYPATH=(ROOT / 'src').as_posix())
+for name in list(env):
+    if name.startswith('ANTHROPIC_'):
+        del env[name]
+import image_correction
+assert Path(image_correction.__file__).resolve() == ROOT / 'src/image_correction/__init__.py'
+mode = sys.argv[1]
+source = ['src/image_correction/config.py', 'src/image_correction/editor_safetensors.py', 'src/image_correction/flux2_editor.py']
+if mode == 'cpu-probe':
+    import shutil
+    copied = SCRATCH / 'probe'
+    assert not copied.exists()
+    copied.mkdir()
+    shutil.copytree(ROOT / 'src', copied / 'src')
+    shutil.copyfile(SCRATCH / 'test_cpu_streaming.py', copied / 'test_cpu_streaming.py')
+    env['PYTHONPATH'] = (copied / 'src').as_posix()
+    command = [PYTHON, '-s', '-B', '-X', 'faulthandler', '-m', 'pytest', '-q', str(copied / 'test_cpu_streaming.py'), '-n', '0', '-o', f'pythonpath={env["PYTHONPATH"]}', '-o', f'cache_dir={(SCRATCH / "probe-cache").as_posix()}', '--basetemp', str(SCRATCH / 'pytest-probe')]
+elif mode == 'binding-probe':
+    copied = SCRATCH / 'probe'
+    env['PYTHONPATH'] = (copied / 'src').as_posix()
+    command = [PYTHON, '-s', '-B', '-X', 'faulthandler', '-m', 'pytest', '-q', str(copied / 'test_cpu_streaming.py') + '::test_generation_listener_binds_selected_tf32_policy', '-n', '0', '-o', f'pythonpath={env["PYTHONPATH"]}', '-o', f'cache_dir={(SCRATCH / "probe-cache").as_posix()}', '--basetemp', str(SCRATCH / 'pytest-binding-probe')]
+elif mode in {'golden', 'affected'}:
+    if mode == 'golden':
+        nodes = ['tests/unit/test_auto_reference_off_golden.py']
+    else:
+        names = '''flux2_generation_a2 flux2_generation editor_safetensors flux2_editor flux2_multireference qwen21_editor qwen21_qualification qwen21_capacity_one qwen21_routes image_generation image_generation_followup image_generation_fix_round editor_service editor_service_failure_contracts managed_service_server images_edit_endpoint editor_route_profiles wp12_a2_profiles reference_multipass_a2 reference_pass_execution reference_multipass auto_reference_config auto_reference_stage auto_reference_execution auto_references correction_jobs visual_composition correction_pipeline composite_pipeline evidence_hash_scopes semantic_default semantic_default_a2 global_structure result_gate support_assembly config'''.split()
+        nodes = [f'tests/unit/test_{name}.py' for name in names]
+        nodes += ['tests/unit/test_json_depth.py::test_closed_capability_inventory']
+    command = [PYTHON, '-s', '-B', '-X', 'faulthandler', '-m', 'pytest', '-q', *nodes, '-n', '0' if mode == 'golden' else '2', '-o', f'pythonpath={env["PYTHONPATH"]}', '-o', f'cache_dir={(SCRATCH / "pytest-cache").as_posix()}', '--basetemp', (SCRATCH / f'pytest-{mode}').as_posix(), '--junitxml', (REPORTS / f'{mode}.xml').as_posix()]
+    if mode == 'affected':
+        command += ['--deselect=tests/unit/test_qwen21_capacity_one.py::test_cli_selects_a_capacity_one_listener_by_its_local_services_key']
+elif mode == 'format':
+    command = [PYTHON, '-s', '-B', '-m', 'ruff', 'format', *source, 'tests/unit/test_auto_reference_off_golden.py']
+elif mode == 'format-check':
+    command = [PYTHON, '-s', '-B', '-m', 'ruff', 'format', '--check', *source, 'tests/unit/test_auto_reference_off_golden.py']
+elif mode == 'ruff':
+    command = [PYTHON, '-s', '-B', '-m', 'ruff', 'check', *source, 'tests/unit/test_auto_reference_off_golden.py', '--no-cache']
+elif mode == 'mypy':
+    command = [PYTHON, '-s', '-B', '-m', 'mypy', *source, '--follow-imports=silent', '--cache-dir', (SCRATCH / 'mypy-cache').as_posix()]
+elif mode == 'mypy-golden':
+    env['MYPYPATH'] = os.pathsep.join([(ROOT / 'src').as_posix(), (ROOT / 'tests/unit').as_posix()])
+    config = SCRATCH / 'mypy-golden.ini'
+    config.write_text('[mypy]\npython_version = 3.12\nstrict = true\nwarn_unused_configs = true\n\n[mypy-image_correction.*]\nfollow_imports = skip\n\n[mypy-test_correction_gate]\nfollow_imports = skip\n')
+    command = [PYTHON, '-s', '-B', '-m', 'mypy', 'tests/unit/test_auto_reference_off_golden.py', '--config-file', str(config), '--cache-dir', str(SCRATCH / 'mypy-golden-cache')]
+else:
+    raise ValueError(mode)
+receipt = {'argv': command, 'cwd': str(ROOT), 'origin': image_correction.__file__, 'environment': {k: env[k] for k in ['PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPATH', 'TEMP', 'TMP', 'HYPOTHESIS_STORAGE_DIRECTORY', 'RUFF_CACHE_DIR', 'MYPYPATH']}, 'child_env_adjustment': 'ANTHROPIC_* removed by name only without inspecting/logging values'}
+owned = []
+start = time.monotonic()
+with (REPORTS / f'{mode}.txt').open('w') as output:
+    proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)
+    receipt['pid'] = proc.pid
+    REPORTS.joinpath(f'{mode}-command.json').write_text(json.dumps(receipt, indent=2))
+    try:
+        while proc.poll() is None:
+            try:
+                for child in psutil.Process(proc.pid).children(recursive=True):
+                    if child not in owned:
+                        owned.append(child)
+            except psutil.NoSuchProcess:
+                pass
+            if time.monotonic() - start > (1200 if mode in {'affected', 'mypy'} else 300):
+                receipt['timeout'] = True
+                proc.terminate()
+                break
+            time.sleep(0.25)
+        receipt['exit_code'] = proc.wait(timeout=10)
+    finally:
+        for child in reversed(owned):
+            if child.is_running():
+                child.terminate()
+        _, alive = psutil.wait_procs(owned, timeout=5)
+        for child in alive:
+            child.kill()
+        _, alive = psutil.wait_procs(alive, timeout=5)
+        receipt['descendants_remaining'] = len(alive)
+        receipt['seconds'] = round(time.monotonic() - start, 2)
+        REPORTS.joinpath(f'{mode}-command.json').write_text(json.dumps(receipt, indent=2) + '\n')
+print(REPORTS.joinpath(f'{mode}.txt').read_text()[-6000:])
+print(json.dumps({'exit_code': receipt['exit_code'], 'descendants_remaining': receipt['descendants_remaining'], 'seconds': receipt['seconds']}))
+sys.exit(receipt['exit_code'])

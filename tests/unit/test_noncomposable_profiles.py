@@ -51,6 +51,18 @@ def test_registered_profile_refuses_for_exactly_its_recorded_reason(profile: str
     assert _is_only_the_recorded_refusal(cause.errors(), profile), cause.errors()
 
 
+def test_sglang_example_refusal_names_the_qwen_prompt_contract_rule() -> None:
+    """The literal rule text is asserted here, not read back from the registry."""
+
+    with pytest.raises(ConfigurationError, match="configuration did not pass validation") as caught:
+        load_runtime_settings(SGLANG_QWEN, ROOT)
+    cause = caught.value.__cause__
+    assert isinstance(cause, ValidationError)
+    assert [error["msg"] for error in cause.errors()] == [
+        "Value error, Qwen Images Edit route requires its explicit prompt contract"
+    ]
+
+
 def test_an_additional_invalid_setting_is_not_hidden_by_the_registry() -> None:
     """Negative control: a second, unrelated error must break the exact-refusal check."""
 

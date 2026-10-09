@@ -1,0 +1,925 @@
+diff --git a/configs/README.md b/configs/README.md
+index 6637859..949928b 100644
+--- a/configs/README.md
++++ b/configs/README.md
+@@ -147,7 +147,7 @@ For managed SAM, `worker_max_response_bytes` is a separate aggregate mask/candid
+ 
+ `max_image_pixels` bounds declared and container source dimensions before inference. Managed profiles and the external-client example use 16,777,216 pixels. The API parent, direct managed-service admission, external client and live smoke all enforce the same cap. Wire-facing validation reads lazy format/size headers and at most 256 KiB of already-parsed EXIF bytes to apply orientation; it must not load, copy or transpose untrusted image pixels. Full decode belongs to the bounded transient worker or the explicitly configured external service.
+ 
+-`pixel_exact` and `semantic` are user-selectable preservation policies. On a `native_only` route, `pixel_exact` requires editor-specific evidence and returns unsupported/review when that is unavailable. On a `deterministic_composite` route, only the verified, provenance-visible composite final can meet it. Hidden source-pixel reinsertion is never permitted. Reference asset paste and generated-region reinsertion remain exactly false.
++`pixel_exact` and `semantic` are user-selectable preservation policies. Runtime policy blocks require explicit `preservation_mode` and `allow_global_edit`; committed correction profiles select `semantic`. Dev/H200 select global permission; admission still requires the request flag and an untargeted GL scene-wide requirement. Per-route `technical_verification` requires `outside_support_mode` (quoted `'off'` or `report`) and the finite ratio. Uncalibrated `gate` refuses. See [scope and AUTO-MODE contract](../docs/note/R3-semantic-default.md). On a `native_only` route, `pixel_exact` requires editor-specific evidence and returns unsupported/review when that is unavailable. On a `deterministic_composite` route, only the verified, provenance-visible composite final can meet it. Hidden source-pixel reinsertion is never permitted. Reference asset paste and generated-region reinsertion remain exactly false.
+ 
+ Every profile with a `correction` section declares `correction.preservation`: exactly one entry per route in `correction.technical_verification`. Each entry sets five keys:
+ 
+diff --git a/configs/claude-vlm.example.yaml b/configs/claude-vlm.example.yaml
+index cc8b818..98e90a6 100644
+--- a/configs/claude-vlm.example.yaml
++++ b/configs/claude-vlm.example.yaml
+@@ -112,3 +112,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/dev.yaml b/configs/dev.yaml
+index 0874d74..39c8af1 100644
+--- a/configs/dev.yaml
++++ b/configs/dev.yaml
+@@ -1532,9 +1532,11 @@ policy:
+   allow_cloud: false
+   allow_pose_change: false
+   allow_layout_change: false
+-  allow_global_edit: false
++  allow_global_edit: true
+   placement_approval: review_required
+-  preservation_mode: pixel_exact
++  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
++  # Missing structural evidence completes unverified; these invariants have no threshold.
++  preservation_mode: semantic
+   require_same_size: true
+   reference_asset_paste: false
+   generated_region_reinsert: false
+@@ -1622,6 +1624,7 @@ correction:
+     flux2-klein-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -1630,6 +1633,7 @@ correction:
+     sdxl-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -1638,6 +1642,7 @@ correction:
+     qwen-image-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/external-editor.example.yaml b/configs/external-editor.example.yaml
+index d190feb..7d23a48 100644
+--- a/configs/external-editor.example.yaml
++++ b/configs/external-editor.example.yaml
+@@ -309,3 +309,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/external-embeddings.example.yaml b/configs/external-embeddings.example.yaml
+index f3963e8..9566a3f 100644
+--- a/configs/external-embeddings.example.yaml
++++ b/configs/external-embeddings.example.yaml
+@@ -66,3 +66,8 @@ vlm_diagnostic: null
+ # C2: added-object placement is not configured here; null routes every object a
+ # requirement adds to review (placement_not_configured).
+ placement_planning: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/external-knowledge.example.yaml b/configs/external-knowledge.example.yaml
+index 018891e..25dc61c 100644
+--- a/configs/external-knowledge.example.yaml
++++ b/configs/external-knowledge.example.yaml
+@@ -260,3 +260,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/external-openai-images.example.yaml b/configs/external-openai-images.example.yaml
+index 31a9a11..fc8fe23 100644
+--- a/configs/external-openai-images.example.yaml
++++ b/configs/external-openai-images.example.yaml
+@@ -109,6 +109,8 @@ editor:
+       resource_domain: remote-openai-images
+ # Any enabled third-party Images Edit route requires cloud policy approval at load time.
+ policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+   allow_cloud: true
+ # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+ vlm_diagnostic: null
+diff --git a/configs/external-qwen.example.yaml b/configs/external-qwen.example.yaml
+index cf9a642..6c52d97 100644
+--- a/configs/external-qwen.example.yaml
++++ b/configs/external-qwen.example.yaml
+@@ -155,6 +155,8 @@ requirement_planner:
+ # Autonomous placement is single-object in this release (safety invariant I1), so
+ # max_placements_per_audit accepts only 1; two or more objects go to review.
+ policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+   placement_approval: review_required
+ placement_planning:
+   enabled: true
+diff --git a/configs/external-sam3.example.yaml b/configs/external-sam3.example.yaml
+index ff77a9b..0aba0b1 100644
+--- a/configs/external-sam3.example.yaml
++++ b/configs/external-sam3.example.yaml
+@@ -188,3 +188,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/external-sglang-qwen-image-2-1.example.yaml b/configs/external-sglang-qwen-image-2-1.example.yaml
+index 3f7642c..64e226f 100644
+--- a/configs/external-sglang-qwen-image-2-1.example.yaml
++++ b/configs/external-sglang-qwen-image-2-1.example.yaml
+@@ -580,6 +580,7 @@ correction:
+     sglang-qwen-image-2-1:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/external-vllm-omni-flux2-klein-9b.example.yaml b/configs/external-vllm-omni-flux2-klein-9b.example.yaml
+index cf28ab7..dcf9fbc 100644
+--- a/configs/external-vllm-omni-flux2-klein-9b.example.yaml
++++ b/configs/external-vllm-omni-flux2-klein-9b.example.yaml
+@@ -611,6 +611,7 @@ correction:
+     vllm-omni-flux2-klein-9b:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/external-vllm-omni-flux2-klein.example.yaml b/configs/external-vllm-omni-flux2-klein.example.yaml
+index db6d0a6..11e9ebd 100644
+--- a/configs/external-vllm-omni-flux2-klein.example.yaml
++++ b/configs/external-vllm-omni-flux2-klein.example.yaml
+@@ -608,6 +608,7 @@ correction:
+     vllm-omni-flux2-klein:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/flux2-klein-native-mask.example.yaml b/configs/flux2-klein-native-mask.example.yaml
+index b088170..3785ef7 100644
+--- a/configs/flux2-klein-native-mask.example.yaml
++++ b/configs/flux2-klein-native-mask.example.yaml
+@@ -419,3 +419,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/linux-h200.yaml b/configs/linux-h200.yaml
+index 8403596..a511746 100644
+--- a/configs/linux-h200.yaml
++++ b/configs/linux-h200.yaml
+@@ -691,6 +691,7 @@ correction:
+     sdxl-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -748,6 +749,10 @@ vlm_diagnostic: null
+ # The 60 s call and one repair fit this profile's 600 s planning stage. These are
+ # configured limits, not measured H200 qualification or placement quality evidence.
+ policy:
++  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
++  # Missing structural evidence completes unverified; these invariants have no threshold.
++  preservation_mode: semantic
++  allow_global_edit: true
+   placement_approval: review_required
+ placement_planning:
+   enabled: true
+diff --git a/configs/qwen-image-2-1.example.yaml b/configs/qwen-image-2-1.example.yaml
+index b67b735..7c7b0aa 100644
+--- a/configs/qwen-image-2-1.example.yaml
++++ b/configs/qwen-image-2-1.example.yaml
+@@ -546,3 +546,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/r1-c06-three-route-evaluation.example.yaml b/configs/r1-c06-three-route-evaluation.example.yaml
+index e45c2c8..6164e6b 100644
+--- a/configs/r1-c06-three-route-evaluation.example.yaml
++++ b/configs/r1-c06-three-route-evaluation.example.yaml
+@@ -820,6 +820,7 @@ correction:
+     sdxl:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -828,6 +829,7 @@ correction:
+     flux2-klein:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+@@ -836,6 +838,7 @@ correction:
+     gemini-c06:
+       max_candidate_bytes: 16777216
+       max_image_pixels: 4194304
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/r1-gemini-planner-e2e.example.yaml b/configs/r1-gemini-planner-e2e.example.yaml
+index d8f2de2..614e2f4 100644
+--- a/configs/r1-gemini-planner-e2e.example.yaml
++++ b/configs/r1-gemini-planner-e2e.example.yaml
+@@ -648,6 +648,7 @@ correction:
+     sdxl:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/r1-private-flux-evaluation.example.yaml b/configs/r1-private-flux-evaluation.example.yaml
+index 6e6d427..698d08f 100644
+--- a/configs/r1-private-flux-evaluation.example.yaml
++++ b/configs/r1-private-flux-evaluation.example.yaml
+@@ -897,6 +897,7 @@ correction:
+     flux2-klein-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/r1-white-mug-e2e.example.yaml b/configs/r1-white-mug-e2e.example.yaml
+index 3751eed..73fbf68 100644
+--- a/configs/r1-white-mug-e2e.example.yaml
++++ b/configs/r1-white-mug-e2e.example.yaml
+@@ -648,6 +648,7 @@ correction:
+     sdxl:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/services/correction.example.yaml b/configs/services/correction.example.yaml
+index 39c3cb7..5d5a30f 100644
+--- a/configs/services/correction.example.yaml
++++ b/configs/services/correction.example.yaml
+@@ -322,7 +322,7 @@ policy:
+   allow_layout_change: false
+   allow_global_edit: false
+   placement_approval: review_required
+-  preservation_mode: pixel_exact
++  preservation_mode: semantic
+   require_same_size: true
+   reference_asset_paste: false
+   generated_region_reinsert: false
+@@ -421,6 +421,7 @@ correction:
+     editor-images-edit:
+       max_candidate_bytes: 33554432
+       max_image_pixels: 67108864
++      outside_support_mode: 'off'
+       max_outside_support_change_ratio: 0.02
+       max_protected_change_ratio: 0.0
+       pixel_change_threshold: 0
+diff --git a/configs/vlm-llamacpp.example.yaml b/configs/vlm-llamacpp.example.yaml
+index 7c3f809..b5319ed 100644
+--- a/configs/vlm-llamacpp.example.yaml
++++ b/configs/vlm-llamacpp.example.yaml
+@@ -189,3 +189,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/vlm-sglang.example.yaml b/configs/vlm-sglang.example.yaml
+index ecd2d9a..ec9b711 100644
+--- a/configs/vlm-sglang.example.yaml
++++ b/configs/vlm-sglang.example.yaml
+@@ -192,3 +192,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/configs/vlm-vllm.example.yaml b/configs/vlm-vllm.example.yaml
+index c73351f..6e0e3e9 100644
+--- a/configs/vlm-vllm.example.yaml
++++ b/configs/vlm-vllm.example.yaml
+@@ -192,3 +192,8 @@ retrieval:
+   max_response_bytes: null
+   transport_retries: null
+   backend_extension_policy: null
++
++# Explicit correction policy: semantic does not grant global permission.
++policy:
++  preservation_mode: semantic
++  allow_global_edit: false
+diff --git a/src/image_correction/config.py b/src/image_correction/config.py
+index 5eca14e..0eb2a15 100644
+--- a/src/image_correction/config.py
++++ b/src/image_correction/config.py
+@@ -4470,11 +4470,20 @@ class PolicySettings(FrozenConfigModel):
+     allow_layout_change: StrictBool = False
+     allow_global_edit: StrictBool = False
+     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
+-    preservation_mode: Literal["pixel_exact", "semantic"] = "pixel_exact"
++    preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
+     require_same_size: StrictBool = True
+     reference_asset_paste: Literal[False] = False
+     generated_region_reinsert: Literal[False] = False
+ 
++    @model_validator(mode="before")
++    @classmethod
++    def require_explicit_preservation_permissions(cls, value: object) -> object:
++        if isinstance(value, dict):
++            for key in ("preservation_mode", "allow_global_edit"):
++                if key not in value:
++                    raise ValueError(f"policy.{key} is required explicitly")
++        return value
++
+     @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
+     @classmethod
+     def require_exact_false(cls, value: object) -> object:
+@@ -4678,6 +4687,7 @@ MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
+ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
+     max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
+     max_image_pixels: StrictInt = Field(ge=1, le=MAX_TECHNICAL_IMAGE_PIXELS)
++    outside_support_mode: Literal["off", "report", "gate"]
+     max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
+     max_protected_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
+     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
+@@ -4686,6 +4696,11 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
+ 
+     @model_validator(mode="after")
+     def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
++        if self.outside_support_mode == "gate":
++            raise ValueError(
++                "outside_support_mode: gate requires calibration; "
++                "no calibrated profile is available"
++            )
+         if not math.isfinite(
+             self.max_outside_support_change_ratio + self.max_protected_change_ratio
+         ):
+@@ -5485,7 +5500,7 @@ class RuntimeSettings(FrozenConfigModel):
+     )
+     knowledge: KnowledgeSettings | None = None
+     retrieval: RetrievalSettings = RetrievalSettings()
+-    policy: PolicySettings = PolicySettings()
++    policy: PolicySettings = PolicySettings(preservation_mode="semantic", allow_global_edit=False)
+     execution: ExecutionSettings = ExecutionSettings()
+     correction: CorrectionSettings | None = None
+     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
+@@ -6848,6 +6863,30 @@ def load_runtime_settings(
+         raise ConfigurationError("configuration could not be loaded") from error
+     if not isinstance(raw, dict):
+         raise ConfigurationError("configuration root must be a mapping")
++    # Correction permissions and preservation may never be selected by omission.
++    if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
++        policy_profile = raw.get("policy")
++        for key in ("preservation_mode", "allow_global_edit"):
++            if not isinstance(policy_profile, dict) or key not in policy_profile:
++                raise ConfigurationError(
++                    f"policy.{key} is required explicitly in every policy profile"
++                )
++    correction_profile = raw.get("correction")
++    if isinstance(correction_profile, dict):
++        technical = correction_profile.get("technical_verification")
++        if isinstance(technical, dict):
++            for route, profile in technical.items():
++                for key in ("outside_support_mode", "max_outside_support_change_ratio"):
++                    if not isinstance(profile, dict) or key not in profile:
++                        raise ConfigurationError(
++                            f"correction.technical_verification.{route}.{key} "
++                            "is required explicitly"
++                        )
++                if profile["outside_support_mode"] == "gate":
++                    raise ConfigurationError(
++                        f"correction.technical_verification.{route}.outside_support_mode: "
++                        "gate requires calibration; no calibrated profile is available"
++                    )
+     # R2 WP12-A1: every YAML profile states whether it is a full single-host profile
+     # (null) or one standalone service, and a full profile states its SAM 3 binding.
+     # Omission would otherwise silently select the full-profile composition.
+diff --git a/src/image_correction/correction_jobs.py b/src/image_correction/correction_jobs.py
+index 72d3f36..0cda1e7 100644
+--- a/src/image_correction/correction_jobs.py
++++ b/src/image_correction/correction_jobs.py
+@@ -171,6 +171,7 @@ class CorrectionJobState(StrEnum):
+     CANDIDATE_RUNNING = "candidate_running"
+     AWAITING_CANDIDATE_REVIEW = "awaiting_candidate_review"
+     COMPLETED = "completed"
++    COMPLETED_UNVERIFIED = "completed_unverified"
+     NEEDS_REVIEW = "needs_review"
+     FAILED = "failed"
+     CANCELLED = "cancelled"
+@@ -180,6 +181,7 @@ class CorrectionJobState(StrEnum):
+     def is_terminal(self) -> bool:
+         return self in {
+             CorrectionJobState.COMPLETED,
++            CorrectionJobState.COMPLETED_UNVERIFIED,
+             CorrectionJobState.NEEDS_REVIEW,
+             CorrectionJobState.FAILED,
+             CorrectionJobState.CANCELLED,
+@@ -300,6 +302,9 @@ class DurableCorrectionJob:
+     created_at: datetime
+     updated_at: datetime
+     deadline_at: datetime
++    effective_preservation_mode: Literal["semantic", "pixel_exact"] | None = None
++    preservation_mode_source: Literal["request", "deployment_default"] | None = None
++    candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = None
+ 
+     @property
+     def deadline_expired(self) -> bool:
+@@ -473,6 +478,7 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] =
+         {
+             CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+             CorrectionJobState.COMPLETED,
++            CorrectionJobState.COMPLETED_UNVERIFIED,
+             CorrectionJobState.CANDIDATE_QUEUED,
+             CorrectionJobState.CANCELLED,
+             CorrectionJobState.NEEDS_REVIEW,
+@@ -496,7 +502,8 @@ class CorrectionJobStore:
+     """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
+ 
+     # Protocol-bound: quiescent migration fences binaries without B-bracket handoff.
+-    _SCHEMA_VERSION = 8
++    _SCHEMA_VERSION = 9
++    _PRE_POLICY_SCHEMA_VERSION = 8
+     _PRE_HANDOFF_SCHEMA_VERSION = 7
+     _PRE_PLACEMENT_SCHEMA_VERSION = 6
+     _PRE_TOKEN_SCHEMA_VERSION = 5
+@@ -599,6 +606,9 @@ class CorrectionJobStore:
+         request_sha256: str,
+         deadline_at: datetime,
+         reviewed_parent: tuple[str, str, CorrectionArtifactKind, str] | None = None,
++        effective_preservation_mode: str | None = None,
++        preservation_mode_source: str | None = None,
++        candidate_review_mode: str | None = None,
+     ) -> tuple[DurableCorrectionJob, bool]:
+         """Create a job or return the exact prior idempotent submission."""
+ 
+@@ -606,6 +616,13 @@ class CorrectionJobStore:
+         _validate_identifier(actor_id, "actor_id")
+         _validate_identifier(idempotency_key, "idempotency_key")
+         _validate_sha256(request_sha256, "request_sha256")
++        if (effective_preservation_mode, preservation_mode_source) != (None, None) and (
++            effective_preservation_mode not in ("semantic", "pixel_exact")
++            or preservation_mode_source not in ("request", "deployment_default")
++        ):
++            raise ValueError("effective preservation mode/source is invalid")
++        if candidate_review_mode not in (None, "automatic", "always_review", "policy_selectable"):
++            raise ValueError("candidate review mode is invalid")
+         deadline = _validate_time(deadline_at, "deadline_at")
+         self._require_transaction_capacity(2)
+         key_sha256 = hashlib.sha256(idempotency_key.encode()).hexdigest()
+@@ -666,7 +683,14 @@ class CorrectionJobStore:
+                     raise CorrectionJobConflictError(
+                         "idempotency key was used for another correction request"
+                     )
+-                return self._load_job(connection, job_id), False
++                existing = self._load_job(connection, job_id)
++                if (
++                    existing.effective_preservation_mode,
++                    existing.preservation_mode_source,
++                    existing.candidate_review_mode,
++                ) != (effective_preservation_mode, preservation_mode_source, candidate_review_mode):
++                    raise CorrectionJobConflictError("idempotent preservation choice changed")
++                return existing, False
+             if connection.execute(
+                 "SELECT 1 FROM correction_jobs WHERE job_id = ?", (job_id,)
+             ).fetchone():
+@@ -676,6 +700,9 @@ class CorrectionJobStore:
+                 actor_id=actor_id,
+                 request_sha256=request_sha256,
+                 state=CorrectionJobState.SUBMITTED,
++                effective_preservation_mode=effective_preservation_mode,
++                preservation_mode_source=preservation_mode_source,
++                candidate_review_mode=candidate_review_mode,
+                 reason_code=None,
+                 candidate_index=0,
+                 cancel_requested=False,
+@@ -688,8 +715,9 @@ class CorrectionJobStore:
+                 INSERT INTO correction_jobs
+                     (job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code,
+                      candidate_index, cancel_requested, version, etag, created_at,
+-                     updated_at, deadline_at)
+-                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)
++                     updated_at, deadline_at, effective_preservation_mode,
++                     preservation_mode_source, candidate_review_mode)
++                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)
+                 """,
+                 (
+                     job_id,
+@@ -701,6 +729,9 @@ class CorrectionJobStore:
+                     now.isoformat(),
+                     now.isoformat(),
+                     deadline.isoformat(),
++                    effective_preservation_mode,
++                    preservation_mode_source,
++                    candidate_review_mode,
+                 ),
+             )
+             self._insert_event(
+@@ -912,6 +943,9 @@ class CorrectionJobStore:
+                 job_id=publication.child_job_id,
+                 actor_id=publication.parent_actor_id,
+                 request_sha256=publication.child_request_sha256,
++                effective_preservation_mode=parent.effective_preservation_mode,
++                preservation_mode_source=parent.preservation_mode_source,
++                candidate_review_mode=parent.candidate_review_mode,
+                 state=CorrectionJobState.SUBMITTED,
+                 reason_code=None,
+                 candidate_index=0,
+@@ -924,8 +958,9 @@ class CorrectionJobStore:
+                 "INSERT INTO correction_jobs "
+                 "(job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code, "
+                 "candidate_index, cancel_requested, version, etag, created_at, "
+-                "updated_at, deadline_at) "
+-                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)",
++                "updated_at, deadline_at, effective_preservation_mode, "
++                "preservation_mode_source, candidate_review_mode) "
++                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)",
+                 (
+                     publication.child_job_id,
+                     publication.parent_actor_id,
+@@ -936,6 +971,9 @@ class CorrectionJobStore:
+                     now.isoformat(),
+                     now.isoformat(),
+                     deadline.isoformat(),
++                    parent.effective_preservation_mode,
++                    parent.preservation_mode_source,
++                    parent.candidate_review_mode,
+                 ),
+             )
+             connection.execute(
+@@ -1091,7 +1129,7 @@ class CorrectionJobStore:
+         publication: PlacementPublicationRecord,
+         decision: PlacementDecisionRecord,
+     ) -> None:
+-        """R3 invariant I3: a durable COMPLETED needs the decision-bound proof.
++        """R3 invariant I3: either durable completion state needs the decision-bound proof.
+ 
+         The exact SOURCE attestation the accept decision binds and the child lineage are
+         re-resolved read-only through this transaction's own connection (no nested
+@@ -1178,7 +1216,7 @@ class CorrectionJobStore:
+             CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+         }:
+             raise CorrectionJobConflictError("placement dispatch is spent; fallback is forbidden")
+-        if to_state is CorrectionJobState.COMPLETED:
++        if to_state in {CorrectionJobState.COMPLETED, CorrectionJobState.COMPLETED_UNVERIFIED}:
+             self._require_completion_proof(connection, publication, decision)
+             return
+         if to_state is not CorrectionJobState.CANDIDATE_RUNNING:
+@@ -1234,9 +1272,10 @@ class CorrectionJobStore:
+             current = self._load_job(connection, job_id)
+             if current.etag != expected_etag:
+                 raise CorrectionJobConflictError("correction job ETag is stale")
+-            if to_state is CorrectionJobState.COMPLETED and self._auto_reference_purge_marked(
+-                connection, job_id
+-            ):
++            if to_state in {
++                CorrectionJobState.COMPLETED,
++                CorrectionJobState.COMPLETED_UNVERIFIED,
++            } and self._auto_reference_purge_marked(connection, job_id):
+                 # Acceptance and revocation serialize in the same write transaction.
+                 to_state = CorrectionJobState.FAILED
+                 reason_code = "auto_reference_authority_revoked"
+@@ -1253,6 +1292,9 @@ class CorrectionJobStore:
+                 job_id=job_id,
+                 actor_id=current.actor_id,
+                 request_sha256=current.request_sha256,
++                effective_preservation_mode=current.effective_preservation_mode,
++                preservation_mode_source=current.preservation_mode_source,
++                candidate_review_mode=current.candidate_review_mode,
+                 state=to_state,
+                 reason_code=reason_code,
+                 candidate_index=next_index,
+@@ -1328,6 +1370,9 @@ class CorrectionJobStore:
+                 job_id=job_id,
+                 actor_id=current.actor_id,
+                 request_sha256=current.request_sha256,
++                effective_preservation_mode=current.effective_preservation_mode,
++                preservation_mode_source=current.preservation_mode_source,
++                candidate_review_mode=current.candidate_review_mode,
+                 state=current.state,
+                 reason_code=current.reason_code,
+                 candidate_index=current.candidate_index,
+@@ -2019,6 +2064,9 @@ class CorrectionJobStore:
+                 job_id=job_id,
+                 actor_id=current.actor_id,
+                 request_sha256=current.request_sha256,
++                effective_preservation_mode=current.effective_preservation_mode,
++                preservation_mode_source=current.preservation_mode_source,
++                candidate_review_mode=current.candidate_review_mode,
+                 state=state,
+                 reason_code=reason,
+                 candidate_index=current.candidate_index,
+@@ -3418,6 +3466,7 @@ class CorrectionJobStore:
+             self._PRE_TOKEN_SCHEMA_VERSION,
+             self._PRE_PLACEMENT_SCHEMA_VERSION,
+             self._PRE_HANDOFF_SCHEMA_VERSION,
++            self._PRE_POLICY_SCHEMA_VERSION,
+             self._SCHEMA_VERSION,
+         )
+         if len(versions) != 1 or type(versions[0]) is not int or versions[0] not in known:
+@@ -3425,6 +3474,7 @@ class CorrectionJobStore:
+         if versions[0] in (
+             self._PRE_PLACEMENT_SCHEMA_VERSION,
+             self._PRE_HANDOFF_SCHEMA_VERSION,
++            self._PRE_POLICY_SCHEMA_VERSION,
+             self._SCHEMA_VERSION,
+         ):
+             token_table = connection.execute(
+@@ -3463,7 +3513,10 @@ class CorrectionJobStore:
+                     etag TEXT NOT NULL,
+                     created_at TEXT NOT NULL,
+                     updated_at TEXT NOT NULL,
+-                    deadline_at TEXT NOT NULL
++                    deadline_at TEXT NOT NULL,
++                    effective_preservation_mode TEXT,
++                    preservation_mode_source TEXT,
++                    candidate_review_mode TEXT
+                 );
+                 CREATE TABLE IF NOT EXISTS correction_events (
+                     sequence_number INTEGER PRIMARY KEY AUTOINCREMENT,
+@@ -3649,6 +3702,17 @@ class CorrectionJobStore:
+                     connection.execute(
+                         "ALTER TABLE correction_store_meta ADD COLUMN commit_generation INTEGER"
+                     )
++                job_columns = {
++                    str(row[1]) for row in connection.execute("PRAGMA table_info(correction_jobs)")
++                }
++                # Legacy jobs remain null; never fabricate historical policy provenance.
++                for column in (
++                    "effective_preservation_mode",
++                    "preservation_mode_source",
++                    "candidate_review_mode",
++                ):
++                    if column not in job_columns:
++                        connection.execute(f"ALTER TABLE correction_jobs ADD COLUMN {column} TEXT")
+                 rows = connection.execute(
+                     "SELECT schema_version, store_instance_id, commit_generation "
+                     "FROM correction_store_meta"
+@@ -3708,6 +3772,7 @@ class CorrectionJobStore:
+                     in (
+                         self._PRE_PLACEMENT_SCHEMA_VERSION,
+                         self._PRE_HANDOFF_SCHEMA_VERSION,
++                        self._PRE_POLICY_SCHEMA_VERSION,
+                         self._SCHEMA_VERSION,
+                     )
+                     and isinstance(rows[0][1], str)
+@@ -3725,6 +3790,7 @@ class CorrectionJobStore:
+                     if rows[0][0] in (
+                         self._PRE_PLACEMENT_SCHEMA_VERSION,
+                         self._PRE_HANDOFF_SCHEMA_VERSION,
++                        self._PRE_POLICY_SCHEMA_VERSION,
+                     ):
+                         connection.execute(
+                             "UPDATE correction_store_meta SET schema_version = ?",
+@@ -3775,7 +3841,8 @@ class CorrectionJobStore:
+         row = connection.execute(
+             """
+             SELECT job_id, actor_id, request_sha256, state, reason_code, candidate_index,
+-                   cancel_requested, version, etag, created_at, updated_at, deadline_at
++                   cancel_requested, version, etag, created_at, updated_at, deadline_at,
++                   effective_preservation_mode, preservation_mode_source, candidate_review_mode
+             FROM correction_jobs WHERE job_id = ?
+             """,
+             (job_id,),
+@@ -3934,6 +4001,15 @@ def dispatch_auto_reference_use[**P, T](
+ 
+ 
+ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
++    mode = None if row[12] is None else str(row[12])
++    source = None if row[13] is None else str(row[13])
++    review_mode = None if row[14] is None else str(row[14])
++    if review_mode not in (None, "automatic", "always_review", "policy_selectable"):
++        raise CorrectionJobIntegrityError("stored candidate review mode is invalid")
++    if (mode, source) != (None, None) and (
++        mode not in ("semantic", "pixel_exact") or source not in ("request", "deployment_default")
++    ):
++        raise CorrectionJobIntegrityError("stored preservation mode/source is invalid")
+     return DurableCorrectionJob(
+         job_id=str(row[0]),
+         actor_id=str(row[1]),
+@@ -3947,6 +4023,11 @@ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
+         created_at=datetime.fromisoformat(str(row[9])),
+         updated_at=datetime.fromisoformat(str(row[10])),
+         deadline_at=datetime.fromisoformat(str(row[11])),
++        effective_preservation_mode=cast(Literal["semantic", "pixel_exact"] | None, mode),
++        preservation_mode_source=cast(Literal["request", "deployment_default"] | None, source),
++        candidate_review_mode=cast(
++            Literal["automatic", "always_review", "policy_selectable"] | None, review_mode
++        ),
+     )
+ 
+ 
+@@ -4117,9 +4198,25 @@ def _job_etag(
+     version: int,
+     updated_at: datetime,
+     deadline_at: datetime,
++    effective_preservation_mode: str | None = None,
++    preservation_mode_source: str | None = None,
++    candidate_review_mode: str | None = None,
+ ) -> str:
+     payload = json.dumps(
+         {
++            **(
++                {
++                    "effective_preservation_mode": effective_preservation_mode,
++                    "preservation_mode_source": preservation_mode_source,
++                }
++                if effective_preservation_mode is not None
++                else {}
++            ),
++            **(
++                {"candidate_review_mode": candidate_review_mode}
++                if candidate_review_mode is not None
++                else {}
++            ),
+             "cancel_requested": cancel_requested,
+             "candidate_index": candidate_index,
+             "deadline_at": deadline_at.isoformat(),
+diff --git a/src/image_correction/qwen21_qualification.py b/src/image_correction/qwen21_qualification.py
+index d972942..70222f2 100644
+--- a/src/image_correction/qwen21_qualification.py
++++ b/src/image_correction/qwen21_qualification.py
+@@ -326,6 +326,7 @@ HTTP_IMPLEMENTATION_FILES = (
+     "flux2_smoke.py",
+     "flux_prompt_tokens.py",
+     "flux_reference_prompt.py",
++    "global_edits.py",
+     "gpu_lease.py",
+     "host_service_set.py",
+     "images_edit_served_evidence.py",
+@@ -405,6 +406,7 @@ HTTP_IMPLEMENTATION_FILES = (
+     "support_assembly.py",
+     "support_preview.py",
+     "technical_verifier.py",
++    "structural_verification.py",
+     "verification_contracts.py",
+     "visual_composition.py",
+     "visual_verifier.py",
+diff --git a/tests/unit/test_auto_reference_off_golden.py b/tests/unit/test_auto_reference_off_golden.py
+index 32f1418..6b06caf 100644
+--- a/tests/unit/test_auto_reference_off_golden.py
++++ b/tests/unit/test_auto_reference_off_golden.py
+@@ -27,28 +27,28 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
+ ROOT = Path(__file__).resolve().parents[2]
+ 
+ EXPECTED_PROFILE_DIGESTS = {
+-    "configs/dev.yaml": "89451288d8159339670b0a8cefcf21a658bb25c80731eed86ad71a191fcac489",
+-    "configs/linux-h200.yaml": "f4dc9f617bc572275f7d114d7e2a956d86ac3e30a0c57478f36fbaf81bf28135",
++    "configs/dev.yaml": "0bbde077bb9f1f9b4322ab2f30a64c3185ee0143510af53586dd615b4ecd93fc",
++    "configs/linux-h200.yaml": "49678ab2a1335ca5945ebdb36e6b6f3d7cd000a2d42af7c44d4c657c298fc1c5",
+     "configs/services/correction.example.yaml": (
+-        "663bcfd9984a719a04ac241aed5ebb56a57a451fe244ca280a6b33b85e8d2152"
++        "0a681d3e9ea05bdbebcf668d208003b606ba28948e28d8f6b26b5029c0635add"
+     ),
+     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+-        "ca7ea287046b1ce15a739f9f737834572a50175abd183fb18790aaa1edbc2d54"
++        "711b5842654c71f65ce56c2782c153edd82727a7d4ceee474dbe8e05ad4fdacb"
+     ),
+     "configs/external-vllm-omni-flux2-klein.example.yaml": (
+-        "6a0cd939e40b6cfef53d0156e093c63e6028ef244ef3c7458b0fc98266c34871"
++        "7063bc8d2bb7ce2a11b3ee9715cc3acca3f082b493df06515e24f22df3e06269"
+     ),
+     "configs/r1-c06-three-route-evaluation.example.yaml": (
+-        "70e19ba53bcdc819dd92ff39c5ffab76a92545916d4fd61fa0f5a41d2b531142"
++        "b3515dc543e53afca8bc0bad129619fd7606820bc632846579e95acc66de3e5a"
+     ),
+     "configs/r1-gemini-planner-e2e.example.yaml": (
+-        "c6975402d7289bad279397a757e16e1be572158744f578b7a01ddc7a3ac34506"
++        "730494d3533d41003b8ab8dff6f5a983b9c71b6295ad2dc44236cc7aa6bef29c"
+     ),
+     "configs/r1-private-flux-evaluation.example.yaml": (
+-        "3721753df54e8dc846ecd839929662258a3ae10856d5d96f62d543b499536fe5"
++        "36bf8b2ba53ee405cfa5d5081eee371a6eee2df09a171cdca6c26c092eb99324"
+     ),
+     "configs/r1-white-mug-e2e.example.yaml": (
+-        "041492e0a3d2d720d0e7e7e3e54eabaea41ffb6dd61af278591b09290b0861e3"
++        "c4266882b601c21987eab7d43494ac0493263f57aa92ff192c36de3c09850a77"
+     ),
+ }
+ # Base bytes of the existing gate fixtures (no automatic reference stage composed).
+diff --git a/tests/unit/test_config.py b/tests/unit/test_config.py
+index 2b886fe..31875bf 100644
+--- a/tests/unit/test_config.py
++++ b/tests/unit/test_config.py
+@@ -228,7 +228,7 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
+     resolved = load_runtime_settings("configs/dev.yaml", project_root)
+ 
+     assert resolved.settings.schema_version == "0.5"
+-    assert resolved.settings.policy.preservation_mode == "pixel_exact"
++    assert resolved.settings.policy.preservation_mode == "semantic"
+     assert resolved.settings.execution.resource_residency == "unload_when_idle"
+     assert resolved.credential_paths["huggingface"].name == "huggingface.token"
+     assert resolved.credential_paths["gemini"].name == "gemini.api-key"
+diff --git a/tests/unit/test_reviewed_authorizations.py b/tests/unit/test_reviewed_authorizations.py
+index a1ce0fd..013e143 100644
+--- a/tests/unit/test_reviewed_authorizations.py
++++ b/tests/unit/test_reviewed_authorizations.py
+@@ -208,7 +208,16 @@ def _stored_review_probe(support=None, *, frozen_references=None):
+ 
+ def test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields() -> None:
+     """The pre-A3 v2 wire stays exact even though both runtime fields now exist."""
+-    _, _, authorization, _ = _stored_review_probe()
++    # This historical pin predates the helper's planner-provider rename.
++    support = _request()
++    replay = support.reviewed_plan.model_copy(
++        update={
++            "provenance": support.reviewed_plan.provenance.model_copy(
++                update={"planner_provider_id": "qwen-local"}
++            )
++        }
++    )
++    _, _, authorization, _ = _stored_review_probe(replace(support, reviewed_plan=replay))
+     authorization = replace(authorization, created_at=datetime(2028, 1, 1, tzinfo=UTC))
+     support = replace(authorization.support_request, auto_references=None, auto_reference_use=None)
+     expected = (
+diff --git a/tests/unit/test_sprint4_failure_contracts.py b/tests/unit/test_sprint4_failure_contracts.py
+index 97f830a..3fdee10 100644
+--- a/tests/unit/test_sprint4_failure_contracts.py
++++ b/tests/unit/test_sprint4_failure_contracts.py
+@@ -166,6 +166,7 @@ def process_config(root: Path, **updates: object) -> EditorProcessConfig:
+ )
+ def test_technical_profile_rejects_unsafe_limits(updates: dict[str, object], message: str) -> None:
+     values: dict[str, object] = {
++        "outside_support_mode": "gate",
+         "max_candidate_bytes": 1_000,
+         "max_image_pixels": 1_000,
+         "preservation": NATIVE_ONLY_PRESERVATION,
+@@ -211,7 +212,10 @@ def test_composition_adapters_preserve_identity_and_deadline() -> None:
+ def test_composition_route_and_canvas_fail_closed() -> None:
+     request = make_request()
+     profile = TechnicalVerificationProfile(
+-        max_candidate_bytes=1_000, max_image_pixels=1_000, preservation=NATIVE_ONLY_PRESERVATION
++        outside_support_mode="gate",
++        max_candidate_bytes=1_000,
++        max_image_pixels=1_000,
++        preservation=NATIVE_ONLY_PRESERVATION,
+     )
+     verifier = PipelineTechnicalVerifier(profile)
+     with pytest.raises(ValueError, match="completed raw candidate"):
+diff --git a/tests/unit/test_support_assembly.py b/tests/unit/test_support_assembly.py
+index a7e1563..d6ad080 100644
+--- a/tests/unit/test_support_assembly.py
++++ b/tests/unit/test_support_assembly.py
+@@ -233,7 +233,9 @@ def _reviewed_plan(
+         "requirements": [
+             {
+                 "id": "q1",
+-                "kind": "attribute" if reference_subject is None else "entity",
++                "kind": ("global" if kind == "global" else "attribute")
++                if reference_subject is None
++                else "entity",
+                 "text": "Fix the target item." if reference_subject is None else reference_subject,
+                 "source": {
+                     "kind": "user_prompt",
+@@ -1297,6 +1299,7 @@ def test_composer_runs_assembly_editor_and_both_gates_with_exact_route() -> None
+         capabilities=capability,
+         editor=adapt_contract_editor(editor),
+         technical_profile=TechnicalVerificationProfile(
++            outside_support_mode="gate",
+             max_candidate_bytes=1024 * 1024,
+             max_image_pixels=64,
+             preservation=NATIVE_ONLY_PRESERVATION,

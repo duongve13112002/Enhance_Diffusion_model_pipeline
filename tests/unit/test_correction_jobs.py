@@ -279,9 +279,9 @@ def test_database_schema_four_migrates_identity_and_newer_schema_is_rejected(
         meta = connection.execute(
             "SELECT schema_version, store_instance_id, commit_generation FROM correction_store_meta"
         ).fetchone()
-        connection.execute("UPDATE correction_store_meta SET schema_version = 9")
+        connection.execute("UPDATE correction_store_meta SET schema_version = 10")
     assert meta is not None
-    assert meta[0] == 8
+    assert meta[0] == 9
     assert isinstance(meta[1], str) and len(meta[1]) == 32
     assert type(meta[2]) is int and meta[2] >= 1
 
@@ -328,7 +328,7 @@ def test_schema_five_store_migrates_additively_and_keeps_its_records(project_tmp
             "SELECT generation, token FROM correction_commit_tokens ORDER BY generation"
         ).fetchall()
         assert connection.execute("SELECT COUNT(*) FROM correction_jobs").fetchone()[0] == jobs
-    assert meta[0] == 8
+    assert meta[0] == 9
     assert meta[1] == generation + 1
     # Only the migration commit has a token; earlier generations stay unverifiable.
     assert [row[0] for row in tokens] == [generation + 1]

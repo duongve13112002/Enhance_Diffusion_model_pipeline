@@ -1,0 +1,1234 @@
+diff --git a/configs/README.md b/configs/README.md
+index 6637859..f1f559a 100644
+--- a/configs/README.md
++++ b/configs/README.md
+@@ -364,3 +364,43 @@ The bounded smoke command is `python scripts/claude_vlm_smoke.py --project-root
+ Qwen generation settings are explicit under local `images_generations` and root `generation`. Checked-in modes are disabled; external extension maps remain empty until runtime-specific evidence exists. Explicit `generation.server_fixed_fields` binds fields fixed by an external server to their exact configured policy values; overrides refuse. Managed profiles declare `[]`; external templates declare `[precision]` pending effective-value qualification. See [N072](../docs/note/N072-qwen21-images-generations.md).
+ 
+ SQLite store/ledger owners require explicit driver, minimum version and accepted-risk reason (or null). Shipped profiles select pysqlite3 / 3.51.3 / null. See [policy and part-2 gate](../docs/note/sqlite-driver-part1.md).
++
++The Claude ledger declares these as `claude.ledger.sqlite_driver`, `sqlite_minimum_version` and `sqlite_accepted_risk`; missing fields refuse configuration. Its selected driver owns every connection and DB-API error type. Operational driver changes retain the existing budget hash and spend/error history. See [the residuals audit](../tasks/R3_INTEGRATION_TASK.md#residuals-round-a1-2026-10-09).
++
++## Explicit Torch precision (decision 179)
++
++| Configuration | Declared profile default | Validation / behavior |
++|---|---|---|
++| editor.local.dtype and editor.local_services.<id>.dtype | Existing profile values; FLUX/Qwen bfloat16 | SDXL float16/bfloat16/float32; FLUX/Qwen bfloat16/float32, float16 refused as not source-qualified. CPU SDXL requires float32. No automatic dtype substitution. |
++| editor.local.weights_variant and editor.local_services.<id>.weights_variant | fp16 for SDXL; null for other backends | SDXL fp16 or none, required explicitly. none means no filename variant. It must equal manifest weights_variant; no mapping from dtype, inference from a filename, fallback or checkpoint substitution. |
++| editor.local.artifact_manifest_sha256 and editor.local_services.<id>.artifact_manifest_sha256 | Reviewed SDXL variant-metadata manifest digest; null for others | Lowercase SHA-256 binds the configured manifest (artifact_manifest_path); complete exact file closure, casing, sizes and hashes verified before load. The existing fp16 file hashes remain unchanged. A none selection requires its own complete pinned local manifest/files. |
++| segmentation.allow_tf32 | false | Strict boolean; the owned worker establishes cuDNN conv/rnn once from configuration and verifies them. Per-operation scopes write/read/restore only CUDA matmul. External segmentation cannot select a local true policy. |
++| editor.local.allow_tf32 and editor.local_services.<id>.allow_tf32 | false | Same semantics; external bindings cannot select local true. The selected listener and qualification parents initialize before model-class preflight; compute children initialize separately. Candidate provenance contains observed flags and process ownership. |
++| knowledge.embedding.allow_tf32 | false | Same semantics for managed Qwen/Gemma. Other providers cannot select local true. Embedding dtype defaults remain unchanged; Gemma float16 still refuses. |
++
++Changing precision or artifact selection invalidates bound qualification configuration hashes.
++F32 requires a fitting configured RAM/VRAM envelope; safetensors counts four bytes per
++floating parameter, GGUF F32 conservatively counts the expanded full component closure
++plus the configured reserve. Same-policy scopes may overlap under `allow_tf32: false`.
++Under `true`, a process refuses an overlapping scope (it does not queue it) because the independent legacy
++matmul selector becomes unobservable during a scope. Managed embedding therefore
++requires `knowledge.embedding.worker_count: 1` when `allow_tf32: true`; larger values
++are refused at validation/startup with `unsupported_precision_topology`. One worker
++still accepts concurrent requests and micro-batches them. Multiple embedding workers
++remain supported under `false`. One owned process accepts only one policy for its
++entire lifetime.
++
++| Managed embedding configuration | Supported in-process topology |
++|---|---|
++| `knowledge.embedding.allow_tf32: false` | Validated `worker_count`/`device_ids`, including multiple workers. |
++| `knowledge.embedding.allow_tf32: true` | `worker_count: 1`; multiple workers refuse with `unsupported_precision_topology`. Concurrent admission and one-worker micro-batching remain supported. |
++Mixed hosted policies refuse before Torch/model loading; use independent owned workers
++for different policies. Library processes without verified startup refuse with
++`unsupported_precision_baseline`. SDXL retains Diffusers'
++documented VAE force_upcast behavior, without replacing its VAE or modifying settings.
++See [N065](../docs/note/N065-explicit-model-precision.md) for source evidence and limits.
++
++Managed Images Edit responses disclose the observed policy and compute/cast metadata in
++`x_torch_execution_precision`. Managed embedding run identities require `allow_tf32`
++even when false; older missing-field identities are unqualified. Both false and true
++identity digests need fresh threshold and role evidence.
+diff --git a/configs/claude-vlm.example.yaml b/configs/claude-vlm.example.yaml
+index cc8b818..c92ec40 100644
+--- a/configs/claude-vlm.example.yaml
++++ b/configs/claude-vlm.example.yaml
+@@ -9,6 +9,7 @@ model_setup: null
+ loopback_test_security: null
+ # Explicit SAM 3 binding (SAM-declare); same values as vlm-llamacpp.example.yaml.
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+@@ -72,6 +73,9 @@ claude:
+   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
+   ledger:
+     path: ./runs/claude-provider/call-ledger.sqlite3
++    sqlite_driver: pysqlite3
++    sqlite_minimum_version: 3.51.3
++    sqlite_accepted_risk: null
+     busy_timeout_ms: 5000
+     max_successful_calls: 60
+     max_api_errors: 20
+diff --git a/configs/dev.yaml b/configs/dev.yaml
+index 0874d74..c74dcdb 100644
+--- a/configs/dev.yaml
++++ b/configs/dev.yaml
+@@ -124,6 +124,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -511,6 +512,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -650,6 +654,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 64
+       source_max_side: 1536
+       source_max_pixels: 1572864
+@@ -791,6 +798,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 256
+       # R2 WP12-B2 (user decisions 28, 50 and 53): 1536x1024 is the largest size at which a
+       # two-request batch runs without memory thrash on the 8 GB profile. 2048x2048 passed
+@@ -981,6 +991,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 256
+       # R2 WP12-B2b decision 56: a separate listener that serves 2048x2048 one request
+       # at a time. A batch of two thrashed at this size on the 8 GB profile (WP12-B2),
+@@ -1385,6 +1398,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -1757,6 +1771,9 @@ claude:
+   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
+   ledger:
+     path: ./runs/claude-provider/call-ledger.sqlite3
++    sqlite_driver: pysqlite3
++    sqlite_minimum_version: 3.51.3
++    sqlite_accepted_risk: null
+     busy_timeout_ms: 5000
+     max_successful_calls: 60
+     max_api_errors: 20
+diff --git a/configs/external-editor.example.yaml b/configs/external-editor.example.yaml
+index d190feb..3907422 100644
+--- a/configs/external-editor.example.yaml
++++ b/configs/external-editor.example.yaml
+@@ -1,5 +1,6 @@
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+@@ -184,6 +185,9 @@ editor:
+     mask_white_means_edit: true
+     device: null
+     dtype: null
++    allow_tf32: false
++    weights_variant: null
++    artifact_manifest_sha256: null
+     source_min_side: null
+     source_max_side: null
+     source_max_pixels: null
+diff --git a/configs/external-embeddings.example.yaml b/configs/external-embeddings.example.yaml
+index f3963e8..666be47 100644
+--- a/configs/external-embeddings.example.yaml
++++ b/configs/external-embeddings.example.yaml
+@@ -1,5 +1,6 @@
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+diff --git a/configs/external-knowledge.example.yaml b/configs/external-knowledge.example.yaml
+index 018891e..a735012 100644
+--- a/configs/external-knowledge.example.yaml
++++ b/configs/external-knowledge.example.yaml
+@@ -1,5 +1,6 @@
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+@@ -97,6 +98,7 @@ knowledge:
+     allow_download: null
+     device_ids: null
+     dtype: null
++    allow_tf32: false
+     attention_implementation: null
+     max_length_tokens: null
+     worker_count: null
+diff --git a/configs/external-openai-images.example.yaml b/configs/external-openai-images.example.yaml
+index 31a9a11..ede72a7 100644
+--- a/configs/external-openai-images.example.yaml
++++ b/configs/external-openai-images.example.yaml
+@@ -1,5 +1,6 @@
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+diff --git a/configs/external-qwen.example.yaml b/configs/external-qwen.example.yaml
+index cf9a642..3accbd7 100644
+--- a/configs/external-qwen.example.yaml
++++ b/configs/external-qwen.example.yaml
+@@ -1,5 +1,6 @@
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+diff --git a/configs/external-sam3.example.yaml b/configs/external-sam3.example.yaml
+index ff77a9b..ae5b16a 100644
+--- a/configs/external-sam3.example.yaml
++++ b/configs/external-sam3.example.yaml
+@@ -131,6 +131,7 @@ segmentation:
+   offline_only_startup: true
+   device: null
+   dtype: null
++  allow_tf32: false
+   attention_backend: null
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+diff --git a/configs/external-sglang-qwen-image-2-1.example.yaml b/configs/external-sglang-qwen-image-2-1.example.yaml
+index 3f7642c..8c0f645 100644
+--- a/configs/external-sglang-qwen-image-2-1.example.yaml
++++ b/configs/external-sglang-qwen-image-2-1.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -345,6 +346,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+diff --git a/configs/external-vllm-omni-flux2-klein-9b.example.yaml b/configs/external-vllm-omni-flux2-klein-9b.example.yaml
+index cf28ab7..4362b4d 100644
+--- a/configs/external-vllm-omni-flux2-klein-9b.example.yaml
++++ b/configs/external-vllm-omni-flux2-klein-9b.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -376,6 +377,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+diff --git a/configs/external-vllm-omni-flux2-klein.example.yaml b/configs/external-vllm-omni-flux2-klein.example.yaml
+index db6d0a6..0fa1124 100644
+--- a/configs/external-vllm-omni-flux2-klein.example.yaml
++++ b/configs/external-vllm-omni-flux2-klein.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -373,6 +374,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+diff --git a/configs/flux2-klein-native-mask.example.yaml b/configs/flux2-klein-native-mask.example.yaml
+index b088170..cccd084 100644
+--- a/configs/flux2-klein-native-mask.example.yaml
++++ b/configs/flux2-klein-native-mask.example.yaml
+@@ -1,5 +1,6 @@
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+@@ -219,6 +220,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: bfloat16
++    allow_tf32: false
++    weights_variant: null
++    artifact_manifest_sha256: null
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+diff --git a/configs/linux-h200.yaml b/configs/linux-h200.yaml
+index 8403596..d4256b3 100644
+--- a/configs/linux-h200.yaml
++++ b/configs/linux-h200.yaml
+@@ -116,6 +116,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -270,6 +271,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: bfloat16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 2048
+     source_max_pixels: 4194304
+@@ -464,6 +468,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: bfloat16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+@@ -821,6 +826,9 @@ claude:
+   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
+   ledger:
+     path: ./runs/claude-provider/call-ledger.sqlite3
++    sqlite_driver: pysqlite3
++    sqlite_minimum_version: 3.51.3
++    sqlite_accepted_risk: null
+     busy_timeout_ms: 5000
+     max_successful_calls: 60
+     max_api_errors: 20
+diff --git a/configs/qwen-image-2-1.example.yaml b/configs/qwen-image-2-1.example.yaml
+index b67b735..847b928 100644
+--- a/configs/qwen-image-2-1.example.yaml
++++ b/configs/qwen-image-2-1.example.yaml
+@@ -5,6 +5,7 @@
+ # the all-zero digest fails closed until then.
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+@@ -264,6 +265,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: bfloat16
++    allow_tf32: false
++    weights_variant: null
++    artifact_manifest_sha256: null
+     source_min_side: 256
+     source_max_side: 1024
+     source_max_pixels: 1048576
+diff --git a/configs/r1-c06-three-route-evaluation.example.yaml b/configs/r1-c06-three-route-evaluation.example.yaml
+index e45c2c8..eb38006 100644
+--- a/configs/r1-c06-three-route-evaluation.example.yaml
++++ b/configs/r1-c06-three-route-evaluation.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -233,6 +234,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -368,6 +372,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 64
+       source_max_side: 1536
+       source_max_pixels: 1572864
+@@ -581,6 +588,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+diff --git a/configs/r1-gemini-planner-e2e.example.yaml b/configs/r1-gemini-planner-e2e.example.yaml
+index d8f2de2..ad9fbfe 100644
+--- a/configs/r1-gemini-planner-e2e.example.yaml
++++ b/configs/r1-gemini-planner-e2e.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -233,6 +234,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -409,6 +413,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+diff --git a/configs/r1-private-flux-evaluation.example.yaml b/configs/r1-private-flux-evaluation.example.yaml
+index 6e6d427..6bb761a 100644
+--- a/configs/r1-private-flux-evaluation.example.yaml
++++ b/configs/r1-private-flux-evaluation.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -306,6 +307,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -445,6 +449,9 @@ editor:
+       mask_white_means_edit: true
+       device: cuda
+       dtype: bfloat16
++      allow_tf32: false
++      weights_variant: null
++      artifact_manifest_sha256: null
+       source_min_side: 64
+       # R2 WP12-B2 (decision 4): three ordered references at 1536x1024.
+       source_max_side: 1536
+@@ -657,6 +664,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+diff --git a/configs/r1-white-mug-e2e.example.yaml b/configs/r1-white-mug-e2e.example.yaml
+index 3751eed..a70ec5c 100644
+--- a/configs/r1-white-mug-e2e.example.yaml
++++ b/configs/r1-white-mug-e2e.example.yaml
+@@ -122,6 +122,7 @@ segmentation:
+   offline_only_startup: true
+   device: cuda
+   dtype: bfloat16
++  allow_tf32: false
+   attention_backend: sdpa
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+@@ -233,6 +234,9 @@ editor:
+     mask_white_means_edit: true
+     device: cuda
+     dtype: float16
++    allow_tf32: false
++    weights_variant: fp16
++    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+     source_min_side: 64
+     source_max_side: 1536
+     source_max_pixels: 1572864
+@@ -409,6 +413,7 @@ knowledge:
+     allow_download: false
+     device_ids: [CUDA0]
+     dtype: float16
++    allow_tf32: false
+     attention_implementation: sdpa
+     max_length_tokens: 8192
+     worker_count: 1
+diff --git a/configs/services/correction.example.yaml b/configs/services/correction.example.yaml
+index 39c3cb7..9a922b4 100644
+--- a/configs/services/correction.example.yaml
++++ b/configs/services/correction.example.yaml
+@@ -205,6 +205,7 @@ segmentation:
+   offline_only_startup: true
+   device: null
+   dtype: null
++  allow_tf32: false
+   attention_backend: null
+   instance_threshold: 0.5
+   mask_threshold: 0.5
+diff --git a/configs/vlm-llamacpp.example.yaml b/configs/vlm-llamacpp.example.yaml
+index 7c3f809..bb54a18 100644
+--- a/configs/vlm-llamacpp.example.yaml
++++ b/configs/vlm-llamacpp.example.yaml
+@@ -5,6 +5,7 @@
+ # Live status: not_run (no external endpoint exists).
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+diff --git a/configs/vlm-sglang.example.yaml b/configs/vlm-sglang.example.yaml
+index ecd2d9a..da3c511 100644
+--- a/configs/vlm-sglang.example.yaml
++++ b/configs/vlm-sglang.example.yaml
+@@ -8,6 +8,7 @@
+ # Live status: not_run (no endpoint exists); mock_contract only.
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+diff --git a/configs/vlm-vllm.example.yaml b/configs/vlm-vllm.example.yaml
+index c73351f..d07f17c 100644
+--- a/configs/vlm-vllm.example.yaml
++++ b/configs/vlm-vllm.example.yaml
+@@ -7,6 +7,7 @@
+ # Live status: not_run (no endpoint exists); mock_contract only.
+ schema_version: "0.5"
+ segmentation:
++  allow_tf32: false
+   # Default loopback HTTP endpoint; no custom CA trust.
+   tls_ca_bundle_file: null
+   gpu_sharing:
+diff --git a/src/image_correction/config.py b/src/image_correction/config.py
+index 5eca14e..f6285f9 100644
+--- a/src/image_correction/config.py
++++ b/src/image_correction/config.py
+@@ -90,6 +90,9 @@ from .vlm_runtime import (
+ )
+ 
+ MAX_CONFIG_BYTES = 262_144
++# Safety-bound: cap YAML container nesting, including paths through aliases,
++# before recursive composition/construction; JSON guards do not protect YAML.
++MAX_CONFIG_DEPTH = 64
+ # Safety-bound maximum for configured correction execution deadlines. Keep the
+ # existing profile ceiling and share it with the API; defaults remain profile-owned.
+ MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
+@@ -174,7 +177,7 @@ SDXL_INPAINT_MODEL_SNAPSHOT_PATH = (
+     "./models/editors/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e"
+ )
+ SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256 = (
+-    "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
++    "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+ )
+ # Safety-bound parser limit on an SDXL negative prompt before tokenization (R3-A1).
+ # Both pinned CLIP tokenizers accept 77 tokens; the worker counts the real tokens
+@@ -301,6 +304,103 @@ SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS = 600.0
+ EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
+ 
+ 
++class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
++    """Reject duplicates before schema validation, including mappings used by aliases."""
++
++    def compose_node(self, parent: Any, index: Any) -> Any:
++        container = isinstance(self.peek_event(), (yaml.MappingStartEvent, yaml.SequenceStartEvent))
++        depth = getattr(self, "_config_depth", 0) + int(container)
++        if depth > MAX_CONFIG_DEPTH:
++            raise yaml.constructor.ConstructorError(
++                None, None, "configuration depth exceeded", None
++            )
++        self._config_depth = depth
++        try:
++            return super().compose_node(parent, index)
++        finally:
++            self._config_depth = depth - int(container)
++
++    def get_single_node(self) -> Any:
++        root = super().get_single_node()
++        if root is None:
++            return root
++        # Aliases can form a deeper graph than their physical nesting (or a cycle).
++        # Memoized postorder visits each node once, before any constructor runs.
++        depths: dict[int, int] = {}
++        active: set[int] = set()
++        stack = [(root, False)]
++        while stack:
++            node, leaving = stack.pop()
++            identity = id(node)
++            if identity in depths:
++                continue
++            children = (
++                [child for pair in node.value for child in pair]
++                if node.id == "mapping"
++                else node.value
++                if node.id == "sequence"
++                else []
++            )
++            if leaving:
++                depth = int(node.id in {"mapping", "sequence"}) + max(
++                    (depths[id(child)] for child in children), default=0
++                )
++                if depth > MAX_CONFIG_DEPTH:
++                    raise yaml.constructor.ConstructorError(
++                        None, None, "configuration depth exceeded", node.start_mark
++                    )
++                depths[identity] = depth
++                active.remove(identity)
++            else:
++                if identity in active:
++                    raise yaml.constructor.ConstructorError(
++                        None, None, "recursive configuration alias", node.start_mark
++                    )
++                active.add(identity)
++                stack.append((node, True))
++                stack.extend((child, False) for child in children)
++        return root
++
++    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
++        # Inspect physical keys before merge flattening, then inspect expanded keys too.
++        keys = [
++            self.construct_object(key, deep=deep)
++            for key, _ in node.value
++            if key.tag != "tag:yaml.org,2002:merge"
++        ]
++        try:
++            unique = set(keys)
++        except TypeError as error:
++            raise yaml.constructor.ConstructorError(
++                None, None, "unhashable configuration key", node.start_mark
++            ) from error
++        if len(keys) != len(unique):
++            raise yaml.constructor.ConstructorError(
++                None, None, "duplicate configuration key", node.start_mark
++            )
++        self.flatten_mapping(node)
++        # Preserve established YAML merge overrides for unrelated settings. Precision
++        # selections must have one source even when inherited through a merge.
++        precision_keys = {
++            "dtype",
++            "allow_tf32",
++            "weights_variant",
++            "artifact_manifest_path",
++            "artifact_manifest_sha256",
++        }
++        keys = [
++            self.construct_object(key, deep=deep)
++            for key, _ in node.value
++            if key.tag == "tag:yaml.org,2002:str" and key.value in precision_keys
++        ]
++        if len(keys) != len(set(keys)):
++            raise yaml.constructor.ConstructorError(
++                None, None, "duplicate or conflicting configuration key", node.start_mark
++            )
++        result: dict[Any, Any] = super().construct_mapping(node, deep=deep)
++        return result
++
++
+ class ConfigurationError(ValueError):
+     """Raised when configuration cannot be loaded without changing its meaning."""
+ 
+@@ -1283,6 +1383,7 @@ class SegmentationSettings(FrozenConfigModel):
+     offline_only_startup: Literal[True] = True
+     device: Literal["cpu", "cuda"] | None = "cuda"
+     dtype: Literal["float32", "float16", "bfloat16"] | None = "bfloat16"
++    allow_tf32: StrictBool
+     attention_backend: Literal["sdpa", "eager"] | None = "sdpa"
+     instance_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
+     mask_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
+@@ -1495,6 +1596,8 @@ class SegmentationSettings(FrozenConfigModel):
+                 raise ValueError("external segmentation cannot claim local artifacts")
+             if any(value is not None for value in local_execution):
+                 raise ValueError("external segmentation cannot claim local execution settings")
++            if self.allow_tf32:
++                raise ValueError("external segmentation cannot select local allow_tf32")
+             if self.service is not None:
+                 raise ValueError("external segmentation cannot claim a managed service runner")
+             if self.gpu_sharing is not None:
+@@ -1841,6 +1944,9 @@ class LocalEditorSettings(FrozenConfigModel):
+     mask_white_means_edit: Literal[True] = True
+     device: Literal["cpu", "cuda"] | None = "cuda"
+     dtype: Literal["float32", "float16", "bfloat16"] | None = None
++    allow_tf32: StrictBool = False
++    weights_variant: Literal["fp16", "none"] | None = None
++    artifact_manifest_sha256: str | None = None
+     source_min_side: StrictInt | None = Field(default=64, ge=8, le=8_192)
+     source_max_side: StrictInt | None = Field(default=1_536, ge=8, le=EDITOR_SOURCE_MAX_SIDE_LIMIT)
+     source_max_pixels: StrictInt | None = Field(
+@@ -2379,14 +2485,17 @@ class LocalEditorSettings(FrozenConfigModel):
+                 self.guidance_scale is None or self.strength is None
+             ):
+                 raise ValueError("managed local editor requires guidance and strength settings")
++            if self.backend != "sdxl_inpainting" and (
++                self.weights_variant is not None or self.artifact_manifest_sha256 is not None
++            ):
++                raise ValueError("SDXL variant and manifest digest belong only to SDXL")
+             if self.backend == "sdxl_inpainting":
+                 if (
+-                    local_artifacts[:3]
+-                    != (
+-                        SDXL_INPAINT_REPOSITORY,
+-                        SDXL_INPAINT_REVISION,
+-                        SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+-                    )
++                    local_artifacts[:2] != (SDXL_INPAINT_REPOSITORY, SDXL_INPAINT_REVISION)
++                    or self.artifact_manifest_path is None
++                    or self.weights_variant is None
++                    or self.artifact_manifest_sha256 is None
++                    or not re.fullmatch(r"[0-9a-f]{64}", self.artifact_manifest_sha256)
+                     or self.model_snapshot_path is None
+                     or any(value is not None for value in flux_artifacts)
+                     or any(value is not None for value in package_identity)
+@@ -2473,26 +2582,23 @@ class LocalEditorSettings(FrozenConfigModel):
+                 )
+             if self.backend == "flux2_klein_native_mask" and (
+                 self.device != "cuda"
+-                or self.dtype != "bfloat16"
++                or self.dtype not in {"bfloat16", "float32"}
+                 or self.gpu_count == 0
+                 or self.source_size_multiple != 16
+             ):
+-                raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
++                raise ValueError(
++                    "FLUX compute dtype requires CUDA and bfloat16 or float32; "
++                    "float16 is not source-qualified; geometry/offload must match its profile"
++                )
+             if self.backend == "qwen_image_2_1" and (
+                 self.device != "cuda"
+-                or (
+-                    self.dtype != "bfloat16"
+-                    and not (
+-                        self.images_generations is not None
+-                        and self.images_generations.mode != "disabled"
+-                        and self.dtype == "float32"
+-                    )
+-                )
++                or self.dtype not in {"bfloat16", "float32"}
+                 or self.gpu_count == 0
+                 or self.source_size_multiple != 32
+             ):
+                 raise ValueError(
+-                    "Qwen-Image-2.1 editor dtype, geometry, or offload policy is unsupported"
++                    "Qwen-Image-2.1 compute dtype requires CUDA and bfloat16 or float32; "
++                    "float16 is not source-qualified; geometry/offload must match its profile"
+                 )
+             if any(value is None for value in local_execution):
+                 raise ValueError("managed local editor requires local execution settings")
+@@ -2586,6 +2692,12 @@ class LocalEditorSettings(FrozenConfigModel):
+                 )
+             ):
+                 raise ValueError("external editor cannot claim local artifacts or execution")
++            if (
++                self.allow_tf32
++                or self.weights_variant is not None
++                or self.artifact_manifest_sha256 is not None
++            ):
++                raise ValueError("external editor cannot select local precision policy")
+         for revision in (
+             self.artifact_revision,
+             self.transformer_artifact_revision,
+@@ -3760,6 +3872,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+     allow_download: StrictBool | None
+     device_ids: tuple[str, ...] | None
+     dtype: Literal["float32", "float16", "bfloat16"] | None
++    allow_tf32: StrictBool = False
+     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
+     max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
+     worker_count: StrictInt | None = Field(default=None, ge=1, le=64)
+@@ -3821,6 +3934,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+ 
+     @model_validator(mode="after")
+     def validate_provider(self) -> KnowledgeEmbeddingSettings:
++        if self.provider != "managed_local" and self.allow_tf32:
++            raise ValueError("only managed embedding selects local allow_tf32")
+         managed = (
+             self.revision,
+             self.snapshot_path,
+@@ -3879,6 +3994,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
+                 raise ValueError("managed embedding must be offline and unload when idle")
+             assert self.device_ids is not None
+             assert self.worker_count is not None
++            from .resources import validate_inprocess_embedding_precision
++
++            validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
+             if len(self.device_ids) != len(set(self.device_ids)):
+                 raise ValueError("managed embedding device IDs must be unique")
+             if self.worker_count != len(self.device_ids):
+@@ -4060,6 +4178,100 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
+         return self
+ 
+ 
++class DinoApiSettings(FrozenConfigModel):
++    """Standalone DINO listener; shared TLS and receiver-key policy."""
++
++    bind_host: str = Field(min_length=1, max_length=253)
++    port: StrictInt = Field(ge=1, le=65_535)
++    allow_remote_bind: StrictBool
++    inbound_api_key_file: str | None
++    tls: ServiceTlsSettings
++    max_request_bytes: StrictInt = Field(ge=1, le=268_435_456)
++    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
++    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
++    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
++    server_workers: Literal[1]
++    server_backlog: StrictInt = Field(ge=16, le=65_535)
++    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
++    server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
++    access_log_enabled: StrictBool
++    proxy_headers_enabled: StrictBool
++    server_header_enabled: StrictBool
++
++    @field_validator("server_workers", mode="before")
++    @classmethod
++    def strict_worker_process(cls, value: object) -> object:
++        if type(value) is not int:
++            raise ValueError("DINO requires exactly one integer server process")
++        return value
++
++    @model_validator(mode="after")
++    def validate_boundary(self) -> DinoApiSettings:
++        validate_service_listener(
++            label="DINO API",
++            bind_host=self.bind_host,
++            allow_remote_bind=self.allow_remote_bind,
++            tls=self.tls,
++            inbound_api_key_file=self.inbound_api_key_file,
++            proxy_headers_enabled=self.proxy_headers_enabled,
++        )
++        if not math.isfinite(self.cleanup_timeout_seconds):
++            raise ValueError("DINO cleanup timeout must be finite")
++        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
++            raise ValueError("DINO shutdown must cover cleanup")
++        return self
++
++
++class DinoSettings(FrozenConfigModel):
++    """Structural DINO profile DTO; semantic validation belongs to its owned loader."""
++
++    family: Literal["dinov2", "dinov3"]
++    model_variant: Literal[
++        "small", "base", "large", "giant", "vits16", "vits16plus", "vitb16", "vitl16"
++    ]
++    model: str
++    revision: str
++    dimensions: StrictInt = Field(ge=1, le=1536)
++    modalities: tuple[Literal["image"], ...]
++    snapshot_path: str = Field(min_length=1, max_length=512)
++    manifest_sha256: str
++    dtype: Literal["float32", "bfloat16", "float16"]
++    fp16_proven_safe: StrictBool
++    fp16_evidence_path: str | None
++    fp16_evidence_sha256: str | None
++    allow_tf32: StrictBool
++    attention_implementation: Literal["eager", "sdpa", "flash_attention_2", "flex_attention"]
++    pooling_mode: Literal["cls", "mean"]
++    norm_epsilon: StrictFloat = Field(gt=0.0, le=0.01)
++    output_format: Literal["pooled", "patch_tokens"]
++    preprocessing_mode: Literal["processor", "native"]
++    rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
++    rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
++    device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
++    worker_count: StrictInt = Field(ge=1, le=64)
++    cpu_threads: StrictInt = Field(ge=1, le=128)
++    max_batch_size: StrictInt = Field(ge=1, le=64)
++    batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
++    max_queue_depth: StrictInt = Field(ge=2, le=4096)
++    max_images_per_request: StrictInt = Field(ge=1, le=64)
++    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
++    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
++    idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=0.0)
++    unload_when_idle: StrictBool
++    max_ram_bytes: StrictInt = Field(ge=1)
++    max_staging_bytes_per_worker: StrictInt = Field(ge=1)
++    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
++    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
++    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
++    max_patch_tokens: StrictInt = Field(ge=1, le=65_536)
++    max_image_bytes: StrictInt = Field(ge=1, le=268_435_456)
++    allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
++    cache_path: str = Field(min_length=1, max_length=512)
++    temp_path: str = Field(min_length=1, max_length=512)
++    gpu_sharing: GpuSharingSettings | None
++    api: DinoApiSettings
++
++
+ class KnowledgeCurationLimits(FrozenConfigModel):
+     max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
+     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
+@@ -5093,7 +5305,9 @@ class CorrectionSettings(FrozenConfigModel):
+         return self
+ 
+ 
+-ServiceProfileKind = Literal["sam3", "editor", "vlm", "knowledge", "embedding", "correction"]
++ServiceProfileKind = Literal[
++    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino"
++]
+ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
+     "sam3",
+     "editor",
+@@ -5101,6 +5315,7 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
+     "knowledge",
+     "embedding",
+     "correction",
++    "dino",
+ )
+ # Top-level keys every standalone profile may declare: identity plus common paths and
+ # model-setup policy. The project has no separate logging section.
+@@ -5126,6 +5341,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
+         "vlm": frozenset({"vision"}),
+         "knowledge": frozenset({"knowledge"}),
+         "embedding": frozenset({"knowledge"}),
++        "dino": frozenset({"dino"}),
+         "correction": frozenset(
+             {
+                 "correction",
+@@ -5484,6 +5700,7 @@ class RuntimeSettings(FrozenConfigModel):
+         default=None, exclude_if=lambda value: value is None
+     )
+     knowledge: KnowledgeSettings | None = None
++    dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+     retrieval: RetrievalSettings = RetrievalSettings()
+     policy: PolicySettings = PolicySettings()
+     execution: ExecutionSettings = ExecutionSettings()
+@@ -5619,6 +5836,8 @@ class RuntimeSettings(FrozenConfigModel):
+                 listeners.append(self.knowledge.embedding_service)
+         if self.correction is not None:
+             listeners.append(self.correction.service)
++        if self.dino is not None:
++            listeners.append(self.dino.api)
+         for listener in listeners:
+             if not getattr(listener, "enabled", True):
+                 continue
+@@ -5759,7 +5978,10 @@ class RuntimeSettings(FrozenConfigModel):
+     @model_validator(mode="after")
+     def validate_standalone_roles(self) -> RuntimeSettings:
+         kind = self.service_profile
+-        if kind == "sam3":
++        if kind == "dino":
++            if self.dino is None:
++                raise ValueError("DINO service requires its explicit settings")
++        elif kind == "sam3":
+             if self.require_segmentation().deployment_mode != "managed_local":
+                 raise ValueError("a SAM 3 service profile must own a managed segmentation")
+         elif kind == "editor":
+@@ -6470,6 +6692,21 @@ def resolve_runtime_settings(
+     """Resolve every managed location against one explicit project root."""
+ 
+     project_paths = ProjectPaths(Path(project_root))
++    if settings.dino is not None:
++        # Resolve links/junctions as part of configuration loading, before any worker.
++        for name, directories in (
++            ("snapshot_path", {"models"}),
++            ("cache_path", {".cache"}),
++            ("temp_path", {".tmp"}),
++            ("fp16_evidence_path", {"runs"}),
++        ):
++            value = getattr(settings.dino, name)
++            if value is not None:
++                path = project_paths.resolve(value, approved_directories=directories)
++                if name == "snapshot_path" and not path.is_relative_to(
++                    project_paths.root / "models" / "n4"
++                ):
++                    raise ConfigurationError("DINO snapshot must resolve inside models/n4")
+     # Reparse durable field values: model_construct and model_copy(update=...) bypass
+     # Pydantic validators and cannot grant the temporary credential mode.
+     if settings.loopback_test_security is not None:
+@@ -6843,7 +7080,7 @@ def load_runtime_settings(
+             encoded = handle.read(MAX_CONFIG_BYTES + 1)
+         if len(encoded) > MAX_CONFIG_BYTES:
+             raise ConfigurationError("configuration exceeds the size limit")
+-        raw = yaml.safe_load(encoded.decode("utf-8"))
++        raw = yaml.load(encoded.decode("utf-8"), Loader=UniqueKeySafeLoader)
+     except (OSError, ProjectPathError, UnicodeError, yaml.YAMLError) as error:
+         raise ConfigurationError("configuration could not be loaded") from error
+     if not isinstance(raw, dict):
+diff --git a/src/image_correction/correction_jobs.py b/src/image_correction/correction_jobs.py
+index 72d3f36..275ccb6 100644
+--- a/src/image_correction/correction_jobs.py
++++ b/src/image_correction/correction_jobs.py
+@@ -1992,9 +1992,13 @@ class CorrectionJobStore:
+                     try:
+                         check()
+                     except AutoReferenceRevokedError as revoked:
+-                        self.record_auto_reference_revocation(
+-                            job_id if consumer_job_id is None else consumer_job_id
+-                        )
++                        # A child's own cancellation is resolved by its coordinator.
++                        # Interrupts still need durable refusal because they propagate
++                        # without reaching the coordinator's ordered outcome handling.
++                        if interrupt is not None or consumer_job_id in (None, job_id):
++                            self.record_auto_reference_revocation(
++                                job_id if consumer_job_id is None else consumer_job_id
++                            )
+                         if interrupt is not None:
+                             raise interrupt from revoked
+                         raise revoked from error
+diff --git a/src/image_correction/qwen21_qualification.py b/src/image_correction/qwen21_qualification.py
+index d972942..ad8e1a1 100644
+--- a/src/image_correction/qwen21_qualification.py
++++ b/src/image_correction/qwen21_qualification.py
+@@ -241,6 +241,8 @@ BASE_IMPLEMENTATION_FILES = (
+     "local_editor.py",
+     "runtime_pins.py",
+     "json_depth.py",
++    "resources.py",
++    "editor_contracts.py",
+ )
+ SERVICE_IMPLEMENTATION_FILES = (
+     "image_generation.py",
+@@ -261,6 +263,7 @@ SERVICE_IMPLEMENTATION_FILES = (
+     "editor_safetensors.py",
+     "editor_package_identity.py",
+     "json_depth.py",
++    "resources.py",
+ )
+ HTTP_IMPLEMENTATION_FILES = (
+     "owned_service_diagnostics.py",
+@@ -1077,6 +1080,9 @@ def run_qwen21_live_qualification(
+ ) -> Qwen21QualificationReport:
+     """Run the base GPU qualification through the production transient-child adapter."""
+ 
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+     with qualification_environment(resolved):
+         return _run_live_qualification(
+             resolved,
+@@ -1101,6 +1107,9 @@ def run_qwen21_service_concurrency_qualification(
+ ) -> Qwen21ServiceReport:
+     """Exercise two overlapping same-source requests through a fresh qualification service."""
+ 
++    from .resources import initialize_owned_torch_precision
++
++    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
+     with qualification_environment(resolved):
+         return _run_service_qualification(
+             resolved,
+@@ -1124,6 +1133,12 @@ def run_qwen21_http_qualification(
+ ) -> Qwen21HttpReport:
+     """Serve the route from an owned child and exercise it through real multipart callers."""
+ 
++    from .resources import initialize_owned_torch_precision
++
++    local = resolved.settings.editor.local_for_route(route_id)
++    if local is None:
++        raise Qwen21QualificationError("Qwen qualification route is not configured")
++    initialize_owned_torch_precision((local.allow_tf32,), "qwen21_qualification")
+     with qualification_environment(resolved, route_id):
+         return _run_http_qualification(
+             resolved,
+@@ -2478,7 +2493,9 @@ def _backend_config(
+         bundle = (
+             qwen21_bundle_from_settings(paths, local)
+             if local.safetensors_package is None
+-            else preflight_safetensors_package(root, local.safetensors_package, "qwen_image_2_1")
++            else preflight_safetensors_package(
++                root, local.safetensors_package, "qwen_image_2_1", cast(str, local.dtype)
++            )
+         )
+         return qwen21_backend_config_from_settings(
+             root,
+diff --git a/tests/unit/test_auto_reference_off_golden.py b/tests/unit/test_auto_reference_off_golden.py
+index 32f1418..5f0cd31 100644
+--- a/tests/unit/test_auto_reference_off_golden.py
++++ b/tests/unit/test_auto_reference_off_golden.py
+@@ -4,6 +4,8 @@ Decision 194a deliberately changes profile identity by requiring verifier trust.
+ R3-CLAUDE-PROVIDER records old/new profile digests in its evidence inventory; no
+ recorded runs are rewritten. The three gate-fixture digests retain their original
+ 6eb159b baseline, independently of configuration additions.
++DINO uses independent service profiles and leaves these profile pins unchanged
++(tasks/R3_DINO_SERVICE_TASK.md, fix-round N1).
+ 
+ GEN-QI21 explicitly adds disabled generation client/listener policies.
+ Parent exports, frozen candidate identity and field attribution are recorded
+@@ -27,28 +29,28 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
+ ROOT = Path(__file__).resolve().parents[2]
+ 
+ EXPECTED_PROFILE_DIGESTS = {
+-    "configs/dev.yaml": "89451288d8159339670b0a8cefcf21a658bb25c80731eed86ad71a191fcac489",
+-    "configs/linux-h200.yaml": "f4dc9f617bc572275f7d114d7e2a956d86ac3e30a0c57478f36fbaf81bf28135",
++    "configs/dev.yaml": "f205260bc239b44dd7542cb7742b4a0d8e38121bd0c75494999f0eea7736a232",
++    "configs/linux-h200.yaml": "6e111fe0f0d3d7f75c523730cea7a31f04734b6b60f8bf10d335a9cf50d6edf6",
+     "configs/services/correction.example.yaml": (
+-        "663bcfd9984a719a04ac241aed5ebb56a57a451fe244ca280a6b33b85e8d2152"
++        "0d187d9bfe26c2a6465f3b2cb24d1ecb5af6e53eeb7e0557fd100c5facdd2ed0"
+     ),
+     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+-        "ca7ea287046b1ce15a739f9f737834572a50175abd183fb18790aaa1edbc2d54"
++        "6c3708d9d6bf92ceaf2874ef39a9a71a86d6e56f67990616bc35435442618497"
+     ),
+     "configs/external-vllm-omni-flux2-klein.example.yaml": (
+-        "6a0cd939e40b6cfef53d0156e093c63e6028ef244ef3c7458b0fc98266c34871"
++        "3e8a091833e10bb328f035c6ff4d51f412ec229be387b5c2e514523089a7c853"
+     ),
+     "configs/r1-c06-three-route-evaluation.example.yaml": (
+-        "70e19ba53bcdc819dd92ff39c5ffab76a92545916d4fd61fa0f5a41d2b531142"
++        "801cb931f0c817557cf438f9b2e12117401b504e06e5a36c9488ad22b21f3240"
+     ),
+     "configs/r1-gemini-planner-e2e.example.yaml": (
+-        "c6975402d7289bad279397a757e16e1be572158744f578b7a01ddc7a3ac34506"
++        "cb8998f6e35dd79c2a9249b01621ede0f0a8913012478a5e9a2788b3ca191df2"
+     ),
+     "configs/r1-private-flux-evaluation.example.yaml": (
+-        "3721753df54e8dc846ecd839929662258a3ae10856d5d96f62d543b499536fe5"
++        "4ff4f3640f15962a0335b5ac79417c6ded287117b0c75a809a07a248173d8cba"
+     ),
+     "configs/r1-white-mug-e2e.example.yaml": (
+-        "041492e0a3d2d720d0e7e7e3e54eabaea41ffb6dd61af278591b09290b0861e3"
++        "1270d5f690d94ec0cbb922dd95661bb810853090d1dacd69cec4ca289e4db1ad"
+     ),
+ }
+ # Base bytes of the existing gate fixtures (no automatic reference stage composed).
+diff --git a/tests/unit/test_config.py b/tests/unit/test_config.py
+index 2b886fe..386f95c 100644
+--- a/tests/unit/test_config.py
++++ b/tests/unit/test_config.py
+@@ -1473,6 +1473,7 @@ def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_bo
+     "segmentation",
+     [
+         {
++            "allow_tf32": False,
+             "deployment_mode": "external",
+             "base_url": "http://sam3.internal.example:8090/v1",
+             "allow_remote_endpoint": True,
+diff --git a/tests/unit/test_reviewed_authorizations.py b/tests/unit/test_reviewed_authorizations.py
+index a1ce0fd..b251944 100644
+--- a/tests/unit/test_reviewed_authorizations.py
++++ b/tests/unit/test_reviewed_authorizations.py
+@@ -233,6 +233,46 @@ def test_stored_review_current_bundle_resolves_authority() -> None:
+     assert registry.resolve_manifest(store.payloads["authorization"]) == authorization
+ 
+ 
++def test_recorded_qwen_local_authorization_is_refused_without_remapping() -> None:
++    from image_correction.verification_contracts import verification_relation
++
++    payload = (
++        (Path(__file__).parents[1] / "fixtures/reviewed-authorization-v2-qwen-local.json")
++        .read_bytes()
++        .removesuffix(b"\n")
++    )
++    raw = json.loads(payload)
++    assert (
++        raw["support_request"]["reviewed_plan"]["provenance"]["planner_provider_id"] == "qwen-local"
++    )
++    assert raw["visual_context"]["planner_provider_id"] == "qwen-local"
++    # The retained historical record also predates required SAM TF32 provenance.
++    # It must refuse rather than gain current fields or provider aliases implicitly.
++    with pytest.raises(ReviewedAuthorizationError):
++        decode_reviewed_execution_authorization(payload)
++    _, registry, _, _ = _stored_review_probe()
++    with pytest.raises(ReviewedAuthorizationError):
++        registry.resolve_manifest(payload)
++    # Isolate the renamed-identity boundary using a current-schema recorded payload;
++    # the only differences are the two legacy provider fields, never a runtime repair.
++    current = json.loads(registry.store.payloads["authorization"])
++    current["support_request"]["reviewed_plan"]["provenance"]["planner_provider_id"] = "qwen-local"
++    current["visual_context"]["planner_provider_id"] = "qwen-local"
++    recorded = decode_reviewed_execution_authorization(
++        json.dumps(current, sort_keys=True, separators=(",", ":")).encode()
++    )
++    assert recorded.visual_context.planner_provider_id == "qwen-local"
++    with pytest.raises(ReviewedAuthorizationError):
++        registry.resolve_manifest(encode_reviewed_execution_authorization(recorded))
++    with pytest.raises(ValueError, match="provider identity is not allowlisted"):
++        verification_relation(
++            recorded.visual_context.planner_provider_id,
++            recorded.visual_context.planner_model_id,
++            "qwen",
++            recorded.visual_context.planner_model_id,
++        )
++
++
+ def test_stored_review_qa5_negative_plan_recomputes_hash() -> None:
+     store, registry, authorization, raw = _stored_review_probe()
+     raw["audit_plan"]["requirements"][0]["kind"] = "negative"
+diff --git a/tests/unit/test_sprint4_failure_contracts.py b/tests/unit/test_sprint4_failure_contracts.py
+index 97f830a..02c34d4 100644
+--- a/tests/unit/test_sprint4_failure_contracts.py
++++ b/tests/unit/test_sprint4_failure_contracts.py
+@@ -836,6 +836,14 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
+         "project_root": str(project_tmp),
+         "backend_id": "sdxl_inpaint",
+         "backend": {
++            "allow_tf32": False,
++            "weights_variant": "fp16",
++            "artifact_manifest_path": (
++                "./configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json"
++            ),
++            "artifact_manifest_sha256": (
++                "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
++            ),
+             "project_root": str(project_tmp),
+             "snapshot_path": str(backend.snapshot_path),
+             "device": backend.device,
+diff --git a/tests/unit/test_support_assembly.py b/tests/unit/test_support_assembly.py
+index a7e1563..6129702 100644
+--- a/tests/unit/test_support_assembly.py
++++ b/tests/unit/test_support_assembly.py
+@@ -417,6 +417,13 @@ class SamExecutor:
+ 
+ def _sam_provenance() -> SamProvenance:
+     return SamProvenance(
++        tf32={
++            "requested_allow_tf32": False,
++            "cuda_matmul_allow_tf32": False,
++            "cudnn_allow_tf32": False,
++            "cuda_matmul_fp32_tf32": False,
++            "cpu_mkldnn_untouched": True,
++        },
+         model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+         transformers_version="5.17.0",
+         device="cpu",

@@ -1,0 +1,72 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+
+root = Path.cwd().resolve()
+scratch = root / '.tmp' / 'r3-stage-flux-merge'
+assert scratch.resolve() == scratch
+assert scratch.is_relative_to(root)
+destination = root / 'tasks/reports/r3-stage-flux'
+assert not destination.exists(), 'Refuse to overwrite earlier evidence'
+reports = scratch / 'reports'
+receipts = [json.loads(p.read_text()) for p in reports.glob('*-command.json')]
+assert len(receipts) == 9
+assert all(r['descendants_remaining'] == 0 for r in receipts)
+destination.mkdir()
+for item in reports.iterdir():
+    assert item.is_file() and not item.is_symlink()
+    if item.name.endswith('-payload.json'):
+        continue
+    shutil.copyfile(item, destination / item.name)
+for name in ['resolve.py', 'resolve_flux.py', 'identity.py', 'inventory.py',
+             'report_identity.py', 'checks.py', 'summarize.py', 'finish.py',
+             'mypy-golden.ini']:
+    shutil.copyfile(scratch / name, destination / (name + '.txt'))
+shutil.copyfile(scratch / 'probe/test_cpu_streaming.py', destination / 'copied-probes.py.txt')
+(destination / 'probe-findings.json').write_text(json.dumps({
+    'cpu_admission': {'finding': 'F6', 'passed': 0, 'failed': 1,
+                      'seconds': 1.94, 'proposed_expected_policy': 'CPU host RAM only'},
+    'generation_tf32_binding': {'finding': 'F7', 'passed': 0, 'failed': 1,
+                                'seconds': 2.90, 'false_and_true_listener_digest':
+                                '52e0b6a548ecfa6f956441a1c2e00052b91f8b54e36e6f1542a27e9ba44e26b3'},
+    'evidence_class': 'CPU/copied-source; no live model/provider/GPU qualification',
+}, indent=2) + '\n')
+(destination / 'final-worktree-check.json').write_text(json.dumps({
+    'HEAD': '587beacf1675d4a3350ce69fd9e2d7422e92c2d5',
+    'MERGE_HEAD': '6ea809109e44959008a08ab79fef9e694d4a1dbd',
+    'scoped_git_diff_check': 'PASS (empty output)',
+    'six_conflict_file_marker_scan': 'PASS (no matches)',
+    'git_writes': False,
+    'unmerged_index': 'PM-owned, intentionally not staged',
+}, indent=2) + '\n')
+reclaimed = 0
+links_removed = 0
+def remove_owned(path: Path) -> None:
+    global reclaimed, links_removed
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        links_removed += 1
+        path.rmdir() if stat.S_ISDIR(info.st_mode) else path.unlink()
+    elif stat.S_ISDIR(info.st_mode):
+        for child in path.iterdir():
+            remove_owned(child)
+        path.rmdir()
+    else:
+        reclaimed += info.st_size
+        if not info.st_mode & stat.S_IWRITE:
+            path.chmod(info.st_mode | stat.S_IWRITE)
+        path.unlink()
+remove_owned(scratch)
+assert not scratch.exists()
+receipt = {'removed_owned_scratch': str(scratch), 'reclaimed_bytes': reclaimed,
+           'retained_report_bytes_before_cleanup_receipt': sum(p.stat().st_size for p in destination.iterdir()),
+           'links_removed_without_traversal': links_removed,
+           'verified_command_receipts': len(receipts), 'descendants_remaining': 0}
+(destination / 'cleanup.json').write_text(json.dumps(receipt, indent=2) + '\n')
+handoff = root / 'tasks/R3_STAGE_MERGE.md'
+with handoff.open('a', encoding='utf-8') as stream:
+    stream.write('\n### Multipass / FLUX2-GEN cleanup\n\n')
+    stream.write(f"Owned scratch removed after all {len(receipts)} command receipts reported zero descendants. Reclaimed **{reclaimed:,} bytes**; retained **{receipt['retained_report_bytes_before_cleanup_receipt']:,} bytes** of reports/procedure transcripts (before the cleanup receipt). No link/junction traversal or running task left. [Receipt](reports/r3-stage-flux/cleanup.json). The unmerged index remains PM-owned; no staging, commit or other Git metadata write.\n")
+print(json.dumps(receipt))

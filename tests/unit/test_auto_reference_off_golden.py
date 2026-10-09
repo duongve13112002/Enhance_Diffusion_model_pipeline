@@ -4,8 +4,6 @@ Decision 194a deliberately changes profile identity by requiring verifier trust.
 R3-CLAUDE-PROVIDER records old/new profile digests in its evidence inventory; no
 recorded runs are rewritten. The three gate-fixture digests retain their original
 6eb159b baseline, independently of configuration additions.
-DINO uses independent service profiles and leaves these profile pins unchanged
-(tasks/R3_DINO_SERVICE_TASK.md, fix-round N1).
 
 GEN-QI21 explicitly adds disabled generation client/listener policies.
 Parent exports, frozen candidate identity and field attribution are recorded
@@ -13,6 +11,8 @@ in tasks/R3_INTEGRATION_TASK.md, Merge round 2. All profile pins bind both
 accepted changes; gate fixture pins remain at their original baseline.
 SQLite-P2 adds explicit selected-driver policies. All nine combined pins are
 computed and attributed against both archived parents in the same task section.
+Semantic-default and integration pins are recomputed from the merged settings;
+field-level attribution and unchanged gate BASE values: tasks/R3_STAGE_MERGE.md.
 """
 
 from __future__ import annotations
@@ -29,28 +29,28 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "0e1f75187c8cd15605226f680e7406899417692a60183425765261c9cae57df8",
-    "configs/linux-h200.yaml": "6744984ed9081d7df708e95e3b008cf93f51bb8826d45cdf9ba642d399eff371",
+    "configs/dev.yaml": "d76eb94a43a18737fc65ded968363307ab28193cc40eab84b6edbf55732a3753",
+    "configs/linux-h200.yaml": "d9636439de985b9c40d9d036efad1894c4968fe6ec7af244e4eb1941ffed1331",
     "configs/services/correction.example.yaml": (
-        "58ad443285341221daa084f8d84fb3aa31615d0a780884eea8ba3abd70656e97"
+        "74ddbdc7d1b917d71285e65b275cc9f92002a389dfdc618590322122cd39881b"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "f8beaa2023e4883097a8fc0d796c46fac3f3ca6d277d105e7e6a716b8339d1e4"
+        "fc64572ec8db813d36a89973624394a399a8984ea9c48a56ac690c851e296d4b"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "268c14c760d03ff43d02419bf61fe9014d3e2f60c1e17d5ec4bd939e6f61cedc"
+        "f104be03297a7bd842083bcb2ddd1f0e710784684c6cfae179ec1a222281e943"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "b497ce8344200ed37070fce3495d6d59750e797a4dec56e4cdca5e58a00a3732"
+        "9d6a9dd049bf700bb355e1df93d4ca715901fca92b5b164c9f5391ec688786c6"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "6f33159b435bec02dd4246e62a994da60aeb990bb128f082f1e5b1fc59463136"
+        "d5c0c0e43048479fceddc2d22a35bb890485cd4e10e1e3e465e070ee77a52591"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "17fd6d56cb4c6a67dc04558586559ae795a6d5388d5422737ba8e8152fd2c824"
+        "f27d1acecf40ac9f81bea8b10e04ecfd354f2ff644be1017b6b600a3f4f2c845"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "c054fe9923ab981c95eb5bef2e90ed3d08b951f256367207ff4b375ebad3f41f"
+        "10daba3479b44d1cdc89ecf55758880565dcd9d3602a2482882fddf0074f4775"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

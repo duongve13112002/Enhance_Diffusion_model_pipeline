@@ -220,3 +220,7 @@ vlm:
     calls_per_request: 1
     timeout_seconds: 30.0
     max_output_tokens: 512
+# Explicit correction policy: semantic does not grant global permission.
+policy:
+  preservation_mode: semantic
+  allow_global_edit: false

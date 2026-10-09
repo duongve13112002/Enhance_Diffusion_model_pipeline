@@ -139,6 +139,7 @@ def _run_generation(
         Flux2BackendConfig,
         Flux2KleinNativeMaskBackend,
     )
+    from .flux2_image_backend import Flux2ImageBackend
     from .local_editor import (
         EditorBackendRegistry,
         EditorWorkItem,
@@ -288,7 +289,8 @@ def _run_generation(
             Flux2KleinNativeMaskBackend | Qwen21ReferenceEditBackend | SdxlDiffusersBackend
         )
         if isinstance(config.backend, Flux2BackendConfig):
-            backend_instance = Flux2KleinNativeMaskBackend(config.backend)
+            backend_instance = Flux2ImageBackend(config.backend)
+            backend_instance.prepare_edit(requests)
         elif isinstance(config.backend, Qwen21BackendConfig):
             backend_instance = Qwen21ReferenceEditBackend(config.backend)
         else:
@@ -375,11 +377,13 @@ def _run_text_generation(
 
     from .editor_progress import step_reporting
     from .editor_worker_protocol import envelope, write_frame
+    from .flux2_editor import Flux2BackendConfig
+    from .flux2_image_backend import Flux2ImageBackend
     from .image_generation import GenerationError, GenerationWorkItem, parse_generation_requests
     from .qwen21_editor import Qwen21BackendConfig, Qwen21ReferenceEditBackend
     from .resources import initialize_owned_torch_precision
 
-    if not isinstance(config.backend, Qwen21BackendConfig):
+    if not isinstance(config.backend, (Qwen21BackendConfig, Flux2BackendConfig)):
         raise GenerationError("unsupported_runtime", 503)
     requests = parse_generation_requests(payload, generation)
     if sum(request.n for request in requests) > config.max_batch_size:
@@ -389,7 +393,12 @@ def _run_text_generation(
 
     torch.set_num_threads(config.cpu_threads)
     torch.set_num_interop_threads(config.cpu_threads)
-    backend = Qwen21ReferenceEditBackend(config.backend)
+    backend: Qwen21ReferenceEditBackend | Flux2ImageBackend
+    if isinstance(config.backend, Flux2BackendConfig):
+        backend = Flux2ImageBackend(config.backend)
+        backend.select_regular()
+    else:
+        backend = Qwen21ReferenceEditBackend(config.backend)
     try:
         for request in requests:
             backend.validate_generation(request)

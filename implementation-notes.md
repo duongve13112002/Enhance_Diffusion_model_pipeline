@@ -1,4 +1,12 @@
-# Implementation Notes and Decision Log
+# Implementation Notes
+
+## R3-SEMANTIC-DEFAULT a1 (2026-10-09)
+
+Implemented decisions 187/195/198b with the spec PM corrections and the PM scope answer: reusable M6 region approval only, no automatic plan admission or independence changes. Typed GLOBAL kind/operation represent GL/scene-wide scope; local/unresolved/cyclic dependency chains count as scope bindings; global-only dependencies are allowed. See [source findings and integration contract](docs/note/R3-semantic-default.md) and [audit/checks](tasks/R3_SEMANTIC_DEFAULT_TASK.md). Historical gate/replay bytes preserved through explicit test policies/provider identity. No live/release qualification claimed. G-03/R-058/R-027 follow-up implements decision 153b: complete per-pair object counts, protected identity and layout are required for global automatic pass; missing evidence completes unverified. The same note owns the contract, research limitations and AUTO-MODE integration.
+
+- 153b continuation (2026-10-09): completed timer-free structural-gate validation; fixed the missing global_edits.py import-closure binding in all five top-level evidence scopes. Evidence, audit, mutations, limits and superseded checks live in [the task handoff](tasks/R3_SEMANTIC_DEFAULT_TASK.md#153b-continuation-completion). Historical evidence and verifier-independence policy remain unchanged.
+
+## Decision Log
 
 ## 2026-10-09 R3-PREC A2 bounded follow-up
 
@@ -12,6 +20,12 @@ unguarded integration and CUDA kernel qualification remain pending.
 [behavior](docs/note/N065-explicit-model-precision.md).
 
 R3 DINO attempt 1: [task report](tasks/R3_DINO_SERVICE_TASK.md), [service note](docs/note/N065-dino-service.md). Additive standalone `dino` profile; DINOv2-small is PM-pending, no winner selected. RAM admission covers decoders before queue admission and processor scratch (H20064 GiB); global drain precedes CUDA cleanup; offline hash-verified staging prevents source replacement during load. Flash/flex, warm pools and dedicated host-set integration refuse pending qualification. The PM explicitly authorized sequential direct Codex tests after the limiter lock-directory refusal. Batch1 requires at least two effective concurrent workers; discovery reduction refuses without ignoring a configured GPU. N4 migration and labelled evaluation remain separate tasks. Fix round 1 moves DINO to independent dev/H200 profiles, restoring correction hashes; builds fp32 then casts, separates pre-allocation batch refusals and validates activation capacity. The bounded follow-up moves semantic admission to DINO-owned settings and gives diagnostics a separate entry, preserving qualified evidence scope membership. Shared config retains only the structural DTO and listener security; DINO entries require the owned loader. See the task audits/residuals before R3 integration.
+
+## R3-FLUX2-GEN implementation candidate (2026-10-09)
+
+- Implements the requested FLUX shared Generations/Edit service, regular Klein semantic/reference editing, validated request policy and shared dynamic scheduling. [Operation note](docs/note/flux2-image-operations.md); [configuration audit and CPU evidence](tasks/R3_FLUX2_GEN_TASK.md).
+- Ownership choice: reload one pipeline per transient leased batch; component sharing remains unqualified because WeeLLM mutates hooks. Global capability conservatively reports capacity one; native-mask concurrency evidence cannot qualify it.
+- No profile enables the new operations, no routing order changed, and no historical report was rebound. Installed WeeLLM differs from the approved managed pin; PM deployment/review and GPU/quality/performance qualification remain pending.
 
 Live decision log (documentation release 0.22, 2026-10-07). The detailed R1 and R2 era entries (2026-09-11 to 2026-10-05) are archived verbatim in [tasks/archive/implementation-notes_THROUGH_R2.md](tasks/archive/implementation-notes_THROUGH_R2.md); old links to its dated sections resolve there. Decision provenance by number: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md). Research notes: [docs/note/](docs/note/README.md). Per CLAUDE.md section 9, record here unspecified decisions, deviations, assumptions, tradeoffs, rejected alternatives, risks and evidence, linking notes, changed files and tests; never describe a proposal as approved or an unrun test as evidence.
 

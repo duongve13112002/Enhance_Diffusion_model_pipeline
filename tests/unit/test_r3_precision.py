@@ -482,6 +482,7 @@ def test_float32_budget_refuses_before_pipeline_loader(
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
         dtype="float32",
+        device="cuda",
         allow_tf32=False,
         ram_budget_gb=bf.materialized_weight_bytes / (1 << 30),
         vram_budget_gb=64.0,
@@ -515,6 +516,8 @@ def test_float32_streaming_budget_counts_expanded_tensors(
     (snapshot / "test-only.safetensors").write_bytes(b"test-only")
     config = SimpleNamespace(
         dtype="float32",
+        # CUDA keeps the joint RAM/VRAM bound; CPU cases are in test_r3_stage_fix.py.
+        device="cuda",
         component_snapshot_path=snapshot,
         transformer_gguf_path=tmp_path / "t",
         text_encoder_gguf_path=tmp_path / "te",

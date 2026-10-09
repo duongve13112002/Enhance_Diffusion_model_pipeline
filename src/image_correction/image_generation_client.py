@@ -17,6 +17,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bou
 from .image_generation import (
     EXTENSION_FIELDS,
     SERVER_ERROR_CODES,
+    FluxGenerationSettings,
     GenerationError,
     GenerationModel,
     GenerationResult,
@@ -47,7 +48,7 @@ class GenerationClientSettings(GenerationModel):
         Literal["num_inference_steps", "true_cfg_scale", "negative_prompt", "seed", "precision"],
         ...,
     ]
-    request: GenerationSettings
+    request: GenerationSettings | FluxGenerationSettings
     request_timeout_seconds: StrictFloat = Field(gt=0, le=3600)
     max_concurrent_requests: StrictInt = Field(ge=1, le=1024)
     max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
@@ -432,6 +433,12 @@ class AsyncImageGenerationClient:
                         identity=self._settings.identity,
                         max_bytes=self._settings.max_candidate_bytes,
                     )
+                    if isinstance(
+                        self._settings.request, FluxGenerationSettings
+                    ) and result.effective_seeds != tuple(
+                        request.seed + i for i in range(request.n)
+                    ):
+                        raise GenerationError("generation_binding_mismatch", 502)
                 delivery: dict[str, Any] = {
                     "request": request.model_dump(mode="json"),
                     "identity": dict(self._settings.identity),

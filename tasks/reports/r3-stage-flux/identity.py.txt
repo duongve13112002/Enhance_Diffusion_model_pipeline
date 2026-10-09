@@ -1,0 +1,75 @@
+import ast
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+
+ROOT = Path.cwd()
+SCRATCH = ROOT / '.tmp/r3-stage-flux-merge'
+REPORTS = SCRATCH / 'reports'
+PARENTS = {'semantic': '5b69fbe9210fb6c952e5a6cae31d2cf8826e82b3', 'multipass': '587beacf1675d4a3350ce69fd9e2d7422e92c2d5', 'flux': '6ea809109e44959008a08ab79fef9e694d4a1dbd'}
+GOLDEN = 'tests/unit/test_auto_reference_off_golden.py'
+
+def git(*args):
+    return subprocess.check_output(['git', '--no-optional-locks', *args])
+
+def pins(raw):
+    return {n.targets[0].id: ast.literal_eval(n.value) for n in ast.parse(raw).body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id.startswith(('BASE_', 'EXPECTED_'))}
+
+def flatten(value, prefix=''):
+    if isinstance(value, dict) and value:
+        return {k: v for key, child in value.items() for k, v in flatten(child, f'{prefix}.{key}' if prefix else key).items()}
+    if isinstance(value, list) and value:
+        return {k: v for index, child in enumerate(value) for k, v in flatten(child, f'{prefix}[{index}]').items()}
+    return {prefix: value}
+
+if sys.argv[1] == 'export':
+    assigned = {label: pins(git('show', f'{commit}:{GOLDEN}')) for label, commit in PARENTS.items()}
+    assert len({json.dumps({k: v for k, v in p.items() if k.startswith('BASE_')}, sort_keys=True) for p in assigned.values()}) == 1
+    REPORTS.joinpath('declared-parent-pins.json').write_text(json.dumps(assigned, indent=2))
+    for label, commit in PARENTS.items():
+        target = SCRATCH / label
+        assert not target.exists()
+        target.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(git('archive', commit, 'src', 'configs', GOLDEN))) as tar:
+            for member in tar.getmembers():
+                dest = (target / member.name).resolve()
+                assert dest.is_relative_to(target.resolve()) and (member.isfile() or member.isdir())
+                if member.isdir():
+                    dest.mkdir(parents=True, exist_ok=True)
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(tar.extractfile(member).read())
+elif sys.argv[1] == 'payload':
+    target = Path(sys.argv[2]).resolve()
+    import image_correction
+    from image_correction.config import load_runtime_settings, runtime_settings_identity_payload
+    from image_correction.reviewed_authorizations import runtime_config_sha256
+    assert Path(image_correction.__file__).resolve() == target / 'src/image_correction/__init__.py'
+    result = {}
+    for name in pins((target / GOLDEN).read_bytes())['EXPECTED_PROFILE_DIGESTS']:
+        resolved = load_runtime_settings(name, target)
+        result[name] = {'sha256': runtime_config_sha256(resolved), 'payload': runtime_settings_identity_payload(resolved.settings)}
+    Path(sys.argv[3]).write_text(json.dumps(result, indent=2))
+elif sys.argv[1] == 'pin':
+    data = {label: json.loads((REPORTS / f'{label}-payload.json').read_text()) for label in [*PARENTS, 'merged']}
+    declared = json.loads((REPORTS / 'declared-parent-pins.json').read_text())
+    result = []
+    for name, merged in data['merged'].items():
+        row = {'profile': name, 'digests': {label: data[label][name]['sha256'] for label in data}, 'declared_parent_pins': {label: declared[label]['EXPECTED_PROFILE_DIGESTS'][name] for label in PARENTS}}
+        for label, newer in [('semantic', 'multipass'), ('multipass', 'merged'), ('flux', 'merged')]:
+            old, new = flatten(data[label][name]['payload']), flatten(data[newer][name]['payload'])
+            row[f'{label}_to_{newer}'] = {key: {'old': old.get(key, '<absent>'), 'new': new.get(key, '<absent>')} for key in sorted(old.keys() | new.keys()) if old.get(key, '<absent>') != new.get(key, '<absent>')}
+        result.append(row)
+    REPORTS.joinpath('digest-attribution.json').write_text(json.dumps(result, indent=2) + '\n')
+    path = ROOT / GOLDEN
+    raw = path.read_text()
+    old = pins(raw)['EXPECTED_PROFILE_DIGESTS']
+    for row in result:
+        raw = raw.replace(old[row['profile']], row['digests']['merged'])
+    path.write_text(raw, encoding='utf-8', newline='\n')
+    print('\n'.join(f'{r["profile"]}: {r["digests"]["merged"]}' for r in result))
