@@ -154,14 +154,14 @@ def _run_generation(
         Qwen21BackendConfig,
         Qwen21ReferenceEditBackend,
     )
-    from .reference_generation import REFERENCE_RUN_KIND
+    from .reference_generation import REFERENCE_RUN_KIND, ReferenceGenerationLimits
 
     registry = None
     frame_limit = 128 * 1024 * 1024
     request_text: tuple[str, ...] = ()
     try:
         launch = loads_bounded(launch_json, max_depth=MAX_STORED_JSON_DEPTH)
-        if set(launch) - {"qwen_diagnostic"} != {
+        if set(launch) - {"qwen_diagnostic", "reference_generation"} != {
             "project_root",
             "backend_id",
             "backend",
@@ -230,6 +230,11 @@ def _run_generation(
             kill_seconds=launch["kill_seconds"],
             cpu_threads=launch["cpu_threads"],
             max_process_rss_bytes=launch["max_process_rss_bytes"],
+            reference_generation=(
+                ReferenceGenerationLimits.from_wire(launch["reference_generation"])
+                if "reference_generation" in launch
+                else None
+            ),
         )
         frame_limit = config.max_frame_bytes
         payload = read_frame(source, frame_limit)
@@ -472,10 +477,14 @@ def _run_reference_generation(
     torch.set_num_interop_threads(config.cpu_threads)
     backend: Qwen21ReferenceEditBackend | Flux2ImageBackend
     if isinstance(config.backend, Flux2BackendConfig):
-        backend = Flux2ImageBackend(config.backend)
+        backend = Flux2ImageBackend(
+            config.backend, reference_generation=config.reference_generation
+        )
         backend.select_regular()
     else:
-        backend = Qwen21ReferenceEditBackend(config.backend)
+        backend = Qwen21ReferenceEditBackend(
+            config.backend, reference_generation=config.reference_generation
+        )
     try:
         backend.validate_reference_generation(request)
         backend.load()

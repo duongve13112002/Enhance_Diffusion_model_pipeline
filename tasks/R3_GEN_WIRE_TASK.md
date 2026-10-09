@@ -132,3 +132,122 @@ No literal is classified `defect`. No value is ignored: every new key is read by
 - **What was already done:** all acceptance criteria implemented and tested (99 new tests, 11/11 mutants killed); ruff and mypy clean; evidence scopes updated; profiles carry disabled blocks; pre-mortem table tracked.
 - **What the next agent must do:** review the diff (no README/docs edits yet: docs once at acceptance: README/docs, N078 section references, `implementation-notes.md`, `LESSONS_LEARNED.md`); requalify the evidence scopes listed above before citing live evidence; PM confirms the FLUX ceiling (4); wave 2 (config registry, retrieval, enhancement wiring, acceptance, orchestrator) consumes `ReferenceGenerationClient`; no live GPU or external-runtime qualification was run.
 - **What must not be repeated:** do not re-derive the digests (recomputed in `test_auto_reference_off_golden.py`); do not add `reference_generation` to `edit_evidence_projection()`, `deployment()` or the base config digests (breaks edit/text evidence bytes); do not run the full suite in the worktree (the 10 base failures are environmental: no worktree `.venv`).
+
+## Attempt 2 (brief `.tmp/codex-prompts/r3-gen-wire-a2-sonnet.md`; Sonnet 5.5, `sonnet-implementer-high`)
+
+Starts from `731ce07` (a1 plus both reviews). Requirements: R-002, R-003, R-235 (decision 229, user words: "Cứ để tạm 4 nha config dc cho cái này nha"). Nothing committed, nothing running. Docs are not edited (docs once at acceptance). This section supersedes a1's "PM decision pending (FLUX limit)", "FLUX2_MAX_CONDITION_IMAGES" rows and the a1 statements that `flux2_smoke._config_sha256` and `flux2_editor.py` changed.
+
+### Configuration impact (a2)
+
+| Setting | Schema / source | Profiles |
+|---|---|---|
+| `editor.local_services.<name>.reference_generation.max_reference_images` (1..10, no FLUX source ceiling) | `ReferenceGenerationListenerSettings`; bound only by the wire/Qwen artifact bound `REFERENCE_WIRE_MAX_IMAGES = QWEN21_MAX_CONDITION_IMAGES = 10` | committed: FLUX 4, Qwen 10 (unchanged) |
+| `...reference_generation.max_total_pixels` (new, required, 1..`REFERENCE_TOTAL_PIXELS_LIMIT`) | same | committed: FLUX `4 * 4096^2 = 67108864`, Qwen `10 * 4096^2 = 167772160` |
+| `generation.reference_generation.max_total_pixels` (new, required) | `ReferenceGenerationClientSettings` | committed: `167772160` (10 x the 16 Mpx per-image bound) |
+| Backend-side limits | `ReferenceGenerationLimits(max_images, max_total_pixels)` derived from the listener block, carried on `EditorProcessConfig.reference_generation` and the worker launch, NOT in `Flux2BackendConfig`/`Qwen21BackendConfig` | derived |
+
+The FLUX limit is the configured value, bound into the generation evidence through `service-info` (`reference_generation.max_reference_images/max_total_pixels`) and the client result (`configured_max_reference_images`, `configured_max_total_pixels`). BFL documents four references (N018 line 28, N072 line 14); Diffusers `pipeline_flux2_klein.py:766-782` has no count cap, only the per-image 1024x1024 area cap, so a value above 4 is allowed and is an operator choice that BFL does not document.
+
+### Fix list and class sweeps
+
+| # | Finding | Result | Class and sibling sweep |
+|---|---|---|---|
+| 1 | Gemini FIND-WIRE-01 (P1) Qwen listener refused by `create_editor_app` | **Not reproduced as a defect**: on `731ce07` the guard variable `flux_backend` already tested `_WEELLM_SERVICE_BACKENDS = {FLUX2, QWEN21}`; the name misled. New test `test_qwen_listener_starts_and_serves_canvas_none` (real `create_editor_app`, Qwen service double, `canvas=none` served, over-limit refused, service-info limit) passed before and after. Fixed the class (parallel backend-set definitions): `config.WEELLM_EDITOR_BACKENDS` is the single definition; `editor_service._WEELLM_SETTINGS_BACKENDS` is that object and `_WEELLM_SERVICE_BACKENDS` is derived through `_SETTINGS_BACKENDS`; the variable is `weellm_backend`; `config.py` inline `{"flux2_klein_native_mask", "qwen_image_2_1"}` (offload check) now uses the constant. Test `test_weellm_listener_backend_sets_are_one_shared_definition` | Swept `editor_service`, `config`, `managed_service_server` (single-backend branch, fine), `images_edit_qualification:312` (settings->backend map, fine). `editor_process.py:1101` keeps its own `{QWEN21_BACKEND_ID, FLUX2_BACKEND_ID}` (lower layer, cannot import `editor_service`; equal membership, P3 residual). |
+| 2 | Claude F1 (P1) `reference_generation` key refused by the closed `_INFO_OPTIONAL_KEYS` | Typed projections `_project_reference_generation` (exact keys, fixed capability/path/declared-extension values, strict int bounds, mode set) and `_project_global_edit` (`None` or a validated `EditorCapabilities` document); both keys added to the optional set. Tests: `test_service_info_projection_types_both_listeners_keys` (real FLUX and Qwen listener documents accepted), `test_service_info_projection_refuses_malformed_reference_generation_and_global_edit` (17 malformed blocks plus 4 global_edit cases refused) | The sibling `global_edit` key is **pre-existing**: base `create_editor_app` already emits it for a FLUX listener with a global policy, and the base closed set refused it. Consumers swept: `project_service_info` is the only closed (exact-key) reader; `flux2_private_http`, `qwen21_qualification` use `.get` on named keys; `served_report_views` re-types only the keys it lists. |
+| 3 | Claude F2 (P2) evidence scopes | `flux2_editor.py` and `flux2_smoke.py` are byte-identical to base (`git diff 7686879` empty). The FLUX limit moved out of `Flux2BackendConfig` into `ReferenceGenerationLimits` on `Flux2ImageBackend` (kw-only field, not in `asdict(config)`), with the same mechanism for Qwen (`Qwen21BackendConfig` field also removed, so its dataclass field list equals base). `qwen21_qualification._base_config_sha256` pops the new `EditorProcessConfig.reference_generation` key with a strict `pop` (FIND-WIRE-03 class: both pops are now strict, no `pop(..., None)`). Complete digest lists below | Swept every `implementation_*`, `*_IMPLEMENTATION_FILES`, hand-listed `_implementation_sha256`, `_files_sha256` and profile-derived digest (probe `.tmp/gen-wire-a2/digest_probe.py`, base vs worktree). |
+| 4 | Decision 229 / R-235 FLUX limit configurable | `FLUX2_MAX_CONDITION_IMAGES` removed (source and tests). Listener, client and backend limits are validated settings; values above 4 are accepted up to the wire bound 10; evidence reports configured values. Tests: `test_flux_limit_is_configured_not_a_source_constant` (6 refs run in one call; limit 4 refuses 6), `test_flux_listener_override_and_refusals` (6 accepted, 11/0/over-budget refused), `test_limits_object_refuses_values_outside_the_protocol_bounds`, `test_limits_launch_wire_is_an_exact_allowlist`, `test_launch_wire_carries_the_limits_to_the_worker_exactly` | Swept all former uses of the constant and of `reference_generation_max_images` (src, tests, scripts, configs: none left). |
+| 5a | F3 mutant M2 (listener evidence without `seed`) | `test_qualified_listener_refuses_a_field_its_evidence_does_not_cover` (three omitted fields; positive control served) | Gate is the route's `supported_fields` check; killed by mutant M11. |
+| 5b | F4 total reference-pixel budget | `max_total_pixels` enforced at four layers: builder, service `reference_generate`, both backends (`ReferenceGenerationLimits.require`) and the client; tests `test_builder_enforces_the_total_pixel_budget_and_counts_every_reference`, `test_total_pixel_budget_is_enforced_by_both_backends_before_any_work`, `test_service_refuses_mismatched_bytes_disabled_and_over_limit`, `test_client_total_pixel_budget_is_configured_and_enforced_before_upload` | exact budget accepted, one pixel less refused. |
+| 5c | F5 `32_768` audit row; `IMAGES_EDIT_PATH`, `CANVAS_NONE` | `REFERENCE_MAX_SIDE` documented protocol-bound with its descriptor source, `test_reference_literals_are_classified_named_constants`; `reference_generation_advertisement` uses `IMAGES_EDIT_PATH`; the route uses `CANVAS_NONE` | |
+| 5d | FIND-WIRE-03 `payload.pop` | strict pops (see row 3) | |
+
+Removed as dead code with no test possible: the Qwen-specific `count > QWEN21_MAX_CONDITION_IMAGES` guards in `qwen21_editor.validate_reference_generation` and `LocalEditorSettings.validate_reference_generation_listener` (`REFERENCE_WIRE_MAX_IMAGES` is that constant and already bounds every settings and limits object). `test_wire_bound_is_the_qwen_artifact_ceiling` pins the identity.
+
+### Evidence digests, complete before/after (base `7686879` vs worktree; probe output `.tmp/gen-wire-a2/digests-{base,after}.json`)
+
+Unchanged (bytes equal): `flux2_smoke._implementation_sha256` (FLUX native-mask Edit evidence, `e38ce35e968fb1f8`), `editor_smoke._implementation_sha256` (SDXL base, `657ee40889b86385`); `edit_evidence_projection()` for every local service of `dev.yaml` and `linux-h200.yaml` (flux2-klein `bf215c6c32e0453a`/`ebff096738e5c9cd`, qwen-image `63d2096454e3434c`, qwen-image-2048 `396afc2bc1521176`, sdxl `15af79f1adccb629`/`2037bad0bbd29e47`); `images_generations.policy_digest()` for the same services; `generation_listener_digest()` and `global_edit_listener_projection()` of every FLUX/Qwen service; `GenerationClientSettings.deployment()` (`c3e13047a46a69fd`, `f81ac3dcb0244ec7`) and `request.policy_digest()`; dataclass field lists of `Flux2BackendConfig`, `Qwen21BackendConfig`, `SdxlBackendConfig` (the Edit config digests hash `asdict` of these, so those bytes equal base); `EditorProcessConfig` gained only `reference_generation`, popped from the Qwen Edit digest.
+
+Changed (code-closure, first 16 hex, base -> after). All of them contain `editor_service.py`, `editor_process.py`, `editor_worker.py`, `images_edit_endpoint.py`, `image_generation*.py`, `config.py` or the new `reference_generation.py`, which this feature must edit:
+
+| Digest | Base | After |
+|---|---|---|
+| `image_generation.implementation_digest` (Qwen and FLUX text-generation evidence) | `dfd1d092ea087e5d` | `6ab487b762be3803` |
+| `images_edit_qualification.implementation_sha256` (micro-batch served Images Edit evidence; capacity-one lists extend it) | `ddaf8d96930ec0dc` | `c62e05c4579b68fc` |
+| `qwen21_qualification` BASE / SERVICE / HTTP | `03c12dba3ea0a879` / `bbd0afba0cb4ab66` / `6818aa9f101c0163` | `abdf711ee89fd06b` / `5dd825bd186d2d40` / `8ea474790b121127` |
+| `flux2_private_http.implementation_sha256` | `96dedf1b8da5f6c0` | `9d42effe79ad29c9` |
+| `flux2_service_concurrency_smoke._service_implementation_sha256` | `69cc10cb780080e9` | `cfdd137d27424401` |
+| `editor_concurrency_smoke._service_implementation_sha256` | `cc4bc5e109e10783` | `f21c50cdc14373b5` |
+| `gemini_reference_smoke._implementation_hash` | `d682b41d3d57fe03` | `3e19d201eab015a5` |
+| `gemini_smoke._implementation_sha256` (lists `config.py`) | `fb5f334c90a38b58` | `064415d03a915016` |
+| `embedding_live_smoke._implementation_sha256` (lists `config.py`) | `38054611d9b183ea` | `ff4986f3c71b9f40` |
+| `reviewed_placement.placement_implementation_sha256`, `wp8_evaluation.implementation_closure` (whole package, any source edit) | `45f656755dfd5e86`, `1aa4707ad649e520` | `01cf20f40ed3d093`, `daabdaf7066b31a6` |
+
+Per-file bytes changed vs base inside those lists: `config.py`, `editor_concurrency_smoke.py`, `editor_process.py`, `editor_service.py`, `editor_worker.py`, `flux2_image_backend.py`, `flux2_private_http.py`, `flux2_service_concurrency_smoke.py`, `gemini_reference_smoke.py`, `image_generation.py`, `image_generation_client.py`, `images_edit_endpoint.py`, `images_edit_qualification.py`, `images_edit_served_evidence.py`, `managed_service_server.py`, `qwen21_editor.py`, `qwen21_qualification.py`, new `reference_generation.py`. The profile pins in `test_auto_reference_off_golden.py` changed again for the four profiles that carry the blocks (only `max_total_pixels` was added): dev `a62b09ff..` -> `1fec157d1a10fe8b..`, linux-h200 `9274a38a..` -> `2146b41b29e7541c..`, r1-c06 `e35de330..` -> `f96a890a2b8ff14b..`, r1-private `82dc8317..` -> `effffec28b8b90cb..`.
+
+**Requalification list (compared with a1):** the FLUX native-mask Edit evidence (`flux2_smoke` scope) and SDXL base evidence are no longer touched (a1 changed the FLUX base config digest and `flux2_editor.py`; a2 does not). Still invalidated: Qwen Edit base/service/HTTP, Images Edit served evidence, FLUX private HTTP and service-concurrency, editor-concurrency, text-generation evidence for both backends, Gemini smoke and Gemini reference smoke, embedding live smoke (the last three hash `config.py`, so any new configuration key invalidates them; this is inherited from the listener setting living in `config.py`), and the whole-package placement/WP8 digests. No new live evidence was run.
+
+### Research evidence (a2)
+
+| Question | Source | Read | Finding | Class |
+|---|---|---|---|---|
+| FLUX.2 Klein reference count cap | `.venv/Lib/site-packages/diffusers/pipelines/flux2/pipeline_flux2_klein.py:762-787` | raw | loop over every image, per-image 1024x1024 area cap and multiple-of crop, no count check | source-verified |
+| BFL documented count | `docs/note/N018-editor-reference-limits-and-evidence.md:28`, `docs/note/N072-flux2-editing-variant-h200.md:14` (main checkout; N072 is not in this worktree snapshot) | grep of the cited line | BFL Klein guide: up to four reference images; unsettled whether an edit source consumes one | documented (vendor, via project notes) |
+| Qwen-Image-2.1 ten inputs | a1 table (model card N078) | summary | ten input images, no SOURCE on `canvas=none` | documented |
+
+### Configuration audit (a2 rows; a1 rows for unchanged values stand)
+
+Tests in `tests/unit/test_reference_generation.py` unless named.
+
+| Value | Config path | Validation | Example / profile | Override or failure test | Class |
+|---|---|---|---|---|---|
+| FLUX/Qwen reference count | `editor.local_services.<n>.reference_generation.max_reference_images` | `StrictInt` 1..10 (`REFERENCE_WIRE_MAX_IMAGES`), no FLUX ceiling | dev/h200/examples: FLUX 4, Qwen 10 | `test_flux_listener_override_and_refusals` (6 accepted, 11 refused), `test_listener_settings_validation`, `test_flux_limit_is_configured_not_a_source_constant`, `test_committed_profiles_declare_the_capability_off` | configurable |
+| Listener total reference pixels | `...reference_generation.max_total_pixels` | `StrictInt` 1..`REFERENCE_TOTAL_PIXELS_LIMIT` | FLUX 67108864, Qwen 167772160 | `test_listener_settings_validation` (0, over-limit, float, bool), `test_flux_listener_override_and_refusals` (0, over-limit, 6 x 4096^2 accepted), `test_total_pixel_budget_is_enforced_by_both_backends_before_any_work`, `test_service_refuses_mismatched_bytes_disabled_and_over_limit` | configurable |
+| Client total reference pixels | `generation.reference_generation.max_total_pixels` | `StrictInt` 1..`REFERENCE_TOTAL_PIXELS_LIMIT`, required | dev/h200/qwen/sglang examples: 167772160 | `test_client_settings_validation_and_evidence_stability`, `test_client_total_pixel_budget_is_configured_and_enforced_before_upload` | configurable |
+| Backend limits object | `EditorProcessConfig.reference_generation` -> launch key `reference_generation` | `ReferenceGenerationLimits.__post_init__` (`type is int`, bounds), exact-key `from_wire`, `EditorProcessConfig` requires the type and `None` for SDXL | derived from the listener block | `test_limits_object_refuses_values_outside_the_protocol_bounds`, `test_limits_launch_wire_is_an_exact_allowlist`, `test_launch_wire_carries_the_limits_to_the_worker_exactly` (absent / exact / four tampered forms), `test_process_config_refuses_foreign_limits_and_an_sdxl_listener` | configurable (derived) |
+| Evidence binding of the configured values | `service-info.reference_generation.{max_reference_images,max_total_pixels}`; client result `configured_max_*` | typed projection, fixed capability/path/extension | n/a | `test_service_info_projection_*`, `test_client_total_pixel_budget_is_configured_and_enforced_before_upload` | configurable |
+| `REFERENCE_WIRE_MAX_IMAGES = QWEN21_MAX_CONDITION_IMAGES = 10` | `reference_generation.py` | bounds every settings and limits object | Qwen model card | `test_wire_bound_is_the_qwen_artifact_ceiling` | artifact-bound |
+| `REFERENCE_MAX_SIDE = 32_768` | `reference_generation.py` | `ReferenceBinding` side bound, matches the descriptor | n/a | `test_reference_literals_are_classified_named_constants` | protocol-bound |
+| `REFERENCE_IMAGE_PIXELS_LIMIT = 67_108_864`, `REFERENCE_TOTAL_PIXELS_LIMIT` | `reference_generation.py` | parser bounds above every configured pixel value | n/a | same test, settings tests | protocol-bound |
+| `IMAGES_EDIT_PATH`, `CANVAS_NONE`, `CANVAS_FIELD` in advertisement, route, projection | `images_edit_endpoint.py`, `reference_generation.py` | exact match | n/a | service-info tests, `test_listener_refuses_before_any_pipeline_work` | protocol-bound |
+| `FLUX2_MAX_CONDITION_IMAGES` | removed | | | grep: no occurrence in src, tests, scripts, configs | (removed; was a1 safety-bound, provisional) |
+
+No literal is `defect`; no value is ignored.
+
+### Checks (a2)
+
+| Check | Result |
+|---|---|
+| Delta run (one invocation, slot limiter, `-n 2`): `test_reference_generation`, `test_auto_reference_off_golden`, `test_evidence_hash_scopes`, `test_image_generation_followup`, `test_image_generation`, `test_json_depth`, `test_image_generation_fix_round`, `test_images_edit_qualification`, `test_qwen21_qualification` | `1 failed, 921 passed`; the failure is `test_json_depth::test_closed_capability_inventory` (fails on base too: five manifest rows unrelated to this task) |
+| Earlier delta run: `test_editor_worker`, `test_editor_process`, `test_image_generation_fix_round`, `test_editor_safetensors`, `test_r3a1_prompt_settings` | 20 failed, 294 passed; all 20 are environmental and fail on base: 15 `ProjectPathError` (no worktree `.venv`) and 3 `unsupported_precision_baseline` in `test_editor_process`/`test_r3a1_prompt_settings`, plus 2 `worker_generation_failure` cases that were mine, fixed and passing |
+| `ruff format --check` / `ruff check` (24 changed `.py` files incl. tests, run after the last source edit) | `24 files already formatted` / `All checks passed!` |
+| `mypy src` | `Success: no issues found in 229 source files` |
+
+### Mutants (copied allowlist tree `.tmp/gen-wire-a2/mut`, focused tests, `-n 2`, slot limiter, `.tmp/gen-wire-a2/mutate.py`)
+
+| Mutant (changed line) | Focused tests | Result |
+|---|---|---|
+| M1 listener backend set drops Qwen | `shared_definition or qwen_listener` | KILLED |
+| M2 total budget `>=` instead of `>` | `total_pixel or pixel_budget or service_refuses` | KILLED |
+| M3 service-info optional keys drop `reference_generation` | `service_info` | KILLED |
+| M4 Edit digest keeps the `reference_generation` process key | `edit_base_digests` | KILLED |
+| M5 service checks the count only (no pixel budget) | `service_refuses` | KILLED |
+| M6 parent omits the limits from the worker launch | `launch_wire` | KILLED |
+| M7 worker ignores the launch limits | `launch_wire` | KILLED |
+| M8 FLUX backend skips `limits.require` | `flux_limit or total_pixel or flux_backend` | KILLED |
+| M9 listener `max_total_pixels` upper bound removed | `listener_settings_validation or flux_listener_override` | KILLED |
+| M10 projection accepts a count above the wire bound | `service_info` | KILLED |
+| M11 route ignores the evidence `supported_fields` | `evidence_does_not_cover` | KILLED |
+| M12 route compares canvas loosely (`not value`) | `listener_refuses_before_any_pipeline_work` | SURVIVED, **equivalent**: `build_reference_generation_request` (`reference_generation.py:283`) applies the identical predicate `fields.get(CANVAS_FIELD) != CANVAS_NONE` and raises the same `canvas_unsupported` (400), so the route check is defence in depth and the observable response is identical for `None`, `source` and empty canvas (all three are parametrized cases). Not strengthened. |
+
+Not run (equivalent, defence in depth): a route-level pixel-budget mutant, because the service-level `ReferenceGenerationLimits.require` gives the same observable 400.
+
+### not_run
+
+Live GPU/FLUX/Qwen/external-endpoint qualification and any requalification of the invalidated scopes; the full suite (CI is canonical); docs/README/notes/`implementation-notes.md`/`LESSONS_LEARNED.md` (docs once at acceptance); a Hypothesis `explore` profile run.
+
+## Handoff (attempt 2)
+
+- **Current status:** attempt 2 complete, ready for the delta re-review (the a1 findings fixed, no regression in the changed lines). Nothing committed, nothing running.
+- **What was already done:** items 1-5 of the fix list with tracked tests, class sweeps and the complete digest list above; FLUX limit is a validated setting (decision 229); `flux2_editor.py` and `flux2_smoke.py` are back at base.
+- **What the next agent must do:** review the delta against `731ce07`; at acceptance update README/docs/N078/`implementation-notes.md`/`LESSONS_LEARNED.md` (state that BFL documents four and values above four are an operator choice); requalify the invalidated scopes before citing live evidence; PM confirms the committed total-pixel values (FLUX 4 x 4096^2, Qwen and client 10 x 4096^2/16 Mpx).
+- **What must not be repeated:** do not put the FLUX or Qwen limit back into a backend config dataclass; do not add `reference_generation` to `edit_evidence_projection()`, `deployment()` or the base config digests; do not use a non-strict `pop` in a digest; do not run the full suite in the worktree.

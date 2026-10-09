@@ -72,6 +72,7 @@ from .qwen21_editor import (
     Qwen21ReferenceEditBackend,
 )
 from .reference_generation import (
+    ReferenceGenerationLimits,
     ReferenceGenerationRequest,
     ReferenceGenerationWorkItem,
     reference_batch_payload,
@@ -102,12 +103,20 @@ class EditorProcessConfig:
     kill_seconds: float
     cpu_threads: int
     max_process_rss_bytes: int | None = None
+    # R3 GEN-WIRE: limits of the ``canvas=none`` capability; ``None`` leaves it disabled in
+    # the admission backend and the child. Outside the backend configuration on purpose.
+    reference_generation: ReferenceGenerationLimits | None = None
 
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
         object.__setattr__(self, "project_root", root)
         if self.backend.project_root != root:
             raise ValueError("editor backend and process roots differ")
+        if self.reference_generation is not None and (
+            not isinstance(self.reference_generation, ReferenceGenerationLimits)
+            or isinstance(self.backend, SdxlBackendConfig)
+        ):
+            raise ValueError("editor reference generation limits are invalid")
         validate_limit(self.max_frame_bytes)
         for integer_value in (
             self.max_image_bytes,
@@ -436,10 +445,14 @@ class EditorProcessAdapter:
         )
         if isinstance(config.backend, Flux2BackendConfig):
             self.backend_id = FLUX2_BACKEND_ID
-            self._admission = Flux2ImageBackend(config.backend)
+            self._admission = Flux2ImageBackend(
+                config.backend, reference_generation=config.reference_generation
+            )
         elif isinstance(config.backend, Qwen21BackendConfig):
             self.backend_id = QWEN21_BACKEND_ID
-            self._admission = Qwen21ReferenceEditBackend(config.backend)
+            self._admission = Qwen21ReferenceEditBackend(
+                config.backend, reference_generation=config.reference_generation
+            )
         else:
             self.backend_id = "sdxl_inpaint"
             self._admission = SdxlDiffusersBackend(config.backend)
@@ -922,6 +935,9 @@ class EditorProcessAdapter:
             "cpu_threads": self.config.cpu_threads,
             "max_process_rss_bytes": self.config.max_process_rss_bytes,
         }
+        if self.config.reference_generation is not None:
+            # Absent from every launch of a listener without the capability.
+            launch["reference_generation"] = self.config.reference_generation.to_wire()
         return [
             str(project_editor_python(self.config.project_root)),
             "-m",

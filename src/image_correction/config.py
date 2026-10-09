@@ -72,7 +72,7 @@ from .qwen_prompt_contract import (
     require_supported_condition_transport,
     require_supported_qwen_prompt_mapping,
 )
-from .reference_generation import FLUX2_MAX_CONDITION_IMAGES, QWEN21_MAX_CONDITION_IMAGES
+from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_MAX_IMAGES
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
@@ -271,9 +271,10 @@ QWEN21_ROPE_POSITION_LIMIT = 8_192
 # Artifact-bound: the Qwen-Image-2.1 model card documents up to ten input images,
 # which include the SOURCE image, so at most nine ordered references.
 QWEN21_MAX_REFERENCE_IMAGES = 9
-# ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and ``FLUX2_MAX_CONDITION_IMAGES`` are
-# defined in ``reference_generation`` and imported above (``config`` imports that module's
-# clients, so the constants cannot live here without a cycle).
+# ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and the wire bounds of the reference
+# list are defined in ``reference_generation`` and imported above (``config`` imports that
+# module's clients, so the constants cannot live here without a cycle). The FLUX.2 Klein
+# reference limit has no source constant: it is the listener setting (decision 229).
 # Artifact-bound WeeLLM Git commit: upstream main HEAD committed 2026-10-01, selected by
 # R3 user decision 158 (N031 decision-158 addendum); it replaces the R2 pin de0fa799329d.
 WEELLM_REVISION = "f9330d1edf9c93424ba156b278245f153abd6cf7"
@@ -1828,15 +1829,22 @@ class ReferenceGenerationListenerSettings(FrozenConfigModel):
     A request that declares ``canvas=none`` on ``POST /v1/images/edits`` is generation
     conditioned on 1..``max_reference_images`` ordered references and no source (R3
     GEN-WIRE, N078 section 2). ``enabled`` is the only switch; the committed profiles
-    keep it ``false``. Per-image pixel and byte bounds reuse the listener's
-    ``max_image_pixels`` and ``max_image_bytes``, the body bound reuses
-    ``max_request_body_bytes`` and the output bounds reuse ``images_generations``.
-    Enabling also needs ``worker_max_frame_bytes`` large enough for Base64 reference
-    bytes (checked by ``LocalEditorSettings``), so a profile must raise it first.
+    keep it ``false``. ``max_reference_images`` is the listener's reference limit for
+    every backend (decision 229, R-235): the committed FLUX.2 Klein profiles keep four,
+    which is what the BFL Klein guide documents; a larger value is the operator's choice
+    and is advertised and reported as configured. ``max_total_pixels`` bounds the summed
+    pixels of the whole ordered list (the 8 GB budget; Klein area-caps each image at
+    1024 x 1024 and Qwen resizes each to ``condition_resolution``). Per-image pixel and
+    byte bounds reuse the listener's ``max_image_pixels`` and ``max_image_bytes``, the
+    body bound reuses ``max_request_body_bytes`` and the output bounds reuse
+    ``images_generations``. Enabling also needs ``worker_max_frame_bytes`` large enough
+    for Base64 reference bytes (checked by ``LocalEditorSettings``), so a profile must
+    raise it first.
     """
 
     enabled: StrictBool
-    max_reference_images: StrictInt = Field(ge=1, le=QWEN21_MAX_CONDITION_IMAGES)
+    max_reference_images: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
+    max_total_pixels: StrictInt = Field(ge=1, le=REFERENCE_TOTAL_PIXELS_LIMIT)
 
     @model_validator(mode="before")
     @classmethod
@@ -2249,14 +2257,10 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("reference generation requires an enabled generation policy")
         if self.concurrency_mode != "micro_batch":
             raise ValueError("reference generation requires the micro-batch listener")
-        if self.backend == "qwen_image_2_1":
-            if (
-                self.qwen_image is None
-                or self.qwen_image.condition_size_policy != "runtime_default"
-            ):
-                raise ValueError("reference generation requires the runtime_default size policy")
-        elif block.max_reference_images > FLUX2_MAX_CONDITION_IMAGES:
-            raise ValueError("reference generation exceeds the provisional FLUX condition ceiling")
+        if self.backend == "qwen_image_2_1" and (
+            self.qwen_image is None or self.qwen_image.condition_size_policy != "runtime_default"
+        ):
+            raise ValueError("reference generation requires the runtime_default size policy")
         if self.max_batch_size is None or self.worker_max_frame_bytes is None:
             raise ValueError("reference generation requires batch and frame bounds")
         from image_correction.editor_worker_protocol import minimum_reference_request_frame_bytes
@@ -2705,10 +2709,7 @@ class LocalEditorSettings(FrozenConfigModel):
                 ):
                     raise ValueError("FLUX editor paths must identify the pinned GGUF filenames")
             assert self.source_max_pixels is not None
-            if (
-                self.backend in {"flux2_klein_native_mask", "qwen_image_2_1"}
-                and self.enable_model_cpu_offload
-            ):
+            if self.backend in WEELLM_EDITOR_BACKENDS and self.enable_model_cpu_offload:
                 # R2 WP12-A2 decision 34 (PM decision pending user review): the pinned
                 # WeeLLM 0.1.0 builds every FLUX.2 and Qwen-Image component as a streamer
                 # with meta-parameter placeholders and already streams weights from RAM

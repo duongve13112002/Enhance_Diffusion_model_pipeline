@@ -2570,8 +2570,6 @@ def _base_config_sha256(backend: Qwen21BackendConfig, process: EditorProcessConf
     payload = asdict(backend)
     # Text generation policy is independently qualified; Edit binds only Edit settings.
     payload.pop("generation_settings_json")
-    # The reference-generation limit is its own capability (R3 GEN-WIRE), not Edit policy.
-    payload.pop("reference_generation_max_images")
     payload["project_root"] = "."
     for name in (
         "official_snapshot_path",
@@ -2582,6 +2580,9 @@ def _base_config_sha256(backend: Qwen21BackendConfig, process: EditorProcessConf
         payload[name] = getattr(backend, name).relative_to(backend.project_root).as_posix()
     process_payload = asdict(process)
     process_payload.pop("backend")
+    # The reference-generation limits are their own capability (R3 GEN-WIRE), not Edit
+    # policy; strict pop so a renamed field cannot silently re-enter the Edit digest.
+    process_payload.pop("reference_generation")
     process_payload["project_root"] = "."
     return _json_sha256({"backend": payload, "process": process_payload})
 

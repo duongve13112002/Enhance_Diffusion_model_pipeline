@@ -49,6 +49,7 @@ from .local_editor import (
     request_prompt_text,
 )
 from .reference_generation import (
+    ReferenceGenerationLimits,
     ReferenceGenerationRequest,
     ReferenceGenerationWorkItem,
     build_generation_result,
@@ -85,6 +86,13 @@ _REGULAR_PARAMETERS = frozenset(
 class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
     """Each child loads exactly one operation; no shared mutable pipeline hooks."""
 
+    # R3 GEN-WIRE: the listener's reference-generation limits (configured count and total
+    # pixels, decision 229); ``None`` means the capability is not enabled. Held on the
+    # backend, not in ``Flux2BackendConfig``, so the FLUX native-mask base report, which
+    # hashes that configuration and module, stays current.
+    reference_generation: ReferenceGenerationLimits | None = field(
+        default=None, repr=False, kw_only=True
+    )
     _regular: bool = field(default=False, init=False, repr=False)
 
     def generation_identity(self) -> dict[str, str]:
@@ -137,11 +145,10 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
     def validate_reference_generation(self, request: ReferenceGenerationRequest) -> None:
         """Admit 1..N ordered references and no source (``canvas=none``)."""
 
-        cap = self.config.reference_generation_max_images
-        if cap < 1:
+        limits = self.reference_generation
+        if limits is None:
             raise GenerationError("reference_generation_disabled", 503)
-        if not 1 <= len(request.references) <= cap:
-            raise GenerationError("reference_limit_exceeded")
+        limits.require(request.references)
         self.validate_generation(request.text_request())
         if any(
             binding.width * binding.height > self.config.source_max_pixels

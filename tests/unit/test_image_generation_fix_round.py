@@ -796,6 +796,8 @@ def test_worker_generation_failure_redacts_positive_and_negative_prompts(
     backend = qwen_config(project_tmp, generation_settings_json=policy.model_dump_json())
     config = process_config(backend)
     launch = asdict(config)
+    # The adapter omits the key for a listener without the capability (never ``null``).
+    assert launch.pop("reference_generation") is None
     launch["backend_id"] = "qwen_image_2_1"
     launch["qwen_diagnostic"] = diagnostic
     # Labelled environment/loader boundary doubles; no child, torch import or model load.

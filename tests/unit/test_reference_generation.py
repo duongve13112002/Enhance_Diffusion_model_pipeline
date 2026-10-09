@@ -43,7 +43,7 @@ from test_flux2_generation import backend as flux_backend
 from test_flux2_generation import service as flux_service
 from test_image_generation import client_settings, generated, image_bytes
 from test_image_generation import settings as text_settings
-from test_image_generation_fix_round import process_config
+from test_image_generation_fix_round import bind_report, process_config
 from test_images_edit_endpoint import RecordingBackend, _qwen_capabilities, _record, _service
 from test_local_editor import png
 from test_qwen21_editor import _tokenizer_loader, fake_torch, qwen_config
@@ -60,6 +60,7 @@ from image_correction.editor_process import EditorProcessAdapter
 from image_correction.editor_service import EditorManagedService, create_editor_app
 from image_correction.editor_worker_protocol import minimum_reference_request_frame_bytes
 from image_correction.image_generation import (
+    WIRE_FIELDS,
     GenerationError,
     GenerationRequest,
     GenerationWorkItem,
@@ -82,14 +83,18 @@ from image_correction.qwen21_editor import (
 )
 from image_correction.reference_generation import (
     CANVAS_NONE,
-    FLUX2_MAX_CONDITION_IMAGES,
     QWEN21_MAX_CONDITION_IMAGES,
     REFERENCE_CLIENT_CODES,
     REFERENCE_ERROR_CODES,
     REFERENCE_GENERATION_CAPABILITY,
+    REFERENCE_IMAGE_PIXELS_LIMIT,
+    REFERENCE_MAX_SIDE,
+    REFERENCE_TOTAL_PIXELS_LIMIT,
+    REFERENCE_WIRE_MAX_IMAGES,
     ReferenceBinding,
     ReferenceGenerationClient,
     ReferenceGenerationClientSettings,
+    ReferenceGenerationLimits,
     ReferenceGenerationRequest,
     ReferenceGenerationWorkItem,
     build_reference_generation_request,
@@ -135,13 +140,39 @@ def upload_of(
 ENDPOINT = ImagesEditEndpointConfig(mask_encoding="none", extension_fields=frozenset({"seed"}))
 
 
-def build(upload: ImagesEditUpload, *, limit: int = 4, policy_settings: Any = None) -> Any:
+# Test-only budget: each synthetic reference is 16x16 (256 px), so this admits every case
+# below except the ones that lower it on purpose.
+TOTAL_PIXELS = 100_000
+
+
+def limits(count: int = 4, total: int = TOTAL_PIXELS) -> ReferenceGenerationLimits:
+    return ReferenceGenerationLimits(max_images=count, max_total_pixels=total)
+
+
+def flux_core(
+    root: Path, pipe: RegularPipeline, count: int | None = 4, total: int = TOTAL_PIXELS
+) -> Any:
+    """A FLUX backend double whose reference limits are the listener's configured ones."""
+
+    core = flux_backend(root, pipe)
+    core.reference_generation = None if count is None else limits(count, total)
+    return core
+
+
+def build(
+    upload: ImagesEditUpload,
+    *,
+    limit: int = 4,
+    policy_settings: Any = None,
+    total: int = TOTAL_PIXELS,
+) -> Any:
     return build_reference_generation_request(
         upload,
         model_id=MODEL,
         settings=text_settings() if policy_settings is None else policy_settings,
         config=ENDPOINT,
         max_reference_images=limit,
+        max_total_pixels=total,
         max_image_pixels=4096,
         request_id="req-1",
     )
@@ -226,6 +257,7 @@ def test_builder_refuses_a_mask_and_an_unlisted_seed_field() -> None:
             settings=text_settings(),
             config=no_seed,
             max_reference_images=4,
+            max_total_pixels=TOTAL_PIXELS,
             max_image_pixels=4096,
             request_id="x",
         )
@@ -405,14 +437,17 @@ def listener(
     *,
     enabled: bool = True,
     limit: int = 4,
+    total: int = TOTAL_PIXELS,
     block: bool = True,
     extension_fields: tuple[str, ...] = ("seed", "strength"),
 ) -> tuple[Any, Any, RegularPipeline]:
     pipe = RegularPipeline()
-    core = flux_backend(root, pipe, reference_generation_max_images=limit)
+    core = flux_core(root, pipe, limit if block and enabled else None, total)
     managed = flux_service(core)
     settings = (
-        ReferenceGenerationListenerSettings(enabled=enabled, max_reference_images=limit)
+        ReferenceGenerationListenerSettings(
+            enabled=enabled, max_reference_images=limit, max_total_pixels=total
+        )
         if block
         else None
     )
@@ -504,6 +539,7 @@ def test_listener_reference_generation_order_geometry_seeds_and_receipt(
                     settings=policy(),
                     config=ENDPOINT,
                     max_reference_images=4,
+                    max_total_pixels=TOTAL_PIXELS,
                     max_image_pixels=4096,
                     request_id="x",
                 )[1]
@@ -664,6 +700,231 @@ def test_listener_requires_the_seed_extension_and_a_generation_policy(project_tm
         listener(project_tmp, extension_fields=("strength",))
 
 
+def test_weellm_listener_backend_sets_are_one_shared_definition() -> None:
+    """The listener derives its managed backend ids from the configuration backend names."""
+
+    from image_correction.config import WEELLM_EDITOR_BACKENDS
+    from image_correction.editor_service import (
+        _SETTINGS_BACKENDS,
+        _WEELLM_SERVICE_BACKENDS,
+        _WEELLM_SETTINGS_BACKENDS,
+    )
+
+    assert _WEELLM_SETTINGS_BACKENDS is WEELLM_EDITOR_BACKENDS
+    assert {_SETTINGS_BACKENDS[name] for name in WEELLM_EDITOR_BACKENDS} == _WEELLM_SERVICE_BACKENDS
+
+
+# ---------------------------------------------------------------------------------------
+# Managed listener over ASGI (Qwen-Image-2.1 scheduling double): the second backend that
+# configuration validation allows must start and serve ``canvas=none`` (a1 review P1).
+# ---------------------------------------------------------------------------------------
+
+
+def qwen_listener(
+    root: Path, *, enabled: bool = True, limit: int = 10
+) -> tuple[Any, Any, ReferenceBackendDouble]:
+    service, doubles, _ = reference_service(workers=1)
+    app = create_editor_app(
+        service,
+        images_edit=SimpleNamespace(mask_encoding="none", extension_fields=("seed",)),
+        images_generations=text_settings(),
+        generation_root=root,
+        generation_deployment={},
+        reference_generation=ReferenceGenerationListenerSettings(
+            enabled=enabled, max_reference_images=limit, max_total_pixels=TOTAL_PIXELS
+        ),
+    )
+    return app, service, doubles[0]
+
+
+def test_qwen_listener_starts_and_serves_canvas_none(project_tmp: Path) -> None:
+    app, managed, double = qwen_listener(project_tmp)
+
+    async def main() -> None:
+        assert managed.capabilities.backend_id == "qwen_image_2_1"
+        response = await post(app, form(managed, n="2", size="32x32"), parts(COLORS[:5]))
+        assert response.status_code == 200, response.text
+        assert len(response.json()["data"]) == 2
+        # Five ordered references fit the Qwen limit and run as one request.
+        assert double.record["reference_batches"][0][0][1] == 5
+        too_many = await post(app, form(managed, size="32x32"), parts(COLORS * 3))
+        assert too_many.status_code == 400
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            info = (await client.get("/v1/service-info")).json()["reference_generation"]
+        assert info["enabled"] is True and info["max_reference_images"] == 10
+
+    try:
+        asyncio.run(main())
+    finally:
+        managed.close(timeout_seconds=30)
+
+
+def test_qwen_listener_disabled_block_refuses_the_canvas(project_tmp: Path) -> None:
+    app, managed, double = qwen_listener(project_tmp, enabled=False)
+
+    async def main() -> None:
+        response = await post(app, form(managed, size="32x32"), parts(COLORS[:1]))
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "reference_generation_disabled"
+        assert "reference_batches" not in double.record
+
+    try:
+        asyncio.run(main())
+    finally:
+        managed.close(timeout_seconds=30)
+
+
+def served_info(app: Any) -> dict[str, Any]:
+    async def read() -> dict[str, Any]:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            return dict((await client.get("/v1/service-info")).json())
+
+    return asyncio.run(read())
+
+
+def test_service_info_projection_types_both_listeners_keys(project_tmp: Path) -> None:
+    """The closed qualifier projection accepts the committed shapes (a1 review F1).
+
+    FLUX carries ``reference_generation`` and ``global_edit``; Qwen carries
+    ``reference_generation``. Before the typed projection the closed key set refused both
+    documents, so no qualification could read a listener that declared the capability.
+    """
+
+    from image_correction.images_edit_qualification import project_service_info
+
+    app, managed, _ = listener(project_tmp)
+    try:
+        flux_info = served_info(app)
+    finally:
+        managed.close(timeout_seconds=30)
+    assert {"reference_generation", "global_edit"} <= set(flux_info)
+    flux = project_service_info(flux_info)
+    assert flux["reference_generation"] == {
+        **flux_info["reference_generation"],
+        "declared_extension": {"canvas": "none"},
+    }
+    assert flux["reference_generation"]["max_reference_images"] == 4
+    assert flux["reference_generation"]["max_total_pixels"] == TOTAL_PIXELS
+    assert flux["global_edit"] == flux_info["global_edit"]
+    qwen_app, qwen_managed, _ = qwen_listener(project_tmp / "q")
+    try:
+        qwen_info = served_info(qwen_app)
+    finally:
+        qwen_managed.close(timeout_seconds=30)
+    qwen = project_service_info(qwen_info)
+    assert qwen["reference_generation"]["max_reference_images"] == 10
+    assert "global_edit" not in qwen
+
+
+def test_service_info_projection_refuses_malformed_reference_generation_and_global_edit(
+    project_tmp: Path,
+) -> None:
+    from image_correction.images_edit_qualification import (
+        ServiceInfoRefusedError,
+        project_service_info,
+    )
+
+    app, managed, _ = listener(project_tmp)
+    try:
+        info = served_info(app)
+    finally:
+        managed.close(timeout_seconds=30)
+    good = info["reference_generation"]
+    bad_blocks: list[Any] = [
+        None,
+        "enabled",
+        {key: value for key, value in good.items() if key != "max_total_pixels"},
+        {key: value for key, value in good.items() if key != "generation_mode"},
+        {**good, "extra": 1},
+        {**good, "capability": "global_edit"},
+        {**good, "path": "/v1/images/generations"},
+        {**good, "enabled": 1},
+        {**good, "max_reference_images": 0},
+        {**good, "max_reference_images": REFERENCE_WIRE_MAX_IMAGES + 1},
+        {**good, "max_reference_images": True},
+        {**good, "max_total_pixels": 0},
+        {**good, "max_total_pixels": REFERENCE_TOTAL_PIXELS_LIMIT + 1},
+        {**good, "max_total_pixels": 1.5},
+        {**good, "declared_extension": {"canvas": "source"}},
+        {**good, "declared_extension": {"canvas": "none", "extra": "x"}},
+        {**good, "generation_mode": "anything"},
+    ]
+    for block in bad_blocks:
+        with pytest.raises(ServiceInfoRefusedError):
+            project_service_info({**info, "reference_generation": block})
+    # A qualified listener serves its global capability document in this key.
+    capability = info["capabilities"]
+    served = project_service_info({**info, "global_edit": capability})
+    assert served["global_edit"] == capability
+    for global_edit in ("on", 7, {"backend_id": "x"}, {**capability, "extra": 1}):
+        with pytest.raises(ServiceInfoRefusedError):
+            project_service_info({**info, "global_edit": global_edit})
+    # An absent block is still valid (a listener without the capability).
+    plain = {key: value for key, value in info.items() if key != "reference_generation"}
+    assert "reference_generation" not in project_service_info(plain)
+
+
+@pytest.mark.parametrize("omitted", ["seed", "size", "prompt"])
+def test_qualified_listener_refuses_a_field_its_evidence_does_not_cover(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, omitted: str
+) -> None:
+    """The evidence ``supported_fields`` list gates a ``canvas=none`` form (a1 review F3).
+
+    The evidence omits one field the form sends. The refusal is the fixed
+    ``runtime_field_unsupported`` code naming that field, and no backend work starts. The
+    positive control (a fully covering evidence) is served, so the test would fail if the
+    gate were removed or if the omitted field were silently ignored.
+    """
+
+    import image_correction.images_edit_served_evidence as served
+
+    runtime = {"cpu_metadata_double": "pinned"}
+    monkeypatch.setattr(served, "served_runtime_identity", lambda: runtime.copy())
+
+    def app_for(supported: frozenset[str], root: Path) -> tuple[Any, Any, ReferenceBackendDouble]:
+        root.mkdir(parents=True, exist_ok=True)
+        service, doubles, _ = reference_service(workers=1)
+        policy = bind_report(
+            root,
+            text_settings(),
+            service.generation_identity(),
+            {"test": "double", "runtime": runtime},
+            supported=supported,
+        )
+        app = create_editor_app(
+            service,
+            images_edit=SimpleNamespace(mask_encoding="none", extension_fields=("seed",)),
+            images_generations=policy,
+            generation_root=root,
+            generation_deployment={"test": "double"},
+            reference_generation=ReferenceGenerationListenerSettings(
+                enabled=True, max_reference_images=4, max_total_pixels=TOTAL_PIXELS
+            ),
+        )
+        return app, service, doubles[0]
+
+    async def scenario(supported: frozenset[str], root: Path, expect: int) -> Any:
+        app, service, double = app_for(supported, root)
+        try:
+            response = await post(app, form(service, size="32x32"), parts(COLORS[:2]))
+            assert response.status_code == expect, response.text
+            batches = double.record.get("reference_batches", [])
+            return response, batches
+        finally:
+            service.close(timeout_seconds=30)
+
+    covered, ok_batches = asyncio.run(scenario(WIRE_FIELDS, project_tmp / "ok", 200))
+    assert covered.status_code == 200 and len(ok_batches) == 1
+    refused, batches = asyncio.run(scenario(WIRE_FIELDS - {omitted}, project_tmp / "cut", 400))
+    assert refused.json()["error"]["code"] == "runtime_field_unsupported"
+    assert refused.json()["error"]["param"] == omitted
+    assert batches == []
+
+
 # ---------------------------------------------------------------------------------------
 # Service scheduling: references never share a batch (ATK-WIRE-ID-02, CON-01).
 # ---------------------------------------------------------------------------------------
@@ -708,7 +969,7 @@ def reference_service(workers: int = 2) -> tuple[Any, list[ReferenceBackendDoubl
     )
     service.generation_settings = text_settings()
     service.reference_generation_settings = ReferenceGenerationListenerSettings(
-        enabled=True, max_reference_images=4
+        enabled=True, max_reference_images=4, max_total_pixels=TOTAL_PIXELS
     )
     return service, doubles, record
 
@@ -777,12 +1038,18 @@ def test_service_refuses_mismatched_bytes_disabled_and_over_limit() -> None:
         with pytest.raises(GenerationError, match="generation_binding_mismatch"):
             service.reference_generate(request, payloads[:1])
         service.reference_generation_settings = ReferenceGenerationListenerSettings(
-            enabled=True, max_reference_images=1
+            enabled=True, max_reference_images=1, max_total_pixels=TOTAL_PIXELS
         )
         with pytest.raises(GenerationError, match="reference_limit_exceeded"):
             service.reference_generate(request, payloads)
         service.reference_generation_settings = ReferenceGenerationListenerSettings(
-            enabled=False, max_reference_images=4
+            enabled=True, max_reference_images=4, max_total_pixels=511
+        )
+        # Two 16x16 references are 512 px: one pixel over the configured total budget.
+        with pytest.raises(GenerationError, match="reference_pixel_budget_exceeded"):
+            service.reference_generate(request, payloads)
+        service.reference_generation_settings = ReferenceGenerationListenerSettings(
+            enabled=False, max_reference_images=4, max_total_pixels=TOTAL_PIXELS
         )
         with pytest.raises(GenerationError, match="reference_generation_disabled"):
             service.reference_generate(request, payloads)
@@ -811,7 +1078,7 @@ def test_flux_backend_passes_the_ordered_list_with_explicit_geometry_in_one_call
     project_tmp: Path,
 ) -> None:
     pipe = RegularPipeline()
-    core = flux_backend(project_tmp, pipe, reference_generation_max_images=4)
+    core = flux_core(project_tmp, pipe, 4)
     item = item_for(COLORS[:3], flux=True, size="48x32", n="2")
     try:
         (result,) = core.reference_generate_batch((item,))
@@ -834,7 +1101,7 @@ def test_flux_backend_refuses_mixed_batches_and_over_cap_without_loading(
     project_tmp: Path,
 ) -> None:
     pipe = RegularPipeline()
-    core = flux_backend(project_tmp, pipe, reference_generation_max_images=2)
+    core = flux_core(project_tmp, pipe, 2)
     first, second = item_for(COLORS[:2], flux=True), item_for(COLORS[2:4], flux=True)
     with pytest.raises(GenerationError, match="incompatible_batch"):
         core.reference_generate_batch((first, second))
@@ -853,9 +1120,9 @@ def test_flux_backend_refuses_mixed_batches_and_over_cap_without_loading(
     assert pipe.calls == [] and not core.loaded
 
 
-def test_flux_backend_cap_zero_is_disabled(project_tmp: Path) -> None:
+def test_flux_backend_without_configured_limits_is_disabled(project_tmp: Path) -> None:
     pipe = RegularPipeline()
-    core = flux_backend(project_tmp, pipe)
+    core = flux_core(project_tmp, pipe, None)
     with pytest.raises(GenerationError, match="reference_generation_disabled"):
         core.reference_generate_batch((item_for(COLORS[:1], flux=True),))
     assert pipe.calls == [] and not core.loaded
@@ -863,7 +1130,7 @@ def test_flux_backend_cap_zero_is_disabled(project_tmp: Path) -> None:
 
 def test_flux_backend_refuses_an_expired_deadline_and_a_pixel_overrun(project_tmp: Path) -> None:
     pipe = RegularPipeline()
-    core = flux_backend(project_tmp, pipe, reference_generation_max_images=4)
+    core = flux_core(project_tmp, pipe, 4)
     expired = replace(item_for(COLORS[:1], flux=True), deadline_monotonic=time.monotonic() - 1)
     with pytest.raises(GenerationError, match="deadline_exceeded"):
         core.reference_generate_batch((expired,))
@@ -899,11 +1166,17 @@ class QwenPipelineDouble:
         )
 
 
-def qwen_backend(root: Path, **changes: Any) -> tuple[Qwen21ReferenceEditBackend, Any]:
+def qwen_backend(
+    root: Path, count: int | None = None, total: int = TOTAL_PIXELS, **changes: Any
+) -> tuple[Qwen21ReferenceEditBackend, Any]:
     config = qwen_config(
         root, generation_settings_json=text_settings().model_dump_json(), **changes
     )
-    backend = Qwen21ReferenceEditBackend(config, tokenizer_loader=_tokenizer_loader)
+    backend = Qwen21ReferenceEditBackend(
+        config,
+        tokenizer_loader=_tokenizer_loader,
+        reference_generation=None if count is None else limits(count, total),
+    )
     pipe = QwenPipelineDouble()
     backend._pipeline = pipe
     backend._torch = fake_torch()
@@ -913,7 +1186,7 @@ def qwen_backend(root: Path, **changes: Any) -> tuple[Qwen21ReferenceEditBackend
 def test_qwen_backend_passes_ten_ordered_references_with_explicit_geometry(
     project_tmp: Path,
 ) -> None:
-    backend, pipe = qwen_backend(project_tmp, reference_generation_max_images=10)
+    backend, pipe = qwen_backend(project_tmp, 10)
     colors = [(i * 20, i, 3) for i in range(10)]
     item = item_for(colors, size="64x32", n="2")
     try:
@@ -934,7 +1207,7 @@ def test_qwen_backend_passes_ten_ordered_references_with_explicit_geometry(
 
 
 def test_qwen_backend_refuses_mixed_over_cap_disabled_and_size_policy(project_tmp: Path) -> None:
-    backend, pipe = qwen_backend(project_tmp, reference_generation_max_images=3)
+    backend, pipe = qwen_backend(project_tmp, 3)
     with pytest.raises(GenerationError, match="incompatible_batch"):
         backend.reference_generate_batch((item_for(COLORS[:1]), item_for(COLORS[1:2])))
     with pytest.raises(GenerationError, match="reference_limit_exceeded"):
@@ -942,40 +1215,140 @@ def test_qwen_backend_refuses_mixed_over_cap_disabled_and_size_policy(project_tm
     off, off_pipe = qwen_backend(project_tmp / "off")
     with pytest.raises(GenerationError, match="reference_generation_disabled"):
         off.reference_generate_batch((item_for(COLORS[:1]),))
-    sized, sized_pipe = qwen_backend(
-        project_tmp / "sized",
-        reference_generation_max_images=3,
-        condition_size_policy="match_output",
-    )
+    sized, sized_pipe = qwen_backend(project_tmp / "sized", 3, condition_size_policy="match_output")
     with pytest.raises(GenerationError, match="unsupported_runtime"):
         sized.reference_generate_batch((item_for(COLORS[:1]),))
     assert pipe.calls == off_pipe.calls == sized_pipe.calls == []
 
 
-def test_flux_config_ceiling_and_qwen_config_ceiling(project_tmp: Path) -> None:
-    from test_flux2_editor import backend_config
+@pytest.mark.parametrize(
+    ("count", "total"),
+    [
+        (0, 1),
+        (REFERENCE_WIRE_MAX_IMAGES + 1, 1),
+        (True, 1),
+        (1.0, 1),
+        (1, 0),
+        (1, REFERENCE_TOTAL_PIXELS_LIMIT + 1),
+        (1, True),
+    ],
+)
+def test_limits_object_refuses_values_outside_the_protocol_bounds(count: Any, total: Any) -> None:
+    with pytest.raises(ValueError, match="limits are invalid"):
+        ReferenceGenerationLimits(max_images=count, max_total_pixels=total)
+    # Both bounds themselves are valid, and the private launch wire round-trips exactly.
+    top = ReferenceGenerationLimits(REFERENCE_WIRE_MAX_IMAGES, REFERENCE_TOTAL_PIXELS_LIMIT)
+    assert ReferenceGenerationLimits.from_wire(top.to_wire()) == top
 
-    assert FLUX2_MAX_CONDITION_IMAGES == 4 and QWEN21_MAX_CONDITION_IMAGES == 10
-    base = backend_config(project_tmp)
-    assert replace(base, reference_generation_max_images=4).reference_generation_max_images == 4
-    for bad in (-1, 5, True):
-        with pytest.raises(ValueError):
-            replace(base, reference_generation_max_images=bad)
-    qwen = qwen_config(project_tmp / "q")
-    assert replace(qwen, reference_generation_max_images=10).reference_generation_max_images == 10
-    for bad in (-1, 11, True):
-        with pytest.raises(ValueError):
-            replace(qwen, reference_generation_max_images=bad)
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        None,
+        [],
+        {"max_images": 4},
+        {"max_images": 4, "max_total_pixels": 9, "extra": 1},
+        {"max_images": "4", "max_total_pixels": 9},
+    ],
+)
+def test_limits_launch_wire_is_an_exact_allowlist(wire: Any) -> None:
+    with pytest.raises(ValueError, match="limits are invalid"):
+        ReferenceGenerationLimits.from_wire(wire)
 
 
-def test_edit_base_digests_ignore_the_reference_generation_cap(project_tmp: Path) -> None:
+def test_flux_limit_is_configured_not_a_source_constant(project_tmp: Path) -> None:
+    """Decision 229: the committed 4 is a profile value; a larger value is accepted.
+
+    BFL documents four references for Klein; Diffusers ``pipeline_flux2_klein.py`` has no count
+    cap (only the per-image 1024x1024 area cap), so six ordered references run in one call
+    when the operator configures six.
+    """
+
+    pipe = RegularPipeline()
+    core = flux_core(project_tmp, pipe, 6)
+    item = item_for([*COLORS, (1, 2, 3)], flux=True)
+    try:
+        core.reference_generate_batch((item,))
+        assert len(pipe.calls[0]["image"]) == 6
+    finally:
+        core.unload()
+    tight = flux_core(project_tmp / "tight", RegularPipeline(), 4)
+    with pytest.raises(GenerationError, match="reference_limit_exceeded"):
+        tight.reference_generate_batch((item,))
+
+
+def test_total_pixel_budget_is_enforced_by_both_backends_before_any_work(
+    project_tmp: Path,
+) -> None:
+    pipe = RegularPipeline()
+    flux = flux_core(project_tmp, pipe, 4, total=511)
+    with pytest.raises(GenerationError, match="reference_pixel_budget_exceeded"):
+        flux.reference_generate_batch((item_for(COLORS[:2], flux=True),))
+    assert pipe.calls == [] and not flux.loaded
+    exact = flux_core(project_tmp / "exact", RegularPipeline(), 4, total=512)
+    exact.validate_reference_generation(item_for(COLORS[:2], flux=True).request)
+    qwen, qwen_pipe = qwen_backend(project_tmp / "q", 4, total=511)
+    with pytest.raises(GenerationError, match="reference_pixel_budget_exceeded"):
+        qwen.reference_generate_batch((item_for(COLORS[:2]),))
+    assert qwen_pipe.calls == []
+
+
+def test_builder_enforces_the_total_pixel_budget_and_counts_every_reference() -> None:
+    assert len(build(upload_of(COLORS[:2]), total=512)[0].references) == 2
+    for total in (511, 256):
+        with pytest.raises(ImagesEditInputError) as caught:
+            build(upload_of(COLORS[:2]), total=total)
+        assert caught.value.code == "reference_pixel_budget_exceeded"
+
+
+def test_wire_bound_is_the_qwen_artifact_ceiling(project_tmp: Path) -> None:
+    """The one cap above the configured count is the Qwen artifact ceiling (ten, no SOURCE)."""
+
+    assert REFERENCE_WIRE_MAX_IMAGES == QWEN21_MAX_CONDITION_IMAGES == 10
+    backend, pipe = qwen_backend(project_tmp, REFERENCE_WIRE_MAX_IMAGES)
+    colors = [(i * 20, i, 3) for i in range(REFERENCE_WIRE_MAX_IMAGES)]
+    backend.validate_reference_generation(item_for(colors).request)
+    with pytest.raises(ValidationError):
+        ReferenceGenerationRequest.model_validate(
+            {
+                **item_for(colors).request.model_dump(),
+                "references": [
+                    {**item_for(colors).request.references[0].model_dump(), "position": index}
+                    for index in range(1, REFERENCE_WIRE_MAX_IMAGES + 2)
+                ],
+            }
+        )
+    assert pipe.calls == []
+
+
+def test_reference_literals_are_classified_named_constants() -> None:
+    """``32_768`` is the wire descriptor side bound, not a deployment choice (audit row)."""
+
+    assert REFERENCE_MAX_SIDE == 32_768
+    assert REFERENCE_IMAGE_PIXELS_LIMIT == 67_108_864 == 8192 * 8192
+    assert REFERENCE_TOTAL_PIXELS_LIMIT == REFERENCE_WIRE_MAX_IMAGES * REFERENCE_IMAGE_PIXELS_LIMIT
+    # A binding refuses a side above the bound and accepts exactly the bound.
+    values = {
+        "position": 1,
+        "sha256": "0" * 64,
+        "media_type": "image/png",
+        "width": REFERENCE_MAX_SIDE,
+        "height": 1,
+        "byte_count": 1,
+    }
+    assert ReferenceBinding.model_validate(values).width == REFERENCE_MAX_SIDE
+    with pytest.raises(ValidationError):
+        ReferenceBinding.model_validate({**values, "width": REFERENCE_MAX_SIDE + 1})
+
+
+def test_edit_base_digests_ignore_the_reference_generation_limits(project_tmp: Path) -> None:
     from image_correction.qwen21_qualification import _base_config_sha256
 
+    config = qwen_config(project_tmp)
+    process = process_config(config)
     digests = {
-        _base_config_sha256(config, process_config(config))
-        for config in (
-            qwen_config(project_tmp, reference_generation_max_images=cap) for cap in (0, 4, 10)
-        )
+        _base_config_sha256(config, replace(process, reference_generation=value))
+        for value in (None, limits(4), limits(10, 5), limits(1, 1))
     }
     assert len(digests) == 1
 
@@ -1031,8 +1404,8 @@ def test_worker_child_generates_from_references_and_the_adapter_binds_the_result
     from image_correction.editor_worker_protocol import read_frame
 
     pipe = RegularPipeline()
-    core = flux_backend(project_tmp, pipe, reference_generation_max_images=4)
-    config = process_config(core.config)
+    core = flux_backend(project_tmp, pipe)
+    config = replace(process_config(core.config), reference_generation=limits(4))
     torch = fake_torch_with_threads()
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(module, "_load_pinned_weellm_pipeline", lambda cfg, **kw: (pipe, torch))
@@ -1067,6 +1440,83 @@ def test_worker_child_generates_from_references_and_the_adapter_binds_the_result
     assert pipe.transformer.handle.removed
 
 
+@pytest.mark.parametrize(
+    "wire",
+    ["absent", limits(3).to_wire(), {"max_images": 3}, {**limits(3).to_wire(), "extra": 1}, None],
+)
+def test_launch_wire_carries_the_limits_to_the_worker_exactly(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, wire: Any
+) -> None:
+    """Parent ``_command`` -> worker launch parse: the limits cross exactly or fail closed."""
+
+    import image_correction.editor_process as process
+    import image_correction.editor_worker as worker
+    from image_correction.editor_worker_protocol import encode_frame
+
+    backend = qwen_config(project_tmp, generation_settings_json=text_settings().model_dump_json())
+    config = process_config(backend)
+    if wire != "absent":
+        config = replace(config, reference_generation=limits(3))
+    monkeypatch.setattr(process, "project_editor_python", lambda *args: Path("interpreter-double"))
+    adapter = EditorProcessAdapter(config)
+    launch = json.loads(adapter._command(3)[-1])
+    # Absent for a listener without the capability, never null.
+    assert ("reference_generation" in launch) == (wire != "absent")
+    if wire != "absent":
+        # The parent sends exactly the validated limits; a tampered launch is replaced here.
+        assert launch["reference_generation"] == limits(3).to_wire()
+        launch["reference_generation"] = wire
+    monkeypatch.setattr(worker.sys, "prefix", str(project_tmp / ".venv"))
+    monkeypatch.setattr(
+        worker, "__file__", str(project_tmp / "src/image_correction/editor_worker.py")
+    )
+    seen: list[Any] = []
+
+    def capture(received: Any, *args: Any) -> int:
+        seen.append(received.reference_generation)
+        return 0
+
+    monkeypatch.setattr(worker, "_run_reference_generation", capture)
+    item = item_for(COLORS[:1])
+    frame = encode_frame(reference_batch_payload((item,), 3), config.max_frame_bytes)
+    result = worker._run_generation(
+        json.dumps(launch), 3, io.BytesIO(frame), io.BytesIO(), io.StringIO()
+    )
+    if wire == "absent":
+        assert result == 0 and seen == [None]
+    elif wire == limits(3).to_wire():
+        assert result == 0 and seen == [limits(3)]
+    else:
+        assert result == 1 and seen == []
+
+
+def test_process_config_refuses_foreign_limits_and_an_sdxl_listener(project_tmp: Path) -> None:
+    from test_editor_process import backend_config as sdxl_backend_config
+
+    from image_correction.editor_process import EditorProcessConfig
+
+    backend = qwen_config(project_tmp, generation_settings_json=text_settings().model_dump_json())
+    for bad in ({"max_images": 3, "max_total_pixels": 9}, 4, "limits", True):
+        with pytest.raises(ValueError):
+            replace(process_config(backend), reference_generation=bad)
+    with pytest.raises(ValueError):
+        EditorProcessConfig(
+            project_root=project_tmp,
+            backend=sdxl_backend_config(project_tmp, max_output_bytes=100_000),
+            max_image_bytes=1_000_000,
+            max_request_body_bytes=2_000_000,
+            max_frame_bytes=1_048_576,
+            max_output_bytes=100_000,
+            max_batch_size=2,
+            startup_timeout_seconds=5.0,
+            request_timeout_seconds=5.0,
+            shutdown_seconds=0.1,
+            kill_seconds=0.5,
+            cpu_threads=1,
+            reference_generation=limits(2),
+        )
+
+
 def fake_torch_with_threads() -> Any:
     from test_flux2_generation import fake_torch as flux_fake_torch
 
@@ -1079,8 +1529,8 @@ def fake_torch_with_threads() -> Any:
 def test_worker_child_refuses_two_requests_in_one_frame(project_tmp: Path) -> None:
     from image_correction.editor_worker import _run_reference_generation
 
-    core = flux_backend(project_tmp, RegularPipeline(), reference_generation_max_images=4)
-    config = process_config(core.config)
+    core = flux_backend(project_tmp, RegularPipeline())
+    config = replace(process_config(core.config), reference_generation=limits(4))
     first, second = item_for(COLORS[:1], flux=True), item_for(COLORS[1:2], flux=True)
     second = replace(second, request=second.request.model_copy(update={"request_id": "other"}))
     with pytest.raises(GenerationError, match="incompatible_batch"):
@@ -1102,6 +1552,7 @@ CLIENT_BLOCK = {
     "max_reference_images": 3,
     "max_reference_bytes": 100_000,
     "max_reference_pixels": 4096,
+    "max_total_pixels": TOTAL_PIXELS,
 }
 
 
@@ -1271,6 +1722,29 @@ async def test_client_override_of_the_per_endpoint_limit_and_byte_bound(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_client_total_pixel_budget_is_configured_and_enforced_before_upload(
+    tmp_path: Path,
+) -> None:
+    # Three 16x16 references are 768 px: the budget is the only bound that differs.
+    config = client_config(reference_generation={**CLIENT_BLOCK, "max_total_pixels": 767})
+    transport = TransportBoundaryDouble(config.identity, managed=True)
+    async with ReferenceGenerationClient(
+        config, tmp_path, lambda: "dummy", transport=transport
+    ) as client:
+        with pytest.raises(GenerationError, match="reference_pixel_budget_exceeded"):
+            await client.generate("p", png_refs(3), size="32x32")
+        assert transport.calls == []
+    exact = client_config(reference_generation={**CLIENT_BLOCK, "max_total_pixels": 768})
+    async with ReferenceGenerationClient(
+        exact, tmp_path, lambda: "dummy", transport=transport
+    ) as client:
+        result = await client.generate("p", png_refs(3), size="32x32")
+    assert len(transport.calls) == 1
+    assert result["configured_max_reference_images"] == 3
+    assert result["configured_max_total_pixels"] == 768
+
+
+@pytest.mark.asyncio
 async def test_external_runtime_sends_no_private_field_and_is_not_receipt_verified(
     tmp_path: Path,
 ) -> None:
@@ -1354,15 +1828,25 @@ async def test_client_keeps_only_known_server_codes(tmp_path: Path) -> None:
 
 
 def test_listener_settings_validation() -> None:
-    ok = ReferenceGenerationListenerSettings(enabled=True, max_reference_images=10)
-    assert ok.enabled and ok.max_reference_images == 10
+    ok = ReferenceGenerationListenerSettings(
+        enabled=True, max_reference_images=10, max_total_pixels=TOTAL_PIXELS
+    )
+    assert ok.enabled and ok.max_reference_images == 10 and ok.max_total_pixels == TOTAL_PIXELS
+    base = {"enabled": True, "max_reference_images": 4, "max_total_pixels": TOTAL_PIXELS}
+    assert ReferenceGenerationListenerSettings.model_validate(base).max_total_pixels == TOTAL_PIXELS
     for bad in (
         {"enabled": True},
         {"max_reference_images": 4},
-        {"enabled": 1, "max_reference_images": 4},
-        {"enabled": True, "max_reference_images": 0},
-        {"enabled": True, "max_reference_images": 11},
-        {"enabled": True, "max_reference_images": 4, "extra": 1},
+        {"enabled": True, "max_reference_images": 4},
+        {k: v for k, v in base.items() if k != "enabled"},
+        {**base, "enabled": 1},
+        {**base, "max_reference_images": 0},
+        {**base, "max_reference_images": REFERENCE_WIRE_MAX_IMAGES + 1},
+        {**base, "max_reference_images": True},
+        {**base, "max_total_pixels": 0},
+        {**base, "max_total_pixels": REFERENCE_TOTAL_PIXELS_LIMIT + 1},
+        {**base, "max_total_pixels": 1.5},
+        {**base, "extra": 1},
     ):
         with pytest.raises(ValidationError):
             ReferenceGenerationListenerSettings.model_validate(bad)
@@ -1381,6 +1865,9 @@ def test_client_settings_validation_and_evidence_stability() -> None:
         {"max_reference_images": 11},
         {"max_reference_bytes": 0},
         {"max_reference_pixels": 0},
+        {"max_reference_pixels": REFERENCE_IMAGE_PIXELS_LIMIT + 1},
+        {"max_total_pixels": 0},
+        {"max_total_pixels": REFERENCE_TOTAL_PIXELS_LIMIT + 1},
         {"enabled": "yes"},
     ):
         with pytest.raises(ValidationError):
@@ -1416,9 +1903,11 @@ def enabled_variant(local: LocalEditorSettings, **changes: Any) -> dict[str, Any
         max_request_body_bytes=local.max_request_body_bytes,
         max_batch_size=local.max_batch_size or 1,
     )
+    assert local.reference_generation is not None
     values["reference_generation"] = {
         "enabled": True,
         "max_reference_images": changes.pop("limit", 4),
+        "max_total_pixels": changes.pop("total", local.reference_generation.max_total_pixels),
     }
     values.update(changes)
     return values
@@ -1431,8 +1920,11 @@ def test_committed_profiles_declare_the_capability_off() -> None:
             if local.images_generations is not None:
                 assert local.reference_generation is not None, (name, service)
                 assert local.reference_generation.enabled is False
+    # The committed FLUX value 4 is the BFL-documented count (N018, N072) as a profile value.
     assert flux_profile().reference_generation.max_reference_images == 4
+    assert flux_profile().reference_generation.max_total_pixels == 4 * 4096 * 4096
     assert qwen_profile().reference_generation.max_reference_images == 10
+    assert qwen_profile().reference_generation.max_total_pixels == 10 * 4096 * 4096
 
 
 def test_flux_listener_override_and_refusals() -> None:
@@ -1440,8 +1932,14 @@ def test_flux_listener_override_and_refusals() -> None:
     enabled = LocalEditorSettings.model_validate(enabled_variant(local))
     assert enabled.reference_generation.enabled
     assert LocalEditorSettings.model_validate(enabled_variant(local, limit=2))
+    # Decision 229: no source ceiling at the documented four; the wire bound is the only cap.
+    above = LocalEditorSettings.model_validate(enabled_variant(local, limit=6, total=6 * 4096**2))
+    assert above.reference_generation.max_reference_images == 6
+    assert above.reference_generation.max_total_pixels == 6 * 4096**2
     for bad in (
-        enabled_variant(local, limit=5),
+        enabled_variant(local, limit=REFERENCE_WIRE_MAX_IMAGES + 1),
+        enabled_variant(local, total=0),
+        enabled_variant(local, total=REFERENCE_TOTAL_PIXELS_LIMIT + 1),
         {**enabled_variant(local), "images_generations": local.model_dump()["images_generations"]},
         enabled_variant(local, concurrency_mode="capacity_one"),
         enabled_variant(local, worker_max_frame_bytes=local.worker_max_frame_bytes),

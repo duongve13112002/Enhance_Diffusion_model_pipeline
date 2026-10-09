@@ -59,7 +59,6 @@ from .local_editor import (
     request_prompt_text,
 )
 from .paths import resolve_project_path, resolve_project_root
-from .reference_generation import FLUX2_MAX_CONDITION_IMAGES
 from .references import EDITOR_INPUT_ROLES
 from .resources import editor_compute_bytes, exact_weellm_dtype, tf32_environment, torch_tf32_scope
 from .runtime_pins import (
@@ -162,9 +161,6 @@ class Flux2BackendConfig:
     safetensors_package_json: str | None = None
     generation_settings_json: str | None = None
     global_edit_settings_json: str | None = None
-    # R3 GEN-WIRE: the listener's reference-generation limit; 0 means the capability is
-    # not enabled. Not part of the edit or text-generation evidence digests.
-    reference_generation_max_images: int = 0
 
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
@@ -299,11 +295,6 @@ class Flux2BackendConfig:
             or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
         ):
             raise ValueError("FLUX reference evaluation policy is invalid")
-        if (
-            type(self.reference_generation_max_images) is not int
-            or not 0 <= self.reference_generation_max_images <= FLUX2_MAX_CONDITION_IMAGES
-        ):
-            raise ValueError("FLUX reference generation limit is invalid")
 
 
 @dataclass(frozen=True, slots=True)

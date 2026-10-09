@@ -385,6 +385,7 @@ editor:
       reference_generation:
         enabled: false
         max_reference_images: 4
+        max_total_pixels: 67108864
       images_generations:
         mode: disabled
         geometry_multiple: 16
@@ -1129,6 +1130,7 @@ generation:
     max_reference_images: 10
     max_reference_bytes: 16777216
     max_reference_pixels: 16777216
+    max_total_pixels: 167772160
 
 retrieval:
   backend: local_semantic_index

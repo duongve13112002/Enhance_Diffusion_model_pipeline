@@ -67,6 +67,7 @@ from .image_generation import (
 from .image_headers import read_encoded_image_header, require_single_frame_image
 from .images_edit_endpoint import (
     CANVAS_FIELD,
+    IMAGES_EDIT_PATH,
     ImagesEditEndpointConfig,
     ImagesEditInputError,
     ImagesEditUpload,
@@ -78,13 +79,25 @@ if TYPE_CHECKING:
     from .image_generation_client import GenerationClientSettings
 
 # Artifact-bound: the Qwen-Image-2.1 model card documents up to ten input images. With no
-# canvas there is no SOURCE, so all ten are references (``QWEN21_MAX_REFERENCE_IMAGES`` = 9
-# counts the SOURCE of an edit and stays for that path).
+# canvas there is no SOURCE, so all ten are references (``QWEN21_MAX_CONDITION_IMAGES`` is
+# the Qwen ceiling; ``QWEN21_MAX_REFERENCE_IMAGES`` = 9 counts the SOURCE of an edit and
+# stays for that path).
 QWEN21_MAX_CONDITION_IMAGES = 10
-# Safety-bound provisional ceiling for a FLUX.2 Klein reference-generation listener: the
-# conditioning-image count of the qualified edit route (SOURCE plus three references). The
-# pinned pipeline has no count limit; raising this needs its own qualification.
-FLUX2_MAX_CONDITION_IMAGES = 4
+# Protocol-bound parser and schema bound of the ordered reference list on this wire: the
+# largest list any listener or client block may declare. It is not a model limit. The
+# FLUX.2 Klein limit is configuration (decision 229, R-235): the committed profiles keep
+# four, the number the BFL Klein guide documents ("up to four reference images", N018 and
+# N072), and the pinned Diffusers pipeline has no count cap, only a per-image area cap
+# (``pipeline_flux2_klein.py:766-782``). A value above what the model vendor documents is
+# the operator's choice and is reported with its configured value, never as qualified at
+# the documented one.
+REFERENCE_WIRE_MAX_IMAGES = QWEN21_MAX_CONDITION_IMAGES
+# Protocol-bound: per-axis bound of a reference binding, the same bound as the editor
+# image descriptor (``editor_contracts.ImageDescriptor``).
+REFERENCE_MAX_SIDE = 32_768
+# Protocol-bound parser limits of the pixel budgets: one image, and the whole ordered list.
+REFERENCE_IMAGE_PIXELS_LIMIT = 67_108_864
+REFERENCE_TOTAL_PIXELS_LIMIT = REFERENCE_WIRE_MAX_IMAGES * REFERENCE_IMAGE_PIXELS_LIMIT
 # Protocol-bound capability name and declared extension value of the wire contract.
 REFERENCE_GENERATION_CAPABILITY = "reference_generation"
 CANVAS_NONE = "none"
@@ -126,11 +139,11 @@ REFERENCE_CLIENT_CODES = SERVER_ERROR_CODES | REFERENCE_ERROR_CODES
 class ReferenceBinding(GenerationModel):
     """Hash, media type and geometry of one received reference, in wire order."""
 
-    position: StrictInt = Field(ge=1, le=QWEN21_MAX_CONDITION_IMAGES)
+    position: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
     sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
     media_type: Literal["image/png", "image/jpeg", "image/webp"]
-    width: StrictInt = Field(ge=1, le=32_768)
-    height: StrictInt = Field(ge=1, le=32_768)
+    width: StrictInt = Field(ge=1, le=REFERENCE_MAX_SIDE)
+    height: StrictInt = Field(ge=1, le=REFERENCE_MAX_SIDE)
     byte_count: StrictInt = Field(ge=1, le=MAX_REFERENCE_IMAGE_BYTES)
 
 
@@ -144,7 +157,7 @@ class ReferenceGenerationRequest(GenerationRequest):
     """
 
     references: tuple[ReferenceBinding, ...] = Field(
-        min_length=1, max_length=QWEN21_MAX_CONDITION_IMAGES
+        min_length=1, max_length=REFERENCE_WIRE_MAX_IMAGES
     )
 
     @model_validator(mode="after")
@@ -166,6 +179,45 @@ class ReferenceGenerationRequest(GenerationRequest):
             REFERENCE_GENERATION_CAPABILITY,
             tuple(item.sha256 for item in self.references),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceGenerationLimits:
+    """Backend-side bounds of the capability, derived from the validated listener block.
+
+    The managed worker receives them at launch next to, not inside, the backend
+    configuration, so the capability never changes an edit or text-generation evidence
+    digest. A backend built without them refuses ``canvas=none`` as disabled.
+    """
+
+    max_images: int
+    max_total_pixels: int
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.max_images) is not int
+            or not 1 <= self.max_images <= REFERENCE_WIRE_MAX_IMAGES
+            or type(self.max_total_pixels) is not int
+            or not 1 <= self.max_total_pixels <= REFERENCE_TOTAL_PIXELS_LIMIT
+        ):
+            raise ValueError("reference generation limits are invalid")
+
+    def require(self, bindings: Sequence[ReferenceBinding]) -> None:
+        """Refuse, never truncate, an ordered reference list outside the limits."""
+
+        if not 1 <= len(bindings) <= self.max_images:
+            raise GenerationError("reference_limit_exceeded")
+        if sum(item.width * item.height for item in bindings) > self.max_total_pixels:
+            raise GenerationError("reference_pixel_budget_exceeded")
+
+    def to_wire(self) -> dict[str, int]:
+        return {"max_images": self.max_images, "max_total_pixels": self.max_total_pixels}
+
+    @classmethod
+    def from_wire(cls, value: Any) -> Self:
+        if not isinstance(value, dict) or set(value) != {"max_images", "max_total_pixels"}:
+            raise ValueError("reference generation limits are invalid")
+        return cls(max_images=value["max_images"], max_total_pixels=value["max_total_pixels"])
 
 
 def require_reference_payloads(
@@ -215,6 +267,7 @@ def build_reference_generation_request(
     settings: GenerationSettings,
     config: ImagesEditEndpointConfig,
     max_reference_images: int,
+    max_total_pixels: int,
     max_image_pixels: int,
     request_id: str,
 ) -> tuple[ReferenceGenerationRequest, tuple[ImagePayload, ...]]:
@@ -222,7 +275,8 @@ def build_reference_generation_request(
 
     Fail-closed allowlist: only the named text fields are accepted, ``canvas`` must be
     exactly ``none``, there is no mask or ``strength``, ``size`` is required and the
-    reference count is refused, never truncated, above the listener limit.
+    reference count and the total reference pixels are refused, never truncated, above
+    the listener limits.
     """
 
     fields = upload.fields
@@ -267,6 +321,11 @@ def build_reference_generation_request(
         )
         for position, (media, data) in enumerate(upload.images, start=1)
     )
+    if (
+        sum(item.descriptor.size.width * item.descriptor.size.height for item in payloads)
+        > max_total_pixels
+    ):
+        raise ImagesEditInputError("reference_pixel_budget_exceeded")
     text = normalize_generation(raw, settings, request_id=request_id)
     request = ReferenceGenerationRequest(
         **text.model_dump(), references=reference_bindings(payloads)
@@ -291,14 +350,19 @@ def reference_bindings(payloads: Sequence[ImagePayload]) -> tuple[ReferenceBindi
 def reference_generation_advertisement(
     settings: Any, generation: GenerationSettings | None
 ) -> dict[str, Any]:
-    """Return the non-sensitive ``service-info`` description of the capability."""
+    """Return the non-sensitive ``service-info`` description of the capability.
+
+    The configured limits are reported as configured (never as a documented model limit),
+    so a consumer sees which limit a run was admitted under.
+    """
 
     return {
         "capability": REFERENCE_GENERATION_CAPABILITY,
         "enabled": bool(settings.enabled),
-        "path": "/v1/images/edits",
+        "path": IMAGES_EDIT_PATH,
         "declared_extension": {CANVAS_FIELD: CANVAS_NONE},
         "max_reference_images": settings.max_reference_images,
+        "max_total_pixels": settings.max_total_pixels,
         "generation_mode": None if generation is None else generation.mode,
     }
 
@@ -442,12 +506,15 @@ class ReferenceGenerationClientSettings(GenerationModel):
     endpoint advertises the capability only after its reference limit was recorded here
     (the vLLM-Omni Klein runtime documents four input images, N078); the committed
     profiles keep it off until a live qualification. Every value is required.
+    ``max_reference_images`` is the configured limit (the operator may set it above what
+    a vendor documents); the result reports the configured value it was admitted under.
     """
 
     enabled: StrictBool
-    max_reference_images: StrictInt = Field(ge=1, le=QWEN21_MAX_CONDITION_IMAGES)
+    max_reference_images: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
     max_reference_bytes: StrictInt = Field(ge=1, le=MAX_REFERENCE_IMAGE_BYTES)
-    max_reference_pixels: StrictInt = Field(ge=1, le=67_108_864)
+    max_reference_pixels: StrictInt = Field(ge=1, le=REFERENCE_IMAGE_PIXELS_LIMIT)
+    max_total_pixels: StrictInt = Field(ge=1, le=REFERENCE_TOTAL_PIXELS_LIMIT)
 
     @model_validator(mode="before")
     @classmethod
@@ -554,6 +621,8 @@ class ReferenceGenerationClient:
                     byte_count=len(data),
                 )
             )
+        if sum(item.width * item.height for item in bindings) > self._block.max_total_pixels:
+            raise GenerationError("reference_pixel_budget_exceeded")
         return tuple(prepared), tuple(bindings)
 
     def _request(
@@ -698,6 +767,10 @@ class ReferenceGenerationClient:
                     "images": images,
                     "image_sha256s": tuple(hashlib.sha256(image).hexdigest() for image in images),
                     "reference_sha256s": tuple(item.sha256 for item in request.references),
+                    # The limits the run was admitted under, as configured: a count above
+                    # what a vendor documents is never reported as qualified at that one.
+                    "configured_max_reference_images": self._block.max_reference_images,
+                    "configured_max_total_pixels": self._block.max_total_pixels,
                     "receipt_verified": receipt_verified,
                     # The generation policy evidence does not cover this capability; the
                     # capability itself has no live qualification record yet.

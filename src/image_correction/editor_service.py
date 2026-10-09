@@ -36,6 +36,7 @@ from .config import (
     FLUX2_KLEIN_TEXT_ENCODER_PATH,
     FLUX2_KLEIN_TRANSFORMER_PATH,
     QWEN21_MAX_REFERENCE_IMAGES,
+    WEELLM_EDITOR_BACKENDS,
     ManagedImagesEditSettings,
     ReferenceGenerationListenerSettings,
 )
@@ -129,7 +130,9 @@ from .qwen21_editor import (
     Qwen21BackendConfig,
 )
 from .reference_generation import (
+    CANVAS_NONE,
     REFERENCE_ERROR_CODES,
+    ReferenceGenerationLimits,
     ReferenceGenerationRequest,
     ReferenceGenerationWorkItem,
     build_reference_generation_request,
@@ -168,15 +171,18 @@ _QUALIFICATION_BASE_PREFIXES = {
     FLUX2_BACKEND_ID: "flux2-capacity-one-",
     QWEN21_BACKEND_ID: "qwen21-capacity-one-",
 }
-# Managed backends whose service qualification binds the serving process and its
-# observed micro-batches in ``service-info`` (both run through pinned WeeLLM).
-_WEELLM_SERVICE_BACKENDS = frozenset({FLUX2_BACKEND_ID, QWEN21_BACKEND_ID})
-_WEELLM_SETTINGS_BACKENDS = frozenset({"flux2_klein_native_mask", "qwen_image_2_1"})
 _SETTINGS_BACKENDS = {
     "flux2_klein_native_mask": FLUX2_BACKEND_ID,
     "qwen_image_2_1": QWEN21_BACKEND_ID,
     "sdxl_inpainting": "sdxl_inpaint",
 }
+# Managed backends whose service qualification binds the serving process and its
+# observed micro-batches in ``service-info`` (both run through pinned WeeLLM). One
+# definition: the configuration's WeeLLM backend names, and the service backend IDs
+# derived from them, so a listener check can never admit a different set than the
+# configuration validators allow (a1 review: a name that read as FLUX-only misled a review).
+_WEELLM_SETTINGS_BACKENDS = WEELLM_EDITOR_BACKENDS
+_WEELLM_SERVICE_BACKENDS = frozenset(_SETTINGS_BACKENDS[name] for name in WEELLM_EDITOR_BACKENDS)
 
 
 class _EndpointAdmission:
@@ -533,8 +539,9 @@ class EditorManagedService:
         settings = self.generation_settings
         if settings is None or settings.mode == "disabled":
             raise GenerationError("generation_disabled", 503)
-        if not 1 <= len(request.references) <= block.max_reference_images:
-            raise GenerationError("reference_limit_exceeded")
+        ReferenceGenerationLimits(
+            max_images=block.max_reference_images, max_total_pixels=block.max_total_pixels
+        ).require(request.references)
         require_reference_payloads(request, references)
         validate_normalized(request.text_request(), settings)
         if any(item.descriptor.byte_count > self.config.max_image_bytes for item in references):
@@ -1273,15 +1280,18 @@ def qwen21_backend_config_from_settings(
         safetensors_package_json=settings.safetensors_package.model_dump_json()
         if getattr(settings, "safetensors_package", None) is not None
         else None,
-        reference_generation_max_images=reference_generation_cap(settings),
     )
 
 
-def reference_generation_cap(settings: Any) -> int:
-    """Return the listener's reference-generation limit, or 0 when it is not enabled."""
+def reference_generation_limits(settings: Any) -> ReferenceGenerationLimits | None:
+    """Return the listener's reference-generation limits, or None when it is not enabled."""
 
     block = getattr(settings, "reference_generation", None)
-    return 0 if block is None or not block.enabled else int(block.max_reference_images)
+    if block is None or not block.enabled:
+        return None
+    return ReferenceGenerationLimits(
+        max_images=block.max_reference_images, max_total_pixels=block.max_total_pixels
+    )
 
 
 def _registry_factory_from_settings(
@@ -1427,7 +1437,6 @@ def _registry_factory_from_settings(
                 global_edit_settings_json=None
                 if settings.flux_global_edit is None
                 else settings.flux_global_edit.model_dump_json(),
-                reference_generation_max_images=reference_generation_cap(settings),
             )
         else:
             backend_config = SdxlBackendConfig(
@@ -1472,6 +1481,7 @@ def _registry_factory_from_settings(
                 if settings.backend in _WEELLM_SETTINGS_BACKENDS
                 else None
             ),
+            reference_generation=reference_generation_limits(settings),
         )
         registry = EditorBackendRegistry()
         registry.register(EditorProcessAdapter(process_config))
@@ -1511,8 +1521,8 @@ def create_editor_app(
         service.capabilities.mask_transport is MaskTransport.NONE
     ):
         raise ValueError("Images Edit mask encoding differs from the editor mask capability")
-    flux_backend = service.capabilities.backend_id in _WEELLM_SERVICE_BACKENDS
-    if flux_backend and (
+    weellm_backend = service.capabilities.backend_id in _WEELLM_SERVICE_BACKENDS
+    if weellm_backend and (
         service.capabilities.provider_id not in _MANAGED_PACKAGE_PROVIDER_IDS
         or service.capabilities.supports_pixel_exact
     ):
@@ -1551,7 +1561,7 @@ def create_editor_app(
 
     if reference_generation is not None and reference_generation.enabled:
         if (
-            not flux_backend
+            not weellm_backend
             or endpoint_config is None
             or images_generations is None
             or images_generations.mode == "disabled"
@@ -1659,7 +1669,7 @@ def create_editor_app(
             # fixed outcome code are listed, and the route requires the service key.
             "recent_batches": [asdict(item) for item in service.recent_batch_observations()],
         }
-        if flux_backend:
+        if weellm_backend:
             # The loopback-only WeeLLM HTTP qualifications bind the serving process; the
             # process ID is not exposed for other backends.
             result.update(
@@ -1787,6 +1797,7 @@ def create_editor_app(
                     settings=images_generations,
                     config=endpoint_config,
                     max_reference_images=enabled_block.max_reference_images,
+                    max_total_pixels=enabled_block.max_total_pixels,
                     max_image_pixels=service.config.max_image_pixels,
                     request_id=uuid4().hex,
                 )
@@ -1826,7 +1837,7 @@ def create_editor_app(
                         # ordered references; image 1 is NOT a source and no edit check applies.
                         if reference_generation is None or not reference_generation.enabled:
                             return openai_error(503, "reference_generation_disabled")
-                        if upload.fields[CANVAS_FIELD] != "none":
+                        if upload.fields[CANVAS_FIELD] != CANVAS_NONE:
                             return openai_error(400, "canvas_unsupported")
                         return await reference_generation_response(
                             upload, deadline, enabled_block=reference_generation

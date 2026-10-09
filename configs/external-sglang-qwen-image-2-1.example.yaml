@@ -709,6 +709,7 @@ generation:
     max_reference_images: 10
     max_reference_bytes: 16777216
     max_reference_pixels: 16777216
+    max_total_pixels: 167772160
 
 retrieval:
   backend: local_semantic_index

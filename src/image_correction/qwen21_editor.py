@@ -96,7 +96,7 @@ from .qwen_prompt_tokens import (
     reserved_tokens as _shared_reserved_tokens,
 )
 from .reference_generation import (
-    QWEN21_MAX_CONDITION_IMAGES,
+    ReferenceGenerationLimits,
     ReferenceGenerationRequest,
     ReferenceGenerationWorkItem,
     build_generation_result,
@@ -198,9 +198,6 @@ class Qwen21BackendConfig:
     safetensors_package_json: str | None = None
     condition_size_policy: ConditionSizePolicy = "runtime_default"
     generation_settings_json: str | None = None
-    # R3 GEN-WIRE: the listener's reference-generation limit; 0 means the capability is
-    # not enabled. Not part of the edit or text-generation evidence digests.
-    reference_generation_max_images: int = 0
 
     def __post_init__(self) -> None:
         if self.condition_size_policy not in ("runtime_default", "match_output", "match_condition"):
@@ -316,11 +313,6 @@ class Qwen21BackendConfig:
             or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
         ):
             raise ValueError("Qwen reference evaluation policy is invalid")
-        if (
-            type(self.reference_generation_max_images) is not int
-            or not 0 <= self.reference_generation_max_images <= QWEN21_MAX_CONDITION_IMAGES
-        ):
-            raise ValueError("Qwen reference generation limit is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,6 +398,11 @@ class Qwen21ReferenceEditBackend:
     config: Qwen21BackendConfig
     pipeline_loader: QwenPipelineLoader | None = field(default=None, repr=False)
     tokenizer_loader: QwenTokenizerLoader | None = field(default=None, repr=False)
+    # R3 GEN-WIRE: the listener's reference-generation limits; ``None`` means the capability
+    # is not enabled. Held outside ``config`` so no edit or text-generation digest sees it.
+    reference_generation: ReferenceGenerationLimits | None = field(
+        default=None, repr=False, kw_only=True
+    )
     backend_id: str = field(default=QWEN21_BACKEND_ID, init=False)
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
@@ -624,11 +621,12 @@ class Qwen21ReferenceEditBackend:
 
         from .image_generation import GenerationError
 
-        cap = self.config.reference_generation_max_images
-        if cap < 1:
+        limits = self.reference_generation
+        if limits is None:
             raise GenerationError("reference_generation_disabled", 503)
-        if not 1 <= len(request.references) <= cap:
-            raise GenerationError("reference_limit_exceeded")
+        # The configured count is already bounded by the Qwen artifact ceiling (ten, no SOURCE):
+        # ``REFERENCE_WIRE_MAX_IMAGES`` is that constant and bounds every limits object.
+        limits.require(request.references)
         if self.config.condition_size_policy != "runtime_default":
             # The size-matching policies derive the output from a source that has no role here.
             raise GenerationError("unsupported_runtime", 503)
