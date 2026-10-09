@@ -876,3 +876,27 @@ normal formats/bytes remain preserved; changed source makes bound evidence stale
 
 ## R2-D2 diagonal-two candidate (2026-10-02)
 REVIEWING: uncommitted CPU implementation in codex/d2x-20261002, base 8ea46e2. Decision 114's baseline then slot-2 uses schema 6 and a separate canonical-ledger-bound create-once namespace/grant; never route qualification. No live calls, profiles or live evidence changed. See tasks/R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md Attempt 1 and .tmp/d2x-final.md. Next: independent fresh Sol 6.1 and Opus 5.5 reviews, PM integration/source freeze, then separate provisioning and at most two authorized live calls. Never repeat the four-reference baseline or reset accounting.
+
+## Archived 2026-10-09: R3 state and queue as of 2026-10-08 (verbatim)
+
+### State: R3 `IMPLEMENTING` and `REVIEWING`
+
+- R1 and R2 closed (CI green 2026-10-07). R3 branches merge into `r3-integration-20261008`; accepted there: A1, DV2, fixture cleanup (`4d3bee1`), A3 merge (`eee5738`, merge reviews: Claude FAIL F1 P2, Sol PASS with N1/N2 P3; fix a1 running).
+- Accepted on branches, waiting for the batch: R2-P8FIX `4bc3f0e`, STORE-1 `0dea745`, QPREF `13b15a1`, QCS phase 2 `17bb08c`, E3 (fix 10 `18adb66`), N4 precision `bdd5637`, SQLite driver part 1 (`b4351d3`, `46dba32`), WeeLLM bump phase 1.
+- Running (Sol): SQLite merge plus native crash diagnosis (`r3-sqlite-p2`); R3-PREC fix round 1 (`r3-prec`, decision 179 precision settings); A3 fix a1 with the parent-bound reference authority (190c).
+- After the batch: local full suite at code freeze, WeeLLM phase 2, GPU requalification (QCS A/B folded in), one push, CI on Windows and Ubuntu.
+
+### Queued work (order is the PM's proposal)
+
+| Task | Source | Notes |
+|---|---|---|
+| R3-DINO-SERVICE | 181, 188b, 190d | DINO as a production service: family v2/v3 and variant by config, every DINOv2 field applies to v3, concurrency and micro-batching, all 8 variants vs user labels, v2 vs v3 report; 36 labels (3 bad) cannot rank, needs the 184b label round |
+| R3-SEMANTIC-DEFAULT | 187, N068 | `semantic` default; remove global-edit blockers (`allow_global_edit`, `whole_image`, global region approval) by config |
+| R3-AUTO-MODE | 190a, 192 | no plan or candidate review, on/off by config, default off until R3-E2E false passes at most 5%; unverifiable result returned as best candidate labelled unverified; high-risk, pre-mortem then two reviewers |
+| R3-VERIFIER-SELECT | 190b, 191a | verifier selectable by config; measure Qwen self-verification vs labels, switch to Haiku 5.5 if short |
+| R3-VLM-SELECT + prompt enhancement | 185, 186 | pre-mortem `.tmp/pm-state/vlm-select-enhance-premortem-gemini-20261008.md` |
+| GEN-QI21 | 185, 188a | add Images Generations to the Qwen-Image service; pre-mortem `gen-qi21-premortem-gemini-20261008.md` |
+| R3-CLAUDE-PROVIDER | 189, 193 | like Gemini; model id by config; key `.secrets/claude.api-key`; N069 research first; at most 60 successful PM calls |
+| R3-E2E | 182, 185 | 50 prompts in `.tmp/pm-input/r3-e2e/`; collector pre-mortem, label page spec `e2e-label-page-spec-gemini-20261008.md` |
+| R3-PRES-REPORT + label round | 184 | per-route off/report/gate; about 30 bad labels per route |
+| VLM comparison | 184c, 189 | Qwen vs Gemini (at most 40 successful calls) vs Haiku on R3-E2E |
