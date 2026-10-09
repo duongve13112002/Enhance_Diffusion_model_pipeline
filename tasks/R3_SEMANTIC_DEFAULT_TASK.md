@@ -184,7 +184,7 @@ Final cache cleanup after dependency/type checks: 222,466,624 additional bytes r
 
 ## G-03 / R-058 / R-027 / decision 153b: research before code
 Same attempt follow-up, checkpoint HEAD 65248d3b5772e5fc84bcfa9e8a20b3e56c02bfa3. PM quote: "global edits may auto-pass if structure is unchanged".
-Current status: PLANNING. Prior semantic/default work and pending independent review remain intact.
+Current status: REVIEWING. Fresh continuation completed 153b at checkpoint e82c1b2 plus the evidence-manifest fix. The authoritative timer-free checks and audit are below; earlier pytest/mutation results are superseded. Independent review remains pending.
 
 ### Configuration impact (before runtime edits)
 No tunable threshold or new deployment choice. The requirement is an invariant: complete source and candidate inventories; exactly unchanged object counts; protected identity and layout affirmatively preserved. Equality permits neither loss nor addition and cannot be relaxed by a profile.
@@ -210,3 +210,116 @@ Raw project sources at checkpoint HEAD; paths under src/image_correction/.
 - Revalidate nested comparison models before using them; copied/constructed malformed data cannot grant a pass.
 - Preserve known technical/mandatory failures; complete-but-unverified globals in automatic mode finish completed_unverified with a structural reason.
 - Extend both observation-first and full-payload verifier paths; unchanged/non-global paths retain their prior behavior.
+
+
+## Continuation research: implementation hash closure
+Before the manifest edit: the timer-free affected selection reproduced 15 failures in test_evidence_hash_scopes, all caused by missing global_edits.py; 1265 passed and one Windows directory-link test skipped. This is an a1 sibling omission found during whole-task validation, fixed within this attempt.
+
+| Question | Source/version (e82c1b2; raw read) | Finding | Class |
+|---|---|---|---|
+| Required hash closure | tests/unit/test_evidence_hash_scopes.py:222-238,394-410 | Five top-level manifests must equal the complete import closure, including function-level imports. | source-verified / reproduced |
+| Missing module dependency | src/image_correction/observation_audit.py:45; audit_plan.py:687; support_assembly.py:694; candidate_coordinator.py:1162 | All global admission/approval consumers import global_edits.py; no scope exemption is valid. | source-verified |
+| Manifest owners | src/image_correction/flux2_private_http.py:155; gemini_reference_smoke.py:179; qwen21_qualification.py:265; images_edit_served_evidence.py:154,361; images_edit_capacity_one_qualification.py:95 | Four owned tuples cover all five failing scopes; capacity-one inherits the served scope. Add global_edits.py to each tuple once. | source-verified |
+| Pydantic APIs | installed Pydantic 2.13.5 fields.py:133,264; config.py:495-529 | exclude_if controls serialization; model instances are not revalidated by default. Explicit dump-and-model_validate rebuilds nested structural evidence. No new dependency/API assumed. | source-verified / CPU tests |
+
+Configuration impact: no user choice/default/threshold changes. Hash manifests are protocol-bound implementation inventories, not deployment settings; new global_edits.py entries bind the real imported code. Profiles and three BASE digests remain unchanged. Historical reports are not rebound and all affected live evidence requires requalification by the PM.
+
+
+## 153b continuation completion
+
+**Result: PASS (Windows CPU/source); READY for independent review.** This section supersedes prior timer-based pytest and mutation claims; it does not grant release or live qualification. Checkpoint e82c1b25a43022d557a5a71fb08fb564682053d1 plus unstaged continuation changes on r3-semantic-default-20261009. No Git write/commit/push.
+
+- **Current status:** REVIEWING.
+- **What was already done:** finished 153b research/validation, typed pairwise inventory and hash-bound structural verdict, both verifier protocols, pipeline/non-pass terminal state, durable native/composite acceptance, schema sibling tests, evidence-manifest class fix, configuration/literal audit, timer-free affected checks and mutations.
+- **What the next agent must do:** fresh high-risk reviews of the complete a1 delta from 1173d30; PM integrates locally and qualifies changed source/profile identities. AUTO-MODE consumes M6 without changing the scope here.
+- **What must not be repeated:** historical evidence edits/rebinding, BASE pin changes, independence/admission-default edits, full suite in this worktree, old timer-based commands, successful unchanged mutant replays or any Git writes by the implementer.
+
+### Structural condition and evidence
+Both inventories must be affirmatively complete; every per-object count equal; protected identity and layout each passed. Distinct lost/added identities cannot cancel through aggregate counts. None, incomplete inventories, malformed constructed/copied evidence or unverifiable identity/layout never establish unchanged structure. The result carries the validated comparison, verdict/reason and exact source/candidate hashes. Missing/unverifiable bound global results finish completed_unverified in automatic mode; known technical/schema/mandatory failures keep their existing non-pass result. A forged passed callback becomes needs_review. Both request/deployment permissions and registry/durable artifact bindings remain mandatory.
+
+No new threshold is introduced. Exact count equality and affirmative preservation are safety invariants, not tuneable quality/resource defaults. Dev/H200 comments document the invariant. VLM judgments remain unqualified for live exhaustive inventory/identity/layout accuracy; these tests use explicitly labelled judge/transport doubles. Existing verifier independence policy is unchanged.
+
+### Completed configuration audit (153b)
+Original four configurable rows and their override/refusal tests above remain applicable and were rerun timer-free.
+
+| Operational value/behavior | Validated path / enforcement | Profile/example | Override/refusal evidence | Literal class |
+|---|---|---|---|---|
+| Global-only structural obligation | ResultGateInput.require_global_structure, derived from actual EditRequest regions at correction_pipeline.py:1202; durable plan rechecked by candidate_coordinator.py:1032,1257 | dev.yaml/linux-h200.yaml policy comments; no user override for invariant | Both verifier protocols; durable native/composite matrix; forged callback refusal; local unchanged controls | safety-bound |
+| Complete source AND candidate inventory | StructuralComparison.source_inventory_complete/candidate_inventory_complete; required StrictBool; evaluator rejects either false | Same invariant comments; no configurable completeness relaxation | each required key, explicit-boolean refusals, incomplete cases, property conjunct tests | safety-bound |
+| Paired object counts and identity keys | StructuralObjectCount.source_count/candidate_count required StrictInt >=0; unique IDs; zero/zero row refused; evaluator checks loss and addition separately | Same invariant comments; no loss/addition tolerance | equal/lost/added, sum-equal replacement, duplicate/empty rows, invalid counts, both properties | safety-bound |
+| Protected identity | StructuralComparison.protected_identity required enum; only passed admits | Same invariant comments | failed/unverifiable/lookalike refusals; each conjunct property; durable identity case | safety-bound |
+| Layout | StructuralComparison.layout required enum; only passed admits | Same invariant comments | failed/unverifiable/lookalike refusals; each conjunct property; durable layout case | safety-bound |
+| Bounded comparison observations | Required nonblank inventory_evidence/identity_evidence/layout_evidence; MAX_EVIDENCE_TEXT, objects <= existing MAX_VERIFICATION_ITEMS | Existing verifier budgets in both profiles bound the same call; no new call/threshold | blank/missing fields; protocol overflow refusal; malformed nested copy; actual labelled attachments in both protocol tests | protocol-bound |
+| Result image/trust binding | StructuralVerificationRecord source/candidate digests and validated comparison; gate checks report provenance against technical hashes and existing trust | Existing configured trust remains unchanged | stale candidate/untrusted report refuses; durable stored result compares image hashes/comparison/verdict; forged status refuses | safety-bound |
+| Non-pass terminal behavior | completed_unverified pipeline/job state; terminal allowlist and candidate_running edge | Automatic-mode choice remains separate and unchanged | terminal/nonpass test; durable missing/incomplete matrix; test_unverified_completion_retains_terminal_reference_guards | protocol-bound |
+| Terminal revocation/cleanup | completed_unverified reuses transactional purge-marker refusal and terminal reference cleanup | Existing retention/lifecycle configuration unchanged | test_unverified_completion_retains_terminal_reference_guards: normal completion purges; revoked completion becomes failed | safety-bound |
+| Prompt/schema extension | global-structure-v1; global observation OBSERVATION_VERIFY_V03; local V02 unchanged; optional evidence omitted from old serialized non-global results | Both configured verifier protocols use their existing budgets | both protocols capture structure and treat omission as unknown; golden BASE controls unchanged | protocol-bound |
+| Implementation hash closure | Four manifest owners include global_edits.py and structural_verification.py; capacity-one inherits served scope | No profile identity changes in 153b; no historical report rebinding | test_evidence_hash_scopes: all five closures, drop/add controls and digest invalidation; 6 focused consumer tests | protocol-bound |
+
+No model family/variant/task/format, provider/endpoint/artifact, topology/device/dtype/memory, worker/concurrency/batch, geometry/inference/seed, retry/deadline or storage/lifecycle configuration changes. 153b introduces no field requiring a non-default deployment override. Existing operational settings retain the original audited rows, explicit profiles and tests.
+
+### Literal classification and bug-class sweep
+- **configurable:** only the original four settings; 153b does not change their values or add a hidden default.
+- **safety-bound:** exact completeness/passed/equality allowlist, nonnegative/observed rows, unique per-object identity, nested revalidation, bound hashes/trust, durable permission/plan checks and internal route-obligation condition; no loss/addition allowance.
+- **protocol-bound:** schema/revision/field/status/reason names; reused bounded parser/evidence limits and implementation manifest filenames; completed_unverified terminal edge.
+- **artifact-bound:** existing immutable replay identities and three BASE digests; none changed. Profile digest table above remains current (nine pin tests rerun).
+- **test-only:** synthetic counts/images/doubles, copied-source substitutions, enum confusables and overflow boundary.
+- **defect:** none retained in the changed path.
+
+Sibling sweep: both inventories and count directions; separate identities with equal totals; identity/layout failure and uncertainty; missing/blank/duplicate/negative/bool/float/string/overflow/lookalike inputs; malformed nested models; same-model configured trust and image drift; both verifier protocols; native/composite routes; missing/incomplete/forged evidence; local and explicit pixel_exact controls; all five hash-scope owners. Empty lists can establish object-free scenes only with affirmative complete observations and identity/layout evidence; schema shape alone does not establish visual truth.
+
+### Checks (unit/mock_contract/source evidence)
+Canonical Python 3.12.10, pip 25.0.1, Pydantic 2.13.5; worktree import origin asserted. PYTHONNOUSERSITE=1 and PYTHONDONTWRITEBYTECODE=1; PYTHONPATH and pytest pythonpath exactly the worktree/copy src in forward-slash form. TEMP/TMP and basetemps under .tmp/semantic-default-continuation. All tests serial, -n 0, sandbox shared-lock exception. Every new test invocation uses -B -X faulthandler; no pytest timer or repeating faulthandler timer. Default Hypothesis ci profile is derandomized, no example database.
+
+Reports under `.tmp/semantic-default-continuation/`. Exact argument arrays/origins/exit codes for scripted checks are in commands.json; original-mutant arrays are in mutants-replay.json. First two manual test selections used the same canonical interpreter/environment and arguments: `-B -X faulthandler -m pytest -q -n 0 -o pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-semantic-default/src --basetemp=<scratch>/pytest-structure|pytest-affected` followed by the files below.
+
+| Check | Actual result | Report |
+|---|---|---|
+| Initial structural + semantic checkpoint | 112 passed in 21.70s | structure-tests.txt |
+| Affected selection (27 files, listed below) | 1265 passed, 1 skipped, 15 failed in 371.77s; every failure is the missing global_edits.py closure entry | affected-tests.txt |
+| Expanded structural file | 51 passed in 0.87s | structure-final.txt |
+| Corrected manifest scope tests | 81 passed in 111.02s; fixes all 15 failures and validates sibling scopes | hash-scopes-final.txt |
+| Copied-source baseline after test/static fixes | 127 passed in 16.01s; copy import origin asserted | copied-baseline.txt |
+| Focused manifest consumers | 6 passed in 6.49s; synthetic/no-network | manifest-consumers.txt |
+| Final terminal-state cleanup/revocation addition | 2 passed, 51 deselected in 2.75s; ordinary unverified completion purges and revoked completion becomes failed | terminal-guards.txt |
+| Five structural mutants | 5/5 killed at the intended status assertions: completeness, loss, addition, identity/layout and missing-evidence gate bypass | structural-mutants.json; mutant-*.txt; commands.json |
+| Original ten gate mutants, required timer-free rerun | 10/10 killed; assertions at semantic test lines 72/75/78/81/87/107/186/357 and refusal contexts 434/461 | mutants-replay.json; original-mutants.txt; run_original_mutants.py |
+| Ruff complete task runtime/test delta | All checks passed!; exact format output: `35 files already formatted` | ruff-check.txt; ruff-format.txt |
+| Final manifest/test delta | Four manifest files already passed original Ruff; refreshed format output `5 files already formatted`. New test confusable spelling lint failed, corrected to Unicode escape; final check `All checks passed!`, exact format `1 file already formatted` | ruff-delta-format.txt; ruff-test-final.txt; ruff-test-format-final.txt |
+| Full source mypy, win32 and linux | `Success: no issues found in 210 source files`, each platform | mypy-win32.txt; mypy-linux.txt |
+| Post-fix manifest typing, win32 and linux | `Success: no issues found in 4 source files`, each platform | mypy-manifests-win32.txt; mypy-manifests-linux.txt |
+| New structural + semantic test mypy | Initial unused inherited suppression failed; removed. Final `Success: no issues found in 2 source files` (follow-imports=silent, ignore-missing-imports for existing helpers) | mypy-new-tests-final.txt |
+| Final terminal-test static delta | `All checks passed!`; exact Ruff format output `1 file already formatted`; mypy `Success: no issues found in 1 source file` | ruff-terminal-check.txt; ruff-terminal-format.txt; mypy-terminal-test.txt |
+
+Affected files: test_observation_audit, test_support_assembly, test_audit_plan, test_technical_verifier, test_candidate_coordinator, test_composite_pipeline, test_composite_transforms, test_gemini_correction_route, test_openai_images_correction_route, test_reviewed_placement_authority, test_sprint4_failure_contracts, test_reviewed_authorizations, test_result_gate, test_verification_contracts, test_auto_reference_off_golden, test_auto_reference_a9, test_config, test_correction_gate, test_observation_verify, test_visual_verifier, test_visual_composition, test_correction_pipeline, test_correction_pipeline_validation, test_correction_jobs, test_correction_jobs_api, test_evidence_hash_scopes, test_images_edit_served_evidence (all under tests/unit, .py). The 27-file command is retained in manual-commands.json. Including semantic/structural, terminal guards and 6 consumer cases, 1415 distinct affected test cases pass; one host link case skipped. Overlapping reruns/copy/mutant cases are not added to this count.
+
+Exploratory harness issues: an asserted patch anchor named a nonexistent manifest entry; no source was changed before correcting it to the inspected gpu_lease.py entry. A mistakenly launched unfixed hash run was interrupted and superseded by the corrected 81-pass run. A validation-helper import hit its unguarded CLI branch before any test started; fixed __main__ guard, then baseline/mutations passed. No worker crash, access violation or application dialog occurred or was retried away. No new external API, install, GPU/model/provider/network call was used.
+
+### Self-review coverage / limits
+| Dimension | Result |
+|---|---|
+| Correctness and scope authorization | Original gates + structural allowlist, durable binding and both permission flags tested; no automatic-mode/admission change |
+| Edge/failure/grammar/configuration | All audit rows and sibling classes above tested; known hard failures retain non-pass; enum/strict-type/overflow coverage |
+| Evidence/security | Source/candidate/trust/registry/report/raw-byte binding; complete imported implementation manifest closure fixed; no credentials inspected or history rebound |
+| Lifecycle/platform | New status is terminal; revocation remains transactional; no new process lifecycle implementation; test cleanup completes; Windows CPU only |
+| Tests/docs | Properties, copied baseline, 15 mutants; original 10 revalidated without timer; owning note/index and handoff current |
+| Git/release | Unstaged changes only, no publication; independent review/live qualification pending |
+
+### not_run
+- Full suite / CI: prohibited in worktree; PM freeze/batch/CI owns it.
+- Linux execution, GPU/H200, model inference, real provider/cloud/network, structural detection quality, E2E false-pass calibration and performance: outside authorization; Linux mypy is static evidence only.
+- Fresh independent reviews: PM owns dispatch; this is implementer self-review.
+- Windows directory-link case test_correction_jobs.py:172: skipped by the host because directory links are unavailable.
+- Old broad strict existing-test mypy: not rerun; the earlier 631 inherited test/helper typing errors are not acceptance evidence. Configured full source and the two task test files pass separately.
+- Extra mutants, unchanged successful mutation replays and the old timer-based command variants: not_run; unnecessary/prohibited. All ten prior gate mutants were rerun only because the timer invalidated their earlier run provenance.
+- Historical/live evidence requalification: not_run; changed source/profile hash identities require the PM's fresh authorized qualification, never a rewrite of runs evidence.
+
+Lesson: the a1 module addition reached five hash scopes through lazy imports, but was omitted from their manifests. Run closure equality whenever an admission/gate module is introduced; inspect all owner/inherited tuples before handoff. The existing hash-scope tests are the tracked regression, including drop/add controls.
+
+Cleanup and final scoped Git checks are appended after report verification. Setup needs: no dependency changes; existing configured verifier must emit the typed global comparison, otherwise bound global jobs remain unverified. Automatic-mode qualification and default selection remain separate.
+
+
+### Continuation cleanup / final Git
+Removed continuation-owned basetemps, source copies, caches and one-use writer scripts: 218,376,609 bytes reclaimed, no reparse path followed. Retained only the cited small reports, command arrays and replay/cleanup scripts; details in .tmp/semantic-default-continuation/cleanup.json. Earlier small a1 reports stay as superseded history. All owned tool sessions/test commands completed; no server or detached process was started.
+
+Final scoped Git inventory: branch r3-semantic-default-20261009, HEAD e82c1b25a43022d557a5a71fb08fb564682053d1; unstaged continuation delta only, no commit/push. Four evidence-manifest files, test_global_structure.py, owning note/index, implementation-notes.md and the task handoff changed. Configuration profiles, historical runs, PM-owned files, AGENTS.md/CLAUDE.md and gate BASE pins are unchanged by this continuation. Final static/diff checks: .tmp/semantic-default-continuation/final-static.txt.

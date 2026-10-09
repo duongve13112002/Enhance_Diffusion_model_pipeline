@@ -24,7 +24,7 @@ The application requires both inventories complete, every paired count equal and
 
 The result stores the raw comparison and structural verdict/reason with source/candidate hashes. R8 rechecks global obligations from durable plan bytes, reapplies the gate to registry-bound goals, and verifies retained candidate/report bytes on native and composite routes; omission or forged status cannot grant a pass. Automatic unverified completion also requires the existing registry authorization, both permissions and durable bindings. Local composite pixel-integrity and A1/placement gates remain intact.
 
-These are trusted configured-verifier observations, not a new independence rule or measured detection guarantee. Live exhaustive-inventory/identity/layout accuracy remains unqualified. Historic evidence is never rebound; affected implementation hash manifests now include structural_verification.py.
+These are trusted configured-verifier observations, not a new independence rule or measured detection guarantee. Live exhaustive-inventory/identity/layout accuracy remains unqualified. Historic evidence is never rebound; affected implementation hash manifests now include structural_verification.py and global_edits.py. The five top-level import closures are validated; fresh live evidence remains the PM's requalification task.
 
 ## Verification limits
 The attack-report tests use labelled judge doubles and prove gate refusal, not actual detection of identity/text/count/layout drift. No live semantic quality, GPU/H200/Linux, model/provider performance, independent review or release qualification is claimed. Historical runs and gate BASE hashes are unchanged; changed source/profile identities require new live qualification, not rebinding historical reports.

@@ -215,6 +215,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "flux2_private_http.py",
     "flux2_service_concurrency_smoke.py",
     "flux2_smoke.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "model_artifacts.py",

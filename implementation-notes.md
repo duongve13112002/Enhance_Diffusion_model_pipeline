@@ -2981,3 +2981,5 @@ Implemented user decision 193 and amended decision 194a: selectable Claude plann
 ### GEN-QI21 attempt 1 (2026-10-08)
 
 Decisions 185/186/188a: one Qwen image service gains text-only Generations beside Edit; explicit enhanced text wins, without a VLM call. Shared scheduler/process ownership, separate generation request/evidence, and disabled unqualified profiles are implemented. Precision is a shared service choice; unsupported request/runtime fields refuse. See [N072](docs/note/N072-qwen21-images-generations.md) and [task checks/audit](tasks/R3_GEN_QI21_TASK.md). Installed WeeLLM remains the earlier build until PM's phase-2 install; no live acceptance is claimed.
+
+- 153b continuation (2026-10-09): completed timer-free structural-gate validation; fixed the missing global_edits.py import-closure binding in all five top-level evidence scopes. Evidence, audit, mutations, limits and superseded checks live in [the task handoff](tasks/R3_SEMANTIC_DEFAULT_TASK.md#153b-continuation-completion). Historical evidence and verifier-independence policy remain unchanged.

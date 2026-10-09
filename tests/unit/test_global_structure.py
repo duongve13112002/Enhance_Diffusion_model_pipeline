@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Literal
 
 import pytest
@@ -81,7 +82,7 @@ def test_structure_counts_gate_and_bound_record(
     assert record.candidate_sha256 == result.candidate_retained_sha256
     from test_result_gate import technical_report
 
-    assert record.source_sha256 == technical_report().source_sha256  # type: ignore[attr-defined]
+    assert record.source_sha256 == technical_report().source_sha256
     assert result.model_dump(mode="json")["structural_verification"]["comparison"]
 
 
@@ -350,10 +351,10 @@ async def test_both_verifier_protocols_capture_global_comparison(
     if protocol == "observation_first_v1":
         assert call.prompt_revision == "OBSERVATION_VERIFY_V03"
         assert report.provenance.prompt_revision == call.prompt_revision
-        # Missing field accepted as unknown; grammar rejects it but parser never invents a pass.
-        del reply["structural_comparison"]
-        transport.response = json.dumps(reply)
-        assert (await instance.verify_live(request)).payload.structural_comparison is None
+    # Both parsers preserve absent evidence as unknown; neither invents a comparison.
+    del reply["structural_comparison"]
+    transport.response = json.dumps(reply) if protocol == "observation_first_v1" else reply
+    assert (await instance.verify_live(request)).payload.structural_comparison is None
 
 
 def test_completed_unverified_is_terminal_and_nonpass() -> None:
@@ -368,3 +369,71 @@ def test_completed_unverified_is_terminal_and_nonpass() -> None:
         CorrectionJobState.PLANNING, ()
     )
     assert not _ALLOWED_TRANSITIONS.get(CorrectionJobState.COMPLETED_UNVERIFIED)
+
+
+@pytest.mark.parametrize("field", ["source_inventory_complete", "candidate_inventory_complete"])
+@pytest.mark.parametrize("value", [1, "true", None])
+def test_inventory_completeness_requires_explicit_boolean(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        comparison(**{field: value})
+
+
+def test_structural_inventory_protocol_bound_refuses_overflow() -> None:
+    from image_correction.verification_contracts import MAX_VERIFICATION_ITEMS
+
+    rows = [
+        {
+            "object_id": f"object-{index}",
+            "description": "Observed object",
+            "source_count": 1,
+            "candidate_count": 1,
+        }
+        for index in range(MAX_VERIFICATION_ITEMS + 1)
+    ]
+    with pytest.raises(ValidationError):
+        comparison(objects=rows)
+
+
+@pytest.mark.parametrize("field", ["protected_identity", "layout"])
+@pytest.mark.parametrize("value", ["unknown", "Passed", "p\u0430ssed", True])
+def test_structural_status_allowlist_refuses_lookalikes(field: str, value: object) -> None:
+    # The third spelling contains a Cyrillic a: wire enums remain exact.
+    with pytest.raises(ValidationError):
+        comparison(**{field: value})
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_unverified_completion_retains_terminal_reference_guards(
+    project_tmp: Path, revoked: bool
+) -> None:
+    from test_auto_reference_artifacts import populate
+    from test_correction_jobs import store
+
+    from image_correction.correction_jobs import CorrectionJobState
+
+    job_store = store(project_tmp)
+    job, _, _ = populate(job_store)
+    for state in (
+        CorrectionJobState.QUEUED,
+        CorrectionJobState.PLANNING,
+        CorrectionJobState.AWAITING_PLAN_REVIEW,
+        CorrectionJobState.CANDIDATE_QUEUED,
+        CorrectionJobState.CANDIDATE_RUNNING,
+    ):
+        job = job_store.transition(job.job_id, state, expected_etag=job.etag)
+    if revoked:
+        job_store.purge_auto_reference_images(job.job_id, reason="rights_revoked")
+    result = job_store.transition(
+        job.job_id,
+        CorrectionJobState.COMPLETED_UNVERIFIED,
+        expected_etag=job.etag,
+        reason_code="global_structure_evidence_missing",
+    )
+    assert result.state is (
+        CorrectionJobState.FAILED if revoked else CorrectionJobState.COMPLETED_UNVERIFIED
+    )
+    assert result.reason_code == (
+        "auto_reference_authority_revoked" if revoked else "global_structure_evidence_missing"
+    )
+    assert result.state.is_terminal
+    assert job_store.auto_reference_purge_state(job.job_id) == "completed"

@@ -326,6 +326,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "flux2_smoke.py",
     "flux_prompt_tokens.py",
     "flux_reference_prompt.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "images_edit_served_evidence.py",
