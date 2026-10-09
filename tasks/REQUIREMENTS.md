@@ -237,3 +237,10 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 ot_run there. | 217 | open | R3-VAST-READY |
 | R-199 | The reference collector's Wikimedia/Openverse User-Agent contact is the email the user supplied in decision 217 (kept in the ignored local collector configuration). | 217 | done (collection started) | R3-E2E |
 | R-200 | R-187 ledger comparison stays strict (any requirement text difference falls back to the plain prompt) until R3-E2E evidence justifies loosening it. | 217 | done (confirmed) | R3-VLM-SELECT |
+
+## Decision 218 (2026-10-09)
+
+| ID | Requirement | Source | Status | Owner |
+|---|---|---|---|---|
+| R-201 | The Vast host profile selects Qwen3.8-27B GGUF 2-bit (unsloth/Qwen3.8-27B-GGUF, pinned commit and sha256, with its mmproj) as the VLM through the existing VLM selection configuration with its own canonical model id; the committed dev profile keeps Qwen3.5-2B. PM choice pending user review: UD-Q2_K_XL weights (9.83 GB) with mmproj-F16. A llama.cpp release that supports the architecture is required; otherwise unsupported, never substituted. | 218 | in progress | R3-VAST-READY |
+| R-202 | The Vast host profile fits within a validated 45 GB VRAM budget (VLM weights, projector, KV cache at the configured context, plus any co-resident image service); on a card with less memory the budget is capped by the physical card minus headroom. | 218 | in progress | R3-VAST-READY |
