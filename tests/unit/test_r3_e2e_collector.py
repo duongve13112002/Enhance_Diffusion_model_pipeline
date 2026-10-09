@@ -519,6 +519,7 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         "minimum_total": 90,
         "max_pages_per_query": 3,
         "page_size": 25,
+        "openverse_page_size": 10,
         "max_total_bytes": 100000000,
         "max_bytes": 1000000,
         "max_pixels": 2000000,
@@ -1008,14 +1009,21 @@ def test_api_parameter_contract_and_retry_after_limits() -> None:
         return 200, {}, b'{"results": []}'
 
     cfg = config().collector.model_copy(
-        update={"request_timeout": 8.0, "page_size": 3, "max_api_bytes": 99}
+        update={
+            "request_timeout": 8.0,
+            "page_size": 3,
+            "openverse_page_size": 7,
+            "max_api_bytes": 99,
+        }
     )
     client = c.OfficialClient(cfg, exchange=exchange, sleep=lambda _: None)
     client.search("wikimedia", "test & query", 1, {})
     client.search("openverse", "test", 2, {})
     assert "prop=imageinfo%7Ccategories" in urls[0][0]
     assert "gsrlimit=3" in urls[0][0]
-    assert "page_size=3" in urls[1][0] and "page=2" in urls[1][0]
+    # Each source gets its own page size: Commons gsrlimit 3, Openverse page_size 7.
+    assert "page_size=7" in urls[1][0] and "page=2" in urls[1][0]
+    assert "page_size" not in urls[0][0] and "gsrlimit=7" not in urls[0][0]
     assert all(limit == 99 for _, limit, _ in urls)
     for retry_after in ("999", "Wed, 01 Jan 2030 00:00:00 GMT"):
         with pytest.raises(ToolError, match="retry_after"):

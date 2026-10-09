@@ -360,3 +360,84 @@ Template prose for CC0, ported licences (country names) and GFDL units is not re
 - **What was already done:** items 1-4, the rendition host and query defect, the evidence fields, item 5 diagnosis, replay, tests, lint, types, 10 mutants.
 - **What the next agent must do:** delta review of `_TemplateAudit`, the sentence regexes, the `UPLOAD_QUERY` assumption and the item 1 exemption; then the PM updates the local YAML list and runs a live `--metadata-only` run to read the 8000-character Permission values and the concept `failure` reasons.
 - **What must not be repeated:** the a7 Unicode sweep; a download before the new metadata report is read; admitting a template whose prose was not observed; fixtures with query-free upload URLs (copy URLs from live reports).
+
+## a4 (Claude Sonnet 5.5, `sonnet-implementer-high`): Openverse page size and per-source HTTP failures
+
+Brief: `.tmp/codex-prompts/r3-collector-yield-a4-sonnet.md`. Requirements R-114, R-179, R-203, R-207..R-209, R-230. Current status: READY FOR REVIEW (CPU/source only; nothing committed, nothing running; effort level was not stated to me). The Gemini a3 review left nothing to fix.
+
+### Configuration impact (a4)
+
+| Setting | Schema / source | Profile |
+|---|---|---|
+| `collector.openverse_page_size` (new, required) | `CollectorConfig`, `StrictInt`, 1..`OPENVERSE_ANONYMOUS_MAX_PAGE_SIZE` (20) | example `20` |
+| `collector.page_size` (existing, now the Commons `gsrlimit` only) | `StrictInt`, 1..`COMMONS_MAX_PAGE_SIZE` (50), unchanged value range | example `50` |
+
+The ignored local YAML must gain `openverse_page_size: 20` (PM; not touched). The local `page_size: 50` stays valid for Commons.
+
+### Research evidence (a4)
+
+| Question | Source (read 2026-10-10) | Raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Openverse anonymous page size and depth | `WordPress/openverse` `api/api/constants/restricted_features.py`, last changed by commit `e0c29511cf7f2cb7c488db708134e095f86b8531` (2024-05-29, PR #4372); `main` at read time `c815ba4942a3d53cb687d51121f7d44caec7b7e3` | summary of the fetched file (line numbers are counted by the fetch tool, approximate) | `MAX_PAGE_SIZE`: anonymous 20 (about line 56), authenticated 50, privileged 240; `MAX_RESULT_COUNT`: anonymous `12 * MAX_PAGE_SIZE.anonymous` = 240 (about line 70), authenticated the same, privileged `20 * 240` | source-verified (summary) |
+| Error on exceeding either | same repo, `api/api/serializers/media_serializers.py`, last changed by commit `af38397940169ac83ae1ece9b5da9c63e078b1bd` (2024-12-16); `PaginatedRequestSerializer` (about line 45), `validate_page_size` (about 73-96), `validate` (about 121-150) | summary | a non-privileged request above the page-size limit, or with `page * page_size` above the depth, raises DRF `NotAuthenticated` ("page_size may not exceed 20 for anonymous requests"; "pagination depth may not exceed 240 ..."); the field default is the anonymous maximum | source-verified (summary) |
+| HTTP status of that error | Openverse OpenAPI schema (401 example body "Authentication credentials were not provided."), PM read 2026-10-10; make.wordpress.org post of 2022-06-17 (401 for an anonymous `page_size` above 20, release v2.5.5) | PM note and search summary | 401 documented; DRF can turn `NotAuthenticated` into 403 when no authenticate header exists and the exception handler (`api.utils.exceptions.exception_handler`) was not read | documented, status code not source-verified; so 401 and 403 are both a source refusal |
+| Commons search limit | MediaWiki `includes/Api/SearchApi.php` (master): `limit` `PARAM_MAX = ApiBase::LIMIT_BIG1`; `ApiBase.php`: `LIMIT_BIG1 = 500`, `LIMIT_SML1 = 50` | summary | `gsrlimit` itself allows 500 without `apihighlimits` | source-verified (summary) |
+| Commons thumbnails per call | `includes/Api/ApiQueryImageInfo.php` (master): `TRANSFORM_LIMIT = 50`, files past it continue via `iicontinue` | summary | the request asks `iiurlwidth` for every file, so 50 is the effective per-call ceiling; the existing bound is kept and named | source-verified (summary) |
+| Anonymous rate limits | `api/conf/settings/rest_framework.py` defaults (`THROTTLE_ANON_BURST` 5/hour, `THROTTLE_ANON_SUSTAINED` 100/day) | summary | repository defaults; the production values were not read, so no pacing change | documented, not applied |
+
+I could not obtain the files raw with line numbers (the fetch tool summarises), so file, commit and the approximate lines are the citation. The two numbers (20, 240) are each confirmed by two independent fetches of the same file, and by the 2022 post for 20.
+
+### Fixes (bug class and sibling sweep)
+
+| # | Class and cause | Change | Tests (`test_r3_e2e_yield_a4.py` unless noted) |
+|---|---|---|---|
+| 1 | One shared parameter bounded by the larger API's limit: `page_size: 50` reached the anonymous Openverse API, which answers a deeper size with an auth error | `openverse_page_size` (required, 1..20); `page_size` is the Commons value only (1..50, named constants in `tool_config`); Openverse is never asked for a page with `page * size` above 240 (loop guard `OPENVERSE_ANONYMOUS_MAX_DEPTH`) | `test_wikimedia_and_openverse_pages_carry_their_own_size`, `test_openverse_page_size_above_the_anonymous_limit_is_refused`, `test_commons_page_size_above_its_limit_is_refused`, `test_example_profile_declares_both_sizes_within_their_limits`, `test_openverse_is_never_asked_beyond_the_anonymous_depth`, property `test_property_no_requested_page_exceeds_the_depth`; `_collector::test_api_parameter_contract_and_retry_after_limits` (changed), `OVERRIDES` row |
+| 2 | Failure detail lost at the raise site | `HttpFailureError` (a `ToolError`, same message as before) carries source, numeric status and site (`search`, `image`); `detail()` returns only those three | `test_a_permanent_status_names_source_status_and_site_only`, `test_the_site_follows_the_kind_of_request`, `test_a_redirect_is_a_failure_with_its_own_reason_and_status`, `test_recorded_failures_never_contain_the_query_url_email_or_body` |
+| 3 | A source-level failure aborts the whole concept (second source, remaining queries) | search handler: 401/403 -> `source_stops[api] = "source_access_refused"` for the run; any other 3xx/4xx -> `query_refused`, that query only; both append `http_failures` (`prompt_id`, `source`, `status`, `site`, `query_index`, `effect`) to the report and the concept; the query text is never recorded, only its index. A failed request admits nothing | `test_openverse_access_refusal_keeps_the_wikimedia_admissions` (401, 403), `test_wikimedia_access_refusal_keeps_the_openverse_results`, `test_a_refused_query_skips_only_that_query` (400, 404, 410, 422, 451), `test_a_refused_query_does_not_stop_the_later_queries_of_the_other_source`, `test_metadata_only_run_survives_an_openverse_refusal_and_reports_it`, `test_a_replay_double_raising_the_failure_is_handled_like_the_client` |
+| 4 | Image-site status | decision: a permanent status while fetching one image skips that file (it was already caught per record; now the rejection carries `http` = source, status, `image`), never the concept and never the source: the image host is a different origin from the API and one missing or forbidden file says nothing about API access. No source stop, no `http_failures` event | `test_an_image_status_skips_the_file_and_keeps_the_concept` (401, 403, 404, 410), `test_an_image_redirect_is_a_skipped_file_with_its_status` |
+
+Sibling sweep: every `ToolError` that `client.search` can raise was listed: `network_disabled`, `contact_placeholder`, `invalid_acquisition_source`, `unapproved_host` and `unsafe_url` (configuration or programming errors, must stay loud), `request_queue_timeout`, `retries_exhausted` (5xx or transport), `payload_too_large`, `invalid_api_response`, `invalid_continuation`, `redirect_refused`/`permanent_http_error` (fixed here), `SourceStoppedError` (already isolated). Only the HTTP-status class is isolated, as the brief asks; the transient and payload classes still end the concept as `failed` (pinned by `test_the_other_search_errors_still_fail_the_concept`) and are a residual below.
+
+### Configuration audit (a4)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Openverse results per page | `collector.openverse_page_size` | `StrictInt` 1..20, required | example `20` | `_collector::test_every_configuration_override` (10) and `_refusal`; `test_openverse_page_size_above_the_anonymous_limit_is_refused`; `test_wikimedia_and_openverse_pages_carry_their_own_size` (7 reaches the URL) | configurable |
+| Commons results per page | `collector.page_size` | `StrictInt` 1..50, required | example `50` | `_collector::test_every_configuration_override` (25) and `_refusal`; `test_commons_page_size_above_its_limit_is_refused`; same URL test (`gsrlimit`) | configurable |
+| `COMMONS_MAX_PAGE_SIZE` 50 | none | bound of `page_size` | n/a | `test_the_documented_anonymous_limits_are_the_validation_bounds`, mutant M10 | protocol-bound |
+| `OPENVERSE_ANONYMOUS_MAX_PAGE_SIZE` 20, `OPENVERSE_ANONYMOUS_MAX_DEPTH` 240 | none | bound of `openverse_page_size`; depth guard in the page loop | n/a | same test, `test_openverse_is_never_asked_beyond_the_anonymous_depth`, property, mutants M2, M3, M12 | protocol-bound (anonymous access is a safety choice; no credential is added) |
+| `SOURCE_REFUSAL_STATUSES` {401, 403} | none | which statuses stop a source | n/a | `test_openverse_access_refusal_keeps_the_wikimedia_admissions`, M4, M5 | protocol-bound |
+| Existing `max_pages_per_query`, retries, pacing | unchanged | unchanged | unchanged | unchanged | configurable |
+
+No hidden default, ignored field or unclassified literal; no `defect` row.
+
+### Tests run (a4)
+
+Through `.tmp/collector-yield-a4/run.py` (project `.venv`, slot limiter, `-n 2`, import origin asserted to be the worktree): new module 54 passed; the 14 collector modules plus `test_e2e_label_tooling.py`: 6391 passed, 1 skipped (symlink test), 65 s; the new module under `--hypothesis-profile=explore`: 54 passed. `ruff format --check`: `4 files already formatted` (`collect_references.py`, `tool_config.py`, `test_r3_e2e_yield_a4.py`, `test_r3_e2e_collector.py`); `ruff check`: `All checks passed!`; flake8 (`--isolated --max-line-length 100 --extend-ignore E203,W503`): clean; mypy strict (`--follow-imports=silent --explicit-package-bases --namespace-packages --ignore-missing-imports`, `MYPYPATH=src;.;tests/unit`) on both sources and the new module: `Success: no issues found in 3 source files`. Dry run on the example profile prints `page_size` 50 and `openverse_page_size` 20. Carriage returns in the 5 touched files: 0.
+
+### Mutants (a4; copied allowlisted tree, new module with `-x`, `-n 2`; `mutants.py`)
+
+M1 Openverse uses the Commons size; M2 Openverse bound 50; M3 depth guard removed; M4 403 not a refusal; M5 every refusal stops the source; M6 site always `search`; M7 rejection loses `http`; M8 handler never matches; M9 concept loses its failure list; M10 Commons bound 500; M11 query index from 1; M12 depth 260: 12 of 12 killed (baseline 54 passed).
+
+### Final SHA-256 (a4)
+
+`collect_references.py` 98034a30265c02088ae0f8722874777f9dde9b131c8beb79b63eea5e165cd98c; `tool_config.py` c46b1fa075ea5b2a3fc98f99a177a4b1d8c2e27c5344dcc35a2d483962448416; example YAML a993345b76c13e543d8e1fd317a9646eecc288f70468d3774f88eda737cc5ab3; `test_r3_e2e_collector.py` db7e4cfd939d32dbe534b3be738fdfebd3d1cd75902810586b290ad52d2edd59; `test_r3_e2e_yield_a4.py` 07acb89ce4929e43699d414b88e0fcb8de07a2c0bd7676cb68244159813e84ce.
+
+### Not run (a4)
+
+Live `--metadata-only` and collection (no network by brief); full repository suite; Windows/Ubuntu CI; the 3 concepts' real Openverse answer (the 401 hypothesis is source-supported but the live status and the three concepts' cause are unconfirmed until the next report); Hypothesis `explore` on older modules (not changed).
+
+### Residuals and PM decision points
+
+- **PM decision (not taken):** a stopped source keeps every later concept `incomplete` even when the other source filled its count (pinned by `_a3_followup::test_filled_quota_does_not_hide_a_source_stop`, which I kept). With `source_access_refused` an Openverse refusal would therefore end a run `incomplete` (exit 2) although Wikimedia filled every concept. The brief's "complete or incomplete by count" is read as "never `failed`"; I did not overturn the pinned rule. A change would be one condition at the status line.
+- `retries_exhausted` (5xx), `payload_too_large`, `invalid_api_response`, `invalid_continuation` and `request_queue_timeout` on a search still fail the concept (sibling sweep above).
+- The Openverse HTTP status for an over-limit request is documented as 401 but not source-verified; 401 and 403 are both handled.
+- An Openverse query with `max_pages_per_query` above 12 at size 20 silently ends at page 12 (depth); the report does not mark it.
+- Anonymous Openverse throttling (repository default 5/hour burst) was not checked against production values; pacing unchanged.
+
+### Handoff (a4)
+
+- **Current status:** READY FOR REVIEW.
+- **What was already done:** the three fix items and the image-site decision; tests, lint, types, 12 mutants.
+- **What the next agent must do:** review `HttpFailureError`, the search handler in `collect`, the depth guard and the two bounds; then the PM adds `openverse_page_size: 20` to the local YAML and runs a metadata-only run, reading `http_failures` and `source_stops`; the accepted attempt updates README/docs/notes/lessons once.
+- **What must not be repeated:** the Commons or Openverse research above; a metadata-only run before the local YAML has `openverse_page_size`; passing one page size to both APIs.

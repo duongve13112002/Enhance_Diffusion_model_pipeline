@@ -26,6 +26,13 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 OPENVERSE_API = "https://api.openverse.org/v1/images/"
 PRIVATE_AREA = Path("data/private/r3-e2e")
+# Protocol-bound anonymous limits of the two search APIs (sources in the a4 task record).
+# Commons: ApiQueryImageInfo::TRANSFORM_LIMIT bounds the thumbnails one call renders (the
+# search limit itself allows 500). Openverse: restricted_features.MAX_PAGE_SIZE.anonymous and
+# MAX_RESULT_COUNT.anonymous (= 12 pages of 20); a request above either is refused.
+COMMONS_MAX_PAGE_SIZE = 50
+OPENVERSE_ANONYMOUS_MAX_PAGE_SIZE = 20
+OPENVERSE_ANONYMOUS_MAX_DEPTH = 240
 # Protocol-bound signed 64-bit backend seed envelope and parser budget.
 SEED_MAX = (1 << 63) - 1
 CONFIG_BYTES = 1 << 20
@@ -105,7 +112,10 @@ class CollectorConfig(StrictModel):
     total_limit: StrictInt = Field(ge=1, le=300)
     minimum_total: StrictInt = Field(ge=1, le=300)
     max_pages_per_query: StrictInt = Field(ge=1, le=100)
-    page_size: StrictInt = Field(ge=1, le=50)
+    # Commons gsrlimit (results per search page).
+    page_size: StrictInt = Field(ge=1, le=COMMONS_MAX_PAGE_SIZE)
+    # Openverse page_size: the collector is anonymous, so the anonymous limit is the ceiling.
+    openverse_page_size: StrictInt = Field(ge=1, le=OPENVERSE_ANONYMOUS_MAX_PAGE_SIZE)
     max_total_bytes: StrictInt = Field(ge=1, le=600_000_000)  # User-approved storage ceiling.
     max_bytes: StrictInt = Field(ge=1)
     max_pixels: StrictInt = Field(ge=1)

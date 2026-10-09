@@ -7,7 +7,8 @@ collector:
   total_limit: 300
   minimum_total: 100
   max_pages_per_query: 2
-  page_size: 50
+  page_size: 50  # Commons gsrlimit; at most 50 (thumbnail limit per call).
+  openverse_page_size: 20  # Openverse page_size; anonymous clients get at most 20.
   max_total_bytes: 600000000  # Decimal MB; includes provenance/report storage.
   max_bytes: 52428800
   max_pixels: 100000000

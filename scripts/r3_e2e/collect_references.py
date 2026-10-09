@@ -33,6 +33,7 @@ from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, m
 
 if TYPE_CHECKING or __package__:
     from .tool_config import (
+        OPENVERSE_ANONYMOUS_MAX_DEPTH,
         PRIVATE_AREA,
         CollectorConfig,
         HardCaseConfig,
@@ -47,6 +48,7 @@ if TYPE_CHECKING or __package__:
     )
 else:
     from tool_config import (
+        OPENVERSE_ANONYMOUS_MAX_DEPTH,
         PRIVATE_AREA,
         CollectorConfig,
         HardCaseConfig,
@@ -2035,6 +2037,26 @@ class SourceStoppedError(ToolError):
         self.source = source
 
 
+class HttpFailureError(ToolError):
+    """A permanent HTTP status (4xx, or an unfollowed 3xx) from one source at one site.
+
+    The detail is the source, the numeric status and the site only: never the URL, the query,
+    the response body or the User-Agent (which carries the operator's contact address).
+    """
+
+    def __init__(self, reason: str, source: str, status: int, site: str) -> None:
+        super().__init__(reason)
+        self.source, self.status, self.site = source, status, site
+
+    def detail(self) -> dict[str, Any]:
+        return {"source": self.source, "status": self.status, "site": self.site}
+
+
+# A refused credential (anonymous access) is a property of the source for the whole run; any
+# other permanent status concerns the one request.
+SOURCE_REFUSAL_STATUSES = frozenset({401, 403})
+
+
 class OfficialClient:
     """Anonymous HTTPS, pinned public DNS address, no proxy/redirect, bounded reads."""
 
@@ -2179,8 +2201,11 @@ class OfficialClient:
                     raise ToolError("payload_too_large")
                 return headers, data
             if status not in {0, 429} and not 500 <= status <= 599:
-                raise ToolError(
-                    "redirect_refused" if 300 <= status < 400 else "permanent_http_error"
+                raise HttpFailureError(
+                    "redirect_refused" if 300 <= status < 400 else "permanent_http_error",
+                    source,
+                    status,
+                    "image" if image else "search",
                 )
             delay = min(self.config.max_backoff_seconds, self.config.backoff_seconds * 2**attempt)
             if "retry-after" in headers:
@@ -2221,7 +2246,7 @@ class OfficialClient:
             params = {
                 "q": query,
                 "page": page,
-                "page_size": self.config.page_size,
+                "page_size": self.config.openverse_page_size,
                 "mature": "false",
             }
             endpoint = self.config.openverse_endpoint
@@ -2467,6 +2492,8 @@ def rejection_evidence(prompt_id: str, api: str, raw: Any, error: BaseException)
         "field": error.field if isinstance(error, RefusalError) else None,
         "context": (error.context or None) if isinstance(error, RefusalError) else None,
     }
+    if isinstance(error, HttpFailureError):
+        entry["http"] = error.detail()
     if isinstance(error, ValidationError):
         # A validator's ToolError reaches here wrapped; name the rule or the failing field.
         entry["detail"] = validation_detail(error)
@@ -2624,6 +2651,7 @@ def collect(
         "concepts": [],
         "rejections": [],
         "source_stops": {},
+        "http_failures": [],
     }
     admitted: dict[str, Candidate] = {}
     with nullcontext() if metadata_only else output_lock(root, output):
@@ -2703,18 +2731,46 @@ def collect(
                     if api in report["source_stops"]:
                         concept.setdefault("source_stops", {})[api] = report["source_stops"][api]
                         continue
-                    for query in row["reference_queries"]:
+                    for query_index, query in enumerate(row["reference_queries"]):
                         if api in report["source_stops"]:
                             break
                         cursor: dict[str, Any] = {}
                         for page in range(1, config.max_pages_per_query + 1):
                             if count >= config.per_concept_limit or held() >= config.total_limit:
                                 break
+                            if (
+                                api == "openverse"
+                                and page * config.openverse_page_size
+                                > OPENVERSE_ANONYMOUS_MAX_DEPTH
+                            ):
+                                # Anonymous pagination depth: the API refuses a deeper page.
+                                break
                             try:
                                 payload = client.search(api, query, page, cursor)
                             except SourceStoppedError as error:
                                 report["source_stops"][api] = str(error)
                                 concept.setdefault("source_stops", {})[api] = str(error)
+                                break
+                            except HttpFailureError as error:
+                                # One source's refusal never discards the files already
+                                # admitted or the other source and queries: 401/403 stops this
+                                # source for the run, any other status skips this query.
+                                effect = (
+                                    "source_access_refused"
+                                    if error.status in SOURCE_REFUSAL_STATUSES
+                                    else "query_refused"
+                                )
+                                failure = {
+                                    "prompt_id": prompt_id,
+                                    **error.detail(),
+                                    "query_index": query_index,
+                                    "effect": effect,
+                                }
+                                report["http_failures"].append(failure)
+                                concept.setdefault("http_failures", []).append(failure)
+                                if effect == "source_access_refused":
+                                    report["source_stops"][api] = effect
+                                    concept.setdefault("source_stops", {})[api] = effect
                                 break
                             if api == "wikimedia":
                                 records = list(payload.get("query", {}).get("pages", {}).values())
