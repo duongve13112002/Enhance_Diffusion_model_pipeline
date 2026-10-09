@@ -1630,6 +1630,13 @@ def select_steps(
         raise VastHostError(f"unknown step ids {sorted(unknown)}")
     if phase is not None and phase not in STEP_PHASES:
         raise VastHostError("unknown phase")
+    if phase is not None and only:
+        # An explicit id outside the requested phase would otherwise select nothing silently.
+        outside = sorted(
+            step.step_id for step in profile.steps if step.step_id in only and step.phase != phase
+        )
+        if outside:
+            raise VastHostError(f"step ids {outside} are not in phase {phase!r}")
     return tuple(
         step
         for step in profile.steps
@@ -2041,7 +2048,9 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     root = Path(args.project_root).resolve()
     stamp = args.run_id or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     run_dir = resolve_in_root(root, f"runs/vast/{stamp}")
-    steps = select_steps(profile, phase=args.phase, only=args.only or ())
+    # The plan phase is the default only when no explicit step ids are given.
+    phase = args.phase if args.phase is not None else (None if args.only else "plan")
+    steps = select_steps(profile, phase=phase, only=args.only or ())
     if args.deadline_minutes is not None and not 0 < args.deadline_minutes <= 10080:
         raise VastHostError("--deadline-minutes must be positive")
     deadline = DeadlineGuard(
@@ -3279,7 +3288,7 @@ def build_parser() -> argparse.ArgumentParser:
     steps.set_defaults(func=_cmd_steps)
     plan = sub.add_parser("run-plan", help="Run (or dry-run) the ordered plan steps")
     common(plan)
-    plan.add_argument("--phase", choices=STEP_PHASES, default="plan")
+    plan.add_argument("--phase", choices=STEP_PHASES, default=None)
     plan.add_argument("--only", action="append", default=None)
     plan.add_argument("--dry-run", action="store_true")
     plan.add_argument("--run-id", default=None)

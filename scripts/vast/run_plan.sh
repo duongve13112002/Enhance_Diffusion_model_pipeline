@@ -16,7 +16,7 @@ set -euo pipefail
 # shellcheck source=scripts/vast/common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
-PHASE="plan"
+PHASE=""
 LIST=0
 SESSION_START=0
 RUN_ID=""
@@ -62,8 +62,10 @@ if [ "${LIST}" = 1 ]; then
   exec "${PY}" -B -m image_correction.vast_host steps --host-profile "${HOST_PROFILE}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"}
 fi
 
-RUN_ARGS=(run-plan --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --phase "${PHASE}"
+# No --phase: the helper runs the plan phase, or exactly the --only ids across phases.
+RUN_ARGS=(run-plan --project-root "${ROOT}" --host-profile "${HOST_PROFILE}"
   --config "${VAST_PROFILE_OUT}" --python "${PY}")
+[ -z "${PHASE}" ] || RUN_ARGS+=(--phase "${PHASE}")
 [ -z "${RUN_ID}" ] || RUN_ARGS+=(--run-id "${RUN_ID}")
 [ -z "${DEADLINE}" ] || RUN_ARGS+=(--deadline-minutes "${DEADLINE}")
 [ -z "${CUT}" ] || RUN_ARGS+=(--cut "${CUT}")

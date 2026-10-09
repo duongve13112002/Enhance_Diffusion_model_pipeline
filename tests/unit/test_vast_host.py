@@ -709,6 +709,12 @@ def test_step_schedule_is_cumulative_and_fits_the_six_hour_budget() -> None:
         select_steps(_profile(), phase=None, only=("no-such-step",))
     with pytest.raises(VastHostError):
         select_steps(_profile(), phase="deploy", only=())
+    # Gemini a1 D7: an explicit id outside the requested phase is refused, never an empty plan.
+    assert [s.step_id for s in select_steps(profile, phase=None, only=("serve-sglang",))] == [
+        "serve-sglang"
+    ]
+    with pytest.raises(VastHostError, match="not in phase 'plan'"):
+        select_steps(profile, phase="plan", only=("serve-sglang",))
 
 
 def test_every_step_has_a_fallback_and_heavy_runtimes_run_on_the_gpu() -> None:
