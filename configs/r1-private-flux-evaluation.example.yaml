@@ -952,7 +952,9 @@ correction:
     flux2-klein-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
-      outside_support_mode: 'off'
+      # R-172 (decision 203a): the native_only FLUX.2 Klein route records its
+      # outside-support drift without gating; gate needs the 184 calibration.
+      outside_support_mode: report
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0

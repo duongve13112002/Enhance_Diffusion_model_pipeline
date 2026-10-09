@@ -1706,6 +1706,9 @@ correction:
     qwen-image-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      # R-172 (decision 203a): the native_only route records its outside-support
+      # drift as a diagnostic that never changes the outcome; gate needs the 184
+      # calibration and is refused until then.
       outside_support_mode: report
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0

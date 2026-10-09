@@ -577,7 +577,11 @@ async def test_a2_result_records_durable_preservation_choice(
     )
     coordinator = CandidateCoordinator(
         store=store,
-        routes=(route("sdxl", lambda ctx: candidate, lambda: None),),
+        # A certified route, so the pixel_exact job is eligible for it and runs (a route
+        # without the capability is skipped before any editor call).
+        routes=(
+            replace(route("sdxl", lambda ctx: candidate, lambda: None), supports_pixel_exact=True),
+        ),
         settings=settings("sdxl"),
     )
     paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)

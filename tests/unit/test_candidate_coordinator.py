@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -124,7 +125,7 @@ def queue_candidate(
     job_id: str,
     *service_ids: str,
     capability_id: str | None = None,
-    authorization_payload: bytes | None = None,
+    authorization_payload: bytes | Callable[[str], bytes] | None = None,
     effective_preservation_mode: str | None = None,
     preservation_mode_source: str | None = None,
     candidate_review_mode: str | None = None,
@@ -147,11 +148,17 @@ def queue_candidate(
     ):
         job = store.transition(job_id, state, expected_etag=job.etag)
     for service_id in service_ids or ("sdxl",):
+        # Payload bytes are content-addressed, so several routes need distinct payloads.
+        payload = (
+            authorization_payload(service_id)
+            if callable(authorization_payload)
+            else authorization_payload or _authorization_payload(service_id)
+        )
         artifact, _ = store.add_artifact(
             job_id,
             CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
             "application/json",
-            authorization_payload or _authorization_payload(service_id),
+            payload,
         )
         store.register_authorization(
             CorrectionAuthorizationRecord(

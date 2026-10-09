@@ -41,13 +41,13 @@ EXPECTED_PROFILE_DIGESTS = {
         "c46bfd78b3e40eebf120c9837f725f4fca1010dbe688ec005870a442c6f8943d"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "9c6a956f82027c60385a0e68178f7bc65ea34a24bb8947feec9358b798a76e96"
+        "044d885b3abaf358fb7a6d4e9467b1a33b7cb120b5464ae4381941efb5b9ebff"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
         "27002a0536bb22e0697b2ccafa853a4f4efd7fbff4500d8153a327729bd2a2e3"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "7fb7575057b86eef99d50f4949d55f5d0108b01e3a1fe10999f22a4bcdcd74a1"
+        "7f356847ab3a0acceb8692b0928d5a7f4c2975de32acd7b81fdc4fedcdb54a06"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
         "c681b18d656f051a067af26ecb48fd834d5a62be48e6c1f9c93341319820ba03"

@@ -633,7 +633,7 @@ Every correction route declares an explicit preservation strategy in `correction
 
 - `configs/dev.yaml` mixes strategies (R-024, R-172): the Qwen-Image and FLUX.2 Klein routes are `native_only` with `outside_support_mode: report`, and the SDXL route composites with feather 0, no dilation and no `max_resolution`.
 - The external vLLM-Omni FLUX.2 Klein examples and the SGLang Qwen-Image example are `native_only` with `outside_support_mode: report`.
-- `configs/linux-h200.yaml` and the R1 examples stay `native_only` (the R1 examples reproduce recorded evidence and keep their `outside_support_mode`).
+- `configs/linux-h200.yaml` and the R1 examples stay `native_only` (the R1 FLUX routes record drift in `report` mode like dev; the R1 SDXL and Gemini routes of the three-route example keep `off`; no recorded-evidence pin required `off` for FLUX).
 
 **Real-raster review:**
 

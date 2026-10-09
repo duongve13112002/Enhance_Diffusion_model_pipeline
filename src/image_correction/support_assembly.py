@@ -34,7 +34,7 @@ from .config import RELATION_ENVELOPE_FRACTION_CEILING, SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
-from .deterministic_composite import PreservationStrategy
+from .deterministic_composite import PreservationStrategy, route_ineligibility
 from .editor_contracts import (
     CanvasMode,
     CanvasRequest,
@@ -699,15 +699,18 @@ def _preflight(
         return _SupportFailure(SupportStatus.UNSUPPORTED, "mask_transport_unavailable")
     placement_ids = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
     global_ids = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
-    # A composite can deliver exact outside pixels only for a local edit; a global edit
-    # keeps the raw candidate, which only a certified native backend could make exact.
-    composite_exact = strategy.is_composite and not global_ids
-    if (
-        request.policy.preservation_mode == "pixel_exact"
-        and not capabilities.supports_pixel_exact
-        and not composite_exact
-    ):
-        return _SupportFailure(SupportStatus.UNSUPPORTED, "pixel_exact_unsupported")
+    # The shared eligibility rule (coordinator skip, operator authorization and this
+    # refusal can never disagree): a composite delivers exact outside pixels only for a
+    # local edit; a global edit keeps the raw candidate, which only a certified native
+    # backend could make exact.
+    ineligible = route_ineligibility(
+        strategy=strategy.name,
+        supports_pixel_exact=capabilities.supports_pixel_exact,
+        preservation_mode=request.policy.preservation_mode,
+        global_edit=bool(global_ids),
+    )
+    if ineligible is not None:
+        return _SupportFailure(SupportStatus.UNSUPPORTED, ineligible)
     if placement_ids != evidence.approved_placement_region_ids:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_evidence_missing")
     if global_ids:

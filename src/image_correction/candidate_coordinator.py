@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
+from image_correction.audit_plan import RegionKind
 from image_correction.correction_jobs import (
     AutoReferenceRevokedError,
     CandidateAttemptRecord,
@@ -36,12 +37,15 @@ from image_correction.correction_pipeline import (
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
     COMPOSITE_VERIFICATION_SCHEMA,
+    ROUTE_ELIGIBILITY_REFUSALS,
     CompositeCode,
     CompositeInputs,
     CompositeMeasurements,
     CompositeOutcome,
     CompositeProvenance,
     PreservationStrategyName,
+    first_eligible_route_index,
+    route_ineligibility,
     verify_composite_outcome,
 )
 from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
@@ -68,6 +72,10 @@ COMPOSITE_EVIDENCE_UNBOUND = "composite_evidence_unbound"
 CANDIDATE_REVIEW_ROUTE_MISMATCH = "candidate_review_route_mismatch"
 # Protocol-bound reason: a placement child's candidate needs a human final count.
 PLACEMENT_FINAL_COUNT_REQUIRED = "placement_final_count_required"
+# Protocol-bound reason of a zero-call route skip and of a job no route can serve.
+CANDIDATE_ROUTE_UNSUPPORTED = "candidate_route_unsupported"
+# Candidate records that prove no editor ran and no quality verdict exists.
+_UNSUPPORTED_SKIP_CODES = frozenset({CANDIDATE_ROUTE_UNSUPPORTED}) | ROUTE_ELIGIBILITY_REFUSALS
 
 
 class CandidateCoordinatorError(RuntimeError):
@@ -189,6 +197,8 @@ class CandidateRoute:
     supports: CandidateCompatibility
     execute: CandidateExecutor
     cancel_and_cleanup: Callable[[str], None]
+    # Advertised capability of the route (editor capabilities, never a source default).
+    supports_pixel_exact: bool = False
 
     def __post_init__(self) -> None:
         for label, value in (
@@ -200,6 +210,8 @@ class CandidateRoute:
                 raise ValueError(f"candidate {label} is invalid")
         if not isinstance(self.preservation_strategy, PreservationStrategyName):
             raise TypeError("candidate preservation strategy is invalid")
+        if type(self.supports_pixel_exact) is not bool:
+            raise TypeError("candidate pixel-exact capability is invalid")
         if self.evaluation_only and self.production_eligible:
             raise ValueError("evaluation-only routes cannot be production eligible")
         if not callable(self.supports):
@@ -218,10 +230,13 @@ class CandidateRouteCallbacks:
     supports: CandidateCompatibility
     execute: CandidateExecutor
     cancel_and_cleanup: Callable[[str], None]
+    supports_pixel_exact: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.capability_id, str) or not self.capability_id:
             raise ValueError("candidate route callback capability identity is invalid")
+        if type(self.supports_pixel_exact) is not bool:
+            raise TypeError("candidate route callback pixel-exact capability is invalid")
         if not callable(self.supports) or not callable(self.execute):
             raise TypeError("candidate route callbacks are invalid")
         if not callable(self.cancel_and_cleanup):
@@ -430,6 +445,9 @@ class CandidateCoordinator:
             )
 
         cancel_event = self._cancel_events.setdefault(job_id, threading.Event())
+        # Unknown scope facts never skip a route; the ``_may_advance`` backstop applies.
+        stored_global, stored_mode = self._stored_scope_facts(job_id)
+        global_edit = stored_global is True
         for ordinal in range(job.candidate_index, len(routes)):
             job = self._store.get_job(job_id)
             if job is None:
@@ -449,6 +467,30 @@ class CandidateCoordinator:
                     reason_code="job_deadline_exceeded",
                 )
             route = routes[ordinal]
+            refusal = route_ineligibility(
+                strategy=route.preservation_strategy,
+                supports_pixel_exact=route.supports_pixel_exact,
+                preservation_mode=job.effective_preservation_mode or stored_mode,
+                global_edit=global_edit,
+            )
+            if refusal is not None:
+                # Zero editor calls and no authorization: the route cannot serve this
+                # job, so the chain moves on exactly as for a confirmed pre-call skip.
+                job = self._skip_ineligible_route(
+                    job,
+                    routes,
+                    ordinal,
+                    ineligibility={
+                        "refusal": refusal,
+                        "preservation_mode": job.effective_preservation_mode or stored_mode,
+                        "global_edit": global_edit,
+                        "preservation_strategy": route.preservation_strategy.value,
+                        "supports_pixel_exact": route.supports_pixel_exact,
+                    },
+                )
+                if job.state is not CorrectionJobState.CANDIDATE_QUEUED:
+                    return job
+                continue
             authorization = self._store.authorization_for_job_route(
                 job_id,
                 route.service_id,
@@ -851,11 +893,16 @@ class CandidateCoordinator:
                 )
             next_index = ordinal + 1
             if next_index >= len(routes):
+                unsupported = _is_eligibility_refusal(result) and self._only_unsupported_records(
+                    job_id
+                )
                 return self._store.transition(
                     job_id,
-                    CorrectionJobState.NEEDS_REVIEW,
+                    (CorrectionJobState.FAILED if unsupported else CorrectionJobState.NEEDS_REVIEW),
                     expected_etag=current.etag,
-                    reason_code="candidate_routes_exhausted",
+                    reason_code=(
+                        CANDIDATE_ROUTE_UNSUPPORTED if unsupported else "candidate_routes_exhausted"
+                    ),
                     candidate_index=(
                         ordinal
                         if self._store.placement_for_child(job_id) is not None
@@ -992,7 +1039,12 @@ class CandidateCoordinator:
         routes = self._eligible_routes(job_id)
         if candidate_index >= len(routes):
             raise CandidateCoordinatorError("candidate route cursor is exhausted")
-        route = routes[candidate_index]
+        # The authorized route is the first one that can serve the job: the operator
+        # and this check share one eligibility function and cannot disagree.
+        first = self.first_eligible_route_index(job_id, start=candidate_index)
+        if first is None:
+            raise CandidateCoordinatorError("no candidate route can serve the job")
+        route = routes[first]
         if (route.service_id, route.capability_id) != (service_id, capability_id):
             raise CandidateCoordinatorError(
                 "authorization does not match the current candidate route"
@@ -1067,6 +1119,107 @@ class CandidateCoordinator:
         except (CorrectionJobStoreError, ValueError, TypeError, OSError):
             return True
         return authorization_requires_final_count(payload)
+
+    def first_eligible_route_index(self, job_id: str, *, start: int) -> int | None:
+        """First route at or after ``start`` that can serve the job, else ``None``."""
+
+        job = self._store.get_job(job_id)
+        if job is None:
+            raise CandidateCoordinatorError("candidate job does not exist")
+        routes = self._eligible_routes(job_id)
+        stored_global, stored_mode = self._stored_scope_facts(job_id)
+        return first_eligible_route_index(
+            [(route.preservation_strategy, route.supports_pixel_exact) for route in routes],
+            start=start,
+            preservation_mode=job.effective_preservation_mode or stored_mode,
+            global_edit=stored_global is True,
+        )
+
+    def _stored_scope_facts(self, job_id: str) -> tuple[bool | None, str | None]:
+        """Global-region flag and request mode of the stored plan; ``None`` when unreadable.
+
+        The plan is job-bound, so any stored route authorization of the job carries it.
+        The mode only backs up a job admitted before the durable mode existed.
+        """
+
+        for route in self._routes:
+            try:
+                record = self._store.authorization_for_job_route(job_id, route.service_id)
+                if record is None:
+                    continue
+                raw = loads_bounded(
+                    self._store.read_artifact(record.payload_artifact_id),
+                    object_pairs_hook=_reject_duplicate_keys,
+                    max_depth=MAX_STORED_JSON_DEPTH,
+                )
+                support = raw["support_request"]
+                regions = support["reviewed_plan"]["plan"]["regions"]
+                global_edit: bool | None = None
+                if isinstance(regions, list):
+                    global_edit = any(
+                        isinstance(item, dict) and item.get("kind") == RegionKind.GLOBAL.value
+                        for item in regions
+                    )
+                policy = support.get("policy")
+                mode = policy.get("preservation_mode") if isinstance(policy, dict) else None
+                return global_edit, mode if mode in ("semantic", "pixel_exact") else None
+            except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+                return None, None
+        return None, None
+
+    def _only_unsupported_records(self, job_id: str) -> bool:
+        """True when every stored candidate is a zero-call unsupported skip or refusal."""
+
+        records = self._store.candidates_for_job(job_id)
+        return bool(records) and all(
+            item.pipeline_status == PipelineStatus.UNSUPPORTED.value
+            and set(item.reason_codes) <= _UNSUPPORTED_SKIP_CODES
+            for item in records
+        )
+
+    def _skip_ineligible_route(
+        self,
+        job: DurableCorrectionJob,
+        routes: tuple[CandidateRoute, ...],
+        ordinal: int,
+        *,
+        ineligibility: Mapping[str, object],
+    ) -> DurableCorrectionJob:
+        """Record a zero-call skip and advance; a chain with no eligible route fails."""
+
+        job_id = job.job_id
+        route = routes[ordinal]
+        self._store.transition(
+            job_id,
+            CorrectionJobState.CANDIDATE_RUNNING,
+            expected_etag=job.etag,
+            candidate_index=ordinal,
+        )
+        self._persist_unsupported_skip(job_id, route, ordinal, ineligibility=ineligibility)
+        current = self._store.get_job(job_id)
+        if current is None:
+            raise CandidateCoordinatorError("candidate job disappeared")
+        next_index = ordinal + 1
+        if next_index >= len(routes):
+            unsupported = self._only_unsupported_records(job_id)
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.FAILED if unsupported else CorrectionJobState.NEEDS_REVIEW,
+                expected_etag=current.etag,
+                reason_code=(
+                    CANDIDATE_ROUTE_UNSUPPORTED if unsupported else "candidate_routes_exhausted"
+                ),
+                candidate_index=(
+                    ordinal if self._store.placement_for_child(job_id) is not None else next_index
+                ),
+            )
+        return self._store.transition(
+            job_id,
+            CorrectionJobState.CANDIDATE_QUEUED,
+            expected_etag=current.etag,
+            reason_code=CANDIDATE_ROUTE_UNSUPPORTED,
+            candidate_index=next_index,
+        )
 
     def _requires_global_structure(self, job_id: str, service_id: str) -> bool:
         """Read the stored plan; a callback cannot suppress global obligations."""
@@ -1527,10 +1680,12 @@ class CandidateCoordinator:
         job_id: str,
         route: CandidateRoute,
         ordinal: int,
+        *,
+        ineligibility: Mapping[str, object] | None = None,
     ) -> None:
         """Record a confirmed pre-call skip with explicit zero-call accounting."""
 
-        summary = {
+        summary: dict[str, object] = {
             "job_id": job_id,
             "service_id": route.service_id,
             "capability_id": route.capability_id,
@@ -1540,6 +1695,9 @@ class CandidateCoordinator:
             "editor_transport_attempts": 0,
             "candidate": None,
         }
+        if ineligibility is not None:
+            # The skip binds the facts it was decided from; it is recomputed, never read.
+            summary["route_ineligibility"] = dict(ineligibility)
         summary_bytes = json.dumps(summary, sort_keys=True, separators=(",", ":")).encode("utf-8")
         artifact, _ = self._store.add_artifact(
             job_id,
@@ -1669,9 +1827,29 @@ def candidate_routes_from_runtime(
                 supports=callback.supports,
                 execute=callback.execute,
                 cancel_and_cleanup=callback.cancel_and_cleanup,
+                supports_pixel_exact=callback.supports_pixel_exact,
             )
         )
     return tuple(routes)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in values:
+            raise ValueError("duplicate authorization key")
+        values[key] = value
+    return values
+
+
+def _is_eligibility_refusal(result: CorrectionPipelineResult) -> bool:
+    return (
+        result.status is PipelineStatus.UNSUPPORTED
+        and result.terminal_stage is PipelineStage.SUPPORT
+        and result.editor_result is None
+        and bool(result.reason_codes)
+        and set(result.reason_codes) <= ROUTE_ELIGIBILITY_REFUSALS
+    )
 
 
 def _is_reviewable(result: CorrectionPipelineResult) -> bool:
@@ -1819,6 +1997,16 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
     """Admit only a proven pre-call rejection or a retained quality failure."""
 
     if result.status is PipelineStatus.UNSUPPORTED:
+        if result.terminal_stage is PipelineStage.SUPPORT:
+            # Backstop for a route-fact refusal the pre-authorization skip could not
+            # decide: only an editor-free result of the durable pixel_exact mode.
+            return (
+                result.editor_result is None
+                and bool(result.reason_codes)
+                and set(result.reason_codes) <= ROUTE_ELIGIBILITY_REFUSALS
+                and result.effective_preservation_mode == "pixel_exact"
+                and not route.supports_pixel_exact
+            )
         return (
             result.terminal_stage is PipelineStage.PREFLIGHT
             and result.editor_result is None

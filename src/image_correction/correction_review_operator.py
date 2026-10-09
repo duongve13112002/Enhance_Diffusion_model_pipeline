@@ -15,6 +15,7 @@ Two trusted operator actions live here:
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Self, cast
@@ -73,6 +74,10 @@ from image_correction.correction_runtime import (
     CorrectionRuntimeError,
     DurableCorrectionRuntime,
     correction_request_sha256,
+)
+from image_correction.deterministic_composite import (
+    PreservationStrategyName,
+    first_eligible_route_index,
 )
 from image_correction.editor_contracts import EditorCapabilities
 from image_correction.evaluation_replay import (
@@ -1016,6 +1021,7 @@ def register_human_reviewed_plan(
         service_id=decision.service_id,
         capability_id=decision.capability_id,
         candidate_index=job.candidate_index,
+        placement=placement is not None,
     )
 
     assets = composition.runtime.load_request_assets(
@@ -1107,6 +1113,16 @@ def register_human_reviewed_plan(
         reviewed_by=decision.reviewer_id,
     )
     replay = ReviewedPlanReplay(plan=bundle.audit_plan, provenance=provenance)
+    _require_first_eligible_route(
+        composition,
+        resolved,
+        job=job,
+        service_id=decision.service_id,
+        candidate_index=job.candidate_index,
+        placement=placement is not None,
+        preservation_mode=request.policy.preservation_mode,
+        global_edit=any(item.kind is RegionKind.GLOBAL for item in replay.plan.regions),
+    )
     support_timeout = correction.service.support_timeout_seconds
     if support_timeout > 600:
         raise OperatorReviewError("support timeout exceeds the support contract limit")
@@ -1328,14 +1344,15 @@ def fork_reviewed_child(
         and packet.planner_model_id == vision.model_alias
     ):
         raise OperatorReviewError("a simulation must name a model other than the configured Qwen")
-    # A child is created only for the route its profile selects first; registration
-    # repeats this check for the job's actual candidate index.
+    # A child is created only for the first route that can serve it (checked once the
+    # reviewed plan is known); registration repeats the check for the actual cursor.
     _require_selected_route(
         composition,
         resolved,
         service_id=packet.service_id,
         capability_id=packet.capability_id,
         candidate_index=0,
+        placement=False,
     )
     reference_bundle = _load_reference_bundle(resolved, packet.reference_bundle_path)
     if reference_bundle is not None and (
@@ -1363,6 +1380,16 @@ def fork_reviewed_child(
         raise OperatorReviewError("reviewed plan is invalid for the child request") from error
     if _plan_reference_scope(plan) != _destination_reference_scope(destination):
         raise OperatorReviewError("reviewed plan references differ from destination rights")
+    _require_first_eligible_route(
+        composition,
+        resolved,
+        job=None,
+        service_id=packet.service_id,
+        candidate_index=0,
+        placement=False,
+        preservation_mode=child_request.policy.preservation_mode,
+        global_edit=any(item.kind is RegionKind.GLOBAL for item in plan.regions),
+    )
     if ledger_review is not None:
         try:
             require_reviewed_negative_operations(ledger, plan, original=original, settings=planner)
@@ -1454,6 +1481,92 @@ def fork_reviewed_child(
     )
 
 
+def _route_window(resolved: ResolvedRuntimeSettings, *, placement: bool) -> tuple[str, ...]:
+    """Routes the coordinator may run for this job (mirrors ``_eligible_routes``)."""
+
+    correction = resolved.settings.correction
+    if correction is None:
+        raise OperatorReviewError("human-reviewed editor route is not selected")
+    ordered = correction.candidate_policy.ordered_service_ids
+    return ordered[: 1 if placement else resolved.settings.execution.max_edit_rounds]
+
+
+def _first_eligible_service_id(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    candidate_index: int,
+    placement: bool,
+    preservation_mode: str | None,
+    global_edit: bool,
+    supports_pixel_exact: Callable[[str], bool] | None = None,
+) -> str | None:
+    """The route the coordinator will run first: same predicate, routes from the cursor.
+
+    Capabilities are read lazily and only under ``pixel_exact``, the sole mode in which
+    they decide eligibility, so an unrelated later route cannot block an earlier one.
+    """
+
+    correction = resolved.settings.correction
+    if correction is None:
+        raise OperatorReviewError("human-reviewed editor route is not selected")
+    window = _route_window(resolved, placement=placement)
+    read_capability = supports_pixel_exact or (
+        lambda sid: _load_route_capabilities(resolved, sid).supports_pixel_exact
+    )
+    facts: list[tuple[PreservationStrategyName, bool]] = []
+    for index, sid in enumerate(window):
+        strategy = PreservationStrategyName(correction.preservation[sid].strategy)
+        # Routes before the cursor are never read; their entries only keep indices aligned.
+        needs_capability = index >= candidate_index and preservation_mode == "pixel_exact"
+        facts.append((strategy, read_capability(sid) if needs_capability else False))
+        if (
+            index >= candidate_index
+            and first_eligible_route_index(
+                facts,
+                start=index,
+                preservation_mode=preservation_mode,
+                global_edit=global_edit,
+            )
+            == index
+        ):
+            return sid
+    return None
+
+
+def _require_first_eligible_route(
+    composition: CorrectionProductionComposition,
+    resolved: ResolvedRuntimeSettings,
+    *,
+    job: DurableCorrectionJob | None,
+    service_id: str,
+    candidate_index: int,
+    placement: bool,
+    preservation_mode: str,
+    global_edit: bool,
+) -> None:
+    """Authorize only the first route that can serve the job; none ends it unsupported."""
+
+    first = _first_eligible_service_id(
+        resolved,
+        candidate_index=candidate_index,
+        placement=placement,
+        preservation_mode=preservation_mode,
+        global_edit=global_edit,
+    )
+    if first is None:
+        if job is not None:
+            # No route can ever serve this job: it ends unsupported instead of parking.
+            composition.runtime.store.transition(
+                job.job_id,
+                CorrectionJobState.FAILED,
+                expected_etag=job.etag,
+                reason_code="candidate_route_unsupported",
+            )
+        raise OperatorReviewError("no configured route can serve the requested preservation")
+    if first != service_id:
+        raise OperatorReviewError("human-reviewed editor route is not the first eligible route")
+
+
 def _require_selected_route(
     composition: CorrectionProductionComposition,
     resolved: ResolvedRuntimeSettings,
@@ -1461,14 +1574,11 @@ def _require_selected_route(
     service_id: str,
     capability_id: str,
     candidate_index: int,
+    placement: bool,
 ) -> EditorCapabilities:
     settings = resolved.settings
-    correction = settings.correction
-    if correction is None or (
-        candidate_index >= settings.execution.max_edit_rounds
-        or candidate_index >= len(correction.candidate_policy.ordered_service_ids)
-        or correction.candidate_policy.ordered_service_ids[candidate_index] != service_id
-    ):
+    window = _route_window(resolved, placement=placement)
+    if candidate_index < 0 or service_id not in window[candidate_index:]:
         raise OperatorReviewError("human-reviewed editor route is not selected")
     selected = settings.editor.services.get(service_id)
     if selected is None or not selected.enabled:

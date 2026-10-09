@@ -20,19 +20,28 @@ visual verifier are explicit test doubles. Nothing here is live inference.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import functools
 import hashlib
+import itertools
 import json
+import math
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from hypothesis import given
+import yaml
+from hypothesis import HealthCheck, given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
+from PIL import Image
+from pydantic import ValidationError
 from test_candidate_coordinator import (
+    _authorization_payload,
     composite_result,
     composite_route,
     job_store,
@@ -62,6 +71,7 @@ from test_support_assembly import (
 from test_technical_verifier import mask, request
 
 import image_correction.correction_pipeline as pipeline_module
+import image_correction.correction_review_operator as operator_module
 from image_correction.candidate_coordinator import (
     CANDIDATE_REVIEW_ROUTE_MISMATCH,
     COMPOSITE_EVIDENCE_UNBOUND,
@@ -77,6 +87,8 @@ from image_correction.candidate_coordinator import (
     verify_stored_composite,
 )
 from image_correction.config import (
+    CorrectionPreservationSettings,
+    CorrectionTechnicalVerificationSettings,
     ResolvedRuntimeSettings,
     RuntimeSettings,
     load_runtime_settings,
@@ -90,16 +102,28 @@ from image_correction.correction_composition import (
     technical_profiles_from_runtime,
 )
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
-from image_correction.correction_pipeline import CorrectionPipeline, PipelineStage, PipelineStatus
+from image_correction.correction_pipeline import (
+    CorrectionPipeline,
+    PipelineStage,
+    PipelineStatus,
+    SupportStatus,
+)
+from image_correction.correction_review_operator import OperatorReviewError
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
+    PIXEL_EXACT_UNSUPPORTED,
+    ROUTE_ELIGIBILITY_REFUSALS,
     PreservationStrategyName,
+    route_ineligibility,
 )
 from image_correction.editor_contracts import MaskTransport
+from image_correction.masking import encode_binary_mask
+from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.technical_verifier import (
     TechnicalCheckId,
     TechnicalCheckStatus,
     TechnicalOutcome,
+    TechnicalVerificationRequest,
     verify_raw_candidate,
 )
 
@@ -143,6 +167,16 @@ PROFILE_TABLE: dict[str, dict[str, tuple[str, str]]] = {
     },
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": {
         "vllm-omni-flux2-klein-9b": (NATIVE, "report"),
+    },
+    # R1 evaluation examples: FLUX records drift in report mode (R-172); the other
+    # routes of the three-route example keep their own entries.
+    "configs/r1-private-flux-evaluation.example.yaml": {
+        FLUX: (NATIVE, "report"),
+    },
+    "configs/r1-c06-three-route-evaluation.example.yaml": {
+        "sdxl": (NATIVE, "off"),
+        "flux2-klein": (NATIVE, "report"),
+        "gemini-c06": (NATIVE, "off"),
     },
 }
 
@@ -216,6 +250,33 @@ def test_tracked_profiles_use_the_r172_strategy_and_drift_mode(path: str) -> Non
             )
 
 
+def test_sglang_example_route_blocks_validate_and_refuse_defects() -> None:
+    # The full example refuses to load for an unrelated Images Edit prompt-contract error
+    # that predates this change, so its route blocks are validated on their own schemas.
+    data = yaml.safe_load(
+        (ROOT / "configs/external-sglang-qwen-image-2-1.example.yaml").read_bytes()
+    )
+    correction = data["correction"]
+    (route_id,) = correction["candidate_policy"]["ordered_service_ids"]
+    preservation = CorrectionPreservationSettings.model_validate(
+        correction["preservation"][route_id]
+    )
+    verification = CorrectionTechnicalVerificationSettings.model_validate(
+        correction["technical_verification"][route_id]
+    )
+    assert preservation.strategy == NATIVE
+    assert (preservation.mask_dilation_px, preservation.max_resolution) == (0, None)
+    assert verification.outside_support_mode == "report"
+    entry = correction["preservation"][route_id]
+    for update in ({"mask_dilation_px": 1}, {"max_resolution": 1024}, {"inner_feather_px": 0}):
+        with pytest.raises(ValueError, match=r"deterministic_composite|composite settings"):
+            CorrectionPreservationSettings.model_validate({**entry, **update})
+    with pytest.raises(ValueError, match=r"outside_support_mode|calibration"):
+        CorrectionTechnicalVerificationSettings.model_validate(
+            {**correction["technical_verification"][route_id], "outside_support_mode": "gate"}
+        )
+
+
 def test_dev_chain_mixes_strategies_in_the_configured_order() -> None:
     resolved = _base_resolved()
     correction = resolved.settings.correction
@@ -236,7 +297,6 @@ def test_dev_chain_mixes_strategies_in_the_configured_order() -> None:
         {item: st.sampled_from([NATIVE, COMPOSITE]) for item in ROUTES}
     ),
 )
-@hypothesis_settings(max_examples=40)
 def test_property_chain_admission_is_per_route_and_order_independent(
     chain: list[str], strategies: dict[str, str]
 ) -> None:
@@ -285,7 +345,6 @@ DEFECTS: dict[str, tuple[str, dict[str, object], str]] = {
     target=st.sampled_from(ROUTES),
     defect=st.sampled_from(sorted(DEFECTS)),
 )
-@hypothesis_settings(max_examples=40)
 def test_property_a_single_route_defect_is_refused_in_any_chain(
     chain: list[str], target: str, defect: str
 ) -> None:
@@ -303,7 +362,6 @@ def test_property_a_single_route_defect_is_refused_in_any_chain(
     ).filter(lambda item: item not in {NATIVE, COMPOSITE}),
     target=st.sampled_from(ROUTES),
 )
-@hypothesis_settings(max_examples=40)
 def test_property_strategy_outside_the_allowlist_is_refused(value: object, target: str) -> None:
     payload = _payload()
     payload["correction"]["preservation"][target] = {**NATIVE_ENTRY, "strategy": value}
@@ -511,10 +569,39 @@ def test_native_pixel_exact_request_is_refused_before_the_editor_at_the_support_
     assert binding.work.support_reason_code == "pixel_exact_unsupported"
     assert editor.calls == 0
     assert result.status is PipelineStatus.UNSUPPORTED
-    # A support-stage refusal is not a PREFLIGHT refusal, so the coordinator pauses on it
-    # instead of advancing (fail-closed residual recorded in tasks/R3_NATIVE_ONLY_TASK.md).
     assert result.terminal_stage is PipelineStage.SUPPORT
-    assert not _may_advance(result, route("flux", lambda _c: None, lambda: None))
+    assert result.editor_result is None
+    assert set(result.reason_codes) <= ROUTE_ELIGIBILITY_REFUSALS
+
+
+@pytest.mark.parametrize(
+    ("mode", "certified", "reasons", "advances"),
+    [
+        # Only a zero-call refusal of the durable pixel_exact mode on an uncertified
+        # route is a route-fact refusal the chain may move past.
+        ("pixel_exact", False, None, True),
+        ("pixel_exact", True, None, False),
+        ("semantic", False, None, False),
+        (None, False, None, False),
+        ("pixel_exact", False, ("global_edit_not_permitted",), False),
+        ("pixel_exact", False, ("pixel_exact_unsupported", "global_edit_not_permitted"), False),
+        ("pixel_exact", False, (), False),
+    ],
+)
+def test_may_advance_admits_only_the_route_fact_support_refusal(
+    mode: str | None,
+    certified: bool,
+    reasons: tuple[str, ...] | None,
+    advances: bool,
+) -> None:
+    binding, _editor, _ = _compose_native("report", pixel_exact=True)
+    result = binding.runner(binding.work).model_copy(update={"effective_preservation_mode": mode})
+    if reasons is not None:
+        result = result.model_copy(update={"reason_codes": reasons})
+    candidate_route = replace(
+        route("flux", lambda _c: None, lambda: None), supports_pixel_exact=certified
+    )
+    assert _may_advance(result, candidate_route) is advances
 
 
 # ---------------------------------------------------------------------------
@@ -702,36 +789,774 @@ async def test_a_native_route_cannot_be_completed_with_composite_evidence(projec
     assert calls == ["flux"]
 
 
+# ---------------------------------------------------------------------------
+# Per-route eligibility (a2 F1): a route is eligible for a job only if its own
+# strategy and advertised capability can satisfy the job's effective preservation
+# mode and edit scope. Ineligible routes are skipped with zero editor calls; the first
+# eligible route is the one the operator authorizes and the coordinator runs; no
+# eligible route ends the job unsupported, never parked.
+# ---------------------------------------------------------------------------
+
+NATIVE_ONLY = PreservationStrategyName.NATIVE_ONLY
+COMPOSITE_ONLY = PreservationStrategyName.DETERMINISTIC_COMPOSITE
+
+
+def _oracle_eligible(strategy: str, certified: bool, mode: str, global_edit: bool) -> bool:
+    """Independent statement of the allowlist, written without the production function."""
+
+    if mode == "semantic":
+        return True
+    return certified or (strategy == COMPOSITE and not global_edit)
+
+
+@pytest.mark.parametrize("strategy", [NATIVE_ONLY, COMPOSITE_ONLY])
+@pytest.mark.parametrize("certified", [False, True])
+@pytest.mark.parametrize("mode", ["semantic", "pixel_exact"])
+@pytest.mark.parametrize("global_edit", [False, True])
+def test_route_ineligibility_matches_the_allowlist(
+    strategy: PreservationStrategyName, certified: bool, mode: str, global_edit: bool
+) -> None:
+    refusal = route_ineligibility(
+        strategy=strategy,
+        supports_pixel_exact=certified,
+        preservation_mode=mode,
+        global_edit=global_edit,
+    )
+    assert (refusal is None) is _oracle_eligible(strategy.value, certified, mode, global_edit)
+    if refusal is not None:
+        # The refusal the chain skips on is the exact code the support stage emits.
+        assert refusal == PIXEL_EXACT_UNSUPPORTED
+        assert refusal in ROUTE_ELIGIBILITY_REFUSALS
+
+
+def test_route_ineligibility_leaves_an_unknown_mode_to_the_backstop_and_rejects_garbage() -> None:
+    assert (
+        route_ineligibility(
+            strategy=NATIVE_ONLY,
+            supports_pixel_exact=False,
+            preservation_mode=None,
+            global_edit=True,
+        )
+        is None
+    )
+    with pytest.raises(ValueError, match="preservation mode is invalid"):
+        route_ineligibility(
+            strategy=COMPOSITE_ONLY,
+            supports_pixel_exact=True,
+            preservation_mode="exact",
+            global_edit=False,
+        )
+
+
+@pytest.mark.parametrize("kind", ["visible", "global"])
+@pytest.mark.parametrize("strategy_name", [NATIVE_ONLY, COMPOSITE_ONLY])
+def test_support_stage_refusal_follows_the_shared_eligibility_rule(
+    kind: str, strategy_name: PreservationStrategyName
+) -> None:
+    """The SUPPORT preflight refuses exactly the combinations the chain skips."""
+
+    sam = SamExecutor((_mask((2, 2, 6, 6)),))
+    pixel_exact_request = _request(kind, capabilities=_capabilities())
+    if kind != "global":
+        pixel_exact_request = _approved(pixel_exact_request, sam)
+    pixel_exact_request = _pixel_exact(pixel_exact_request)
+    strategy = NATIVE_ONLY_PRESERVATION if strategy_name == NATIVE_ONLY else _strategy()
+
+    work = assemble_correction_pipeline_input(
+        pixel_exact_request, sam_executor=sam, preservation_strategy=strategy
+    )
+
+    expected_refused = route_ineligibility(
+        strategy=strategy_name,
+        supports_pixel_exact=False,
+        preservation_mode="pixel_exact",
+        global_edit=kind == "global",
+    )
+    if expected_refused is None:
+        assert work.support_status is SupportStatus.READY and work.edit_request is not None
+    else:
+        assert work.support_status is SupportStatus.UNSUPPORTED
+        assert work.support_reason_code == expected_refused == PIXEL_EXACT_UNSUPPORTED
+        assert work.edit_request is None
+
+
+def test_route_capability_carries_the_advertised_pixel_exact_fact() -> None:
+    order = (QWEN, FLUX, SDXL)
+    callbacks = {
+        service_id: replace(item, supports_pixel_exact=service_id == FLUX)
+        for service_id, item in _callbacks(order).items()
+    }
+    routes = candidate_routes_from_runtime(_base_resolved(), callbacks)
+    assert [item.supports_pixel_exact for item in routes] == [False, True, False]
+    with pytest.raises(TypeError, match="pixel-exact capability"):
+        replace(routes[0], supports_pixel_exact=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="pixel-exact capability"):
+        replace(callbacks[QWEN], supports_pixel_exact="yes")  # type: ignore[arg-type]
+
+
+def _unused_route(
+    service_id: str,
+    calls: list[str],
+    *,
+    strategy: PreservationStrategyName,
+    certified: bool = False,
+    result: Any = None,
+    capability_id: str | None = None,
+):  # type: ignore[no-untyped-def]
+    """A route whose editor call is recorded; an unscripted call is a test failure."""
+
+    def execute(ctx):  # type: ignore[no-untyped-def]
+        calls.append(ctx.service_id)
+        if result is None:
+            raise AssertionError(f"route {service_id} was called")
+        return result
+
+    return replace(
+        route(service_id, execute, lambda: None),
+        preservation_strategy=strategy,
+        supports_pixel_exact=certified,
+        capability_id=capability_id or f"{service_id}-capability",
+    )
+
+
+def _skip_summaries(store, job_id: str) -> list[tuple[int, str, dict[str, Any]]]:  # type: ignore[no-untyped-def]
+    return [
+        (item.ordinal, item.service_id, _stored_summary(store, item))
+        for item in sorted(store.candidates_for_job(job_id), key=lambda value: value.ordinal)
+        if item.reason_codes == ("candidate_route_unsupported",)
+    ]
+
+
 @pytest.mark.asyncio
-async def test_pixel_exact_request_pauses_at_a_native_route_instead_of_reaching_the_composite(
+@pytest.mark.parametrize(
+    ("review_mode", "state", "reason"),
+    [
+        (
+            CandidateReviewMode.ALWAYS_REVIEW,
+            CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+            "candidate_review_required",
+        ),
+        (
+            CandidateReviewMode.AUTOMATIC,
+            CorrectionJobState.COMPLETED,
+            "candidate_accepted_automatically",
+        ),
+    ],
+)
+async def test_pixel_exact_on_the_dev_chain_skips_native_routes_and_reaches_the_composite(
+    project_tmp, review_mode: CandidateReviewMode, state: CorrectionJobState, reason: str
+) -> None:
+    from test_support_assembly import SOURCE as SUPPORT_SOURCE
+
+    result = composite_result("pixel-exact-dev-chain")
+    cap = result.replay_key.capability_id
+    calls: list[str] = []
+    qwen = _unused_route("qwen", calls, strategy=NATIVE_ONLY)
+    flux = _unused_route("flux", calls, strategy=NATIVE_ONLY)
+    sdxl = _unused_route("sdxl", calls, strategy=COMPOSITE_ONLY, result=result, capability_id=cap)
+    store = job_store(project_tmp)
+    # Only the first eligible route holds an authorization, as the operator registers it.
+    job = queue_candidate(
+        store,
+        result.job_id,
+        "sdxl",
+        capability_id=cap,
+        effective_preservation_mode="pixel_exact",
+        preservation_mode_source="request",
+    )
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SUPPORT_SOURCE)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(qwen, flux, sdxl),
+        settings=settings("qwen", "flux", "sdxl", review_mode=review_mode),
+    )
+    assert coordinator.first_eligible_route_index(job.job_id, start=0) == 2
+    coordinator.require_current_route_authorization(
+        job.job_id,
+        candidate_index=0,
+        service_id="sdxl",
+        capability_id=cap,
+        authorization_id=f"auth-{job.job_id}-sdxl",
+    )
+    with pytest.raises(CandidateCoordinatorError, match="current candidate route"):
+        coordinator.require_current_route_authorization(
+            job.job_id,
+            candidate_index=0,
+            service_id="qwen",
+            capability_id="qwen-capability",
+            authorization_id=f"auth-{job.job_id}-qwen",
+        )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert calls == ["sdxl"]
+    assert (outcome.state, outcome.reason_code) == (state, reason)
+    skips = _skip_summaries(store, job.job_id)
+    assert [(ordinal, service) for ordinal, service, _ in skips] == [(0, "qwen"), (1, "flux")]
+    for _, _, summary in skips:
+        assert summary["editor_logical_calls"] == 0 and summary["editor_transport_attempts"] == 0
+        assert summary["status"] == "unsupported"
+        assert summary["route_ineligibility"] == {
+            "refusal": "pixel_exact_unsupported",
+            "preservation_mode": "pixel_exact",
+            "global_edit": False,
+            "preservation_strategy": NATIVE,
+            "supports_pixel_exact": False,
+        }
+    delivered = [item for item in store.candidates_for_job(job.job_id) if item.ordinal == 2]
+    assert [item.service_id for item in delivered] == ["sdxl"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_without_a_durable_mode_takes_the_mode_from_its_stored_plan(
+    project_tmp,
+) -> None:
+    def payload(service_id: str) -> bytes:
+        value = json.loads(_authorization_payload(service_id))
+        value["support_request"]["policy"] = {"preservation_mode": "pixel_exact"}
+        return json.dumps(value).encode()
+
+    calls: list[str] = []
+    qwen = _unused_route("qwen", calls, strategy=NATIVE_ONLY)
+    sdxl = _unused_route("sdxl", calls, strategy=COMPOSITE_ONLY)
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "legacy-job-mode", "sdxl", authorization_payload=payload)
+    assert job.effective_preservation_mode is None
+    coordinator = CandidateCoordinator(
+        store=store, routes=(qwen, sdxl), settings=settings("qwen", "sdxl")
+    )
+    assert coordinator.first_eligible_route_index(job.job_id, start=0) == 1
+    await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    # The native route is skipped on the stored mode; only the composite route is called.
+    assert calls == ["sdxl"]
+    ((ordinal, service, summary),) = _skip_summaries(store, job.job_id)
+    assert (ordinal, service) == (0, "qwen")
+    assert summary["route_ineligibility"]["preservation_mode"] == "pixel_exact"
+
+
+@pytest.mark.asyncio
+async def test_a_semantic_request_never_skips_an_eligible_native_route(project_tmp) -> None:
+    calls: list[str] = []
+    qwen = _unused_route("qwen", calls, strategy=NATIVE_ONLY, result=passed_result("semantic-job"))
+    flux = _unused_route("flux", calls, strategy=NATIVE_ONLY)
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        "semantic-job",
+        "qwen",
+        effective_preservation_mode="semantic",
+        preservation_mode_source="request",
+    )
+    coordinator = CandidateCoordinator(
+        store=store, routes=(qwen, flux), settings=settings("qwen", "flux")
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert calls == ["qwen"]
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert _skip_summaries(store, job.job_id) == []
+
+
+@pytest.mark.asyncio
+async def test_global_pixel_exact_edit_skips_a_composite_route_for_a_certified_native_one(
+    project_tmp,
+) -> None:
+    calls: list[str] = []
+    sdxl = _unused_route("sdxl", calls, strategy=COMPOSITE_ONLY)
+    flux = _unused_route(
+        "flux",
+        calls,
+        strategy=NATIVE_ONLY,
+        certified=True,
+        result=passed_result("global-pixel-exact"),
+    )
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        "global-pixel-exact",
+        "flux",
+        authorization_payload=_authorization_payload("flux", region_kind="global"),
+        effective_preservation_mode="pixel_exact",
+        preservation_mode_source="request",
+    )
+    coordinator = CandidateCoordinator(
+        store=store, routes=(sdxl, flux), settings=settings("sdxl", "flux")
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert calls == ["flux"]
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    skips = _skip_summaries(store, job.job_id)
+    assert [(ordinal, service) for ordinal, service, _ in skips] == [(0, "sdxl")]
+    detail = skips[0][2]["route_ineligibility"]
+    assert detail["global_edit"] is True and detail["preservation_strategy"] == COMPOSITE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "review_mode", [CandidateReviewMode.ALWAYS_REVIEW, CandidateReviewMode.AUTOMATIC]
+)
+@pytest.mark.parametrize("authorized", [False, True])
+@pytest.mark.parametrize("global_edit", [False, True])
+async def test_a_chain_with_no_eligible_route_ends_unsupported_and_never_parks(
+    project_tmp, review_mode: CandidateReviewMode, authorized: bool, global_edit: bool
+) -> None:
+    calls: list[str] = []
+    # Native routes fail pixel_exact; the composite route fails it only for a global edit,
+    # so the local-edit chain uses native routes alone and the global chain adds the composite.
+    routes = [
+        _unused_route("qwen", calls, strategy=NATIVE_ONLY),
+        _unused_route("flux", calls, strategy=NATIVE_ONLY),
+    ]
+    if global_edit:
+        routes.append(_unused_route("sdxl", calls, strategy=COMPOSITE_ONLY))
+    ids = tuple(item.service_id for item in routes)
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        "no-eligible-route",
+        *(ids if authorized else ()),
+        authorization_payload=lambda service_id: _authorization_payload(
+            service_id, region_kind="global" if global_edit else "existing"
+        ),
+        effective_preservation_mode="pixel_exact",
+        preservation_mode_source="request",
+    )
+    coordinator = CandidateCoordinator(
+        store=store, routes=tuple(routes), settings=settings(*ids, review_mode=review_mode)
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert calls == []
+    assert outcome.state is CorrectionJobState.FAILED
+    assert outcome.reason_code == "candidate_route_unsupported"
+    assert not outcome.state.is_review_pause
+    skips = _skip_summaries(store, job.job_id)
+    assert [service for _, service, _ in skips] == list(ids)
+    assert all(
+        summary["route_ineligibility"]["global_edit"] is global_edit for _, _, summary in skips
+    )
+
+
+@pytest.mark.asyncio
+async def test_ineligible_routes_after_a_rejected_candidate_still_exhaust_to_review(
+    project_tmp,
+) -> None:
+    # A real candidate was judged and rejected, so exhaustion is a quality outcome and keeps
+    # the established review rest; it is not reported as an unsupported job.
+    calls: list[str] = []
+    qwen = _unused_route(
+        "qwen",
+        calls,
+        strategy=NATIVE_ONLY,
+        certified=True,
+        result=technical_failure("rejected-then-ineligible", "qwen-capability"),
+    )
+    flux = _unused_route("flux", calls, strategy=NATIVE_ONLY)
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        "rejected-then-ineligible",
+        "qwen",
+        effective_preservation_mode="pixel_exact",
+        preservation_mode_source="request",
+    )
+    coordinator = CandidateCoordinator(
+        store=store, routes=(qwen, flux), settings=settings("qwen", "flux")
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert calls == ["qwen"]
+    assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+    assert outcome.reason_code == "candidate_routes_exhausted"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_plan_facts_never_skip_and_the_backstop_advances_on_the_refusal(
     project_tmp,
 ) -> None:
     native_binding, native_editor, _ = _compose_native("report", pixel_exact=True)
-    native_result = native_binding.runner(native_binding.work)
-    assert native_result.status is PipelineStatus.UNSUPPORTED and native_editor.calls == 0
+    refusal = native_binding.runner(native_binding.work)
+    assert refusal.status is PipelineStatus.UNSUPPORTED and native_editor.calls == 0
     calls: list[str] = []
 
-    def native_execute(ctx):  # type: ignore[no-untyped-def]
+    def composite_execute(ctx):  # type: ignore[no-untyped-def]
         calls.append(ctx.service_id)
-        return native_result.model_copy(
+        return refusal.model_copy(
             update={
                 "job_id": ctx.job_id,
-                "replay_key": native_result.replay_key.model_copy(update={"job_id": ctx.job_id}),
+                "replay_key": refusal.replay_key.model_copy(update={"job_id": ctx.job_id}),
             }
         )
 
-    native = route("flux", native_execute, lambda: None)
-    composite = replace(
-        composite_route(lambda ctx: calls.append(ctx.service_id)),
-        capability_id="sdxl-capability",
+    sdxl = replace(composite_route(composite_execute), capability_id="sdxl-capability")
+    flux = _unused_route(
+        "flux", calls, strategy=NATIVE_ONLY, certified=True, result=passed_result("unreadable-plan")
     )
     store = job_store(project_tmp)
-    job = queue_candidate(store, "mixed-pixel-exact", "flux", "sdxl")
-    coordinator = CandidateCoordinator(
-        store=store, routes=(native, composite), settings=settings("flux", "sdxl")
+    job = queue_candidate(
+        store,
+        "unreadable-plan",
+        "sdxl",
+        "flux",
+        authorization_payload=lambda service_id: b"not json " + service_id.encode(),
+        effective_preservation_mode="pixel_exact",
+        preservation_mode_source="request",
     )
-    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
-    # Fail-closed: the composite route is not tried and nothing is completed or accepted.
-    assert paused.state is CorrectionJobState.NEEDS_REVIEW
-    assert paused.reason_code == "candidate_outcome_not_retry_safe"
-    assert calls == ["flux"]
+    coordinator = CandidateCoordinator(
+        store=store, routes=(sdxl, flux), settings=settings("sdxl", "flux")
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    # The unknown global fact cannot skip the composite route; its editor-free refusal does
+    # not stop the chain either.
+    assert calls == ["sdxl", "flux"]
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    first = sorted(store.candidates_for_job(job.job_id), key=lambda item: item.ordinal)[0]
+    assert (first.service_id, first.pipeline_status) == ("sdxl", "unsupported")
+    assert first.reason_codes == ("pixel_exact_unsupported",)
+
+
+@pytest.mark.asyncio
+async def test_a_backstop_refusal_on_the_last_route_ends_unsupported(project_tmp) -> None:
+    native_binding, _editor, _ = _compose_native("report", pixel_exact=True)
+    refusal = native_binding.runner(native_binding.work)
+
+    def composite_execute(ctx):  # type: ignore[no-untyped-def]
+        return refusal.model_copy(
+            update={
+                "job_id": ctx.job_id,
+                "replay_key": refusal.replay_key.model_copy(update={"job_id": ctx.job_id}),
+            }
+        )
+
+    sdxl = replace(composite_route(composite_execute), capability_id="sdxl-capability")
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        "backstop-last-route",
+        "sdxl",
+        authorization_payload=b"not json",
+        effective_preservation_mode="pixel_exact",
+        preservation_mode_source="request",
+    )
+    coordinator = CandidateCoordinator(store=store, routes=(sdxl,), settings=settings("sdxl"))
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert outcome.state is CorrectionJobState.FAILED
+    assert outcome.reason_code == "candidate_route_unsupported"
+
+
+@pytest.mark.asyncio
+async def test_a_semantic_job_does_not_advance_on_a_pixel_exact_refusal(project_tmp) -> None:
+    # The refusal code alone is not enough: the durable job mode must be pixel_exact.
+    native_binding, _editor, _ = _compose_native("report", pixel_exact=True)
+    refusal = native_binding.runner(native_binding.work)
+    calls: list[str] = []
+
+    def first(ctx):  # type: ignore[no-untyped-def]
+        calls.append(ctx.service_id)
+        return refusal.model_copy(
+            update={
+                "job_id": ctx.job_id,
+                "replay_key": refusal.replay_key.model_copy(update={"job_id": ctx.job_id}),
+            }
+        )
+
+    flux = _unused_route("flux", calls, strategy=NATIVE_ONLY)
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        "semantic-refusal",
+        "qwen",
+        "flux",
+        effective_preservation_mode="semantic",
+        preservation_mode_source="request",
+    )
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("qwen", first, lambda: None), flux),
+        settings=settings("qwen", "flux"),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert calls == ["qwen"]
+    assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+    assert outcome.reason_code == "candidate_outcome_not_retry_safe"
+
+
+@pytest.mark.asyncio
+async def test_automatic_mode_never_completes_a_composite_route_on_a_native_labelled_result(
+    project_tmp,
+) -> None:
+    # N1: the route's own strategy, not only the result label, demands composite evidence.
+    result = passed_result("automatic-composite-route-native-result")
+    assert result.preservation_strategy is PreservationStrategyName.NATIVE_ONLY
+    assert result.composite is None
+    selected = composite_route(lambda ctx: passed_result(ctx.job_id))
+    store = job_store(project_tmp)
+    job = queue_candidate(store, result.job_id, "sdxl", capability_id=selected.capability_id)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert outcome.state is not CorrectionJobState.COMPLETED
+    assert outcome.reason_code == COMPOSITE_EVIDENCE_UNBOUND
+
+
+# ---------------------------------------------------------------------------
+# Operator side: the authorized route is the coordinator's first eligible route.
+# ---------------------------------------------------------------------------
+
+
+class _Capability:
+    def __init__(self, certified: bool) -> None:
+        self.supports_pixel_exact = certified
+
+
+def _awaiting_plan_review(store, job_id: str):  # type: ignore[no-untyped-def]
+    job = store.create_job(
+        job_id,
+        actor_id="actor-1",
+        idempotency_key=f"submit-{job_id}",
+        request_sha256=hashlib.sha256(job_id.encode()).hexdigest(),
+        effective_preservation_mode="pixel_exact",
+        preservation_mode_source="request",
+        deadline_at=datetime.now(UTC) + timedelta(minutes=2),
+    )[0]
+    for state in (
+        CorrectionJobState.QUEUED,
+        CorrectionJobState.PLANNING,
+        CorrectionJobState.AWAITING_PLAN_REVIEW,
+    ):
+        job = store.transition(job_id, state, expected_etag=job.etag)
+    return job
+
+
+def test_operator_authorizes_only_the_first_eligible_route(
+    project_tmp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[str] = []
+
+    def capability(_resolved: object, service_id: str) -> _Capability:
+        reads.append(service_id)
+        return _Capability(False)
+
+    monkeypatch.setattr(operator_module, "_load_route_capabilities", capability)
+    resolved = _base_resolved()
+    composition = SimpleNamespace(runtime=SimpleNamespace(store=job_store(project_tmp)))
+
+    def check(service: str, *, mode: str, global_edit: bool = False, start: int = 0) -> None:
+        operator_module._require_first_eligible_route(
+            composition,  # type: ignore[arg-type]
+            resolved,
+            job=None,
+            service_id=service,
+            candidate_index=start,
+            placement=False,
+            preservation_mode=mode,
+            global_edit=global_edit,
+        )
+
+    # pixel_exact on the dev chain: both native routes are ineligible, SDXL is first.
+    check(SDXL, mode="pixel_exact")
+    for earlier in (QWEN, FLUX):
+        with pytest.raises(OperatorReviewError, match="not the first eligible route"):
+            check(earlier, mode="pixel_exact")
+    check(SDXL, mode="pixel_exact", start=1)
+    # The cursor decides where the search starts: a route before it is never first.
+    check(FLUX, mode="semantic", start=1)
+    with pytest.raises(OperatorReviewError, match="not the first eligible route"):
+        check(QWEN, mode="semantic", start=1)
+    # A semantic request authorizes the first route and reads no capability at all.
+    reads.clear()
+    check(QWEN, mode="semantic")
+    with pytest.raises(OperatorReviewError, match="not the first eligible route"):
+        check(SDXL, mode="semantic")
+    assert reads == []
+    # A global edit makes the composite route ineligible too: nothing can serve it.
+    with pytest.raises(OperatorReviewError, match="no configured route can serve"):
+        check(SDXL, mode="pixel_exact", global_edit=True)
+
+
+def test_operator_with_no_eligible_route_ends_the_job_unsupported(
+    project_tmp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        operator_module, "_load_route_capabilities", lambda _resolved, _sid: _Capability(False)
+    )
+    store = job_store(project_tmp)
+    job = _awaiting_plan_review(store, "operator-no-route")
+    composition = SimpleNamespace(runtime=SimpleNamespace(store=store))
+    with pytest.raises(OperatorReviewError, match="no configured route can serve"):
+        operator_module._require_first_eligible_route(
+            composition,  # type: ignore[arg-type]
+            _base_resolved(),
+            job=job,
+            service_id=SDXL,
+            candidate_index=0,
+            placement=False,
+            preservation_mode="pixel_exact",
+            global_edit=True,
+        )
+    ended = store.get_job(job.job_id)
+    assert ended is not None
+    assert (ended.state, ended.reason_code) == (
+        CorrectionJobState.FAILED,
+        "candidate_route_unsupported",
+    )
+
+
+def test_operator_route_window_for_a_placement_child_is_the_first_route_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        operator_module, "_load_route_capabilities", lambda _resolved, _sid: _Capability(False)
+    )
+    assert operator_module._route_window(_base_resolved(), placement=False) == (QWEN, FLUX, SDXL)
+    assert operator_module._route_window(_base_resolved(), placement=True) == (QWEN,)
+    # A route beyond the placement window is never authorized, whatever its eligibility.
+    with pytest.raises(OperatorReviewError, match="no configured route can serve"):
+        operator_module._require_first_eligible_route(
+            SimpleNamespace(runtime=SimpleNamespace(store=None)),  # type: ignore[arg-type]
+            _base_resolved(),
+            job=None,
+            service_id=SDXL,
+            candidate_index=0,
+            placement=True,
+            preservation_mode="pixel_exact",
+            global_edit=False,
+        )
+
+
+@given(
+    chain=st.lists(st.sampled_from(ROUTES), min_size=1, max_size=3, unique=True),
+    strategies=st.fixed_dictionaries(
+        {item: st.sampled_from([NATIVE, COMPOSITE]) for item in ROUTES}
+    ),
+    certified=st.fixed_dictionaries({item: st.booleans() for item in ROUTES}),
+    mode=st.sampled_from(["semantic", "pixel_exact"]),
+    global_edit=st.booleans(),
+)
+@hypothesis_settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+def test_property_operator_route_equals_the_coordinator_first_eligible_route(
+    project_tmp,
+    chain: list[str],
+    strategies: dict[str, str],
+    certified: dict[str, bool],
+    mode: str,
+    global_edit: bool,
+) -> None:
+    payload = _payload()
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = tuple(chain)
+    for service_id, strategy in strategies.items():
+        payload["correction"]["preservation"][service_id] = dict(ENTRIES[strategy])
+    resolved = _resolved(_validated(payload))
+    expected = next(
+        (
+            index
+            for index, service_id in enumerate(chain)
+            if _oracle_eligible(strategies[service_id], certified[service_id], mode, global_edit)
+        ),
+        None,
+    )
+    # Operator: capabilities are read through the same helper the authorization path uses.
+    operator_choice = operator_module._first_eligible_service_id(
+        resolved,
+        candidate_index=0,
+        placement=False,
+        preservation_mode=mode,
+        global_edit=global_edit,
+        supports_pixel_exact=lambda service_id: certified[service_id],
+    )
+    assert operator_choice == (None if expected is None else chain[expected])
+    # Coordinator: real routes from the production binder, a real store and run.
+    calls: list[str] = []
+    callbacks = {
+        service_id: CandidateRouteCallbacks(
+            capability_id=f"{service_id}-capability",
+            supports=lambda _job: True,
+            execute=functools.partial(_recording_execute, calls),  # type: ignore[arg-type]
+            cancel_and_cleanup=lambda _job: None,
+            supports_pixel_exact=certified[service_id],
+        )
+        for service_id in chain
+    }
+    routes = candidate_routes_from_runtime(resolved, callbacks)
+    store = _property_store(project_tmp)
+    job_id = f"operator-agrees-{next(_COUNTER)}"
+    job = queue_candidate(
+        store,
+        job_id,
+        *chain,
+        authorization_payload=lambda service_id: _authorization_payload(
+            service_id, region_kind="global" if global_edit else "existing"
+        ),
+        effective_preservation_mode=mode,
+        preservation_mode_source="request",
+    )
+    coordinator = CandidateCoordinator(store=store, routes=routes, settings=settings(*chain))
+    assert coordinator.first_eligible_route_index(job_id, start=0) == expected
+    outcome = asyncio.run(coordinator.run_until_pause(job_id, expected_etag=job.etag))
+    # No ineligible route is ever called; only the first eligible one runs (it raises, so
+    # the job rests in review and the chain stops there).
+    assert calls == ([] if expected is None else [chain[expected]])
+    if expected is None:
+        assert outcome.state is CorrectionJobState.FAILED
+        assert outcome.reason_code == "candidate_route_unsupported"
+    else:
+        assert outcome.state is not CorrectionJobState.FAILED
+
+
+_COUNTER = itertools.count()
+_STORES: dict[str, Any] = {}
+
+
+def _property_store(project_tmp):  # type: ignore[no-untyped-def]
+    key = str(project_tmp)
+    if key not in _STORES:
+        _STORES[key] = job_store(project_tmp)
+    return _STORES[key]
+
+
+def _recording_execute(calls: list[str], context):  # type: ignore[no-untyped-def]
+    calls.append(context.service_id)
+    raise RuntimeError("scripted editor outcome is unavailable")
+
+
+# ---------------------------------------------------------------------------
+# Drift failure paths in report mode (Gemini P3): never a clean pass, never a crash.
+# ---------------------------------------------------------------------------
+
+
+def _report_request(**changes: object):  # type: ignore[no-untyped-def]
+    return request(**changes).model_copy(update={"outside_support_mode": "report"})  # type: ignore[arg-type]
+
+
+def test_report_mode_rejects_a_nan_threshold_before_any_measurement() -> None:
+    payload = request(support=mask((0, 0, 1, 1))).model_dump()
+    payload.update(outside_support_mode="report", max_outside_support_change_ratio=math.nan)
+    with pytest.raises(ValidationError):
+        TechnicalVerificationRequest.model_validate(payload)
+
+
+def test_report_mode_with_a_zero_area_support_mask_fails_without_a_drift_record() -> None:
+    report = verify_raw_candidate(_report_request(support=mask()))
+    states = {item.check_id: item.status for item in report.checks}
+    assert states[TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES] is TechnicalCheckStatus.FAILED
+    assert report.outcome is TechnicalOutcome.FAILED
+    assert report.pixel_metrics is not None
+    assert report.pixel_metrics.outside_support_changed_pixels is None
+    assert report.pixel_metrics.outside_support_change_ratio is None
+
+
+def test_report_mode_with_a_mismatched_mask_canvas_fails_without_a_drift_record() -> None:
+    wrong = Image.new("L", (2, 2), 255)
+    report = verify_raw_candidate(_report_request(support=encode_binary_mask(wrong)))
+    states = {item.check_id: item.status for item in report.checks}
+    assert states[TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES] is TechnicalCheckStatus.FAILED
+    assert report.outcome is TechnicalOutcome.FAILED
+    assert report.pixel_metrics is not None
+    assert report.pixel_metrics.outside_support_changed_pixels is None
+
+
+def test_report_mode_with_a_full_canvas_support_records_zero_drift() -> None:
+    # No pixel lies outside the support, so zero drift is measured (not an unverifiable gap).
+    report = verify_raw_candidate(_report_request(support=mask((0, 0, 4, 3))))
+    assert report.outcome is TechnicalOutcome.PASSED
+    assert report.pixel_metrics is not None
+    assert report.pixel_metrics.outside_support_changed_pixels == 0
+    assert report.pixel_metrics.outside_support_change_ratio == 0.0

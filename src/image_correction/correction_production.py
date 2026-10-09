@@ -363,6 +363,7 @@ def correction_production_from_settings(
             supports=executor.supports,
             execute=executor.execute,
             cancel_and_cleanup=executor.cancel_and_cleanup,
+            supports_pixel_exact=capabilities.supports_pixel_exact,
         )
         capability_ids[service_id] = capability_id
     candidates = CandidateCoordinator(

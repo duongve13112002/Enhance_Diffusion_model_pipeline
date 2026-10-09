@@ -847,7 +847,9 @@ def _pre_review_budget_check(
         "technical_profiles_from_runtime": lambda _resolved: {
             route_id: object() for route_id in route_ids
         },
-        "_load_route_capabilities": lambda *_args: SimpleNamespace(capability_id="qwen-capability"),
+        "_load_route_capabilities": lambda *_args: SimpleNamespace(
+            capability_id="qwen-capability", supports_pixel_exact=False
+        ),
         "_openai_images_route_config": lambda *_args: SimpleNamespace(
             prompt_projection=(
                 "qwen_image_indexed_v1" if family == "qwen" else "flux_reference_compact_v2"
