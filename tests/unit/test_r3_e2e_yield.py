@@ -870,19 +870,22 @@ def test_rejection_names_the_api_page_and_the_deciding_rights_fields(tmp_path: P
 
 
 def test_a_refusal_without_a_site_has_none(tmp_path: Path) -> None:
+    # a3: the not-listed refusal names its allowlist site, the field and the licence.
     cfg = config(accepted_licenses=["CC0-1.0"]).collector
     report = c.collect(tmp_path, cfg, prompts(), ReplayClient(records=[commons()]))
     (entry,) = report["rejections"]
     assert (entry["reason"], entry["site"], entry["excerpt"]) == (
         "license_not_configured",
-        None,
-        None,
+        "license_allowlist",
+        "CC-BY-4.0",
     )
+    assert entry["field"] == "extmetadata.License"
+    assert entry["context"] == "CC-BY-4.0 is not in collector.accepted_licenses"
     assert entry["rights"]["License"] == "cc-by-4.0"
 
 
 def test_evidence_is_bounded(tmp_path: Path) -> None:
-    pages = [rejected_page(Permission="y" * 5000), rejected_page(UsageTerms="x" * 5000)]
+    pages = [rejected_page(Permission="y" * 9000), rejected_page(UsageTerms="x" * 5000)]
     for page in pages:
         page["categories"] = [{"title": f"Category:Cat {n} " + "z" * 500} for n in range(100)]
     cfg = config(per_concept_limit=3).collector
@@ -890,15 +893,17 @@ def test_evidence_is_bounded(tmp_path: Path) -> None:
     permission, terms = report["rejections"]
     assert (permission["site"], len(permission["excerpt"])) == ("permission", c.EVIDENCE_TEXT)
     assert (terms["site"], terms["excerpt"]) == (None, None)
-    assert len(permission["rights"]["Permission"]) == c.EVIDENCE_TEXT
+    # a3: the Permission cell is kept longer than other cells so a template can be tuned.
+    assert len(permission["rights"]["Permission"]) == c.PERMISSION_EVIDENCE
+    assert len(permission["context"]) == c.PERMISSION_EVIDENCE
     assert len(terms["rights"]["UsageTerms"]) == c.EVIDENCE_TEXT
     for entry in (permission, terms):
         assert all(
-            len(v) <= c.EVIDENCE_TEXT for v in entry["rights"].values() if isinstance(v, str)
+            len(v) <= c.PERMISSION_EVIDENCE for v in entry["rights"].values() if isinstance(v, str)
         )
         assert len(entry["categories"]) == c.EVIDENCE_CATEGORIES
         assert all(len(v) <= c.EVIDENCE_TEXT for v in entry["categories"])
-    assert len(json.dumps(report)) < 40000
+    assert len(json.dumps(report)) < 60000
 
 
 def test_a_malformed_record_is_reported_without_rights(tmp_path: Path) -> None:

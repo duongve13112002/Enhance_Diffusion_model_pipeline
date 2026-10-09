@@ -50,7 +50,7 @@ def categorised(*titles: str, **fields: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("field", "text"),
     [
-        ("Credit", "Photo by Joe Smith"),
+        ("Credit", "Photo by Joe Smith, NC"),
         ("Artist", "© Joe Smith"),
         ("ImageDescription", "A dog, CC BY 4.0, 2019"),
         ("ObjectName", "Basenji NC"),
@@ -105,7 +105,8 @@ def test_whole_evidence_regex_sites_name_the_extmetadata_field(tmp_path: Path) -
     [
         ("PD-old", "category_licence"),
         ("Licensed under terms", "category_licence_word"),
-        ("Photo by NC", "element_run"),
+        ("Photo by NC", "glued_code"),
+        ("Photo bync", "element_run"),
     ],
 )
 def test_category_sites_name_the_category(tmp_path: Path, title: str, site: str) -> None:
@@ -150,9 +151,8 @@ def test_openverse_refusal_names_the_record_field(tmp_path: Path) -> None:
 
 
 def test_a_refusal_without_a_scan_has_no_field(tmp_path: Path) -> None:
-    cfg = config(accepted_licenses=["CC0-1.0"]).collector
-    report = c.collect(tmp_path, cfg, prompts(), ReplayClient(records=[commons()]))
-    (entry,) = report["rejections"]
+    entry = entry_of(tmp_path, rejected_page(UsageTerms="Something else"))
+    assert entry["reason"] == "usage_terms_mismatch"
     assert (entry["field"], entry["context"]) == (None, None)
 
 

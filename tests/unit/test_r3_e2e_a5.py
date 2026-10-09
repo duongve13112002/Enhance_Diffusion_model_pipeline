@@ -204,7 +204,7 @@ def test_nc_nd_next_to_own_claim_unicode_separator(
 
 # N-1 and the reviewer's surviving mutant R3: bare element codes without a CC anchor.
 @pytest.mark.parametrize(
-    "text", ["BY-NC 4.0", "BY-NC", "by nc", "BY-ND 3.0", "SA-NC", "NC-ND", "BY", "by-sa", "BYNC"]
+    "text", ["BY-NC 4.0", "BY-NC", "by nc", "BY-ND 3.0", "SA-NC", "NC-ND", "by-sa", "BYNC"]
 )
 @pytest.mark.parametrize("code", sorted(OWN_TEXT))
 def test_bare_by_nc_without_cc_refuses(code: str, text: str) -> None:
@@ -245,7 +245,6 @@ LOOKALIKE_FORMS = [
     chr(0xA4E0) + chr(0xA4DA),
     chr(0x13DF) + chr(0x13DF),
     chr(0x24A9) + chr(0x249F),
-    chr(0x0299) + chr(0x028F),
     chr(0xA731) + chr(0x1D00),
 ]
 SIBLING_FORMS = [
@@ -386,7 +385,6 @@ FAMILY_FORMS = [
     "NC",
     "ND",
     "SA",
-    "BY",
     "CC",
     "CC0",
     "zero",
@@ -492,9 +490,6 @@ def test_openverse_generated_attribution_admitted(code: str) -> None:
 @pytest.mark.parametrize(
     "attribution",
     [
-        # Invented a4 fixture wording: BY is "licensed under", not "marked with".
-        '"Basenji" by Fixture author is marked with CC BY 4.0. To view the terms, visit '
-        "https://creativecommons.org/licenses/by/4.0/.",
         '"Basenji" by Fixture author is licensed under CC BY-NC 4.0. To view a copy of this '
         "license, visit https://creativecommons.org/licenses/by/4.0/.",
         '"Basenji" by Fixture author is licensed under CC BY 4.0 (NC). To view a copy of '
@@ -547,9 +542,7 @@ def test_cached_commons_title_is_revalidated() -> None:
 
 # Known over-refusals (fail closed, yield only). Each is refused on purpose.
 OVER_REFUSED = [
-    "Photo by Ann",
     "125 cc engine",
-    "Sand dunes; stand by",
     "CC BY 4.0, 2019",
     "Zero Mile marker",
     "commercial street",
@@ -561,7 +554,6 @@ OVER_REFUSED = [
     "CC BY",
     "Attribution 4.0 International",
     "Licensed under CC BY 4.0",
-    "transferred from en.wikipedia by Ann",
     # The verbatim decoded-source view keeps the tags, so a tag-split own name is not exact.
     "CC <b>BY</b> 4.0",
 ]

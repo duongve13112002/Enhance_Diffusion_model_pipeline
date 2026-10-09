@@ -259,3 +259,104 @@ Add `report_directory: data/private/r3-e2e/reports` to the local YAML, then comm
 - **What was already done:** all five fix items and docs; tests, lint, types, 10 mutants.
 - **What the next agent must do:** delta review of the F-1 sites, `PORTS`, `create_json` and the report-directory validation; then the PM runs the live metadata-only report and decides the unnarrowed sites.
 - **What must not be repeated:** the a7 Unicode sweep; a download before the metadata report is read; widening a site without a recorded field shape; trusting `PORTS` as a primary list.
+
+## a3 (Claude Sonnet 5.5, `sonnet-implementer-high`): over-refusal found by the live metadata-only run
+
+Brief: `.tmp/codex-prompts/r3-collector-yield-a3-sonnet.md`. Requirements R-114, R-179, R-203, R-204, R-207..R-209; user decision 226. Current status: READY FOR DELTA REVIEW (CPU/source only; nothing committed, nothing running; effort level was not stated to me).
+
+### Configuration impact (a3)
+
+`collector.accepted_licenses` (existing, validated by `tool_config.LICENSES`, which already holds CC0 and CC BY / BY-SA 1.0-4.0; `tool_config.py` is unchanged, same SHA-256 as a2). The example profile now lists the decision-226 set. No new setting. The ignored local YAML must replace its list with the same nine values (PM; not touched).
+
+### Research evidence (a3)
+
+| Question | Source | Raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Template shapes in Permission | stored report `data/private/r3-e2e/reports/metadata-20261009a.json`, 399 `permission` rejections | raw heads (300 chars) | 211 responsive div, 72 `FlickrReview` table, 25 `licensetpl` tables (23 CC0), 91 plain text or other markup; every value is cut at 300 characters | observed |
+| Upload URL shape | same report, `url` of every record | raw | `?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original` | observed |
+| Thumbnail host | same report, `src` of icon images inside Permission markup | raw | `https://thumb.wikimedia.org/wikipedia/commons/thumb/...` | observed for markup; for the API `thumburl` it is reasoned (see item 5) |
+| `utm_content=thumbnail` on `thumburl` | none | n/a | assumed from the parser-output tag | assumption |
+| Licence-template sentences and the Flickr review sentence | CC BY / BY-SA deed text from memory | summary | the tails of every template fixture are SYNTHETIC; the audit refuses any other sentence | assumption |
+| Marker classes `licensetpl_short/long/link/attr_req/link_req` | Commons:Machine-readable_data as read in a1 (not re-read in a3: no network) | summary | identity markers | documented (recalled) |
+
+The first live run with `PERMISSION_EVIDENCE` (8000 characters, a refusal keeps the whole value) must confirm or correct the sentences and the thumbnail query; until then item 2 is verified against fixtures only.
+
+### Fixes (bug class and sibling sweep)
+
+| # | Class and cause | Change | Tests (`test_r3_e2e_yield_a3.py` unless noted) | Sibling sweep |
+|---|---|---|---|---|
+| 1 | A natural-language word that is also an element code was a licence claim: `ELEMENT_RUN_WORDS` held only `sand` | `by` added (comment states why) | admitted at 7 Commons sites (description, object name, artist, credit, attribution, category, title) and 3 Openverse sites (title, creator, tag) for 9 licences x 16 prose forms; refused neighbours (27 forms: `by NC`, `by-nc`, `by-sa`, `bync`, `by4`, `by 4.0`, `CC BY-NC 2.0`, ...) at every site; 2 properties | `sa nd nc zero 2nd cc pd` still refuse (pinned in `test_other_element_words_stay_refused`); old a5/a2 pins edited: lone `BY` row, small-capital `by`, 3 over-refusal rows, `marked with CC BY 4.0` attribution (now admitted: only the own licence), two a2 rows |
+| 2 | Permission carried a rendered licence template that no sentence-level rule can read | allowlist audit of the markup (`permission_refusal`, `template_verdict`, `_TemplateAudit`): only licence units (`licensetpl` at top level, or `table#FlickrReview`); each unit needs an identity marker equal to the file's own licence (`names_licence` / `same_licence`), all text must reduce to the reconstructed sentences after the own name is replaced, a Flickr unit must state `was confirmed to be licensed under the terms of` its own licence; attributes, CSS, addresses (own deed only for creativecommons.org), comments, declarations, depth (24) and size (16000) are allowlisted; refusal site `permission_template` carries the reason and the whole value | 59 refusal rows, each with the part of the audit that must refuse (`REASON_OF`); admitted: responsive div x 8 licences, doubled unit, CC0 table, Flickr review x 4, both together, end-to-end collect; CSS words; 2 properties (any added words, any added restriction word or sign) | found and fixed while testing: placeholder words typed into a value (`ownmention`, `nameslot`) now refuse; signs (copyright, trade mark, licence symbols) no longer vanish as punctuation (`TEMPLATE_UNLISTED_CHARACTER`); page addresses are scanned as text; `import` and `content` CSS words no longer over-refuse |
+| 3 | `license_not_configured` had no field or context | `not_configured()` -> site `license_allowlist`, field `extmetadata.License` (Commons) or `license` (Openverse), context `<code> is not in collector.accepted_licenses`; example YAML lists CC0-1.0 and CC-BY / CC-BY-SA 2.0, 2.5, 3.0, 4.0 | example equals decision 226; each of the 9 admitted by the example, refused when unlisted (both APIs), a one-licence profile admits only that one; NC/ND/PDM/GFDL/5.0 cannot be configured | `tool_config` already refused unsupported identities |
+| 4 | The metadata-only branch appended every hit to the concept list while the count came from a set (the stored counts are right: 31 unique; only the lists repeat) | append once per concept | repeated record once, the concept limit not consumed by a repeat, the same URL in two concepts stays in both, a download run fetches a repeat once | download path already deduplicated by hash |
+| defect from item 5 | Commons rendition and download URLs: `upload.wikimedia.org` only and no query at all; live URLs carry the referrer query and thumbnails come from `thumb.wikimedia.org` | `ORIGINAL_HOSTS`, `THUMBNAIL_HOSTS`, `UPLOAD_QUERY`; `Candidate` validates the host by kind; a rendition refusal keeps both URLs (`rendition_url`) | live-shaped URLs (end-to-end, reload), 13 refusal rows (wrong `utm_content`, extra query, wrong source, thumb-host original, other hosts), candidate revalidation, `OfficialClient` accepts the thumbnail host for images only, a property over queries | URLs of earlier fixtures (no query) stay valid |
+| evidence | concepts failed with no reason; `invalid_candidate` had no rule | concept `failure` (ToolError text or exception type, never a message) and `detail` (validator rule or `field:type`) | `test_a_failed_concept_records_why_without_the_message`, `test_an_invalid_candidate_names_its_validation_rule` | n/a |
+
+### Item 5: diagnosis (one row each)
+
+| Category | Count | Verdict | Evidence |
+|---|---|---|---|
+| `invalid_machine_license` (`pd`) | 697 | correct refusal | public domain is excluded (R-179); every record has `License: pd` |
+| `unapproved_host` | 204 | DEFECT, fixed in a3; unverified until the next live run | all 204 are accepted-licence files; no URL is stored. Only `imageinfo.url` (host `upload.wikimedia.org`, observed on every admitted record) and the oversize `thumburl` are host-checked after admission, and the old set held only the upload host while Commons serves thumbnails from `thumb.wikimedia.org` (observed in markup) |
+| `invalid_rendition_url` | 17 | DEFECT, fixed | old code refused any query; the observed original URL always has one |
+| Openverse `consecutive_throttle_limit` | 1 stop (concept e2e-058) | needs next-run evidence | the stop is `max_consecutive_throttles` (3) consecutive 429/503 at `requests_per_second` 1.0; the report has no request log. Pacing or limit changes are configuration choices for the PM |
+| `License migration` categories | 63 | needs user decision (fail-closed today) | all in hidden `Categories`, e.g. `GFDL`, `CC-BY-SA-3.0,2.5,2.0,1.0`, `License migration redundant` on cc-by-sa-3.0 (56), cc-by-sa-4.0 (5), cc-by-2.5 (2) files. They are GFDL plus CC BY-SA multi-licensing history; the a1 GFDL rule admits only exact category names, not the migration marker |
+| NEW: concepts `failed` | 11 of 12 | needs next-run evidence, high yield impact | status `failed` means an exception escaped the per-concept `try` (a ToolError from `client.search`, or a non-rejection error); the a1 report kept no reason. Candidates (unverified): `invalid_continuation` for an `iicontinue` key, `permanent_http_error`, `payload_too_large`, or an Openverse request refused outright. The new `failure` field names it |
+| NEW: non-raster files | not counted | residual, not fixed | `mime` is not requested, so svg/gif/webm files are admitted in metadata-only and refused only at download |
+
+### Replay (offline, over the stored report; replay evidence, not a live run)
+
+Script and output: `.tmp/collector-yield-a3/replay.py`, `replay-output.txt` (SHA-256 BA0E2ED080DD98D9558FFF5875F6DF0010DE135C7910FD24763BBC768BC8D112). The stored records hold 300-character values, so only some sites replay; a pass is an upper bound (later sites were never reached).
+
+| Reason | Records of decision-226 licences | Result today |
+|---|---|---|
+| `element_run` with `by` | 601 records on 445 files (categories 348, description 178, attribution 32, credit 24, object name 10, artist 9) | 594 no longer refuse at the site; 7 refuse for another claim in the same text (3 copyright sign, 2 `attribution`, 1 `rights reserved`, 1 `nd`) |
+| `element_run` other | 6 (`sa` 3, `2nd` 2, `zero` 1) | still refused (pinned residual) |
+| `license_not_configured` | 64 (cc-by-sa-3.0 54, cc-by-3.0 6, cc-by-sa-2.0 4) | all pass the licence check (all reached it) |
+| `unapproved_host` 204, `invalid_rendition_url` 17 | no URL stored | not replayable |
+| `permission` | 399: 211 responsive div, 72 Flickr review, 25 template tables, 91 plain | 0 replayable (all cut at 300); 308 are template heads whose outcome the next report decides; the 91 plain sentences stay refused by design |
+| duplicate list entries | 3 concepts, 9 extra of 40 listed (31 unique) | lists fixed; counts were right |
+
+The brief's "153" does not match the report: it holds 601 lone-`by` records on 445 files.
+
+### Configuration audit (a3)
+
+| Value or behaviour | Config path | Validation | Example | Override or failure test | Class |
+|---|---|---|---|---|---|
+| Accepted licences | `collector.accepted_licenses` | `tool_config.LICENSES` allowlist | decision-226 list | `test_every_decision_226_licence_*`, `test_an_unlisted_licence_*`, `test_a_profile_listing_only_one_*`, `test_nc_nd_and_other_licences_cannot_be_configured` | configurable |
+| `ORIGINAL_HOSTS`, `THUMBNAIL_HOSTS`, `DOWNLOAD_HOSTS` | none | exact host sets in `public_url` | n/a | `test_upload_url_refusals`, `test_the_candidate_revalidates_its_hosts_*`, `test_the_download_client_accepts_the_thumbnail_host_only_for_images` | safety-bound (Wikimedia hosts are the approved source) |
+| `UPLOAD_QUERY` | none | full match, kind compared | n/a | `test_upload_url_refusals`, `test_property_only_the_referrer_tag_*` | protocol-bound (observed; the thumbnail form is an assumption) |
+| `ELEMENT_RUN_WORDS` | none | word set | n/a | item 1 tests | protocol-bound |
+| `PERMISSION_EVIDENCE` 8000 | none | truncation bound | n/a | `test_evidence_is_bounded`, `test_template_refusal_evidence_reaches_the_report` | safety-bound (report size) |
+| `TEMPLATE_BYTES` 16000, `TEMPLATE_DEPTH` 24 | none | refusal above | n/a | `oversize`, `deeply nested`, `flickr oversize` rows | safety-bound |
+| `TEMPLATE_TAGS`, `_ATTRIBUTES`, `_MARKERS`, `_CSS`, `_URL`, `_PAGE_HOST`, `_IMAGE_HOSTS`, `_CLASS_FOREIGN`, `_UNLISTED_CHARACTER`, `_RESERVED` | none | allowlists | n/a | the 59 refusal rows and the CSS tests | safety-bound |
+| `LICENCE_SENTENCES`, `ICON_TEXTS`, `FLICKR_SENTENCES`, `FLICKR_CONFIRMED`, `TEMPLATE_DATE` | none | whole-sentence match | n/a | admitted fixtures and `REASON_OF` rows | protocol-bound **by assumption** (reconstructed; residual until the live report) |
+
+No hidden default, ignored field or unclassified literal; no `defect` row beyond the two fixed above.
+
+### Tests run (a3)
+
+Through `.tmp/collector-yield-a3/run.py` (project `.venv`, slot limiter, `-n 2`, import origin asserted to be the worktree): the 13 modules of a2 plus the new `test_r3_e2e_yield_a3.py` (3411 tests): 6335 passed, 1 skipped (symlink test), 62 s. Hypothesis `explore` (2000 examples) on the 5 new properties: passed (the new properties carry no explicit settings so the profile controls them). `ruff format --check`: `6 files already formatted`; `ruff check`: `All checks passed!`; flake8 (`--isolated --max-line-length 100 --extend-ignore E203,W503`): clean; mypy strict (`--explicit-package-bases --namespace-packages --ignore-missing-imports`, `MYPYPATH=src;.;tests/unit`) on `collect_references.py`, `tool_config.py` and the new module: `Success: no issues found`. Carriage returns in the 7 touched files: 0.
+
+### Mutants (a3; copied allowlisted tree, new module with `-x`, `-n 2`; `mutants.py`, output `mutants-output.txt`)
+
+M1 lone-`by` exemption removed; M2 `utm_content` kind not compared; M3 thumbnail host removed; M4 repeated URL appended again; M5 marker-name check removed; M6 Flickr confirmation not required; M7 Commons `accepted_licenses` check removed; M8 unlisted symbols stay punctuation; M9 placeholder words allowed in text; M10 page-address text not scanned: 10 of 10 killed (baseline 3403 passed). The CSS regex and the 8000-character context were changed after the run and are covered by tracked tests only (`not_run` as mutants).
+
+### Final SHA-256 (a3)
+
+`collect_references.py` c71fd2644bfaf4eb50a68a1b93633ca0cb2ff6edfbd62574579a44c9bb59f045; `tool_config.py` 39051eeafbbe79419daee54f2dc5ea58618584c4230c753cdc0ea22bbf31c132 (unchanged); example YAML 3ab8e0f7ad52808b96f6a2221b9f4016c14f12a137d157da87cac3f70167589f; `test_r3_e2e_yield_a3.py` b4ef1587f7b85a031aa76e2434982e90ccdbae894220c67b229b5c813b96f05c; `test_r3_e2e_a5.py` 7f326c35a053656d53cc6b522461a4abd5b6cc6c3bf812441a14d18b93566c9b; `test_r3_e2e_yield.py` 8a6938e7c9873dcbf783b5af9552a71312b184784ff969ccb0321a44385b3df3; `test_r3_e2e_yield_a2.py` 05f9f37a257a1aa5ac0cb1bbe6aeaa53c5313474a014de10e3dcbafa1b047008.
+
+### Not run (a3)
+
+Live `--metadata-only` and collection (no network by brief); full repository suite; Windows/Ubuntu CI; Hypothesis `explore` on the older property modules (their explicit settings pin the profile, and the changed rows were re-run in the normal run); item 2 against real full Permission values (cut at 300 in the stored report); the `thumb.wikimedia.org` and `utm_content=thumbnail` assumptions.
+
+### Residuals recorded, not fixed
+
+Template prose for CC0, ported licences (country names) and GFDL units is not reconstructed, so those units refuse; a Flickr licence name inside a link refuses; `policy_check` still scans Permission, so a real value with `people` or `logo` in an address or file name refuses as `prohibited_metadata`; lone `sa`, `nd`, `nc`, `zero`, `2nd` in plain prose, copyright sign in Attribution or Artist, `attribution` / `rights reserved` words; a `#CCF`-style colour in CSS is allowed only inside the CSS grammar; 8000-character Permission evidence can enlarge a report (up to about 3 MB for 400 refusals).
+
+### Handoff (a3)
+
+- **Current status:** READY FOR DELTA REVIEW.
+- **What was already done:** items 1-4, the rendition host and query defect, the evidence fields, item 5 diagnosis, replay, tests, lint, types, 10 mutants.
+- **What the next agent must do:** delta review of `_TemplateAudit`, the sentence regexes, the `UPLOAD_QUERY` assumption and the item 1 exemption; then the PM updates the local YAML list and runs a live `--metadata-only` run to read the 8000-character Permission values and the concept `failure` reasons.
+- **What must not be repeated:** the a7 Unicode sweep; a download before the new metadata report is read; admitting a template whose prose was not observed; fixtures with query-free upload URLs (copy URLs from live reports).

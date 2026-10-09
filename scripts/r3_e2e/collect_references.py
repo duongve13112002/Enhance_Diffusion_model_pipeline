@@ -18,6 +18,7 @@ import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from email.utils import format_datetime, parsedate_to_datetime
 from html.parser import HTMLParser
@@ -28,7 +29,7 @@ from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 from PIL import Image, ImageOps
-from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
+from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, model_validator
 
 if TYPE_CHECKING or __package__:
     from .tool_config import (
@@ -64,8 +65,13 @@ VERSIONS = {"1.0", "2.0", "2.5", "3.0", "4.0"}
 RASTER_TYPES = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
 SCHEMA: Literal["r3-e2e-reference-v1"] = "r3-e2e-reference-v1"
 CHUNK_BYTES = 64 * 1024  # Bounded transfer buffer; safety-bound.
-# Safety-bound: no arbitrary Openverse origin fetches, ports, proxies or redirects.
-DOWNLOAD_HOSTS = frozenset({"upload.wikimedia.org"})
+# Safety-bound: no arbitrary Openverse origin fetches, ports, proxies or redirects. Originals
+# are served from upload.wikimedia.org; Commons serves thumbnails from thumb.wikimedia.org (seen
+# in the src of the thumbnail images inside Commons Permission markup in the 2026-10-09 live
+# metadata report) and, for pregenerated sizes, possibly from the upload host.
+ORIGINAL_HOSTS = frozenset({"upload.wikimedia.org"})
+THUMBNAIL_HOSTS = frozenset({"upload.wikimedia.org", "thumb.wikimedia.org"})
+DOWNLOAD_HOSTS = ORIGINAL_HOSTS | THUMBNAIL_HOSTS
 API_HOSTS = frozenset({"commons.wikimedia.org", "api.openverse.org"})
 # These are rejection indicators, never proof of pixel safety. Positive review is separate.
 POLICY_WORDS = re.compile(
@@ -76,6 +82,11 @@ POLICY_WORDS = re.compile(
 # Safety-bound bounds of the evidence a rejection record keeps (no image bytes, no full pages).
 EVIDENCE_TEXT = 300
 EVIDENCE_CATEGORIES = 40
+
+
+# A Commons Permission value is kept longer in a refusal: the 2026-10-09 live report cut every
+# licence-template value at 300 characters, which hid the prose a decision depends on.
+PERMISSION_EVIDENCE = 8000
 
 
 class RefusalError(ToolError):
@@ -90,10 +101,11 @@ class RefusalError(ToolError):
         *,
         field: str | None = None,
         context: str = "",
+        limit: int = EVIDENCE_TEXT,
     ) -> None:
         super().__init__(reason)
         self.site, self.excerpt = site, excerpt[:EVIDENCE_TEXT]
-        self.field, self.context = field, context[:EVIDENCE_TEXT]
+        self.field, self.context = field, context[:limit]
 
 
 class _Views(HTMLParser):
@@ -637,8 +649,12 @@ def own_mentions(code: str) -> re.Pattern[str]:
 # names, other licence names); refusing on it is safety-bound and deliberately over-inclusive.
 # Any word made only of CC element codes and digits ("nc", "by", "cc0", "bync", "nc4").
 LICENCE_ELEMENTS = re.compile(r"(?:cc|by|sa|nc|nd|pd|zero|[0-9])+")
-# "sand" is SA followed by ND, a pair no CC licence contains, so it is not an element run.
-ELEMENT_RUN_WORDS = frozenset({"sand"})
+# Words made of element codes that are not licence expressions (a3). "sand" is SA followed by ND,
+# a pair no CC licence contains. "by" alone is the English preposition ("Photo by Ann"): a
+# licence expression needs an anchor (cc, Creative Commons, a CC URL, a version, a licence
+# word) or a second element ("by-sa", "by-nc"), and every other element code, every glued form
+# ("bync", "by4") and every version still refuses on its own in residual_licence_claim.
+ELEMENT_RUN_WORDS = frozenset({"sand", "by"})
 # Short licence codes, matched as whole words only.
 LICENCE_TOKENS = frozenset({"agpl", "fal", "fdl", "gpl", "lgpl", "pdm"})
 # Licence words found anywhere inside a word, so gluing ("CC0NonCommercial") cannot hide them:
@@ -801,19 +817,34 @@ THUMB_PATH = re.compile(
     r"/wikipedia/commons/thumb/([0-9a-f])/([0-9a-f]{2})/([^/]+)/([0-9]{2,5})px-([^/]+)"
 )
 THUMB_FORMAT_SUFFIXES = ("", ".png", ".jpg")
+# Protocol-bound referrer tag Commons appends to the upload URLs of API output. Observed on the
+# "url" of every imageinfo record of the 2026-10-09 live metadata report:
+# "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original". The thumbnail
+# form ("utm_content=thumbnail") is assumed from the same tag in Commons parser output (the
+# thumbnail images of licence-template markup carry "utm_campaign=parser&utm_content=thumbnail").
+# Only this exact shape is accepted, never any other query.
+UPLOAD_QUERY = re.compile(
+    r"utm_source=commons\.wikimedia\.org&utm_campaign=[a-z]{1,20}&utm_content=(original|thumbnail)"
+)
+
+
+def upload_query(url: str, content: str) -> bool:
+    """True for no query, or for the referrer tag whose utm_content names this kind of URL."""
+    query = urlsplit(url).query
+    match = UPLOAD_QUERY.fullmatch(query)
+    return not query or (match is not None and match.group(1) == content)
 
 
 def rendition_width(original: str, thumbnail: str) -> int:
     """Width encoded in a thumbnail URL that provably derives from the original URL."""
-    public_url(original, DOWNLOAD_HOSTS)
-    public_url(thumbnail, DOWNLOAD_HOSTS)
+    public_url(original, ORIGINAL_HOSTS)
+    public_url(thumbnail, THUMBNAIL_HOSTS)
     source, derived = urlsplit(original), urlsplit(thumbnail)
     kept = ORIGINAL_PATH.fullmatch(source.path)
     thumb = THUMB_PATH.fullmatch(derived.path)
     if (
-        source.query
-        or derived.query
-        or source.hostname != derived.hostname
+        not upload_query(original, "original")
+        or not upload_query(thumbnail, "thumbnail")
         or kept is None
         or thumb is None
         or kept.groups() != thumb.groups()[:3]
@@ -877,8 +908,8 @@ class Candidate(StrictModel):
             # (an Openverse title is part of its evidence and scanned there).
             scan_field(self.title, self.license, self.license_port, "title")
         public_url(self.source_url)
-        public_url(self.download_url, DOWNLOAD_HOSTS)
-        public_url(self.original_url, DOWNLOAD_HOSTS)
+        public_url(self.download_url, THUMBNAIL_HOSTS if self.scaled else ORIGINAL_HOSTS)
+        public_url(self.original_url, ORIGINAL_HOSTS)
         if not self.author_or_attribution.strip() or not self.title.strip():
             raise ToolError("missing_attribution")
         self.validate_binding()
@@ -971,6 +1002,18 @@ def policy_check(record: dict[str, Any]) -> None:
                 )
 
 
+def not_configured(license_code: str, field: str) -> RefusalError:
+    """A supported licence that collector.accepted_licenses does not list (decision 226 lists
+    CC0 and CC BY / CC BY-SA 2.0-4.0 in the example profile); the report names the licence."""
+    return RefusalError(
+        "license_not_configured",
+        "license_allowlist",
+        license_code,
+        field=field,
+        context=f"{license_code} is not in collector.accepted_licenses",
+    )
+
+
 def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidate:
     if "categories" not in page or not isinstance(page["categories"], list):
         raise ToolError("missing_categories")
@@ -989,7 +1032,7 @@ def commons_candidate(page: dict[str, Any], config: CollectorConfig) -> Candidat
         }
     )
     if license_code not in config.accepted_licenses:
-        raise ToolError("license_not_configured")
+        raise not_configured(license_code, "extmetadata.License")
     author = plain(ext["Artist"]["value"])
     credit = plain(ext["Credit"]["value"])
     if not author:
@@ -1038,7 +1081,7 @@ def commons_rendition(info: dict[str, Any], config: CollectorConfig) -> dict[str
     if not isinstance(original, str):
         raise ToolError("unsafe_url")
     width, height = api_pixels(info.get("width")), api_pixels(info.get("height"))
-    public_url(original, DOWNLOAD_HOSTS)
+    public_url(original, ORIGINAL_HOSTS)
     fields: dict[str, Any] = {
         "original_url": original,
         "original_width": width,
@@ -1059,7 +1102,13 @@ def commons_rendition(info: dict[str, Any], config: CollectorConfig) -> dict[str
         raise RefusalError(
             "rendition_unavailable", "rendition", "no thumburl for an oversize original"
         )
-    thumb_width = rendition_width(original, thumbnail)
+    try:
+        thumb_width = rendition_width(original, thumbnail)
+    except ToolError as error:
+        # The refusal keeps the two URLs, so a report shows what Commons really served.
+        raise RefusalError(
+            str(error), "rendition_url", thumbnail, field="imageinfo[0].thumburl", context=original
+        ) from error
     thumb_height = scaled_height(width, height, thumb_width)
     if thumb_width >= width:
         raise RefusalError("rendition_not_downscaled", "rendition", f"{thumb_width} of {width}")
@@ -1204,6 +1253,409 @@ def permission_is_boilerplate(value: str, code: str, port: str | None) -> bool:
     return True
 
 
+# Protocol-bound licence-template markup in Permission (a3, R-209). Many Commons files carry a
+# rendered licence template in Permission: a div with the classes "responsive-license-cc
+# layouttemplate licensetpl" (211 of the 399 Permission refusals of the 2026-10-09 live
+# metadata report), a table with the classes "layouttemplate licensetpl" and the Flickr review
+# table with id="FlickrReview" (72). That report cut every value at 300 characters, so the prose
+# behind the first tags was NOT observed: the sentences below are reconstructed from the CC BY and
+# CC BY-SA deed text the templates reproduce (assumption), any other sentence refuses, and a
+# refusal now keeps the whole value (PERMISSION_EVIDENCE) so the next report can correct them.
+# The identity markers are the documented machine-readable classes licensetpl_short,
+# licensetpl_long and licensetpl_link (Commons:Machine-readable_data); they must name exactly the
+# file's own licence. The value must consist only of such template elements.
+TEMPLATE_BYTES = 16000  # Safety-bound: a larger value refuses.
+TEMPLATE_DEPTH = 24  # Safety-bound element nesting.
+TEMPLATE_VOID = frozenset({"br", "img"})
+TEMPLATE_TAGS = TEMPLATE_VOID | frozenset(
+    {"div", "span", "table", "tbody", "tr", "td", "th", "p", "a", "b", "i", "em", "strong"}
+    | {"small", "dl", "dt", "dd", "ul", "li", "sup", "sub", "figure"}
+)
+# Tags whose text is a name (Flickr user, reviewer) in a Flickr review.
+TEMPLATE_NAME_TAGS = frozenset({"a", "b", "i", "em", "strong"})
+TEMPLATE_MARKERS = {
+    "licensetpl_short": "short",
+    "licensetpl_long": "long",
+    "licensetpl_link": "link",
+    "licensetpl_attr_req": "flag",
+    "licensetpl_link_req": "flag",
+}
+TEMPLATE_TOKEN = re.compile(r"[A-Za-z0-9_ -]{1,300}")
+# Other licence families named in a class token; the generic text scan cannot read class names.
+TEMPLATE_CLASS_FOREIGN = re.compile(
+    r"(?:^|[-_ ])(?:nc|nd|pd|pdm|zero|cc0|gfdl|gpl|lgpl|fal|noncommercial|nonderivatives?"
+    r"|publicdomain)(?:[-_ ]|$)",
+    re.I,
+)
+# Inline CSS cannot carry human text unless it can generate content or load a resource.
+# The character set has no backslash (escapes), at sign (@import), asterisk (comments),
+# quote or angle bracket; the deny list names the remaining content and loader forms.
+TEMPLATE_CSS = re.compile(r"[A-Za-z0-9 #%.,:;()_/!-]{0,600}")
+TEMPLATE_CSS_DENY = re.compile(
+    r"url\s*\(|expression|javascript|behaviou?r|attr\s*\(|(?<![\w-])content\s*:", re.I
+)
+TEMPLATE_ATTRIBUTES = {
+    "id": TEMPLATE_TOKEN,
+    "dir": re.compile(r"ltr|rtl"),
+    "lang": re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{1,8})*"),
+    "typeof": re.compile(r"mw:[A-Za-z/]{1,40}"),
+    "rel": TEMPLATE_TOKEN,
+    "width": re.compile(r"[0-9]{1,4}%?"),
+    "height": re.compile(r"[0-9]{1,4}%?"),
+    "border": re.compile(r"[0-9]{1,2}"),
+    "cellpadding": re.compile(r"[0-9]{1,3}(?:px)?"),
+    "cellspacing": re.compile(r"[0-9]{1,3}(?:px)?"),
+    "colspan": re.compile(r"[0-9]{1,2}"),
+    "rowspan": re.compile(r"[0-9]{1,2}"),
+    "align": re.compile(r"left|right|center"),
+    "valign": re.compile(r"top|middle|bottom"),
+    "decoding": re.compile(r"async|auto|sync"),
+    "loading": re.compile(r"lazy|eager"),
+    "data-file-width": re.compile(r"[0-9]{1,6}"),
+    "data-file-height": re.compile(r"[0-9]{1,6}"),
+    "data-file-type": re.compile(r"[a-z]{1,20}"),
+}
+TEMPLATE_URL = re.compile(r"[A-Za-z0-9_:%()./,=&?#+~@!$*'-]{1,400}")
+TEMPLATE_WIKI_PATH = re.compile(r"/wiki/[A-Za-z0-9_:%()./,-]{1,200}")
+TEMPLATE_PAGE_HOST = re.compile(
+    r"commons\.wikimedia\.org|creativecommons\.org|(?:www\.)?flickr\.com"
+    r"|[a-z]{2,12}\.wikipedia\.org"
+)
+TEMPLATE_IMAGE_HOSTS = frozenset({"upload.wikimedia.org", "thumb.wikimedia.org"})
+TEMPLATE_SRCSET_ITEM = re.compile(r"(\S+)(?: [0-9.]{1,4}x)?")
+MONTHS = "january|february|march|april|may|june|july|august|september|october|november|december"
+TEMPLATE_DATE = (
+    rf"(?:(?:[0-9]{{1,4}}|{MONTHS})(?: (?:[0-9]{{1,4}}|{MONTHS}|utc)){{0,6}}"
+    r"|nameslot(?: nameslot)*)"
+)
+
+
+def phrases(*sentences: str) -> re.Pattern[str]:
+    """Whole sentences of normalised words (lower case, single spaces); longest source first."""
+    ordered = sorted(sentences, key=len, reverse=True)
+    return re.compile(r"(?<![a-z0-9])(?:" + "|".join(ordered) + r")(?![a-z0-9])")
+
+
+# Own licence name, replaced before the sentences are matched ("ownmention"), then the
+# reconstructed template sentences of CC BY / CC BY-SA 2.0-4.0 (assumption, see above).
+LICENCE_SUFFIX = r"(?: international| unported| generic)?"
+LICENCE_SENTENCES = phrases(
+    rf"this file is licensed under the ownmention{LICENCE_SUFFIX} license",
+    rf"ownmention{LICENCE_SUFFIX}",
+    "you are free",
+    "to share to copy distribute and transmit the work",
+    "to remix to adapt the work",
+    "under the following conditions",
+    "attribution you must give appropriate credit provide a link to the license and indicate if "
+    "changes were made you may do so in any reasonable manner but not in any way that suggests "
+    "the licensor endorses you or your use",
+    "attribution you must attribute the work in the manner specified by the author or licensor "
+    "but not in any way that suggests that they endorse you or your use of the work",
+    "share alike if you remix transform or build upon the material you must distribute your "
+    "contributions under the same or compatible license as the original",
+    "share alike if you alter transform or build upon this work you may distribute the resulting "
+    "work only under the same or similar license to this one",
+    "attribution",
+    "share alike",
+    "creative commons",
+    "some rights reserved",
+    "w en creative commons",
+)
+ICON_TEXTS = phrases(
+    "creative commons",
+    "w en creative commons",
+    "attribution",
+    "share alike",
+    "some rights reserved",
+)
+# The Flickr review sentences (assumption, see above); "nameslot" stands for one name or link.
+FLICKR_SENTENCES = phrases(
+    "this image was originally posted to flickr by nameslot(?: nameslot)* at "
+    "nameslot(?: nameslot)*",
+    rf"it was reviewed on {TEMPLATE_DATE} by nameslot(?: nameslot)* and was confirmed to be "
+    r"licensed under the terms of (?:the )?ownmention",
+)
+# Characters of the template sentences that carry no meaning: letters, digits, white space, the
+# listed punctuation and the hyphen and dash forms. Anything else is an unlisted symbol.
+TEMPLATE_UNLISTED_CHARACTER = re.compile(r"[^\w\s.,:;()'\"!?/&\u2010-\u2015-]")
+# Placeholder words of the audit itself ("ownmention", "nameslot"); text may not contain them.
+TEMPLATE_RESERVED = re.compile(r"ownmention|nameslot")
+FLICKR_CONFIRMED = re.compile(
+    r"was confirmed to be licensed under the terms of (?:the )?ownmention(?![a-z0-9])"
+)
+
+
+@dataclass
+class _Unit:
+    kind: Literal["licence", "flickr"]
+    chunks: list[str] = dataclass_field(default_factory=list)
+    names: list[str] = dataclass_field(default_factory=list)
+    attr_texts: list[str] = dataclass_field(default_factory=list)
+    markers: dict[str, list[str]] = dataclass_field(
+        default_factory=lambda: {"short": [], "long": [], "link": [], "flag": []}
+    )
+
+
+def template_css(value: str) -> bool:
+    return TEMPLATE_CSS.fullmatch(value) is not None and TEMPLATE_CSS_DENY.search(value) is None
+
+
+def template_link(value: str, code: str, port: str | None, *, image: bool) -> bool:
+    """An address inside template markup: Wikimedia, Wikipedia, Flickr pages or this image's own
+    Creative Commons deed; images only from the Wikimedia upload hosts."""
+    if TEMPLATE_URL.fullmatch(value) is None:
+        return False
+    if value.startswith("/") and not value.startswith("//"):
+        return not image and TEMPLATE_WIKI_PATH.fullmatch(value) is not None
+    url = "https:" + value if value.startswith("//") else value
+    try:
+        parts = urlsplit(url)
+        port_number = parts.port
+    except ValueError:
+        return False
+    host = parts.hostname
+    if parts.scheme not in {"http", "https"} or host is None or parts.username or port_number:
+        return False
+    if image:
+        return host in TEMPLATE_IMAGE_HOSTS and (
+            not parts.query or UPLOAD_QUERY.fullmatch(parts.query) is not None
+        )
+    if TEMPLATE_PAGE_HOST.fullmatch(host) is None:
+        return False
+    if host == "creativecommons.org":
+        return not parts.query and not parts.fragment and same_licence(code, url, port)
+    return True
+
+
+def strict_name(text: str, code: str, port: str | None) -> bool:
+    """A name or address in a Flickr review: the full admission scan, no template vocabulary."""
+    try:
+        for view in text_views(text):
+            refuse_foreign_claims(view, code, port)
+    except ToolError:
+        return False
+    return True
+
+
+def template_words(text: str, code: str, *, isolate: bool) -> str:
+    """Folded words of a text, single-spaced, with the image's own licence name replaced by
+    the word ownmention."""
+    view = own_mentions(code).sub(" ownmention ", fold(text, isolate_symbols=isolate))
+    # Only plain punctuation may disappear between words; a sign (copyright, trade mark, licence
+    # symbols) or any other symbol stays as a word that no template sentence contains.
+    view = TEMPLATE_UNLISTED_CHARACTER.sub(" unlistedsymbol ", view)
+    return " ".join(re.sub(r"[\W_]+", " ", view).split())
+
+
+def sentence_remainder(text: str, code: str, sentences: re.Pattern[str]) -> list[str]:
+    """What is left of a text after the own licence name and the template sentences are removed,
+    for each folded reading; empty when the text is only template sentences."""
+    return [
+        " ".join(sentences.sub(" ", template_words(text, code, isolate=isolate)).split())
+        for isolate in (False, True)
+    ]
+
+
+class _TemplateAudit(HTMLParser):
+    """Splits a Permission value into licence-template units. Any element, attribute, address,
+    comment or text it cannot account for sets ``reason``."""
+
+    def __init__(self, code: str, port: str | None) -> None:
+        super().__init__(convert_charrefs=True)
+        self.code, self.port = code, port
+        self.units: list[_Unit] = []
+        self.cur: _Unit | None = None
+        self.stack: list[tuple[str, str | None, bool]] = []
+        self.marker_text: list[list[str]] = []
+        self.reason: str | None = None
+
+    def fail(self, reason: str) -> None:
+        if self.reason is None:
+            self.reason = reason
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.reason is not None:
+            return
+        if tag not in TEMPLATE_TAGS:
+            return self.fail(f"unlisted element <{tag}>")
+        values = dict(attrs)
+        if len(values) != len(attrs):
+            return self.fail("repeated attribute")
+        classes = (values.get("class") or "").split()
+        if not self.stack:
+            if "licensetpl" in classes:
+                self.cur = _Unit("licence")
+            elif tag == "table" and values.get("id") == "FlickrReview":
+                self.cur = _Unit("flickr")
+            else:
+                return self.fail("top-level element is not a licence template")
+            self.units.append(self.cur)
+        if self.cur is None or len(self.stack) >= TEMPLATE_DEPTH:
+            return self.fail("nesting")
+        markers = {TEMPLATE_MARKERS[token] for token in classes if token in TEMPLATE_MARKERS}
+        if len(markers) > 1:
+            return self.fail("several identity markers on one element")
+        for name, value in attrs:
+            if value is None or not self.attribute(tag, name, value):
+                return self.fail(f"unlisted attribute {name}")
+        if tag in TEMPLATE_VOID:
+            return
+        marker = next(iter(markers), None)
+        self.stack.append((tag, marker, tag in TEMPLATE_NAME_TAGS))
+        if marker is not None:
+            self.marker_text.append([])
+
+    def attribute(self, tag: str, name: str, value: str) -> bool:
+        assert self.cur is not None
+        if name == "class":
+            return (
+                TEMPLATE_TOKEN.fullmatch(value) is not None
+                and TEMPLATE_CLASS_FOREIGN.search(value) is None
+            )
+        if name == "style":
+            return template_css(value)
+        if name in {"title", "alt"}:
+            self.cur.attr_texts.append(value)
+            return len(value) <= 200
+        if name == "href":
+            # A page address is also read as text: no other licence or restriction in its path.
+            return (
+                tag == "a"
+                and template_link(value, self.code, self.port, image=False)
+                and strict_name(value, self.code, self.port)
+            )
+        if name == "src":
+            return tag == "img" and template_link(value, self.code, self.port, image=True)
+        if name == "srcset":
+            items = [item.strip() for item in value.split(",")]
+            matches = [TEMPLATE_SRCSET_ITEM.fullmatch(item) for item in items]
+            return tag == "img" and all(
+                m is not None and template_link(m.group(1), self.code, self.port, image=True)
+                for m in matches
+            )
+        pattern = TEMPLATE_ATTRIBUTES.get(name)
+        return pattern is not None and pattern.fullmatch(value) is not None
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.reason is not None or tag in TEMPLATE_VOID:
+            return
+        if not self.stack or self.stack[-1][0] != tag or self.cur is None:
+            return self.fail("unbalanced elements")
+        _, marker, _ = self.stack.pop()
+        if marker is not None:
+            self.cur.markers[marker].append(" ".join(" ".join(self.marker_text.pop()).split()))
+        if not self.stack:
+            self.cur = None
+
+    def handle_data(self, data: str) -> None:
+        if self.reason is not None:
+            return
+        if self.cur is None:
+            if data.strip():
+                self.fail("text outside a licence template")
+        elif self.marker_text:
+            self.marker_text[-1].append(data)
+        elif self.cur.kind == "flickr" and any(frame[2] for frame in self.stack):
+            self.cur.names.append(data)
+            self.cur.chunks.append(" nameslot ")
+        elif any(
+            TEMPLATE_RESERVED.search(fold(data, isolate_symbols=iso)) for iso in (False, True)
+        ):
+            # The audit's own placeholder words cannot be typed into a value to forge a mention.
+            self.fail("reserved word")
+        else:
+            self.cur.chunks.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        self.fail("comment")
+
+    def handle_decl(self, decl: str) -> None:
+        self.fail("declaration")
+
+    def handle_pi(self, data: str) -> None:
+        self.fail("processing instruction")
+
+    def unknown_decl(self, data: str) -> None:
+        self.fail("declaration")
+
+
+def unit_reason(unit: _Unit, code: str, port: str | None) -> str | None:
+    """Why one template unit is not verified as this image's own licence, or None."""
+    markers = unit.markers
+    if any(flag not in {"true", "false"} for flag in markers["flag"]):
+        return "requirement marker is not true or false"
+    flickr = unit.kind == "flickr"
+    for text in unit.attr_texts:
+        if flickr:
+            if not strict_name(text, code, port):
+                return f"attribute text {text[:80]}"
+        elif any(sentence_remainder(text, code, ICON_TEXTS)):
+            return f"attribute text {text[:80]}"
+    text = " ".join(unit.chunks)
+    if flickr:
+        if any(not strict_name(name, code, port) for name in unit.names):
+            return "name or address names another licence"
+        views = sentence_remainder(text, code, FLICKR_SENTENCES)
+        if not all(
+            FLICKR_CONFIRMED.search(template_words(text, code, isolate=isolate))
+            for isolate in (False, True)
+        ):
+            return "no passed review of this licence"
+    else:
+        if not (markers["short"] or markers["long"] or markers["link"]):
+            return "no identity marker"
+        for name in (*markers["short"], *markers["long"]):
+            if not names_licence(code, port, name):
+                return f"marker names another licence: {name[:80]}"
+        for link in markers["link"]:
+            if not same_licence(code, link, port):
+                return f"marker links another licence: {link[:80]}"
+        views = sentence_remainder(text, code, LICENCE_SENTENCES)
+    for left in views:
+        if left:
+            return f"text outside the template sentences: {left[:200]}"
+    return None
+
+
+def template_verdict(value: str, code: str, port: str | None) -> str | None:
+    """None when a Permission value is only licence-template markup that names exactly this
+    image's licence (or a passed Flickr review of it); else the first reason it is not."""
+    if len(value) > TEMPLATE_BYTES:
+        return "oversize"
+    audit = _TemplateAudit(code, port)
+    try:
+        audit.feed(value)
+        audit.close()
+    except AssertionError:
+        return "unparseable markup"
+    if audit.reason is None and audit.stack:
+        audit.fail("unclosed element")
+    if audit.reason is not None:
+        return audit.reason
+    if not audit.units:
+        return "no licence template"
+    for unit in audit.units:
+        if (reason := unit_reason(unit, code, port)) is not None:
+            return reason
+    return None
+
+
+def looks_like_template(value: str) -> bool:
+    lowered = value.lower()
+    return "licensetpl" in lowered or "flickrreview" in lowered
+
+
+def permission_refusal(value: str, code: str, port: str | None) -> tuple[str, str] | None:
+    """None for a licence pointer, a VRT confirmation or a verified licence template (R-209);
+    else the decision site and the excerpt of the refusal."""
+    if permission_is_boilerplate(value, code, port):
+        return None
+    if looks_like_template(value):
+        reason = template_verdict(value, code, port)
+        return None if reason is None else ("permission_template", reason)
+    return "permission", value
+
+
 def commons_rights_detail(ext: dict[str, Any]) -> Rights:
     """PM readiness policy: independently reconcile the singular rights claims."""
     if not isinstance(ext, dict):
@@ -1247,18 +1699,16 @@ def commons_rights_detail(ext: dict[str, Any]) -> Rights:
             field="DeletionReason",
             context=value("DeletionReason"),
         )
-    if (
-        "Permission" in ext
-        and value("Permission") != ""
-        and not permission_is_boilerplate(value("Permission"), code, port)
-    ):
-        raise RefusalError(
-            "unverified_rights_restriction",
-            "permission",
-            value("Permission"),
-            field="Permission",
-            context=value("Permission"),
-        )
+    if "Permission" in ext and value("Permission") != "":
+        refused = permission_refusal(value("Permission"), code, port)
+        if refused is not None:
+            raise RefusalError(
+                "unverified_rights_restriction",
+                *refused,
+                field="Permission",
+                context=value("Permission"),
+                limit=PERMISSION_EVIDENCE,
+            )
     for key in ext:
         if (
             re.search(r"licen[cs]e|rights|copyright|permission|restriction|attribution", key, re.I)
@@ -1543,7 +1993,7 @@ def openverse_candidate(record: dict[str, Any], config: CollectorConfig) -> Cand
     rights = openverse_rights_detail(record)
     license_code, deed = rights.code, rights.deed
     if license_code not in config.accepted_licenses:
-        raise ToolError("license_not_configured")
+        raise not_configured(license_code, "license")
     # Openverse has no official rendition at a chosen size: its thumbnail endpoint renders a
     # fixed thumbnail (full_size is its only size parameter, openverse
     # media_serializers.MediaThumbnailRequestSerializer, main, read 2026-10-09) from an
@@ -1996,6 +2446,16 @@ def cached_assets(
 RIGHTS_EVIDENCE_KEYS = ("license", "license_version", "license_url", "source", "mature")
 
 
+def validation_detail(error: ValidationError) -> str:
+    """The first failing rule of a pydantic error: the wrapped ToolError reason, else the
+    failing field and error type (never the input value)."""
+    first = error.errors(include_input=False, include_url=False)[0]
+    inner = first.get("ctx", {}).get("error")
+    if isinstance(inner, ToolError):
+        return str(inner)[:EVIDENCE_TEXT]
+    return (".".join(str(part) for part in first["loc"]) + ":" + first["type"])[:EVIDENCE_TEXT]
+
+
 def rejection_evidence(prompt_id: str, api: str, raw: Any, error: BaseException) -> dict[str, Any]:
     """What decided a rejection: API, identity, decision site and the bounded raw rights fields."""
     entry: dict[str, Any] = {
@@ -2007,19 +2467,22 @@ def rejection_evidence(prompt_id: str, api: str, raw: Any, error: BaseException)
         "field": error.field if isinstance(error, RefusalError) else None,
         "context": (error.context or None) if isinstance(error, RefusalError) else None,
     }
+    if isinstance(error, ValidationError):
+        # A validator's ToolError reaches here wrapped; name the rule or the failing field.
+        entry["detail"] = validation_detail(error)
     if not isinstance(raw, dict):
         return entry
 
-    def scalar(value: Any) -> Any:
+    def scalar(value: Any, limit: int = EVIDENCE_TEXT) -> Any:
         if isinstance(value, str):
-            return value[:EVIDENCE_TEXT]
+            return value[:limit]
         return value if isinstance(value, bool | int | float) or value is None else None
 
-    def bounded(value: Any) -> Any:
+    def bounded(value: Any, limit: int = EVIDENCE_TEXT) -> Any:
         # A list-valued field (Restrictions) is kept as a bounded list of bounded scalars.
         if isinstance(value, list):
-            return [scalar(item) for item in value[:EVIDENCE_CATEGORIES]]
-        return scalar(value)
+            return [scalar(item, limit) for item in value[:EVIDENCE_CATEGORIES]]
+        return scalar(value, limit)
 
     if api == "wikimedia":
         info = raw.get("imageinfo")
@@ -2029,7 +2492,10 @@ def rejection_evidence(prompt_id: str, api: str, raw: Any, error: BaseException)
             for key in sorted(ext):
                 if key in RIGHTS_FIELDS and key != "Attribution":
                     cell = ext[key]
-                    rights[key] = bounded(cell.get("value") if isinstance(cell, dict) else cell)
+                    rights[key] = bounded(
+                        cell.get("value") if isinstance(cell, dict) else cell,
+                        PERMISSION_EVIDENCE if key == "Permission" else EVIDENCE_TEXT,
+                    )
         categories = raw.get("categories")
         entry.update(
             title=bounded(raw.get("title")),
@@ -2273,12 +2739,16 @@ def collect(
                                         else openverse_candidate(raw, config)
                                     )
                                     if metadata_only:
+                                        # Another query or page may return the same file again:
+                                        # it is listed and counted once per concept (a download
+                                        # run reuses the stored manifest the same way).
                                         admitted.setdefault(candidate.download_url, candidate)
-                                        counted.add(candidate.download_url)
+                                        if candidate.download_url not in counted:
+                                            counted.add(candidate.download_url)
+                                            concept.setdefault("admitted", []).append(
+                                                candidate.download_url
+                                            )
                                         count = len(counted)
-                                        concept.setdefault("admitted", []).append(
-                                            candidate.download_url
-                                        )
                                         continue
                                     existing = next(
                                         (
@@ -2429,8 +2899,14 @@ def collect(
                     if count >= config.per_concept_limit and not concept.get("source_stops")
                     else "incomplete",
                 )
-            except (ToolError, KeyError, IndexError, TypeError, ValueError, OSError):
-                concept.update(count=count, status="failed")
+            except (ToolError, KeyError, IndexError, TypeError, ValueError, OSError) as error:
+                # The reason of a failed concept is kept (a fixed category or the exception
+                # type, never its message), so a report can say why a source gave up.
+                concept.update(
+                    count=count,
+                    status="failed",
+                    failure=str(error) if isinstance(error, ToolError) else type(error).__name__,
+                )
         report["total_images"] = held()
         report["status"] = (
             "complete"

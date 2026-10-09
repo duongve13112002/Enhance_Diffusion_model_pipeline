@@ -14,7 +14,18 @@ collector:
   max_api_bytes: 4194304
   rendition_long_side: 1536  # User value (decision 219): long side requested from the source API.
   rendition_max_long_side: 1920  # Commons may round a request up to a pregenerated size.
-  accepted_licenses: [CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0]
+  # User decision 226 (2026-10-09): CC0 and CC BY / CC BY-SA 2.0, 2.5, 3.0 and 4.0 (and the
+  # jurisdiction ports of 2.0-3.0 of a listed licence). Public domain and NC/ND stay excluded.
+  accepted_licenses:
+    - CC0-1.0
+    - CC-BY-2.0
+    - CC-BY-2.5
+    - CC-BY-3.0
+    - CC-BY-4.0
+    - CC-BY-SA-2.0
+    - CC-BY-SA-2.5
+    - CC-BY-SA-3.0
+    - CC-BY-SA-4.0
   request_timeout: 30.0
   retries: 3
   backoff_seconds: 1.0
