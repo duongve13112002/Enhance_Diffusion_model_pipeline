@@ -70,6 +70,12 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 - **Prevention:** only `-X faulthandler`/`enable()`; reject positive `faulthandler_timeout` at startup, bound waits locally, record/close the owned process tree. Patch the consumer in `__name__`, verify collected node names, and keep interrupted output out of acceptance counts.
 - **Evidence:** [residuals round](R3_INTEGRATION_TASK.md#residuals-round-a1-2026-10-09), real startup-refusal and cancellation regressions.
 
+### 2026-10-09: sparse allowlist properties and fixture lifecycle
+- Symptom: three of ten mutants survived a compound randomized allowlist property; the durable integration test initially guessed a tuple helper's interface and skipped the submitted-to-queued transition.
+- Root cause: random inputs rarely satisfied all other conjuncts, and test-helper setup was insufficiently inspected.
+- Prevention: vary each authorization conjunct while fixing the others true; inspect helper ownership/interfaces and the full state-transition sequence before integration setup. Enter owned fixture cleanup immediately.
+- Evidence: [R3 semantic task](R3_SEMANTIC_DEFAULT_TASK.md); three focused survivors rerun after strengthening, all ten killed; durable integration passed with explicit cleanup.
+
 ### 2026-10-09: classify pytest assertion output before counting mutants
 
 - **Symptom:** the mutation harness marked a killed reservation mutant as unclassified.

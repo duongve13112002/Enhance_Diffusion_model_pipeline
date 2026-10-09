@@ -171,6 +171,7 @@ class CorrectionJobState(StrEnum):
     CANDIDATE_RUNNING = "candidate_running"
     AWAITING_CANDIDATE_REVIEW = "awaiting_candidate_review"
     COMPLETED = "completed"
+    COMPLETED_UNVERIFIED = "completed_unverified"
     NEEDS_REVIEW = "needs_review"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -180,6 +181,7 @@ class CorrectionJobState(StrEnum):
     def is_terminal(self) -> bool:
         return self in {
             CorrectionJobState.COMPLETED,
+            CorrectionJobState.COMPLETED_UNVERIFIED,
             CorrectionJobState.NEEDS_REVIEW,
             CorrectionJobState.FAILED,
             CorrectionJobState.CANCELLED,
@@ -300,6 +302,9 @@ class DurableCorrectionJob:
     created_at: datetime
     updated_at: datetime
     deadline_at: datetime
+    effective_preservation_mode: Literal["semantic", "pixel_exact"] | None = None
+    preservation_mode_source: Literal["request", "deployment_default"] | None = None
+    candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = None
 
     @property
     def deadline_expired(self) -> bool:
@@ -473,6 +478,7 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = 
         {
             CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
             CorrectionJobState.COMPLETED,
+            CorrectionJobState.COMPLETED_UNVERIFIED,
             CorrectionJobState.CANDIDATE_QUEUED,
             CorrectionJobState.CANCELLED,
             CorrectionJobState.NEEDS_REVIEW,
@@ -496,7 +502,8 @@ class CorrectionJobStore:
     """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
 
     # Protocol-bound: quiescent migration fences binaries without B-bracket handoff.
-    _SCHEMA_VERSION = 8
+    _SCHEMA_VERSION = 9
+    _PRE_POLICY_SCHEMA_VERSION = 8
     _PRE_HANDOFF_SCHEMA_VERSION = 7
     _PRE_PLACEMENT_SCHEMA_VERSION = 6
     _PRE_TOKEN_SCHEMA_VERSION = 5
@@ -599,6 +606,9 @@ class CorrectionJobStore:
         request_sha256: str,
         deadline_at: datetime,
         reviewed_parent: tuple[str, str, CorrectionArtifactKind, str] | None = None,
+        effective_preservation_mode: str | None = None,
+        preservation_mode_source: str | None = None,
+        candidate_review_mode: str | None = None,
     ) -> tuple[DurableCorrectionJob, bool]:
         """Create a job or return the exact prior idempotent submission."""
 
@@ -606,6 +616,13 @@ class CorrectionJobStore:
         _validate_identifier(actor_id, "actor_id")
         _validate_identifier(idempotency_key, "idempotency_key")
         _validate_sha256(request_sha256, "request_sha256")
+        if (effective_preservation_mode, preservation_mode_source) != (None, None) and (
+            effective_preservation_mode not in ("semantic", "pixel_exact")
+            or preservation_mode_source not in ("request", "deployment_default")
+        ):
+            raise ValueError("effective preservation mode/source is invalid")
+        if candidate_review_mode not in (None, "automatic", "always_review", "policy_selectable"):
+            raise ValueError("candidate review mode is invalid")
         deadline = _validate_time(deadline_at, "deadline_at")
         self._require_transaction_capacity(2)
         key_sha256 = hashlib.sha256(idempotency_key.encode()).hexdigest()
@@ -666,7 +683,14 @@ class CorrectionJobStore:
                     raise CorrectionJobConflictError(
                         "idempotency key was used for another correction request"
                     )
-                return self._load_job(connection, job_id), False
+                existing = self._load_job(connection, job_id)
+                if (
+                    existing.effective_preservation_mode,
+                    existing.preservation_mode_source,
+                    existing.candidate_review_mode,
+                ) != (effective_preservation_mode, preservation_mode_source, candidate_review_mode):
+                    raise CorrectionJobConflictError("idempotent preservation choice changed")
+                return existing, False
             if connection.execute(
                 "SELECT 1 FROM correction_jobs WHERE job_id = ?", (job_id,)
             ).fetchone():
@@ -676,6 +700,9 @@ class CorrectionJobStore:
                 actor_id=actor_id,
                 request_sha256=request_sha256,
                 state=CorrectionJobState.SUBMITTED,
+                effective_preservation_mode=effective_preservation_mode,
+                preservation_mode_source=preservation_mode_source,
+                candidate_review_mode=candidate_review_mode,
                 reason_code=None,
                 candidate_index=0,
                 cancel_requested=False,
@@ -688,8 +715,9 @@ class CorrectionJobStore:
                 INSERT INTO correction_jobs
                     (job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code,
                      candidate_index, cancel_requested, version, etag, created_at,
-                     updated_at, deadline_at)
-                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)
+                     updated_at, deadline_at, effective_preservation_mode,
+                     preservation_mode_source, candidate_review_mode)
+                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -701,6 +729,9 @@ class CorrectionJobStore:
                     now.isoformat(),
                     now.isoformat(),
                     deadline.isoformat(),
+                    effective_preservation_mode,
+                    preservation_mode_source,
+                    candidate_review_mode,
                 ),
             )
             self._insert_event(
@@ -912,6 +943,9 @@ class CorrectionJobStore:
                 job_id=publication.child_job_id,
                 actor_id=publication.parent_actor_id,
                 request_sha256=publication.child_request_sha256,
+                effective_preservation_mode=parent.effective_preservation_mode,
+                preservation_mode_source=parent.preservation_mode_source,
+                candidate_review_mode=parent.candidate_review_mode,
                 state=CorrectionJobState.SUBMITTED,
                 reason_code=None,
                 candidate_index=0,
@@ -924,8 +958,9 @@ class CorrectionJobStore:
                 "INSERT INTO correction_jobs "
                 "(job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code, "
                 "candidate_index, cancel_requested, version, etag, created_at, "
-                "updated_at, deadline_at) "
-                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)",
+                "updated_at, deadline_at, effective_preservation_mode, "
+                "preservation_mode_source, candidate_review_mode) "
+                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     publication.child_job_id,
                     publication.parent_actor_id,
@@ -936,6 +971,9 @@ class CorrectionJobStore:
                     now.isoformat(),
                     now.isoformat(),
                     deadline.isoformat(),
+                    parent.effective_preservation_mode,
+                    parent.preservation_mode_source,
+                    parent.candidate_review_mode,
                 ),
             )
             connection.execute(
@@ -1091,7 +1129,7 @@ class CorrectionJobStore:
         publication: PlacementPublicationRecord,
         decision: PlacementDecisionRecord,
     ) -> None:
-        """R3 invariant I3: a durable COMPLETED needs the decision-bound proof.
+        """R3 invariant I3: either durable completion state needs the decision-bound proof.
 
         The exact SOURCE attestation the accept decision binds and the child lineage are
         re-resolved read-only through this transaction's own connection (no nested
@@ -1178,7 +1216,7 @@ class CorrectionJobStore:
             CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
         }:
             raise CorrectionJobConflictError("placement dispatch is spent; fallback is forbidden")
-        if to_state is CorrectionJobState.COMPLETED:
+        if to_state in {CorrectionJobState.COMPLETED, CorrectionJobState.COMPLETED_UNVERIFIED}:
             self._require_completion_proof(connection, publication, decision)
             return
         if to_state is not CorrectionJobState.CANDIDATE_RUNNING:
@@ -1234,9 +1272,10 @@ class CorrectionJobStore:
             current = self._load_job(connection, job_id)
             if current.etag != expected_etag:
                 raise CorrectionJobConflictError("correction job ETag is stale")
-            if to_state is CorrectionJobState.COMPLETED and self._auto_reference_purge_marked(
-                connection, job_id
-            ):
+            if to_state in {
+                CorrectionJobState.COMPLETED,
+                CorrectionJobState.COMPLETED_UNVERIFIED,
+            } and self._auto_reference_purge_marked(connection, job_id):
                 # Acceptance and revocation serialize in the same write transaction.
                 to_state = CorrectionJobState.FAILED
                 reason_code = "auto_reference_authority_revoked"
@@ -1253,6 +1292,9 @@ class CorrectionJobStore:
                 job_id=job_id,
                 actor_id=current.actor_id,
                 request_sha256=current.request_sha256,
+                effective_preservation_mode=current.effective_preservation_mode,
+                preservation_mode_source=current.preservation_mode_source,
+                candidate_review_mode=current.candidate_review_mode,
                 state=to_state,
                 reason_code=reason_code,
                 candidate_index=next_index,
@@ -1328,6 +1370,9 @@ class CorrectionJobStore:
                 job_id=job_id,
                 actor_id=current.actor_id,
                 request_sha256=current.request_sha256,
+                effective_preservation_mode=current.effective_preservation_mode,
+                preservation_mode_source=current.preservation_mode_source,
+                candidate_review_mode=current.candidate_review_mode,
                 state=current.state,
                 reason_code=current.reason_code,
                 candidate_index=current.candidate_index,
@@ -2023,6 +2068,9 @@ class CorrectionJobStore:
                 job_id=job_id,
                 actor_id=current.actor_id,
                 request_sha256=current.request_sha256,
+                effective_preservation_mode=current.effective_preservation_mode,
+                preservation_mode_source=current.preservation_mode_source,
+                candidate_review_mode=current.candidate_review_mode,
                 state=state,
                 reason_code=reason,
                 candidate_index=current.candidate_index,
@@ -3422,6 +3470,7 @@ class CorrectionJobStore:
             self._PRE_TOKEN_SCHEMA_VERSION,
             self._PRE_PLACEMENT_SCHEMA_VERSION,
             self._PRE_HANDOFF_SCHEMA_VERSION,
+            self._PRE_POLICY_SCHEMA_VERSION,
             self._SCHEMA_VERSION,
         )
         if len(versions) != 1 or type(versions[0]) is not int or versions[0] not in known:
@@ -3429,6 +3478,7 @@ class CorrectionJobStore:
         if versions[0] in (
             self._PRE_PLACEMENT_SCHEMA_VERSION,
             self._PRE_HANDOFF_SCHEMA_VERSION,
+            self._PRE_POLICY_SCHEMA_VERSION,
             self._SCHEMA_VERSION,
         ):
             token_table = connection.execute(
@@ -3467,7 +3517,10 @@ class CorrectionJobStore:
                     etag TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    deadline_at TEXT NOT NULL
+                    deadline_at TEXT NOT NULL,
+                    effective_preservation_mode TEXT,
+                    preservation_mode_source TEXT,
+                    candidate_review_mode TEXT
                 );
                 CREATE TABLE IF NOT EXISTS correction_events (
                     sequence_number INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3653,6 +3706,17 @@ class CorrectionJobStore:
                     connection.execute(
                         "ALTER TABLE correction_store_meta ADD COLUMN commit_generation INTEGER"
                     )
+                job_columns = {
+                    str(row[1]) for row in connection.execute("PRAGMA table_info(correction_jobs)")
+                }
+                # Legacy jobs remain null; never fabricate historical policy provenance.
+                for column in (
+                    "effective_preservation_mode",
+                    "preservation_mode_source",
+                    "candidate_review_mode",
+                ):
+                    if column not in job_columns:
+                        connection.execute(f"ALTER TABLE correction_jobs ADD COLUMN {column} TEXT")
                 rows = connection.execute(
                     "SELECT schema_version, store_instance_id, commit_generation "
                     "FROM correction_store_meta"
@@ -3712,6 +3776,7 @@ class CorrectionJobStore:
                     in (
                         self._PRE_PLACEMENT_SCHEMA_VERSION,
                         self._PRE_HANDOFF_SCHEMA_VERSION,
+                        self._PRE_POLICY_SCHEMA_VERSION,
                         self._SCHEMA_VERSION,
                     )
                     and isinstance(rows[0][1], str)
@@ -3729,6 +3794,7 @@ class CorrectionJobStore:
                     if rows[0][0] in (
                         self._PRE_PLACEMENT_SCHEMA_VERSION,
                         self._PRE_HANDOFF_SCHEMA_VERSION,
+                        self._PRE_POLICY_SCHEMA_VERSION,
                     ):
                         connection.execute(
                             "UPDATE correction_store_meta SET schema_version = ?",
@@ -3779,7 +3845,8 @@ class CorrectionJobStore:
         row = connection.execute(
             """
             SELECT job_id, actor_id, request_sha256, state, reason_code, candidate_index,
-                   cancel_requested, version, etag, created_at, updated_at, deadline_at
+                   cancel_requested, version, etag, created_at, updated_at, deadline_at,
+                   effective_preservation_mode, preservation_mode_source, candidate_review_mode
             FROM correction_jobs WHERE job_id = ?
             """,
             (job_id,),
@@ -3938,6 +4005,15 @@ def dispatch_auto_reference_use[**P, T](
 
 
 def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
+    mode = None if row[12] is None else str(row[12])
+    source = None if row[13] is None else str(row[13])
+    review_mode = None if row[14] is None else str(row[14])
+    if review_mode not in (None, "automatic", "always_review", "policy_selectable"):
+        raise CorrectionJobIntegrityError("stored candidate review mode is invalid")
+    if (mode, source) != (None, None) and (
+        mode not in ("semantic", "pixel_exact") or source not in ("request", "deployment_default")
+    ):
+        raise CorrectionJobIntegrityError("stored preservation mode/source is invalid")
     return DurableCorrectionJob(
         job_id=str(row[0]),
         actor_id=str(row[1]),
@@ -3951,6 +4027,11 @@ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
         created_at=datetime.fromisoformat(str(row[9])),
         updated_at=datetime.fromisoformat(str(row[10])),
         deadline_at=datetime.fromisoformat(str(row[11])),
+        effective_preservation_mode=cast(Literal["semantic", "pixel_exact"] | None, mode),
+        preservation_mode_source=cast(Literal["request", "deployment_default"] | None, source),
+        candidate_review_mode=cast(
+            Literal["automatic", "always_review", "policy_selectable"] | None, review_mode
+        ),
     )
 
 
@@ -4121,9 +4202,25 @@ def _job_etag(
     version: int,
     updated_at: datetime,
     deadline_at: datetime,
+    effective_preservation_mode: str | None = None,
+    preservation_mode_source: str | None = None,
+    candidate_review_mode: str | None = None,
 ) -> str:
     payload = json.dumps(
         {
+            **(
+                {
+                    "effective_preservation_mode": effective_preservation_mode,
+                    "preservation_mode_source": preservation_mode_source,
+                }
+                if effective_preservation_mode is not None
+                else {}
+            ),
+            **(
+                {"candidate_review_mode": candidate_review_mode}
+                if candidate_review_mode is not None
+                else {}
+            ),
             "cancel_requested": cancel_requested,
             "candidate_index": candidate_index,
             "deadline_at": deadline_at.isoformat(),

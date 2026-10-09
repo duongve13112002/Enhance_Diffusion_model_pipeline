@@ -613,6 +613,7 @@ correction:
     vllm-omni-flux2-klein-9b:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0

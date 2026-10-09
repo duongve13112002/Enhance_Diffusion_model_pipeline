@@ -1461,6 +1461,7 @@ _STATE_OUTCOMES: Mapping[str, Outcome] = {
     "awaiting_plan_review": Outcome.PLAN_READY,
     "awaiting_candidate_review": Outcome.CANDIDATE_PENDING_REVIEW,
     "needs_review": Outcome.REVIEW,
+    "completed_unverified": Outcome.REVIEW,
     "cancelled": Outcome.CANCELLED,
     "timed_out": Outcome.TIMED_OUT,
 }
@@ -1475,7 +1476,9 @@ _REASON_OUTCOMES: Mapping[tuple[str, str], Outcome] = {
     ("failed", "job_deadline_exceeded"): Outcome.TIMED_OUT,
     ("failed", "candidate_deadline_exceeded"): Outcome.TIMED_OUT,
 }
-TERMINAL_STATES = frozenset({"completed", "needs_review", "failed", "cancelled", "timed_out"})
+TERMINAL_STATES = frozenset(
+    {"completed", "completed_unverified", "needs_review", "failed", "cancelled", "timed_out"}
+)
 PLANNING_STABLE_STATES = TERMINAL_STATES | {"awaiting_plan_review"}
 CANDIDATE_STABLE_STATES = TERMINAL_STATES | {"awaiting_candidate_review"}
 

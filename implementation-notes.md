@@ -1,4 +1,12 @@
-# Implementation Notes and Decision Log
+# Implementation Notes
+
+## R3-SEMANTIC-DEFAULT a1 (2026-10-09)
+
+Implemented decisions 187/195/198b with the spec PM corrections and the PM scope answer: reusable M6 region approval only, no automatic plan admission or independence changes. Typed GLOBAL kind/operation represent GL/scene-wide scope; local/unresolved/cyclic dependency chains count as scope bindings; global-only dependencies are allowed. See [source findings and integration contract](docs/note/R3-semantic-default.md) and [audit/checks](tasks/R3_SEMANTIC_DEFAULT_TASK.md). Historical gate/replay bytes preserved through explicit test policies/provider identity. No live/release qualification claimed. G-03/R-058/R-027 follow-up implements decision 153b: complete per-pair object counts, protected identity and layout are required for global automatic pass; missing evidence completes unverified. The same note owns the contract, research limitations and AUTO-MODE integration.
+
+- 153b continuation (2026-10-09): completed timer-free structural-gate validation; fixed the missing global_edits.py import-closure binding in all five top-level evidence scopes. Evidence, audit, mutations, limits and superseded checks live in [the task handoff](tasks/R3_SEMANTIC_DEFAULT_TASK.md#153b-continuation-completion). Historical evidence and verifier-independence policy remain unchanged.
+
+## Decision Log
 
 ## 2026-10-09 R3-PREC A2 bounded follow-up
 

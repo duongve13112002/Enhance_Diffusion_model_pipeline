@@ -132,6 +132,7 @@ class PipelineStatus(StrEnum):
     TIMED_OUT = "timed_out"
     NOT_COMPLETED = "not_completed"
     PASSED_AUTOMATED_CHECKS = "passed_automated_checks"
+    COMPLETED_UNVERIFIED = "completed_unverified"
 
 
 class PipelineStage(StrEnum):
@@ -310,6 +311,15 @@ class CorrectionPipelineResult(PipelineModel):
     replay_key: PipelineReplayKey
     replay_disposition: ReplayDisposition
     preservation_strategy: PreservationStrategyName
+    effective_preservation_mode: Literal["semantic", "pixel_exact"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    preservation_mode_source: Literal["request", "deployment_default"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
         default=(), max_length=1, exclude_if=lambda value: not value
@@ -333,6 +343,12 @@ class CorrectionPipelineResult(PipelineModel):
     auto_references: AutoReferenceRecord | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @model_validator(mode="after")
+    def preservation_provenance_is_paired(self) -> Self:
+        if (self.effective_preservation_mode is None) != (self.preservation_mode_source is None):
+            raise ValueError("effective preservation mode and source must be paired")
+        return self
 
     @field_validator("reason_codes")
     @classmethod
@@ -1198,6 +1214,7 @@ class CorrectionPipeline:
                     preservation_goals=work.preservation_goals,
                     preservation_mode=work.requested_preservation_mode,
                     exact_pixel_evidence=exact_evidence,
+                    require_global_structure=_is_global_edit(request),
                     technical_report=technical,
                     visual_report=visual,
                 )
@@ -1736,6 +1753,7 @@ def _map_final_status(status: FinalResultStatus) -> PipelineStatus:
     return {
         FinalResultStatus.PASSED_AUTOMATED_CHECKS: PipelineStatus.PASSED_AUTOMATED_CHECKS,
         FinalResultStatus.NEEDS_REVIEW: PipelineStatus.NEEDS_REVIEW,
+        FinalResultStatus.COMPLETED_UNVERIFIED: PipelineStatus.COMPLETED_UNVERIFIED,
         FinalResultStatus.NOT_COMPLETED: PipelineStatus.NOT_COMPLETED,
         FinalResultStatus.UNSUPPORTED: PipelineStatus.UNSUPPORTED,
         FinalResultStatus.FAILED: PipelineStatus.FAILED,

@@ -222,6 +222,7 @@ IMPLEMENTATION_FILES = (
     # R2 P4a (D3): the package identity every managed report records.
     "editor_package_identity.py",
     "editor_smoke.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "images_edit_served_evidence.py",
@@ -299,6 +300,7 @@ IMPLEMENTATION_FILES = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",

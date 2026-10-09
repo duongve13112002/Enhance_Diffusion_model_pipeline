@@ -1,0 +1,21 @@
+{
+  "fixtures_sha256_unchanged": {
+    "tests\\fixtures\\reviewed-authorization-v2-a3-pin.json": "10786a3ccf7e8231a3bf0d10de1b9210351abbae8f4413a16a95aacb21cff97b",
+    "tests\\fixtures\\reviewed-authorization-v2-qwen-local.json": "0869b231a95d47ada932ca18eb7fff3a5b07f181ec85dfb384d9248dfabddcf0"
+  },
+  "historical_test_sha256_unchanged": "4d75cb4135c3b37af7f72d29b543056e0d302cf540f58c03513b7828ce080e98",
+  "golden_file_sha256_unchanged": "132969b05efda3fadbdfbdb07922f207cb205c0303e248208ee913e3f3e5e304",
+  "old_manifest_rows": 209,
+  "new_manifest_rows": 210,
+  "all_old_rows_unchanged_and_order_preserved": true,
+  "added_row": {
+    "file": "candidate_coordinator.py",
+    "function": "_requires_global_structure",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(record.payload_artifact_id), object_pairs_hook=unique, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored authorization artifact read stays behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and the unique object-pairs hook rejects duplicate keys before plan inspection."
+  }
+}

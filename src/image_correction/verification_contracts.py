@@ -12,6 +12,7 @@ from pydantic import (
     Field,
     SkipValidation,
     StrictBool,
+    StrictInt,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -123,6 +124,52 @@ class VerificationRecommendation(StrEnum):
     REJECT = "reject"
 
 
+class StructuralObjectCount(VerificationModel):
+    """One source/candidate object identity or category compared without merging counts."""
+
+    object_id: RegistryId
+    description: BoundedEvidence
+    source_count: StrictInt = Field(ge=0)
+    candidate_count: StrictInt = Field(ge=0)
+
+    @field_validator("description")
+    @classmethod
+    def require_description(cls, value: str) -> str:
+        return _require_nonblank(value)
+
+    @model_validator(mode="after")
+    def require_observed_object(self) -> Self:
+        if self.source_count == 0 and self.candidate_count == 0:
+            raise ValueError("an inventory row must describe an object in at least one image")
+        return self
+
+
+class StructuralComparison(VerificationModel):
+    """Explicit pairwise scene comparison; completeness is a verifier observation."""
+
+    schema_version: Literal["global-structure-v1"]
+    source_inventory_complete: StrictBool
+    candidate_inventory_complete: StrictBool
+    objects: Annotated[tuple[StructuralObjectCount, ...], Field(max_length=MAX_VERIFICATION_ITEMS)]
+    protected_identity: PreservationStatus
+    layout: PreservationStatus
+    inventory_evidence: BoundedEvidence
+    identity_evidence: BoundedEvidence
+    layout_evidence: BoundedEvidence
+
+    @field_validator("inventory_evidence", "identity_evidence", "layout_evidence")
+    @classmethod
+    def require_comparison_evidence(cls, value: str) -> str:
+        return _require_nonblank(value)
+
+    @model_validator(mode="after")
+    def unique_objects(self) -> Self:
+        ids = [item.object_id for item in self.objects]
+        if len(ids) != len(set(ids)):
+            raise ValueError("structural inventory object IDs must be unique")
+        return self
+
+
 class VerificationValidationContext(VerificationModel):
     """Application-owned registries used to validate untrusted verifier JSON."""
 
@@ -160,6 +207,9 @@ class VerificationPayload(VerificationModel):
         tuple[BoundedUncertainty, ...], Field(max_length=MAX_VERIFICATION_ITEMS)
     ]
     recommendation: VerificationRecommendation
+    structural_comparison: StructuralComparison | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("uncertainties")
     @classmethod
@@ -296,7 +346,9 @@ class VerificationProvenance(VerificationModel):
     verifier_runtime_revision: RegistryId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V01", "OBSERVATION_VERIFY_V02"]
+    prompt_revision: Literal[
+        "V06", "OBSERVATION_VERIFY_V01", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"
+    ]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest
     candidate_sha256: Sha256Digest

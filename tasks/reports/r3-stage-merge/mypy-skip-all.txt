@@ -1,0 +1,4 @@
+tests\unit\test_auto_reference_off_golden.py:66: error: Untyped decorator makes function "test_off_mode_profile_digests_include_explicit_verifier_trust" untyped  [untyped-decorator]
+tests\unit\test_auto_reference_off_golden.py:83: error: Untyped decorator makes function "test_off_mode_gate_bytes_equal_the_base_bytes" untyped  [untyped-decorator]
+pyproject.toml: note: unused section(s): module = ['defusedxml.*', 'transformers', 'yaml']
+Found 2 errors in 1 file (checked 1 source file)

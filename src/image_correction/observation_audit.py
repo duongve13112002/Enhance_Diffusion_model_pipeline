@@ -42,6 +42,7 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.contracts import CorrectionPolicy
+from image_correction.global_edits import global_requirement_allowed, global_scope_targets
 from image_correction.immutables import deep_freeze
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
@@ -237,11 +238,18 @@ def edit_schema(
     if not violated_indices:
         raise ObservationAuditError("edit planning requires violated requirements")
     scopes: list[str] = ["existing_object", "add_missing_object", "needs_human", "already_ok"]
-    if policy.allow_global_edit:
-        scopes.insert(0, "whole_image")
     properties: dict[str, Any] = {}
     for index in violated_indices:
         requirement = ledger.requirements[index]
+        allowed_scopes = list(scopes)
+        if global_requirement_allowed(
+            requirement.kind.value,
+            global_scope_targets(requirement.id, ledger.requirements),
+            "global",
+            request_permission=policy.allow_global_edit,
+            deployment_permission=True,
+        ):
+            allowed_scopes.insert(0, "whole_image")
         properties[_key(index)] = {
             "type": "object",
             "additionalProperties": False,
@@ -257,7 +265,7 @@ def edit_schema(
                     "minLength": 1,
                     "maxLength": MAX_INSTRUCTION_CHARACTERS,
                 },
-                "scope": {"type": "string", "enum": scopes},
+                "scope": {"type": "string", "enum": allowed_scopes},
                 "target": {
                     "type": "string",
                     "minLength": 1,
@@ -440,6 +448,15 @@ def parse_edit_proposals(
             if operation not in _LOCAL_OPERATIONS:
                 raise ObservationAuditError("existing-object operation is unsupported")
         elif scope == "whole_image":
+            requirement = ledger.requirements[index]
+            if item["operation"] != "none" or not global_requirement_allowed(
+                requirement.kind.value,
+                global_scope_targets(requirement.id, ledger.requirements),
+                "global",
+                request_permission=policy.allow_global_edit,
+                deployment_permission=True,
+            ):
+                raise ObservationAuditError("global_edit_not_permitted")
             operation = EditOperationKind.GLOBAL
         proposals[index] = EditProposal(
             scope=scope,

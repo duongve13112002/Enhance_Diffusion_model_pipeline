@@ -1,0 +1,35 @@
+{
+  "argv": [
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/unit/test_auto_reference_off_golden.py",
+    "-n",
+    "0",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/src",
+    "-o",
+    "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-merge/pytest-cache",
+    "--basetemp",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-merge/pytest-golden"
+  ],
+  "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage",
+  "environment": {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/src",
+    "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-merge/temp",
+    "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-merge/temp",
+    "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-merge/hypothesis"
+  },
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage\\src\\image_correction\\__init__.py",
+  "pid": 65496,
+  "exit_code": 0,
+  "descendants_remaining": 0,
+  "seconds": 3.11
+}

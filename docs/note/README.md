@@ -8,6 +8,8 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 N065: [DINO service](N065-dino-service.md) — standalone API, owned settings/diagnostics, pinned artifacts, configurable precision, bounded admission and drain lifecycle. Usage: R3 DINO service. Verification: bounded follow-up CPU/source checks, evidence-scope isolation; PM acceptance pending; GPU/evaluation not_run.
 
+- [R3 semantic default](R3-semantic-default.md): explicit preservation/permission profiles, GL allowlist, M6 AUTO-MODE contract, bound R8 raw-global acceptance and G-03 structural auto-pass/unverified evidence. Used by correction configuration, planning/support and candidate gates. Windows CPU/source gates, configuration, properties, mutants and hash closures validated; independent/live qualification pending.
+
 - [R2 plural support preview](R2-plural-support-preview.md): pre-debit SAM evidence, v3 exact approvals, envelope geometry, configuration and operator usage. Used by decision 142, correction registry/support and WP8. Accepted and merged 2026-10-05 (`70fee65`) after attempt-2 delta re-reviews (Opus 5.5 PASS, Sol 6.1 READY); live support preview ran on 26 rows in `wp8-final-d` and `wp8-final-e`. Quality and performance gates not established.
 
 - [WP12-B2f definitions-only exemptions: retired](WP12-B2f-definitions-allowlist.md): supersedes the failed AST allowlist after three bypass families; records full entry-root closure equality, historical withdrawn modules, copied-manifest mutation proof and unchanged 13-report GPU handoff. Used by scope tests and B2f review; CPU results in Attempt 4, no live requalification.
@@ -84,7 +86,7 @@ N065: [DINO service](N065-dino-service.md) — standalone API, owned settings/di
 | N072 | [Qwen21 Images Generations](N072-qwen21-images-generations.md) | Source-grounded text-only protocol and independent qualification. | Shared Qwen listener, generation client, operator smoke. | Pinned-source inspection and CPU fix-round regressions; GPU/external/quality not_run. |
 
 
-| N070 | [Claude provider implementation](N070-claude-provider-implementation.md) | Cloud planner/verifier, selected-driver ledger, canonical identity and configured trust. | Setup, driver policy, unsupported audit boundary and bounded smoke. | Fix-round and integration-residual CPU/source evidence; live qualification and independent acceptance pending. |
+| N070 | [Claude provider implementation](N070-claude-provider-implementation.md) | Cloud planner/verifier, bounded selected-driver ledger, canonical identity and configured trust. | Setup, driver policy, unsupported audit boundary, delta review and bounded smoke. | Fix-round and integration-residual CPU/source evidence; live qualification and independent acceptance pending. |
 
 | N065 | [Explicit model precision](N065-explicit-model-precision.md) | Compute/storage identity, owned cuDNN baseline, restoration, overlap topology and bounded safe YAML. | Editor/SAM/embedding startup, configuration parsing and qualification. | A2 accepted CPU/source; integration YAML residual candidate; native integration and GPU pending. |
 

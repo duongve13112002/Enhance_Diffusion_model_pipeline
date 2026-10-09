@@ -1,0 +1,86 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import psutil
+
+ROOT = Path.cwd()
+SCRATCH = ROOT / '.tmp/r3-stage-merge'
+REPORTS = SCRATCH / 'reports'
+PYTHON = 'D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe'
+env = os.environ.copy()
+env.update(PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=(ROOT / 'src').as_posix(), TEMP=(SCRATCH / 'temp').as_posix(), TMP=(SCRATCH / 'temp').as_posix(), HYPOTHESIS_STORAGE_DIRECTORY=(SCRATCH / 'hypothesis').as_posix())
+import image_correction
+assert Path(image_correction.__file__).resolve() == ROOT / 'src/image_correction/__init__.py'
+mode = sys.argv[1]
+if mode in {'golden', 'affected', 'environment-recheck'}:
+    if mode == 'golden':
+        nodes = ['tests/unit/test_auto_reference_off_golden.py']
+    elif mode == 'affected':
+        nodes = []
+        for name in ['core', 'affected-focused', 'safety']:
+            argv = json.loads((ROOT / f'tasks/reports/r3-residuals-a1/{name}-command.json').read_text())['argv']
+            nodes += [arg for arg in argv if arg.startswith('tests/') and 'test_auto_reference_off_golden.py' not in arg]
+        # The core modules include the repaired authorization and A3 regressions.
+        nodes += ['tests/unit/test_claude_ledger_smoke.py', 'tests/unit/test_evidence_hash_scopes.py', 'tests/unit/test_semantic_default.py', 'tests/unit/test_semantic_default_a2.py', 'tests/unit/test_global_structure.py']
+        changed = subprocess.check_output(['git', 'diff', '--name-only', '1173d30', 'MERGE_HEAD', '--', 'tests/unit'], text=True).splitlines()
+        nodes += [p for p in changed if Path(p).name.startswith('test_') and 'test_auto_reference_off_golden.py' not in p]
+        nodes = sorted(set(nodes))
+    else:
+        nodes = [line.removeprefix('FAILED ').split(' - ')[0] for line in (REPORTS / 'affected.txt').read_text().splitlines() if line.startswith('FAILED ')]
+        nodes = [node for node in nodes if not node.startswith(('tests/unit/test_json_depth.py::test_closed_capability_inventory', 'tests/unit/test_reviewed_authorizations.py::test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields'))]
+        assert len(nodes) == 141
+        # Remove forbidden SDK overrides only from the child; never inspect/log values.
+        for name in list(env):
+            if name.startswith('ANTHROPIC_'):
+                del env[name]
+    command = [PYTHON, '-s', '-B', '-X', 'faulthandler', '-m', 'pytest', '-q', *nodes, '-n', '0' if mode == 'golden' else '2', '-o', f'pythonpath={env["PYTHONPATH"]}', '-o', f'cache_dir={(SCRATCH / "pytest-cache").as_posix()}', '--basetemp', (SCRATCH / f'pytest-{mode}').as_posix()]
+elif mode == 'format':
+    command = [PYTHON, '-s', '-B', '-m', 'ruff', 'format', '--check', 'tests/unit/test_auto_reference_off_golden.py']
+elif mode == 'ruff':
+    command = [PYTHON, '-s', '-B', '-m', 'ruff', 'check', 'tests/unit/test_auto_reference_off_golden.py', '--no-cache']
+elif mode == 'mypy':
+    env['MYPYPATH'] = os.pathsep.join([(ROOT / 'src').as_posix(), (ROOT / 'tests/unit').as_posix()])
+    command = [PYTHON, '-s', '-B', '-m', 'mypy', 'tests/unit/test_auto_reference_off_golden.py', '--config-file', (SCRATCH / 'mypy.ini').as_posix(), '--cache-dir', (SCRATCH / 'mypy-cache').as_posix()]
+else:
+    raise ValueError(mode)
+receipt = {'argv': command, 'cwd': str(ROOT), 'environment': {k: env[k] for k in ['PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPATH', 'TEMP', 'TMP', 'HYPOTHESIS_STORAGE_DIRECTORY']}, 'origin': image_correction.__file__}
+if mode == 'environment-recheck':
+    receipt['environment_adjustment'] = 'ANTHROPIC_* removed from child without reading or logging values; global environment unchanged'
+start = time.monotonic()
+owned = []
+with (REPORTS / f'{mode}.txt').open('w', encoding='utf-8') as output:
+    proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)
+    receipt['pid'] = proc.pid
+    (REPORTS / f'{mode}-command.json').write_text(json.dumps(receipt, indent=2))
+    try:
+        while proc.poll() is None:
+            try:
+                for child in psutil.Process(proc.pid).children(recursive=True):
+                    if child not in owned:
+                        owned.append(child)
+            except psutil.NoSuchProcess:
+                pass
+            if time.monotonic() - start > (1200 if mode == 'affected' else 300):
+                receipt['timeout'] = True
+                proc.terminate()
+                break
+            time.sleep(0.5)
+        receipt['exit_code'] = proc.wait(timeout=10)
+    finally:
+        for child in reversed(owned):
+            if child.is_running():
+                child.terminate()
+        _, alive = psutil.wait_procs(owned, timeout=5)
+        for child in alive:
+            child.kill()
+        _, alive = psutil.wait_procs(alive, timeout=5)
+        receipt['descendants_remaining'] = len(alive)
+        receipt['seconds'] = round(time.monotonic() - start, 2)
+        (REPORTS / f'{mode}-command.json').write_text(json.dumps(receipt, indent=2) + '\n')
+print((REPORTS / f'{mode}.txt').read_text()[-10000:])
+print(json.dumps({'mode': mode, 'exit_code': receipt['exit_code'], 'descendants_remaining': receipt['descendants_remaining'], 'seconds': receipt['seconds']}))
+sys.exit(receipt['exit_code'])

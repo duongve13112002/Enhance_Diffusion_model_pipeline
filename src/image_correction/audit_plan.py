@@ -684,6 +684,11 @@ class _PlanData(AuditModel):
                 ):
                     raise ValueError("global operations and global regions must be used together")
 
+        from image_correction.global_edits import approved_global_regions
+
+        approved_global_regions(
+            self, request_permission=context.policy.allow_global_edit, deployment_permission=True
+        )
         if set(region_by_id) != referenced_regions:
             raise ValueError("every region proposal must be assigned to an edit")
 

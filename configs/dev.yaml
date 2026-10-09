@@ -1546,9 +1546,11 @@ policy:
   allow_cloud: false
   allow_pose_change: false
   allow_layout_change: false
-  allow_global_edit: false
+  allow_global_edit: true
   placement_approval: review_required
-  preservation_mode: pixel_exact
+  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
+  # Missing structural evidence completes unverified; these invariants have no threshold.
+  preservation_mode: semantic
   require_same_size: true
   reference_asset_paste: false
   generated_region_reinsert: false
@@ -1636,6 +1638,7 @@ correction:
     flux2-klein-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -1644,6 +1647,7 @@ correction:
     sdxl-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -1652,6 +1656,7 @@ correction:
     qwen-image-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0

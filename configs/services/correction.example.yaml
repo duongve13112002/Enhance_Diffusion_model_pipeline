@@ -323,7 +323,7 @@ policy:
   allow_layout_change: false
   allow_global_edit: false
   placement_approval: review_required
-  preservation_mode: pixel_exact
+  preservation_mode: semantic
   require_same_size: true
   reference_asset_paste: false
   generated_region_reinsert: false
@@ -422,6 +422,7 @@ correction:
     editor-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
