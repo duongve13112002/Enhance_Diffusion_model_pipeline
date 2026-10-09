@@ -55,6 +55,17 @@ def evaluate_global_structure(evidence: object) -> StructuralDecision:
             verdict=StructuralVerdict.UNVERIFIED,
             reason_code="global_structure_inventory_incomplete",
         )
+    if not checked.objects:
+        return StructuralDecision(
+            verdict=StructuralVerdict.UNVERIFIED, reason_code="global_structure_inventory_empty"
+        )
+    if checked.protected_identity is PreservationStatus.PASSED and not any(
+        item.source_count > 0 for item in checked.objects
+    ):
+        return StructuralDecision(
+            verdict=StructuralVerdict.UNVERIFIED,
+            reason_code="global_structure_protected_entities_missing",
+        )
     if any(item.candidate_count < item.source_count for item in checked.objects):
         return StructuralDecision(
             verdict=StructuralVerdict.CHANGED, reason_code="global_structure_object_lost"

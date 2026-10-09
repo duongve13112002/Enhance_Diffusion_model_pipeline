@@ -165,6 +165,9 @@ def test_profile_overrides_propagate_to_selected_route(tmp_path: Path) -> None:
         value.update(outside_support_mode="report", max_outside_support_change_ratio=0.73)
     resolved = _profile(tmp_path, data)
     assert resolved.settings.policy.preservation_mode == "pixel_exact"
+    from image_correction.correction_runtime import correction_settings_from_runtime
+
+    assert correction_settings_from_runtime(resolved).preservation_mode == "pixel_exact"
     assert candidate_settings_from_runtime(resolved).allow_global_edit is False
     for value in technical_profiles_from_runtime(resolved).values():
         assert value.outside_support_mode == "report"
@@ -276,9 +279,22 @@ def test_m6_approval_binds_stored_plan_and_both_permissions() -> None:
 
 
 @pytest.mark.parametrize(
-    "attack", ["none", "deployment", "plan", "source", "raw", "report", "mandatory", "preservation"]
+    "attack",
+    [
+        "none",
+        "deployment",
+        "plan",
+        "source",
+        "raw",
+        "report",
+        "mandatory",
+        "preservation",
+        "semantic",
+    ],
 )
-def test_r8_raw_global_requires_registered_bound_and_complete_evidence(attack: str) -> None:
+def test_r8_raw_global_requires_registered_bound_and_complete_evidence(
+    attack: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import json
     from types import SimpleNamespace
 
@@ -326,6 +342,21 @@ def test_r8_raw_global_requires_registered_bound_and_complete_evidence(attack: s
     store.candidates_for_job = lambda job: (record,)
     if attack == "deployment":
         coordinator._settings = replace(coordinator._settings, allow_global_edit=False)
+    elif attack == "semantic":
+        from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
+
+        changed = replace(
+            _authorization,
+            support_request=replace(
+                _authorization.support_request,
+                policy=_authorization.support_request.policy.model_copy(
+                    update={"preservation_mode": "pixel_exact"}
+                ),
+            ),
+        )
+        monkeypatch.setattr(
+            ReviewedExecutionRegistry, "for_job_route", lambda self, job, service: changed
+        )
     elif attack in {"plan", "source"}:
         key = "plan_sha256" if attack == "plan" else "source_sha256"
         result = result.model_copy(
@@ -487,6 +518,11 @@ async def test_r8_automatic_global_completes_through_durable_registry(
     native: bool,
     structure: str,
     expected: str,
+    review_mode: str = "automatic",
+    production_eligible: bool = True,
+    evaluation_only: bool = False,
+    technical_review: bool = False,
+    base_review: bool = False,
 ) -> None:
     from test_candidate_coordinator import route, settings
     from test_composite_pipeline import _compose, _strategy
@@ -558,6 +594,48 @@ async def test_r8_automatic_global_completes_through_durable_registry(
                 **{"protected_identity" if structure == "identity" else "layout": "failed"}
             )
         result = binding.runner(binding.work)
+        if technical_review or base_review:
+            from image_correction.correction_pipeline import _map_final_status
+            from image_correction.result_gate import (
+                CandidateExecutionStatus,
+                ResultGateInput,
+                apply_result_gate,
+            )
+            from image_correction.technical_verifier import TechnicalOutcome
+
+            technical = result.technical_report
+            visual_report = result.visual_report
+            assert technical is not None and visual_report is not None
+            if technical_review:
+                technical = technical.model_copy(update={"outcome": TechnicalOutcome.NEEDS_REVIEW})
+            if base_review:
+                visual_report = visual_report.model_copy(
+                    update={
+                        "payload": visual_report.payload.model_copy(
+                            update={"uncertainties": ("Synthetic unresolved detail",)}
+                        )
+                    }
+                )
+            decision = apply_result_gate(
+                ResultGateInput(
+                    execution_status=CandidateExecutionStatus.READY,
+                    requirements=binding.work.requirements,
+                    preservation_goals=binding.work.preservation_goals,
+                    preservation_mode="semantic",
+                    require_global_structure=True,
+                    technical_report=technical,
+                    visual_report=visual_report,
+                )
+            )
+            result = result.model_copy(
+                update={
+                    "technical_report": technical,
+                    "visual_report": visual_report,
+                    "final_decision": decision,
+                    "status": _map_final_status(decision.status),
+                    "reason_codes": decision.reason_codes,
+                }
+            )
         if structure == "forged":
             assert result.final_decision is not None
             result = result.model_copy(
@@ -575,22 +653,25 @@ async def test_r8_automatic_global_completes_through_durable_registry(
             route("sdxl", lambda context: result, lambda: None),
             capability_id=result.replay_key.capability_id,
             preservation_strategy=strategy.name,
+            production_eligible=production_eligible,
+            evaluation_only=evaluation_only,
         )
         coordinator = CandidateCoordinator(
             store=store,
             routes=(active_route,),
             settings=replace(
-                settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC), allow_global_edit=True
+                settings("sdxl", review_mode=CandidateReviewMode(review_mode)),
+                allow_global_edit=True,
             ),
         )
         terminal = await coordinator.run_until_pause("job-1", expected_etag=job.etag)
         assert terminal.state.value == expected
-        if structure == "unchanged":
+        if structure == "unchanged" and expected == "completed":
             assert terminal.reason_code == "candidate_accepted_automatically"
         elif structure == "forged":
             assert terminal.reason_code == "global_structure_evidence_unbound"
         elif expected == "completed_unverified":
-            assert terminal.reason_code.startswith("global_structure_")
+            assert terminal.reason_code in result.reason_codes
         records = store.candidates_for_job("job-1")
         assert len(records) == 1
         saved = json.loads(store.read_artifact(records[0].result_artifact_id))
@@ -602,9 +683,11 @@ async def test_r8_automatic_global_completes_through_durable_registry(
                 "unchanged"
                 if structure == "unchanged"
                 else "unverified"
-                if expected == "completed_unverified"
+                if structure in {"missing", "incomplete"}
                 else "changed"
             )
+            assert saved["reason_codes"] == list(result.reason_codes)
+            assert saved["final_decision"]["reason_codes"] == list(result.reason_codes)
             assert record["comparison"] == (
                 None if visual.structure is None else visual.structure.model_dump(mode="json")
             )

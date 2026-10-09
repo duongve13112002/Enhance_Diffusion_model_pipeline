@@ -140,18 +140,24 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
     )
     values = decision.model_dump()
     values["structural_verification"] = record
-    if technical.outcome is TechnicalOutcome.PASSED and decision.status in {
-        FinalResultStatus.PASSED_AUTOMATED_CHECKS,
-        FinalResultStatus.NEEDS_REVIEW,
-    }:
-        if verdict.verdict is StructuralVerdict.CHANGED:
-            values.update(
-                status=FinalResultStatus.NOT_COMPLETED, reason_codes=(verdict.reason_code,)
-            )
-        elif verdict.verdict is not StructuralVerdict.UNCHANGED:
-            values.update(
-                status=FinalResultStatus.COMPLETED_UNVERIFIED, reason_codes=(verdict.reason_code,)
-            )
+    if (
+        decision.status
+        in {
+            FinalResultStatus.PASSED_AUTOMATED_CHECKS,
+            FinalResultStatus.NEEDS_REVIEW,
+        }
+        and verdict.verdict is not StructuralVerdict.UNCHANGED
+    ):
+        # Mode-free: the coordinator owns automatic conversion after durable replay.
+        values.update(
+            status=(
+                FinalResultStatus.NOT_COMPLETED
+                if verdict.verdict is StructuralVerdict.CHANGED
+                and technical.outcome is TechnicalOutcome.PASSED
+                else FinalResultStatus.NEEDS_REVIEW
+            ),
+            reason_codes=tuple(dict.fromkeys((*decision.reason_codes, verdict.reason_code))),
+        )
     return FinalResultDecision.model_validate(values)
 
 

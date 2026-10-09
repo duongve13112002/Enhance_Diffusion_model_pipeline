@@ -311,6 +311,15 @@ class CorrectionPipelineResult(PipelineModel):
     replay_key: PipelineReplayKey
     replay_disposition: ReplayDisposition
     preservation_strategy: PreservationStrategyName
+    effective_preservation_mode: Literal["semantic", "pixel_exact"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    preservation_mode_source: Literal["request", "deployment_default"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
         default=(), max_length=1, exclude_if=lambda value: not value
@@ -334,6 +343,12 @@ class CorrectionPipelineResult(PipelineModel):
     auto_references: AutoReferenceRecord | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @model_validator(mode="after")
+    def preservation_provenance_is_paired(self) -> Self:
+        if (self.effective_preservation_mode is None) != (self.preservation_mode_source is None):
+            raise ValueError("effective preservation mode and source must be paired")
+        return self
 
     @field_validator("reason_codes")
     @classmethod

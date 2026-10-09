@@ -78,7 +78,9 @@ from image_correction.editor_contracts import (
 )
 from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
 from image_correction.verification_contracts import (
+    PreservationStatus,
     StructuralComparison,
+    StructuralObjectCount,
     VerificationPayload,
     VerificationProvenance,
     VerificationReport,
@@ -274,11 +276,18 @@ def _compose(
             schema_version="global-structure-v1",
             source_inventory_complete=True,
             candidate_inventory_complete=True,
-            objects=(),
-            protected_identity="passed",
-            layout="passed",
-            inventory_evidence="Synthetic blank scene contains no objects in either image.",
-            identity_evidence="No protected entities in this synthetic scene.",
+            objects=(
+                StructuralObjectCount(
+                    object_id="scene-plane",
+                    description="Synthetic scene plane",
+                    source_count=1,
+                    candidate_count=1,
+                ),
+            ),
+            protected_identity=PreservationStatus.PASSED,
+            layout=PreservationStatus.PASSED,
+            inventory_evidence="Synthetic fixture observes one scene plane in each image.",
+            identity_evidence="The synthetic plane identity is unchanged.",
             layout_evidence="Synthetic scene layout is unchanged.",
         )
     route = CorrectionEditorRoute(

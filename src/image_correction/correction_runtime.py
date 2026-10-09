@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from image_correction.auto_reference_artifacts import store_replies
 from image_correction.candidate_coordinator import (
@@ -114,6 +115,7 @@ class CorrectionRuntimeSettings:
     allow_pose_change: bool
     allow_layout_change: bool
     allow_global_edit: bool
+    preservation_mode: Literal["semantic", "pixel_exact"]
     allow_approved_placement: bool
     require_same_size: bool
     config_sha256: str
@@ -172,6 +174,8 @@ class CorrectionRuntimeSettings:
         ):
             if type(value) is not bool:
                 raise TypeError(f"{label} must be a boolean")
+        if self.preservation_mode not in ("semantic", "pixel_exact"):
+            raise ValueError("correction preservation mode is invalid")
         if not self.save_artifacts:
             raise ValueError("durable correction runtime requires artifact retention")
         if (
@@ -309,6 +313,12 @@ class DurableCorrectionRuntime:
                 if schema_version == "0.6"
                 else CorrectionRequest.model_validate(raw_request)
             )
+            job = self._store.get_job(job_id)
+            if job is None or (
+                job.effective_preservation_mode is not None
+                and request.policy.preservation_mode != job.effective_preservation_mode
+            ):
+                raise ValueError("stored request preservation differs from durable admission")
             bundle_record = by_kind.get(CorrectionArtifactKind.REFERENCE_BUNDLE)
             bundle = (
                 None
@@ -374,6 +384,19 @@ class DurableCorrectionRuntime:
             raise CorrectionRuntimeError("placement children require the reviewed fork path")
         if type(source_bytes) is not bytes or not source_bytes:
             raise ValueError("correction source image must be immutable non-empty bytes")
+        mode_source = (
+            "request"
+            if "preservation_mode" in request.policy.model_fields_set
+            else "deployment_default"
+        )
+        if mode_source == "deployment_default":
+            request = request.model_copy(
+                update={
+                    "policy": request.policy.model_copy(
+                        update={"preservation_mode": self._settings.preservation_mode}
+                    )
+                }
+            )
         self._validate_request_policy(request)
         request_bytes = request.model_dump_json().encode("utf-8")
         bundle_bytes = (
@@ -406,6 +429,9 @@ class DurableCorrectionRuntime:
             request_sha256=request_sha256,
             deadline_at=deadline_at,
             reviewed_parent=reviewed_parent,
+            effective_preservation_mode=request.policy.preservation_mode,
+            preservation_mode_source=mode_source,
+            candidate_review_mode=self._candidates.review_mode.value,
         )
         self._store.add_artifact(
             job.job_id,
@@ -1655,6 +1681,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         allow_pose_change=resolved.settings.policy.allow_pose_change,
         allow_layout_change=resolved.settings.policy.allow_layout_change,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
+        preservation_mode=resolved.settings.policy.preservation_mode,
         allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
         require_same_size=resolved.settings.policy.require_same_size,
         config_sha256=hashlib.sha256(

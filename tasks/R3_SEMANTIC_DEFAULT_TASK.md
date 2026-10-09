@@ -323,3 +323,168 @@ Cleanup and final scoped Git checks are appended after report verification. Setu
 Removed continuation-owned basetemps, source copies, caches and one-use writer scripts: 218,376,609 bytes reclaimed, no reparse path followed. Retained only the cited small reports, command arrays and replay/cleanup scripts; details in .tmp/semantic-default-continuation/cleanup.json. Earlier small a1 reports stay as superseded history. All owned tool sessions/test commands completed; no server or detached process was started.
 
 Final scoped Git inventory: branch r3-semantic-default-20261009, HEAD e82c1b25a43022d557a5a71fb08fb564682053d1; unstaged continuation delta only, no commit/push. Four evidence-manifest files, test_global_structure.py, owning note/index, implementation-notes.md and the task handoff changed. Configuration profiles, historical runs, PM-owned files, AGENTS.md/CLAUDE.md and gate BASE pins are unchanged by this continuation. Final static/diff checks: .tmp/semantic-default-continuation/final-static.txt.
+
+
+## a2
+
+### Task brief / Configuration impact
+
+- Role: implementer; user-assigned Sol/high, high-risk authorization/evidence. No delegation or skill applied.
+- Objective: F1-F6 and D1 class fixes, durable regressions, complete audit, copied mutants and scoped static checks.
+- Current status: BLOCKED before runtime edits under F4's explicit stop-on-undetermined-cell instruction.
+- Already done: read both a1 reviews, handoff, task template and lessons digest; inspected admission, pause order, structural overrides and terminal consumers.
+- Configuration impact: project policy.preservation_mode into runtime settings; resolve omitted requests from deployment and honor either explicit request value (208); record effective mode/source in job/result. Profiles/digest pins unchanged. No new setting selected. No runtime edit made.
+- Constraints: supplied brief/footer; no Git writes, PM-owned edits, credential inspection, installs, provider/network/model/GPU calls, full suite or faulthandler timers.
+
+### Research evidence
+
+Raw reads at HEAD fd49458acf2c48ae9e2942502197452d9fcc6f70; a1 reviewed commit 34f51eb. Source-verified evidence only. Source paths below are under src/image_correction/.
+
+| Question | Source / finding |
+|---|---|
+| Policy projection | correction_runtime.py:1509-1535,1651-1659: execution budgets and cloud/pose/layout/global/placement/same-size project and bound admission; preservation does not. contracts.py:75-105: paste/reinsertion fixed false; partial-result/reference-count not in this projection. |
+| Omission/binding | contracts.py:83; correction_runtime.py:356-438; config.py:6866-6874: source semantic default serializes before storage; loader already requires profile key. Resolve omission before durable binding. |
+| Pauses | candidate_coordinator.py:699-721,756-775,1010-1030: unverified terminal precedes relation and durable ADD/placement-child final-count pauses. |
+| Durable global authority | candidate_coordinator.py:1032-1059,1153-1265: stored plan, registry, semantic policy, route eligibility and fresh gate replay bind acceptance. Unreadable-plan verdict is fail-closed. |
+| Vacuity/reasons | structural_verification.py:53-81; result_gate.py:143-155,202-317: empty rows reach unchanged; overrides drop reasons; unchanged retains base review while missing structure completes when technical passed. |
+| Decision 202 | .tmp/pm-input/DECISIONS_INDEX-main.md ends at 200. .tmp/pm-input/REQUIREMENTS.md:84,148,151 records R-072 'the job never waits for a reviewer', R-160/202a 'unverifiable results return completed_unverified, never passed', and future automatic ADD handling. Current brief explicitly preserves 148. |
+| Missing mode context | result_gate.py:48-65,110-155; candidate_coordinator.py:699-701,1251-1265: gate has no review mode; coordinator applies mode later and replays same gate. |
+| Terminal allowlists | correction_jobs.py:171-190,473-489,1184,1241-1248: terminal/edge/revocation include new state, placement proof omits it. wp8_contracts.py:1460-1480 omits terminal/outcome; wp8_live.py:1305,2272 consume those. candidate_coordinator.py:1625 and correction_pipeline.py:1741 include result status. |
+| Other COMPLETED sites | correction_jobs.py:441,488; correction_runtime.py:1152; candidate_coordinator.py:784,917: no-op/human/transition paths require specific sweep. orchestration, editor, scheduler, sprint4 evaluation and call-ledger states are separate protocols. |
+| Reviewer mutants | .tmp/review-claude/mutants.json and run_mutants.py:25-41: three a1 survivors delete semantic binding, unreadable-plan refusal and production/evaluation eligibility. No a2 replay. |
+
+### F4 table / required decision
+
+B = ordered base reasons; B+S = ordered deduplication with structural reason. Research table only, not approved implementation.
+
+| Base / technical outcome | UNCHANGED | CHANGED | UNVERIFIED | Decision basis |
+|---|---|---|---|---|
+| PASSED / PASSED | PASSED, B | NOT_COMPLETED, B+S | COMPLETED_UNVERIFIED, B+S, subject to durable automatic gates | 153b verified target/structure; 191/202a never pass unverifiable evidence. |
+| NEEDS_REVIEW / PASSED | UNRESOLVED: review or automatic unverified completion, B | NOT_COMPLETED, B+S | UNRESOLVED: review or automatic unverified completion, B+S | 202a describes automatic outcome; gate has no mode. Retaining review only for unchanged violates supplied monotonicity rule. |
+| NEEDS_REVIEW / NEEDS_REVIEW | UNRESOLVED | UNRESOLVED | UNRESOLVED | Current wrapper retains technical review. Brief forbids relaxed verification gates; 202a does not define acceptable unresolved technical evidence here. |
+| NOT_COMPLETED | NOT_COMPLETED, B | NOT_COMPLETED, B | NOT_COMPLETED, B | Preserve known failure under 153b and unchanged verification gates. |
+| FAILED | FAILED, B | FAILED, B | FAILED, B | Preserve execution/schema/provenance/technical failure; 191 and unchanged gates. |
+| UNSUPPORTED | UNSUPPORTED, B | UNSUPPORTED, B | UNSUPPORTED, B | Selected mode cannot relax capability/verification gates (brief). |
+
+Base COMPLETED_UNVERIFIED is unreachable in _apply_result_gate. Non-ready execution has no technical report and bypasses structural wrapper.
+
+Question: with base NEEDS_REVIEW and passed technical checks (mandatory unverifiable, verifier uncertainty, etc.), should unchanged and missing structure both yield COMPLETED_UNVERIFIED only in automatic mode, with mode propagated through pipeline and durable gate replay; or retain NEEDS_REVIEW for both here and defer conversion to R3-AUTO-MODE? Must unresolved technical checks remain nonterminal at this boundary?
+
+### Configuration audit / checks / handoff
+
+No runtime/configuration/test/prompt edits or changed operational literals. All F1-F6/D1 remain.
+
+| Planned behavior | Configuration/validation/profile | Required tests | Class |
+|---|---|---|---|
+| preservation_mode | policy -> runtime admission; required key already validated; dev/H200 unchanged | not_run: omitted and explicit both ways, mode/source record, missing key | configurable |
+| Pause/inventory/reasons/terminal/proof/eligibility | existing policy/internal contracts; F4 context undecided | not_run: real mixed plan, vacuity/property, base reasons/table cells, WP8/proof, three conjuncts | safety-bound predicates; protocol-bound states/reasons |
+
+- Tests, copied baseline, reviewer three/new mutants, Ruff format/check and mypy: not_run; stopped before edits under F4. No format-check output claimed.
+- Full suite/CI/Linux/GPU/H200/provider/model/live structural qualification/prompt measurement: not_run; prohibited or out of scope/PM-owned.
+- Git: r3-semantic-default-20261009, HEAD fd49458acf2c48ae9e2942502197452d9fcc6f70. Initial scoped src/tests/prompts/task status clean. No Git writes/commit/push.
+- Cleanup: no scratch or subprocess/server/test runner started; zero bytes reclaimed, nothing owned running.
+- Current status: BLOCKED, not PASS/READY.
+- What was already done: reviews/source research and configuration impact before runtime edits.
+- What next agent must do: obtain F4 table/mode-context decision, implement every supplied fix, complete audit and targeted checks/copied mutations.
+- What must not be repeated: infer status semantics or expand AUTO-MODE silently; claim a2 fixes/tests; change PM files/history or run broad/timer checks.
+
+### a2 continuation task brief (AGENT_TASK_TEMPLATE)
+- Task name / role: R3-SEMANTIC-DEFAULT a2 / implementer.
+- Difficulty / model / effort: high-risk; user-assigned fresh Sol/high; no subagents or skills.
+- Objective / scope / output: F1-F6 and D1 in admission, durable jobs/results, coordinator, structural gate, WP8 and affected tests; complete audit and handoff.
+- Current status: IMPLEMENTING. Earlier BLOCKED checkpoint is superseded by the PM answer in this brief.
+- Already done / Research required before code: reuse the a2 Research evidence above; PM answered F4. No repeated research or new external API.
+- Acceptance: request override both ways and durable mode/source; all pauses first; non-vacuous structure; ordered complete reasons; approved table cells; terminal/proof consumers; reviewer mutants killed.
+- Constraints / security / must not repeat: supplied brief/footer; no PM files or Git writes, secrets/network/model/GPU/full suite/timers; do not broaden AUTO-MODE.
+- Configuration impact (before edits): required policy.preservation_mode -> CorrectionRuntimeSettings -> admission before binding/storage. Explicit request value retained; omitted uses deployment. Job/result record effective mode/source. Additive nullable durable metadata preserves legacy records without inferred defaults. No profile bytes/digests or other settings change; no model/provider/device/resource/batch/inference/deadline/path/lifecycle change.
+- Plan: resolve/store policy; fix gate/vacuity; move pauses before conversion; terminal consumers; tracked table/conjunct/sibling tests, copied mutants, scoped Ruff/mypy, audit/cleanup.
+
+### Approved F4 table (supersedes the question table)
+B = ordered base reasons; B+S = append structural reason, deduplicate in order. Mode-free gate. Each cell has a tracked parameterized test.
+
+| Base / technical | UNCHANGED | CHANGED | UNVERIFIED | Decision text / basis |
+|---|---|---|---|---|
+| PASSED / PASSED | PASSED, B | NOT_COMPLETED, B+S | NEEDS_REVIEW, B+S | 153b confirmed target and non-vacuous structure; 191/202 never pass unverifiable; PM answer 1. |
+| NEEDS_REVIEW / PASSED | NEEDS_REVIEW, B | NOT_COMPLETED, B+S | NEEDS_REVIEW, B+S | PM answer 1: every unproven combination emits review with all reasons; CHANGED gives not completed. |
+| NEEDS_REVIEW / NEEDS_REVIEW | NEEDS_REVIEW, B | NEEDS_REVIEW, B+S | NEEDS_REVIEW, B+S | PM answer 3: technical review stays nonterminal in both modes, B+S. |
+| NOT_COMPLETED | NOT_COMPLETED, B | NOT_COMPLETED, B | NOT_COMPLETED, B | PM answer 1: keep known rejection/B; unchanged 153b failure gates. |
+| FAILED | FAILED, B | FAILED, B | FAILED, B | PM answer 1: keep failure/B; 191 never promote failed evidence. |
+| UNSUPPORTED | UNSUPPORTED, B | UNSUPPORTED, B | UNSUPPORTED, B | PM answer 1: keep unsupported/B; mode cannot relax capability gates. |
+
+Coordinator: relation/148 pauses run first in BOTH modes. Production-eligible/non-evaluation global NEEDS_REVIEW with technical PASSED and identical durable gate replay -> COMPLETED_UNVERIFIED only in automatic mode, retaining all reasons in the immutable candidate report. Review mode and technical NEEDS_REVIEW stay NEEDS_REVIEW. PM answers 2-3 scope 202a/R-072 'the job never waits for a reviewer' and R-160 'unverifiable results return completed_unverified, never passed'. 202d deferred. Weaker evidence cannot pass or become more final than stronger evidence in the same mode.
+
+### F4 durable-mode projection (before this delta)
+Source detail: a1 applied `_settings.review_mode`; no durable job mode existed (recorded Research evidence: Missing mode context). To implement the PM's explicit durable-mode requirement, schema 9 also records the existing `correction.review.mode` choice at ordinary submission. The coordinator consumes it; nullable legacy records preserve a1's existing configured-mode behavior. This is projection of an existing validated/profiled setting, not a new setting or default. Job ETags/idempotency bind it. Placement children inherit the exact parent policy provenance and mode (their contract preserves exact parent intent); no old record is rebound. Tests cover both disagreement directions between recorded and current mode, invalid mode, ordinary submission and placement inheritance. Configuration impact: this existing mode's immutable projection is added; profile bytes/digests unchanged.
+
+### a2 completion / Configuration audit
+Result: **PASS for implemented CPU/source behavior; READY for fresh independent review.** Full changed-file strict mypy is **FAIL on 154 inherited test diagnostics**, with **zero new diagnostics**, runtime errors or new-test errors against the same-scope HEAD baseline (161 diagnostics). This is a recorded residual, not a clean full-test-typing claim. All F1-F6 and D1 are implemented. No deployment/live qualification claimed.
+
+Research supplement: reuse the a2 raw/source-verified table above. PM F4 answer is the authoritative documented decision for the approved table. Installed Pydantic 2.13.5 `BaseModel.model_fields_set` identifies explicitly supplied fields, and `model_copy(update=...)` adds update keys to that set; raw installed `pydantic/main.py` inspected and the behavior exercised by both wire schemas. SQLite 3.49.1 additive schema migration is exercised by the schema-8 regression. Evidence: `.tmp/semantic-default-a2/library-evidence.txt`; no new library or external API dependency.
+
+| Operational value / behavior | Configuration / validation | Profile / example | Override or refusal test | Literal class |
+|---|---|---|---|---|
+| Effective preservation mode | `policy.preservation_mode` -> `CorrectionRuntimeSettings.preservation_mode` -> submit, before request digest/reference binding; required enum, no runtime default | dev/H200 remain explicit semantic; pixel_exact selectable; profiles unchanged | `test_a2_preservation_admission_controls_execution_and_records_source`: omission + explicit directions, both profile values and schemas; actual pixel gate effect; `test_profile_overrides_propagate_to_selected_route`; existing missing-key/schema tests | configurable |
+| Mode provenance | immutable job columns, request bytes and result/API metadata; paired enums, ETag and idempotency binding; recovery checks the stored policy agrees | derived from the explicit request or existing deployment default, no setting/default added | admission/recovery/idempotence case above; `test_a2_result_records_durable_preservation_choice`; invalid/unpaired provenance and runtime mode refusal cases | protocol-bound |
+| Frozen review mode | existing `correction.review.mode` -> coordinator property -> job at admission; validated enum and ETag/idempotency; consumed from job in candidate run | existing dev/H200 policy_selectable unchanged; legacy null uses unchanged a1 configured behavior | `test_a2_recorded_review_mode_controls_completion` both mismatch directions; invalid recorded mode; admission records configured mode | configurable |
+| Legacy/storage projection | schema 9, accepts/migrates schemas 4-8; new columns nullable without historical inference; no old request, artifact or ETag rewrite; placement child inherits exact parent choices | no profile/storage-path change | `test_a2_schema_eight_migrates_without_rebinding_historical_job`; existing schema/token/unknown-version tests; `test_a2_placement_inherits_exact_parent_choices` | protocol-bound |
+| Existing permission bounds | cloud/pose/layout/global/placement/same-size/budgets unchanged; mode resolution updates only preservation | existing profiles, source global false; required global key unchanged | affected runtime policy-refusal tests and existing global permission tests | safety-bound |
+| Relation / decision-148 pause | both modes, before every new completion branch; all-global raw exception restored for unverified evidence | no new setting or permission | `test_a2_real_stored_mixed_global_add_and_relation_pause_first`: complete validated GL+ADD payload in real store, actual predicates, global-only ordinary control; relation double labelled; M5 killed after strengthening | safety-bound |
+| Non-vacuous structure | empty objects -> inventory_empty; identity passed without any source entity row -> protected_entities_missing; existing completeness/count/identity/layout gates retained | no relaxed gate or tolerance | vacuity tests; updated structural property oracle; independent conjunct/count/invalid-evidence cases | safety-bound |
+| F4 status/reasons | approved mode-free table; B or ordered deduplicated B+S; coordinator converts only production-eligible/non-evaluation global review with technical PASSED after identical durable replay | no automatic-default or technical-review conversion added | every `test_a2_gate_table` cell; every base review reason; `test_a2_coordinator_table_both_modes`; eligibility refusals; existing forged-gate/durable R8 cases | safety-bound predicates; protocol-bound statuses/reason tags |
+| Terminal consumers / proof | WP8 terminal/stable allowlists include completed_unverified and map to REVIEW; both placement completion states require existing bound proof | no new completion permission | WP8 nonpass test; both placement completion proofs, corrupt real lineage read, allowed CANDIDATE_RUNNING transition; M8 killed | safety-bound proof; protocol-bound state map |
+| Fail-closed authority conjuncts | semantic policy, malformed/unreadable stored plan, eligibility before conversion | existing configured global flag/route policy | semantic refusal isolates other conjuncts with labelled registry-read double; five unreadable plan forms; production/evaluation cases; reviewer M1-M3 all killed | safety-bound |
+| D1 registry | V02 local / V03 global applicability | requested registry correction only | active identifiers matched to code; both protocol tests remain green | protocol-bound |
+
+Unchanged inventory: model family/variant/task/format, provider/artifact/endpoint, topology/device/dtype/RAM/VRAM, workers/concurrency/batch, geometry/steps/guidance/strength/seed, retries/deadlines, cache/temp/output deployment directories and service lifecycle. No new setting. Profile bytes and digest pins unchanged: dev old=new `0bbde077bb9f1f9b4322ab2f30a64c3185ee0143510af53586dd615b4ecd93fc`; H200 old=new `49678ab2a1335ca5945ebdb36e6b6f3d7cd000a2d42af7c44d4c657c298fc1c5`. Goldens pass; no historical evidence or BASE pins edited.
+
+Literal inventory: user-selected semantic/pixel_exact/review-mode domains are configurable; omission-source tags, JSON keys, schema 9/prior 8, status/reason names and legacy-null representation are protocol-bound. Exact gate predicates, nonempty/source-positive inventory, count equality, pause ordering, all-global/semantic eligibility and bound proof are safety-bound. Unchanged frozen hashes are artifact-bound; fixtures, dummy reports, counts and mutation substitutions are test-only. No retained defect literal or hidden deployment default. Literal categories in the combined audit row distinguish predicates from serialized labels, not a dual classification of one occurrence.
+
+### Terminal-state sibling sweep
+- `correction_jobs.py`: terminal property and CANDIDATE_RUNNING/revocation sets already included unverified; placement proof now includes both. PLANNING -> COMPLETED is the no-op-specific edge; AWAITING_CANDIDATE_REVIEW -> COMPLETED is the attested human acceptance edge and remains specific.
+- `candidate_coordinator.py`: reviewable result set already included unverified; ordinary automatic/human completion sites remain specific; new conversion is after relation/count pauses and gate replay.
+- `correction_runtime.py`: planning no-op completion remains specific. `correction_pipeline.py`: final-status mapping already includes unverified.
+- `wp8_contracts.py`: terminal/state outcomes fixed; `wp8_live.py` consumes exported stable/terminal sets. WP8 report/evaluation/live outcome comparisons concern accepted/rejected outcomes; unverified maps REVIEW and is never accepted.
+- Orchestration `JobState`, editor results, scheduler, Sprint4 evaluation and call-ledger COMPLETED values are independent protocols, not durable correction-job allowlists. Full named-match inventory: `.tmp/semantic-default-a2/terminal-sweep.txt`.
+
+### Checks / exact commands
+All CPU unit/contract tests, with labelled image/registry/route doubles and real stores where stated. Canonical Python 3.12.10, pip 25.0.1, Pydantic 2.13.5. No installs/network/provider/model/GPU calls. Every pytest serial `-n 0`, direct under the sandbox shared-lock exception; no timer/watchdog/faulthandler_timeout. Worktree and copied import origins asserted; PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1, exact forward-slash src PYTHONPATH/pythonpath; owned TEMP/TMP/basetemps. Exact argv, origin, cwd and exit codes are in `.tmp/semantic-default-a2/commands.jsonl` and the retained check scripts. Each test command uses the absolute canonical interpreter, `-B -X faulthandler -m pytest -q -n 0 -p no:cacheprovider -o pythonpath=<absolute selected src> --basetemp=<owned task/copy path>` plus its recorded selection.
+
+| Check | Result / report under `.tmp/semantic-default-a2/` |
+|---|---|
+| Initial/new regressions | Fixture failures (schema-06 missing prompt evidence, reused helper automatic-only expectation, impossible production+evaluation route, corrupted proposal before proof boundary) diagnosed; corrected inputs/allowed transition. 232 passed + one obsolete sum-reason assertion failed; assertion fixed, focused replacement passed. `initial.txt`, `new-tests.txt`, `coordinator-tests.txt`, `remaining-tests.txt`, `new-final.txt` are exploratory, not complete acceptance runs. |
+| Affected selection before durable-mode extension | 630 passed, 1 skipped; `affected.txt` |
+| Final mode/store/API/runtime/candidate/placement/semantic/composite/golden selection | 620 passed, 1 skipped in 181.93s; `final-mode-affected.txt` |
+| Copied-source baseline | 240 passed in 67.38s; `copied-baseline.txt` |
+| Stronger complete mixed plan + negative-type fixture delta | 20 passed; `stronger-mixed.txt`; copied mixed delta 4 passed, `copied-mixed-final.txt` |
+| Mutants | Reviewer M1 semantic, M2 unreadable plan, M3 route eligibility; new M4 profile default, M5 count pause, M6 vacuity, M7 reason loss, M8 completion proof, M9 frozen mode: **9/9 killed at intended assertions**. `mutants.json` and corresponding named reports. Only M5 replayed after strengthening its tracked plan fixture; killed again, `a2-M5-count-pause-strong.txt`. |
+| Ruff | Final checks pass; exact full format-check output `16 files already formatted`; subsequent corrected deltas: `3 files already formatted`, `1 file already formatted`, `2 files already formatted`. `ruff-format-check.txt`, `ruff-final-format.txt`, `ruff-fixture-format-check.txt`, `ruff-self-review-format-check.txt`; matching final check reports say `All checks passed!`. Initial import-order/SQL line-length findings fixed. |
+| Mypy changed 16 files | Initial 164 diagnostics included new test/fixture typing issues; fixed. Final **154 inherited test diagnostics in four existing test files**, zero new diagnostics or runtime/new-test errors against identical-scope HEAD baseline **161**. `mypy-final-comparable.txt`, `mypy-head-comparable.txt`, `typing-residual.json`; new test separately `Success: no issues found in 1 source file`, `mypy-new-final.txt`. No clean broad-test-mypy claim. |
+| Invalid attribution probes | First four-target baseline and solo-fixture diagnostic comparison changed type visibility, so not acceptance/attribution evidence; replaced by equal sixteen-target/options baseline. No behavioral tests rerun for this correction. |
+
+Do not sum overlapping counts. Static reruns covered actual fixes or invalid baseline attribution, not unchanged acceptance checks. Guarded authoring scripts encountered non-unique anchors in partially applied edits; resumed only unexecuted tails, inspected final diff. Prevention: scope anchors to owning class/function and stop the shell on helper failure; match static baseline target/options exactly. No native crash/hang/access violation was ignored or retried.
+
+### Self-review / not_run / handoff
+| Dimension | Result |
+|---|---|
+| Correctness / authorization / evidence | All requested gates and table cells tracked; mode resolved before durable binding, permission fields retained; pauses first; fresh global decision identical; no automatic technical-review conversion. |
+| Edge / failure / sibling classes | Both schemas/modes/override directions, complete mixed plan vs ordinary global control, empty/candidate-only inventory, malformed/duplicate stored data, eligibility, base reasons and proof states covered. |
+| Configuration / literals | Row-by-row audit above; no ignored/new deployment choice, no profile edits; nullable legacy projection preserves history. |
+| Security / lifecycle / platform | No credential inspection, Git writes or historical changes; no server started; bounded serial CPU commands complete. No lifecycle implementation change. |
+| Tests / documentation | Nine killed mutants; labelled doubles vs real storage; exact format output and inherited typing residual disclosed; requested D1 registry updated. Other acceptance docs deferred to PM. |
+| Release | CPU/source implementation ready for independent review; release/model/quality qualification not established. |
+
+- not_run: full suite/CI (PM freeze/batch owns); Linux execution, GPU/H200, live VLM/editor/provider/cloud/network, structural-verifier quality qualification, image quality/false-pass calibration/performance, prompt-size measurement (unauthorized/out of scope).
+- not_run: fresh independent high-risk reviews (PM dispatch); unrelated/unchanged old mutants and additional probes (no new target/need). Windows directory-link case skipped by host, not inferred.
+- Residual: inherited strict typing in `test_candidate_coordinator`, `test_correction_runtime`, `test_composite_pipeline`, `test_correction_jobs`; 154 diagnostics proven inherited by equal-scope comparison. General AUTO-MODE technical-unresolved conversion, 202d ADD/HTML behavior, default mode and structural qualification remain PM-owned/out of scope.
+- Setup: no dependency/profile change; opening a schema-4..8 store performs the additive schema-9 migration; legacy metadata stays null. Candidate FINAL_REPORT retains the original mode-free gate decision and every reason for replay; durable job receipt carries converted completed_unverified status.
+- **Current status:** REVIEWING / READY for fresh review, not release. Full strict existing-test typing remains FAIL as recorded.
+- **What was already done:** F1-F6/D1, approved table, audit, affected/copy tests, mutations/static checks and self-review.
+- **What the next agent must do:** PM obtains delta reviews, triages the typing residual, updates acceptance docs, coordinates integration and authorized qualification.
+- **What must not be repeated:** research, unrelated broad tests/mutants, historical evidence/pin rebinding, PM-file/Git writes, timer commands, or conversion of technical review/ADD pauses beyond this brief.
+
+Cleanup and final scoped Git/source manifest follow below.
+
+### a2 cleanup / final Git
+Removed agent-owned basetemps, copied source, Hypothesis/mypy scratch caches and one-use authoring scripts without following reparse paths: **448709837 bytes reclaimed**. Only small cited reports, command arrays and replay/check scripts remain under .tmp/semantic-default-a2; details in cleanup.json. Pre-existing project Ruff/Hypothesis cache trees date to 2026-10-08 and are retained as unowned trees. All owned tool/test processes completed; no server or detached process started.
+
+Final branch: r3-semantic-default-20261009; HEAD fd49458acf2c48ae9e2942502197452d9fcc6f70; changes unstaged/uncommitted, no Git writes/commit/push. Final scope: eight runtime modules, eight test/fixture modules, requested prompt registry and this task file. PM files, configuration profiles, historical runs, AGENTS/CLAUDE and BASE pins unchanged. final-static.txt and source-manifest.json bind the final scoped files. Ready for fresh independent review; live/release qualification and inherited test typing remain explicitly limited above.

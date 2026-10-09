@@ -76,7 +76,7 @@ def test_structure_counts_gate_and_bound_record(
     )
     result = structural_gate(evidence)
     assert result.status is status
-    assert result.reason_codes == (reason,)
+    assert result.reason_codes == tuple(dict.fromkeys(("all_automated_checks_passed", reason)))
     record = result.structural_verification
     assert record is not None and record.comparison == evidence
     assert record.candidate_sha256 == result.candidate_retained_sha256
@@ -86,24 +86,30 @@ def test_structure_counts_gate_and_bound_record(
     assert result.model_dump(mode="json")["structural_verification"]["comparison"]
 
 
-def test_missing_evidence_is_completed_unverified() -> None:
+def test_missing_evidence_needs_review_at_mode_free_gate() -> None:
     result = structural_gate(None)
-    assert result.status is FinalResultStatus.COMPLETED_UNVERIFIED
-    assert result.reason_codes == ("global_structure_evidence_missing",)
+    assert result.status is FinalResultStatus.NEEDS_REVIEW
+    assert result.reason_codes == (
+        "all_automated_checks_passed",
+        "global_structure_evidence_missing",
+    )
     assert result.structural_verification is not None
     assert result.structural_verification.verdict is StructuralVerdict.UNVERIFIED
     from test_result_gate import gate
 
     absent = apply_result_gate(gate(None, require_global_structure=True))
-    assert absent.status is FinalResultStatus.COMPLETED_UNVERIFIED
+    assert absent.status is FinalResultStatus.NEEDS_REVIEW
     assert absent.structural_verification is not None
 
 
 @pytest.mark.parametrize("field", ["source_inventory_complete", "candidate_inventory_complete"])
 def test_incomplete_inventory_refuses_pass(field: str) -> None:
     result = structural_gate(comparison(**{field: False}))
-    assert result.status is FinalResultStatus.COMPLETED_UNVERIFIED
-    assert result.reason_codes == ("global_structure_inventory_incomplete",)
+    assert result.status is FinalResultStatus.NEEDS_REVIEW
+    assert result.reason_codes == (
+        "all_automated_checks_passed",
+        "global_structure_inventory_incomplete",
+    )
 
 
 @pytest.mark.parametrize("field", ["protected_identity", "layout"])
@@ -111,11 +117,10 @@ def test_incomplete_inventory_refuses_pass(field: str) -> None:
 def test_identity_and_layout_each_require_affirmative_preservation(field: str, status: str) -> None:
     result = structural_gate(comparison(**{field: status}))
     assert result.status is (
-        FinalResultStatus.NOT_COMPLETED
-        if status == "failed"
-        else FinalResultStatus.COMPLETED_UNVERIFIED
+        FinalResultStatus.NOT_COMPLETED if status == "failed" else FinalResultStatus.NEEDS_REVIEW
     )
     assert result.reason_codes == (
+        "all_automated_checks_passed",
         f"global_structure_{field}_changed"
         if status == "failed"
         else f"global_structure_{field}_unverifiable",
@@ -142,7 +147,7 @@ def test_sum_equal_replacement_cannot_hide_loss_and_addition() -> None:
         )
     )
     assert result.status is FinalResultStatus.NOT_COMPLETED
-    assert result.reason_codes == ("global_structure_object_lost",)
+    assert result.reason_codes == ("all_automated_checks_passed", "global_structure_object_lost")
 
 
 @pytest.mark.parametrize(
@@ -194,7 +199,7 @@ def test_constructed_or_copied_malformed_evidence_cannot_pass() -> None:
     invalid = evidence.model_copy(update={"objects": (row,)})
     assert evaluate_global_structure(invalid).verdict is StructuralVerdict.UNVERIFIED
     assert evaluate_global_structure(evidence.model_dump()).verdict is StructuralVerdict.UNVERIFIED
-    assert structural_gate(invalid).status is FinalResultStatus.COMPLETED_UNVERIFIED
+    assert structural_gate(invalid).status is FinalResultStatus.NEEDS_REVIEW
 
 
 def test_hard_failures_and_configured_trust_are_preserved() -> None:
@@ -202,8 +207,11 @@ def test_hard_failures_and_configured_trust_are_preserved() -> None:
         structural_gate(None, mandatory_status="violated").status is FinalResultStatus.NOT_COMPLETED
     )
     result = structural_gate(comparison(), same_model=True)
-    assert result.status is FinalResultStatus.COMPLETED_UNVERIFIED
-    assert result.reason_codes == ("global_structure_evidence_untrusted_or_misbound",)
+    assert result.status is FinalResultStatus.NEEDS_REVIEW
+    assert result.reason_codes == (
+        "visual_evidence_not_trusted",
+        "global_structure_evidence_untrusted_or_misbound",
+    )
     from test_result_gate import gate, visual_report
 
     report = visual_report()
@@ -251,7 +259,9 @@ def test_structural_decision_allowlist_property(
         protected_identity=identity,
         layout=layout,
     )
-    allowed = source_complete and candidate_complete and all(a == b for a, b in counts)
+    allowed = (
+        bool(counts) and source_complete and candidate_complete and all(a == b for a, b in counts)
+    )
     allowed = (
         allowed and identity is PreservationStatus.PASSED and layout is PreservationStatus.PASSED
     )

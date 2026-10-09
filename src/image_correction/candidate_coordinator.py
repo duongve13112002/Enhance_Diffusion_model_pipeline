@@ -366,6 +366,11 @@ class CandidateCoordinator:
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_routes: dict[str, CandidateRoute] = {}
 
+    @property
+    def review_mode(self) -> CandidateReviewMode:
+        """Validated configured choice to freeze into newly admitted jobs."""
+        return self._settings.review_mode
+
     async def run_until_pause(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:
         """Run safe-to-advance routes until review, terminal state, or ambiguity."""
 
@@ -407,6 +412,11 @@ class CandidateCoordinator:
                 expected_etag=job.etag,
                 reason_code="auto_reference_authority_revoked",
             )
+        review_mode = (
+            CandidateReviewMode(job.candidate_review_mode)
+            if job.candidate_review_mode is not None
+            else self._settings.review_mode
+        )
         routes = self._eligible_routes(job_id)
         prior = self._store.candidates_for_job(job_id)
         if any(item.ordinal >= job.candidate_index for item in prior):
@@ -665,8 +675,16 @@ class CandidateCoordinator:
                     expected_etag=current.etag,
                     reason_code="candidate_job_identity_mismatch",
                 )
+            # The durable admission choice owns result provenance, never the callback.
+            result = result.model_copy(
+                update={
+                    "effective_preservation_mode": current.effective_preservation_mode,
+                    "preservation_mode_source": current.preservation_mode_source,
+                    "candidate_review_mode": current.candidate_review_mode,
+                }
+            )
             composite_automation = (
-                self._settings.review_mode is CandidateReviewMode.AUTOMATIC
+                review_mode is CandidateReviewMode.AUTOMATIC
                 and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
                 and (
                     route.preservation_strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE
@@ -696,31 +714,71 @@ class CandidateCoordinator:
             current = self._store.get_job(job_id)
             if current is None:
                 raise CandidateCoordinatorError("candidate job disappeared")
-            if (
-                self._settings.review_mode is CandidateReviewMode.AUTOMATIC
-                and result.status is PipelineStatus.COMPLETED_UNVERIFIED
-            ):
-                if (
-                    route.production_eligible
-                    and not route.evaluation_only
-                    and self._has_automatic_global_evidence(
-                        route, ordinal, result, allow_unverified=True
-                    )
-                ):
+            # Relation and decision-148 count pauses precede every completion path,
+            # including automatic unverified completion, in both modes.
+            if _is_reviewable(result):
+                if result.relation_envelopes:
                     return self._store.transition(
                         job_id,
-                        CorrectionJobState.COMPLETED_UNVERIFIED,
+                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
                         expected_etag=current.etag,
-                        reason_code=result.reason_codes[0],
+                        reason_code=RELATION_CANDIDATE_REVIEW_REQUIRED,
+                    )
+                if self._requires_final_count(job_id, route.service_id):
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+                        expected_etag=current.etag,
+                        reason_code=PLACEMENT_FINAL_COUNT_REQUIRED,
+                    )
+            if result.status is PipelineStatus.NEEDS_REVIEW and self._requires_global_structure(
+                job_id, route.service_id
+            ):
+                if review_mode is CandidateReviewMode.AUTOMATIC and (
+                    result.technical_report is not None
+                    and result.technical_report.outcome is TechnicalOutcome.PASSED
+                ):
+                    if (
+                        route.production_eligible
+                        and not route.evaluation_only
+                        and self._has_automatic_global_evidence(
+                            route, ordinal, result, allow_unverified=True
+                        )
+                    ):
+                        return self._store.transition(
+                            job_id,
+                            CorrectionJobState.COMPLETED_UNVERIFIED,
+                            expected_etag=current.etag,
+                            reason_code=next(
+                                (
+                                    code
+                                    for code in result.reason_codes
+                                    if code != "all_automated_checks_passed"
+                                ),
+                                result.reason_codes[0],
+                            ),
+                        )
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.NEEDS_REVIEW,
+                        expected_etag=current.etag,
+                        reason_code="global_structure_authorization_unbound",
                     )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.NEEDS_REVIEW,
                     expected_etag=current.etag,
-                    reason_code="global_structure_authorization_unbound",
+                    reason_code=next(
+                        (
+                            code
+                            for code in result.reason_codes
+                            if code != "all_automated_checks_passed"
+                        ),
+                        result.reason_codes[0],
+                    ),
                 )
             if (
-                self._settings.review_mode is CandidateReviewMode.AUTOMATIC
+                review_mode is CandidateReviewMode.AUTOMATIC
                 and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
                 and self._requires_global_structure(job_id, route.service_id)
                 and not self._requires_final_count(job_id, route.service_id)
@@ -754,27 +812,8 @@ class CandidateCoordinator:
                     reason_code=COMPOSITE_EVIDENCE_UNBOUND,
                 )
             if _is_reviewable(result):
-                if result.relation_envelopes:
-                    # A relation candidate is never accepted automatically: its holder
-                    # pose and object footprint need the reviewer's attestations.
-                    return self._store.transition(
-                        job_id,
-                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
-                        expected_etag=current.etag,
-                        reason_code=RELATION_CANDIDATE_REVIEW_REQUIRED,
-                    )
-                # R3 (decision 148): an added object's count is true only after a human
-                # counts the displayed final image, so a candidate of an ADD plan never
-                # completes automatically, composite or not.
-                if self._requires_final_count(job_id, route.service_id):
-                    return self._store.transition(
-                        job_id,
-                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
-                        expected_etag=current.etag,
-                        reason_code=PLACEMENT_FINAL_COUNT_REQUIRED,
-                    )
                 if (
-                    self._settings.review_mode is CandidateReviewMode.AUTOMATIC
+                    review_mode is CandidateReviewMode.AUTOMATIC
                     and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
                     and route.production_eligible
                     and not route.evaluation_only
@@ -1197,10 +1236,7 @@ class CandidateCoordinator:
             )
             if (
                 not ids
-                or (
-                    not allow_unverified
-                    and any(region.kind.value != "global" for region in plan.plan.regions)
-                )
+                or any(region.kind.value != "global" for region in plan.plan.regions)
                 or support.policy.preservation_mode != "semantic"
                 or evidence is None
                 or evidence.approved_global_region_ids != ids
@@ -1228,7 +1264,7 @@ class CandidateCoordinator:
                 )
                 or decision.status
                 is not (
-                    FinalResultStatus.COMPLETED_UNVERIFIED
+                    FinalResultStatus.NEEDS_REVIEW
                     if allow_unverified
                     else FinalResultStatus.PASSED_AUTOMATED_CHECKS
                 )
@@ -1901,6 +1937,11 @@ def _result_summary(
         # positions the text names. SDXL_CLIP_V1 is also recorded; V06 and
         # FLUX_CORRECTION_COMPACT_V1 keep their earlier summary shape.
         summary["editor_prompt"] = prompt_record
+    if result.effective_preservation_mode is not None:
+        summary["effective_preservation_mode"] = result.effective_preservation_mode
+        summary["preservation_mode_source"] = result.preservation_mode_source
+    if result.candidate_review_mode is not None:
+        summary["candidate_review_mode"] = result.candidate_review_mode
     return summary
 
 
