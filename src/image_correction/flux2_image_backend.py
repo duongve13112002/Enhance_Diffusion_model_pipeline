@@ -48,6 +48,11 @@ from .local_editor import (
     _request_seed,
     request_prompt_text,
 )
+from .reference_generation import (
+    ReferenceGenerationRequest,
+    ReferenceGenerationWorkItem,
+    build_generation_result,
+)
 from .references import EDITOR_INPUT_ROLES
 from .resources import (
     TorchPrecisionError,
@@ -128,6 +133,63 @@ class Flux2ImageBackend(Flux2KleinNativeMaskBackend):
         if request.precision != self.config.dtype:
             raise GenerationError("unsupported_precision")
         self._validate_geometry(*request.dimensions)
+
+    def validate_reference_generation(self, request: ReferenceGenerationRequest) -> None:
+        """Admit 1..N ordered references and no source (``canvas=none``)."""
+
+        cap = self.config.reference_generation_max_images
+        if cap < 1:
+            raise GenerationError("reference_generation_disabled", 503)
+        if not 1 <= len(request.references) <= cap:
+            raise GenerationError("reference_limit_exceeded")
+        self.validate_generation(request.text_request())
+        if any(
+            binding.width * binding.height > self.config.source_max_pixels
+            for binding in request.references
+        ):
+            raise GenerationError("reference_pixel_budget_exceeded")
+
+    def reference_generate_batch(
+        self, work_items: Sequence[ReferenceGenerationWorkItem]
+    ) -> tuple[GenerationResult, ...]:
+        """Run one request with its ordered reference list as the pipeline ``image=`` list.
+
+        Klein shares one condition list across the whole call (Diffusers
+        ``pipeline_flux2_klein.py:763-811``), so a second request is refused rather than
+        given another request's references.
+        """
+
+        items = tuple(work_items)
+        if len(items) != 1 or not isinstance(items[0], ReferenceGenerationWorkItem):
+            raise GenerationError("incompatible_batch")
+        item = items[0]
+        request = item.request
+        self.validate_reference_generation(request)
+        if item.deadline_monotonic <= time.monotonic():
+            raise GenerationError("deadline_exceeded", 504)
+        policy = self.generation_settings()
+        if policy.encoding is None:
+            raise GenerationError("generation_encoder_not_configured", 503)
+        references = [_decode_image(payload, "RGB") for payload in item.references]
+        outputs = self._regular_call(
+            prompts=[request.prompt] * request.n,
+            seeds=[request.seed + i for i in range(request.n)],
+            dimensions=request.dimensions,
+            steps=request.num_inference_steps,
+            guidance=request.true_cfg_scale,
+            token_limit=policy.max_prompt_tokens,
+            images=references,
+        )
+        return (
+            build_generation_result(
+                request,
+                outputs,
+                policy=policy,
+                identity=self.generation_identity(),
+                max_output_bytes=self.config.max_output_bytes,
+                effective_seeds=True,
+            ),
+        )
 
     def select_regular(self) -> None:
         if self.loaded and not self._regular:

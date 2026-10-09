@@ -221,6 +221,7 @@ _HTTP_WRONG_ID = "qwen-http-wrong"
 BASE_IMPLEMENTATION_FILES = (
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -249,6 +250,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -274,6 +276,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "images_edit_qualification.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -2567,6 +2570,8 @@ def _base_config_sha256(backend: Qwen21BackendConfig, process: EditorProcessConf
     payload = asdict(backend)
     # Text generation policy is independently qualified; Edit binds only Edit settings.
     payload.pop("generation_settings_json")
+    # The reference-generation limit is its own capability (R3 GEN-WIRE), not Edit policy.
+    payload.pop("reference_generation_max_images")
     payload["project_root"] = "."
     for name in (
         "official_snapshot_path",

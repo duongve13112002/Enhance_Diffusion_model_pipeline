@@ -156,6 +156,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "images_edit_qualification.py",
     "images_edit_served_evidence.py",
     "images_edit_endpoint.py",
@@ -809,6 +810,8 @@ def validate_served_report(
         # Accept legacy full snapshots without letting their generation state bind Edit.
         recorded_listener = dict(recorded_listener)
         recorded_listener.pop("images_generations", None)
+        # R3 GEN-WIRE: the reference-generation listener block is generation state too.
+        recorded_listener.pop("reference_generation", None)
     if test_mode:
         recorded_listener = _without_security_paths(recorded_listener)
         current_listener = _without_security_paths(current_listener)

@@ -1311,6 +1311,8 @@ def _config_sha256(config: Flux2BackendConfig) -> str:
     # Independent operation qualifications cannot invalidate native-mask policy bytes.
     payload.pop("generation_settings_json", None)
     payload.pop("global_edit_settings_json", None)
+    # The reference-generation limit is its own capability (R3 GEN-WIRE), not native-mask policy.
+    payload.pop("reference_generation_max_images", None)
     payload["project_root"] = "."
     for name in ("component_snapshot_path", "transformer_gguf_path", "text_encoder_gguf_path"):
         payload[name] = getattr(config, name).relative_to(config.project_root).as_posix()

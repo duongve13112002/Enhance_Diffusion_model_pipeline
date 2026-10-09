@@ -1707,6 +1707,26 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "reference_generation.py",
+    "function": "parse_reference_requests",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(ReferenceGenerationRequest, json.dumps(row['request'], allow_nan=False), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before validating a worker-frame request; the frame and each image are byte-bounded by the caller."
+  },
+  {
+    "file": "reference_generation.py",
+    "function": "_verify_receipt",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(GenerationResult, json.dumps({**receipt, 'images': [row['b64_json'] for row in decoded['data']]}, allow_nan=False), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before validating the managed receipt; the response body is byte-bounded and strictly decoded first."
+  },
+  {
     "file": "reviewed_authorizations.py",
     "function": "_authorization_index",
     "parser": "loads_bounded",

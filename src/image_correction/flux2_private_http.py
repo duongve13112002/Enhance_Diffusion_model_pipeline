@@ -159,6 +159,7 @@ IMPLEMENTATION_FILES = (
     "images_edit_qualification.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "flux2_private_http.py",
     "cli.py",
     "config.py",

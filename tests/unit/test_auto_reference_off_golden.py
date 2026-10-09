@@ -28,6 +28,10 @@ tasks/R3_AUTO_MODE_TASK.md, integration merge).
 The merge of R3-NATIVE-ONLY (R1 FLUX routes outside_support_mode: report) into the
 integration branch recomputes all nine pins from the merged settings with this procedure
 (attribution: tasks/R3_NATIVE_ONLY_TASK.md, integration merge).
+R3-GEN-WIRE (decision 227c) adds a disabled ``reference_generation`` listener block to every
+FLUX/Qwen managed listener and a disabled client block to the profiles that carry a managed
+or external ``generation`` client; only dev, linux-h200, r1-c06 and r1-private carry them, so
+only those four pins change (attribution: tasks/R3_GEN_WIRE_TASK.md).
 """
 
 from __future__ import annotations
@@ -44,8 +48,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "df66a62900217d7828e1fcaea72fa67ea3227c0f65ddaa1cd09aaada6a859a59",
-    "configs/linux-h200.yaml": "73efcd47a27ae780af67f77f4c56bea68a7ee46e1284222141f543eba785744a",
+    "configs/dev.yaml": "a62b09ff6b6e2676c53aad918d9d8344c22ceb548fd5d63c411a207e0ff5ef96",
+    "configs/linux-h200.yaml": "9274a38aa08e069f18e0da25fb805f21275565492bac1a5f31ba2c5d64203f53",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),
@@ -56,13 +60,13 @@ EXPECTED_PROFILE_DIGESTS = {
         "3a2b114425c00812009775f1689d85e0bbe1f3cbc84efbdfc37d9a37531a41f2"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "9407752a50384f65619a4979099735d017743ca3fa5eca59fc4a4a4cbac7e110"
+        "e35de3304fb040e397c42e5ed9e3bb6acb1e1d40784b70eca4b17d3160651ff5"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
         "7c3bab9432b35c8ee5fa1ffcdb1129049e1889ce6da6b14ac81d7a5a9d793048"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "dafe7133b9f165187045da85ee095861a780cf0140d764dc5cfe6ac2605e9926"
+        "82dc83172d6dda6bad6019683e8ded457bf9ef8299ed4d96ce6ff45889c859c8"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
         "6fd3f7fe958c1a4162c666e96a0059256be167c75323b0d76143ab7a5b3acf66"

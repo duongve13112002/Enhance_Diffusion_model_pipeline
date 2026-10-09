@@ -105,7 +105,9 @@ SERVER_ERROR_CODES = frozenset(
         "qwen_non_finite_prompt",
         "qwen_non_finite_scheduler_step",
         "qwen_non_finite_transformer",
+        "reference_generation_disabled",
         "reference_geometry_exceeded",
+        "reference_limit_exceeded",
         "reference_pixel_budget_exceeded",
         "request_too_large",
         "resource_limited",
@@ -309,7 +311,9 @@ class GenerationWorkItem:
     admitted_monotonic: float | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.request, GenerationRequest) or not math.isfinite(
+        # Exactly the text request: a subclass (the reference-bound request of R3 GEN-WIRE)
+        # carries inputs this text path would drop, so it has its own work item.
+        if type(self.request) is not GenerationRequest or not math.isfinite(
             self.deadline_monotonic
         ):
             raise GenerationError("invalid_generation_work_item")
@@ -682,8 +686,10 @@ def require_generation_evidence(
 def generation_batch_payload(requests: Any, generation: int) -> dict[str, Any]:
     from .editor_worker_protocol import MAX_BATCH_ITEMS, envelope
 
-    if not 1 <= len(requests) <= MAX_BATCH_ITEMS or len({r.request_id for r in requests}) != len(
-        requests
+    if (
+        not 1 <= len(requests) <= MAX_BATCH_ITEMS
+        or len({r.request_id for r in requests}) != len(requests)
+        or any(type(r) is not GenerationRequest for r in requests)
     ):
         raise GenerationError("invalid_generation_batch")
     return envelope(

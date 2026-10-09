@@ -71,6 +71,11 @@ from .qwen21_editor import (
     Qwen21PositionBudget,
     Qwen21ReferenceEditBackend,
 )
+from .reference_generation import (
+    ReferenceGenerationRequest,
+    ReferenceGenerationWorkItem,
+    reference_batch_payload,
+)
 from .resource_envelope import validate_managed_cuda_environment
 from .sam3_process_ownership import (
     ProcessOwnershipError,
@@ -612,7 +617,26 @@ class EditorProcessAdapter:
             raise GenerationError("unsupported_runtime", 503)
         self._admission.validate_generation(request)
 
-    def _request_payload(self, requests: Any, generation: int) -> dict[str, Any]:
+    def reference_generate_batch(
+        self, work_items: Sequence[ReferenceGenerationWorkItem]
+    ) -> tuple[GenerationResult, ...]:
+        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
+            raise GenerationError("unsupported_runtime", 503)
+        results = self._execute_batch(cast(Sequence[EditorWorkItem], work_items))
+        if any(not isinstance(result, GenerationResult) for result in results):
+            raise GenerationError("invalid_output", 502)
+        return cast(tuple[GenerationResult, ...], results)
+
+    def validate_reference_generation(self, request: ReferenceGenerationRequest) -> None:
+        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
+            raise GenerationError("unsupported_runtime", 503)
+        self._admission.validate_reference_generation(request)
+
+    def _request_payload(self, items: Sequence[Any], generation: int) -> dict[str, Any]:
+        # The reference work item is tested first: its request is also a GenerationRequest.
+        if items and isinstance(items[0], ReferenceGenerationWorkItem):
+            return reference_batch_payload(items, generation)
+        requests = tuple(item.request for item in items)
         if requests and isinstance(requests[0], GenerationRequest):
             return generation_batch_payload(requests, generation)
         return batch_payload(requests, generation)
@@ -627,6 +651,10 @@ class EditorProcessAdapter:
         self, payload: dict[str, Any], requests: Sequence[EditRequest]
     ) -> tuple[Any, ...]:
         if requests and isinstance(requests[0], GenerationRequest):
+            if any(isinstance(item, ReferenceGenerationRequest) for item in requests) and (
+                len(requests) != 1
+            ):
+                raise GenerationError("incompatible_batch")
             check_envelope(payload, self._generation, "result", {"generation_results"})
             raw = payload["generation_results"]
             if not isinstance(raw, list) or len(raw) != len(requests):
@@ -725,9 +753,7 @@ class EditorProcessAdapter:
             def exchange() -> None:
                 try:
                     frame = encode_frame(
-                        self._request_payload(
-                            tuple(item.request for item in items), self._generation
-                        ),
+                        self._request_payload(items, self._generation),
                         self.config.max_frame_bytes,
                     )
                     assert process.stdin is not None and process.stdout is not None
@@ -1009,6 +1035,22 @@ class EditorProcessAdapter:
         identities = [item.request.request_id for item in items]
         if len(identities) != len(set(identities)):
             raise EditorWorkerProtocolError("editor worker request identities are duplicated")
+        if any(isinstance(item, ReferenceGenerationWorkItem) for item in items):
+            # Pipeline conditioning is shared across a batch: exactly one reference request.
+            if len(items) != 1 or not isinstance(items[0], ReferenceGenerationWorkItem):
+                raise GenerationError("incompatible_batch")
+            reference_item = items[0]
+            if reference_item.request.n > self.config.max_batch_size:
+                raise GenerationError("generation_batch_capacity", 429)
+            self.validate_reference_generation(reference_item.request)
+            if (
+                any(len(p.data) > self.config.max_image_bytes for p in reference_item.references)
+                or sum(len(p.data) for p in reference_item.references)
+                > self.config.max_request_body_bytes
+            ):
+                raise GenerationError("request_too_large", 413)
+            encode_frame(reference_batch_payload(items, 1), self.config.max_frame_bytes)
+            return
         if isinstance(items[0], GenerationWorkItem):
             generated = cast(tuple[GenerationWorkItem, ...], items)
             if (
