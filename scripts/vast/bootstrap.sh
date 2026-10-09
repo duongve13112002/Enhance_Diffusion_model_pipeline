@@ -1,28 +1,41 @@
 #!/usr/bin/env bash
-# Bootstrap a fresh Vast.ai Linux GPU host (R3-VAST-READY): preflight, project-root caches,
-# Python 3.12, .venv with the pinned cu130 profile, the Qwen3.8-27B VLM, llama.cpp b10883
-# built for the host GPU, SAM 3 and the managed editor artifacts, and the derived profile.
+# Bootstrap a fresh Vast.ai Linux GPU host (R3-VAST-READY): preflight, OS prerequisites,
+# project-root caches, a sha256-pinned uv and Python 3.12, .venv with the pinned cu130 profile,
+# the Qwen3.8-27B VLM, llama.cpp built for the host GPU, every model artifact of the session
+# plan, the SGLang and vLLM-Omni runtimes in their own venvs, and the derived profile.
 #
-# Idempotent and resumable: each step writes .tmp/vast/state/<step>.done only after it
-# succeeded; rerun the script and finished steps are skipped (--force repeats them).
-# Nothing is installed globally and nothing is read from or written to .secrets/ except an
-# existence check of the Hugging Face token file.
+# Idempotent and resumable: a step writes .tmp/vast/state/<step>.done only after it succeeded,
+# and the marker names the checkout commit and the host-profile digest, so a new checkout or
+# an edited profile repeats the step (--force repeats it anyway). A failing command inside a
+# step stops that step and leaves no marker. Exit status: 0 all steps ok, 4 only non-blocking
+# steps failed or were not_run, 1 a blocking step failed.
+# Nothing is installed globally except the OS packages named by the host profile (apt, only on
+# the rented machine), and nothing is read from or written to .secrets/ except an existence
+# check of the Hugging Face token file.
 #
 # Usage: scripts/vast/bootstrap.sh [--dry-run] [--only step[,step...]] [--skip step[,step...]]
 #                                  [--force] [--list] [--host-profile PATH]
+#                                  [--fetch-jobs N] [--deadline-minutes N]
 set -euo pipefail
 
 # shellcheck source=scripts/vast/common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
-STEPS=(preflight layout python venv torch deps profile editor-deps artifacts-vlm artifacts-sam3 artifacts-flux artifacts-qwen21 verify)
+STEPS=(preflight prereqs layout python venv torch deps profile editor-deps artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-sglang artifacts-vllm-flux runtime-sglang runtime-vllm verify)
+# The steps before and after the profile's concurrent "fetch" group (tests keep them equal to it).
+PRE_STEPS=(preflight prereqs layout python venv torch deps profile editor-deps)
+FETCH_STEPS=(artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-sglang artifacts-vllm-flux runtime-sglang runtime-vllm)
+POST_STEPS=(verify)
 ONLY=""
 SKIP=""
 FORCE=0
-FAILED_SOFT=()
+FETCH_JOBS=0
+FAILED=()
+NOT_RUN=()
+BLOCKING_IDS=""
 
 usage() {
-  sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   printf 'Steps: %s\n' "${STEPS[*]}"
 }
 
@@ -33,6 +46,8 @@ while [ "$#" -gt 0 ]; do
     --skip) SKIP="${2:?--skip needs a step list}"; shift ;;
     --force) FORCE=1 ;;
     --host-profile) set_host_profile "${2:?--host-profile needs a path}"; shift ;;
+    --fetch-jobs) FETCH_JOBS="${2:?--fetch-jobs needs a number}"; shift ;;
+    --deadline-minutes) DEADLINE_MINUTES="${2:?--deadline-minutes needs a number}"; shift ;;
     --list) printf '%s\n' "${STEPS[@]}"; exit 0 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
@@ -40,33 +55,94 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-in_list() { case ",$2," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
-
 validate_names() {
-  local name known
+  local name step known
   for name in ${1//,/ }; do
     known=0
-    for step in "${STEPS[@]}"; do [ "${step}" = "${name}" ] && known=1; done
+    for step in "${STEPS[@]}"; do
+      if [ "${step}" = "${name}" ]; then known=1; fi
+    done
     [ "${known}" = 1 ] || die "unknown step: ${name} (see --list)"
   done
 }
 [ -z "${ONLY}" ] || validate_names "${ONLY}"
 [ -z "${SKIP}" ] || validate_names "${SKIP}"
+case "${FETCH_JOBS}" in
+  ''|*[!0-9]*) die "--fetch-jobs must be a non-negative integer" ;;
+esac
 
-export DRY_RUN
+export DRY_RUN DEADLINE_MINUTES
 export_project_env
 cd "${ROOT}"
 PROFILE_PATH="${VAST_PROFILE_OUT}"
-CUDA_ARCH="$(sed -n 's/.*"cuda_architecture": *"\([0-9]*\)".*/\1/p' "${HOST_PROFILE}" | head -n1)"
-BUILD_JOBS="$(sed -n 's/.*"llama_build_jobs": *\([0-9]*\).*/\1/p' "${HOST_PROFILE}" | head -n1)"
-[ -n "${CUDA_ARCH}" ] && [ -n "${BUILD_JOBS}" ] || die "host profile lacks cuda_architecture or llama_build_jobs"
 
-# ------------------------------------------------------------------------------------------
-# Steps
-# ------------------------------------------------------------------------------------------
+# --- steps ----------------------------------------------------------------------------------
 
 step_preflight() {
+  # Tool lines are skipped here: a fresh image lacks tools until the prereqs step ran.
+  vast_host_cmd preflight --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --skip-tools
+}
+
+install_apt_packages() {
+  local -a prefix=()
+  if [ "$(id -u)" != 0 ] && [ "${DRY_RUN}" != "1" ]; then
+    if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+      prefix=(sudo -n)
+    else
+      printf 'Run as root, then repeat this step:\n  apt-get update && apt-get install -y --no-install-recommends %s\n' "$*" >&2
+      return 1
+    fi
+  fi
+  run "${prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get update
+  run "${prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+}
+
+step_prereqs() {
+  # Installs the OS packages of host.apt_packages when a required tool is missing (only with
+  # host.allow_apt_install), then locates nvcc and records its directory for later steps.
+  make_dirs "${ROOT}/.tmp/vast"
+  require_helper_python_unless_dry
+  local required_text packages_text tool
+  local -a missing=() packages=()
+  required_text="$(host_get_lines host.required_tools)"
+  packages_text="$(host_get_lines host.apt_packages)"
+  while IFS= read -r tool; do
+    case "${tool}" in
+      nvcc|nvidia-smi|'') continue ;;
+    esac
+    if ! command -v "${tool}" >/dev/null 2>&1; then missing+=("${tool}"); fi
+  done <<<"${required_text}"
+  while IFS= read -r tool; do
+    if [ -n "${tool}" ]; then packages+=("${tool}"); fi
+  done <<<"${packages_text}"
+  if [ "${#missing[@]}" -gt 0 ] || [ "${DRY_RUN}" = "1" ]; then
+    if host_flag_true host.allow_apt_install; then
+      log "missing tools: ${missing[*]:-none}; installing the profile's apt packages"
+      install_apt_packages "${packages[@]}"
+    else
+      die "missing tools (${missing[*]}); host.allow_apt_install is false. Install: ${packages[*]}"
+    fi
+  fi
+  if ! command -v nvidia-smi >/dev/null 2>&1 && [ "${DRY_RUN}" != "1" ]; then
+    die "nvidia-smi is missing: the NVIDIA driver is the image's job; rent a GPU image"
+  fi
+  if [ "${DRY_RUN}" = "1" ]; then
+    printf '+ vast_host find-tool --tool nvcc  (directory -> .tmp/vast/cuda-bin-dir)\n'
+  else
+    local cuda_dir
+    if cuda_dir="$(vast_host_capture find-tool --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --tool nvcc)"; then
+      printf '%s\n' "${cuda_dir}" >"${ROOT}/.tmp/vast/cuda-bin-dir"
+      log "nvcc found in ${cuda_dir}"
+    else
+      die "nvcc not found on PATH or in host.cuda_bin_dirs: rent a CUDA -devel image or install a CUDA 13.0 toolkit (apt: cuda-toolkit-13-0 from NVIDIA's repository)"
+    fi
+  fi
+  export_project_env
   vast_host_cmd preflight --project-root "${ROOT}" --host-profile "${HOST_PROFILE}"
+}
+
+require_helper_python_unless_dry() {
+  if [ "${DRY_RUN}" != "1" ]; then require_helper_python; fi
 }
 
 step_layout() {
@@ -74,37 +150,45 @@ step_layout() {
 }
 
 step_python() {
-  local py312=""
-  if command -v python3.12 >/dev/null 2>&1; then
+  # uv is fetched as a release binary and checked against its published sha256 (never piped to
+  # a shell); it provides Python 3.12 when the host has no venv-capable python3.12 and serves
+  # the runtime venvs of the SGLang and vLLM-Omni steps.
+  local tarball="${ROOT}/.cache/uv-${UV_VERSION}.tar.gz" py312 version_text
+  make_dirs "${ROOT}/.cache/uv-bin" "${STATE_DIR}"
+  run curl --fail --silent --show-error --location --retry 3 --output "${tarball}" "${UV_URL}"
+  check_sha256 "${UV_SHA256}" "${tarball}"
+  run tar -xzf "${tarball}" -C "${ROOT}/.cache/uv-bin" --strip-components=1
+  if [ "${DRY_RUN}" != "1" ]; then
+    version_text="$("${UV_BIN}" --version)"
+    case "${version_text}" in
+      "uv ${UV_VERSION}"*) ;;
+      *) die "unexpected uv version: ${version_text}" ;;
+    esac
+    rm -f "${tarball}"
+  fi
+  if command -v python3.12 >/dev/null 2>&1 && python3.12 -c 'import ensurepip, venv' 2>/dev/null; then
     py312="$(command -v python3.12)"
     log "using system python3.12 at ${py312}"
   else
-    log "python3.12 not found; fetching it with pinned uv ${UV_VERSION} into the project root"
-    run python3 -m pip install --disable-pip-version-check --no-warn-script-location \
-      --target "${ROOT}/.cache/uv-tools" "uv==${UV_VERSION}"
-    run env PYTHONPATH="${ROOT}/.cache/uv-tools" python3 -m uv python install 3.12
+    log "no venv-capable python3.12; installing it with pinned uv ${UV_VERSION} into the project root"
+    run "${UV_BIN}" python install 3.12
+    py312="<uv python 3.12>"
     if [ "${DRY_RUN}" != "1" ]; then
-      py312="$(PYTHONPATH="${ROOT}/.cache/uv-tools" python3 -m uv python find 3.12)"
-    else
-      py312="<uv python 3.12>"
+      py312="$("${UV_BIN}" --managed-python python find 3.12)"
     fi
   fi
   if [ "${DRY_RUN}" != "1" ]; then
+    "${py312}" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)' \
+      || die "${py312} is not Python 3.12"
     printf '%s\n' "${py312}" >"${STATE_DIR}/python312.path"
   fi
 }
 
-python312_path() {
-  if [ -f "${STATE_DIR}/python312.path" ]; then
-    cat "${STATE_DIR}/python312.path"
-  else
-    printf '%s\n' "<python3.12>"
-  fi
-}
-
 step_venv() {
+  # Refuses without the recorded interpreter of the python step (`--only venv` on a fresh
+  # checkout fails here instead of building a venv from whatever python3 happens to exist).
   local py312
-  py312="$(python312_path)"
+  if [ "${DRY_RUN}" = "1" ]; then py312="<python3.12>"; else py312="$(python312_path)"; fi
   if [ ! -x "${ROOT}/.venv/bin/python" ]; then
     run "${py312}" -m venv "${ROOT}/.venv"
   fi
@@ -122,20 +206,27 @@ step_venv() {
 step_torch() {
   # Same documented command as requirements-embedding-gemma2.txt; the cu130 index is the only
   # one that carries torch 2.14 (cu128 ends at 2.11, cu129 at 2.13).
-  run "$(venv_python)" -m pip install --only-binary=:all: --index-url "${TORCH_INDEX_URL}" \
+  local py
+  py="$(venv_python)"
+  run "${py}" -m pip install --only-binary=:all: --index-url "${TORCH_INDEX_URL}" \
     "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}"
+  if [ "${DRY_RUN}" != "1" ]; then
+    # artifact-bound: the cu130 index serves CUDA 13 builds; any other CUDA major is a mistake.
+    "${py}" -c 'import sys, torch; sys.exit(0 if (torch.version.cuda or "").startswith("13.") else 1)' \
+      || die "the installed torch is not a CUDA 13 build"
+  fi
 }
 
 step_deps() {
   # Mirrors the Ubuntu CPU CI recipe (.github/workflows/cpu-ci.yml): hash-checked pysqlite3
-  # wheel first, then the dev profile (which includes requirements.txt).
-  local py
+  # wheel first, then the dev profile (which includes requirements.txt), then the project
+  # itself (editable, no dependency resolution) with an import-origin assertion.
+  local py wheels
   py="$(venv_python)"
   make_dirs "${ROOT}/wheelhouse/pysqlite3"
   run "${py}" -m pip download --only-binary=:all: --no-deps --dest "${ROOT}/wheelhouse/pysqlite3" \
     "pysqlite3==${SQLITE_WHEEL_VERSION}"
   if [ "${DRY_RUN}" != "1" ]; then
-    local wheels
     wheels=("${ROOT}"/wheelhouse/pysqlite3/*.whl)
     [ "${#wheels[@]}" = 1 ] || die "expected exactly one pysqlite3 wheel"
     check_sha256 "${SQLITE_WHEEL_SHA256}" "${wheels[0]}"
@@ -145,6 +236,16 @@ step_deps() {
   run "${py}" -m pip install --no-index --only-binary=:all: --no-deps \
     --find-links="${ROOT}/wheelhouse/pysqlite3" "pysqlite3==${SQLITE_WHEEL_VERSION}"
   run "${py}" -m pip install --only-binary=:all: -r requirements-dev.txt
+  run "${py}" -m pip install --no-build-isolation --no-deps -e .
+  if [ "${DRY_RUN}" != "1" ]; then
+    "${py}" -c 'import pathlib, sys, image_correction
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.exit(0 if pathlib.Path(image_correction.__file__).resolve().is_relative_to(root / "src") else 1)' "${ROOT}" \
+      || die "image_correction is not imported from this checkout"
+  else
+    printf '+ assert image_correction is imported from %q/src\n' "${ROOT}"
+  fi
+  run "${py}" -m pip check
 }
 
 step_profile() {
@@ -164,30 +265,50 @@ step_profile() {
 step_editor_deps() {
   # Install order from requirements-flux-private-eval.txt and the CI recipe: the editor
   # profile first (Diffusers is an exact Git commit built with the pinned setuptools), then
-  # WeeLLM and its binary pins with --no-deps, then the project itself.
+  # WeeLLM and its binary pins with --no-deps. The project itself was installed by `deps`.
   local py
   py="$(venv_python)"
   run "${py}" -m pip install --only-binary=:all: --no-build-isolation -r requirements-editor.txt
   run "${py}" -m pip install --no-deps --no-build-isolation -r requirements-flux-private-eval.txt
-  run "${py}" -m pip install --no-build-isolation -e .
   run "${py}" -m pip check
 }
 
 step_artifacts_vlm() {
   # Downloads the pinned Qwen3.8-27B GGUF + F16 projector (hash-verified against the registry)
   # and builds llama.cpp b10883 from its pinned revision for the host GPU architecture.
+  local build_jobs cuda_arch
+  build_jobs="$(host_get llama_build_jobs)"
+  cuda_arch="$(host_get gpu.cuda_architecture)"
+  BUILD_JOBS="${build_jobs}"
+  export_project_env
   run "$(venv_python)" -m image_correction qwen-bootstrap --project-root "${ROOT}" \
-    --config "${PROFILE_PATH}" --download --build-jobs "${BUILD_JOBS}" \
-    --cuda-architecture "${CUDA_ARCH}"
+    --config "${PROFILE_PATH}" --download --build-jobs "${build_jobs}" \
+    --cuda-architecture "${cuda_arch}"
 }
 
 step_artifacts_sam3() {
-  if ! have_hf_token && [ "${DRY_RUN}" != "1" ]; then
+  if [ "${DRY_RUN}" != "1" ] && ! have_hf_token; then
     warn "not_run: .secrets/huggingface.token is absent (facebook/sam3 is gated)"
-    return 3
+    exit 3
   fi
   run "$(venv_python)" -m image_correction sam3-bootstrap --project-root "${ROOT}" \
     --config "${PROFILE_PATH}" --download --use-hf-token
+}
+
+acquire_profile_manifest() {
+  # Download (or verify) the manifest named by one host-profile artifacts key.
+  local manifest
+  manifest="$(host_get "artifacts.$1")"
+  run "$(venv_python)" -B -m image_correction.vast_host acquire-manifest --project-root "${ROOT}" \
+    --config "${PROFILE_PATH}" --manifest "${manifest}" --download
+}
+
+step_artifacts_embedding() {
+  acquire_profile_manifest embedding_manifest
+}
+
+step_artifacts_sdxl() {
+  acquire_profile_manifest sdxl_manifest
 }
 
 step_artifacts_flux() {
@@ -198,6 +319,28 @@ step_artifacts_flux() {
 step_artifacts_qwen21() {
   run "$(venv_python)" -m image_correction qwen21-bootstrap --project-root "${ROOT}" \
     --profile configs/qwen21-package.bootstrap.example.json --download
+}
+
+step_artifacts_sglang() {
+  acquire_profile_manifest qwen_snapshot_manifest
+}
+
+step_artifacts_vllm_flux() {
+  acquire_profile_manifest vllm_flux_snapshot_manifest
+}
+
+serve_install() {
+  local -a dry=()
+  if [ "${DRY_RUN}" = "1" ]; then dry=(--dry-run); fi
+  run bash "${VAST_DIR}/$1" install --host-profile "${HOST_PROFILE}" "${dry[@]}"
+}
+
+step_runtime_sglang() {
+  serve_install serve_sglang.sh
+}
+
+step_runtime_vllm() {
+  serve_install serve_vllm.sh
 }
 
 step_verify() {
@@ -215,107 +358,108 @@ step_verify() {
     printf '+ %q -B -m image_correction.vast_host gpu-free --project-root %q\n' "${py}" "${ROOT}"
     return 0
   fi
-  nvidia-smi >"${evidence}/nvidia-smi.txt" 2>&1 || true
+  nvidia-smi >"${evidence}/nvidia-smi.txt" 2>&1
   nvidia-smi --query-gpu=index,name,memory.total,memory.used,driver_version,compute_cap \
     --format=csv,noheader,nounits >"${evidence}/nvidia-smi.csv"
   uname -a >"${evidence}/uname.txt"
-  cat /etc/os-release >"${evidence}/os-release.txt" 2>/dev/null || true
+  cat /etc/os-release >"${evidence}/os-release.txt"
   "${py}" -m pip freeze >"${evidence}/pip-freeze.txt"
   "${py}" -m pip check >"${evidence}/pip-check.txt" 2>&1 || warn "pip check reported problems (see evidence)"
-  git -C "${ROOT}" rev-parse HEAD >"${evidence}/git-head.txt" 2>&1 || true
+  git -C "${ROOT}" rev-parse HEAD >"${evidence}/git-head.txt"
   "${py}" -c 'import json, torch
 assert torch.cuda.is_available(), "torch cannot see the GPU"
 x = torch.randn(256, 256, device="cuda")
 y = (x @ x).sum().item()
 print(json.dumps({"torch": torch.__version__, "cuda": torch.version.cuda, "device": torch.cuda.get_device_name(0), "capability": list(torch.cuda.get_device_capability(0)), "arch_list": torch.cuda.get_arch_list(), "matmul_finite": y == y}))' \
     | tee "${evidence}/torch-cuda.json"
-  if [ -x "${llama}" ]; then
-    if ldd "${llama}" | grep -q 'not found'; then
-      ldd "${llama}" | grep 'not found' >&2
-      die "llama-server has unresolved shared libraries"
-    fi
-    "${llama}" --version >"${evidence}/llama-version.txt" 2>&1 || warn "llama-server --version failed"
-  else
-    die "llama-server was not built at ${llama}"
+  [ -x "${llama}" ] || die "llama-server was not built at ${llama}"
+  if ldd "${llama}" | grep -q 'not found'; then
+    ldd "${llama}" | grep 'not found' >&2
+    die "llama-server has unresolved shared libraries"
   fi
+  "${llama}" --version >"${evidence}/llama-version.txt" 2>&1 || warn "llama-server --version failed"
   "${py}" -B -m image_correction.vast_host gpu-free --project-root "${ROOT}" \
     --host-profile "${HOST_PROFILE}"
   log "evidence written to ${evidence}"
 }
 
-# ------------------------------------------------------------------------------------------
-# Driver
-# ------------------------------------------------------------------------------------------
+# --- driver ---------------------------------------------------------------------------------
 
-run_step() {
-  local name="$1" fn="step_${1//-/_}" code=0
-  if [ -n "${ONLY}" ] && ! in_list "${name}" "${ONLY}"; then return 0; fi
-  if [ -n "${SKIP}" ] && in_list "${name}" "${SKIP}"; then log "skip ${name} (--skip)"; return 0; fi
-  if step_done "${name}" && [ "${FORCE}" != 1 ]; then log "skip ${name} (already done)"; return 0; fi
-  log "=== step ${name}"
-  "${fn}" || code=$?
-  if [ "${code}" = 0 ]; then
-    mark_done "${name}"
-    return 0
+is_blocking() { case " ${BLOCKING_IDS} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+# Record one step outcome; a blocking step that did not succeed ends the run.
+record_outcome() {
+  local step="$1" code="$2"
+  case "${code}" in
+    0) return 0 ;;
+    3) NOT_RUN+=("${step}") ;;
+    *) FAILED+=("${step}") ;;
+  esac
+  if is_blocking "${step}"; then
+    warn "blocking step ${step} did not complete (code ${code}); stopping"
+    summarize
+    exit 1
   fi
-  return "${code}"
+  warn "step ${step} did not complete (code ${code}); dependent plan steps become not_run"
 }
 
-# Steps whose failure must not stop the others (each has a not_run fallback in the plan).
-run_soft_step() {
-  local name="$1" code=0
-  run_step "${name}" || code=$?
-  if [ "${code}" != 0 ]; then
-    warn "step ${name} did not complete (code ${code}); dependent plan steps become not_run"
-    FAILED_SOFT+=("${name}")
-  fi
+summarize() {
+  if [ "${#FAILED[@]}" -gt 0 ]; then warn "failed steps: ${FAILED[*]}"; fi
+  if [ "${#NOT_RUN[@]}" -gt 0 ]; then warn "not_run steps: ${NOT_RUN[*]}"; fi
 }
 
-SECONDARY_LOG="${LOG_DIR}/secondary-downloads.log"
-[ "${DRY_RUN}" = "1" ] || mkdir -p "${LOG_DIR}"
+run_sequential() {
+  local step
+  for step in "$@"; do
+    run_step "${step}"
+    record_outcome "${step}" "${STEP_CODE}"
+  done
+}
+
+# Run the fetch group as concurrent jobs (network and CPU bound); every job logs to its own
+# file and writes its status to a result file, because a subshell cannot update arrays.
+run_fetch_group() {
+  local step code pid
+  local -a pids=()
+  make_dirs "${LOG_DIR}" "${RESULT_DIR}"
+  rm -f "${RESULT_DIR}"/fetch-*.rc
+  for step in "$@"; do
+    if [ "${FETCH_JOBS}" -gt 0 ]; then
+      while [ "$(jobs -rp | wc -l)" -ge "${FETCH_JOBS}" ]; do wait -n || true; done
+    fi
+    (
+      run_step "${step}"
+      printf '%s\n' "${STEP_CODE}" >"${RESULT_DIR}/fetch-${step}.rc"
+    ) >"${LOG_DIR}/${step}.log" 2>&1 &
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do
+    wait "${pid}" || true
+  done
+  for step in "$@"; do
+    sed "s/^/[${step}] /" "${LOG_DIR}/${step}.log" | tail -n 12
+    code=1
+    if [ -f "${RESULT_DIR}/fetch-${step}.rc" ]; then code="$(<"${RESULT_DIR}/fetch-${step}.rc")"; fi
+    record_outcome "${step}" "${code}"
+  done
+}
+
 log "project root: ${ROOT}"
 log "host profile: ${HOST_PROFILE}  derived profile: ${PROFILE_PATH}  dry-run: ${DRY_RUN}"
+BLOCKING_IDS="$(vast_host_capture steps --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --phase bootstrap --blocking yes --ids | tr '\n' ' ')"
 
-if [ -n "${ONLY}" ]; then
-  for step in "${STEPS[@]}"; do
-    case "${step}" in
-      editor-deps|artifacts-sam3|artifacts-flux|artifacts-qwen21) run_soft_step "${step}" ;;
-      *) run_step "${step}" ;;
-    esac
-  done
+# A dry run prints every step in order; a real run (with or without --only) overlaps the fetch
+# group, where run_step skips every job outside --only/--skip.
+if [ "${DRY_RUN}" = "1" ]; then
+  run_sequential "${PRE_STEPS[@]}" "${FETCH_STEPS[@]}" "${POST_STEPS[@]}"
 else
-  for step in preflight layout python venv torch deps profile editor-deps; do
-    case "${step}" in
-      editor-deps) run_soft_step "${step}" ;;
-      *) run_step "${step}" ;;
-    esac
-  done
-  if [ "${DRY_RUN}" = "1" ]; then
-    # A dry run only prints: list the three downloads inline (no background job, no log file).
-    for step in artifacts-sam3 artifacts-flux artifacts-qwen21; do run_soft_step "${step}"; done
-    run_step artifacts-vlm
-  else
-    # The three secondary downloads run in one background chain beside the VLM download and
-    # the llama.cpp build (the build is CPU bound, the downloads are network bound).
-    (
-      set +e
-      for step in artifacts-sam3 artifacts-flux artifacts-qwen21; do
-        run_soft_step "${step}"
-      done
-      [ "${#FAILED_SOFT[@]}" = 0 ]
-    ) >"${SECONDARY_LOG}" 2>&1 &
-    secondary_pid=$!
-    run_step artifacts-vlm
-    secondary_code=0
-    wait "${secondary_pid}" || secondary_code=$?
-    sed 's/^/[secondary] /' "${SECONDARY_LOG}" 2>/dev/null || true
-    [ "${secondary_code}" = 0 ] || FAILED_SOFT+=("secondary-downloads")
-  fi
-  run_step verify
+  run_sequential "${PRE_STEPS[@]}"
+  run_fetch_group "${FETCH_STEPS[@]}"
+  run_sequential "${POST_STEPS[@]}"
 fi
 
-if [ "${#FAILED_SOFT[@]}" -gt 0 ]; then
-  warn "completed with soft failures: ${FAILED_SOFT[*]}"
+summarize
+if [ "${#FAILED[@]}" -gt 0 ] || [ "${#NOT_RUN[@]}" -gt 0 ]; then
   exit 4
 fi
 log "bootstrap finished"

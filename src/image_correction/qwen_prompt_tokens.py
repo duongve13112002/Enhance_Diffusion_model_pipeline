@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import math
 import os
 import stat
 import threading
@@ -14,9 +15,18 @@ from typing import Any
 from .config import QWEN21_METADATA_MANIFEST_PATH, QWEN21_METADATA_MANIFEST_SHA256
 from .model_artifacts import ArtifactManifestError, load_artifact_manifest
 from .paths import ProjectPathError, ProjectPaths
-from .qwen_condition_size import QwenSizingError, QwenSizingPlan, build_sizing_plan
+from .qwen_condition_size import (
+    QwenSizingError,
+    QwenSizingPlan,
+    build_sizing_plan,
+    condition_dimensions_for_area,
+)
 from .qwen_condition_size import condition_dimensions as condition_dimensions
-from .qwen_prompt_contract import QWEN_PROCESSOR_FILES, QwenPromptContract
+from .qwen_prompt_contract import (
+    QWEN_PROCESSOR_FILES,
+    QWEN_PROMPT_SGLANG_ALGORITHM_REVISION,
+    QwenPromptContract,
+)
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
 
 QWEN21_PROMPT_TOO_LONG = "prompt_too_long"
@@ -40,6 +50,9 @@ def prompt_sizing_plan(
     """Bind every non-default recount to the same production sizing contract."""
     if contract.condition_size_policy == "runtime_default":
         return None
+    if contract.condition_resolution is None:
+        # Only the output-area (SGLang) algorithm has no scalar, and it forbids these policies.
+        raise QwenSizingError("sizing_plan_mismatch")
     plan = build_sizing_plan(
         contract.condition_size_policy,
         contract.condition_resolution,
@@ -51,6 +64,21 @@ def prompt_sizing_plan(
     if plan.requested_output_size != target_size:
         raise QwenSizingError("sizing_plan_mismatch")
     return plan
+
+
+def reference_floor_size(contract: QwenPromptContract, sent: tuple[int, int]) -> tuple[int, int]:
+    """Square stand-in for an unseen reference: the fewest RoPE frames any aspect ratio yields."""
+
+    if contract.algorithm_revision == QWEN_PROMPT_SGLANG_ALGORITHM_REVISION:
+        side = max(
+            _GEOMETRY_MULTIPLE,
+            round(math.sqrt(sent[0] * sent[1]) / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
+        )
+    else:
+        if contract.condition_resolution is None:
+            raise QwenSizingError("invalid_condition_resolution")
+        side = contract.condition_resolution
+    return (side, side)
 
 
 class QwenPromptError(ValueError):
@@ -99,11 +127,20 @@ def prompt_position_budget(
     *,
     condition_sizes: Sequence[tuple[int, int]],
     target_size: tuple[int, int],
-    resolution: int,
+    resolution: int | None,
     drop_tokens: int,
+    output_area: int | None = None,
 ) -> QwenPositionBudget:
+    """Count the raw template and RoPE frames; exactly one sizing basis is given.
+
+    ``resolution`` is the fixed scalar of the WeeLLM algorithm; ``output_area`` is the
+    requested output area of the SGLang algorithm.
+    """
+
     if not condition_sizes:
         raise ValueError("Qwen editing requires a source condition image")
+    if (resolution is None) == (output_area is None):
+        raise ValueError("Qwen sizing needs exactly one of resolution and output area")
     placeholder = "<|vision_start|><|image_pad|><|vision_end|>"
     images = "".join(
         ("" if index == 1 else " ") + f"<image{index}>{placeholder}"
@@ -123,7 +160,13 @@ def prompt_position_budget(
     text_tokens = len(token_ids) - drop_tokens - pads
     frames = 0
     for width, height in condition_sizes:
-        condition_width, condition_height = condition_dimensions(resolution, width, height)
+        if output_area is not None:
+            condition_width, condition_height = condition_dimensions_for_area(
+                output_area, width, height
+            )
+        else:
+            assert resolution is not None
+            condition_width, condition_height = condition_dimensions(resolution, width, height)
         frames += max(condition_width // _VAE_SCALE, condition_height // _VAE_SCALE)
     del target_size  # The target block does not advance past its frame.
     return QwenPositionBudget(prompt_tokens, text_tokens, frames, text_tokens + frames)
@@ -158,7 +201,12 @@ class QwenPromptCounter:
                 "Qwen instruction contains a reserved chat-template control token",
             )
         resolution = self.contract.condition_resolution
-        if sizing_plan is not None:
+        output_area: int | None = None
+        if self.contract.algorithm_revision == QWEN_PROMPT_SGLANG_ALGORITHM_REVISION:
+            if sizing_plan is not None:
+                raise QwenPromptError(QWEN21_PROMPT_SETUP_REQUIRED, "Qwen sizing plan differs")
+            output_area = target_size[0] * target_size[1]
+        elif sizing_plan is not None:
             if (
                 sizing_plan.condition_size_policy != self.contract.condition_size_policy
                 or sizing_plan.configured_condition_resolution != resolution
@@ -178,6 +226,7 @@ class QwenPromptCounter:
                     target_size=target_size,
                     resolution=resolution,
                     drop_tokens=self._drop_tokens,
+                    output_area=output_area,
                 )
         except (TypeError, ValueError, KeyError, ZeroDivisionError) as error:
             raise QwenPromptError(

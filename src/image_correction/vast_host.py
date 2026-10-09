@@ -1,17 +1,24 @@
 """Helpers for the rented Vast.ai GPU host kit (R3-VAST-READY, user decision 218).
 
 The module is stdlib-only at import time because ``scripts/vast/bootstrap.sh`` runs its
-preflight before the project ``.venv`` exists. Anything that needs the project packages
-(the artifact registry, settings, bootstrap functions) is imported inside the function that
-uses it. Every deployment value (GPU identity, VRAM budget, headroom, VLM sizing, step
-timings, input paths) comes from one validated host profile JSON (``configs/vast``); the
-code holds only parsing, arithmetic and process-control logic.
+preflight before the project ``.venv`` exists, on whatever system ``python3`` the image
+ships (Ubuntu 22.04 has 3.10). It therefore uses no stdlib name added after Python 3.10
+(``tests/unit/test_vast_host.py`` checks the module AST against a denylist of 3.11+ names)
+and imports nothing from the project at module level. Anything that needs the project
+packages (the artifact registry, settings, bootstrap functions) is imported inside the
+function that uses it. Every deployment value (GPU identity, VRAM budget, headroom, VLM
+sizing, step timings, input paths) comes from one validated host profile JSON
+(``configs/vast``); the code holds only parsing, arithmetic and process-control logic.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import hmac
+import http.client
+import http.server
 import json
 import math
 import os
@@ -22,10 +29,11 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from functools import partial
+from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -36,15 +44,90 @@ MIB = 1024 * 1024
 HOST_PROFILE_SCHEMA = "vast-host-v1"
 STEP_PHASES = ("bootstrap", "plan", "serve")
 STEP_OUTCOMES = ("passed", "failed", "not_run")
+# protocol-bound: ``datetime.UTC`` was added in Python 3.11; this alias is the 3.10 spelling.
+UTC = timezone.utc  # noqa: UP017
+# protocol-bound: oldest system interpreter on which this module imports (see module doc).
+PREFLIGHT_MIN_PYTHON = (3, 10)
+# protocol-bound: bounded JSON nesting for the stdlib-only readers below; mirrors the
+# ``MAX_STORED_JSON_DEPTH`` of ``image_correction.json_depth`` (not importable on 3.10).
+MAX_JSON_DEPTH = 64
+# safety-bound: byte caps of the local JSON files and the loopback probe response.
+MAX_PROFILE_BYTES = 1 * MIB
+MAX_MANIFEST_BYTES = 4 * MIB
+MAX_TOOL_JSON_BYTES = 1 * MIB
+MAX_PROBE_RESPONSE_BYTES = 256 * MIB
+MAX_EDIT_IMAGE_BYTES = 32 * MIB
+# protocol-bound: poll tick of the bounded wait between SIGTERM and SIGKILL.
+STOP_POLL_SECONDS = 0.2
+# protocol-bound: loopback bind address of the key-checking proxy and of every probe target.
+LOOPBACK_HOST = "127.0.0.1"
 
 _DRIVER_PATTERN = re.compile(r"^\d+(\.\d+){1,2}$")
 _CAPABILITY_PATTERN = re.compile(r"^\d+\.\d+$")
 _STEP_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,47}$")
-_PLACEHOLDER_PATTERN = re.compile(r"\{([a-z_]+)\}")
+# Placeholder names may contain digits (reference_image_0, sam3_fixture_dir): a pattern that
+# skipped them left the literal token in the argv and the input check.
+_PLACEHOLDER_PATTERN = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 
 
 class VastHostError(ValueError):
     """A host profile, nvidia-smi sample, path or plan is invalid; the message is safe to log."""
+
+
+# ---------------------------------------------------------------------------------------
+# Bounded JSON (stdlib-only mirror of image_correction.json_depth, which needs Python 3.12)
+# ---------------------------------------------------------------------------------------
+
+# Skip complete strings (and an unterminated tail) in C so brackets inside strings never count.
+_JSON_TOKENS = re.compile(r'"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?\Z)|[\[\]{}]')
+
+
+def _nesting_exceeds(text: str, maximum: int) -> bool:
+    """True when the container nesting of ``text`` is deeper than ``maximum`` (root counts 1)."""
+
+    if text.count("[") + text.count("{") <= maximum:
+        return False
+    depth = 0
+    for match in _JSON_TOKENS.finditer(text):
+        token = match[0]
+        if token[0] in "[{":
+            depth += 1
+            if depth > maximum:
+                return True
+        elif token[0] in "]}":
+            depth = max(0, depth - 1)
+    return False
+
+
+def _loads_guarded(payload: str | bytes) -> Any:
+    """Decode one JSON document after the nesting guard; every failure is a VastHostError."""
+
+    if isinstance(payload, bytes):
+        try:
+            text = payload.decode("utf-8")
+        except UnicodeError as error:
+            raise VastHostError("JSON input is not UTF-8") from error
+    else:
+        text = payload
+    if _nesting_exceeds(text, MAX_JSON_DEPTH):
+        raise VastHostError("JSON nesting is too deep")
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as error:
+        raise VastHostError("JSON input could not be parsed") from error
+
+
+def _read_json_file(path: Path, *, max_bytes: int, label: str) -> Any:
+    """Read a size-capped local JSON file through :func:`_loads_guarded`."""
+
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(max_bytes + 1)
+    except OSError as error:
+        raise VastHostError(f"{label} could not be read") from error
+    if len(raw) > max_bytes:
+        raise VastHostError(f"{label} is larger than {max_bytes} bytes")
+    return _loads_guarded(raw)
 
 
 # ---------------------------------------------------------------------------------------
@@ -167,6 +250,13 @@ def _positive_float(value: object, label: str, *, maximum: float = 10**6) -> flo
     return float(value)
 
 
+def _fraction(value: object, label: str) -> float:
+    number = _positive_float(value, label, maximum=1.0)
+    if number < 0.5:
+        raise VastHostError(f"{label} must be between 0.5 and 1.0")
+    return number
+
+
 def _port(value: object, label: str) -> int:
     # protocol-bound: unprivileged TCP port range.
     if isinstance(value, bool) or not isinstance(value, int) or not 1024 <= value <= 65535:
@@ -197,6 +287,7 @@ class GpuRequirement:
     cuda_architecture: str
     physical_vram_mib: int
     gpu_count: int
+    min_reported_fraction: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +299,7 @@ class VramPolicy:
     idle_used_limit_mib: int
     watch_interval_seconds: float
     release_wait_seconds: float
+    terminate_grace_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,25 +363,73 @@ class StepSpec:
     depends_on: tuple[str, ...]
     blocking: bool
     fallback: str
+    parallel_group: str | None = None
 
 
 SGLANG_PERFORMANCE_MODES = ("manual", "auto", "speed", "memory")
+# protocol-bound: weight formats a serve script knows how to launch; the profile picks one.
+WEIGHTS_FORMATS = ("gguf", "bf16")
 
 
 @dataclass(frozen=True, slots=True)
 class RuntimeFlags:
-    """Operator-chosen runtime memory behaviour (the cap itself is enforced by the watcher)."""
+    """Operator-chosen runtime behaviour (the VRAM cap itself is enforced by the watcher)."""
 
     sglang_performance_mode: str
     sglang_attention_backend: str
     sglang_model_id: str
+    sglang_weights_format: str
     sglang_port: int
+    sglang_proxy_port: int
+    sglang_proxy_max_body_bytes: int
     vllm_pass_memory_utilization: bool
     vllm_port: int
+    vllm_flux_served_name: str
+    vllm_flux_weights_format: str
+    vllm_qwen_served_name: str
+    vllm_qwen_weights_format: str
+    vllm_qwen_vae_tiling: bool
+    vllm_qwen_text_encoder_fp8: bool
     health_timeout_seconds: float
     probe_timeout_seconds: float
     probe_size: str
     probe_prompt: str
+    probe_edit_prompt: str
+    probe_inference_steps: int
+
+
+@dataclass(frozen=True, slots=True)
+class SessionPlan:
+    """The rental session budget: wall-clock deadline and the order in which work is cut."""
+
+    deadline_minutes: float
+    cut_order: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class HostSetup:
+    """Fresh-image prerequisites the bootstrap installs or refuses with exact instructions."""
+
+    apt_packages: tuple[str, ...]
+    allow_apt_install: bool
+    cuda_bin_dirs: tuple[str, ...]
+
+
+# protocol-bound: artifact names the serve and bootstrap scripts look up; the profile maps
+# each to a project-relative manifest, snapshot or file path (validated, never inferred).
+ARTIFACT_KEYS = (
+    "qwen_snapshot_manifest",
+    "qwen_snapshot_dir",
+    "qwen_transformer_gguf_manifest",
+    "qwen_transformer_gguf",
+    "vllm_flux_snapshot_manifest",
+    "vllm_flux_snapshot_dir",
+    "flux_transformer_gguf_manifest",
+    "flux_transformer_gguf",
+    "sdxl_manifest",
+    "embedding_manifest",
+)
+EMBEDDING_DTYPES = ("float32", "float16", "bfloat16")
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,15 +444,20 @@ class HostProfile:
     python_version: str
     required_tools: tuple[str, ...]
     optional_tools: tuple[str, ...]
+    setup: HostSetup
     vram: VramPolicy
     vlm: VlmSizing
     resident_services: tuple[ResidentService, ...]
     runtime_flags: RuntimeFlags
+    session: SessionPlan
+    artifacts: Mapping[str, str]
+    embedding_dtype: str
     inputs: Mapping[str, str]
     prompts: Mapping[str, str]
     llama_build_jobs: int
     steps: tuple[StepSpec, ...]
     raw: Mapping[str, Any] = field(repr=False, default_factory=dict)
+    optional_variants: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 def _parse_architecture(raw: object) -> VlmArchitecture:
@@ -371,7 +516,11 @@ def _parse_step(raw: object, index: int) -> StepSpec:
             "blocking",
             "fallback",
         },
+        {"parallel_group"},
     )
+    group = data.get("parallel_group")
+    if group is not None:
+        group = _text(group, f"{label}.parallel_group", r"[a-z0-9-]+")
     step_id = _text(data["id"], f"{label}.id", _STEP_ID_PATTERN.pattern)
     phase = _text(data["phase"], f"{label}.phase")
     if phase not in STEP_PHASES:
@@ -404,6 +553,7 @@ def _parse_step(raw: object, index: int) -> StepSpec:
         depends_on=_text_list(data["depends_on"], f"{label}.depends_on"),
         blocking=data["blocking"],
         fallback=_text(data["fallback"], f"{label}.fallback"),
+        parallel_group=group,
     )
 
 
@@ -423,12 +573,15 @@ def parse_host_profile(raw: object) -> HostProfile:
             "vlm",
             "residency",
             "runtime_flags",
+            "session",
+            "artifacts",
+            "derived_profile",
             "inputs",
             "prompts",
             "llama_build_jobs",
             "steps",
         },
-        {"notes"},
+        {"notes", "optional_variants"},
     )
     if top["schema_version"] != HOST_PROFILE_SCHEMA:
         raise VastHostError("host profile schema_version is not supported")
@@ -441,13 +594,23 @@ def parse_host_profile(raw: object) -> HostProfile:
             "cuda_architecture",
             "physical_vram_mib",
             "gpu_count",
+            "min_reported_fraction",
         },
     )
     driver = _mapping(top["driver"], "driver", {"min_version"})
     host = _mapping(
         top["host"],
         "host",
-        {"min_free_disk_gb", "min_ram_gb", "python_version", "required_tools", "optional_tools"},
+        {
+            "min_free_disk_gb",
+            "min_ram_gb",
+            "python_version",
+            "required_tools",
+            "optional_tools",
+            "apt_packages",
+            "allow_apt_install",
+            "cuda_bin_dirs",
+        },
     )
     vram = _mapping(
         top["vram"],
@@ -458,6 +621,7 @@ def parse_host_profile(raw: object) -> HostProfile:
             "idle_used_limit_mib",
             "watch_interval_seconds",
             "release_wait_seconds",
+            "terminate_grace_seconds",
         },
     )
     vlm = _mapping(
@@ -485,15 +649,29 @@ def parse_host_profile(raw: object) -> HostProfile:
             "sglang_performance_mode",
             "sglang_attention_backend",
             "sglang_model_id",
+            "sglang_weights_format",
             "sglang_port",
+            "sglang_proxy_port",
+            "sglang_proxy_max_body_bytes",
             "vllm_pass_memory_utilization",
             "vllm_port",
+            "vllm_flux_served_name",
+            "vllm_flux_weights_format",
+            "vllm_qwen_served_name",
+            "vllm_qwen_weights_format",
+            "vllm_qwen_vae_tiling",
+            "vllm_qwen_text_encoder_fp8",
             "health_timeout_seconds",
             "probe_timeout_seconds",
             "probe_size",
             "probe_prompt",
+            "probe_edit_prompt",
+            "probe_inference_steps",
         },
     )
+    session = _mapping(top["session"], "session", {"deadline_minutes", "cut_order"})
+    artifacts = _mapping(top["artifacts"], "artifacts", set(ARTIFACT_KEYS))
+    derived = _mapping(top["derived_profile"], "derived_profile", {"embedding_dtype"})
     capability = _text(gpu["compute_capability"], "gpu.compute_capability", r"\d+\.\d+")
     arch = _text(gpu["cuda_architecture"], "gpu.cuda_architecture", r"\d{2,3}")
     if arch != capability.replace(".", ""):
@@ -548,11 +726,46 @@ def parse_host_profile(raw: object) -> HostProfile:
         for dependency in step.depends_on:
             if dependency not in ids[:position]:
                 raise VastHostError("a step may only depend on an earlier step")
+    _check_parallel_groups(steps)
+    cut_order = _text_list(session["cut_order"], "session.cut_order")
+    if len(set(cut_order)) != len(cut_order) or not set(cut_order) <= set(ids):
+        raise VastHostError("session.cut_order must list distinct known step ids")
     sglang_mode = _text(flags["sglang_performance_mode"], "runtime_flags.sglang_performance_mode")
     if sglang_mode not in SGLANG_PERFORMANCE_MODES:
         raise VastHostError("runtime_flags.sglang_performance_mode is not a documented mode")
-    if not isinstance(flags["vllm_pass_memory_utilization"], bool):
-        raise VastHostError("runtime_flags.vllm_pass_memory_utilization must be a boolean")
+    for key in (
+        "vllm_pass_memory_utilization",
+        "vllm_qwen_vae_tiling",
+        "vllm_qwen_text_encoder_fp8",
+    ):
+        if not isinstance(flags[key], bool):
+            raise VastHostError(f"runtime_flags.{key} must be a boolean")
+    weights_formats = {
+        key: _choice(flags[key], f"runtime_flags.{key}", WEIGHTS_FORMATS)
+        for key in (
+            "sglang_weights_format",
+            "vllm_flux_weights_format",
+            "vllm_qwen_weights_format",
+        )
+    }
+    ports = [
+        _port(flags[key], f"runtime_flags.{key}")
+        for key in ("sglang_port", "sglang_proxy_port", "vllm_port")
+    ]
+    if len(set(ports)) != len(ports):
+        raise VastHostError("runtime_flags ports must be distinct")
+    if not isinstance(host["allow_apt_install"], bool):
+        raise VastHostError("host.allow_apt_install must be a boolean")
+    cuda_bin_dirs = _text_list(host["cuda_bin_dirs"], "host.cuda_bin_dirs")
+    for directory in cuda_bin_dirs:
+        if not directory.startswith("/") or ".." in PurePosixPath(directory).parts:
+            raise VastHostError("host.cuda_bin_dirs entries must be absolute POSIX paths")
+    embedding_dtype = _choice(
+        derived["embedding_dtype"], "derived_profile.embedding_dtype", EMBEDDING_DTYPES
+    )
+    artifact_paths = {
+        key: _text(artifacts[key], f"artifacts.{key}", r"[A-Za-z0-9._/-]+") for key in ARTIFACT_KEYS
+    }
     architecture = _parse_architecture(vlm["architecture"])
     profile = HostProfile(
         host_id=_text(top["host_id"], "host_id", r"[a-z0-9_-]+"),
@@ -562,6 +775,7 @@ def parse_host_profile(raw: object) -> HostProfile:
             arch,
             _positive_int(gpu["physical_vram_mib"], "gpu.physical_vram_mib", maximum=10**7),
             _positive_int(gpu["gpu_count"], "gpu.gpu_count", maximum=64),
+            _fraction(gpu["min_reported_fraction"], "gpu.min_reported_fraction"),
         ),
         min_driver=min_driver,
         min_free_disk_gb=_positive_int(
@@ -571,6 +785,14 @@ def parse_host_profile(raw: object) -> HostProfile:
         python_version=_text(host["python_version"], "host.python_version", r"3\.\d+"),
         required_tools=_text_list(host["required_tools"], "host.required_tools"),
         optional_tools=_text_list(host["optional_tools"], "host.optional_tools"),
+        setup=HostSetup(
+            apt_packages=tuple(
+                _text(item, "host.apt_packages[]", r"[a-z0-9][a-z0-9+.-]*")
+                for item in _text_list(host["apt_packages"], "host.apt_packages")
+            ),
+            allow_apt_install=host["allow_apt_install"],
+            cuda_bin_dirs=cuda_bin_dirs,
+        ),
         vram=VramPolicy(
             _positive_int(vram["budget_bytes"], "vram.budget_bytes"),
             _positive_int(vram["headroom_mib"], "vram.headroom_mib", maximum=10**6),
@@ -580,6 +802,9 @@ def parse_host_profile(raw: object) -> HostProfile:
             ),
             _positive_float(
                 vram["release_wait_seconds"], "vram.release_wait_seconds", maximum=3600
+            ),
+            _positive_float(
+                vram["terminate_grace_seconds"], "vram.terminate_grace_seconds", maximum=600
             ),
         ),
         vlm=VlmSizing(
@@ -609,50 +834,187 @@ def parse_host_profile(raw: object) -> HostProfile:
         ),
         resident_services=tuple(services),
         runtime_flags=RuntimeFlags(
-            sglang_mode,
-            _text(
+            sglang_performance_mode=sglang_mode,
+            sglang_attention_backend=_text(
                 flags["sglang_attention_backend"],
                 "runtime_flags.sglang_attention_backend",
                 r"[a-z0-9_]+",
             ),
-            _text(flags["sglang_model_id"], "runtime_flags.sglang_model_id", r"[A-Za-z0-9._-]+"),
-            _port(flags["sglang_port"], "runtime_flags.sglang_port"),
-            flags["vllm_pass_memory_utilization"],
-            _port(flags["vllm_port"], "runtime_flags.vllm_port"),
-            _positive_float(
+            sglang_model_id=_text(
+                flags["sglang_model_id"], "runtime_flags.sglang_model_id", r"[A-Za-z0-9._-]+"
+            ),
+            sglang_weights_format=weights_formats["sglang_weights_format"],
+            sglang_port=ports[0],
+            sglang_proxy_port=ports[1],
+            sglang_proxy_max_body_bytes=_positive_int(
+                flags["sglang_proxy_max_body_bytes"],
+                "runtime_flags.sglang_proxy_max_body_bytes",
+                maximum=2**31,
+            ),
+            vllm_pass_memory_utilization=flags["vllm_pass_memory_utilization"],
+            vllm_port=ports[2],
+            vllm_flux_served_name=_text(
+                flags["vllm_flux_served_name"],
+                "runtime_flags.vllm_flux_served_name",
+                r"[A-Za-z0-9._-]+",
+            ),
+            vllm_flux_weights_format=weights_formats["vllm_flux_weights_format"],
+            vllm_qwen_served_name=_text(
+                flags["vllm_qwen_served_name"],
+                "runtime_flags.vllm_qwen_served_name",
+                r"[A-Za-z0-9._-]+",
+            ),
+            vllm_qwen_weights_format=weights_formats["vllm_qwen_weights_format"],
+            vllm_qwen_vae_tiling=flags["vllm_qwen_vae_tiling"],
+            vllm_qwen_text_encoder_fp8=flags["vllm_qwen_text_encoder_fp8"],
+            health_timeout_seconds=_positive_float(
                 flags["health_timeout_seconds"],
                 "runtime_flags.health_timeout_seconds",
                 maximum=7200,
             ),
-            _positive_float(
+            probe_timeout_seconds=_positive_float(
                 flags["probe_timeout_seconds"], "runtime_flags.probe_timeout_seconds", maximum=7200
             ),
-            _text(flags["probe_size"], "runtime_flags.probe_size", r"\d{2,5}x\d{2,5}"),
-            _text(flags["probe_prompt"], "runtime_flags.probe_prompt"),
+            probe_size=_text(flags["probe_size"], "runtime_flags.probe_size", r"\d{2,5}x\d{2,5}"),
+            probe_prompt=_text(flags["probe_prompt"], "runtime_flags.probe_prompt"),
+            probe_edit_prompt=_text(flags["probe_edit_prompt"], "runtime_flags.probe_edit_prompt"),
+            probe_inference_steps=_positive_int(
+                flags["probe_inference_steps"], "runtime_flags.probe_inference_steps", maximum=500
+            ),
         ),
+        session=SessionPlan(
+            _positive_float(session["deadline_minutes"], "session.deadline_minutes", maximum=10080),
+            cut_order,
+        ),
+        artifacts=artifact_paths,
+        embedding_dtype=embedding_dtype,
         inputs={key: _text(value, f"inputs.{key}") for key, value in inputs.items()},
         prompts={key: _text(value, f"prompts.{key}") for key, value in prompts.items()},
         llama_build_jobs=_positive_int(top["llama_build_jobs"], "llama_build_jobs", maximum=256),
         steps=steps,
         raw=dict(top),
+        optional_variants=_parse_optional_variants(top.get("optional_variants", {})),
     )
-    for relative in profile.inputs.values():
+    for relative in (*profile.inputs.values(), *profile.artifacts.values()):
         _check_relative(relative)
     return profile
+
+
+# protocol-bound: runtimes a model variant can be judged against, and the allowed verdicts.
+VARIANT_RUNTIMES = ("weellm", "sglang", "vllm_omni")
+VARIANT_VERDICTS = ("supported", "unverified", "unsupported")
+_VARIANT_KEYS = {
+    "enabled",
+    "decision",
+    "repository",
+    "filename",
+    "size_bytes",
+    "base_model",
+    "steps",
+    "cfg_scale",
+    "sigmas",
+    "sigmas_source",
+    "companions",
+    "runtime_support",
+    "manifest",
+    "revision",
+    "sha256",
+}
+
+
+def _parse_variant(name: str, raw: object) -> dict[str, Any]:
+    """Validate one separately qualified optional model variant (never enabled by default).
+
+    The identity (repository, filename, size) is recorded, but the pinned revision and sha256
+    stay null until the PM pins them and writes the artifact manifest; a variant is enabled
+    only with a complete pin and at least one runtime verdict ``supported``.
+    """
+
+    label = f"optional_variants.{name}"
+    data = _mapping(raw, label, _VARIANT_KEYS)
+    if not isinstance(data["enabled"], bool):
+        raise VastHostError(f"{label}.enabled must be a boolean")
+    _text(data["decision"], f"{label}.decision", r"[0-9]+[a-z]?")
+    _text(data["repository"], f"{label}.repository", r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+    _text(data["filename"], f"{label}.filename", r"[A-Za-z0-9._-]+\.gguf")
+    _positive_int(data["size_bytes"], f"{label}.size_bytes")
+    _text(data["base_model"], f"{label}.base_model", r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+    steps = _positive_int(data["steps"], f"{label}.steps", maximum=200)
+    _positive_float(data["cfg_scale"], f"{label}.cfg_scale", maximum=100)
+    sigmas = data["sigmas"]
+    if (
+        not isinstance(sigmas, list)
+        or len(sigmas) != steps + 1
+        or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in sigmas)
+    ):
+        raise VastHostError(f"{label}.sigmas must list steps + 1 numbers")
+    if (
+        not 0 < sigmas[0] <= 1.0
+        or sigmas[-1] != 0
+        or any(left <= right for left, right in pairwise(sigmas))
+    ):
+        raise VastHostError(f"{label}.sigmas must fall strictly from at most 1.0 to 0.0")
+    _text(data["sigmas_source"], f"{label}.sigmas_source")
+    _text_list(data["companions"], f"{label}.companions")
+    support = _mapping(data["runtime_support"], f"{label}.runtime_support", set(VARIANT_RUNTIMES))
+    for runtime, verdict in support.items():
+        _choice(verdict, f"{label}.runtime_support.{runtime}", VARIANT_VERDICTS)
+    pin = (data["manifest"], data["revision"], data["sha256"])
+    if any(item is not None for item in pin):
+        _text(data["manifest"], f"{label}.manifest", r"[A-Za-z0-9._/-]+")
+        _check_relative(data["manifest"])
+        _text(data["revision"], f"{label}.revision", r"[0-9a-f]{40}")
+        _text(data["sha256"], f"{label}.sha256", r"[0-9a-f]{64}")
+    if data["enabled"] and (
+        any(item is None for item in pin)
+        or not any(verdict == "supported" for verdict in support.values())
+    ):
+        raise VastHostError(
+            f"{label} can be enabled only with a complete pin and a supported runtime"
+        )
+    return data
+
+
+def _parse_optional_variants(raw: object) -> dict[str, Mapping[str, Any]]:
+    if not isinstance(raw, dict):
+        raise VastHostError("optional_variants must be an object")
+    return {
+        _text(name, "optional_variants key", r"[a-z][a-z0-9_]*"): _parse_variant(name, value)
+        for name, value in raw.items()
+    }
 
 
 def _check_relative(relative: str) -> None:
     resolve_in_root(Path("."), relative)
 
 
+def _choice(value: object, label: str, allowed: Sequence[str]) -> str:
+    text = _text(value, label)
+    if text not in allowed:
+        raise VastHostError(f"{label} must be one of {tuple(allowed)}")
+    return text
+
+
+def _check_parallel_groups(steps: Sequence[StepSpec]) -> None:
+    """Steps of one parallel group must be adjacent so the schedule can overlap them."""
+
+    closed: set[str] = set()
+    previous: str | None = None
+    for step in steps:
+        group = step.parallel_group
+        if group != previous and previous is not None:
+            closed.add(previous)
+        if group is not None and group in closed:
+            raise VastHostError("steps of one parallel_group must be adjacent")
+        previous = group
+
+
 def load_host_profile(path: Path) -> HostProfile:
     """Load and validate one host profile JSON file."""
 
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        raise VastHostError("host profile could not be read as JSON") from error
-    return parse_host_profile(raw)
+    return parse_host_profile(
+        _read_json_file(path, max_bytes=MAX_PROFILE_BYTES, label="host profile")
+    )
 
 
 # ---------------------------------------------------------------------------------------
@@ -707,13 +1069,32 @@ def estimate_vlm_vram(vlm: VlmSizing, weights_bytes: int, projector_bytes: int) 
     return components
 
 
-def _manifest_bytes(root: Path, relative: str) -> int:
+def _manifest_files(root: Path, relative: str) -> list[dict[str, Any]]:
+    """Return the ``files`` rows of one artifact manifest (bounded read, shape-checked)."""
+
+    data = _read_json_file(
+        resolve_in_root(root, relative), max_bytes=MAX_MANIFEST_BYTES, label="artifact manifest"
+    )
     try:
-        data = json.loads(resolve_in_root(root, relative).read_text(encoding="utf-8"))
         files = data["files"]
-        return sum(int(item["size_bytes"]) for item in files)
-    except (OSError, UnicodeError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
-        raise VastHostError("a residency manifest could not be read") from error
+        rows = [dict(item) for item in files]
+        for item in rows:
+            filename, size, digest = item["filename"], item["size_bytes"], item["sha256"]
+            if (
+                not isinstance(filename, str)
+                or isinstance(size, bool)
+                or not isinstance(size, int)
+                or size < 0
+                or not isinstance(digest, str)
+            ):
+                raise TypeError("manifest row has an invalid field")
+    except (KeyError, TypeError, ValueError) as error:
+        raise VastHostError("an artifact manifest has an unexpected shape") from error
+    return rows
+
+
+def _manifest_bytes(root: Path, relative: str) -> int:
+    return sum(int(item["size_bytes"]) for item in _manifest_files(root, relative))
 
 
 def plan_residency(
@@ -768,6 +1149,7 @@ def runtime_memory_settings(profile: HostProfile, physical_mib: int) -> dict[str
 
     cap = effective_cap_bytes(profile.vram.budget_bytes, physical_mib, profile.vram.headroom_mib)
     fraction = cap / (physical_mib * MIB)
+    # protocol-bound: the flag value is rounded down to two decimals so it never exceeds the cap.
     vllm = math.floor(fraction * 100) / 100
     if vllm <= 0:
         raise VastHostError("the VRAM cap leaves no usable memory fraction")
@@ -834,6 +1216,7 @@ class Probes:
     which: Callable[[str], str | None] = shutil.which
     disk_free_bytes: Callable[[Path], int] = lambda path: shutil.disk_usage(path).free
     mem_total_bytes: Callable[[], int | None] = lambda: _read_meminfo()
+    is_file: Callable[[Path], bool] = lambda path: path.is_file()
     platform: str = sys.platform
     python_version: tuple[int, int] = (sys.version_info.major, sys.version_info.minor)
 
@@ -851,8 +1234,12 @@ def run_preflight(
     probes: Probes,
     *,
     gpus: tuple[GpuInfo, ...] | None = None,
+    check_tools: bool = True,
 ) -> list[CheckResult]:
     """Check GPU identity, driver, VRAM cap, idle memory, disk, RAM and build tools.
+
+    ``check_tools=False`` skips the tool lines: the first bootstrap step runs before the
+    prerequisites step that installs missing tools on a fresh image.
 
     Weight bytes for the VRAM-fit line are read lazily from the artifact registry; when the
     project package is not importable yet (first bootstrap step) that line is a warning.
@@ -895,8 +1282,10 @@ def run_preflight(
         # cannot honour the budget even when the name matches.
         add(
             "physical_vram",
-            first.memory_total_mib >= int(profile.gpu.physical_vram_mib * 0.98),
-            f"found_mib={first.memory_total_mib} expected_mib={profile.gpu.physical_vram_mib}",
+            first.memory_total_mib
+            >= int(profile.gpu.physical_vram_mib * profile.gpu.min_reported_fraction),
+            f"found_mib={first.memory_total_mib} expected_mib={profile.gpu.physical_vram_mib} "
+            f"min_fraction={profile.gpu.min_reported_fraction}",
         )
         try:
             cap = effective_cap_bytes(
@@ -917,8 +1306,9 @@ def run_preflight(
         )
     add(
         "python",
-        probes.python_version >= (3, 10),
-        f"preflight python={probes.python_version[0]}.{probes.python_version[1]}",
+        probes.python_version >= PREFLIGHT_MIN_PYTHON,
+        f"preflight python={probes.python_version[0]}.{probes.python_version[1]} "
+        f"minimum={PREFLIGHT_MIN_PYTHON[0]}.{PREFLIGHT_MIN_PYTHON[1]}",
     )
     free = probes.disk_free_bytes(root)
     add(
@@ -935,10 +1325,17 @@ def run_preflight(
             memory >= profile.min_ram_gb * 10**9,
             f"total_gb={memory // 10**9} required_gb={profile.min_ram_gb}",
         )
-    for tool in profile.required_tools:
+    for tool in profile.required_tools if check_tools else ():
         path = probes.which(tool)
-        add(f"tool_{tool}", path is not None, "found" if path else "missing")
-    for tool in profile.optional_tools:
+        detail = "found" if path else "missing"
+        if path is None:
+            # A toolkit installed outside the non-login PATH is reported with the exact fix.
+            for directory in profile.setup.cuda_bin_dirs:
+                if probes.is_file(Path(directory) / tool):
+                    detail = f"found in {directory} but not on PATH; export PATH={directory}:$PATH"
+                    break
+        add(f"tool_{tool}", path is not None, detail)
+    for tool in profile.optional_tools if check_tools else ():
         path = probes.which(tool)
         add(f"tool_{tool}", path is not None, "found" if path else "missing (optional)", warn=True)
     try:
@@ -1095,6 +1492,15 @@ def render_vast_profile(
     text = _replace_block_values(
         text, "      artifact_hashes:\n", "      runtime: llama_cpp\n", hashes_values, "        "
     )
+    # User decision 222: the embedding model runs in the dtype the host profile names
+    # (bfloat16), a deliberate difference from dev.yaml (float16) listed in N079.
+    text = _replace_block_values(
+        text,
+        "\n  embedding:\n    provider: managed_local\n",
+        "\n    attention_implementation:",
+        {"dtype": profile.embedding_dtype},
+        "    ",
+    )
     profile_name = f"dev_vast_{profile.host_id.replace('-', '_')}"
     if text.count("\nprofile: dev_gemini_8gb\n") != 1:
         raise VastHostError("base profile name line did not match exactly once")
@@ -1181,7 +1587,7 @@ def wait_gpu_free(
             return True, used
         if time.monotonic() >= deadline:
             return False, used
-        sleep(min(2.0, profile.vram.watch_interval_seconds))
+        sleep(profile.vram.watch_interval_seconds)
 
 
 def format_command(command: Sequence[str], context: Mapping[str, str]) -> list[str]:
@@ -1232,24 +1638,70 @@ def select_steps(
 
 
 def schedule_table(steps: Sequence[StepSpec]) -> list[dict[str, Any]]:
-    """Minute-by-minute schedule: cumulative start and end of every step's estimate."""
+    """Wall-clock schedule: cumulative start and end of every step's estimate.
+
+    Adjacent steps of one ``parallel_group`` start together (bootstrap.sh runs them in
+    concurrent chains); the clock then advances by the longest member of the group.
+    """
 
     clock = 0.0
     rows: list[dict[str, Any]] = []
-    for step in steps:
-        rows.append(
-            {
-                "id": step.step_id,
-                "phase": step.phase,
-                "start_minute": round(clock, 1),
-                "end_minute": round(clock + step.minutes, 1),
-                "title": step.title,
-                "gpu": step.gpu,
-                "fallback": step.fallback,
-            }
-        )
-        clock += step.minutes
+    index = 0
+    while index < len(steps):
+        step = steps[index]
+        group = [step]
+        if step.parallel_group is not None:
+            while (
+                index + len(group) < len(steps)
+                and steps[index + len(group)].parallel_group == step.parallel_group
+            ):
+                group.append(steps[index + len(group)])
+        for member in group:
+            rows.append(
+                {
+                    "id": member.step_id,
+                    "phase": member.phase,
+                    "start_minute": round(clock, 1),
+                    "end_minute": round(clock + member.minutes, 1),
+                    "title": member.title,
+                    "gpu": member.gpu,
+                    "fallback": member.fallback,
+                    "parallel_group": member.parallel_group,
+                }
+            )
+        clock += max(member.minutes for member in group)
+        index += len(group)
     return rows
+
+
+def total_minutes(steps: Sequence[StepSpec]) -> float:
+    """Total wall-clock estimate of an ordered step list (overlapped groups count once)."""
+
+    rows = schedule_table(steps)
+    return max((float(row["end_minute"]) for row in rows), default=0.0)
+
+
+@dataclass(frozen=True, slots=True)
+class DeadlineGuard:
+    """Wall-clock budget of the rental: a step whose estimate no longer fits is not started."""
+
+    started_at_epoch: float
+    deadline_minutes: float
+    clock: Callable[[], float] = time.time
+
+    def elapsed_minutes(self) -> float:
+        return (self.clock() - self.started_at_epoch) / 60.0
+
+    def refusal(self, step: StepSpec) -> str | None:
+        """Return the ``not_run`` reason when the step estimate exceeds the remaining time."""
+
+        elapsed = self.elapsed_minutes()
+        if elapsed + step.minutes > self.deadline_minutes:
+            return (
+                f"deadline:elapsed={elapsed:.1f}m+estimate={step.minutes:.1f}m"
+                f">limit={self.deadline_minutes:.1f}m"
+            )
+        return None
 
 
 def run_plan(
@@ -1263,14 +1715,20 @@ def run_plan(
     dry_run: bool,
     runner: CommandRunner = default_runner,
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
+    deadline: DeadlineGuard | None = None,
+    cut_ids: frozenset[str] = frozenset(),
 ) -> list[StepResult]:
     """Run steps in order; a missing input, credential or dependency becomes ``not_run``.
 
     A blocking step that fails or a heavy runtime that does not release VRAM stops every later
     GPU step (``not_run: previous_runtime_not_released``): there is no debugging on the host.
+    A step named in ``cut_ids`` is ``not_run: cut_order``; with a ``deadline`` a step whose
+    estimate no longer fits the remaining rental time is ``not_run: deadline:...`` (a later,
+    shorter step may still run). Neither applies to a dry run, which lists every command.
     """
 
     cap = effective_cap_bytes(profile.vram.budget_bytes, physical_mib, profile.vram.headroom_mib)
+    grace = profile.vram.terminate_grace_seconds
     results: list[StepResult] = []
     outcome_by_id: dict[str, str] = {}
     gpu_blocked: str | None = None
@@ -1290,12 +1748,19 @@ def run_plan(
         if step.gpu and gpu_blocked is not None:
             finish("not_run", gpu_blocked)
             continue
+        if not dry_run:
+            if step.step_id in cut_ids:
+                finish("not_run", "cut_order")
+                continue
+            refusal = deadline.refusal(step) if deadline is not None else None
+            if refusal is not None:
+                finish("not_run", refusal)
+                continue
         try:
             argv = format_command(step.command, context)
+            required = format_command([*step.requires_files, *step.requires_credentials], context)
             missing = [
-                relative
-                for relative in (*step.requires_files, *step.requires_credentials)
-                if not resolve_in_root(root, format_command([relative], context)[0]).exists()
+                relative for relative in required if not resolve_in_root(root, relative).exists()
             ]
         except VastHostError as error:
             finish("failed", f"invalid_step_definition:{error}")
@@ -1336,7 +1801,7 @@ def run_plan(
                     hits: list[int] = overrun,
                 ) -> None:
                     hits.append(used)
-                    terminate_process_group(owned, grace_seconds=10.0)
+                    terminate_process_group(owned, grace_seconds=grace)
 
                 watcher = VramWatcher(
                     cap_bytes=cap,
@@ -1349,12 +1814,12 @@ def run_plan(
                 code = process.wait(timeout=step.timeout_minutes * 60)
                 timed_out = False
             except subprocess.TimeoutExpired:
-                terminate_process_group(process, grace_seconds=10.0)
+                terminate_process_group(process, grace_seconds=grace)
                 code, timed_out = -1, True
             finally:
                 if watcher is not None:
                     watcher.stop()
-                    watcher.join(timeout=5.0)
+                    watcher.join(timeout=grace)
         elapsed = time.monotonic() - begin
         peak = watcher.peak_mib if watcher is not None else None
         if overrun or (watcher is not None and watcher.overrun_mib is not None):
@@ -1439,7 +1904,13 @@ def _physical_mib(profile: HostProfile, args: argparse.Namespace) -> int:
 def _cmd_preflight(args: argparse.Namespace) -> int:
     profile = load_host_profile(Path(args.host_profile))
     probes = Probes()
-    results = run_preflight(profile, Path(args.project_root), probes, gpus=_gpus_for_cli(args))
+    results = run_preflight(
+        profile,
+        Path(args.project_root),
+        probes,
+        gpus=_gpus_for_cli(args),
+        check_tools=not args.skip_tools,
+    )
     for item in results:
         print(f"{item.status.upper():4} {item.name}: {item.detail}")
     ok = preflight_ok(results)
@@ -1488,16 +1959,35 @@ def _cmd_profile(args: argparse.Namespace) -> int:
 def _cmd_steps(args: argparse.Namespace) -> int:
     profile = load_host_profile(Path(args.host_profile))
     steps = select_steps(profile, phase=args.phase, only=args.only or ())
+    if args.group is not None:
+        steps = tuple(step for step in steps if step.parallel_group == args.group)
+    if args.blocking is not None:
+        want = args.blocking == "yes"
+        steps = tuple(step for step in steps if step.blocking == want)
+    if args.ids:
+        for step in steps:
+            print(step.step_id)
+        return 0
     rows = schedule_table(steps)
+    total = total_minutes(steps)
     if args.format == "json":
-        _print_json({"total_minutes": sum(step.minutes for step in steps), "steps": rows})
+        _print_json(
+            {
+                "total_minutes": total,
+                "deadline_minutes": profile.session.deadline_minutes,
+                "cut_order": list(profile.session.cut_order),
+                "steps": rows,
+            }
+        )
         return 0
     for row in rows:
+        group = f" ||{row['parallel_group']}" if row["parallel_group"] else ""
         print(
             f"t+{row['start_minute']:>6}..{row['end_minute']:>6} min  {row['phase']:9} "
-            f"{row['id']:30} {row['title']}  [fallback: {row['fallback']}]"
+            f"{row['id']:30} {row['title']}{group}  [fallback: {row['fallback']}]"
         )
-    print(f"total estimate: {sum(step.minutes for step in steps):.0f} min")
+    print(f"total estimate: {total:.0f} min (deadline {profile.session.deadline_minutes:.0f} min)")
+    print("cut order (first cut first): " + ", ".join(profile.session.cut_order))
     return 0
 
 
@@ -1519,12 +2009,50 @@ def _plan_context(
     return context
 
 
+def read_session_start(path: Path, *, now: float) -> float:
+    """Epoch seconds of the rental session start; an absent marker means "starts now"."""
+
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(33)
+    except FileNotFoundError:
+        return now
+    except OSError as error:
+        raise VastHostError("the session start marker could not be read") from error
+    text = raw.decode("ascii", errors="replace").strip()
+    if not re.fullmatch(r"\d{9,12}", text):
+        raise VastHostError("the session start marker is not an epoch-seconds integer")
+    started = float(int(text))
+    if started > now + 60:
+        raise VastHostError("the session start marker lies in the future")
+    return started
+
+
+def select_cut_ids(profile: HostProfile, count: int) -> frozenset[str]:
+    """The first ``count`` entries of the profile's cut order (first cut first)."""
+
+    if count < 0 or count > len(profile.session.cut_order):
+        raise VastHostError("--cut must be between 0 and the length of session.cut_order")
+    return frozenset(profile.session.cut_order[:count])
+
+
 def _cmd_run_plan(args: argparse.Namespace) -> int:
     profile = load_host_profile(Path(args.host_profile))
     root = Path(args.project_root).resolve()
     stamp = args.run_id or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     run_dir = resolve_in_root(root, f"runs/vast/{stamp}")
     steps = select_steps(profile, phase=args.phase, only=args.only or ())
+    if args.deadline_minutes is not None and not 0 < args.deadline_minutes <= 10080:
+        raise VastHostError("--deadline-minutes must be positive")
+    deadline = DeadlineGuard(
+        read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()),
+        float(
+            args.deadline_minutes
+            if args.deadline_minutes is not None
+            else profile.session.deadline_minutes
+        ),
+    )
+    cut_ids = select_cut_ids(profile, int(args.cut))
     if not args.dry_run:
         run_dir.mkdir(parents=True, exist_ok=False)
     physical = _physical_mib(profile, args)
@@ -1536,11 +2064,16 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         context=_plan_context(profile, root, run_dir, args),
         physical_mib=physical,
         dry_run=bool(args.dry_run),
+        deadline=deadline,
+        cut_ids=cut_ids,
     )
     report = {
         "schema_version": "vast-plan-report-v1",
         "host_id": profile.host_id,
         "dry_run": bool(args.dry_run),
+        "deadline_minutes": deadline.deadline_minutes,
+        "elapsed_minutes_at_end": round(deadline.elapsed_minutes(), 1),
+        "cut_ids": sorted(cut_ids),
         "results": [{key: getattr(item, key) for key in item.__slots__} for item in results],
     }
     for item in results:
@@ -1565,14 +2098,12 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     physical = _physical_mib(profile, args)
     cap = effective_cap_bytes(profile.vram.budget_bytes, physical, profile.vram.headroom_mib)
     pid = int(args.pid)
+    grace = profile.vram.terminate_grace_seconds
     killed: list[int] = []
 
     def on_overrun(used: int) -> None:
         killed.append(used)
-        killpg = getattr(os, "killpg", None)
-        if killpg is not None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                killpg(pid, signal.SIGTERM)
+        stop_group_by_pid(pid, grace_seconds=grace)
 
     watcher = VramWatcher(
         cap_bytes=cap,
@@ -1586,7 +2117,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             time.sleep(profile.vram.watch_interval_seconds)
     finally:
         watcher.stop()
-        watcher.join(timeout=5.0)
+        watcher.join(timeout=grace)
     print(
         json.dumps(
             {"peak_mib": watcher.peak_mib, "overrun_mib": watcher.overrun_mib, "cap_bytes": cap}
@@ -1596,11 +2127,54 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 
 
 def _pid_alive(pid: int) -> bool:
+    """True while ``pid`` runs; a zombie (exited, not yet reaped by its shell) counts as gone."""
+
     try:
         os.kill(pid, 0)
     except (ProcessLookupError, PermissionError):
         return False
-    return True
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return True
+    # The state letter follows the parenthesised command name, which may itself contain ")".
+    state = stat.rsplit(")", 1)[-1].split()[:1]
+    return state != ["Z"]
+
+
+_KILLPG: Callable[[int, int], None] | None = getattr(os, "killpg", None)
+
+
+def stop_group_by_pid(
+    pid: int,
+    *,
+    grace_seconds: float,
+    alive: Callable[[int], bool] = _pid_alive,
+    sleep: Callable[[float], None] = time.sleep,
+    killpg: Callable[[int, int], None] | None = _KILLPG,
+) -> str:
+    """SIGTERM the process group of ``pid``, wait the grace period, then SIGKILL it.
+
+    Returns ``gone`` (nothing to stop), ``terminated`` or ``killed``. On a platform without
+    process groups the call is a no-op returning ``unsupported`` (the kit targets Linux).
+    """
+
+    if killpg is None:
+        return "unsupported"
+    if not alive(pid):
+        return "gone"
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        killpg(pid, signal.SIGTERM)
+    waited = 0.0
+    step = min(STOP_POLL_SECONDS, grace_seconds)
+    while waited < grace_seconds:
+        if not alive(pid):
+            return "terminated"
+        sleep(step)
+        waited += step
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        killpg(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    return "killed"
 
 
 def _cmd_acquire_flux(args: argparse.Namespace) -> int:
@@ -1647,7 +2221,13 @@ def _cmd_get(args: argparse.Namespace) -> int:
         if not isinstance(value, dict) or part not in value:
             raise VastHostError("host profile key was not found")
         value = value[part]
-    print(value if isinstance(value, (str, int, float)) else json.dumps(value, sort_keys=True))
+    if args.lines:
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise VastHostError("--lines needs a list of strings")
+        for item in value:
+            print(item)
+    else:
+        print(value if isinstance(value, (str, int, float)) else json.dumps(value, sort_keys=True))
     return 0
 
 
@@ -1717,6 +2297,40 @@ def _is_loopback(host: str | None) -> bool:
     return host in {"127.0.0.1", "localhost", "::1"}
 
 
+def encode_multipart(
+    fields: Sequence[tuple[str, str]],
+    files: Sequence[tuple[str, str, str, bytes]],
+    *,
+    boundary: str,
+) -> bytes:
+    """Encode ``multipart/form-data``: text fields, then (name, filename, type, bytes) files."""
+
+    if not re.fullmatch(r"[A-Za-z0-9]{16,70}", boundary):
+        raise VastHostError("multipart boundary must be 16-70 alphanumeric characters")
+    parts: list[bytes] = []
+    for name, value in fields:
+        if '"' in name or "\r" in name or "\n" in name:
+            raise VastHostError("multipart field name is invalid")
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+            + value.encode("utf-8")
+            + b"\r\n"
+        )
+    for name, filename, content_type, payload in files:
+        if any(ch in name + filename + content_type for ch in '"\r\n'):
+            raise VastHostError("multipart file header is invalid")
+        parts.append(
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
+                f'filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n'
+            ).encode()
+            + payload
+            + b"\r\n"
+        )
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts)
+
+
 def probe_images(
     *,
     base_url: str,
@@ -1726,16 +2340,20 @@ def probe_images(
     api_key: str | None,
     timeout_seconds: float,
     output_dir: Path,
-    max_response_bytes: int = 256 * MIB,
+    inference_steps: int,
+    edit_image: bytes | None = None,
+    max_response_bytes: int = MAX_PROBE_RESPONSE_BYTES,
 ) -> dict[str, Any]:
-    """POST one loopback Images Generations request and record the returned image.
+    """POST one loopback Images Generations (or, with ``edit_image``, Images Edit) request.
 
-    This is a smoke probe, not a capability qualification: it proves a decodable image came
-    back from the served model, nothing about edit quality or request-field semantics.
+    The returned image is decoded and recorded. This is a smoke probe, not a capability
+    qualification: it proves a decodable image came back from the served model, nothing
+    about edit quality, mask handling or request-field semantics. The edit form carries the
+    source as a real multipart ``image`` part (OpenAI Images Edit shape).
     """
 
     import base64
-    import hashlib
+    import secrets
     import urllib.error
     import urllib.parse
     import urllib.request
@@ -1743,14 +2361,39 @@ def probe_images(
     parsed = urllib.parse.urlsplit(base_url)
     if parsed.scheme != "http" or not _is_loopback(parsed.hostname) or parsed.username:
         raise VastHostError("probe endpoint must be a plain loopback http URL")
-    body = json.dumps(
-        {"model": model, "prompt": prompt, "n": 1, "size": size, "response_format": "b64_json"}
-    ).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+    if edit_image is None:
+        path = "/v1/images/generations"
+        body = json.dumps(
+            {
+                "model": model,
+                "prompt": prompt,
+                "n": 1,
+                "size": size,
+                "response_format": "b64_json",
+                "num_inference_steps": inference_steps,
+            }
+        ).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+    else:
+        path = "/v1/images/edits"
+        boundary = secrets.token_hex(16)
+        body = encode_multipart(
+            [
+                ("model", model),
+                ("prompt", prompt),
+                ("n", "1"),
+                ("size", size),
+                ("response_format", "b64_json"),
+                ("num_inference_steps", str(inference_steps)),
+            ],
+            [("image", "source.png", "image/png", edit_image)],
+            boundary=boundary,
+        )
+        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(
-        base_url.rstrip("/") + "/v1/images/generations", data=body, headers=headers, method="POST"
+        base_url.rstrip("/") + path, data=body, headers=headers, method="POST"
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     started = time.monotonic()
@@ -1765,7 +2408,7 @@ def probe_images(
     if len(raw) > max_response_bytes:
         return {"status": "failed", "http_status": status, "reason": "response_too_large"}
     try:
-        item = json.loads(raw)["data"][0]
+        item = _loads_guarded(raw)["data"][0]
         image = base64.b64decode(item["b64_json"], validate=True)
     except (KeyError, IndexError, TypeError, ValueError):
         return {"status": "failed", "http_status": status, "reason": "no_b64_image"}
@@ -1778,10 +2421,12 @@ def probe_images(
     elif image.startswith(b"\xff\xd8\xff"):
         image_format = "jpeg"
     output_dir.mkdir(parents=True, exist_ok=True)
+    mode = "generation" if edit_image is None else "edit"
     (
-        output_dir / f"probe-image.{image_format if image_format != 'unknown' else 'bin'}"
+        output_dir / f"probe-{mode}.{image_format if image_format != 'unknown' else 'bin'}"
     ).write_bytes(image)
     return {
+        "mode": mode,
         "status": "ok" if image_format != "unknown" else "failed",
         "reason": "ok" if image_format != "unknown" else "undecodable_image",
         "http_status": status,
@@ -1792,6 +2437,658 @@ def probe_images(
         "bytes": len(image),
         "sha256": hashlib.sha256(image).hexdigest(),
     }
+
+
+def check_auth_enforced(
+    *, base_url: str, api_key: str, path: str, timeout_seconds: float
+) -> dict[str, Any]:
+    """Prove a loopback endpoint enforces its service key.
+
+    A GET without a key must be refused (401 or 403) and the same GET with the key must be
+    accepted (HTTP 200); anything else means the runtime ignored its key option and the
+    caller must stop it. Only the status codes are recorded, never a header or key.
+    """
+
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    parsed = urllib.parse.urlsplit(base_url)
+    if parsed.scheme != "http" or not _is_loopback(parsed.hostname) or parsed.username:
+        raise VastHostError("auth check endpoint must be a plain loopback http URL")
+    if not path.startswith("/") or "?" in path or "#" in path:
+        raise VastHostError("auth check path must be an absolute path without a query")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def status_for(headers: dict[str, str]) -> int | None:
+        request = urllib.request.Request(base_url.rstrip("/") + path, headers=headers)
+        try:
+            with opener.open(request, timeout=timeout_seconds) as response:
+                response.read(MAX_TOOL_JSON_BYTES)
+                return int(response.status)
+        except urllib.error.HTTPError as error:
+            return int(error.code)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return None
+
+    without_key = status_for({})
+    with_key = status_for({"Authorization": f"Bearer {api_key}"})
+    wrong_key = status_for({"Authorization": "Bearer " + "x" * 8 + api_key[::-1]})
+    ok = without_key in (401, 403) and wrong_key in (401, 403) and with_key == 200
+    return {
+        "status": "ok" if ok else "failed",
+        "without_key_status": without_key,
+        "wrong_key_status": wrong_key,
+        "with_key_status": with_key,
+    }
+
+
+_HOP_BY_HOP_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "host",
+        "content-length",
+        "authorization",
+    }
+)
+
+
+_PROXY_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+
+
+def bearer_matches(header: str | None, key_digest: bytes) -> bool:
+    """Constant-time check of ``Authorization: Bearer <key>`` against a SHA-256 key digest."""
+
+    if not header or not header.startswith("Bearer "):
+        return False
+    token = header[len("Bearer ") :].strip()
+    return hmac.compare_digest(hashlib.sha256(token.encode("utf-8")).digest(), key_digest)
+
+
+def _read_chunked_body(rfile: Any, limit: int) -> bytes | None:
+    """Read a chunked request body; ``None`` when malformed or larger than ``limit``."""
+
+    body = bytearray()
+    while True:
+        size_line = rfile.readline(1024)
+        try:
+            size = int(size_line.split(b";", 1)[0].strip(), 16)
+        except ValueError:
+            return None
+        if size < 0:
+            return None
+        if size == 0:
+            while rfile.readline(1024).strip():
+                pass
+            return bytes(body)
+        if len(body) + size > limit:
+            return None
+        chunk = rfile.read(size)
+        if len(chunk) != size:
+            return None
+        body += chunk
+        rfile.read(2)
+
+
+def make_key_proxy(
+    *,
+    key: str,
+    listen_port: int,
+    upstream_port: int,
+    max_body_bytes: int,
+    upstream_timeout_seconds: float,
+    max_response_bytes: int = MAX_PROBE_RESPONSE_BYTES,
+) -> http.server.ThreadingHTTPServer:
+    """A loopback reverse proxy that requires the service key before forwarding.
+
+    SGLang Diffusion v0.5.21 has no API key option (its ``ServerArgs`` define none), so the
+    kit binds the runtime to loopback on ``upstream_port`` and exposes only this proxy.
+    Requests are forwarded concurrently (one thread each); bodies and responses are buffered
+    within the given byte caps, which suits the non-streaming Images endpoints. The key is
+    held only as a SHA-256 digest after startup and is never written to a log.
+    """
+
+    if not key:
+        raise VastHostError("the proxy key is empty")
+    digest = hashlib.sha256(key.encode("utf-8")).digest()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"  # one request per connection, no keep-alive state
+        server_version = "VastKeyProxy"
+        sys_version = ""
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _reply(self, status: int, body: bytes, headers: Sequence[tuple[str, str]] = ()) -> None:
+            self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _error(self, status: int, code: str) -> None:
+            body = json.dumps({"error": code}).encode("utf-8")
+            self._reply(status, body, [("Content-Type", "application/json")])
+
+        def _forward(self) -> None:
+            if not bearer_matches(self.headers.get("Authorization"), digest):
+                self._error(401, "unauthorized")
+                return
+            if not self.path.startswith("/") or self.path.startswith("//"):
+                self._error(400, "bad_path")
+                return
+            body: bytes | None
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                body = _read_chunked_body(self.rfile, max_body_bytes)
+            else:
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    length = -1
+                if length < 0:
+                    body = None
+                elif length > max_body_bytes:
+                    self._error(413, "body_too_large")
+                    return
+                else:
+                    body = self.rfile.read(length) if length else b""
+                    if len(body) != length:
+                        body = None
+            if body is None:
+                self._error(400, "bad_body")
+                return
+            headers = {
+                name: value
+                for name, value in self.headers.items()
+                if name.lower() not in _HOP_BY_HOP_HEADERS
+            }
+            headers["Content-Length"] = str(len(body))
+            connection = http.client.HTTPConnection(
+                LOOPBACK_HOST, upstream_port, timeout=upstream_timeout_seconds
+            )
+            try:
+                connection.request(self.command, self.path, body=body or None, headers=headers)
+                upstream = connection.getresponse()
+                payload = upstream.read(max_response_bytes + 1)
+                if len(payload) > max_response_bytes:
+                    self._error(502, "upstream_response_too_large")
+                    return
+                forwarded = [
+                    (name, value)
+                    for name, value in upstream.getheaders()
+                    if name.lower() not in _HOP_BY_HOP_HEADERS
+                ]
+                self._reply(upstream.status, payload, forwarded)
+            except (OSError, http.client.HTTPException):
+                self._error(502, "upstream_unreachable")
+            finally:
+                connection.close()
+
+    for http_method in _PROXY_METHODS:
+        setattr(Handler, f"do_{http_method}", Handler._forward)
+
+    class Server(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    return Server((LOOPBACK_HOST, listen_port), Handler)
+
+
+def parse_proc_net_listeners(text: str, *, ipv6: bool) -> list[tuple[str, int, int]]:
+    """Return (address, port, socket inode) of every LISTEN row of ``/proc/net/tcp[6]`` text."""
+
+    import ipaddress
+
+    rows: list[tuple[str, int, int]] = []
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        if parts[3] != "0A":
+            continue
+        try:
+            inode = int(parts[9]) if len(parts) > 9 else 0
+            address_hex, port_hex = parts[1].rsplit(":", 1)
+            port = int(port_hex, 16)
+            if ipv6:
+                if len(address_hex) != 32:
+                    raise ValueError("bad IPv6 length")
+                raw = b"".join(
+                    bytes.fromhex(address_hex[index : index + 8])[::-1] for index in range(0, 32, 8)
+                )
+                address = str(ipaddress.IPv6Address(raw))
+            else:
+                if len(address_hex) != 8:
+                    raise ValueError("bad IPv4 length")
+                address = str(ipaddress.IPv4Address(bytes.fromhex(address_hex)[::-1]))
+        except ValueError as error:
+            raise VastHostError("a /proc/net/tcp row is malformed") from error
+        rows.append((address, port, inode))
+    return rows
+
+
+def parse_proc_net_tcp(text: str, *, ipv6: bool) -> list[tuple[str, int]]:
+    """Return (address, port) of every LISTEN row in ``/proc/net/tcp`` or ``tcp6`` text."""
+
+    return [(address, port) for address, port, _ in parse_proc_net_listeners(text, ipv6=ipv6)]
+
+
+def address_is_loopback(address: str) -> bool:
+    """True for 127.0.0.0/8, ::1 and IPv4-mapped loopback; false for wildcards and the rest."""
+
+    import ipaddress
+
+    parsed = ipaddress.ip_address(address)
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        return parsed.ipv4_mapped.is_loopback
+    return parsed.is_loopback
+
+
+def listener_report(
+    tcp4: str, tcp6: str, ports: Sequence[int], group_inodes: Collection[int] = ()
+) -> dict[str, Any]:
+    """Map each port to its listening addresses; ``ok`` needs every port bound loopback-only.
+
+    ``group_inodes`` are the socket inodes held by the runtime's process group: every
+    listening socket among them must be loopback-only too, whatever its port (a runtime's
+    internal coordination ports are covered, not only its HTTP port).
+    """
+
+    listening = parse_proc_net_listeners(tcp4, ipv6=False) + parse_proc_net_listeners(
+        tcp6, ipv6=True
+    )
+    report: dict[str, list[str]] = {}
+    ok = True
+    for port in ports:
+        addresses = sorted({address for address, found, _ in listening if found == port})
+        report[str(port)] = addresses
+        if not addresses or not all(address_is_loopback(item) for item in addresses):
+            ok = False
+    wildcard = sorted(
+        {
+            f"{address}:{found}"
+            for address, found, inode in listening
+            if inode in group_inodes and not address_is_loopback(address)
+        }
+    )
+    if wildcard:
+        ok = False
+    return {"status": "ok" if ok else "failed", "listeners": report, "group_non_loopback": wildcard}
+
+
+def process_group_socket_inodes(pgid: int, proc: Path = Path("/proc")) -> set[int]:
+    """Socket inodes open in any process of group ``pgid`` (Linux ``/proc``; races are skipped)."""
+
+    inodes: set[int] = set()
+    try:
+        entries = list(proc.iterdir())
+    except OSError as error:
+        raise VastHostError("/proc is not readable (Linux only)") from error
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="ascii", errors="replace")
+            if int(stat.rsplit(")", 1)[-1].split()[2]) != pgid:
+                continue
+            for descriptor in (entry / "fd").iterdir():
+                match = re.fullmatch(r"socket:\[(\d+)\]", os.readlink(descriptor))
+                if match:
+                    inodes.add(int(match.group(1)))
+        except (OSError, ValueError, IndexError):
+            continue
+    return inodes
+
+
+def find_tool_dir(
+    tool: str,
+    *,
+    path_env: str,
+    extra_dirs: Sequence[str],
+    is_executable: Callable[[Path], bool] = lambda candidate: (
+        candidate.is_file() and os.access(candidate, os.X_OK)
+    ),
+) -> str | None:
+    """The first directory holding an executable ``tool``: ``PATH`` entries, then ``extra_dirs``.
+
+    Used for a CUDA toolkit installed outside a non-login shell's ``PATH``; ``extra_dirs`` are
+    the profile's validated absolute ``host.cuda_bin_dirs``.
+    """
+
+    if not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", tool):
+        raise VastHostError("tool name is invalid")
+    for directory in (*path_env.split(os.pathsep), *extra_dirs):
+        if directory and Path(directory).is_absolute() and is_executable(Path(directory) / tool):
+            return directory
+    return None
+
+
+def wait_for_http_ok(
+    urls: Sequence[str],
+    *,
+    timeout_seconds: float,
+    poll_seconds: float,
+    pid: int | None,
+    api_key: str | None,
+    alive: Callable[[int], bool] = _pid_alive,
+    fetch: Callable[[str, dict[str, str]], int | None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Poll loopback URLs until one returns HTTP 200, the owned process exits or time runs out.
+
+    ``pid`` is the runtime the caller started: its death ends the wait at once with
+    ``process_exited`` instead of burning the whole health timeout. The key (when given) is
+    sent as a bearer header on every poll, so a guarded ``/v1`` path can serve as the fallback
+    health URL; it never appears in an argument vector, a log or the returned report.
+    """
+
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    if not urls:
+        raise VastHostError("at least one health URL is required")
+    for url in urls:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "http" or not _is_loopback(parsed.hostname) or parsed.username:
+            raise VastHostError("health URL must be a plain loopback http URL")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def default_fetch(url: str, headers: dict[str, str]) -> int | None:
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with opener.open(request, timeout=min(10.0, max(1.0, poll_seconds))) as response:
+                response.read(MAX_TOOL_JSON_BYTES)
+                return int(response.status)
+        except urllib.error.HTTPError as error:
+            return int(error.code)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return None
+
+    get_status = fetch or default_fetch
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    started = clock()
+    while True:
+        for url in urls:
+            if get_status(url, headers) == 200:
+                return {
+                    "status": "ok",
+                    "reason": "ok",
+                    "waited_seconds": round(clock() - started, 1),
+                }
+        if pid is not None and not alive(pid):
+            return {
+                "status": "failed",
+                "reason": "process_exited",
+                "waited_seconds": round(clock() - started, 1),
+            }
+        if clock() - started >= timeout_seconds:
+            return {
+                "status": "failed",
+                "reason": "timeout",
+                "waited_seconds": round(clock() - started, 1),
+            }
+        sleep(poll_seconds)
+
+
+def _cmd_deadline_check(args: argparse.Namespace) -> int:
+    """Refuse (exit 3) to start a step whose profile estimate no longer fits the rental."""
+
+    root = Path(args.project_root).resolve()
+    profile = load_host_profile(Path(args.host_profile))
+    step = next((item for item in profile.steps if item.step_id == args.step), None)
+    if step is None:
+        raise VastHostError("deadline-check names an unknown step id")
+    limit = float(
+        args.deadline_minutes
+        if args.deadline_minutes is not None
+        else profile.session.deadline_minutes
+    )
+    if not 0 < limit <= 10080:
+        raise VastHostError("--deadline-minutes must be positive")
+    guard = DeadlineGuard(
+        read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()), limit
+    )
+    refusal = guard.refusal(step)
+    print(
+        json.dumps(
+            {
+                "step": step.step_id,
+                "elapsed_minutes": round(guard.elapsed_minutes(), 1),
+                "estimate_minutes": step.minutes,
+                "deadline_minutes": limit,
+                "status": "ok" if refusal is None else "refused",
+                "reason": refusal or "ok",
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if refusal is None else 3
+
+
+# safety-bound: a Hugging Face access token is far below this; the cap keeps stdin bounded.
+MAX_TOKEN_BYTES = 4096
+
+
+def store_secret_from_stream(root: Path, relative: str, stream: Any) -> int:
+    """Store one single-line secret read from ``stream`` as ``.secrets/<name>`` (mode 0600).
+
+    The value is validated (printable ASCII without spaces, bounded) and never printed or
+    logged; only its length is returned. The file must sit directly in ``<root>/.secrets``.
+    """
+
+    target = resolve_in_root(root, relative)
+    secrets_dir = resolve_in_root(root, ".secrets")
+    if target.parent != secrets_dir:
+        raise VastHostError("a secret file must sit directly in .secrets/")
+    raw = stream.read(MAX_TOKEN_BYTES + 1)
+    if not isinstance(raw, bytes) or len(raw) > MAX_TOKEN_BYTES:
+        raise VastHostError("the secret on stdin is missing or too large")
+    value = raw.strip()
+    if not value or any(not 0x21 <= byte <= 0x7E for byte in value):
+        raise VastHostError("the secret must be one printable ASCII token without spaces")
+    secrets_dir.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(secrets_dir, 0o700)
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(value + b"\n")
+    with contextlib.suppress(OSError):
+        os.chmod(target, 0o600)
+    return len(value)
+
+
+def _cmd_store_token(args: argparse.Namespace) -> int:
+    root = Path(args.project_root).resolve()
+    size = store_secret_from_stream(root, args.file, sys.stdin.buffer)
+    print(f"stored a {size}-byte secret in {args.file}")
+    return 0
+
+
+def _cmd_json_get(args: argparse.Namespace) -> int:
+    """Print one value of a bounded JSON file under the project root by dotted key."""
+
+    root = Path(args.project_root).resolve()
+    value: Any = _loads_guarded(
+        _read_bytes_capped(resolve_in_root(root, args.file), MAX_TOOL_JSON_BYTES, "JSON file")
+    )
+    for part in args.key.split("."):
+        if not isinstance(value, dict) or part not in value:
+            raise VastHostError("the JSON key was not found")
+        value = value[part]
+    print(value if isinstance(value, (str, int, float)) else json.dumps(value, sort_keys=True))
+    return 0
+
+
+def redact_key_in_file(key: str, target: Path) -> int:
+    """Replace every occurrence of ``key`` in ``target`` with a marker; return the count."""
+
+    if not key:
+        raise VastHostError("the key to redact is empty")
+    try:
+        size = target.stat().st_size
+    except FileNotFoundError:
+        return 0
+    except OSError as error:
+        raise VastHostError("the log to redact could not be read") from error
+    if size > MAX_PROBE_RESPONSE_BYTES:
+        raise VastHostError("the log to redact is larger than the redaction limit")
+    data = target.read_bytes()
+    needle = key.encode("utf-8")
+    count = data.count(needle)
+    if count:
+        scratch = target.with_name(target.name + ".redact")
+        scratch.write_bytes(data.replace(needle, b"<redacted>"))
+        os.replace(scratch, target)
+    return count
+
+
+def _cmd_redact_key(args: argparse.Namespace) -> int:
+    """Remove the service key from run-directory logs (defence in depth; it is never on argv)."""
+
+    root = Path(args.project_root).resolve()
+    key = _read_key_file(root, args.key_file)
+    total = 0
+    for item in args.target:
+        total += redact_key_in_file(key, resolve_in_root(root, item))
+    print(json.dumps({"redactions": total}, sort_keys=True))
+    return 0
+
+
+def _cmd_find_tool(args: argparse.Namespace) -> int:
+    profile = load_host_profile(Path(args.host_profile))
+    found = find_tool_dir(
+        args.tool,
+        path_env=os.environ.get("PATH", ""),
+        extra_dirs=profile.setup.cuda_bin_dirs,
+    )
+    if found is None:
+        print(
+            f"vast_host: {args.tool} was not found on PATH or in host.cuda_bin_dirs",
+            file=sys.stderr,
+        )
+        return 3
+    print(found)
+    return 0
+
+
+def _cmd_wait_http(args: argparse.Namespace) -> int:
+    root = Path(args.project_root).resolve()
+    profile = load_host_profile(Path(args.host_profile))
+    key = _read_key_file(root, args.api_key_file) if args.api_key_file else None
+    result = wait_for_http_ok(
+        args.url,
+        timeout_seconds=float(
+            args.timeout_seconds
+            if args.timeout_seconds is not None
+            else profile.runtime_flags.health_timeout_seconds
+        ),
+        poll_seconds=profile.vram.watch_interval_seconds,
+        pid=args.pid,
+        api_key=key,
+    )
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["status"] == "ok" else 3
+
+
+def _cmd_verify_bind(args: argparse.Namespace) -> int:
+    """Fail unless every given port has a listener and all of them are loopback-only."""
+
+    try:
+        tcp4 = Path("/proc/net/tcp").read_text(encoding="ascii", errors="replace")
+        tcp6 = (
+            Path("/proc/net/tcp6").read_text(encoding="ascii", errors="replace")
+            if Path("/proc/net/tcp6").exists()
+            else ""
+        )
+    except OSError as error:
+        raise VastHostError("/proc/net/tcp is not readable (Linux only)") from error
+    inodes = process_group_socket_inodes(int(args.pgid)) if args.pgid else set()
+    report = listener_report(tcp4, tcp6, [int(port) for port in args.port], inodes)
+    print(json.dumps(report, sort_keys=True))
+    return 0 if report["status"] == "ok" else 3
+
+
+def _read_key_file(root: Path, relative: str) -> str:
+    path = resolve_in_root(root, relative)
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(4097)
+    except OSError as error:
+        raise VastHostError("the service key file could not be read") from error
+    key = raw.decode("utf-8", errors="strict").strip() if len(raw) <= 4096 else ""
+    if not key:
+        raise VastHostError("the service key file is empty or too large")
+    return key
+
+
+def _cmd_serve_proxy(args: argparse.Namespace) -> int:
+    root = Path(args.project_root).resolve()
+    profile = load_host_profile(Path(args.host_profile))
+    flags = profile.runtime_flags
+    server = make_key_proxy(
+        key=_read_key_file(root, args.api_key_file),
+        listen_port=args.listen_port or flags.sglang_proxy_port,
+        upstream_port=args.upstream_port or flags.sglang_port,
+        max_body_bytes=flags.sglang_proxy_max_body_bytes,
+        upstream_timeout_seconds=flags.probe_timeout_seconds,
+    )
+
+    def stop(_signum: int, _frame: object) -> None:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    print(
+        json.dumps({"proxy": "listening", "port": server.server_address[1]}, sort_keys=True),
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+    return 0
+
+
+def _cmd_check_auth(args: argparse.Namespace) -> int:
+    root = Path(args.project_root).resolve()
+    profile = load_host_profile(Path(args.host_profile))
+    result = check_auth_enforced(
+        base_url=args.base_url,
+        api_key=_read_key_file(root, args.api_key_file),
+        path=args.path,
+        timeout_seconds=profile.runtime_flags.probe_timeout_seconds,
+    )
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["status"] == "ok" else 3
+
+
+def _cmd_session_start(args: argparse.Namespace) -> int:
+    """Create the session start marker once (epoch seconds); an existing marker is kept."""
+
+    root = Path(args.project_root).resolve()
+    path = resolve_in_root(root, args.file)
+    if path.exists():
+        print(f"session start kept: {read_session_start(path, now=time.time()):.0f}")
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = int(time.time())
+    with path.open("x", encoding="ascii", newline="\n") as handle:
+        handle.write(f"{now}\n")
+    print(f"session start written: {now}")
+    return 0
 
 
 def _cmd_probe_images(args: argparse.Namespace) -> int:
@@ -1807,20 +3104,69 @@ def _cmd_probe_images(args: argparse.Namespace) -> int:
             key = key_path.read_text(encoding="utf-8").strip() or None
         except OSError as error:
             raise VastHostError("the service key file could not be read") from error
+    edit_bytes: bytes | None = None
+    if args.edit_image:
+        edit_path = resolve_in_root(root, args.edit_image)
+        try:
+            with edit_path.open("rb") as handle:
+                edit_bytes = handle.read(MAX_EDIT_IMAGE_BYTES + 1)
+        except OSError as error:
+            raise VastHostError("the edit source image could not be read") from error
+        if not edit_bytes or len(edit_bytes) > MAX_EDIT_IMAGE_BYTES:
+            raise VastHostError("the edit source image is empty or too large")
     result = probe_images(
         base_url=args.base_url,
         model=args.model,
-        prompt=args.prompt or profile.runtime_flags.probe_prompt,
+        prompt=args.prompt
+        or (
+            profile.runtime_flags.probe_prompt
+            if edit_bytes is None
+            else profile.runtime_flags.probe_edit_prompt
+        ),
         size=args.size or profile.runtime_flags.probe_size,
         api_key=key,
         timeout_seconds=profile.runtime_flags.probe_timeout_seconds,
         output_dir=output_dir,
+        inference_steps=profile.runtime_flags.probe_inference_steps,
+        edit_image=edit_bytes,
     )
     output_dir.mkdir(parents=True, exist_ok=True)
-    with (output_dir / "probe.json").open("w", encoding="utf-8", newline="\n") as handle:
+    requested_mode = "generation" if edit_bytes is None else "edit"
+    with (output_dir / f"probe-{requested_mode}.json").open(
+        "w", encoding="utf-8", newline="\n"
+    ) as handle:
         handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "ok" else 3
+
+
+def _read_bytes_capped(path: Path, max_bytes: int, label: str) -> bytes:
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(max_bytes + 1)
+    except OSError as error:
+        raise VastHostError(f"{label} could not be read") from error
+    if len(raw) > max_bytes:
+        raise VastHostError(f"{label} is larger than {max_bytes} bytes")
+    return raw
+
+
+def _parse_assignments(
+    items: Sequence[str], option: str, *, allowed_values: Sequence[str] | None = None
+) -> dict[str, str]:
+    """Parse repeated ``key=value`` options; keys are slugs, duplicates are refused."""
+
+    result: dict[str, str] = {}
+    for item in items:
+        key, separator, value = item.partition("=")
+        if not separator or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", key) or key in result:
+            raise VastHostError(f"{option} needs distinct key=value pairs with slug keys")
+        if allowed_values is not None and value not in allowed_values:
+            raise VastHostError(f"{option} value must be one of {tuple(allowed_values)}")
+        if not value or len(value) > 256 or "\x00" in value or "\n" in value:
+            raise VastHostError(f"{option} value is empty or too long")
+        result[key] = value
+    return result
 
 
 def _cmd_runtime_record(args: argparse.Namespace) -> int:
@@ -1837,17 +3183,54 @@ def _cmd_runtime_record(args: argparse.Namespace) -> int:
             *args.package,
         ]
     )
-    versions: object = json.loads(output) if code == 0 and output.strip() else {}
+    versions: object = {}
+    versions_status = "failed"
+    if code == 0 and output.strip() and len(output) <= MAX_TOOL_JSON_BYTES:
+        try:
+            versions = _loads_guarded(output)
+            versions_status = "ok"
+        except VastHostError:
+            versions = {}
+    manifest_path = resolve_in_root(root, args.manifest)
+    manifest_bytes = _read_bytes_capped(manifest_path, MAX_MANIFEST_BYTES, "artifact manifest")
+    manifest_doc = _loads_guarded(manifest_bytes)
+    files = _manifest_files(root, args.manifest)
+    files_digest = hashlib.sha256(
+        "\n".join(
+            f"{item['filename']}\t{item['size_bytes']}\t{item['sha256']}"
+            for item in sorted(files, key=lambda row: str(row["filename"]))
+        ).encode("utf-8")
+    ).hexdigest()
+    verification: dict[str, Any] | None = None
+    if args.verify_json:
+        verify_path = resolve_in_root(root, args.verify_json)
+        verify_bytes = _read_bytes_capped(verify_path, MAX_TOOL_JSON_BYTES, "verification report")
+        verification = {
+            "report_sha256": hashlib.sha256(verify_bytes).hexdigest(),
+            "report": _loads_guarded(verify_bytes),
+        }
+    checks = _parse_assignments(args.check, "--check", allowed_values=("ok", "failed", "not_run"))
+    labels = _parse_assignments(args.label, "--label")
     record = {
-        "schema_version": "vast-runtime-record-v1",
+        "schema_version": "vast-runtime-record-v2",
         "runtime": args.runtime,
         "model_manifest": args.manifest,
+        "model_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+        "model_repository": manifest_doc.get("repository")
+        if isinstance(manifest_doc, dict)
+        else None,
+        "model_revision": manifest_doc.get("revision") if isinstance(manifest_doc, dict) else None,
+        "model_files_digest_sha256": files_digest,
+        "model_file_count": len(files),
+        "snapshot_verification": verification,
+        "labels": labels,
         "flags": list(args.flag),
         "package_versions": versions,
+        "package_versions_status": versions_status,
         "cap_bytes": args.cap_bytes,
         "peak_used_mib": args.peak_mib,
         "released_after_stop": args.released == "true",
-        "probe": args.probe,
+        "checks": checks,
         "recorded_at": datetime.now(UTC).isoformat(),
     }
     output_path = resolve_in_root(root, args.output)
@@ -1875,6 +3258,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     preflight = sub.add_parser("preflight", help="Check the host before any download")
     common(preflight)
+    preflight.add_argument("--skip-tools", action="store_true")
     preflight.set_defaults(func=_cmd_preflight)
     vram = sub.add_parser("vram-plan", help="Print the VRAM cap, VLM estimate and residency plan")
     common(vram)
@@ -1889,6 +3273,9 @@ def build_parser() -> argparse.ArgumentParser:
     steps.add_argument("--phase", choices=STEP_PHASES, default=None)
     steps.add_argument("--only", action="append", default=None)
     steps.add_argument("--format", choices=("table", "json"), default="table")
+    steps.add_argument("--ids", action="store_true", help="Print only the selected step ids")
+    steps.add_argument("--group", default=None, help="Keep only this parallel group")
+    steps.add_argument("--blocking", choices=("yes", "no"), default=None)
     steps.set_defaults(func=_cmd_steps)
     plan = sub.add_parser("run-plan", help="Run (or dry-run) the ordered plan steps")
     common(plan)
@@ -1898,6 +3285,9 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--run-id", default=None)
     plan.add_argument("--config", default="configs/evaluation/vast-l40s.local.yaml")
     plan.add_argument("--python", default=None)
+    plan.add_argument("--deadline-minutes", type=float, default=None)
+    plan.add_argument("--session-start-file", default=".tmp/vast/session-start")
+    plan.add_argument("--cut", type=int, default=0)
     plan.set_defaults(func=_cmd_run_plan)
     free = sub.add_parser("gpu-free", help="Wait until GPU memory is released")
     common(free, gpu_inputs=False)
@@ -1915,7 +3305,39 @@ def build_parser() -> argparse.ArgumentParser:
     get = sub.add_parser("get", help="Print one host profile value by dotted path")
     common(get, gpu_inputs=False)
     get.add_argument("key")
+    get.add_argument("--lines", action="store_true")
     get.set_defaults(func=_cmd_get)
+    deadline = sub.add_parser("deadline-check", help="Refuse a step that no longer fits")
+    common(deadline, gpu_inputs=False)
+    deadline.add_argument("--step", required=True)
+    deadline.add_argument("--deadline-minutes", type=float, default=None)
+    deadline.add_argument("--session-start-file", default=".tmp/vast/session-start")
+    deadline.set_defaults(func=_cmd_deadline_check)
+    store = sub.add_parser("store-token", help="Store a one-line secret from stdin (mode 0600)")
+    store.add_argument("--project-root", default=".")
+    store.add_argument("--file", default=".secrets/huggingface.token")
+    store.set_defaults(func=_cmd_store_token)
+    jget = sub.add_parser("json-get", help="Print one value of a JSON file by dotted key")
+    jget.add_argument("--project-root", default=".")
+    jget.add_argument("--file", required=True)
+    jget.add_argument("key")
+    jget.set_defaults(func=_cmd_json_get)
+    redact = sub.add_parser("redact-key", help="Replace the service key inside log files")
+    redact.add_argument("--project-root", default=".")
+    redact.add_argument("--key-file", required=True)
+    redact.add_argument("--target", action="append", required=True)
+    redact.set_defaults(func=_cmd_redact_key)
+    find = sub.add_parser("find-tool", help="Print the directory holding an executable")
+    common(find, gpu_inputs=False)
+    find.add_argument("--tool", required=True)
+    find.set_defaults(func=_cmd_find_tool)
+    wait = sub.add_parser("wait-http", help="Wait for HTTP 200 while a pid stays alive")
+    common(wait, gpu_inputs=False)
+    wait.add_argument("--url", action="append", required=True)
+    wait.add_argument("--pid", type=int, default=None)
+    wait.add_argument("--timeout-seconds", type=float, default=None)
+    wait.add_argument("--api-key-file", default=None)
+    wait.set_defaults(func=_cmd_wait_http)
     memory = sub.add_parser("runtime-memory", help="Print a derived per-runtime memory fraction")
     common(memory)
     memory.add_argument("key")
@@ -1936,8 +3358,29 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("--prompt", default=None)
     probe.add_argument("--size", default=None)
     probe.add_argument("--api-key-file", default=None)
+    probe.add_argument("--edit-image", default=None)
     probe.add_argument("--output-dir", required=True)
     probe.set_defaults(func=_cmd_probe_images)
+    bind = sub.add_parser("verify-bind", help="Fail unless every port listens on loopback only")
+    bind.add_argument("--port", action="append", type=int, required=True)
+    bind.add_argument("--pgid", type=int, default=None)
+    bind.set_defaults(func=_cmd_verify_bind)
+    proxy = sub.add_parser("serve-proxy", help="Loopback key-checking proxy for SGLang")
+    common(proxy, gpu_inputs=False)
+    proxy.add_argument("--api-key-file", required=True)
+    proxy.add_argument("--listen-port", type=int, default=0)
+    proxy.add_argument("--upstream-port", type=int, default=0)
+    proxy.set_defaults(func=_cmd_serve_proxy)
+    auth = sub.add_parser("check-auth", help="Prove a missing and a wrong key are refused")
+    common(auth, gpu_inputs=False)
+    auth.add_argument("--base-url", required=True)
+    auth.add_argument("--api-key-file", required=True)
+    auth.add_argument("--path", default="/v1/models")
+    auth.set_defaults(func=_cmd_check_auth)
+    session = sub.add_parser("session-start", help="Write the session start marker once")
+    session.add_argument("--project-root", default=".")
+    session.add_argument("--file", default=".tmp/vast/session-start")
+    session.set_defaults(func=_cmd_session_start)
     record = sub.add_parser("runtime-record", help="Write the record of one served runtime")
     record.add_argument("--project-root", default=".")
     record.add_argument("--runtime", required=True)
@@ -1948,7 +3391,9 @@ def build_parser() -> argparse.ArgumentParser:
     record.add_argument("--cap-bytes", type=int, required=True)
     record.add_argument("--peak-mib", type=int, required=True)
     record.add_argument("--released", choices=("true", "false"), required=True)
-    record.add_argument("--probe", choices=("ok", "failed", "not_run"), required=True)
+    record.add_argument("--check", action="append", default=[])
+    record.add_argument("--label", action="append", default=[])
+    record.add_argument("--verify-json", default=None)
     record.add_argument("--output", required=True)
     record.set_defaults(func=_cmd_runtime_record)
     return parser

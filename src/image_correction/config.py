@@ -3028,12 +3028,13 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
                 if self.qwen_prompt_contract
                 else "runtime_default",
             )
+            assert self.qwen_prompt_contract is not None
             require_supported_qwen_prompt_mapping(
                 self.model,
                 self.runtime_revision,
-                self.qwen_prompt_contract.condition_size_policy
-                if self.qwen_prompt_contract
-                else "runtime_default",
+                self.qwen_prompt_contract.condition_size_policy,
+                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
+                runtime_id=self.runtime_id,
             )
             if self.source_size_multiple != 32:
                 raise ValueError("Qwen Images Edit source geometry requires multiple 32")

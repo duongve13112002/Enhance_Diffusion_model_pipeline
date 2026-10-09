@@ -164,3 +164,164 @@ All CPU, through the slot limiter, `-n 2` at most, `PYTHONNOUSERSITE=1`, `PYTHON
 - **What was already done:** see Completion report.
 - **What the next agent must do:** commit; build the bundle; run `bootstrap.sh --dry-run` on the host; follow the command sequence; return `runs/vast/` for review; decide the open questions.
 - **What must not be repeated:** Hub metadata lookups; reformatting scripts to CRLF; running the scratch patch scripts.
+
+---
+
+# R3-VAST-READY a2 (Claude Sonnet 5.5, `sonnet-implementer-high`, attempt 2 of 2)
+
+Requirements: R-187, R-191, R-210..R-217 (decisions 217, 218, 221, 222, 223). Base `422a5f5`. Nothing was installed, downloaded, run on Linux or on a GPU. Labels: unit/contract = CPU tests on this Windows machine; `source` = primary source read; `host_only` = can only be checked on the rented host.
+
+## a2 Handoff
+
+- **Current status:** all 17 fix-list items implemented and CPU-tested; mutants 10/10 killed; ruff, ruff format and mypy clean; kit ready for the R-216 gate (8 GB live run first). Not committed.
+- **What was already done:** see the fix-list table, the GGUF matrix and the audit below. Source reads are cited per row; no source was downloaded as a package, only read.
+- **What the next agent must do:** (1) commit; (2) at the R3 batch, requalify the Images Edit evidence digests, because `images_edit_qualification.py`, `openai_images_editor.py`, `config.py` and `qwen_*` changed and stale evidence-hash scopes (the SGLang example still carries the all-zero placeholder digest); (3) resolve the base-only failures and foreign `r3_depth_inventory.json` rows listed in Residuals; (4) update the docs listed under "Docs at acceptance"; (5) run the PM sequence below on the rented host once R-216 is met.
+- **What must not be repeated:** the SGLang source derivation (pinned below); the GGUF and flag research; the errexit analysis (`tests/unit/test_vast_kit_lifecycle.py` pins it); the scratch patch scripts.
+
+## a2 Research evidence
+
+| Question | Source and version (exact) | Raw or summary | Finding | Class |
+| --- | --- | --- | --- | --- |
+| Does the pinned SGLang edit Qwen-Image-2.1, and with which prompt contract? | `sgl-project/sglang` tag v0.5.21 `python/sglang/multimodal_gen/{configs/pipeline_configs/qwen_image21.py,runtime/pipelines/qwen_image21.py,runtime/pipelines/core/stages/model_specific_stages/qwen_image21.py}`; `main` at `f9c2791460b3` | raw (read) | Edit takes a multi-image condition list. Template and sizing are identical in v0.5.21 and `main:f9c2791460b3`: condition side `max(32, round(sqrt(area*w/h)/32)*32)` with `area` = requested output H*W; position accounting adds `max(h/16, w/16)` per image (`build_layout`). New project algorithm `qwen21-raw-template-rope-sglang-v1`, runtime label `sglang:0.5.21`. | source |
+| SGLang GGUF | v0.5.21 docs `diffusion/quantization` ("GGUF"), `.../Qwen-Image-2.1` ("Quantized exports", "GGUF components"), `runtime/loader/component_loaders/transformer_loader.py` (`resolve_transformer_gguf_to_load`), `test/unit/test_gguf_diffusion.py` | raw | `--model-path` stays the base snapshot, `--component-weights-paths.transformer <file.gguf>` selects the GGUF; the flag is dynamic (not in `--help`). Verified only for native-name Q4_0 Qwen-Image-2.1 exports (B200) and MiniMax-H3; docs state "arbitrary community exports, other GGUF types" are not established. | source |
+| SGLang FLUX.2 Klein | v0.5.21 `runtime/pipelines/flux_2_klein.py` (`Flux2KleinPipeline`, `EntryClass`) | raw | Pipeline entry exists; GGUF code path is generic per transformer but no FLUX.2 Klein GGUF result is documented. | source |
+| SGLang serve flags and key | v0.5.21 `runtime/server_args.py`, `sglang serve --help`, docs `cli`, `openai_api` | raw | `--host`, `--port`, `--strict-ports`, `--model-id`, `--attention-backend`, `--performance-mode` exist; there is no API-key option for diffusion serving, so the key is enforced by the project loopback proxy. | source |
+| vLLM-Omni Qwen-Image-2.1 | `vllm-project/vllm-omni` pull request 7759, head `d9bb1c9158a6e5769f7c742e305d1796e07b9272`; `pyproject.toml` at that commit; recipe https://recipes.vllm.ai/Qwen/Qwen-Image-2.1 | raw | Pipeline only in the PR; recipe pairs it with vLLM 0.29.0; `vllm serve <model> --omni`; endpoints `/v1/images/generations` (JSON) and `/v1/images/edits` (multipart, up to 4 references); bf16 components 17.5 + 14.2 + 1.4 GB; peak 34.0 GB (GB300) or about 41.0 GiB (GB200); text-encoder FP8 saves about 6 GB (27.5-28.1 GB; 34.4 GiB). Unreleased, dev-only. Alternative newer head: PR 8099 `3dc35694b3d458fc1461a8fe71832ac12e8c8cea` (not used). | source, runtime host_only |
+| vLLM-Omni GGUF | vLLM-Omni docs "GGUF" and `vllm-gguf-plugin` 0.0.5 | summary | Transformer only through the out-of-tree plugin; adapters cover the Qwen-Image family, Z-Image and `Flux2KleinGGUFAdapter`; Qwen-Image-2.1 has no adapter; selected with `--diffusion-quantization-config '{"method":"gguf","gguf_model":"<file>"}'`. | source |
+| vLLM key | vLLM 0.29.0 `init_entrypoints_middleware` | summary | Reads `VLLM_API_KEY` when `--api-key` is absent; guards `/v1`, `/v2`, `/inference` only. | source |
+| Driver for CUDA 13.0 | NVIDIA CUDA 13.0 release notes, driver table | summary | Linux driver at least 580.65.06 for CUDA 13.0 GA (the profile floor is the CUDA 13.0 GA value). | source |
+| torch wheels | `download.pytorch.org/whl/cu130` listing | listing | torch 2.14.0 and torchvision 0.29.0 only on cu130; sm_89 and sm_120 in the arch list (arch list host_only). | source |
+| uv binary | `astral-sh/uv` release 0.12.19, asset `uv-x86_64-unknown-linux-gnu.tar.gz` and its `.sha256` asset | summary | Fetched over HTTPS and verified by sha256, never piped to a shell. | source |
+| Turbo GGUF (decision 223) | Hub API `DogukanUrker/Qwen-Image-2.1-Turbo-GGUF` (unpinned revision `3d7159866601d29fb3596b1e233cafdd71c9e55e`), model card | summary | `qwen-image-2.1-turbo-Q4_K.gguf` 4,050,916,384 B, sha256 `f8d5611b...69eb`, 8 steps, cfg 1.0, sigmas from the base `model_index.json` plus a trailing 0.0, built for `sd-cli`. No runtime named by the project (WeeLLM, SGLang, vLLM-Omni) documents loading it. | hub, runtime unverified |
+| Bash errexit inside a function called in a condition | GNU Bash manual, "The Set Builtin" (-e) | summary | `-e` is ignored in any command of a function called in an `if`, `!`, `&&` or `||` context; reproduced by `test_run_step_in_a_condition_context_ignores_errexit...`. | source, experiment |
+
+## a2 Fix list
+
+| # | Item | Class fixed | Files | Tests | Sibling sweep |
+| --- | --- | --- | --- | --- | --- |
+| 1 | F1, F13 errexit, markers | any step failure inside a function called under a condition continued silently (all hard and soft steps) | `common.sh` (`run_step` runs `( set -euo pipefail; fn )` after `set +e`, plain statement only), `bootstrap.sh`, `run_plan.sh` | `test_vast_kit_lifecycle.py`: errexit, failing-step, marker (commit and profile digest), lint that `run_step` is never used in a condition, step-function coverage | all 8 scripts linted for condition-context calls; markers carry `commit=` and `profile=` |
+| 2 | F2/D1 | Python 3.11-only names in the stdlib-only helper | `vast_host.py` | `test_helper_sources_use_no_python_311_plus_names`, denylist detector test, stdlib-only import test, floor test | every helper module scanned, not only `vast_host.py` |
+| 3 | F3 | project not installed before the profile step; leaked `PYTHONPATH` | `bootstrap.sh` (`deps`: `-e .` no deps, no build isolation), `common.sh` | `test_only_venv_*`, bootstrap dry-run test | resume and `--only` paths covered |
+| 4 | D2, D3, D6, H4 | fresh-image prerequisites | `bootstrap.sh` (`prereqs`, `python`), `common.sh` (pinned uv sha256, `python312_path`, `nvcc` search), `vast_host.py` (`find-tool`) | `test_find_tool_*`, `--only venv` refusals, pin tests | apt gated by `host.allow_apt_install` (deviation: apt runs on the rented machine only, the brief allowed detect-and-install or refuse) |
+| 5 | D4 | absent HF token failed bootstrap | `bootstrap.sh`, `vast_host.py` (`requires_credentials`) | `test_run_plan_missing_input_or_credential_is_not_run_never_a_failure`, fetch-group exit-four tests | every credential-bound step |
+| 6 | F4 | token copied to extra locations | `unpack_bundle.sh` (`--hf-token-stdin`, `umask 077`, `.secrets/` 700, file 600), `vast_host.py` (`store-token`) | `test_store_token_*` | no scp of the token file, no argument, no log |
+| 7 | F5, F14 | cleanup after crash or signal, VRAM release, log redaction | `serve_common.sh` (idempotent EXIT INT TERM HUP trap, group stop with TERM then KILL, `vram_cap_check`, redaction), `common.sh` (`stop_group`) | `test_stop_group_terminates_then_kills_a_stubborn_group` (Linux only), cap-check tests, `test_redact_key_*` | both serve scripts and run_plan |
+| 8 | F6a, D5, H6 | key and loopback optional | `serve_common.sh`, `serve_sglang.sh` (loopback proxy, upstream on 127.0.0.1), `serve_vllm.sh` (`VLLM_API_KEY` env), `vast_host.py` (`check-auth`, `verify-bind`, proxy) | `test_check_auth_*`, `test_key_proxy_*`, `test_listener_report_*`, `test_the_vllm_key_is_passed_by_environment_never_on_the_command_line` | every socket of the group is checked, not only the HTTP port; `ps` exposure remains for the SGLang upstream only through the proxy design (no key reaches SGLang) |
+| 9 | F6b | uncited or unprobed flags; blind health wait | `serve_*.sh` headers cite the sources; `--help` probe with dynamic prefix; `vast_host.py` `wait-http` takes the PID | `test_wait_for_http_ok_*`, dry-run override tests | SGLang dynamic flag `--component-weights-paths.` documented as not in `--help` |
+| 10 | R-213, R-214 | GGUF per runtime | profile `runtime_flags.*_weights_format`, serve scripts, matrix below | `test_sglang_dry_run_follows_the_profile_overrides`, `test_vllm_dry_run_...refuses_qwen_gguf` | every runtime x model cell has a verdict |
+| 11 | R-215 | vLLM-Omni Qwen pinned to PR head | `serve_vllm.sh` (pull ref fetch, detached checkout of `d9bb1c91...`, HEAD assertion), profile steps `runtime-vllm`, `serve-vllm-qwen` | `test_vast_kit.py` pin tests; dry run | labelled unreleased and dev-only in step titles, script header, matrix |
+| 12 | SGLang Qwen edit | no SGLang prompt contract; example refused to load | `qwen_condition_size.py`, `qwen_prompt_contract.py`, `qwen_prompt_tokens.py`, `correction_production.py`, `config.py`, `openai_images_editor.py`, `configs/external-sglang-qwen-image-2-1.example.yaml` | `test_qwen_sglang_prompt_contract.py` (45 tests incl. Hypothesis), updated route, golden, geometry and mock-isolation tests; `test_noncomposable_profiles.py` | WeeLLM contract unchanged (dump keys, evidence hashes); mapping allowlist is exactly two triples; the placeholder digest stays all-zero (live qualification `not_run`) |
+| 13 | Linux Images Edit qualifiers | Windows-only owner of the served editor | `images_edit_qualification.py` (Linux branch uses `LinuxOwnedProcess.spawn` with lease custody; platform error names both owners) | 4 new tests with a Linux owner double plus the updated platform test | grep finds `lease_custody=True` owner spawns in `flux2_private_http.py`, `qwen21_qualification.py`, `b3_cluster_smoke.py`, `wp8_live_process.py`; their platform branches were not inspected or edited here (residual) |
+| 14 | R-211 SDXL | smoke missing | profile steps `artifacts-sdxl`, `plan-sdxl-manifest`, `plan-sdxl-live`, `plan-sdxl-service`; residency row | plan tests (both profiles), manifest-exists test | pinned `sdxl-inpaint` manifest `115134f3...` |
+| 15 | F7, F8, R-210 | serial plan, no deadline | `bootstrap.sh` fetch group, profile `session` and `parallel_group`, `run_plan.sh` (`--session-start`, `--deadline-minutes`, `--cut`), `vast_host.py` | deadline, cut, session-start, fetch-group tests | bootstrap steps also honour the deadline |
+| 16 | F10-F12, H1-H3, H5 | unclassified literals, untested fields, silent `0.90` fallback | `vast_host.py`, `serve_vllm.sh` (fallback removed), `tests/fixtures/r3_depth_inventory.json` (row for `_loads_guarded`) | `test_every_operator_field_refuses_an_invalid_value`, `test_*_fields_change_*`, `test_every_profile_literal_is_classified...`, placeholder tests | `0.98`, grace values, `min(2.0, ...)`, `(3, 10)`, `{1,47}`, `10**9`, `CMAKE_BUILD_PARALLEL_LEVEL`, health fallback 30: classified below; the placeholder pattern `[a-z][a-z0-9_]*` replaced a regex that missed digits (`{reference_image_0}`, `{sam3_fixture_dir}` stayed unresolved in a1) |
+| 17 | F13 | commit and driver not bound | `unpack_bundle.sh --expect-commit`, `make_bundle.sh` prints the head commit, profile `driver.min_version` 580.65.06, disk 330 GB | `test_unpack_bundle_refuses_a_checkout_that_is_not_the_expected_commit` | pre-rental checklist below |
+
+## GGUF support matrix (45 GB decimal cap, L40S)
+
+| Runtime | Model | Format on the host | Fits 45 GB | Source and note |
+| --- | --- | --- | --- | --- |
+| WeeLLM (dev path, managed) | Qwen-Image-2.1 | dev GGUF: Q4_K_M transformer (4.60 GB), int8 ConvRot text encoder (9.35 GB), F32 VAE (1.35 GB) | yes, manifests 15.3 GB plus 4 GiB activation (estimate) | dev manifests, identical to dev |
+| WeeLLM | FLUX.2 Klein 4B | dev GGUF: Q4_K_M transformer, Q5_K_M text encoder, component snapshot | yes | dev manifests, identical to dev |
+| llama.cpp b10883 | Qwen3.8-27B | UD-Q2_K_XL + mmproj-F16 | estimate 14.9 GB (`estimate_vlm_vram`) | decision 218; b10883 load of this file is `host_only` |
+| SGLang 0.5.21 | Qwen-Image-2.1 | GGUF transformer through `--component-weights-paths.transformer` on the bf16 base snapshot (default `sglang_weights_format: gguf`); fallback `--weights-format bf16` | GGUF: yes. bf16: yes by SGLang's 38.4 GiB (41.2 GB) peak, watcher-enforced | documented for native-name Q4_0 exports only; the dev third-party Q4_K_M export is `unverified` for SGLang (load is `host_only`) |
+| SGLang 0.5.21 | FLUX.2 Klein 4B | not served (pipeline exists; no documented GGUF result) | not applicable | decision 217 names Qwen-Image-2.1 for SGLang |
+| vLLM 0.29.0 + vLLM-Omni PR 7759 head | Qwen-Image-2.1 | bf16 with text-encoder FP8 and VAE tiling (profile defaults) | yes: 34.4 GiB (36.9 GB) with FP8 text encoder; bf16 alone about 41.0 GiB (44.0 GB), too close to the cap | recipe; no GGUF adapter exists for Qwen-Image-2.1, so GGUF is `unsupported` (script refuses) |
+| vLLM 0.29.0 + vLLM-Omni PR 7759 head | FLUX.2 Klein 4B | GGUF transformer through vllm-gguf-plugin 0.0.5 (`Flux2KleinGGUFAdapter`) on the bf16 base snapshot | yes | docs and plugin |
+| SAM 3 (transformers) | SAM 3 | `facebook/sam3` bf16 snapshot (as dev) | yes | decision 222 |
+| Transformers (embedding service) | Qwen3-Embedding-0.6B | bf16 (dev.yaml says float16; the derived profile sets `bfloat16` by decision 222) | yes | only difference from dev.yaml besides the VLM and Linux runtime keys |
+| Diffusers (SDXL editor) | SDXL inpainting | fp16 variant, unchanged from dev | yes | dev manifest |
+| WeeLLM `unverified`, SGLang `unsupported`, vLLM-Omni `unsupported` | Qwen-Image-2.1 Turbo | GGUF Q4_K, 4.05 GB (optional, decision 223) | would fit (4.05 GB file) | disabled; manifest, revision and sha256 are null until the PM pins them; keep Q4_K_M |
+
+Differences from dev stated: VLM (Qwen3.8-27B instead of Qwen3.5-2B), Linux llama.cpp source build, embedding dtype, and Linux paths.
+
+## a2 Configuration audit
+
+| Value | Config path | Validation | Profile | Override or failure test | Literal class |
+| --- | --- | --- | --- | --- | --- |
+| Optional variants (Turbo) | `optional_variants.<name>.*` | closed keys, verdict allowlist, enable only with a full pin and a supported runtime | both host profiles | `test_optional_variant_*`, `test_turbo_variant_is_recorded...` | configurable; revision and hash artifact-bound once pinned |
+| Weights format per runtime, Qwen VAE tiling, text-encoder FP8 | `runtime_flags.sglang_weights_format`, `vllm_flux_weights_format`, `vllm_qwen_weights_format`, `vllm_qwen_vae_tiling`, `vllm_qwen_text_encoder_fp8` | choices gguf or bf16, booleans | both | dry-run override tests, qwen gguf refusal | configurable |
+| Proxy port and body bound | `runtime_flags.sglang_proxy_port`, `sglang_proxy_max_body_bytes` | port range, positive | both | `test_key_proxy_bounds_bodies_paths_and_upstream_failures` | configurable |
+| Session deadline and cut order | `session.deadline_minutes`, `session.cut_order` | positive, step ids exist | both | deadline and cut tests | configurable |
+| Terminate grace, release wait, idle limit, watch interval, headroom, budget | `vram.*` | positive numbers | both | `test_vram_policy_fields_...`, `test_terminate_grace_override_...` | configurable |
+| VLM sizing (context, slots, layers, KV and state element bytes, buffers, timeouts) | `vlm.*` | positive ints, registry id | both | `test_vlm_sizing_fields_...` | configurable; geometry artifact-bound |
+| Residency activation, free disk, RAM floors | `residency.services[].activation_mib`, `host.min_free_disk_gb`, `host.min_ram_gb` | positive | both | `test_residency_activation_and_host_floors_...` | configurable |
+| Apt packages, CUDA bin dirs, allow flag | `host.apt_packages`, `host.cuda_bin_dirs`, `host.allow_apt_install` | non-empty strings, absolute dirs, boolean | both | `test_find_tool_*`, invalid-value table | configurable |
+| Probe and health values | `runtime_flags.health_timeout_seconds`, `probe_*` | regex, positive | both | `test_runtime_flag_overrides_are_read_back_by_the_cli` | configurable |
+| Build jobs | `llama_build_jobs` | positive int | both | bootstrap dry-run test | configurable |
+| Embedding dtype | `derived_profile.embedding_dtype` | allowlist | both | derived-profile tests | configurable |
+| SGLang prompt contract | example profile `editor.openai_images.qwen_prompt_contract.*`, `prompt_tokenizer_path` | `QwenPromptContract` validators (null scalar and runtime-default policy for SGLang), allowlist of two triples | `configs/external-sglang-qwen-image-2-1.example.yaml` | `test_qwen_sglang_prompt_contract.py` mutated-field refusals, tokenizer-path coupling with both Vast profiles | algorithm and runtime labels protocol-bound; processor revision and hashes artifact-bound; `max_prompt_tokens: 2048` configurable; 8192 RoPE bound kept as safety-bound |
+| Condition-size multiple 32, position unit 16 | `qwen_condition_size.py`, `qwen_prompt_tokens.py` | derived from SGLang source | n/a | area and property tests | protocol-bound |
+| vLLM-Omni PR head, vLLM, plugin, SGLang, torch, uv pins | serve scripts, `common.sh` | exact versions, HEAD assertion | n/a | pin tests | artifact-bound |
+| Marker payload, `0.98`, group-stop grace values, `min(2.0, x)`, `(3, 10)`, `{1,47}`, `10**9`, `CMAKE_BUILD_PARALLEL_LEVEL` | `vast_host.py`, `common.sh` | bounded parser or protocol limits | n/a | `test_every_profile_literal_is_classified...` | protocol-bound or safety-bound (reason in code comments); `0.90` silent fallback removed (was a `defect`) |
+
+No retained literal is a `defect`.
+
+## a2 Tests run
+
+All CPU, through the slot limiter, `-n 2`, `PYTHONNOUSERSITE=1`, worktree `src` import origin.
+
+- Touched files together (`test_vast_host`, `test_vast_kit`, `test_vast_host_runtime`, `test_vast_kit_lifecycle`, `test_qwen_sglang_prompt_contract`, `test_noncomposable_profiles`, `test_auto_reference_off_golden`, `test_image_generation`, `test_images_edit_mock_isolation`, `test_images_edit_qualification`, `test_openai_images_correction_route`, `test_openai_images_production_and_geometry`): 750 passed, 3 skipped (symlink privilege, empty parameter set, Linux `setsid`).
+- `test_json_depth.py`: 147 passed, 1 failed: `test_closed_capability_inventory` differs on rows of `automatic_review.py`, `b3_cluster_smoke.py` and `wp8_live_io.py` (4 extra scanner rows), none from this task; the `vast_host.py:_loads_guarded` row is present.
+- Baseline comparison: 44 to 53 failures exist at `422a5f5` on this Windows machine (qwen condition-size comparison scripts, torch precision ownership, sdxl r3a1 tests, foreign inventory rows); this task adds none.
+- `mypy` (project config): `Success: no issues found in 228 source files`. `ruff check src tests scripts`: `All checks passed!`.
+- Mutants (copied allowlist tree, focused tests, 10 of 10 killed): M1 placeholder regex drops digits; M2 condition size swaps width and height; M3 SGLang output area becomes a sum; M4 mapping ignores the runtime id; M5 variant enable accepts non-`supported` verdicts (first run against `test_vast_host.py` survived; the test lives in `test_vast_host_runtime.py`, killed there); M6 cap overrun reported ok; M7 credentials not resolved in the plan check; M8 bootstrap exit code swallowed; M9 step code not captured; M10 Linux served editor loses lease custody.
+
+`ruff format --check src tests scripts`, quoted exactly:
+
+```
+633 files already formatted
+```
+
+## a2 Not run (`not_run`)
+
+- Everything on Linux or a GPU (as in a1), plus: Linux process-group test `test_stop_group_terminates_then_kills_a_stubborn_group` (needs `setsid`); live Linux Images Edit qualification; live SGLang and vLLM endpoint qualification (the project has no qualification driver for external SGLang or vLLM endpoints, only `probe-images`); the R3-E2E generation pass (no driver); Turbo GGUF in any runtime; the 8 GB local run (R-216 gate, owned by the PM).
+- Windows leaves the dry-run `runtime-memory` values dependent on the local 8 GB GPU; the tests use the profile cap, not the live GPU.
+
+## Residuals and deviations
+
+- `max_reference_images` stays 0 for SGLang (reference cap unconfirmed in source); SGLang edit with references is therefore not advertised.
+- The SGLang example `sglang_model_id` is `Qwen-Image-2.1` while the contract model is `qwen-image-2.1`; the edit route does not read the model field. Align at qualification.
+- Apt prerequisites install on the rented host when `allow_apt_install` is true (the brief allowed detect-and-install).
+- Foreign inventory rows and base failures above belong to PM integration.
+- Docs at acceptance: `implementation-notes.md` (about line 2408 says the SGLang example intentionally refuses validation, now false), `configs/README.md`, `docs/editors.md`, `docs/dependencies-and-environments.md`, `docs/model-storage.md`, `tasks/LESSONS_LEARNED.md` (errexit in function called under a condition; regex that missed digits). Only `docs/note/N079-vast-gpu-host.md` and its index row were updated here.
+
+## PM pre-rental checklist (give to the user)
+
+1. R-216: rent only after the pipelines pass the 8 GB live run.
+2. Image: a CUDA 13 `-devel` image (has `nvcc`), Ubuntu 24.04 preferred, root SSH, tmux; direct SSH port, not proxy-only.
+3. Search filter: 1x L40S, driver at least 580.65.06 (CUDA at least 13.0), at least 330 GB free disk, at least 62 GB RAM, outbound HTTPS to github.com, huggingface.co, download.pytorch.org, pypi.org, files.pythonhosted.org.
+4. Token: only the Hugging Face token (R-198), sent with `unpack_bundle.sh --hf-token-stdin` over ssh; never scp the file, never other secrets. The account must hold access to `facebook/sam3`.
+5. Inputs: fill `runs/vast-inputs/` (fox and car images, 1536x1024 source, two references, `sam3/` fixtures) before the session.
+6. Optional Turbo: pin `optional_variants.qwen_image_turbo` (manifest, revision, sha256) first; otherwise leave it off.
+7. SSH: note HOST and PORT; keep the instance until `runs/vast` is copied back; stop it afterwards.
+
+## Exact PM command sequence (6 h session)
+
+```
+# PM machine (Git Bash), branch committed
+bash scripts/vast/make_bundle.sh <branch>                 # prints bundle, sha256, head commit, scp lines
+scp -P PORT .tmp/vast-transfer/image-correction-<branch>.bundle{,.sha256} root@HOST:/workspace/
+scp -P PORT -r runs/vast-inputs root@HOST:/workspace/inputs
+
+# Host
+cd /workspace && sha256sum -c image-correction-<branch>.bundle.sha256
+git clone /workspace/image-correction-<branch>.bundle -b <branch> image-correction && cd image-correction
+
+# PM machine: inputs, commit check, token on stdin
+ssh -p PORT root@HOST 'cd /workspace/image-correction && bash scripts/vast/unpack_bundle.sh --inputs /workspace/inputs --expect-commit <HEAD_SHA> --hf-token-stdin' < <token file>
+
+# Host, inside tmux
+bash scripts/vast/run_plan.sh --session-start            # starts the 360 min clock
+bash scripts/vast/bootstrap.sh --dry-run
+bash scripts/vast/bootstrap.sh                           # exit 0 ok, 4 only soft steps failed or not_run, 1 blocking failure
+bash scripts/vast/run_plan.sh --phase plan --dry-run
+bash scripts/vast/run_plan.sh --phase plan
+bash scripts/vast/run_plan.sh --phase serve
+# late: add --cut N to skip the first N entries of the cut order, or rerun a step with --only <id>
+
+# PM machine
+scp -P PORT -r root@HOST:/workspace/image-correction/runs/vast ./runs/vast-host-<id>
+```
+
+Serial estimate 256 min of the 360 min deadline (`run_plan.sh --list`); cut order: `plan-sdxl-service`, `plan-flux-service`, `plan-qwen-service`, `plan-vlm-concurrency`, `plan-sam3-smoke`, `plan-embedding-smoke`, `plan-sdxl-live`, `serve-vllm-qwen`, `serve-vllm-flux`.

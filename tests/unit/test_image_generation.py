@@ -680,15 +680,10 @@ def test_profile_generation_is_explicit_disabled_and_no_edit_field_changes(name:
 
     root = Path(__file__).resolve().parents[2]
     values = yaml.safe_load((root / "configs" / name).read_text())
+    config = RuntimeSettings.model_validate(values)
+    assert config.generation is not None and config.generation.request.mode == "disabled"
     if name.startswith("external-sglang"):
-        # Existing Edit example deliberately refuses an unverified runtime prompt contract.
-        with pytest.raises(ValueError, match="explicit prompt contract"):
-            RuntimeSettings.model_validate(values)
-        config = GenerationClientSettings.model_validate(values["generation"])
-        assert config.request.mode == "disabled" and config.extension_map == {}
-    else:
-        config = RuntimeSettings.model_validate(values)
-        assert config.generation is not None and config.generation.request.mode == "disabled"
+        assert config.generation.extension_map == {}
 
 
 @pytest.mark.asyncio

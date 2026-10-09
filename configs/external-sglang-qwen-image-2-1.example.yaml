@@ -1,7 +1,8 @@
-# Setup placeholder that is refused at load: load_runtime_settings rejects this profile until
-# the SGLang Qwen prompt contract (editor.openai_images.qwen_prompt_contract) and its prompt
-# tokenizer (editor.openai_images.prompt_tokenizer_path) are qualified and set. The refusal is
-# asserted in tests/unit/test_noncomposable_profiles.py.
+# SGLang Diffusion Qwen-Image-2.1 Images Edit example. The prompt contract uses the SGLang
+# algorithm revision derived from SGLang v0.5.21 source (docs/note/N079-vast-gpu-host.md): the
+# same raw template and RoPE accounting as WeeLLM, but condition images are sized from the
+# requested output area, so condition_resolution is null. The capability evidence below is a
+# placeholder: composition fails closed until a live qualification writes real evidence.
 schema_version: "0.5"
 profile: external_sglang_qwen_image_2_1_example
 verification:
@@ -184,9 +185,10 @@ segmentation:
 editor:
   gemini: null
   local: null
-  # External OpenAI-compatible Images Edit endpoint (R2 WP7): SGLang Diffusion on a
-  # pinned `main` commit at or after f9c2791460b3 (pre-release; v0.5.20 lacks
-  # Qwen-Image-2.1) serving Qwen-Image-2.1. See docs/note/N030. Its `mask` field is a
+  # External OpenAI-compatible Images Edit endpoint (R2 WP7): SGLang Diffusion 0.5.21 (the
+  # release the Vast kit installs; `main` commit f9c2791460b3 has the identical Qwen-Image-2.1
+  # prompt, sizing and position code, v0.5.20 lacks Qwen-Image-2.1) serving Qwen-Image-2.1.
+  # See docs/note/N030 and N079. Its `mask` field is a
   # no-op, so mask_encoding is none. Qwen-Image-2.1 also requires height and width
   # divisible by 32, which source_size_multiple preflights below.
   openai_images:
@@ -209,9 +211,9 @@ editor:
     model_license_acknowledgement: null
     provider_id: self-hosted-sglang-diffusion
     runtime_id: sglang-diffusion
-    # Example placeholder. When evidence is bound, use the full 40-character commit the
-    # server was built from (main:<40-hex commit>); a short prefix is not an identity.
-    runtime_revision: main:f9c2791460b3
+    # The released SGLang version whose source defines the prompt contract below; any other
+    # runtime label is refused for this algorithm revision.
+    runtime_revision: sglang:0.5.21
     mask_encoding: none
     # Per-request extension fields sent only when evidence proves them (N030 B.1).
     extension_fields: [seed]
@@ -220,10 +222,16 @@ editor:
     # "Picture N" wording; it is provisional until the A5 live A/B decides it.
     prompt_projection: qwen_image_indexed_v1
     reference_tag_style: picture_n
-    # Setup placeholder: SGLang's exact prompt/position algorithm has not been
-    # qualified against the pinned WeeLLM algorithm. This profile is intentionally
-    # noncomposable until an approved runtime-specific contract is implemented.
-    qwen_prompt_contract: null
+    # The processor identity is the same approved Qwen-Image-2.1 snapshot the server loads;
+    # condition_resolution is null because SGLang sizes conditions from the output area.
+    qwen_prompt_contract:
+      processor_repository: Qwen/Qwen-Image-2.1
+      processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+      processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+      processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+      algorithm_revision: qwen21-raw-template-rope-sglang-v1
+      max_prompt_tokens: 2048
+      condition_resolution: null
     # N030: the SGLang Qwen-Image-2.1 input validation stage requires height and width
     # divisible by 32. Violating sources are refused before transport, never resized.
     source_size_multiple: 32
@@ -237,7 +245,9 @@ editor:
     max_reference_images: 0
     reference_max_pixels: null
     max_raw_reference_pixels: null
-    prompt_tokenizer_path: null
+    # The processor/ folder of the Diffusers snapshot the Vast kit downloads for SGLang; it is
+    # verified file by file against the approved processor manifest before any count.
+    prompt_tokenizer_path: ./models/external/qwen-image-2.1-diffusers/processor
     max_concurrent_requests: 2
     request_timeout_seconds: 480.0
     max_input_image_bytes: 16777216

@@ -124,13 +124,13 @@ def test_scripts_never_read_or_print_secret_files() -> None:
         for line in script.read_text(encoding="utf-8").splitlines():
             if "huggingface.token" in line and not line.lstrip().startswith("#"):
                 harmless = (
-                    r"-f \"|install -m 600|scp -P|requires_credentials|printf|warn |log |die "
-                    r"|unpack_bundle"
+                    r"-f \"|store-token|scp -P|requires_credentials|printf|warn |log |die "
+                    r"|unpack_bundle|TOKEN_FILE="
                 )
                 assert re.search(harmless, line), line
     # The only .secrets content a script handles is the key it generates itself, mode 0600.
     assert "umask 077" in _text("serve_common.sh")
-    assert 'rm -f "${keyfile}"' in _text("serve_common.sh")
+    assert 'rm -f "${ROOT}/${LC_KEY_REL}"' in _text("serve_common.sh")
 
 
 def test_every_cache_and_temp_variable_stays_under_the_project_root() -> None:
@@ -176,22 +176,34 @@ def test_pins_in_the_scripts_match_the_requirement_files_and_docs() -> None:
         assert re.fullmatch(r"\d+\.\d+\.\d+", pin(name))
 
 
-def test_serving_runtime_installs_use_exact_pins_and_binary_wheels_only() -> None:
+def test_serving_runtime_installs_use_exact_pins_and_binary_wheels() -> None:
     for name in ("serve_sglang.sh", "serve_vllm.sh"):
         text = _text(name)
         logical = text.replace("\\\n", " ").splitlines()
         installs = [line for line in logical if "pip install" in line]
         assert installs, name
         for line in installs:
-            assert "--only-binary=:all:" in line, line
+            assert 'run "${UV_BIN}" pip install' in line, line
+            assert "--torch-backend" in line, line
             assert re.search(r"==(\d|\"?\$\{)", line), line
         for variable in re.findall(r"^[A-Z_]+_VERSION=(.*)$", text, flags=re.MULTILINE):
             assert re.fullmatch(r"\"\d+\.\d+\.\d+(rc\d+)?\"", variable), variable
         assert "127.0.0.1" in text and "serve_lifecycle" in text
     sglang, vllm = _text("serve_sglang.sh"), _text("serve_vllm.sh")
+    assert "--only-binary :all:" in sglang and "--prerelease=allow" in sglang
     assert 'SGLANG_VERSION="0.5.21"' in sglang and 'SGLANG_TORCH_VERSION="2.13.0"' in sglang
-    assert 'VLLM_VERSION="0.30.0"' in vllm and 'VLLM_OMNI_VERSION="0.30.0rc1"' in vllm
-    assert "vllm==${VLLM_VERSION}" in vllm and "vllm-omni==${VLLM_OMNI_VERSION}" in vllm
+    assert 'VLLM_VERSION="0.29.0"' in vllm and 'VLLM_GGUF_PLUGIN_VERSION="0.0.5"' in vllm
+    # The first vLLM install is binary-only; the editable vllm-omni install is the one source
+    # build, bound to an exact commit that is verified after checkout.
+    vllm_installs = [
+        line for line in vllm.replace("\\\n", " ").splitlines() if "pip install" in line
+    ]
+    assert sum("--only-binary :all:" in line for line in vllm_installs) == 1
+    assert sum(" -e " in line for line in vllm_installs) == 1
+    commit = re.search(r'^VLLM_OMNI_PR_HEAD="([0-9a-f]{40})"$', vllm, flags=re.MULTILINE)
+    assert commit and commit.group(1) == "d9bb1c9158a6e5769f7c742e305d1796e07b9272"
+    assert 'VLLM_OMNI_PR="7759"' in vllm and "rev-parse HEAD" in vllm
+    assert 'checkout --detach "${VLLM_OMNI_PR_HEAD}"' in vllm
 
 
 # --------------------------------------------------------------------------------------
@@ -218,7 +230,7 @@ def test_profile_bootstrap_steps_match_the_script_and_every_command_target_exist
         if command[0] == "bash":
             assert (ROOT / command[1]).is_file(), command
             if step["phase"] == "bootstrap":
-                assert command[2:] == ["--only", step["id"]]
+                assert command[2:] == ["--host-profile", "{host_profile}", "--only", step["id"]]
         else:
             assert command[0] == "{python}"
 
@@ -381,7 +393,7 @@ def test_run_plan_dry_run_lists_every_plan_command(tmp_path: Path) -> None:
             assert step["id"] in done.stdout, step["id"]
     assert "dependency_" not in done.stdout
     listed = _run_script(tmp_path, "run_plan.sh", "--list")
-    assert listed.returncode == 0 and "total estimate: 245 min" in listed.stdout
+    assert listed.returncode == 0 and "total estimate: 256 min" in listed.stdout
 
 
 @needs_bash
@@ -390,12 +402,17 @@ def test_serve_scripts_dry_run_install_and_run(tmp_path: Path, script: str) -> N
     runs_before = (ROOT / "runs/vast").exists()
     install = _run_script(tmp_path, script, "install", "--dry-run")
     assert install.returncode == 0, install.stderr
-    assert "-m venv" in install.stdout and "pip check" in install.stdout
-    run = _run_script(tmp_path, script, "run", "--probe", "--dry-run")
+    assert " venv --python" in install.stdout and "pip check" in install.stdout
+    assert "--torch-backend cu130" in install.stdout
+    model = ["--model", "flux"] if script == "serve_vllm.sh" else []
+    run = _run_script(tmp_path, script, "run", *model, "--probe", "--dry-run")
     assert run.returncode == 0, run.stderr
     out = run.stdout
-    assert "flock -n" in out and "127.0.0.1" in out
-    assert "vast_host watch" in out and "runtime-record" in out and "probe-images" in out
+    assert "flock -n" in out and "127.0.0.1" in out and "0.0.0.0" not in out
+    assert "vast_host watch" in out or "image_correction.vast_host watch" in out
+    assert "runtime-record" in out and "probe-images" in out
+    assert "check-auth" in out and "verify-bind" in out and "--pgid" in out
+    assert "--edit-image" in out and "wait-http" in out and "--pid" in out
     assert out.index("gpu-free") < out.index("setsid") < out.rindex("gpu-free")
     assert "released=true" in out
     assert (ROOT / "runs/vast").exists() == runs_before
@@ -407,6 +424,9 @@ def test_transfer_scripts_dry_run(tmp_path: Path) -> None:
     assert bundle.returncode == 0, bundle.stderr
     assert "git -C" in bundle.stdout and "bundle verify" in bundle.stdout
     assert "scp -P PORT" in bundle.stdout and "image-correction-some-branch.bundle" in bundle.stdout
+    assert "Bundle head commit:" in bundle.stdout and "sha256sum -c" in bundle.stdout
+    assert "--hf-token-stdin" in bundle.stdout and "--expect-commit" in bundle.stdout
+    assert "scp -P PORT .secrets" not in bundle.stdout
     outside = _run_script(tmp_path, "make_bundle.sh", "b", "/tmp/elsewhere", "--dry-run")
     assert outside.returncode != 0 and "inside the project root" in outside.stderr
     missing = _run_script(tmp_path, "make_bundle.sh", "--dry-run")
@@ -417,3 +437,9 @@ def test_transfer_scripts_dry_run(tmp_path: Path) -> None:
     assert "Next:" in unpack.stdout
     bad = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run", "--hf-token", "/no/such/token")
     assert bad.returncode != 0
+    wrong = _run_script(
+        tmp_path, "unpack_bundle.sh", "--dry-run", "--expect-commit", "0123456789abcdef0123"
+    )
+    assert wrong.returncode != 0 and "not the expected commit" in wrong.stderr
+    short = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run", "--expect-commit", "abc")
+    assert short.returncode != 0

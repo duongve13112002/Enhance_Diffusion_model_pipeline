@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Run the ordered Vast host plan from configs/vast/*.json (single source of order, timings,
-# inputs and fallbacks). A missing input, credential or dependency becomes `not_run` with a
-# reason; a failed step is recorded and the plan continues; a heavy runtime that does not
-# release VRAM makes every later GPU step `not_run`. A VRAM watcher stops any GPU step that
-# exceeds the hard cap. Reports: runs/vast/<run-id>/plan-report.json and one log per step.
+# inputs, the rental deadline and the cut order). A missing input, credential or dependency
+# becomes `not_run` with a reason; a failed step is recorded and the plan continues; a step
+# whose estimate no longer fits the remaining rental time becomes `not_run`; a heavy runtime
+# that does not release VRAM makes every later GPU step `not_run`. A VRAM watcher stops any GPU
+# step that exceeds the hard cap. Reports: runs/vast/<run-id>/plan-report.json, one log per step.
 #
 # Usage: scripts/vast/run_plan.sh [--dry-run] [--phase bootstrap|plan|serve] [--only id]...
 #                                  [--run-id ID] [--list] [--host-profile PATH]
+#                                  [--deadline-minutes N] [--cut N] [--session-start]
+#   --session-start       record the rental start once (the clock the deadline counts from)
+#   --cut N               skip the first N entries of the profile's cut order
 set -euo pipefail
 
 # shellcheck source=scripts/vast/common.sh
@@ -14,7 +18,10 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 PHASE="plan"
 LIST=0
+SESSION_START=0
 RUN_ID=""
+DEADLINE=""
+CUT=""
 ONLY_ARGS=()
 EXTRA=()
 
@@ -25,13 +32,17 @@ while [ "$#" -gt 0 ]; do
     --only) ONLY_ARGS+=(--only "${2:?--only needs a step id}"); shift ;;
     --run-id) RUN_ID="${2:?--run-id needs a value}"; shift ;;
     --host-profile) set_host_profile "${2:?--host-profile needs a path}"; shift ;;
+    --deadline-minutes) DEADLINE="${2:?--deadline-minutes needs a number}"; shift ;;
+    --cut) CUT="${2:?--cut needs a number}"; shift ;;
+    --session-start) SESSION_START=1 ;;
     --list) LIST=1 ;;
-    -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
 done
 
+export HOST_PROFILE
 export_project_env
 cd "${ROOT}"
 
@@ -43,6 +54,10 @@ else
   export PYTHONPATH="${ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}"
 fi
 
+if [ "${SESSION_START}" = 1 ]; then
+  exec "${PY}" -B -m image_correction.vast_host session-start --project-root "${ROOT}"
+fi
+
 if [ "${LIST}" = 1 ]; then
   exec "${PY}" -B -m image_correction.vast_host steps --host-profile "${HOST_PROFILE}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"}
 fi
@@ -50,4 +65,6 @@ fi
 RUN_ARGS=(run-plan --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --phase "${PHASE}"
   --config "${VAST_PROFILE_OUT}" --python "${PY}")
 [ -z "${RUN_ID}" ] || RUN_ARGS+=(--run-id "${RUN_ID}")
+[ -z "${DEADLINE}" ] || RUN_ARGS+=(--deadline-minutes "${DEADLINE}")
+[ -z "${CUT}" ] || RUN_ARGS+=(--cut "${CUT}")
 exec "${PY}" -B -m image_correction.vast_host "${RUN_ARGS[@]}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"} ${EXTRA[@]+"${EXTRA[@]}"}

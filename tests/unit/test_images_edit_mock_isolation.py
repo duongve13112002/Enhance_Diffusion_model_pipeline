@@ -77,6 +77,7 @@ def test_tracked_images_profiles_point_at_remote_https_placeholders_only() -> No
         "external-openai-images.example.yaml",
         "external-vllm-omni-flux2-klein.example.yaml",
         "external-vllm-omni-flux2-klein-9b.example.yaml",
+        "external-sglang-qwen-image-2-1.example.yaml",
     }
     for path in profiles:
         images = load_runtime_settings(path, ROOT).settings.editor.openai_images

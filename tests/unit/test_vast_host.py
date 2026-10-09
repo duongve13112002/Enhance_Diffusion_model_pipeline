@@ -271,6 +271,7 @@ def test_both_tracked_host_profiles_load_and_differ_only_in_the_gpu() -> None:
     left, right = _raw(), _raw(RTX5090_PROFILE)
     for raw in (left, right):
         raw.pop("host_id")
+        raw.pop("notes")
         raw["gpu"].pop("name_contains")
         raw["gpu"].pop("compute_capability")
         raw["gpu"].pop("cuda_architecture")
@@ -399,10 +400,13 @@ def test_residency_plan_on_the_l40s_and_the_secondary_5090() -> None:
     fits = {item["id"]: (item["alone_fits"], item["with_vlm_fits"]) for item in l40s["services"]}
     assert fits == {
         "sam3": (True, True),
+        "embedding-qwen3": (True, True),
+        "sdxl-editor": (True, True),
         "flux2-klein-managed": (True, True),
         "qwen-image-2-1-managed": (True, True),
         "sglang-qwen-image-2-1": (True, False),
         "vllm-omni-flux2-klein-4b": (True, True),
+        "vllm-omni-qwen-image-2-1": (True, False),
     }
     b5090 = plan_residency(
         _profile(RTX5090_PROFILE),
@@ -415,6 +419,7 @@ def test_residency_plan_on_the_l40s_and_the_secondary_5090() -> None:
     assert b5090["cap_source"] == "physical_minus_headroom" and b5090["vlm_fits"] is True
     fits = {item["id"]: (item["alone_fits"], item["with_vlm_fits"]) for item in b5090["services"]}
     assert fits["sglang-qwen-image-2-1"] == (False, False)
+    assert fits["vllm-omni-qwen-image-2-1"] == (False, False)
     assert fits["qwen-image-2-1-managed"] == (True, False)
     assert fits["vllm-omni-flux2-klein-4b"] == (True, False)
     assert fits["sam3"] == (True, True)
@@ -599,6 +604,7 @@ def test_derived_profile_changes_only_the_vlm_and_runtime_keys() -> None:
         "model_id",
         "checkpoint",
         "projector",
+        "dtype",
     }
     assert changed <= allowed, changed - allowed
 
@@ -677,17 +683,27 @@ def test_vast_descriptor_is_qualified_and_every_identity_change_is_refused(
 # --------------------------------------------------------------------------------------
 
 
-def test_step_schedule_is_cumulative_and_fits_the_four_hour_budget() -> None:
-    steps = select_steps(_profile(), phase=None, only=())
+def test_step_schedule_is_cumulative_and_fits_the_six_hour_budget() -> None:
+    profile = _profile()
+    steps = select_steps(profile, phase=None, only=())
     rows = schedule_table(steps)
     assert rows[0]["start_minute"] == 0
-    assert all(a["end_minute"] == b["start_minute"] for a, b in pairwise(rows))
-    assert rows[-1]["end_minute"] == sum(step.minutes for step in steps) <= 250
-    assert [s.step_id for s in select_steps(_profile(), phase="serve", only=())] == [
-        "serve-sglang-install",
-        "serve-sglang-run",
-        "serve-vllm-install",
-        "serve-vllm-run",
+    # Steps run back to back except an adjacent parallel group, which starts together.
+    for left, right in pairwise(rows):
+        if left["parallel_group"] is not None and left["parallel_group"] == right["parallel_group"]:
+            assert left["start_minute"] == right["start_minute"]
+        else:
+            group_end = max(
+                row["end_minute"] for row in rows if row["start_minute"] == left["start_minute"]
+            )
+            assert right["start_minute"] == group_end
+    total = vast_host.total_minutes(steps)
+    assert total == rows[-1]["end_minute"] == 256
+    assert total <= profile.session.deadline_minutes == 360
+    assert [s.step_id for s in select_steps(profile, phase="serve", only=())] == [
+        "serve-sglang",
+        "serve-vllm-flux",
+        "serve-vllm-qwen",
     ]
     with pytest.raises(VastHostError):
         select_steps(_profile(), phase=None, only=("no-such-step",))
@@ -702,8 +718,10 @@ def test_every_step_has_a_fallback_and_heavy_runtimes_run_on_the_gpu() -> None:
     assert {step.heavy for step in steps if step.heavy} == {
         "llama_cpp",
         "sam3",
+        "embedding",
         "weellm_flux",
         "weellm_qwen",
+        "sdxl",
         "sglang",
         "vllm",
     }
@@ -728,6 +746,7 @@ def _synthetic_profile(steps: list[dict[str, Any]]) -> HostProfile:
     raw["vram"]["watch_interval_seconds"] = 0.05
     raw["vram"]["release_wait_seconds"] = 0.2
     raw["steps"] = steps
+    raw["session"]["cut_order"] = []
     return parse_host_profile(raw)
 
 
@@ -993,9 +1012,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
-        body = json.loads(self.rfile.read(length))
+        raw = self.rfile.read(length)
+        content_type = self.headers.get("Content-Type", "")
+        body = raw if content_type.startswith("multipart/") else json.loads(raw)
         _Handler.seen.append(
-            {"path": self.path, "body": body, "auth": self.headers.get("Authorization")}
+            {
+                "path": self.path,
+                "body": body,
+                "auth": self.headers.get("Authorization"),
+                "content_type": content_type,
+            }
         )
         if _Handler.mode == "500":
             self.send_response(500)
@@ -1043,6 +1069,7 @@ def _probe(base_url: str, out: Path, key: str | None = "dummy-test-key") -> dict
         api_key=key,
         timeout_seconds=10,
         output_dir=out,
+        inference_steps=7,
     )
 
 
@@ -1054,7 +1081,8 @@ def test_probe_records_a_decodable_image_with_hash_and_dimensions(
     assert result["status"] == "ok" and result["image_format"] == "png"
     assert (result["width"], result["height"]) == (5, 3)
     assert result["sha256"] == hashlib.sha256(image).hexdigest()
-    assert (tmp_path / "probe/probe-image.png").read_bytes() == image
+    assert result["mode"] == "generation"
+    assert (tmp_path / "probe/probe-generation.png").read_bytes() == image
     request = _Handler.seen[0]
     assert request["path"] == "/v1/images/generations"
     assert request["auth"] == "Bearer dummy-test-key"
@@ -1064,6 +1092,7 @@ def test_probe_records_a_decodable_image_with_hash_and_dimensions(
         "n": 1,
         "size": "64x64",
         "response_format": "b64_json",
+        "num_inference_steps": 7,
     }
 
 
@@ -1127,7 +1156,8 @@ def test_cli_steps_get_and_vram_plan_use_the_tracked_profile(
         == 0
     )
     payload = json.loads(capsys.readouterr().out)
-    assert payload["total_minutes"] == 18 + 20 + 14 + 20 and len(payload["steps"]) == 4
+    assert payload["total_minutes"] == 24 + 18 + 24 and len(payload["steps"]) == 3
+    assert payload["deadline_minutes"] == 360 and payload["cut_order"][0] == "plan-sdxl-service"
     assert (
         vast_host.main(
             [
@@ -1238,6 +1268,13 @@ def test_cli_profile_writes_only_below_configs_evaluation_local_yaml(
 
 
 def test_cli_runtime_record_stays_below_runs(tmp_path: Path) -> None:
+    manifest = {
+        "repository": "org/model",
+        "revision": "rev1",
+        "files": [{"filename": "a.bin", "size_bytes": 3, "sha256": "ab" * 32}],
+    }
+    (tmp_path / "m.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "verify.json").write_text(json.dumps({"status": "ok"}), encoding="utf-8")
     common = [
         "--project-root",
         str(tmp_path),
@@ -1253,14 +1290,27 @@ def test_cli_runtime_record_stays_below_runs(tmp_path: Path) -> None:
         "2",
         "--released",
         "true",
-        "--probe",
-        "ok",
+        "--check",
+        "server_health=ok",
+        "--check",
+        "probe_edit=not_run",
+        "--label",
+        "weights_format=gguf",
+        "--verify-json",
+        "verify.json",
     ]
     assert vast_host.main(["runtime-record", *common, "--output", "elsewhere/r.json"]) == 2
     assert vast_host.main(["runtime-record", *common, "--output", "runs/vast/x/r.json"]) == 0
     record = json.loads((tmp_path / "runs/vast/x/r.json").read_text(encoding="utf-8"))
-    assert record["released_after_stop"] is True and record["probe"] == "ok"
-    assert record["package_versions"] == {}
+    assert record["schema_version"] == "vast-runtime-record-v2"
+    assert record["released_after_stop"] is True
+    assert record["checks"] == {"server_health": "ok", "probe_edit": "not_run"}
+    assert record["labels"] == {"weights_format": "gguf"}
+    assert record["model_repository"] == "org/model" and record["model_file_count"] == 1
+    assert record["snapshot_verification"]["report"] == {"status": "ok"}
+    assert record["package_versions"] == {} and record["package_versions_status"] == "failed"
+    bad = [item if item != "server_health=ok" else "server_health=maybe" for item in common]
+    assert vast_host.main(["runtime-record", *bad, "--output", "runs/vast/y/r.json"]) == 2
 
 
 def test_linux_gpu_dependency_pins_stay_consistent_across_the_kit() -> None:

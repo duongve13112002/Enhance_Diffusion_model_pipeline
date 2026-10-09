@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # PM machine side of the transfer: create a verified git bundle of one committed branch and
-# print the scp commands. The bundle holds committed content only (no .venv, models, runs,
-# .secrets or any untracked file), so nothing private can travel inside it.
+# print the exact copy commands, the bundle head commit and the host-side verification. The
+# bundle holds committed content only (no .venv, models, runs, .secrets or any untracked
+# file), so nothing private can travel inside it.
 #
 # Usage: scripts/vast/make_bundle.sh <branch> [output-dir]      (default output .tmp/vast-transfer)
 #        [--dry-run]
@@ -28,18 +29,25 @@ case "${OUT_DIR}" in
   *) die "the output directory must stay inside the project root" ;;
 esac
 
-BUNDLE="${OUT_DIR}/image-correction-${BRANCH//\//-}.bundle"
+BUNDLE_NAME="image-correction-${BRANCH//\//-}.bundle"
+BUNDLE="${OUT_DIR}/${BUNDLE_NAME}"
 make_dirs "${OUT_DIR}"
 run git -C "${ROOT}" bundle create "${BUNDLE}" "${BRANCH}"
 run git -C "${ROOT}" bundle verify "${BUNDLE}"
-if [ "${DRY_RUN}" != "1" ]; then
-  sha256sum "${BUNDLE}" | tee "${BUNDLE}.sha256"
+if [ "${DRY_RUN}" = "1" ]; then
+  HEAD_SHA="<head commit of ${BRANCH}>"
+else
+  HEAD_SHA="$(git -C "${ROOT}" rev-parse --verify "${BRANCH}^{commit}")"
+  (cd "${OUT_DIR}" && sha256sum "${BUNDLE_NAME}" | tee "${BUNDLE_NAME}.sha256")
 fi
 printf '%s\n' \
-  "Next, from this machine (replace HOST, PORT and the remote directory):" \
+  "Bundle head commit: ${HEAD_SHA}" \
+  "Next, from this machine (replace HOST and PORT):" \
   "  scp -P PORT \"${BUNDLE}\" \"${BUNDLE}.sha256\" root@HOST:/workspace/" \
   "  scp -P PORT -r runs/vast-inputs root@HOST:/workspace/inputs   # plan inputs named in the host profile" \
-  "  scp -P PORT .secrets/huggingface.token root@HOST:/workspace/huggingface.token   # only for gated SAM 3" \
   "On the host:" \
-  "  git clone /workspace/$(basename "${BUNDLE}") -b ${BRANCH} image-correction" \
-  "  cd image-correction && bash scripts/vast/unpack_bundle.sh --inputs /workspace/inputs --hf-token /workspace/huggingface.token"
+  "  cd /workspace && sha256sum -c ${BUNDLE_NAME}.sha256" \
+  "  git clone /workspace/${BUNDLE_NAME} -b ${BRANCH} image-correction" \
+  "From this machine, one command unpacks the inputs, verifies the commit and passes the token on stdin" \
+  "(gated SAM 3 only; the token is never copied as a file by scp, never an argument, never logged):" \
+  "  ssh -p PORT root@HOST 'cd /workspace/image-correction && bash scripts/vast/unpack_bundle.sh --inputs /workspace/inputs --expect-commit ${HEAD_SHA} --hf-token-stdin' < .secrets/huggingface.token"
