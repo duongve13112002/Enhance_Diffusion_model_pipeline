@@ -5796,7 +5796,8 @@ class VerificationSettings(FrozenConfigModel):
 
     # Protocol-bound allowlist: ``qwen`` is the Qwen self-check, ``claude-api`` Haiku.
     provider_id: Literal["qwen", "claude-api"]
-    # Provider-specific model identity, never a wire alias; cross-checked at load.
+    # Provider-specific model identity, never a wire alias; cross-checked at load. The
+    # {2,63} length bound is protocol-bound (the lowercase identity grammar of the registry).
     model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
     protocol: Literal["observation_first_v1", "full_payload_v06"]
     # Outer wall-clock bound of one verifier call; same bound as ``VisualVerifierSettings``.
@@ -5899,6 +5900,31 @@ class RuntimeSettings(FrozenConfigModel):
                     "verification.provider_id qwen refuses claude.roles.verification.enabled; "
                     "select claude-api to switch the verifier"
                 )
+            vision = self.vision
+            if vision is not None:
+                # The verification stage reuses the primary vision connection, so its
+                # deadline may not exceed the connection's own gateway deadline.
+                if selection.timeout_seconds > vision.request_timeout_seconds:
+                    raise ValueError(
+                        "verification.timeout_seconds cannot exceed vision.request_timeout_seconds"
+                    )
+                # The wire alias only names the transport model; it must resolve to the
+                # verifier's canonical identity through the descriptors bound to this connection.
+                if vision.model_alias != selection.model_id:
+                    bound = (
+                        []
+                        if self.vlm is None
+                        else [
+                            descriptor.model_id
+                            for descriptor in self.vlm.providers.values()
+                            if descriptor.connection == "vision"
+                        ]
+                    )
+                    if not bound or any(model != selection.model_id for model in bound):
+                        raise ValueError(
+                            "vision.model_alias differs from verification.model_id and does not "
+                            "resolve to it through the vlm descriptors of the vision connection"
+                        )
             return self
         if not self.policy.allow_cloud:
             raise ValueError("verification.provider_id claude-api requires policy.allow_cloud")

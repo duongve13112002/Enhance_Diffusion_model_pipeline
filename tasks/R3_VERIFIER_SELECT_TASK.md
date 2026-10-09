@@ -147,3 +147,91 @@ Cited reports kept (small): `.tmp/verifier-a1/reports/` (`digests-old.json`, `di
 - **What was already done:** see Work completed.
 - **What the next agent must do:** review per CLAUDE.md s13 (two reviewers, high-risk); requalify the hash scopes listed above before any live evidence is claimed; accepted attempt updates `implementation-notes.md`, `configs/README.md` switch section and LESSONS_LEARNED once; connect `switch_report` to the R3-AUTO-MODE false-pass fields when that branch merges.
 - **What must not be repeated:** do not re-add `vision.verification_protocol` or a default for any `verification.*` key; do not select the verifier from `claude.*` flags; do not run the three known hanging files (`test_a3_synthesized_placement.py`, `test_auto_reference_authority.py`, `test_auto_reference_use_guard.py`) or whole-tree copies for mutants.
+
+## Attempt 2 (P3 fixes and acceptance docs; Claude Sonnet 5.5, `sonnet-implementer-medium`, effort as set by the agent definition)
+
+Brief: `.tmp/codex-prompts/r3-verifier-select-a2-sonnet.md`. Not committed. Configuration impact: `verification.timeout_seconds` gains a Qwen-only cross-field rule (below); no new keys; profile digests unchanged (all 38 loadable profiles re-hashed against the a1 digests: 38 same, 0 changed; `external-sglang-qwen-image-2-1.example.yaml` still fails to load identically), so the golden pins stay.
+
+### PM decision pending user review (Q-A)
+
+False-pass denominator: the verdict keeps n = automatic passes (conservative, as a1). The report now also carries the rate per prompt with its bound: for 60 prompts and 40 automatic passes with no false pass, 7.2% per pass (switch) versus 4.87% per prompt. The verdict rule is unchanged. The user decides whether decision 202b means per prompt.
+
+### Research evidence (item 1)
+
+| Question | Source | Read | Finding | Class |
+|---|---|---|---|---|
+| Which value is the expected served model, which the recorded identity? | `qwen_client.py:1346-1348` (stage config `expected_model=vision.model_alias`, used at `:820`, `:851`, `:1060`, `:1237`, `:1253` to match the response model); `visual_composition.py:769,785-791` (`expected_model_id=qwen_settings.verifier_model_id`), `:706,721` (`verifier_model_id=selection.model_id`); `visual_composition.py:293` (transport refuses `call.model_id != expected`) | raw | The wire name is the alias (what the endpoint answers with); the recorded identity and the transport identity check already came from `verification.model_id` in a1. Gemini's suggested change (use `verification.model_id` as the wire name) would break any deployment whose served alias is a transport name, so it is not applied. Claude F-3 MB was a surviving mutant (no test with alias != id), not a live defect | source-verified |
+| How does an alias resolve to a canonical id? | `vlm_selection.py:63-142` (`VlmProviderDescriptor.model_id`, `require_supported` pins it to `APPROVED_QWEN_MODEL_ID`), `:155-236` (descriptors bind to a `connection`), `:348-366` (the verification stage has no descriptor), `:405-410`; `test_vlm_selection_a2.py:72-90,126` (non-canonical alias `transport-a` is a supported planner configuration); `config.py:909` (alias default) | raw | The only canonical resolution is a `vlm` descriptor on the same connection. Invariant implemented: alias == `verification.model_id`, or every descriptor bound to the `vision` connection has `model_id == verification.model_id`; otherwise refuse at load (`config.py` `validate_verification_selection`) | source-verified |
+| Is `vlm` always present when `vision` is? | experiment: a profile with `vision` and `vlm: null` fails with "vision requires explicit vlm role descriptors" | experiment | the alias rule's no-descriptor branch is defence in depth | experiment |
+| Hypothesis profiles | `tests/conftest.py:33-35` (`ci` derandomized, `explore` 2000 examples) | raw | a decorator `max_examples` overrides both | source-verified |
+
+### Fix list status
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Wire alias vs identity | Rule above in `RuntimeSettings.validate_verification_selection` (Qwen branch). Tests `test_a_resolving_alias_keeps_identity_on_verification_and_the_wire_name_on_transport` (alias `transport-a`: stage config `expected_model == transport-a`, verifier settings and transport identity `qwen35-2b`), `test_alias_differing_from_the_verifier_id_is_refused_without_a_resolving_descriptor` (descriptor id differs; descriptor on another connection), `test_alias_differing_from_the_verifier_id_is_refused_without_the_vlm_section`, `test_alias_equal_to_the_canonical_id_needs_no_descriptor_match`, `test_claude_api_selection_ignores_the_qwen_wire_alias`. Sibling sweep: the stage config for `planner`/`prompt_enhancer` keeps `role_call_identity` with `validate_role_call_identity` (alias must equal the call model); `is_configured_planner_model` accepts alias or descriptor id (planner side, unchanged); no other reader of `vision.model_alias` on the verification path (grep of `src`: `qwen_client.py:1348` wire only, `vlm_gateway`/`qwen_service` serve and check the alias on the wire) |
+| 2 | F-3 MC, MA | `test_point_estimate_is_the_false_pass_fraction_of_automatic_passes` (3 of 200); `test_claude_max_response_bytes_override_reaches_the_verifier_settings` (65536, default differs) |
+| 3 | F-2 | decorator `max_examples` removed from both properties. `explore` run once (`-n 0 --hypothesis-profile=explore --hypothesis-show-statistics`): selection property 144 passing, 0 failing, 0 invalid, "Stopped because nothing left to do" (the 144-combination space is exhausted, ~12 s); Clopper-Pearson property 2000 passing, 0 failing, 0 invalid, stopped at `max_examples=2000` (~22 s). `ci` stays derandomized with the default budget |
+| 4 | F-4 | Qwen branch: `verification.timeout_seconds <= vision.request_timeout_seconds` when `vision` is present. Tests: equal accepted, +0.5 refused, non-default vision deadline (300 accepted, 60 refused), no `vision` (`sam3.example.yaml`, 3600.0 accepted), `claude-api` unbounded by vision. The Hypothesis oracle states the rule independently. All 38 loadable committed profiles still load (script `load_all.py`, digests unchanged). Three tests that lowered one side were updated (`test_b3_cluster_smoke` shorter-VLM overlay, `test_b3_best_effort` vision-timeout override, `test_qwen_smoke` delayed-startup profile) |
+| 5 | F-5 | `HumanLabel` gains `cannot_judge`; excluded from false-pass counts, from `auto_passed` (per-pass n) and from `prompts_scored`; counted in `cannot_judge_count`; an unlabelled automatic pass still raises. Tests: `test_cannot_judge_is_excluded_from_false_pass_counts_and_every_denominator`, `test_cannot_judge_passes_alone_are_no_evidence`, `test_an_unlabelled_automatic_pass_still_refuses` |
+| 6 | Reason text | names `limit <max> at confidence <conf> (upper bound <x>)`; test `test_non_default_criterion_changes_the_threshold` |
+| 7 | Q-A | `SwitchReport.prompts_scored`, `per_prompt_point_estimate`, `per_prompt_upper_bound` (information only). Tests: `test_report_carries_both_denominators_and_the_verdict_stays_per_automatic_pass`, `test_per_prompt_rate_counts_false_passes_over_all_judged_prompts`, `test_empty_report_has_no_per_prompt_estimate`. A record is one prompt |
+| 8 | F-1 | `gemini_smoke._implementation_sha256` (hashes `config.py`) is added to the requalification list below |
+| 9 | Literals | audit rows below |
+| 10 | Docs | N067 BOM restored and row 1.10 rewritten with current cell references (other rows of N067 keep their old references, noted in the index); `configs/README.md` duplicate `independence_scope` sentence removed and rules added; `docs/verification.md`; `docs/note/README.md`; `implementation-notes.md`; `tasks/LESSONS_LEARNED.md`; Lessons section below. `README.md` and `prompts/README.md` needed no further change |
+
+### Configuration audit (attempt 2 rows; attempt 1 rows above stand)
+
+| Operational value or behaviour | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Qwen verifier deadline bound | `verification.timeout_seconds` vs `vision.request_timeout_seconds` | load-time `<=` for provider `qwen` when `vision` is present | all 38 loadable profiles `120.0` / `120.0` | `test_qwen_timeout_equal_to_the_vision_deadline_is_accepted`, `test_qwen_timeout_above_the_vision_deadline_is_refused`, `test_qwen_timeout_rule_follows_a_non_default_vision_deadline`, `test_qwen_timeout_has_no_vision_bound_when_the_profile_has_no_vision`, Hypothesis oracle | configurable (rule has no literal) |
+| Wire alias vs verifier identity | `vision.model_alias`, `verification.model_id`, `vlm.providers.*.model_id` | alias equals id, or every descriptor on the `vision` connection equals id | all profiles alias = `qwen35-2b` | tests listed in item 1; mutants M1-M3, M8, M9 | `qwen35-2b`: artifact-bound (`APPROVED_QWEN_MODEL_ID`); alias: configurable (transport name) |
+| `verification.model_id` pattern bound `{2,63}` | `verification.model_id` | `^[a-z0-9][a-z0-9.-]{2,63}$` | all profiles | `empty_model_id`, `qwen_with_upper_case`, `qwen_with_zero_width`, `non_string_model_id` rows | protocol-bound (lowercase identity grammar length; not a deployment choice) |
+| Human label `usable` | `VerifierMeasurementRecord.human_label` | `Literal`, set check | n/a (input record) | `test_record_refuses_inconsistent_or_untyped_input` (`Usable`, `great`) | protocol-bound (user label vocabulary R-075) |
+| Human label `unusable` | same | same | n/a | `test_false_passes_move_the_bound_across_the_limit` | protocol-bound (R-075) |
+| Human label `cannot_judge` | same | same | n/a | `test_cannot_judge_*`, mutant M6 | protocol-bound (R-179) |
+| Verdict `retain_qwen` | `SwitchReport.verdict` | `Literal` | n/a | `test_zero_false_passes_need_at_least_59_scored_passes` | protocol-bound (decision 198 outcome) |
+| Verdict `switch_to_haiku` | `SwitchReport.verdict` | `Literal` | n/a | same, `test_no_scored_pass_is_no_evidence_and_switches` | protocol-bound (decision 198 outcome) |
+| Switch criterion values `0.95` / `0.05` | `DECISION_198` (argument `criterion`) | finite floats in (0,1) | n/a | `test_non_default_criterion_changes_the_threshold`, `test_criterion_refuses_invalid_values` | protocol-bound (user decision 198) |
+| Report reason format (`:.4f`) | `SwitchReport.reason` | n/a | n/a | `test_non_default_criterion_changes_the_threshold`, M10 | test-only presentation (human-readable text, not behaviour) |
+| Qwen `max_prompt_bytes` `294_912` | `VisualVerifierSettings.max_prompt_bytes` source default, not read from `vision` | `Field(ge=1, le=1_048_576)` | n/a (builders do not set it for `qwen`) | existing prompt-budget refusal tests in `test_visual_verifier.py` (unchanged) | protocol-bound (V06 wire envelope; not a user choice; unchanged by this task) |
+| Qwen `max_images` `66` | `VisualVerifierSettings.max_images` source default | `Field(ge=2, le=66)` | n/a | existing image-count refusal tests in `test_visual_verifier.py` | protocol-bound (V06 manifest cap, upper bound equals the default) |
+| `VisualVerifierSettings.max_response_bytes` default `1_048_576` | source default; both builders pass an explicit value (`vision.max_response_bytes` or `claude.max_response_bytes`) | `Field(ge=1, le=16_777_216)` | n/a | `test_claude_max_response_bytes_override_reaches_the_verifier_settings`, `test_qwen_builder_reads_only_budgets_from_vision` | residual: pre-existing source default reached only by direct construction; recorded, not changed (changing the field default shifts the hash scopes again) |
+
+### Checks (attempt 2; all pytest commands through the slot limiter, `-n 2`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH` and `-o pythonpath` the worktree `src`; import origin asserted `...\r3-verifier-select\src\image_correction\__init__.py`)
+
+| Scope | Result (unit / mock_contract; CPU only) |
+|---|---|
+| `test_verifier_select.py` (final bytes) | 145 passed (a1: 127) |
+| Final bytes: `test_verifier_select`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_qwen_smoke`, `test_b3_best_effort` | 377 passed |
+| Affected modules (before the last comment-only edits): `test_vlm_selection`, `_a2`, `test_correction_review_operator`, `test_reviewed_placement`, `test_wp12_vlm`, `test_visual_composition`, `test_claude_config`, `test_claude_roles`, `test_wp8_evaluation`, `test_wp8_live_process`, `test_missing_object_placement`, `test_config`, `test_wp13_qwen_live`, `test_r1_cli_manifests`, `test_images_edit_mock_isolation`, `test_b3_cluster_smoke`, `test_b3_best_effort` | first run 820 + 4365 passed; the two failures it found (b3 shorter-VLM overlay, `test_caller_bound_nondefault_profile_override[vision.request_timeout_seconds]`) were fixed and the files re-run: 412 passed, 2 skipped (POSIX-only) |
+| a1 Batch A/B remainder: `test_auto_reference_config`, `test_claude_client`, `test_claude_fix_round`, `test_editor_route_profiles`, `test_knowledge_auto_bundle_inputs`, `test_observation_verify`, `test_r3_precision_fix1`, `test_vlm_diagnostic`, `_config`, `test_vlm_runtime`, `test_weellm_runtime_pin`, `test_wp12_a2_profiles`, `test_wp9_diagnostic_script`, `test_dino_service`, `test_requirement_runtime`, `test_qwen_service`, `test_qwen_smoke`, `test_visual_verifier`, `test_sam3_service`, `test_sam3_artifacts`, `_parity`, `_smoke` | 1110 passed, 23 skipped, 9 failed: the same 8 pre-existing failures as a1 (7 `test_weellm_runtime_pin`, 1 `test_vlm_diagnostic_config::test_enabled_block_requires_the_vision_profile`) plus `test_qwen_smoke::test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier` (new rule, fixed; file re-run 12 passed); sam3 files 24 passed |
+| Committed profiles | `load_all.py`: 38 loaded, 1 fails as before (sglang), digests identical to a1 (38 same) |
+| Hypothesis `explore` | quoted in item 3 |
+| `ruff format --check` (6 changed Python files) | `6 files already formatted` |
+| `ruff check` | `All checks passed!` |
+| `mypy src` | `Success: no issues found in 227 source files` |
+| Line endings | scripts wrote LF; N067 keeps its BOM (restored) |
+
+### Targeted mutants (copied allowlist tree `.tmp/verifier-a2/mut`, focused `test_verifier_select.py`, `-n 2`, `-x`; baseline 145 passed)
+
+11 mutants, 11 killed: M1 alias check removed; M2 unbound alias accepted; M3 descriptor mismatch accepted; M4 timeout `>` to `>=`; M5 timeout rule removed; M6 `cannot_judge` counted in denominators; M7 per-prompt denominator = passes; M8 transport identity from the wire alias (the a1 survivor MB); M9 wire name from `verification.model_id`; M10 hardcoded reason text; M11 unlabelled automatic pass accepted.
+
+### Requalification list (a1 list plus F-1)
+
+Same as attempt 1 and in addition `gemini_smoke._implementation_sha256` (hashes `config.py`). `config.py` and `verifier_switch.py` changed again in a2, so every scope that contains `config.py` stays stale; `verifier_switch.py` is in no scope. No live evidence was re-run.
+
+### not_run
+
+Live Claude or Qwen verification, cloud or GPU work, requalification of scoped live evidence; the full suite (prohibited for worktrees); the three known hanging files; the a1 133-file per-file profile-loading sweep (replaced by the grep-driven module selection above plus the all-profile load script); wiring `switch_report` to the R3-AUTO-MODE false-pass fields. The Bash tool of this host failed with `ENAMETOOLONG`, so everything ran through PowerShell.
+
+### Lessons (for `tasks/LESSONS_LEARNED.md`, already appended)
+
+Identity fixtures that coincide hide a class; decorator `max_examples` caps override profiles; a new cross-field rule needs a grep of tests editing either field (three tests failed after it).
+
+### Handoff (attempt 2)
+
+- **Current status:** TESTING complete for attempt 2; ready for the delta review (items 1, 4, 5 and the docs); nothing committed.
+- **What was already done:** all ten fix-list items with tests, docs once (this is the acceptance attempt), mutants 11/11 killed, ruff and mypy clean.
+- **What the next agent must do:** review the delta only (`config.py` `validate_verification_selection`, `verifier_switch.py`, `test_verifier_select.py`, the three adjusted tests, docs); the PM records Q-A in `tasks/STATUS.md`; requalify the hash scopes before any live evidence is cited; wire `switch_report` to the R3-AUTO-MODE false-pass fields.
+- **What must not be repeated:** do not apply the suggestion to use `verification.model_id` as the wire name; do not add `max_examples` to Hypothesis decorators; do not rerun the 133-file sweep or the three hanging files; do not use the Bash tool in this host (ENAMETOOLONG).

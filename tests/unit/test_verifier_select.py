@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 import yaml
 from hypothesis import given
-from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -282,7 +281,7 @@ def test_protocol_and_scope_overrides_are_read_from_verification(protocol: str, 
     assert (selection.protocol, selection.independence_scope) == (protocol, scope)
 
 
-@pytest.mark.parametrize("timeout", [0.5, 45.5, 3_600.0])
+@pytest.mark.parametrize("timeout", [0.5, 45.5, 120.0])
 def test_timeout_override_reaches_the_verifier_settings(timeout: float) -> None:
     raw = dev_raw()
     raw["verification"]["timeout_seconds"] = timeout
@@ -303,6 +302,121 @@ def test_claude_api_timeout_equal_to_client_deadline_is_accepted() -> None:
     RuntimeSettings.model_validate(raw)
 
 
+def _qwen_vision_timeout(raw: dict[str, Any]) -> float:
+    value = raw["vision"]["request_timeout_seconds"]
+    assert isinstance(value, float)
+    return value
+
+
+def test_qwen_timeout_equal_to_the_vision_deadline_is_accepted() -> None:
+    raw = dev_raw()
+    raw["verification"]["timeout_seconds"] = _qwen_vision_timeout(raw)
+    RuntimeSettings.model_validate(raw)
+
+
+def test_qwen_timeout_above_the_vision_deadline_is_refused() -> None:
+    raw = dev_raw()
+    raw["verification"]["timeout_seconds"] = _qwen_vision_timeout(raw) + 0.5
+    with pytest.raises(ValueError, match=r"vision\.request_timeout_seconds"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_qwen_timeout_rule_follows_a_non_default_vision_deadline() -> None:
+    raw = dev_raw()
+    raw["vision"]["request_timeout_seconds"] = 300.0
+    raw["verification"]["timeout_seconds"] = 300.0
+    RuntimeSettings.model_validate(raw)
+    raw["vision"]["request_timeout_seconds"] = 60.0
+    with pytest.raises(ValueError, match=r"vision\.request_timeout_seconds"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_qwen_timeout_has_no_vision_bound_when_the_profile_has_no_vision() -> None:
+    raw = yaml.safe_load((ROOT / "configs/services/sam3.example.yaml").read_text(encoding="utf-8"))
+    assert raw.get("vision") is None
+    raw["verification"]["timeout_seconds"] = 3_600.0
+    assert RuntimeSettings.model_validate(raw).verification.timeout_seconds == 3_600.0
+
+
+def test_claude_api_timeout_is_not_bounded_by_the_vision_deadline() -> None:
+    raw = claude_api_raw()
+    raw["verification"]["timeout_seconds"] = _qwen_vision_timeout(raw) + 30.0
+    RuntimeSettings.model_validate(raw)
+
+
+# Wire alias versus verification identity (R-191): the verifier identity is always
+# ``verification.model_id``; ``vision.model_alias`` only names the model the endpoint serves.
+
+
+def _without_vlm(raw: dict[str, Any]) -> None:
+    raw["vlm"] = None
+    raw["placement_planning"] = None
+
+
+def test_alias_equal_to_the_canonical_id_needs_no_descriptor_match() -> None:
+    raw = dev_raw()
+    assert raw["vision"]["model_alias"] == raw["verification"]["model_id"]
+    raw["vlm"]["providers"]["qwen-requirement-planner"]["model_id"] = "other-model"
+    RuntimeSettings.model_validate(raw)
+
+
+def test_alias_differing_from_the_verifier_id_is_refused_without_a_resolving_descriptor() -> None:
+    raw = dev_raw()
+    raw["vision"]["model_alias"] = "transport-a"
+    RuntimeSettings.model_validate(copy.deepcopy(raw))
+    raw["vlm"]["providers"]["qwen-requirement-planner"]["model_id"] = "other-model"
+    with pytest.raises(ValueError, match=r"vision\.model_alias differs"):
+        RuntimeSettings.model_validate(copy.deepcopy(raw))
+    raw["vlm"]["providers"]["qwen-requirement-planner"]["model_id"] = APPROVED_QWEN_MODEL_ID
+    raw["vlm"]["providers"]["qwen-requirement-planner"]["connection"] = "side"
+    raw["vlm"]["connections"] = {"side": copy.deepcopy(raw["vision"])}
+    with pytest.raises(ValueError, match=r"vision\.model_alias differs"):
+        RuntimeSettings.model_validate(copy.deepcopy(raw))
+
+
+def test_alias_differing_from_the_verifier_id_is_refused_without_the_vlm_section() -> None:
+    raw = dev_raw()
+    raw["vision"]["model_alias"] = "transport-a"
+    _without_vlm(raw)
+    with pytest.raises(ValueError, match=r"vision\.model_alias differs"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_claude_api_selection_ignores_the_qwen_wire_alias() -> None:
+    raw = claude_api_raw()
+    raw["vision"]["model_alias"] = "transport-a"
+    raw["vlm"]["providers"]["qwen-requirement-planner"]["model_id"] = "other-model"
+    RuntimeSettings.model_validate(raw)
+
+
+def test_a_resolving_alias_keeps_identity_on_verification_and_the_wire_name_on_transport() -> None:
+    raw = yaml.safe_load((ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8"))
+    raw["vision"]["model_alias"] = "transport-a"
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+    assert resolved.settings.verification.model_id == APPROVED_QWEN_MODEL_ID
+    # Wire: the endpoint serves and answers with the transport alias.
+    assert (
+        qwen_client_config_from_settings(resolved, stage="verification").expected_model
+        == "transport-a"
+    )
+    # Identity: recorded provenance and the transport identity check use verification.model_id.
+    assert visual_verifier_settings_from_runtime(resolved.settings).verifier_model_id == (
+        APPROVED_QWEN_MODEL_ID
+    )
+    context, _request, _result, _technical, reviewed_plan = _editor_inputs()
+    adapter = visual_pipeline_verifier_from_settings(
+        resolved,
+        context=context,
+        reviewed_plan=reviewed_plan,
+        authority=_review_bundle(reviewed_plan),
+    )
+    try:
+        assert adapter._transport._expected_model_id == APPROVED_QWEN_MODEL_ID  # type: ignore[attr-defined]
+        assert adapter._verifier._settings.verifier_model_id == APPROVED_QWEN_MODEL_ID  # type: ignore[attr-defined]
+    finally:
+        adapter.close()
+
+
 # --- Property: the load-time cross-check is exactly the allowlist. --------------------------
 
 
@@ -321,6 +435,7 @@ def _oracle(
     claude_present: bool,
     role: bool,
     timeout_delta: float,
+    vision_timeout: float,
 ) -> bool:
     """Independent statement of the invariant (not derived from the validator code)."""
 
@@ -329,7 +444,11 @@ def _oracle(
     if claude_present and not allow_cloud:
         return False
     if provider == "qwen":
-        return model == "qwen35-2b" and not claude_role
+        return (
+            model == "qwen35-2b"
+            and not claude_role
+            and claude_timeout() + timeout_delta <= vision_timeout
+        )
     return (
         allow_cloud
         and claude_present
@@ -339,7 +458,6 @@ def _oracle(
     )
 
 
-@hypothesis_settings(max_examples=120)
 @given(
     provider=st.sampled_from(["qwen", "claude-api"]),
     model=st.sampled_from(["qwen35-2b", "claude-haiku-5-5", "claude-sonnet-5-5"]),
@@ -371,7 +489,15 @@ def test_property_no_accepted_profile_selects_a_disagreeing_provider(
         timeout_seconds=claude_timeout() + timeout_delta,
     )
     accepted = _accepts(raw)
-    assert accepted == _oracle(provider, model, allow_cloud, claude_present, role, timeout_delta)
+    assert accepted == _oracle(
+        provider,
+        model,
+        allow_cloud,
+        claude_present,
+        role,
+        timeout_delta,
+        _qwen_vision_timeout(raw),
+    )
     if accepted:
         # Safety consequence stated directly: an accepted claude-api profile can use cloud.
         selection = RuntimeSettings.model_validate(raw)
@@ -481,6 +607,15 @@ def test_claude_builder_never_touches_vision_and_binds_the_verified_revision() -
     assert built.max_prompt_bytes == claude.max_prompt_bytes
     assert built.max_images == claude.max_images
     assert seen == []
+
+
+def test_claude_max_response_bytes_override_reaches_the_verifier_settings() -> None:
+    raw = claude_api_raw()
+    default = raw["claude"]["max_response_bytes"]
+    assert default != 65_536
+    raw["claude"]["max_response_bytes"] = 65_536
+    built = visual_verifier_settings_from_runtime(RuntimeSettings.model_validate(raw))
+    assert built.max_response_bytes == 65_536
 
 
 def test_claude_builder_refuses_when_the_installed_sdk_is_not_the_pinned_one(
@@ -801,10 +936,70 @@ def test_false_passes_move_the_bound_across_the_limit() -> None:
     assert over.verdict == "switch_to_haiku"
 
 
+def test_point_estimate_is_the_false_pass_fraction_of_automatic_passes() -> None:
+    report = switch_report(_records(197, 3), criterion=DECISION_198)
+    assert report.false_passes == 3 and report.auto_passed == 200
+    assert report.point_estimate == pytest.approx(3 / 200)
+    assert report.upper_bound > report.point_estimate
+
+
 def test_false_pass_denominator_is_automatic_passes_only() -> None:
     report = switch_report(_records(60, 0, unverifiable=20, held=20), criterion=DECISION_198)
     assert (report.total_records, report.auto_passed) == (100, 60)
     assert report.upper_bound == pytest.approx(1.0 - 0.05 ** (1.0 / 60), abs=1e-9)
+
+
+def test_report_carries_both_denominators_and_the_verdict_stays_per_automatic_pass() -> None:
+    # 60 prompts, 40 automatic passes, none false (the PM decision Q-A example).
+    report = switch_report(_records(40, 0, unverifiable=10, held=10), criterion=DECISION_198)
+    assert (report.total_records, report.auto_passed, report.prompts_scored) == (60, 40, 60)
+    assert report.upper_bound == pytest.approx(1.0 - 0.05 ** (1.0 / 40), abs=1e-9)
+    assert round(report.upper_bound, 3) == 0.072
+    assert report.per_prompt_point_estimate == 0.0
+    assert report.per_prompt_upper_bound == pytest.approx(1.0 - 0.05 ** (1.0 / 60), abs=1e-9)
+    assert round(report.per_prompt_upper_bound, 4) == 0.0487
+    assert report.verdict == "switch_to_haiku"
+
+
+def test_per_prompt_rate_counts_false_passes_over_all_judged_prompts() -> None:
+    report = switch_report(_records(59, 1, held=40), criterion=DECISION_198)
+    assert report.false_passes == 1 and report.prompts_scored == 100
+    assert report.per_prompt_point_estimate == pytest.approx(0.01)
+    assert report.point_estimate == pytest.approx(1 / 60)
+    assert report.per_prompt_upper_bound < report.upper_bound
+
+
+def test_empty_report_has_no_per_prompt_estimate() -> None:
+    report = switch_report([], criterion=DECISION_198)
+    assert report.prompts_scored == 0 and report.per_prompt_point_estimate is None
+    assert report.per_prompt_upper_bound == 1.0
+
+
+def test_cannot_judge_is_excluded_from_false_pass_counts_and_every_denominator() -> None:
+    base = _records(59, held=1)
+    extra = [VerifierMeasurementRecord(True, "cannot_judge", False) for _ in range(7)]
+    extra += [VerifierMeasurementRecord(False, "cannot_judge", True) for _ in range(3)]
+    plain = switch_report(base, criterion=DECISION_198)
+    report = switch_report(base + extra, criterion=DECISION_198)
+    assert report.cannot_judge_count == 10 and report.total_records == len(base) + 10
+    assert report.auto_passed == plain.auto_passed == 59
+    assert report.prompts_scored == plain.prompts_scored == 60
+    assert report.false_passes == plain.false_passes == 0
+    assert report.upper_bound == plain.upper_bound
+    assert report.per_prompt_upper_bound == plain.per_prompt_upper_bound
+    assert report.verdict == plain.verdict == "retain_qwen"
+
+
+def test_cannot_judge_passes_alone_are_no_evidence() -> None:
+    records = [VerifierMeasurementRecord(True, "cannot_judge", False) for _ in range(80)]
+    report = switch_report(records, criterion=DECISION_198)
+    assert (report.auto_passed, report.cannot_judge_count) == (0, 80)
+    assert report.verdict == "switch_to_haiku" and "no scored" in report.reason
+
+
+def test_an_unlabelled_automatic_pass_still_refuses() -> None:
+    with pytest.raises(ValueError, match="human label"):
+        VerifierMeasurementRecord(True, None, False)
 
 
 def test_unverifiable_candidates_are_counted_apart_and_never_as_passes() -> None:
@@ -829,6 +1024,13 @@ def test_non_default_criterion_changes_the_threshold() -> None:
     assert switch_report(_records(22), criterion=loose).verdict == "retain_qwen"
     assert switch_report(_records(21), criterion=loose).verdict == "switch_to_haiku"
     assert switch_report(_records(21), criterion=loose).confidence == 0.9
+    for count in (21, 22):
+        reason = switch_report(_records(count), criterion=loose).reason
+        assert "limit 0.1 at confidence 0.9" in reason and "decision-198" not in reason
+    assert (
+        "limit 0.05 at confidence 0.95"
+        in switch_report(_records(59), criterion=DECISION_198).reason
+    )
 
 
 @pytest.mark.parametrize("value", [0.0, 1.0, -0.1, 1.5, math.nan, math.inf, 1, True, "0.95", None])
@@ -885,7 +1087,6 @@ def test_bound_edge_cases() -> None:
     assert clopper_pearson_upper(5, 5, 0.95) == 1.0
 
 
-@hypothesis_settings(max_examples=60)
 @given(
     trials=st.integers(min_value=1, max_value=400),
     fraction=st.floats(min_value=0.0, max_value=0.9),

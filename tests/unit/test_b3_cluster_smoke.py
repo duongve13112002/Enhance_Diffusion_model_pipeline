@@ -3412,6 +3412,8 @@ def test_b3_single_gpu_is_unsatisfiable_and_dry_run_names_conflict(
         path = root / selected.profile_paths["vlm"]
         raw = yaml.safe_load(path.read_text())
         raw["vision"].update(startup_timeout_seconds=30.0, request_timeout_seconds=10.0)
+        # The verifier deadline may not exceed the shortened vision deadline.
+        raw["verification"]["timeout_seconds"] = 10.0
         raw["vision"]["service"]["request_timeout_seconds"] = 40.0
         path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     with pytest.raises(

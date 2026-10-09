@@ -1214,3 +1214,10 @@ Add new full entries here (newest first).
 - Root cause: a module's imported logging object is shared process state; test setup retained a legacy getter outside the new op-qualified contract.
 - Prevention: replace only the tested module's logging binding or install a bounded handler with teardown. Inventory fixture getters, required policy fields and optional-import stubs alongside runtime getters. Patch module bindings rather than shared importlib; a synthetic layout test must not fall through to GPU-capable converter imports. Fresh startup tests must use real entrypoint initialization without autouse cuDNN prerequisites; classify worker source/venv guards as not_run rather than bypassing them.
 - Evidence: [A2 fix round 1](R3_PREC_A2_TASK.md#attempt-2-fix-round-1--merged-first-review-findings); the failed development run remains reported, not retried away as acceptance evidence.
+
+## 2026-10-09 R3-VERIFIER-SELECT: identity fixtures that hide a class, capped properties
+
+- Symptom: a mutant that read the wire alias instead of the verification identity survived because every fixture had alias equal to identity; two Hypothesis properties carried decorator `max_examples` and ignored the `explore` profile; a new load-time cross-field rule broke three tests that lowered one side of the pair.
+- Root cause: tests varied one input at a time while committed values coincide; a decorator budget overrides the profile; the rule's other side was edited in tests without a sweep.
+- Prevention: for every pair of values that must agree, add a test where they differ and assert which one each consumer reads; never put `max_examples` in a decorator (the `ci` and `explore` profiles own it) and quote the `explore` statistics once; before running tests for a new cross-field rule, grep tests for edits of either field and update the test-owned partner.
+- Evidence: [R3-VERIFIER-SELECT task](R3_VERIFIER_SELECT_TASK.md).

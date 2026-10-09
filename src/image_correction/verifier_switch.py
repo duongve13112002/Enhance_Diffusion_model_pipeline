@@ -17,9 +17,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-HumanLabel = Literal["usable", "unusable"]
+# Protocol-bound vocabulary: the user's label values (R-075, R-179) and the two outcomes of
+# decision 198. Neither is a deployment choice.
+HumanLabel = Literal["usable", "unusable", "cannot_judge"]
 SwitchVerdict = Literal["retain_qwen", "switch_to_haiku"]
-_HUMAN_LABELS: frozenset[str] = frozenset({"usable", "unusable"})
+_HUMAN_LABELS: frozenset[str] = frozenset({"usable", "unusable", "cannot_judge"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +43,11 @@ DECISION_198 = SwitchCriterion(confidence=0.95, max_upper_bound=0.05)
 
 @dataclass(frozen=True, slots=True)
 class VerifierMeasurementRecord:
-    """One scored R3-E2E candidate (input shape for the R3-AUTO-MODE false-pass fields)."""
+    """One R3-E2E prompt (input shape for the R3-AUTO-MODE false-pass fields).
+
+    ``cannot_judge`` is the user's explicit "no verdict" label (R-179): the record is
+    excluded from every false-pass count and from every denominator.
+    """
 
     passed: bool
     human_label: HumanLabel | None
@@ -51,7 +57,7 @@ class VerifierMeasurementRecord:
         if type(self.passed) is not bool or type(self.unverifiable) is not bool:
             raise ValueError("measurement flags must be booleans")
         if self.human_label is not None and self.human_label not in _HUMAN_LABELS:
-            raise ValueError("human label must be usable, unusable or absent")
+            raise ValueError("human label must be usable, unusable, cannot_judge or absent")
         if self.passed and self.unverifiable:
             # An unverifiable result never passes; a record claiming both is corrupt.
             raise ValueError("an unverifiable candidate cannot be an automatic pass")
@@ -61,6 +67,13 @@ class VerifierMeasurementRecord:
 
 @dataclass(frozen=True, slots=True)
 class SwitchReport:
+    """Counts and both false-pass rates; only the per-automatic-pass bound drives the verdict.
+
+    ``auto_passed`` is the per-pass denominator: automatic passes with a usable or unusable
+    label. ``prompts_scored`` is the per-prompt denominator: every record not labelled
+    ``cannot_judge`` (one record is one prompt).
+    """
+
     total_records: int
     auto_passed: int
     false_passes: int
@@ -70,6 +83,10 @@ class SwitchReport:
     max_upper_bound: float
     unverifiable_count: int
     unverifiable_rate: float | None
+    cannot_judge_count: int
+    prompts_scored: int
+    per_prompt_point_estimate: float | None
+    per_prompt_upper_bound: float
     verdict: SwitchVerdict
     reason: str
 
@@ -126,9 +143,12 @@ def switch_report(
 ) -> SwitchReport:
     """Return counts, rates and the decision-198 verdict; never changes configuration.
 
-    The false-pass rate is over automatic passes only (a result that was not passed cannot
-    be a false pass). ``retain_qwen`` needs at least one scored pass and an upper bound at
-    or below the criterion; zero scored passes is no evidence, so the verdict is the switch.
+    The verdict uses the false-pass rate per automatic pass (a result that was not passed
+    cannot be a false pass), the conservative reading (PM decision pending user review). The
+    report also carries the rate per prompt with its bound; it never changes the verdict.
+    ``cannot_judge`` records are excluded from both counts. ``retain_qwen`` needs at least
+    one scored pass and an upper bound at or below the criterion; zero scored passes is no
+    evidence, so the verdict is the switch.
     """
 
     if not isinstance(criterion, SwitchCriterion):
@@ -136,18 +156,25 @@ def switch_report(
     if any(not isinstance(item, VerifierMeasurementRecord) for item in records):
         raise TypeError("records must be VerifierMeasurementRecord values")
     total = len(records)
-    passes = [item for item in records if item.passed]
+    judged = [item for item in records if item.human_label != "cannot_judge"]
+    passes = [item for item in judged if item.passed]
     false_passes = sum(1 for item in passes if item.human_label == "unusable")
     unverifiable = sum(1 for item in records if item.unverifiable)
     scored = len(passes)
+    prompts = len(judged)
     upper = clopper_pearson_upper(false_passes, scored, criterion.confidence)
+    prompt_upper = clopper_pearson_upper(false_passes, prompts, criterion.confidence)
     retain = scored > 0 and upper <= criterion.max_upper_bound
+    limit = (
+        f"limit {criterion.max_upper_bound} at confidence {criterion.confidence} "
+        f"(upper bound {upper:.4f})"
+    )
     if retain:
-        reason = "upper bound is within the decision-198 limit"
+        reason = f"upper bound is within the {limit}"
     elif scored == 0:
         reason = "no scored automatic passes: no evidence for the Qwen self-check"
     else:
-        reason = "upper bound exceeds the decision-198 limit"
+        reason = f"upper bound exceeds the {limit}"
     return SwitchReport(
         total_records=total,
         auto_passed=scored,
@@ -158,6 +185,10 @@ def switch_report(
         max_upper_bound=criterion.max_upper_bound,
         unverifiable_count=unverifiable,
         unverifiable_rate=None if total == 0 else unverifiable / total,
+        cannot_judge_count=total - prompts,
+        prompts_scored=prompts,
+        per_prompt_point_estimate=None if prompts == 0 else false_passes / prompts,
+        per_prompt_upper_bound=prompt_upper,
         verdict="retain_qwen" if retain else "switch_to_haiku",
         reason=reason,
     )

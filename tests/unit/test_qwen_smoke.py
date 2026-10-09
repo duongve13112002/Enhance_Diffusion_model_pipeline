@@ -429,7 +429,7 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
     root.mkdir()
     settings = RuntimeSettings.model_validate(
         {
-            "verification": verification_settings("model"),
+            "verification": verification_settings("model", timeout_seconds=2.0),
             "profile": "delayed-startup",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": _dev_vlm().model_dump(mode="python"),
