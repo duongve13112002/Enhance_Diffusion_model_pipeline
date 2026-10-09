@@ -49,6 +49,7 @@ from test_candidate_coordinator import (
 )
 from test_correction_jobs_api import reviewed_dispatcher
 
+import image_correction.correction_jobs as jobs_module
 import image_correction.support_assembly as support_assembly_module
 from image_correction.automatic_review import (
     _CONFUSABLE_LETTERS,
@@ -122,6 +123,7 @@ async def test_loop_top_deadline_returns_the_earlier_candidate_unverified(
     assert (record["gate_id"], record["outcome"]) == ("G37", "completed_unverified")
     assert record["passed_automated_checks"] is False
     assert record["delivered_candidate"]["service_id"] == "route0"
+    assert "job_deadline_exceeded" in record["reason_codes"], "the job deadline did pass"
     assert not LATER_HUMAN & set(visited_states(store, job.job_id))
 
 
@@ -139,6 +141,7 @@ async def test_loop_top_deadline_without_a_candidate_times_out(
     record = disposition(store, job.job_id)
     assert (record["gate_id"], record["outcome"]) == ("G37", "timed_out")
     assert record["delivered_candidate"] is None and record["passed_automated_checks"] is False
+    assert "job_deadline_exceeded" in record["reason_codes"], "the job deadline did pass"
 
 
 @pytest.mark.parametrize("review_mode", ["automatic", "always_review"])
@@ -168,7 +171,11 @@ async def test_a_candidate_window_shorter_than_the_cleanup_budget_times_out(
     assert final.reason_code == "candidate_deadline_unavailable"
     assert calls == []
     if review_mode == "automatic":
-        assert disposition(store, job.job_id)["gate_id"] == "G37"
+        record = disposition(store, job.job_id)
+        assert record["gate_id"] == "G37"
+        assert record["reason_codes"] == ["candidate_deadline_unavailable"], (
+            "the job deadline is still ahead: no job_deadline_exceeded evidence (F2)"
+        )
 
 
 def timeout_settings(*service_ids: str, review_mode: CandidateReviewMode) -> Any:
@@ -206,6 +213,7 @@ async def test_in_run_deadline_returns_the_earlier_candidate_unverified(project_
     record = disposition(store, job.job_id)
     assert (record["gate_id"], record["outcome"]) == ("G37", "completed_unverified")
     assert record["passed_automated_checks"] is False
+    assert "job_deadline_exceeded" not in record["reason_codes"], "the job deadline is far (F2)"
 
 
 @pytest.mark.parametrize("review_mode", ["automatic", "always_review"])
@@ -231,6 +239,61 @@ async def test_in_run_deadline_without_a_candidate_times_out_in_every_mode(
     if review_mode == "automatic":
         record = disposition(store, job.job_id)
         assert (record["gate_id"], record["outcome"]) == ("G37", "timed_out")
+        assert record["reason_codes"] == ["candidate_deadline_exceeded"], "the job deadline is far"
+
+
+@pytest.mark.asyncio
+async def test_a_window_that_closes_after_a_candidate_returns_it_unverified(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F5: the job deadline is ahead but a persisted candidate used up the next window.
+
+    Deadline 3 s, cleanup budget 1 s, the first candidate takes 2.2 s to persist: 0.8 s
+    remain, which is not above the cleanup budget, so no second route can start. The
+    candidate is returned unverified (R-205), never dropped as a timeout.
+    """
+
+    store = job_store(project_tmp)
+    calls: list[str] = []
+    job = queue_candidate(
+        store,
+        "p3-window-kept",
+        "route0",
+        "route1",
+        candidate_review_mode="automatic",
+        deadline_seconds=3.0,
+    )
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            route("route0", behaviour("not_completed", calls), lambda: None),
+            route("route1", behaviour("passed", calls), lambda: None),
+        ),
+        settings=settings(
+            "route0",
+            "route1",
+            review_mode=CandidateReviewMode.AUTOMATIC,
+            shutdown_timeout_seconds=1.0,
+        ),
+    )
+    persist = coordinator._persist_candidate
+
+    def slow_persist(route_: Any, ordinal: int, result: Any) -> Any:
+        time.sleep(2.2)  # test-only: a slow durable write that eats the remaining window
+        return persist(route_, ordinal, result)
+
+    monkeypatch.setattr(coordinator, "_persist_candidate", slow_persist)
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED
+    assert final.reason_code == "candidate_deadline_unavailable"
+    assert final.candidate_index == 0
+    assert calls == ["route0"], "the second route is never dispatched"
+    record = disposition(store, job.job_id)
+    assert (record["gate_id"], record["outcome"]) == ("G37", "completed_unverified")
+    assert record["delivered_candidate"]["service_id"] == "route0"
+    assert record["passed_automated_checks"] is False
+    assert "job_deadline_exceeded" not in record["reason_codes"], "0.8 s of the job remain (F2)"
+    assert not LATER_HUMAN & set(visited_states(store, job.job_id))
 
 
 # --- R-190 / R-205 and objective 5: refusals never rest or time out a refused job ---------
@@ -384,6 +447,35 @@ def test_a_conflicted_recovery_settlement_is_logged_and_the_job_stays_recoverabl
     assert stored is not None and stored.state is state, "still recoverable on the next pass"
 
 
+def test_the_automatic_recovery_loop_logs_its_own_conflicted_settlement(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """F6: the whole-recovery bound raises before the main loop, so only the automatic
+    loop can report the conflicted job (exactly one event, no double report)."""
+
+    store = job_store(project_tmp)
+    monkeypatch.setattr(store, "_limits", store._limits.model_copy(update={"max_recovery_jobs": 2}))
+    _ambiguous(store, "p3-f6-auto", CorrectionJobState.PLANNING)
+    interrupted_human_jobs(store, 3)
+
+    def conflicting(_job: DurableCorrectionJob) -> DurableCorrectionJob:
+        raise CorrectionJobConflictError("labelled concurrent writer")
+
+    with (
+        caplog.at_level(logging.ERROR, logger="image_correction.correction_jobs"),
+        pytest.raises(CorrectionJobLimitError),
+    ):
+        store.recover_interrupted(automatic_settler=conflicting)
+    events = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "automatic_recovery_conflict_unsettled"
+    ]
+    assert [record.job_id for record in events] == ["p3-f6-auto"]  # type: ignore[attr-defined]
+    stored = store.get_job("p3-f6-auto")
+    assert stored is not None and stored.state is CorrectionJobState.PLANNING
+
+
 # --- N2: reserved reviewer identities, as a class -----------------------------------------
 
 RESERVED_BASES = (AUTOMATIC_REVIEWER_ID, "auto-", "auto-3f9a", "Automatic-Mode", "AUTO-x")
@@ -453,25 +545,75 @@ def test_property_a_table_confusable_letter_never_unreserves_a_reserved_spelling
     assert is_reserved_reviewer_id("".join(spelled))
 
 
-@given(
-    value=st.sampled_from(
-        [
-            "reviewer-1",
-            "operator",
-            "autonomy-team",
-            "automatic",
-            "mode-auto",
-            "a-auto-1",
-            CYRILLIC_WORD,
-        ]
-    ),
-    mark=st.sampled_from(FORMAT_CHARACTERS),
+ORDINARY_ASCII = ("reviewer-1", "operator", "autonomy-team", "automatic", "mode-auto", "a-auto-1")
+# F3 probe list: uppercase and invisible lookalikes, dash lookalikes, blank letters.
+CYRILLIC_TE, GREEK_TAU, GREEK_MU, GREEK_EPSILON, CYRILLIC_EM = (
+    chr(0x0422),
+    chr(0x03A4),
+    chr(0x039C),
+    chr(0x0395),
+    chr(0x041C),
 )
-def test_property_ordinary_identities_stay_unreserved_with_or_without_format_characters(
-    value: str, mark: str
+HANGUL_FILLER, BRAILLE_BLANK, HAIR_SPACE = chr(0x3164), chr(0x2800), chr(0x200A)
+MODIFIER_MINUS, HYPHEN_BULLET = chr(0x02D7), chr(0x2043)
+NON_ASCII_CHARACTERS = st.characters(min_codepoint=0x80).filter(
+    lambda char: not unicodedata.normalize("NFKC", char).isascii()
+)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "AU" + CYRILLIC_TE + "O-x",
+        "AU" + GREEK_TAU + "O-x",
+        "AUTOMATIC-" + GREEK_MU + "ODE",
+        "AUTOMATIC-MOD" + GREEK_EPSILON,
+        "AUTOMATIC-" + CYRILLIC_EM + "ODE",
+        HANGUL_FILLER + "auto-1",
+        BRAILLE_BLANK + "auto-1",
+        HAIR_SPACE + "auto-1",
+        "automatic" + MODIFIER_MINUS + "mode",
+        "auto" + HYPHEN_BULLET + "1",
+    ],
+)
+def test_the_reviewed_f3_probe_spellings_are_reserved(value: str) -> None:
+    assert is_reserved_reviewer_id(value)
+
+
+@given(
+    base=st.sampled_from((*RESERVED_BASES, *ORDINARY_ASCII)),
+    char=NON_ASCII_CHARACTERS,
+    position=st.integers(min_value=0, max_value=32),
+)
+def test_property_any_non_ascii_insertion_makes_an_identity_reserved(
+    base: str, char: str, position: int
 ) -> None:
+    """Allowlist: stored identities are ASCII-only, so no non-ASCII spelling is a person's."""
+
+    index = position % (len(base) + 1)
+    assert is_reserved_reviewer_id(base[:index] + char + base[index:])
+
+
+@given(
+    base=st.sampled_from(RESERVED_BASES),
+    control=st.sampled_from([chr(code) for code in (*range(0x00, 0x20), 0x7F)]),
+    position=st.integers(min_value=0, max_value=32),
+)
+def test_property_an_ascii_control_character_never_unreserves_a_reserved_spelling(
+    base: str, control: str, position: int
+) -> None:
+    index = position % (len(base) + 1)
+    assert is_reserved_reviewer_id(base[:index] + control + base[index:])
+
+
+@given(value=st.sampled_from(ORDINARY_ASCII))
+def test_property_ordinary_ascii_identities_stay_unreserved(value: str) -> None:
     assert not is_reserved_reviewer_id(value)
-    assert not is_reserved_reviewer_id(mark + value)
+    assert not is_reserved_reviewer_id(f"x{value}")
+
+
+def test_a_non_ascii_identity_is_reserved_even_when_it_resembles_nothing() -> None:
+    assert is_reserved_reviewer_id(CYRILLIC_WORD)
 
 
 # --- N3: the human recovery bound never strands a resting automatic job --------------------
@@ -490,66 +632,159 @@ def interrupted_human_jobs(store: Any, count: int) -> None:
             job = store.transition(job.job_id, step, expected_etag=job.etag)
 
 
+def legacy_rest(
+    store: Any, monkeypatch: pytest.MonkeyPatch, name: str, target: CorrectionJobState
+) -> DurableCorrectionJob:
+    """Labelled legacy simulation: an older binary's automatic job resting at ``target``.
+
+    The store guard that forbids these rests is lifted only while the row is built.
+    """
+
+    job = resting_job(store, name)
+    job = store.transition(job.job_id, CorrectionJobState.CANDIDATE_QUEUED, expected_etag=job.etag)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(jobs_module, "_AUTOMATIC_FORBIDDEN_TARGETS", frozenset())
+        if target is CorrectionJobState.AWAITING_CANDIDATE_REVIEW:
+            job = store.transition(
+                job.job_id, CorrectionJobState.CANDIDATE_RUNNING, expected_etag=job.etag
+            )
+        return store.transition(
+            job.job_id, target, expected_etag=job.etag, reason_code="candidate_review_required"
+        )
+
+
 @pytest.mark.asyncio
-async def test_the_human_bound_refusal_still_settles_the_resting_automatic_jobs(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+async def test_a_refused_startup_runs_no_authorizer_and_defers_the_work_rests(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """F1: the human bound refuses startup; nothing that needs work runs (R-070).
+
+    The authorizer is real and counting (no stub of the settle): zero calls. Rests that
+    need no work still settle: a candidate-review rest (G26), a stopped job and a job past
+    its deadline (G36). Plan-review and route-authorization rests are left untouched and
+    logged for the next startup.
+    """
+
     attempts: list[str] = []
     runtime = automatic_runtime(project_tmp, [], authorizer=refusing_authorizer(attempts))
-    resting_job(runtime.store, "p3-n3-rest")
-    monkeypatch.setattr(
-        runtime.store, "_limits", runtime.store._limits.model_copy(update={"max_recovery_jobs": 2})
+    store = runtime.store
+    plan = resting_job(store, "p3-n3-plan")
+    route_rest = legacy_rest(
+        store, monkeypatch, "p3-n3-route", CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION
     )
-    interrupted_human_jobs(runtime.store, 3)
+    review = legacy_rest(
+        store, monkeypatch, "p3-n3-review", CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    )
+    stopped = resting_job(store, "p3-n3-stopped")
+    store.request_cancel(stopped.job_id, expected_etag=stopped.etag)
+    resting_job(store, "p3-n3-late")
+    monkeypatch.setattr(
+        DurableCorrectionJob, "deadline_expired", property(lambda self: self.job_id == "p3-n3-late")
+    )
+    monkeypatch.setattr(store, "_limits", store._limits.model_copy(update={"max_recovery_jobs": 2}))
+    interrupted_human_jobs(store, 3)
     dispatcher = reviewed_dispatcher(runtime, project_tmp)
+    started: list[str] = []
+    monkeypatch.setattr(
+        dispatcher, "_start_candidates_locked", lambda job: started.append(job.job_id)
+    )
     try:
-        with pytest.raises(CorrectionJobLimitError):
+        with (
+            caplog.at_level(logging.WARNING, logger="image_correction.correction_runtime"),
+            pytest.raises(CorrectionJobLimitError),
+        ):
             await dispatcher.recover()
     finally:
         await dispatcher.close()
-    settled = runtime.store.get_job("p3-n3-rest")
-    assert settled is not None and settled.state is CorrectionJobState.FAILED
-    assert settled.reason_code == "automatic_authorization_refused"
-    assert attempts == ["p3-n3-rest"]
+    assert attempts == [], "no authorizer (SAM inference, grant minting) on a refused startup"
+    assert started == []
+    for kept in (plan, route_rest):
+        current = store.get_job(kept.job_id)
+        assert current is not None
+        assert (current.state, current.etag) == (kept.state, kept.etag), "left untouched"
+    deferred = {
+        record.job_id: record.state  # type: ignore[attr-defined]
+        for record in caplog.records
+        if record.getMessage() == "automatic_rest_deferred_startup_refused"
+    }
+    assert deferred == {
+        plan.job_id: "awaiting_plan_review",
+        route_rest.job_id: "awaiting_route_authorization",
+    }
+    settled_review = store.get_job(review.job_id)
+    assert settled_review is not None and settled_review.state is CorrectionJobState.FAILED
+    assert disposition(store, review.job_id)["gate_id"] == "G26"
+    assert (job := store.get_job("p3-n3-stopped")) is not None
+    assert job.state is CorrectionJobState.CANCELLED
+    assert (job := store.get_job("p3-n3-late")) is not None
+    assert job.state is CorrectionJobState.TIMED_OUT
+    assert job.reason_code == "job_deadline_exceeded"
     # The human jobs are untouched: their bound still refuses startup.
-    human = runtime.store.get_job("p3-n3-human-0")
+    human = store.get_job("p3-n3-human-0")
     assert human is not None and human.state is CorrectionJobState.PLANNING
     await runtime.close()
 
 
-@pytest.mark.parametrize("bound_exceeded", [True, False])
+def queued_human_jobs(store: Any, count: int) -> None:
+    for index in range(count):
+        job = store.create_job(
+            f"p3-n3-queued-{index}",
+            actor_id="actor-1",
+            idempotency_key=f"submit-p3-n3-queued-{index}",
+            request_sha256=hashlib.sha256(f"n3q-{index}".encode()).hexdigest(),
+            deadline_at=datetime.now(UTC) + timedelta(hours=1),
+        )[0]
+        store.transition(job.job_id, CorrectionJobState.QUEUED, expected_etag=job.etag)
+
+
+@pytest.mark.parametrize("bound", ["recovery", "runnable", "none"])
 @pytest.mark.asyncio
-async def test_a_refused_startup_starts_no_candidate_work_but_a_normal_one_does(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, bound_exceeded: bool
+async def test_only_a_startup_that_is_not_refused_authorizes_and_starts_candidates(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, bound: str
 ) -> None:
+    """F1 class sweep: both bounds (interrupted human jobs, runnable human jobs) refuse
+    startup and run no work; the same real settle does the work when nothing refuses.
+
+    ``authorize_automatically`` is a labelled double of a successful mint (the real mint
+    is covered in test_automatic_dispatch.py); the settle itself is real.
+    """
+
     runtime = automatic_runtime(project_tmp, [], authorizer=refusing_authorizer([]))
-    resting_job(runtime.store, "p3-n3-queued")
-    if bound_exceeded:
+    store = runtime.store
+    resting_job(store, "p3-n3-queued")
+    if bound == "recovery":
+        interrupted_human_jobs(store, 3)
+    elif bound == "runnable":
+        queued_human_jobs(store, 3)
+    if bound != "none":
         monkeypatch.setattr(
-            runtime.store,
-            "_limits",
-            runtime.store._limits.model_copy(update={"max_recovery_jobs": 2}),
+            store, "_limits", store._limits.model_copy(update={"max_recovery_jobs": 2})
         )
-        interrupted_human_jobs(runtime.store, 3)
-    monkeypatch.setattr(
-        runtime,
-        "settle_resting_automatic",
-        lambda job: replace(job, state=CorrectionJobState.CANDIDATE_QUEUED),
-    )
+    minted: list[str] = []
+
+    def mint(job_id: str) -> DurableCorrectionJob:
+        minted.append(job_id)
+        current = store.get_job(job_id)
+        assert current is not None
+        return replace(current, state=CorrectionJobState.CANDIDATE_QUEUED)
+
+    monkeypatch.setattr(runtime, "authorize_automatically", mint)
     started: list[str] = []
     dispatcher = reviewed_dispatcher(runtime, project_tmp)
     monkeypatch.setattr(
         dispatcher, "_start_candidates_locked", lambda job: started.append(job.job_id)
     )
     try:
-        if bound_exceeded:
+        if bound == "none":
+            await dispatcher.recover()
+        else:
             with pytest.raises(CorrectionJobLimitError):
                 await dispatcher.recover()
-        else:
-            await dispatcher.recover()
     finally:
         await dispatcher.close()
-    assert started == ([] if bound_exceeded else ["p3-n3-queued"])
+    expected = [] if bound != "none" else ["p3-n3-queued"]
+    assert minted == expected
+    assert started == expected
     await runtime.close()
 
 
@@ -581,22 +816,30 @@ def test_a_store_refusal_of_the_delivery_falls_back_to_failed_never_rests(
     assert "candidate_not_deliverable" in record["reason_codes"]
 
 
-def test_a_stale_etag_during_delivery_is_not_mistaken_for_a_store_refusal(
+def test_a_stale_etag_during_delivery_re_reads_without_a_fallback_write(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fallback applies only when the row is unchanged; a concurrent write re-reads."""
+    """The fallback applies only when the row is unchanged; a concurrent write re-reads.
+
+    No FAILED or TIMED_OUT write is attempted with the stale ETag (that guard is what
+    distinguishes the re-raise from the fallback, whose own ETag check would also refuse).
+    """
 
     store = job_store(project_tmp)
     job = automatic_running_job(store, "p3-n6-stale")
     add_candidate(store, job.job_id, 0)
     original = store.transition
     state = {"raced": False}
+    stale_fallbacks: list[tuple[CorrectionJobState, str]] = []
 
     def racing(job_id: str, to_state: CorrectionJobState, **kwargs: Any) -> Any:
         if to_state is CorrectionJobState.COMPLETED_UNVERIFIED and not state["raced"]:
-            state["raced"] = True
-            store.request_cancel(job_id, expected_etag=kwargs["expected_etag"])
+            stale = kwargs["expected_etag"]
+            store.request_cancel(job_id, expected_etag=stale)
+            state["raced"], state["stale_etag"] = True, stale
             raise CorrectionJobConflictError("correction job ETag is stale")
+        if state["raced"] and kwargs.get("expected_etag") == state["stale_etag"]:
+            stale_fallbacks.append((to_state, kwargs["expected_etag"]))
         return original(job_id, to_state, **kwargs)
 
     monkeypatch.setattr(store, "transition", racing)
@@ -604,6 +847,7 @@ def test_a_stale_etag_during_delivery_is_not_mistaken_for_a_store_refusal(
         store, job.job_id, gate_id="G05", reason_code="background_task_failed"
     )
     assert settled.state is CorrectionJobState.CANCELLED, "the re-read decided on the cancel"
+    assert stale_fallbacks == [], "no fallback write with the stale ETag"
 
 
 # --- N7: the frozen registries are automatic-mode ranking input only -----------------------

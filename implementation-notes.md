@@ -9,7 +9,7 @@ Implemented decisions 187/195/198b with the spec PM corrections and the PM scope
 ## R3-AUTO-MODE P3 follow-up a1 (2026-10-09)
 
 - Pins the NATIVE-ONLY merge resolution (`cddbb1a`) with tracked tests: the mint skips ineligible routes, an all-ineligible chain ends G34 `FAILED`, a skip after a real attempt ends G25 `completed_unverified`, the human path stays on the cursor route; F2 (`_stored_scope_facts` returns `(None, None)`) proven fail-closed (G09).
-- N5 chose a new deadline gate G37 over reusing G25 so the deadline reason and `TIMED_OUT` (no candidate) are kept; N3 settles resting automatic jobs even when the human-queue bound refuses startup (never strands them, never starts work); N6 widens the delivery fallback to every store refusal except a stale ETag; N7 keeps `frozen_registries` for automatic jobs only.
+- N5 chose a new deadline gate G37 over reusing G25 so the deadline reason and `TIMED_OUT` (no candidate) are kept; N3 settles, when the human-queue (or runnable) bound refuses startup, only the resting automatic outcomes that need no work (candidate-review rests via G26, stopped or past-deadline jobs via G36); plan-review and route-authorization rests stay untouched and are logged (`automatic_rest_deferred_startup_refused`) for the next startup, so a refused startup runs no authorizer, SAM or candidate (PM decision pending user review, conservative and reversible); N6 widens the delivery fallback to every store refusal except a stale ETag; N7 keeps `frozen_registries` for automatic jobs only.
 - No setting, profile or digest changed; the literals are classified in the [task audit](tasks/R3_AUTO_MODE_P3_TASK.md). Gate map: [N075](docs/note/N075-automatic-mode-gate-map.md). No live evidence; all tests are CPU unit tests.
 
 ## Decision Log

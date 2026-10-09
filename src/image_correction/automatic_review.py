@@ -223,11 +223,11 @@ def automatic_grant_expiry(destination_expiry: datetime | None, deadline_at: dat
     return min(destination_expiry, deadline_at)
 
 
-# Safety-bound: the Latin lookalikes of the letters in the reserved namespace
-# (``automatic-mode``, ``auto-``) from other scripts, a bounded subset of the Unicode
-# confusables data (UTS #39) that NFKC/NFKD does not already fold. A skeleton match is
-# reserved (fail closed); a reviewer id that merely contains such a letter elsewhere is
-# unaffected. Code points, not literals, so no lookalike character sits in the source.
+# Safety-bound, defence in depth behind the ASCII allowlist of ``is_reserved_reviewer_id``
+# (a non-ASCII identity is reserved before the skeleton is built): the Latin lookalikes of
+# the letters in the reserved namespace (``automatic-mode``, ``auto-``) from other
+# scripts, a bounded subset of the Unicode confusables data (UTS #39) that NFKC/NFKD does
+# not already fold. Code points, not literals, so no lookalike character sits in the source.
 _CONFUSABLE_CODE_POINTS: Final[tuple[tuple[int, str], ...]] = (
     # Cyrillic a, ie, o, es, byelorussian-ukrainian i, komi de
     (0x0430, "a"),
@@ -291,12 +291,16 @@ def _reserved_skeleton(value: str) -> str:
 def is_reserved_reviewer_id(value: str) -> bool:
     """Whether a human-supplied identity collides with the automatic namespace.
 
-    Compared on the folded skeleton, so a width-, case-, whitespace-, format-character-
-    (U+200B, U+00AD, the whole Cf class), accent-, dash- or confusable-letter variant of
-    a reserved spelling is reserved too (fail closed). The confusable table is a bounded
-    subset of UTS #39: a lookalike outside it is not detected.
+    Allowlist: an identity that is not pure ASCII after NFKC is reserved (refused), because
+    every stored identity is ASCII-only (the durable store's identifier grammar), so no
+    non-ASCII spelling can be a legitimate human id and no lookalike table has to be
+    complete. An ASCII identity is compared on the folded skeleton, so a width-, case-,
+    whitespace-, control-character- or accent-free variant of a reserved spelling is
+    reserved too (fail closed).
     """
 
+    if not unicodedata.normalize("NFKC", value).isascii():
+        return True
     skeleton = _reserved_skeleton(value)
     return skeleton == AUTOMATIC_REVIEWER_ID or skeleton.startswith(AUTOMATIC_REVIEWER_PREFIX)
 
@@ -790,7 +794,10 @@ def _settle_once(
             ),
         )
         if expired:
-            reasons = _unique((JOB_DEADLINE_EXCEEDED, *reasons))
+            # The job-deadline reason is evidence only when the job deadline has passed; a
+            # candidate-window exit (the job deadline still ahead) names only its own reason.
+            if current.deadline_expired or not gate.deadline:
+                reasons = _unique((JOB_DEADLINE_EXCEEDED, *reasons))
             outcome = "timed_out"
         elif gate.outcome is GateOutcome.HARD_REFUSAL:
             outcome = "hard_refusal"

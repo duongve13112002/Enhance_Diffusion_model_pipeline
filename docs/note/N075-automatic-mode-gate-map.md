@@ -65,11 +65,11 @@ An independent review (`.tmp/pm-input/n075-review-gemini-20261009.md`, PM-triage
 |---|---|
 | Route eligibility (R-025, R-172) | The mint grants only routes the coordinator would run (`_first_eligible_service_id` per index); the cursor path stays bound to the cursor route. An ineligible route is skipped with no grant and no editor call. |
 | All routes ineligible | Mint refuses G34 `candidate_route_unsupported` (job `FAILED`, hard-refusal disposition); the coordinator uses G34 when every skip was an eligibility refusal, G25 once a real attempt exists (`completed_unverified`, never review). |
-| Deadline (R-205) | New gate G37 (`AutomaticGate.deadline`): a deliverable candidate ends `completed_unverified`, none ends `TIMED_OUT`; a hard refusal (G34) at the deadline stays `FAILED`. Non-automatic modes keep the human `NEEDS_REVIEW` path. |
+| Deadline (R-205) | New gate G37 (`AutomaticGate.deadline`): a deliverable candidate ends `completed_unverified`, none ends `TIMED_OUT`; a hard refusal (G34) at the deadline stays `FAILED`. Non-automatic modes end `TIMED_OUT` at the deadline (unchanged; `candidate_coordinator.py` loop top, in-run and window exits). The `job_deadline_exceeded` disposition reason is added only when the job deadline has passed, not for a candidate-window exit. |
 | Reference refusals (R-190) | Unsupported reference codes are G34 `FAILED`; `NEEDS_REVIEW` reference codes are G23 `FAILED` with the precise reason kept in the disposition (`extra_reasons`). |
 | Scope facts (N-b) | The coordinator reads the global fact from the reviewed plan stored on the authorization, the mint's source; absent facts fail closed at G09 (F2). |
-| Reserved namespace (N2) | `is_reserved_reviewer_id` compares a skeleton (NFKC, format/control/combining removal, dash folding, table confusables) with `automatic-mode` and `auto-`; the table is a bounded safety-bound subset of UTS #39. |
-| Recovery (N3) | A human-queue `CorrectionJobLimitError` still settles resting automatic jobs (no candidate work started), then re-raises. |
+| Reserved namespace (N2) | `is_reserved_reviewer_id` is an allowlist: an identity that is not pure ASCII after NFKC is reserved (stored ids are ASCII-only), and an ASCII identity is compared as a folded skeleton (case, width, control removal) with `automatic-mode` and `auto-`; the lookalike table is defence in depth only. |
+| Recovery (N3) | A human-queue (or runnable) `CorrectionJobLimitError` refuses startup and runs no work: only candidate-review rests (G26) and stopped or past-deadline jobs (G36) are settled; plan-review and route-authorization rests stay untouched, logged `automatic_rest_deferred_startup_refused`, and settle at the next startup (PM decision pending user review). |
 
 ## Closed questions
 
