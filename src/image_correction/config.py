@@ -5254,7 +5254,9 @@ class SupportPreviewSettings(FrozenConfigModel):
         return self
 
 
-def validate_knowledge_client_url(base_url: str, *, allow_remote_endpoint: bool) -> str:
+def validate_knowledge_client_url(
+    base_url: str, *, allow_remote_endpoint: bool, label: str = "knowledge client"
+) -> str:
     """Validate and normalize the knowledge-v1 client origin (R3-A3, ATK-PRO-01/06).
 
     The value is an origin only (scheme, host and explicit port); the versioned route
@@ -5265,26 +5267,26 @@ def validate_knowledge_client_url(base_url: str, *, allow_remote_endpoint: bool)
     """
 
     if not isinstance(base_url, str) or not base_url:
-        raise ValueError("knowledge client base_url is required")
+        raise ValueError(f"{label} base_url is required")
     if any(ord(character) < 33 or ord(character) == 127 for character in base_url):
-        raise ValueError("knowledge client base_url contains a control or space character")
+        raise ValueError(f"{label} base_url contains a control or space character")
     parsed = urlsplit(base_url)
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"}:
-        raise ValueError("knowledge client base_url must use HTTP or HTTPS")
+        raise ValueError(f"{label} base_url must use HTTP or HTTPS")
     if parsed.username is not None or parsed.password is not None:
-        raise ValueError("knowledge client base_url must not contain credentials")
+        raise ValueError(f"{label} base_url must not contain credentials")
     if parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
-        raise ValueError("knowledge client base_url must be an origin without path or query")
+        raise ValueError(f"{label} base_url must be an origin without path or query")
     try:
         port = parsed.port
     except ValueError as error:
-        raise ValueError("knowledge client base_url port is invalid") from error
+        raise ValueError(f"{label} base_url port is invalid") from error
     if parsed.hostname is None or port is None:
-        raise ValueError("knowledge client base_url must include an explicit host and port")
+        raise ValueError(f"{label} base_url must include an explicit host and port")
     if port == 0:
         # Port 0 is not a connectable destination (R3-A3 review 2 F5).
-        raise ValueError("knowledge client base_url port must be between 1 and 65535")
+        raise ValueError(f"{label} base_url port must be between 1 and 65535")
     try:
         address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(
             parsed.hostname
@@ -5293,9 +5295,9 @@ def validate_knowledge_client_url(base_url: str, *, allow_remote_endpoint: bool)
         address = None
     loopback = address is not None and address.is_loopback
     if not loopback and not allow_remote_endpoint:
-        raise ValueError("a non-loopback knowledge client endpoint requires explicit approval")
+        raise ValueError(f"a non-loopback {label} endpoint requires explicit approval")
     if not loopback and scheme != "https":
-        raise ValueError("a non-loopback knowledge client endpoint must use HTTPS")
+        raise ValueError(f"a non-loopback {label} endpoint must use HTTPS")
     if address is not None:
         host = f"[{address.compressed}]" if address.version == 6 else address.compressed
     else:
@@ -5542,10 +5544,132 @@ class GenerationRetrievalSettings(FrozenConfigModel):
         return self
 
 
+class GenerationDinoClientSettings(FrozenConfigModel):
+    """Outbound client of the DINO embedding service (``dino-v1``) for the identity metric.
+
+    The metric calls only the versioned ``POST /v1/embeddings`` route with the receiver's
+    service key, a direct ``.secrets`` child. A loopback IP literal may use plain HTTP;
+    every other host needs HTTPS and the explicit remote approval. ``model`` is the served
+    model name the service checks. ``max_attempts`` counts transport attempts of one
+    idempotent call and ``total_deadline_seconds`` bounds all of them.
+    """
+
+    base_url: str = Field(min_length=1, max_length=2_048)
+    allow_remote_endpoint: StrictBool
+    api_key_file: str = Field(min_length=1, max_length=4_096)
+    tls_ca_bundle_file: str | None
+    model: str = Field(min_length=1, max_length=256)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
+    read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    max_attempts: StrictInt = Field(ge=1, le=5)
+    retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
+    max_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+
+    _label: ClassVar[str] = "generation DINO client"
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError(f"{cls._label} must declare every setting explicitly")
+        return value
+
+    @field_validator("api_key_file")
+    @classmethod
+    def require_secret_child(cls, value: str) -> str:
+        _require_direct_secret_child(value, f"{cls._label} API key file")
+        return value
+
+    @model_validator(mode="after")
+    def validate_client(self) -> Self:
+        label = self._label
+        normalized = validate_knowledge_client_url(
+            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint, label=label
+        )
+        if normalized != self.base_url:
+            raise ValueError(f"{label} base_url must be in canonical form")
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label=label)
+        values = (
+            self.connect_timeout_seconds,
+            self.read_timeout_seconds,
+            self.total_deadline_seconds,
+            self.retry_backoff_seconds,
+        )
+        if any(not math.isfinite(value) for value in values):
+            raise ValueError(f"{label} timeouts must be finite")
+        if self.total_deadline_seconds <= self.retry_backoff_seconds * (self.max_attempts - 1):
+            raise ValueError(f"{label} deadline cannot cover its retries")
+        return self
+
+
+# Protocol-bound digest marker (not a runtime default: every profile declares the block).
+# A retrieval-off profile whose acceptance block equals the committed baseline stays out of
+# configuration dumps, so the pinned digests of the tracked profiles do not change.
+_ACCEPTANCE_BASELINE_DEADLINE_SECONDS = 3_600
+
+
+class GenerationAcceptanceSettings(FrozenConfigModel):
+    """Candidate selection and acceptance (GEN-SELECT-ACCEPT, R-221, R-222, R-218).
+
+    ``identity_metric`` is the automatic DINO candidate-to-reference cosine. ``off``
+    computes nothing and refuses a configured client (it would be ignored). ``report``
+    records the mean cosine per candidate and uses it only to break ranking ties after
+    every verdict criterion; it never changes a verdict. With ``dino`` null, ``report``
+    records ``not_configured`` for every candidate. ``gate`` is refused: it needs a
+    calibrated threshold artifact that no release defines yet (N078 section 11), so no
+    uncalibrated number can ever gate a pass.
+
+    ``selection`` is the profile default (a request may override it);
+    ``selection_deadline_seconds`` bounds how long a manual selection waits, and the
+    orchestrator applies it.
+    """
+
+    identity_metric: Literal["off", "report", "gate"]
+    selection: Literal["automatic", "manual"]
+    selection_deadline_seconds: StrictInt = Field(ge=1, le=604_800)
+    dino: GenerationDinoClientSettings | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation acceptance must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_acceptance(self) -> Self:
+        if self.identity_metric == "gate":
+            raise ValueError(
+                "identity_metric gate requires a calibrated threshold artifact, "
+                "which no release defines yet"
+            )
+        if self.identity_metric == "off" and self.dino is not None:
+            raise ValueError("a DINO client is ignored while identity_metric is off")
+        return self
+
+    @property
+    def is_committed_baseline(self) -> bool:
+        """Whether this block equals the tracked profiles' values (digest marker only)."""
+
+        return (
+            self.identity_metric == "report"
+            and self.selection == "automatic"
+            and self.selection_deadline_seconds == _ACCEPTANCE_BASELINE_DEADLINE_SECONDS
+            and self.dino is None
+        )
+
+
 class GenerationPipelineSettings(FrozenConfigModel):
-    """Generation pipeline sections; GEN-RETRIEVAL owns ``retrieval`` only."""
+    """Generation pipeline sections; GEN-RETRIEVAL owns ``retrieval``, GEN-SELECT-ACCEPT
+    owns ``acceptance``."""
 
     retrieval: GenerationRetrievalSettings
+    acceptance: GenerationAcceptanceSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -5558,9 +5682,11 @@ class GenerationPipelineSettings(FrozenConfigModel):
 
 
 def _omit_off_generation_pipeline(value: GenerationPipelineSettings | None) -> bool:
-    """Omit an absent or retrieval-off section from dumps (configuration digest)."""
+    """Omit an absent section, or retrieval-off with baseline acceptance, from dumps."""
 
-    return value is None or value.retrieval.mode == "off"
+    return value is None or (
+        value.retrieval.mode == "off" and value.acceptance.is_committed_baseline
+    )
 
 
 class CorrectionSettings(FrozenConfigModel):
@@ -6864,6 +6990,12 @@ class RuntimeSettings(FrozenConfigModel):
                         generation_client.base_url, KNOWLEDGE_SERVICE_PRINCIPAL_IDS[1]
                     ),
                 )
+            )
+        dino_client = None if pipeline is None else pipeline.acceptance.dino
+        if dino_client is not None:
+            # GEN-SELECT-ACCEPT: the DINO identity client sends the DINO receiver's key.
+            owned.append(
+                (dino_client.api_key_file, ("outbound", *_outbound_listener(dino_client.base_url)))
             )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))

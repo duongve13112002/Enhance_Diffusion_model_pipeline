@@ -23,6 +23,7 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
+from tests.config_factories import generation_acceptance_payload
 from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import KNOWLEDGE, retrieval_settings
 
@@ -296,7 +297,10 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
     with pytest.raises(ValidationError, match="declare every section explicitly"):
         GenerationPipelineSettings.model_validate({})
     pipeline = GenerationPipelineSettings.model_validate(
-        {"retrieval": retrieval_settings().model_dump(mode="python")}
+        {
+            "retrieval": retrieval_settings().model_dump(mode="python"),
+            "acceptance": generation_acceptance_payload(),
+        }
     )
     assert pipeline.retrieval.mode == "auto"
 
@@ -403,7 +407,8 @@ def _combined_payload(*, generation_key: str | None, enabled: bool = True) -> di
         "retrieval": retrieval_settings(max_keywords=4, per_keyword_max_references=1).model_dump(
             mode="python"
         )
-        | {"knowledge": client}
+        | {"knowledge": client},
+        "acceptance": generation_acceptance_payload(),
     }
     return payload
 
@@ -452,7 +457,8 @@ def _two_clients_payload(
         "retrieval": retrieval_settings(max_keywords=4, per_keyword_max_references=1).model_dump(
             mode="python"
         )
-        | {"knowledge": dict(KNOWLEDGE, **shared, api_key_file=generation_key)}
+        | {"knowledge": dict(KNOWLEDGE, **shared, api_key_file=generation_key)},
+        "acceptance": generation_acceptance_payload(),
     }
     return payload
 

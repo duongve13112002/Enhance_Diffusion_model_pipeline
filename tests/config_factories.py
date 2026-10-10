@@ -192,6 +192,39 @@ def safetensors_package_identity(backend: str) -> EditorPackageIdentity:
     )
 
 
+def generation_dino_client_payload(**overrides: object) -> dict[str, object]:
+    """Return an explicit test-owned DINO identity client block (a dummy key path)."""
+
+    block: dict[str, object] = {
+        "base_url": "http://127.0.0.1:8095",
+        "allow_remote_endpoint": False,
+        "api_key_file": ".secrets/dino-identity-test.key",
+        "tls_ca_bundle_file": None,
+        "model": "dino-test-model",
+        "connect_timeout_seconds": 2.0,
+        "read_timeout_seconds": 10.0,
+        "total_deadline_seconds": 30.0,
+        "max_attempts": 2,
+        "retry_backoff_seconds": 0.5,
+        "max_response_bytes": 1_048_576,
+    }
+    block.update(overrides)
+    return block
+
+
+def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
+    """Return the explicit ``generation_pipeline.acceptance`` block of the tracked profiles."""
+
+    block: dict[str, object] = {
+        "identity_metric": "report",
+        "selection": "automatic",
+        "selection_deadline_seconds": 3_600,
+        "dino": None,
+    }
+    block.update(overrides)
+    return block
+
+
 def managed_vision_payload() -> dict[str, object]:
     """Read the explicit development Qwen profile for test-only variations."""
 
