@@ -14,6 +14,7 @@ $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $state = Join-Path $root '.tmp/pm-state'
 $reg = Join-Path $state 'agents.json'
+New-Item -ItemType Directory -Force -Path $state | Out-Null
 $companion = $Companion
 if (-not $companion) {
     $found = Get-ChildItem -Path (Join-Path $HOME '.claude/plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs') -ErrorAction SilentlyContinue |
@@ -45,6 +46,7 @@ function Get-CodexStatus($job) {
 function Check-Once {
     $jobs = @()
     # PowerShell 5.1 emits a JSON array as one object; ForEach-Object unrolls it.
+    if (-not (Test-Path -LiteralPath $reg)) { return @() }
     try { $jobs = @(Get-Content $reg -Raw | ConvertFrom-Json | ForEach-Object { $_ }) } catch { Emit "REGISTRY_ERROR $($_.Exception.Message)"; return @() }
     $summary = @()
     foreach ($j in $jobs) {

@@ -1,5 +1,5 @@
-# Builds a Gemini workspace .tmp/agy-work/<Workspace> from a committed head: src, tests, configs,
-# scripts (git archive, so no .secrets, no ignored files), plus notes/ with the task file,
+# Builds a Gemini workspace .tmp/agy-work/<Workspace> from a committed head: the tracked review
+# directories below (git archive, so no .secrets, no ignored files), plus notes/ with the task file,
 # delta.diff and stat.txt for Base..Head. Fails if the workspace exists.
 param(
     [Parameter(Mandatory = $true)][string]$Worktree,
@@ -15,7 +15,12 @@ $ws = "$root/.tmp/agy-work/$Workspace"
 if (Test-Path -LiteralPath $ws) { throw "Workspace exists: $ws" }
 New-Item -ItemType Directory -Path "$ws/notes", "$ws/out" | Out-Null
 $tar = "$ws/notes/head.tar"
-git -C $Worktree archive --format=tar -o $tar $Head src tests configs scripts
+# Explicit allowlist (never .secrets, models, .venv or .tmp); directories absent from Head are skipped.
+$allow = 'src', 'tests', 'configs', 'scripts', 'tools', 'docs', 'tasks', 'contracts', 'prompts'
+$tracked = @(git -C $Worktree ls-tree --name-only $Head)
+$paths = @($allow | Where-Object { $tracked -contains $_ })
+if ($paths.Count -eq 0) { throw 'no reviewable directories in Head' }
+git -C $Worktree archive --format=tar -o $tar $Head @paths
 if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 tar -xf $tar -C $ws
 if ($LASTEXITCODE -ne 0) { throw 'tar extract failed' }

@@ -373,3 +373,78 @@ if st is not None:
         cmd = spelling.format(p=pid)
         tool = "PowerShell" if spelling.lower().startswith(("stop-process", "spps")) else "Bash"
         assert not blocked(cmd, tool), cmd
+
+
+def _prefixes(full: str, start: int) -> list[str]:
+    return [full[:k] for k in range(start, len(full) + 1)]
+
+
+def _enc(text: str) -> str:
+    return base64.b64encode(text.encode("utf-16-le")).decode()
+
+
+@pytest.mark.parametrize(
+    "opt", _prefixes("-command", 2) + _prefixes("-commandwithargs", 9) + ["-cwa", "-COM"]
+)
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_powershell_command_parameter_prefixes_are_inspected(opt: str, tool: str) -> None:
+    assert blocked(f'powershell {opt} "Stop-Process -Name python"', tool), opt
+    assert blocked(f'pwsh -NoProfile {opt} "Stop-Process -Name python"', tool), opt
+    assert blocked(f'powershell {opt}:"Stop-Process -Name python"', tool), opt
+    assert not blocked(f'powershell {opt} "Stop-Process -Id 123"', tool), opt
+
+
+@pytest.mark.parametrize("opt", [*_prefixes("-encodedcommand", 2), "-ec", "-EN"])
+def test_powershell_encoded_parameter_prefixes_are_decoded(opt: str) -> None:
+    bad, ok = _enc("Stop-Process -Name python"), _enc("Stop-Process -Id 123")
+    assert blocked(f"powershell {opt} {bad}", "Bash"), opt
+    assert blocked(f"powershell -NoProfile {opt} {bad}", "PowerShell"), opt
+    assert not blocked(f"powershell {opt} {ok}", "PowerShell"), opt
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'cmd /c"taskkill /IM python.exe"',
+        'cmd /C"taskkill /F /IM python.exe"',
+        'cmd /k"taskkill /IM python.exe"',
+        'cmd.exe /s /c"taskkill /IM python.exe"',
+        "cmd /ctaskkill /IM python.exe",
+        'cmd /c "taskkill /IM python.exe"',
+        'cmd /r"taskkill /IM python.exe"',
+    ],
+)
+def test_cmd_glued_and_spaced_switches_are_inspected(cmd: str) -> None:
+    assert blocked(cmd, "Bash"), cmd
+    assert blocked(cmd, "PowerShell"), cmd
+
+
+def test_cmd_with_numeric_pid_is_allowed() -> None:
+    assert not blocked('cmd /c"taskkill /PID 123"')
+    assert not blocked("cmd /c echo hi")
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        '$p."Kill"()',
+        "$p.'Kill'()",
+        "(Get-Process python).'Kill'()",
+        '(Get-Process python)."Terminate"()',
+        "$_.'kill' ()",
+        "@(Get-Process python).ForEach({ $_.Kill() })",
+        "Invoke-CimMethod (Get-CimInstance Win32_Process) Terminate",
+        "Invoke-CimMethod -InputObject $x -Method Terminate",
+        "Invoke-CimMethod -Me Terminate -InputObject $x",
+        "Invoke-CimMethod $x -MethodName 'Terminate'",
+        "Invoke-WmiMethod -Path $x terminate",
+        "Invoke-CimMethod $x\nTerminate",
+    ],
+)
+def test_powershell_method_spellings_are_blocked(cmd: str) -> None:
+    assert blocked(cmd, "PowerShell"), cmd
+
+
+def test_unrelated_method_calls_are_allowed() -> None:
+    assert not blocked("$p.'Name'()", "PowerShell")
+    assert not blocked("Invoke-CimMethod $x -MethodName Create", "PowerShell")

@@ -52,7 +52,7 @@ def main() -> None:
     cutoff = dt.datetime.now().timestamp() - a.since_hours * 3600
     total_read = total_write = total_input = 0
     misses: list[str] = []
-    for worker in sorted(p for p in JOBS.iterdir() if p.is_dir()):
+    for worker in sorted(p for p in (JOBS.iterdir() if JOBS.is_dir() else ()) if p.is_dir()):
         if a.name and worker.name != a.name:
             continue
         logs = sorted(worker.glob("*.jsonl"))

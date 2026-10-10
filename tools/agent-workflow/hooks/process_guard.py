@@ -79,8 +79,14 @@ SHELLS = {
     "dash": "bash",
     "cmd": "cmd",
 }
-SHELL_C_OPTS = {"-c", "-command", "-commandwithargs", "/c", "/k", "-lc", "-ec", "-cwa"}
+SHELL_C_OPTS = {"-c", "-command", "-commandwithargs", "/c", "/k", "/r", "-lc", "-ec", "-cwa"}
 ENCODED_OPTS = {"-e", "-ec", "-enc", "-encodedcommand"}
+# PowerShell accepts any unambiguous prefix of a parameter name (about_PowerShell_exe); aliases are explicit.
+PS_COMMAND_NAMES = ("-command", "-commandwithargs")
+PS_COMMAND_ALIASES = {"-cwa", "-ec"}
+PS_ENCODED_NAMES = ("-encodedcommand",)
+PS_ENCODED_ALIASES = {"-ec"}
+CMD_COMMAND_OPT = re.compile(r"^/[ckr]", re.I)  # cmd takes the text glued to /c as the command
 PS_SWITCHES = {"-force", "-passthru", "-confirm", "-whatif", "-verbose", "-debug"}
 PS_VALUE_OPTS = {
     "-erroraction": {"silentlycontinue", "stop", "continue", "ignore", "inquire", "suspend"}
@@ -92,7 +98,7 @@ SEPARATORS = ";|&(){}\n"
 # Whole-text patterns for process termination that is not a command word.
 TEXT_PATTERNS = [
     (
-        re.compile(r"(\$\w+|\$_|\)|\])\s*\.\s*(kill|terminate)\s*\(", re.I),
+        re.compile(r"(\$\w+|\$_|\)|\]|\})\s*\.\s*['\"]?(kill|terminate)['\"]?\s*\(", re.I),
         "calls .Kill()/.Terminate() on a process object",
     ),
     (
@@ -104,8 +110,8 @@ TEXT_PATTERNS = [
         "invokes the Terminate method (CIM/WMI)",
     ),
     (
-        re.compile(r"\bInvoke-WmiMethod\b[^\n]*\bterminate\b", re.I),
-        "invokes the Terminate method (WMI)",
+        re.compile(r"\bInvoke-(Cim|Wmi)Method\b.{0,400}?\bterminate\b", re.I | re.S),
+        "invokes the Terminate method (CIM/WMI, any parameter spelling)",
     ),
     (
         re.compile(r"(?is)(?=.*\bwin32_process\b)(?=.*\bRemove-(CimInstance|WmiObject)\b)"),
@@ -324,15 +330,47 @@ def _check_numeric_only(args: list[str], piped: bool) -> str | None:
     return None
 
 
-def _decode_encoded(args: list[str]) -> str | None:
+def _ps_opt(arg: str, names: tuple[str, ...], aliases: set[str]) -> tuple[bool, str]:
+    """Match a PowerShell parameter by alias or unique-prefix spelling; return (match, `-opt:value` value)."""
+    name, _, _value = arg.lower().partition(":")
+    if name in aliases or (
+        len(name) >= 2 and name.startswith("-") and any(n.startswith(name) for n in names)
+    ):
+        return True, arg.partition(":")[2]
+    return False, ""
+
+
+def _decode_encoded(args: list[str], ps: bool) -> str | None:
     import base64
 
-    for k, a in enumerate(args[:-1]):
-        if a.lower() in ENCODED_OPTS:
+    for k, a in enumerate(args):
+        matched, glued = (
+            _ps_opt(a, PS_ENCODED_NAMES, PS_ENCODED_ALIASES)
+            if ps
+            else (a.lower() in ENCODED_OPTS, "")
+        )
+        value = glued or (args[k + 1] if k + 1 < len(args) else "")
+        if matched and value:
             try:
-                return base64.b64decode(args[k + 1]).decode("utf-16-le")
+                return base64.b64decode(value).decode("utf-16-le")
             except Exception:
                 return None
+    return None
+
+
+def _inner_command(args: list[str], shell_kind: str) -> str | None:
+    """Return the command text a shell invocation executes via its -c, -Command or /c option, if any."""
+    for k, a in enumerate(args):
+        rest = args[k + 1 :]
+        if shell_kind == "cmd":
+            if CMD_COMMAND_OPT.match(a):
+                return " ".join(([a[2:]] if a[2:] else []) + rest)
+        elif shell_kind == "ps":
+            matched, glued = _ps_opt(a, PS_COMMAND_NAMES, PS_COMMAND_ALIASES)
+            if matched and (glued or rest):
+                return " ".join(([glued] if glued else []) + rest)
+        elif a.lower() in SHELL_C_OPTS and rest:
+            return " ".join(rest)
     return None
 
 
@@ -383,16 +421,14 @@ def _classify_segment(words: list[Word], piped: bool, shell: str, depth: int) ->
         return "wmic process delete/terminate"
     if head in SHELLS:
         inner_shell = SHELLS.get(head, shell)
-        encoded = _decode_encoded(args)
+        encoded = _decode_encoded(args, inner_shell == "ps")
         if encoded:
             reason = _classify(encoded, "ps", depth + 1)
             if reason:
                 return reason
-        for k, a in enumerate(args):
-            if a.lower() in SHELL_C_OPTS and k + 1 < len(args):
-                reason = _classify(" ".join(args[k + 1 :]), inner_shell, depth + 1)
-                if reason:
-                    return reason
+        inner = _inner_command(args, inner_shell)
+        if inner:
+            return _classify(inner, inner_shell, depth + 1)
     return None
 
 

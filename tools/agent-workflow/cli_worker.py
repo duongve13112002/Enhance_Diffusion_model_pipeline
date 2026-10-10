@@ -173,6 +173,7 @@ def now() -> str:
 
 class RegistryLock:
     def __enter__(self) -> RegistryLock:
+        LOCK.parent.mkdir(parents=True, exist_ok=True)
         for _ in range(600):
             try:
                 self.fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -194,6 +195,7 @@ def load() -> dict[str, Any]:
 
 
 def save(data: dict[str, Any]) -> None:
+    REGISTRY.parent.mkdir(parents=True, exist_ok=True)
     REGISTRY.write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
