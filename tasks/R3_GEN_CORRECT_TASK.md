@@ -91,7 +91,7 @@ Turn 2 adds no setting (rulings 1-3 are behaviour; ruling 4 reuses `store.artifa
 | LIFE-03 purge (hook point 5) | stage `test_life03_generation_artifacts_survive_the_correction`; `test_the_nested_correction_output_is_untouched_by_the_generation_purge` (the generation purge unlinks recorded candidate files only; the nested `correction/` output stays) |
 | UNI-01 Vietnamese | stage `test_uni01_...`; frozen-bundle `test_a_prompt_digest_is_over_the_exact_utf8_bytes` |
 | UNI-02 bidi, zero-width | not applicable: prompt and ledger bytes travel unchanged (digest-bound, never normalized); no new text parser |
-| PLAT-01 backslash paths | adapter request test (forward-slash `output_dir`); entry wiring test (`runs\gen/./jobs` becomes `runs/gen/jobs-correction`) |
+| PLAT-01 backslash paths | adapter request test (forward-slash `output_dir`); entry wiring test (`runs\gen/./jobs` becomes the output root `runs/gen/jobs`; the request carries `runs/gen/jobs/<job id>/correction`) |
 | PLAT-02 file lock | not applicable: candidate bytes are carried in memory, no file is re-read |
 | POL-01/02/03 | stage `test_pol01_...`, `test_pol02_...`, `test_pol03_...`; config tests for unknown values |
 
@@ -157,3 +157,49 @@ Turn-1 items 1, 2 and 4 were overruled by the PM and are implemented as above; i
 ## Residuals
 
 Priors live in memory only (a restart fails closed, by design). The one-shot `generation-run` cannot do generate-then-correct (use the service path). With `correct_when: always`, a restart during the stage fails a job whose generation candidate had passed (interrupt policy); the candidate and verdict stay in the record. The corrected image's bytes are not copied into the generation store: the record names the correction job and the digest, and a client fetches the bytes from the correction job. The correction stage uses the existing heavy-stage semaphore, so on the 8 GB profile a correction and a generation never overlap.
+
+## Attempt 2 (both reviews, PM-deduplicated)
+
+### Findings fixed, as bug classes
+
+| Finding | Bug class and root cause | Fix | Sibling sweep (start paths and forms probed) |
+|---|---|---|---|
+| F1 blocking: correction task not owned | Lifecycle ownership: the task started inside `_conclude` was registered nowhere, so `cancel()` and `aclose()` could not reach it and a graceful stop took the generation verdict's terminal | `_concluding` registry covers the whole `_conclude` call; `aclose` cancels `_tasks`, every `run.correction_task` and the timers, awaits them, awaits every conclusion, then `corrector.aclose()`, then `stages.aclose()`; shutdown during `correcting` maps to `failed` / `correction_interrupted` (decision 253), the same terminal as a crash restart | Paths: automatic selection (`_run`), manual `select()`, selection timer. Other forms: stop before the stage starts (the stage is never entered, `correcting` never written), cancel before the stage starts (record `cancelled`, no call), job deadline (never reaches `_conclude`), restored waits (skip correction), dispatcher close (lifespan order: service first) |
+| F2 blocking: stale reply on cancel | Caller cancel returned while the conclusion was still writing | `cancel()` awaits the job's concluding event, then reads the terminal row; the single writer still writes once | Same three paths x `correct_when` modes |
+| F3 pin | Mutants R2, R3 survived | `outcome.state == "completed"` and the FAILED skip (`generation_not_deliverable`) pinned by tests incl. `review_pause_claims_a_pass` | Every non-completed adapter state; `handoff_material_unavailable` |
+| F4 | Adapter digest fell back to the final report's digest | Only `delivered_candidate.candidate_sha256`, which must be a stored image; precise `unverified_reason` (`disposition_missing`, `disposition_unreadable`, `not_an_automatic_pass`, `delivered_digest_missing`, `delivered_digest_not_stored`, `capped`) recorded | All proof fields of the disposition; ranking `result_sha256` |
+| F5 | An unreadable cap record was skipped | Counts as capped (`cap_record_unreadable`), fail closed | Missing, non-JSON and depth-guard failures on every cap record kind |
+| F6 | Planning factory raised after the prior was stored | Prior popped on any start failure; `close()` clears all priors | Failure in factory, in start, in close |
+| F7 | Orphan child correction after restart | `start()` calls `corrector.abandon(job_id)` for recovered `correction_interrupted` jobs; the adapter reads the actor from the child's own row, cancels, waits idle; the record keeps the `correction_job_id` link through recovery | Missing child, terminal child, abandon raising (logged by type, start continues) |
+| F8 | Stale docs | `configs/README.md`, `TERMINAL_STATES` comment, `aclose` docstring, PLAT-01 row updated | grep for "nest", "correction_interrupted", "aclose" in docs |
+
+### Rulings applied
+
+- Chosen consistently: a graceful shutdown ends the job `failed` / `correction_interrupted` (not left `correcting`); the crash path maps to the same terminal in `_recover_one`.
+- Configuration audit: no setting added or changed. New literals: `_CAP_RECORD_UNREADABLE` (`safety-bound`, fail-closed marker), reason codes `correction_interrupted`, `service_closing`, `cancelled_by_caller` and the unverified-reason codes (`protocol-bound`).
+
+### Pre-mortem rows touched
+
+LIFE-01 (cancel now reaches a correction started by any path and replies terminal), LIFE-02 (shutdown: cancel, drain, release, close; no correction survives `aclose`), LIFE-03 (unchanged; nested output still outside the purge), PLAT-01 (row text corrected), BIND/pass proof (no digest fallback), RESTART (orphan child stopped, link kept).
+
+### Tests
+
+- New `tests/unit/test_generation_correction_lifecycle.py` (33 cases): matrix {auto, manual, timer} x {shutdown, cancel, crash} x {`not_passed`/fail, `always`/fail, `always`/pass} checking the terminal mapping, link and result kept, no `pass_proof`/`deliverable`; shutdown asserts the double saw one cancel, the release and one close, and `_concluding`, `_runs`, `_tasks` are empty; cancel replies terminal; pre-stage shutdown (`correcting` never advanced) and cancel; restart abandons (incl. a failing `abandon`), no-op start.
+- Extended: stage (`StubCorrector` gained `abandon`, `aclose`, `job_id_for`; graceful-stop expectation now `failed`), adapter (causes, unreadable cap, abandon, release waits idle, `aclose` drains, link id), in-process submit (prior released, `close()` drops priors, `wait_job_idle`).
+- Regression (affected families, `-n 2`): 1212 passed, including `test_evidence_hash_scopes.py` (unchanged), `test_json_depth.py`, golden/config tests, `test_generation_run.py`, `test_correction_jobs_api.py`, pipeline/jobs families.
+- `ruff format --check` (8 files already formatted), `ruff check` (all checks passed), `mypy` (no issues in 250 source files).
+
+### Mutants (14, changed lines, copied tree, focused tests)
+
+A1 aclose does not cancel the correction task; A2 aclose does not wait for conclusions; A3 aclose does not drain the corrector; A4 shutdown takes the generation terminal; A5 shutdown reported as caller cancel; A6 cancel replies before the conclusion; A7 restart abandons nothing; A8 unreadable cap record skipped; A9 report-digest fallback; A10 release does not wait idle; A11 prior kept after a failed start; A12 recovery drops the link; A13 stage starts after shutdown; A14 conclusion not registered. 14 of 14 killed. A13 first survived (`_run_correction` also handles shutdown); the pre-stage test now spies on `_advance` and asserts `correcting` is never entered, which kills it.
+
+### not_run
+
+Live generate-then-correct (real services, GPU); Windows+Ubuntu CI; the full suite (CI is canonical); a real server reading back the nested `output_dir`; GEN-RESUME interplay (separate task); Hypothesis `explore` profile (the matrix is parametrized, not a property).
+
+### Handoff labels
+
+- **Current status:** attempt 2 complete, unstaged in `r3-gen-correct2` (branch `r3-gen-correct-20261010`); ready for the PM to stage, commit and send to a delta-only re-review.
+- **What was already done:** all F1-F8 fixes with tests, 14/14 mutants killed, affected regression green, ruff and mypy clean, docs and this section updated, `.tmp/gc` cleaned.
+- **What the next agent must do:** re-review only the delta (lifecycle registry, `aclose` order, shutdown mapping, adapter `abandon`/`aclose`, dispatcher `wait_job_idle`); the PM integrates and reads CI once; GEN-RESUME must keep the `correction_interrupted` mapping and the `correction_job_id` link.
+- **What must not be repeated:** do not re-add a report-digest fallback; do not let any path write a terminal other than through `_terminal_for_verdict` / the shutdown override in the one conclusion; do not start a correction outside `_conclude` (it must stay registered); do not rerun the full suite in the worktree.

@@ -93,8 +93,10 @@ NON_TERMINAL_ORDER: Final[tuple[GenerationJobState, ...]] = (
 # The closed terminal set. ``not_completed`` is a known failure of the best candidate
 # (design 3.5); every other value here is on the pre-mortem allowlist. ``correcting`` is not
 # terminal: the selected candidate's verdict is already decided and only the optional
-# correction (GEN-CORRECT) is outstanding; the job always ends in the generation verdict's
-# own terminal state.
+# correction (GEN-CORRECT) is outstanding. A job there ends in the generation verdict's own
+# terminal state, or ``failed`` / ``correction_interrupted`` when the stage is interrupted
+# (a crash or a graceful stop alike); a corrected pass completes it through the same single
+# writer.
 TERMINAL_STATES: Final[frozenset[GenerationJobState]] = frozenset(
     {
         GenerationJobState.COMPLETED,
@@ -685,7 +687,11 @@ class GenerationJobStore:
                         # selected candidate, its generation verdict and the digests stay in
                         # the record and are returned; no stage is re-run (resume: GEN-RESUME).
                         state, reason = GenerationJobState.FAILED, "correction_interrupted"
-                        update["correction"] = {"status": "interrupted"}
+                        previous = job.record.get("correction")
+                        update["correction"] = {
+                            **(dict(previous) if isinstance(previous, Mapping) else {}),
+                            "status": "interrupted",
+                        }
                         result = job.record.get("result")
                         if isinstance(result, Mapping):
                             update["result"] = {**result, "passed": False}

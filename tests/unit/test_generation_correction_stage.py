@@ -35,6 +35,7 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     StageFailureError,
     _CorrectionClaim,
+    _Decision,
     _Facts,
     _terminal_for_verdict,
     job_document,
@@ -70,6 +71,8 @@ class StubCorrector:
         self.state = state
         self.calls: list[CorrectionHandoff] = []
         self.released: list[str] = []
+        self.abandoned: list[str] = []
+        self.closed = 0
         self.cancelled = 0
         self.seen: list[tuple[str, Any]] = []
         self.entered = asyncio.Event()
@@ -115,6 +118,15 @@ class StubCorrector:
 
     async def release(self, job_id: str) -> None:
         self.released.append(job_id)
+
+    def job_id_for(self, job_id: str) -> str:
+        return f"{job_id}-correction"
+
+    async def abandon(self, job_id: str) -> None:
+        self.abandoned.append(job_id)
+
+    async def aclose(self) -> None:
+        self.closed += 1
 
 
 async def run_job(service: GenerationPipelineService, **fields: Any) -> Any:
@@ -233,6 +245,7 @@ async def test_a_verified_correction_pass_completes_a_failed_generation_and_is_t
         ("source_swapped", {"source_sha256": "f" * 64}, "completed"),
         ("ledger_swapped", {"ledger_sha256": "f" * 64}, "completed"),
         ("bundle_swapped", {"bundle_id": "bundle-from-elsewhere"}, "completed"),
+        ("review_pause_claims_a_pass", {"passed": True}, "awaiting_plan_review"),
         ("needs_review", {}, "needs_review"),
         ("capped_state", {}, "completed_unverified"),
         ("failed", {}, "failed"),
@@ -380,8 +393,12 @@ async def test_a_service_closing_during_correction_keeps_the_generation_result(
     job = store.get_job(submitted.job_id)
     assert job is not None and job.terminal
     assert corrector.cancelled == 1 and corrector.released == [submitted.job_id]
-    assert job.state is GenerationJobState.COMPLETED and job.record["pass_proof"]
+    # Interrupt policy (decision 253): a graceful stop ends the job as a crash would.
+    assert job.state is GenerationJobState.FAILED and job.reason_code == "correction_interrupted"
+    assert "pass_proof" not in job.record and job.record["result"]["passed"] is False
     assert job.record["correction"]["status"] == "interrupted"
+    assert job.record["correction"]["correction_job_id"] == f"{job.job_id}-correction"
+    assert corrector.closed == 1
 
 
 @pytest.mark.asyncio
@@ -822,3 +839,72 @@ def test_the_nested_correction_output_is_untouched_by_the_generation_purge(tmp_p
     assert not (store.artifact_root / job_id / Path(candidate.relative_path).name).exists()
     assert output.read_bytes() == b"corrected-bytes"
     assert store.artifacts(job_id, "candidate")[0].purged_at is not None
+
+
+# --- refusal paths and reason codes (pinned) ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_failed_its_own_checks_never_runs_a_correction(tmp_path: Path) -> None:
+    class Failed(GenerationPipelineService):
+        async def _correct(self, pending: Any, selection: Any, decision: Any, stored: Any) -> Any:
+            failed = _Decision(GenerationJobState.FAILED, "verdict_cap_mismatch")
+            return await super()._correct(pending, selection, failed, stored)
+
+    settings = corrected(correct_when="always")
+    corrector = StubCorrector()
+    service = Failed(
+        settings=settings,
+        store=build_store(tmp_path),
+        stages=ScriptedStages(settings),
+        config_sha256="c" * 64,
+        corrector=corrector,
+    )
+    job = await run_job(service)
+    assert corrector.calls == [] and corrector.released == []
+    assert job.record["correction"]["status"] == "skipped"
+    assert job.record["correction"]["reason"] == "generation_not_deliverable"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_missing_handoff_material_is_a_refusal_with_its_own_reason(tmp_path: Path) -> None:
+    class NoJobRow(GenerationPipelineService):
+        async def _correct(self, pending: Any, selection: Any, decision: Any, stored: Any) -> Any:
+            real = self._store.get_job
+            self._store.get_job = lambda _job_id: None  # type: ignore[method-assign]
+            try:
+                return await super()._correct(pending, selection, decision, stored)
+            finally:
+                self._store.get_job = real  # type: ignore[method-assign]
+
+    settings = corrected(correct_when="always")
+    corrector = StubCorrector()
+    service = NoJobRow(
+        settings=settings,
+        store=build_store(tmp_path),
+        stages=ScriptedStages(settings),
+        config_sha256="c" * 64,
+        corrector=corrector,
+    )
+    job = await run_job(service)
+    assert corrector.calls == []
+    assert job.record["correction"]["status"] == "refused"
+    assert job.record["correction"]["reason"] == "handoff_material_unavailable"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_completed_job_without_a_proven_pass_records_why(tmp_path: Path) -> None:
+    settings = corrected()
+    corrector = StubCorrector(state="completed")
+    corrector.echo.update({"passed": False, "unverified_reason": "disposition_missing"})
+    service, _s, _store = make_service(
+        tmp_path, failing_stages(settings), settings=settings, corrector=corrector
+    )
+    job = await run_job(service)
+    part = job.record["correction"]
+    assert part["status"] == "not_corrected" and part["reason"] == "correction_pass_unverified"
+    assert part["unverified_reason"] == "disposition_missing"
+    assert job.state is GenerationJobState.NOT_COMPLETED
+    await service.aclose()

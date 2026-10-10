@@ -178,3 +178,64 @@ async def test_a_reserved_job_without_its_prior_fails_closed_after_a_restart(
         with pytest.raises(CorrectionRuntimeError, match="prior generation material"):
             await dispatcher._start_planning_locked(submission, b"12345678")  # type: ignore[arg-type]
     assert factory_calls == [] and runtime.planned == []
+
+
+@pytest.mark.asyncio
+async def test_a_failing_planning_factory_releases_the_in_memory_prior(tmp_path: Path) -> None:
+    runtime = StubRuntime()
+
+    def broken(_submission: Any, _source: bytes) -> CorrectionGateInvocation:
+        raise RuntimeError("test-owned factory failure")
+
+    dispatcher = DurableCorrectionDispatcher(
+        runtime=runtime,  # type: ignore[arg-type]
+        planning_factory=broken,
+        max_concurrent_jobs=2,
+        max_queue_jobs=2,
+        shutdown_timeout_seconds=5.0,
+    )
+    with pytest.raises(RuntimeError, match="factory failure"):
+        await dispatcher.submit_in_process(envelope(), b"12345678", "actor-1", prior=prior())
+    assert dispatcher._priors == {}
+    assert runtime.failures == [JOB_ID]
+
+
+@pytest.mark.asyncio
+async def test_closing_the_dispatcher_drops_every_held_prior(tmp_path: Path) -> None:
+    dispatcher, _runtime, _calls = make(tmp_path)
+    dispatcher._priors[JOB_ID] = prior()
+    dispatcher._runtime.close = lambda: asyncio.sleep(0)  # type: ignore[method-assign]
+    await dispatcher.close()
+    assert dispatcher._priors == {}
+
+
+@pytest.mark.asyncio
+async def test_wait_job_idle_waits_for_the_owner_and_the_interrupt_task(tmp_path: Path) -> None:
+    dispatcher, _runtime, _calls = make(tmp_path)
+    assert await dispatcher.wait_job_idle(JOB_ID) is True
+    release = asyncio.Event()
+
+    async def hold() -> None:
+        await release.wait()
+
+    owner = asyncio.ensure_future(hold())
+    interrupt = asyncio.ensure_future(hold())
+    dispatcher._tasks[JOB_ID] = owner
+    dispatcher._interrupts[JOB_ID] = interrupt
+    waiter = asyncio.ensure_future(dispatcher.wait_job_idle(JOB_ID))
+    await asyncio.sleep(0.05)
+    assert not waiter.done()
+    release.set()
+    assert await asyncio.wait_for(waiter, timeout=5) is True
+
+
+@pytest.mark.asyncio
+async def test_wait_job_idle_reports_a_task_that_outlives_the_shutdown_deadline(
+    tmp_path: Path,
+) -> None:
+    dispatcher, _runtime, _calls = make(tmp_path)
+    dispatcher._shutdown_timeout_seconds = 0.05
+    stuck = asyncio.ensure_future(asyncio.Event().wait())
+    dispatcher._tasks[JOB_ID] = stuck
+    assert await dispatcher.wait_job_idle(JOB_ID) is False
+    stuck.cancel()

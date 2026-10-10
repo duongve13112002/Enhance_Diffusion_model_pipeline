@@ -375,7 +375,12 @@ class DurableCorrectionDispatcher:
             if submission.job.state is CorrectionJobState.QUEUED:
                 if prior is not None:
                     self._priors[submission.job.job_id] = prior
-                await self._start_planning_locked(submission, source)
+                try:
+                    await self._start_planning_locked(submission, source)
+                except BaseException:
+                    # The ledger and bundle of a job whose start failed are never kept.
+                    self._priors.pop(submission.job.job_id, None)
+                    raise
             return submission
 
     async def authorize_candidates(
@@ -439,6 +444,20 @@ class DurableCorrectionDispatcher:
             if not job.state.is_terminal and job_id not in self._interrupts:
                 self._start_interrupt_locked(job_id)
             return job
+
+    async def wait_job_idle(self, job_id: str) -> bool:
+        """Wait (bounded by the shutdown deadline) until neither an owner task nor an
+        interrupt task of this job runs; True when it is idle."""
+
+        tasks = [
+            task
+            for task in (self._tasks.get(job_id), self._interrupts.get(job_id))
+            if task is not None
+        ]
+        if not tasks:
+            return True
+        _done, pending = await asyncio.wait(tasks, timeout=self._shutdown_timeout_seconds)
+        return not pending
 
     async def recover(self) -> None:
         """Pause ambiguous work and resume only integrity-checked queued jobs."""
@@ -577,6 +596,7 @@ class DurableCorrectionDispatcher:
         async with self._lock:
             self._closing = True
             self._pending_starts.clear()
+            self._priors.clear()
             tasks = tuple(self._tasks.values()) + tuple(self._interrupts.values())
             for task in tasks:
                 task.cancel()

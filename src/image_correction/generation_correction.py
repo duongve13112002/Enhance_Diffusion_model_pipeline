@@ -60,6 +60,8 @@ logger = logging.getLogger(__name__)
 _OUTPUT_LEAF: Final = "correction"
 # Protocol-bound: polling cadence of the local job-row read, bounded by the stage timeout.
 _POLL_SECONDS: Final = 0.25
+# Safety-bound: an unreadable cap record counts as a cap (never as "no cap").
+_CAP_RECORD_UNREADABLE: Final = "cap_record_unreadable"
 # Protocol-bound: the correction job id and idempotency key derived from the generation job
 # (the reserved in-process namespace of ``correction_jobs_api.IN_PROCESS_JOB_ID``).
 _JOB_SUFFIX: Final = "-correction"
@@ -117,12 +119,42 @@ class InProcessGenerationCorrector:
         return await asyncio.to_thread(self._outcome, handoff, job_id, job, prior)
 
     async def release(self, job_id: str) -> None:
-        """Cancel a correction job that is still running; idempotent and never raises."""
+        """Cancel a correction job that is still running and wait until it is idle;
+        idempotent and never raises."""
 
         actor = self._actors.pop(job_id, None)
         if actor is not None:
             with suppress(Exception):
-                await self._cancel(correction_job_id(job_id), actor)
+                await self._stop(correction_job_id(job_id), actor)
+
+    def job_id_for(self, job_id: str) -> str:
+        return correction_job_id(job_id)
+
+    async def abandon(self, job_id: str) -> None:
+        """Stop the correction job of a generation job that a restart already ended.
+
+        The actor is read from the correction job's own row (nothing is kept in memory across
+        a restart); a missing or finished job is left alone."""
+
+        correction = correction_job_id(job_id)
+        job = await asyncio.to_thread(self._store.get_job, correction)
+        if job is None or job.state.is_terminal:
+            return
+        await self._stop(correction, job.actor_id)
+
+    async def aclose(self) -> None:
+        """Cancel every correction job started here that is still tracked and wait for each
+        to be idle, so none keeps running after the generation service has closed."""
+
+        for job_id, actor in list(self._actors.items()):
+            self._actors.pop(job_id, None)
+            with suppress(Exception):
+                await self._stop(correction_job_id(job_id), actor)
+
+    async def _stop(self, job_id: str, actor_id: str) -> None:
+        await self._cancel(job_id, actor_id)
+        if not await self._dispatcher.wait_job_idle(job_id):
+            logger.error("correction job %s still running after its cancel", job_id)
 
     # --- request building ------------------------------------------------------------
 
@@ -280,7 +312,9 @@ class InProcessGenerationCorrector:
                 stored.ledger_sha256,
             )
         caps = self._cap_reasons(artifacts)
-        delivered = self._verified_pass(job, job_id, artifacts, finals)
+        delivered, cause = self._verified_pass(job, job_id, artifacts, finals)
+        if delivered is not None and caps:
+            cause = "capped"
         return CorrectionOutcome(
             correction_job_id=job_id,
             state=job.state.value,
@@ -294,6 +328,7 @@ class InProcessGenerationCorrector:
             # A pass is only what the correction job itself recorded as an automatic pass
             # (never a bare ``completed`` state, which a human review could also reach).
             passed=delivered is not None and not caps,
+            unverified_reason=cause,
         )
 
     def _verified_pass(
@@ -302,31 +337,33 @@ class InProcessGenerationCorrector:
         job_id: str,
         artifacts: Sequence[Any],
         finals: Sequence[Any],
-    ) -> str | None:
-        """The delivered image digest of a correction job whose stored disposition says it
-        passed its automatic checks, or ``None`` (fail closed on anything else).
+    ) -> tuple[str | None, str | None]:
+        """``(delivered image digest, None)`` for a correction job whose stored disposition
+        says it passed its automatic checks, else ``(None, cause)`` (fail closed on anything
+        else; the cause is a fixed code, ``None`` when the job is not ``completed`` at all).
 
         The record must name this job, the automatic review mode, the ``completed`` terminal,
         a pass without a mandatory violation, unverifiable check or failed preservation, and
-        its delivered digest must be one of the job's own stored final images.
+        its delivered image digest (``candidate_sha256``, the composite final when one exists)
+        must be one of the job's own stored final images.
         """
 
         if job.state is not CorrectionJobState.COMPLETED:
-            return None
+            return None, None
         records = [
             item for item in artifacts if item.kind is CorrectionArtifactKind.AUTOMATIC_DISPOSITION
         ]
         if not records:
-            return None
+            return None, "disposition_missing"
         try:
             document = loads_bounded(
                 self._store.read_artifact(records[-1].artifact_id),
                 max_depth=MAX_STORED_JSON_DEPTH,
             )
         except (ValueError, OSError):
-            return None
+            return None, "disposition_unreadable"
         if not isinstance(document, Mapping):
-            return None
+            return None, "disposition_unreadable"
         delivered = document.get("delivered_candidate")
         if (
             document.get("schema") != AUTOMATIC_DISPOSITION_SCHEMA
@@ -342,14 +379,18 @@ class InProcessGenerationCorrector:
             or delivered.get("mandatory_unverifiable") != 0
             or delivered.get("mandatory_preservation_failed") != 0
         ):
-            return None
-        digest = delivered.get("candidate_sha256") or delivered.get("result_sha256")
-        if not isinstance(digest, str) or digest not in {item.sha256 for item in finals}:
-            return None
-        return digest
+            return None, "not_an_automatic_pass"
+        # ``result_sha256`` of the ranking record is the final report's digest, not an image.
+        digest = delivered.get("candidate_sha256")
+        if not isinstance(digest, str):
+            return None, "delivered_digest_missing"
+        if digest not in {item.sha256 for item in finals}:
+            return None, "delivered_digest_not_stored"
+        return digest, None
 
     def _cap_reasons(self, artifacts: Any) -> tuple[str, ...]:
-        """The automatic-reference cap reasons of the stored planning evidence (best effort)."""
+        """The automatic-reference cap reasons of the stored planning evidence; a record that
+        exists but cannot be read counts as capped."""
 
         for item in reversed(list(artifacts)):
             if item.kind not in {
@@ -361,8 +402,8 @@ class InProcessGenerationCorrector:
                 document = loads_bounded(
                     self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
                 )
-            except (ValueError, OSError):
-                continue
+            except Exception:
+                return (_CAP_RECORD_UNREADABLE,)
             found = _find_cap_reasons(document)
             if found is not None:
                 return found

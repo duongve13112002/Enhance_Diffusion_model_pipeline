@@ -77,6 +77,7 @@ class Job:
     state: CorrectionJobState
     reason_code: str | None = None
     etag: str = "e" * 64
+    actor_id: str = ACTOR
 
 
 class FakeStore:
@@ -147,6 +148,7 @@ class FakeDispatcher:
         self.disposition = disposition
         self.submitted: list[tuple[Any, bytes, str, Any]] = []
         self.cancels: list[str] = []
+        self.idle_waits: list[str] = []
 
     async def submit_in_process(
         self, envelope: Any, source: bytes, actor: str, *, prior: Any
@@ -168,6 +170,10 @@ class FakeDispatcher:
                     ),
                 )
         return SimpleNamespace(job=SimpleNamespace(job_id=job_id))
+
+    async def wait_job_idle(self, job_id: str) -> bool:
+        self.idle_waits.append(job_id)
+        return True
 
     async def cancel(self, job_id: str, *, expected_etag: str, actor_id: str) -> Any:
         self.cancels.append(job_id)
@@ -659,3 +665,109 @@ def test_the_entry_fails_closed_when_the_correction_service_is_not_mounted() -> 
 
     with pytest.raises(CorrectionProductionError, match="correction_not_wired"):
         _corrector(entry_context(settings(), SimpleNamespace()))
+
+
+# --- precise causes, unreadable cap records, abandon and drain ---------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("disposition", "cause"),
+    [
+        (None, "disposition_missing"),
+        ({"review_mode": "human"}, "not_an_automatic_pass"),
+        # ``result_sha256`` of a ranking record is the final report's digest, not an image.
+        ({"delivered": {"candidate_sha256": None}}, "delivered_digest_missing"),
+        ({"delivered": {"candidate_sha256": "f" * 64}}, "delivered_digest_not_stored"),
+    ],
+)
+async def test_an_unproven_completion_names_its_cause(
+    disposition: dict[str, Any] | None, cause: str
+) -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED, disposition=disposition)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.passed is False and outcome.unverified_reason == cause
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_cap_record_counts_as_capped() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    submit = dispatcher.submit_in_process
+
+    async def with_garbage(envelope: Any, source: bytes, actor: str, *, prior: Any) -> Any:
+        result = await submit(envelope, source, actor, prior=prior)
+        store.add(
+            envelope.request.request_id, CorrectionArtifactKind.PLANNING_EVIDENCE, b"{not json"
+        )
+        return result
+
+    dispatcher.submit_in_process = with_garbage  # type: ignore[method-assign]
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.cap_reasons == ("cap_record_unreadable",)
+    assert outcome.passed is False and outcome.unverified_reason == "capped"
+
+
+@pytest.mark.asyncio
+async def test_abandon_stops_a_running_child_from_the_actor_in_its_own_row() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    child = correction_job_id(GEN_JOB)
+    store.jobs[child] = Job(CorrectionJobState.CANDIDATE_RUNNING, actor_id="actor-from-row")
+    corrector = adapter(dispatcher, store)
+    await corrector.abandon(GEN_JOB)
+    assert dispatcher.cancels == [child] and dispatcher.idle_waits == [child]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", ["missing", "terminal"])
+async def test_abandon_leaves_a_missing_or_finished_child_alone(row: str) -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    if row == "terminal":
+        store.jobs[correction_job_id(GEN_JOB)] = Job(CorrectionJobState.COMPLETED)
+    await adapter(dispatcher, store).abandon(GEN_JOB)
+    assert dispatcher.cancels == [] and dispatcher.idle_waits == []
+
+
+async def started(corrector: InProcessGenerationCorrector, dispatcher: FakeDispatcher) -> Any:
+    task = asyncio.ensure_future(corrector.correct(handoff()))
+    for _ in range(100):
+        if dispatcher.submitted:
+            break
+        await asyncio.sleep(0.01)
+    return task
+
+
+@pytest.mark.asyncio
+async def test_release_waits_until_the_child_is_idle() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    corrector = adapter(dispatcher, store)
+    task = await started(corrector, dispatcher)
+    await corrector.release(GEN_JOB)
+    assert dispatcher.idle_waits == [correction_job_id(GEN_JOB)]
+    await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_aclose_cancels_and_drains_every_tracked_child() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    corrector = adapter(dispatcher, store)
+    task = await started(corrector, dispatcher)
+    await corrector.aclose()
+    assert dispatcher.cancels == [correction_job_id(GEN_JOB)]
+    assert dispatcher.idle_waits == [correction_job_id(GEN_JOB)]
+    assert corrector._actors == {}
+    outcome = await asyncio.wait_for(task, timeout=5)
+    assert outcome.state == "cancelled"
+    await corrector.aclose()
+    assert dispatcher.cancels == [correction_job_id(GEN_JOB)]
+
+
+def test_the_link_to_the_child_is_the_reserved_id() -> None:
+    corrector = adapter(FakeDispatcher(FakeStore(), final=None), FakeStore())
+    assert corrector.job_id_for(GEN_JOB) == correction_job_id(GEN_JOB)
+    assert IN_PROCESS_JOB_ID.fullmatch(corrector.job_id_for(GEN_JOB))

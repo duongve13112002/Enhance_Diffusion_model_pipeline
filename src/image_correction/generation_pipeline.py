@@ -47,7 +47,11 @@ job with the corrected image as the named deliverable; every other correction ou
 the generation verdict's own terminal. The generation candidate and its verdict stay in the
 record beside the correction, and a correction failure, timeout or cancellation never drops
 them. The stage is durable in the job row (``correcting``); an interrupted one ends ``failed``
-(``correction_interrupted``, the interrupt policy); resume is GEN-RESUME.
+(``correction_interrupted``, the interrupt policy) on every path: a crash (recovery), a graceful
+``aclose`` and a restart alike, and never in the generation verdict's own terminal state. Every
+path that concludes a job (automatic selection, a manual ``select``, the selection timer) is
+registered in ``_concluding``, so ``cancel`` and ``aclose`` own the correction task whichever
+path started it. Resume is GEN-RESUME.
 """
 
 from __future__ import annotations
@@ -359,6 +363,8 @@ class CorrectionOutcome:
     result_sha256: str | None
     cap_reasons: tuple[str, ...]
     passed: bool
+    # Why a ``completed`` correction job is not a proven pass (a precise cause), if known.
+    unverified_reason: str | None = None
 
 
 class GenerationCorrector(Protocol):
@@ -370,6 +376,19 @@ class GenerationCorrector(Protocol):
 
     async def release(self, job_id: str) -> None:
         """Release everything the correction of this generation job holds; always called."""
+        ...
+
+    def job_id_for(self, job_id: str) -> str:
+        """The id of the correction job that belongs to this generation job (the link)."""
+        ...
+
+    async def abandon(self, job_id: str) -> None:
+        """Stop the correction job of a generation job that a restart already ended, if it
+        still exists and runs (idempotent; never raises for a missing or finished job)."""
+        ...
+
+    async def aclose(self) -> None:
+        """Cancel every correction job this corrector started and wait until none runs."""
         ...
 
 
@@ -900,6 +919,8 @@ class GenerationPipelineService:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._runs: dict[str, _Run] = {}
         self._pending: dict[str, _Pending] = {}
+        # Jobs inside ``_conclude`` (any path); the event is set when it has unwound.
+        self._concluding: dict[str, asyncio.Event] = {}
         self._restored: dict[str, _RestoredWait] = {}
         # Jobs whose terminal state could not be written at all; they do not hold a
         # queue slot and every submit and lookup retries their terminal write.
@@ -930,8 +951,30 @@ class GenerationPipelineService:
             outcome = await self._restore_wait(job)
             if outcome is not None:
                 recovered.append(outcome)
+        await self._abandon_orphans(recovered)
         await asyncio.to_thread(self._store.sweep_expired, self._clock())
         return tuple(recovered)
+
+    async def _abandon_orphans(
+        self, recovered: Sequence[tuple[str, GenerationJobState, str]]
+    ) -> None:
+        """A job a restart ended ``correction_interrupted`` must not leave its correction
+        job running alone: stop it through the corrector (the correction API), best effort."""
+
+        corrector = self._corrector
+        if corrector is None:
+            return
+        for job_id, _state, reason in recovered:
+            if reason != "correction_interrupted":
+                continue
+            try:
+                await corrector.abandon(job_id)
+            except Exception as error:
+                logger.error(
+                    "generation job %s orphan correction not stopped: %s",
+                    job_id,
+                    type(error).__name__,
+                )
 
     async def _restore_wait(self, job: GenerationJob) -> tuple[str, GenerationJobState, str] | None:
         """Re-arm one stored manual-selection wait, or end it when it cannot be kept."""
@@ -965,7 +1008,11 @@ class GenerationPipelineService:
     async def aclose(self) -> None:
         """Cancel running jobs (they end ``failed: interrupted``), stop timers, close stages.
 
-        A manual-selection wait is left open exactly as a crash would leave it: no work runs
+        A job in its correction stage, on any path (automatic, manual ``select``, the
+        selection timer), has its correction cancelled and awaited, ends ``failed`` with
+        ``correction_interrupted`` and keeps the generation result in its record; the
+        corrector is then drained so no correction keeps running after this returns. A
+        manual-selection wait is left open exactly as a crash would leave it: no work runs
         for it, so the next start restores it (decision 245).
         """
 
@@ -974,6 +1021,9 @@ class GenerationPipelineService:
             run.shutdown = True
         for task in list(self._tasks.values()):
             task.cancel()
+        for run in list(self._runs.values()):
+            if run.correction_task is not None:
+                run.correction_task.cancel()
         for pending in list(self._pending.values()):
             if pending.timer is not None:
                 pending.timer.cancel()
@@ -981,8 +1031,14 @@ class GenerationPipelineService:
             if wait.timer is not None:
                 wait.timer.cancel()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        # The conclusions that no runner task owns (a manual choice, the selection timer).
+        await asyncio.gather(
+            *(event.wait() for event in list(self._concluding.values())), return_exceptions=True
+        )
         self._pending.clear()
         self._restored.clear()
+        if self._corrector is not None:
+            await self._corrector.aclose()
         await self._stages.aclose()
 
     async def wait_idle(self) -> None:
@@ -1143,6 +1199,11 @@ class GenerationPipelineService:
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        # A conclusion started by a manual choice or the timer has no runner task: wait for
+        # it so the reply is the terminal state, never a stale ``correcting``.
+        concluding = self._concluding.get(job_id)
+        if concluding is not None:
+            await concluding.wait()
         return await self.get(actor_id, job_id)
 
     async def select(self, actor_id: str, job_id: str, choice: object) -> GenerationJob:
@@ -1794,8 +1855,23 @@ class GenerationPipelineService:
             await self._finalize_incident(pending.run, failure="internal_error")
 
     async def _conclude(self, pending: _Pending, selection: GenerationSelection) -> None:
-        """Write the one terminal state of a job that has a selected verdict."""
+        """Write the one terminal state of a job that has a selected verdict.
 
+        The job is registered as concluding for the whole call, whichever path got here, so
+        ``cancel`` and ``aclose`` can wait for the terminal write.
+        """
+
+        job_id = pending.run.job_id
+        done = asyncio.Event()
+        self._concluding[job_id] = done
+        try:
+            await self._conclude_job(pending, selection)
+        finally:
+            done.set()
+            if self._concluding.get(job_id) is done:
+                del self._concluding[job_id]
+
+    async def _conclude_job(self, pending: _Pending, selection: GenerationSelection) -> None:
         run = pending.run
         verdict = selection.verdict
         stored = next((c for c in run.candidates if c.index == verdict.candidate_index), None)
@@ -1819,6 +1895,14 @@ class GenerationPipelineService:
         decision = (
             generation if claim is None else _terminal_for_verdict(replace(facts, correction=claim))
         )
+        if run.shutdown and correction is not None and correction.get("status") == "interrupted":
+            # Interrupt policy (decision 253): a graceful stop in the correction stage ends the
+            # job exactly as a crash does, never in the generation verdict's own terminal.
+            decision = _Decision(
+                GenerationJobState.FAILED,
+                "correction_interrupted",
+                generation_passed=generation.passed,
+            )
         state, reason = decision.state, decision.reason
         passed, unverifiable = verdict_measurement_flags(verdict)
         update: dict[str, Any] = {
@@ -1972,6 +2056,8 @@ class GenerationPipelineService:
         )
         record: dict[str, Any] = {
             "policy": policy,
+            # The link to the correction job (recovery keeps it; a restart abandons that job).
+            "correction_job_id": corrector.job_id_for(run.job_id),
             "source_sha256": stored.sha256,
             "candidate_index": stored.index,
             "ledger_sha256": ledger.sha256,
@@ -1979,6 +2065,10 @@ class GenerationPipelineService:
             "bundle_id": None if bundle is None else bundle.service_bundle_id,
             "bundle_sha256": None if bundle is None else bundle.service_bundle_sha256,
         }
+        if run.shutdown:
+            return {**record, "status": "interrupted", "reason": "service_closing"}, None
+        if run.cancel.is_set():
+            return {**record, "status": "cancelled", "reason": "cancelled_by_caller"}, None
         try:
             await self._advance(
                 run,
@@ -2050,6 +2140,8 @@ class GenerationPipelineService:
         run.correction_task = task
         try:
             try:
+                if run.shutdown:
+                    task.cancel()
                 await asyncio.wait({task})
             except asyncio.CancelledError:
                 # The service is closing (a caller cancel reaches the task instead): the
@@ -2058,6 +2150,8 @@ class GenerationPipelineService:
                 await asyncio.wait({task})
                 return ("interrupted", "service_closing")
             if task.cancelled():
+                if run.shutdown:
+                    return ("interrupted", "service_closing")
                 return ("cancelled", "cancelled_by_caller")
             error = task.exception()
             if error is None:
@@ -2115,7 +2209,13 @@ class GenerationPipelineService:
             and not outcome.cap_reasons
         )
         unproven = "correction_pass_unverified" if outcome.state == "completed" else outcome.state
+        cause = (
+            {"unverified_reason": outcome.unverified_reason}
+            if not verified and outcome.unverified_reason is not None
+            else {}
+        )
         return {
+            **cause,
             "status": "corrected" if verified else "not_corrected",
             "reason": outcome.reason_code or unproven,
             "correction_job_id": outcome.correction_job_id,
