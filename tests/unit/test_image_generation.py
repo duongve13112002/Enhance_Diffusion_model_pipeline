@@ -1531,7 +1531,9 @@ def test_active_managed_generation_refuses_safetensors_without_changing_disabled
     local = RuntimeSettings.model_validate(raw).editor.local
     # Labelled configuration double exercises the actual cross-envelope validator.
     other = local.model_copy(update={"safetensors_package": object()})
-    assert other.validate_generation_listener() is other
+    # Labelled ValidationInfo double: no evidence-projection context, so the full check runs.
+    info = SimpleNamespace(context=None)
+    assert other.validate_generation_listener(info) is other
     other = other.model_copy(
         update={
             "images_generations": local.images_generations.model_copy(
@@ -1540,7 +1542,7 @@ def test_active_managed_generation_refuses_safetensors_without_changing_disabled
         }
     )
     with pytest.raises(ValueError, match="package format is unsupported"):
-        other.validate_generation_listener()
+        other.validate_generation_listener(info)
 
 
 @pytest.mark.asyncio
