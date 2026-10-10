@@ -45,3 +45,7 @@ The general scheduler supports a configurable one-worker profile on the 8GB mach
 ## Migration to H200
 
 First rerun the pinned development preset and fixed test set, then change placement, precision, runtime or checkpoint one at a time with regression tests. Measure actual quality, memory, cold/warm latency and concurrency. The provisional 40-second total/20-second correction budget is not a measured SLA.
+
+## Generation on the 8 GB profile (R3)
+
+`dev.yaml` keeps `generation_pipeline.enabled: false`, `max_concurrent_heavy_stages: 1`, `interruption_policy: fail`, enhancement `mode: "off"` and an enhancement window of 300 s inside a 600 s stage deadline. Enhancement with `unload_when_idle` and `idle_grace_seconds: 0` cold-starts the VLM each time; an overrun falls back to the original prompt and caps the job `enhancement_timeout`. No 8 GB generation run has been measured (`not_run`). Details: [generation-pipeline.md](generation-pipeline.md).

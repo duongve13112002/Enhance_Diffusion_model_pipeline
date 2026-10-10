@@ -38,3 +38,7 @@ The application owns final status. Mandatory failures cannot be hidden by an ave
 ## Evidence requirements
 
 Keep task-quality evidence separate from transport, schema and mock evidence. Report the abstention/review rate instead of hiding it outside success denominators. Include human-reviewed subsets and no-op cases. See [acceptance](../tests/ACCEPTANCE.md) and [the report template](../tests/TEST_REPORT_TEMPLATE.md).
+
+## Generation verification (R3)
+
+Every candidate is verified locally; a candidate that fails or is unverifiable may be escalated once to Claude Haiku 5.5 (stricter check verdict wins; a disagreement never passes; REJECT is never lifted). Capped jobs never end `completed`. Details: [generation-pipeline.md](generation-pipeline.md).

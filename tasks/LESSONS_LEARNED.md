@@ -23,6 +23,7 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 ### Tests and mutation evidence
 
+- Every merge into INT runs the broad delta set, not only the task's own tests: `test_generation*`, `test_config*`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_r3_gen_8gb_profile`, `test_wp12_service_profiles`, `test_json_depth`, `test_auto_reference_reader_inventory`, `test_verifier_select`, `test_image_generation`, `test_vlm_selection`, plus the touched modules' tests; the full suite runs once at freeze (2026-10-11 INT-drift entry).
 - A regression test is proven only when it fails with the fix removed: wrap only the expected-raise call in `pytest.raises`, run each new regression against a reverted copy and record both counts; export HEAD into a separate directory under `.tmp/` to prove failure on old code. Count a mutant only when the intended security assertion fails; inspect logs, not the runner's label; `pytest.raises` failures say `DID NOT RAISE`; do not replay valid mutants only to change a reporting predicate.
 - Copied-tree and worktree runs: pass `-o pythonpath=<tree>/src` with forward slashes (`pyproject.toml` pythonpath overrides `PYTHONPATH`), set `PYTHONPATH` for child processes, and run the import-origin test (`test_b3_best_effort.py::test_source_origin`) before trusting any result; check the unmutated selection passes in the same environment first; give each parallel task a unique project-local `--basetemp=.tmp/<task>-pytest-<run>` and project-local `TMP`/`TEMP`.
 - Run pytest without `CUDA_VISIBLE_DEVICES`/`NVIDIA_VISIBLE_DEVICES` exactly as CI does; hide the GPU only in a standalone probe with `CUDA_VISIBLE_DEVICES=-1` and assert `torch.cuda.is_available()` is false first.
@@ -62,6 +63,13 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 - Shared services keep one owner per resource: parallel agents use separate checkouts, basetemps and TEMP roots; do not run another agent's test file while a live run is active.
 
 ## Recent entries
+
+### 2026-10-11: narrow per-task delta sets let INT drift
+
+- **Symptom:** five waves of INT regressions after R3 merges (stale goldens, profile inventories and required-key tests failing only after the merge).
+- **Root cause:** each task ran only its own delta tests; cross-cutting tests (goldens, inventories, required-key and hash-scope tests) were outside every delta set, so they first ran at integration.
+- **Prevention:** run the broad delta set listed in the Tests digest before every INT merge, plus the touched modules' tests; run the full suite once at freeze.
+- **Evidence:** [R3-DOCS-GEN task](R3_DOCS_GEN_TASK.md); the five INT-FIX waves are in the PM's STATUS record (not re-verified here).
 
 ### 2026-10-09: editor tools decode unicode escapes into literals
 
