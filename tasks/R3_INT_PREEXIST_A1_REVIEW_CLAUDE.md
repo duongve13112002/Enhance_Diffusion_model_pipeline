@@ -65,3 +65,29 @@ No P0-P2 finding. Three P3 test gaps and two notes, all non-blocking. Each P3 ca
 - `not_run`: ruff and mypy (author ran them; no concrete suspicion, decision 111); full `test_b3_tls_qualifier.py` (author ran it 3×; the delta is covered by probes); full suite, GPU, live (out of scope).
 
 The probe file `.tmp/opus-review-preexist/probe/test_probe_projection.py` is kept as the cited report. The copied tree and basetemps were removed.
+
+## Delta re-review (a2): PASS
+
+Scope `41160d80..7c6ffb26`, delta only (decision 112, step 5).
+
+| Check | Result | Evidence |
+|---|---|---|
+| No production change | **Confirmed** | `git diff --quiet 41160d80 7c6ffb26 -- src` exits 0; only `tests/unit/test_config.py`, `tests/unit/test_wp8_live_io.py` and `tasks/` changed. |
+| F1 (Opus) and Gemini F2 (present policy under the context; M8) | **Closed** | `test_projection_context_refuses_one_present_flux_policy[images_generations\|flux_global_edit]` asserts the exact coupling message. `..._enabled_reference_generation_alone` asserts its own cause. The Hypothesis coupling test also checks that with all three policies the result equals full validation. Mutants re-run on a copied tree against `test_config.py -k projection`: **R1 killed, M8 killed**. |
+| F2 (Opus, `isinstance` guard) | **Closed** | `test_job_receipt_parser_refuses_a_non_string_optional_mode` covers 3 fields × {list, dict, int, `None`, bool, `""`} and asserts `WP8LiveError` naming the field. Mutant **R2 killed** (`test_wp8_live_io.py`). |
+| F3 (Opus, value parity) | **Closed** | The parity test now compares each `_RECEIPT_OPTIONAL_VALUES` set with the server field's `Literal` arguments. This is the same check as my a1 probe P11. |
+| PM audit row `_RECEIPT_OPTIONAL_VALUES` | **Accurate** | The values, the `isinstance(str)` and membership validation, the tests named and the class `protocol-bound` all match `wp8_live_io.py:328-332,360-362` and the new tests. |
+| Requalification note | **Accurate** | The five `TOP_SCOPES` in `test_evidence_hash_scopes.py:217` (gemini-reference, flux-http, qwen-http, served, capacity-one) hash both changed files. `embedding_live_smoke._IMPLEMENTATION_FILES` and `gemini_smoke` hash `config.py` only. No base or service scope contains either file (checked with AST over the scope constants). |
+| Corrected mutant ledger | **Accurate** | M8 now recorded as surviving the attempt-1 tests and killed by attempt 2, matching my re-run. |
+| Regression in changed lines | none | Clean copy: `test_config.py test_wp8_live_io.py -k "projection or receipt or parity"`: 46 passed, the same as the author's count. |
+
+Non-blocking note: the coupling property draws `st.sets` over 3 policies with `max_examples=40` (derandomized). That very likely, but not provably, reaches all 8 subsets. The explicit parametrized tests already pin the critical single-policy cases. A `@pytest.mark.parametrize` over the 8 subsets would make full coverage certain.
+
+Commands (via `test_slot.py`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH` and `-o pythonpath` set to the copied tree's `src`, copy allowlist `src tests configs contracts prompts` plus pyproject and requirements):
+
+- R1 and M8: `pytest -q -x tests/unit/test_config.py -k projection`, each `1 failed, 2 passed` (killed).
+- R2: `pytest -q -x tests/unit/test_wp8_live_io.py`: `1 failed, 62 passed` (killed).
+- Baseline: 46 passed (above). After each run, the copied `src` was restored byte-identical (`diff -rq` empty).
+- `not_run`: ruff and mypy (no suspicion; the author ran ruff), the B3 file (unchanged), the full suite, GPU and live runs.
+
+Scratch removed; only the a1 probe file is kept.
