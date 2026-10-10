@@ -253,3 +253,55 @@ No other value changed. No profile changed (an overlay comment only), so the thr
 - **What was already done:** the rulings, tests, audit rows and sweep above; the stale overlay comment and residual wording corrected; scratch removed except the cited mutant reports.
 - **What the next agent must do:** re-review the delta only (F1..F6 fixed, no regression in the changed lines; start with `tests/unit/test_generation_pipeline_gemini_evidence.py`); stage and commit (PM); decide the residuals.
 - **What must not be repeated:** do not call `stages.limits` at admission; do not rename `_one_call` or change the `client.aio.interactions.create(**self._interaction_arguments(blocks))` expression (the depth inventory pins them); parse stored bundles only with the bounded parser; do not make `allow_partial` the generator default; do not widen evidence scopes or edit `test_evidence_hash_scopes.py`; do not add a fallback between Gemini and local generators.
+
+## Attempt 3 (Opus N1 only, last review round)
+
+**N1 (P2, reproduced; class: an admission refusal ordered before identity and replay resolution).** `submit` ran `_check_cloud_budget` before `lookup_replay`, so a retry with the same key after the budget was spent, or while the job held its slots, returned `cloud_budget_exhausted` 400 instead of the existing job. Invariant: a replay never runs new-job admission. Fix: in `generation_pipeline.py` `submit` the read-only budget check now runs inside the admission lock, after `lookup_replay` returned nothing and before the queue-capacity check; its docstring says "NEW hosted job". A new key still meets it; an expired idempotency key replays nothing and is a new job, so it meets it too.
+
+### Sibling sweep (every check on the `submit` path)
+
+| Check | Position | Verdict |
+|---|---|---|
+| `generation_pipeline_disabled` 503, `service_closing` 503 | before everything | existing behaviour, unchanged: the service takes no request at all in these states (replays included); not moved |
+| `_resolve` validation (prompt, enhanced prompt, `allow_cloud` type, seed, generator, count, `plan_calls`, the `cloud_not_allowed` 403) | before the digest | request validation that shapes the digest. Settings are static, so a request that created a job passes it again; a request that fails it never created a job and has nothing to replay. Not an admission-state check; not moved. Pinned by `test_n1_request_validation_still_precedes_the_replay_lookup` |
+| idempotency conflict (same key, other request) | inside `lookup_replay` | already before admission; now also before the budget (`test_n1_the_same_key_with_another_request_is_a_conflict_...`) |
+| `generation_queue_full` 429 | after the replay lookup | already correct before this task (existing 429 test in `test_generation_jobs_api.py`) |
+| `_check_cloud_budget` | moved to after the replay lookup | fixed |
+| reference-mode and pixel checks (`_stage_cloud_references`) | inside the job's stage, not at admission | never run on a replay (a replay runs no stage); nothing to move |
+
+### Tests (`test_generation_pipeline_gemini_evidence.py`, N1 block)
+
+- `test_n1_a_replay_after_the_budget_is_spent_returns_the_existing_job` (replay: `created=False`, same `job_id`; a new key still gets `cloud_budget_exhausted` 400; one provider call, one charged).
+- `test_n1_a_replay_while_the_job_holds_its_slots_returns_the_existing_job` (hung `Staged` double, both slots reserved; replay returns the job; a new key is refused).
+- `test_n1_the_same_key_with_another_request_is_a_conflict_not_a_budget_refusal` (`idempotency_key_reused` 409).
+- `test_n1_request_validation_still_precedes_the_replay_lookup` (`cloud_not_allowed` 403 for the same key without the opt-in).
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Affected tests (`test_generation_pipeline_gemini_evidence.py`, `test_generation_pipeline_gemini.py`, `test_generation_pipeline_failures.py`, `test_generation_jobs_api.py`) | `164 passed` |
+| ruff check | `All checks passed!` |
+| ruff format --check | `692 files already formatted` |
+| mypy `src/image_correction` | `Success: no issues found in 251 source files` |
+| LF | 0 CRs in both edited files |
+
+### Mutants (copied allowlisted tree; both Gemini pipeline files; report `.tmp/mutants-report-3.txt`): 4 of 4 killed
+
+| Mutant | Killed by |
+|---|---|
+| budget check also put back before the replay lookup | `test_n1_a_replay_while_the_job_holds_its_slots_...` (2 failed) |
+| budget check removed | `test_bq02_...` |
+| `remaining < n` weakened to `<=` | `test_bq02_...` (2 failed) |
+| opt-in 403 check off | `test_cloud_not_allowed_is_refused_at_admission_and_inside_the_stage` |
+
+### `not_run`
+
+Full suite (CI is canonical); the attempt-2 baseline failures (files untouched); live Gemini, network, GPU, `.secrets`; profile suites (no profile changed). No configuration value changed, so there is no new audit row (the pre-check keeps reading the existing `...gemini.max_calls_total`).
+
+### Handoff (attempt 3)
+
+- **Current status:** N1 fixed and self-reviewed; changes unstaged (`generation_pipeline.py`, the evidence test file, this file); checks above clean.
+- **What was already done:** the move, the sibling sweep, four tests, four mutants, lint, format, types.
+- **What the next agent must do:** re-review the delta only (the `submit` order and the N1 tests); stage and commit (PM).
+- **What must not be repeated:** do not run `_check_cloud_budget` before `lookup_replay`; do not move request validation after the digest; do not call `stages.limits` at admission; keep the admission check advisory (the reservation stays authoritative).

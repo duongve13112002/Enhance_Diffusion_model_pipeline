@@ -1144,7 +1144,7 @@ class GenerationPipelineService:
         )
 
     async def _check_cloud_budget(self, resolved: ResolvedSubmission) -> None:
-        """Refuse a hosted job the remaining TOTAL call budget cannot cover (read-only).
+        """Refuse a NEW hosted job the remaining TOTAL call budget cannot cover (read-only).
 
         Advisory: the atomic all-n reservation inside the generator stays the authority, so a
         concurrent job that takes the slots after this read is still refused there (before any
@@ -1173,7 +1173,6 @@ class GenerationPipelineService:
         if self._closing:
             raise GenerationPipelineError("service_closing", 503)
         resolved = self._resolve(submission)
-        await self._check_cloud_budget(resolved)
         digest = resolved.sha256()
         admission = self._settings.admission
         capacity = admission.max_concurrent_jobs + admission.max_queue_jobs
@@ -1189,6 +1188,8 @@ class GenerationPipelineService:
                 )
                 if replay is not None:
                     return replay, False
+                # New-job admission only: a replay of an existing job never meets the budget.
+                await self._check_cloud_budget(resolved)
                 await self._reap_stranded()
                 open_jobs = await asyncio.to_thread(self._store.count_open)
                 if open_jobs - len(self._stranded) >= capacity:

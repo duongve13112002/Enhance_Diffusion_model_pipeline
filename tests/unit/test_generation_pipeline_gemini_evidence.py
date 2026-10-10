@@ -350,3 +350,95 @@ async def test_the_precheck_refuses_only_when_the_remaining_budget_is_below_n(
     await service.aclose()
     assert final.state is State.COMPLETED, final.record
     assert await harness.used() == 3
+
+
+# --- N1: a replay of an existing job never meets new-job admission --------------------------------
+
+
+async def post_job(service: Any, key: str, **fields: Any) -> tuple[Any, bool]:
+    fields.setdefault("generator_id", GEMINI)
+    fields.setdefault("allow_cloud", True)
+    fields.setdefault("n", 1)
+    prompt = fields.pop("prompt", PAIR)
+    return await service.submit(
+        actor_id=ACTOR,
+        idempotency_key=key,
+        submission=GenerationSubmission(prompt, **fields),
+    )
+
+
+@pytest.mark.asyncio
+async def test_n1_a_replay_after_the_budget_is_spent_returns_the_existing_job(
+    harness_for: Any,
+    tmp_path: Path,
+) -> None:
+    harness = harness_for(refs={}, max_calls_per_job=1, max_calls_total=1)
+    service = harness.open_service(tmp_path)
+    job, created = await post_job(service, "key-1")
+    assert created
+    await service.wait_idle()
+    assert await harness.used() == 1
+    # The client lost the first response: the same key and request return the job it created.
+    again, created_again = await post_job(service, "key-1")
+    assert not created_again and again.job_id == job.job_id
+    assert again.state is State.COMPLETED
+    # A new key is a new job and still meets the budget.
+    with pytest.raises(GenerationPipelineError) as refused:
+        await post_job(service, "key-2")
+    await service.aclose()
+    assert (refused.value.code, refused.value.status) == ("cloud_budget_exhausted", 400)
+    assert len(harness.transport.calls) == 1 and await harness.used() == 1
+
+
+@pytest.mark.asyncio
+async def test_n1_a_replay_while_the_job_holds_its_slots_returns_the_existing_job(
+    harness_for: Any,
+    tmp_path: Path,
+) -> None:
+    harness = staged_harness(harness_for, "forbidden", 0, max_calls_per_job=2, max_calls_total=2)
+    service = harness.open_service(tmp_path)
+    job, created = await post_job(service, "key-1", n=2)
+    assert created
+    await until(harness.transport.hung.is_set)
+    assert await harness.used() == 2  # both slots are reserved: the remaining budget is 0
+    again, created_again = await post_job(service, "key-1", n=2)
+    assert not created_again and again.job_id == job.job_id
+    with pytest.raises(GenerationPipelineError) as refused:
+        await post_job(service, "key-2", n=2)
+    assert refused.value.code == "cloud_budget_exhausted"
+    await service.cancel(ACTOR, job.job_id)
+    await service.wait_idle()
+    await service.aclose()
+    assert len(harness.transport.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_n1_the_same_key_with_another_request_is_a_conflict_not_a_budget_refusal(
+    harness_for: Any,
+    tmp_path: Path,
+) -> None:
+    harness = harness_for(refs={}, max_calls_per_job=1, max_calls_total=1)
+    service = harness.open_service(tmp_path)
+    await post_job(service, "key-1")
+    await service.wait_idle()
+    with pytest.raises(GenerationPipelineError) as reused:
+        await post_job(service, "key-1", prompt=PAIR + " again")
+    await service.aclose()
+    assert (reused.value.code, reused.value.status) == ("idempotency_key_reused", 409)
+
+
+@pytest.mark.asyncio
+async def test_n1_request_validation_still_precedes_the_replay_lookup(
+    harness_for: Any,
+    tmp_path: Path,
+) -> None:
+    # Sibling sweep: the opt-in check lives in request resolution (it shapes the digest). A
+    # request without the opt-in never created a job, so it has nothing to replay and stays 403.
+    harness = harness_for(refs={}, max_calls_per_job=1, max_calls_total=1)
+    service = harness.open_service(tmp_path)
+    await post_job(service, "key-1")
+    await service.wait_idle()
+    with pytest.raises(GenerationPipelineError) as refused:
+        await post_job(service, "key-1", allow_cloud=False)
+    await service.aclose()
+    assert (refused.value.code, refused.value.status) == ("cloud_not_allowed", 403)
