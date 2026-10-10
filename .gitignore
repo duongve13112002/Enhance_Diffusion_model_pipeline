@@ -42,3 +42,6 @@ configs/b3-*/
 *.key
 .DS_Store
 Thumbs.db
+
+# Machine-local Claude Code settings (PM hooks with absolute interpreter paths)
+.claude/settings.local.json
