@@ -189,11 +189,33 @@ def test_acquired_manifest_is_reverified_offline(
     assert failed.value.code == "verification_failed"
 
 
-def test_child_environment_is_project_local_and_credential_free(project_root: Path) -> None:
-    settings = _settings(project_root)
+@pytest.fixture
+def venv_root(project_tmp: Path) -> Path:
+    """A test-owned project root whose ``.venv`` launches the running interpreter.
+
+    The supervisor only accepts ``<root>/.venv``; a worktree does not carry one, so the
+    real-child tests own a minimal one instead of depending on the checkout layout.
+    """
+
+    scripts = project_tmp / ".venv" / ("Scripts" if sys.platform == "win32" else "bin")
+    scripts.mkdir(parents=True)
+    if sys.platform == "win32":
+        # The venv launcher resolves the base interpreter through the adjacent pyvenv.cfg.
+        shutil.copy2(Path(sys.prefix) / "Scripts" / "python.exe", scripts / "python.exe")
+        shutil.copy2(Path(sys.prefix) / "pyvenv.cfg", project_tmp / ".venv" / "pyvenv.cfg")
+    else:
+        (scripts / "python").symlink_to(Path(sys.executable))
+        (project_tmp / ".venv" / "pyvenv.cfg").write_text(
+            "include-system-site-packages = false\n", encoding="utf-8"
+        )
+    return project_tmp
+
+
+def test_child_environment_is_project_local_and_credential_free(venv_root: Path) -> None:
+    settings = _settings(venv_root)
     environment = acquisition.acquisition_child_environment(settings)
     for name in ("TEMP", "TMP", "HF_HOME", "HF_HUB_CACHE", "USERPROFILE", "APPDATA"):
-        assert Path(environment[name]).resolve().is_relative_to(project_root.resolve())
+        assert Path(environment[name]).resolve().is_relative_to(venv_root.resolve())
     assert "HF_TOKEN" not in environment
     assert environment["HF_HUB_DISABLE_IMPLICIT_TOKEN"] == "1"
     assert environment["HF_HUB_ETAG_TIMEOUT"] == "1"
@@ -202,10 +224,10 @@ def test_child_environment_is_project_local_and_credential_free(project_root: Pa
 
 
 @pytest.fixture
-def owned_run_records(project_root: Path) -> Iterator[Path]:
-    """Remove the run records a real-child test creates under the project root."""
+def owned_run_records(venv_root: Path) -> Iterator[Path]:
+    """Remove the run records a real-child test creates under its test-owned root."""
 
-    runs = project_root / ".tmp" / "qwen21-acquisition" / "runs"
+    runs = venv_root / ".tmp" / "qwen21-acquisition" / "runs"
     before = set(runs.iterdir()) if runs.is_dir() else set()
     yield runs
     if runs.is_dir():
@@ -222,9 +244,9 @@ def _child_script(code: str) -> acquisition.ChildArgvFactory:
 
 @pytest.mark.skipif(sys.platform not in {"win32", "linux"}, reason="owned child platforms only")
 @pytest.mark.usefixtures("owned_run_records")
-def test_operation_deadline_terminates_the_owned_child(project_root: Path) -> None:
-    settings = _settings(project_root)
-    profile = project_root / "configs" / "qwen21-package.example.json"
+def test_operation_deadline_terminates_the_owned_child(venv_root: Path) -> None:
+    settings = _settings(venv_root)
+    profile = venv_root / "configs" / "qwen21-package.example.json"
     started = time.monotonic()
     with pytest.raises(acquisition.Qwen21AcquisitionError) as caught:
         acquisition._run_acquisition_child(
@@ -239,12 +261,12 @@ def test_operation_deadline_terminates_the_owned_child(project_root: Path) -> No
 
 @pytest.mark.skipif(sys.platform not in {"win32", "linux"}, reason="owned child platforms only")
 @pytest.mark.usefixtures("owned_run_records")
-def test_child_failure_code_is_reported(project_root: Path) -> None:
+def test_child_failure_code_is_reported(venv_root: Path) -> None:
     settings = replace(
-        _settings(project_root),
+        _settings(venv_root),
         acquisition=Qwen21AcquisitionSettings(**{**_DEADLINES, "operation_deadline_seconds": 60.0}),
     )
-    profile = project_root / "configs" / "qwen21-package.example.json"
+    profile = venv_root / "configs" / "qwen21-package.example.json"
     script = (
         "import json, sys; open(RESULT, 'w').write(json.dumps("
         "{'status': 'failed', 'code': 'setup_required'})); sys.exit(2)"
@@ -269,7 +291,23 @@ def _stub_linux_ownership(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return owners
 
 
-@pytest.mark.usefixtures("tiny_official")
+@pytest.fixture
+def child_cwd(project_tmp: Path) -> Iterator[Path]:
+    """Run in the scratch directory and leave it before the scratch fixture removes it.
+
+    ``monkeypatch.chdir`` is undone after ``project_tmp`` teardown here (an earlier
+    autouse fixture owns the monkeypatch), so Windows refuses to remove the live cwd.
+    """
+
+    previous = Path.cwd()
+    os.chdir(project_tmp)
+    try:
+        yield project_tmp
+    finally:
+        os.chdir(previous)
+
+
+@pytest.mark.usefixtures("tiny_official", "child_cwd")
 def test_child_entry_point_reports_disabled_download(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -277,7 +315,6 @@ def test_child_entry_point_reports_disabled_download(
     settings = _settings(project_tmp)
     profile = _write_profile(settings)
     (project_tmp / ".tmp").mkdir()
-    monkeypatch.chdir(project_tmp)
     status = acquisition.main(
         [
             "--child",
@@ -329,14 +366,12 @@ def test_result_reader_is_bounded(project_tmp: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform not in {"win32", "linux"}, reason="owned child platforms only")
-def test_successful_child_run_record_is_removed(
-    project_root: Path, owned_run_records: Path
-) -> None:
+def test_successful_child_run_record_is_removed(venv_root: Path, owned_run_records: Path) -> None:
     settings = replace(
-        _settings(project_root),
+        _settings(venv_root),
         acquisition=Qwen21AcquisitionSettings(**{**_DEADLINES, "operation_deadline_seconds": 60.0}),
     )
-    profile = project_root / "configs" / "qwen21-package.example.json"
+    profile = venv_root / "configs" / "qwen21-package.example.json"
     before = set(owned_run_records.iterdir()) if owned_run_records.is_dir() else set()
     script = "import json; open(RESULT, 'w').write(json.dumps({'status': 'acquired'}))"
     acquisition._run_acquisition_child(
@@ -657,6 +692,7 @@ def test_parent_reports_a_timeout_after_terminating_a_linux_child(
     assert not child.running
 
 
+@pytest.mark.usefixtures("child_cwd")
 def test_child_entry_point_maps_package_and_bootstrap_failures(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -664,7 +700,6 @@ def test_child_entry_point_maps_package_and_bootstrap_failures(
     settings = _settings(project_tmp)
     profile = _write_profile(settings)
     (project_tmp / ".tmp").mkdir()
-    monkeypatch.chdir(project_tmp)
     arguments = [
         "--child",
         "--parent-pid",
