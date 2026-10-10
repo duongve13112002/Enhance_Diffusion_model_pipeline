@@ -69,6 +69,8 @@ def labelled_precision_unit_ownership(
         "test_images_edit_transport.py",
         "test_editor_safetensors.py",
         "test_editor_smoke.py",
+        "test_runtime_pins.py",
+        "test_weellm_runtime_pin.py",
         "test_sam3_adapter.py",
         "test_qwen_embedding_backend.py",
         "test_embedding_gemma2_backend.py",
