@@ -92,7 +92,7 @@ The admitted shapes are therefore "Name Number" at the end of a clause (`Henry V
 
 **Property** `test_no_count_index_or_image_token_is_ever_admitted_property`: random multilingual words, case spellings and random ledgers (ENTITY, COUNT, ATTRIBUTE and RELATION partitions plus an optional overlapping COUNT or ATTRIBUTE; the strategy is biased towards name shapes and kinship shapes, including the adversarial forms `cua`, `toi`, `two tôi` and a trailing word). The oracle is restated independently: no ordinal, deixis or image noun is in a requested query; every admitted number word has no COUNT or ATTRIBUTE overlap and no dependent COUNT, lies inside the entity and has no weak or image noun within 2 words. It is either last, with a head inside the entity, and capitalized (name form), or a Vietnamese cardinal followed by an optional `của` and exactly one accented pronoun of the pool, which ends the clause inside the entity (kinship form). Results: `ci` profile passes with about 8% waived examples; `explore` profile 2000 passing, 0 failing, about 8% waived examples, about 5% of them Vietnamese cardinals.
 
-### Over-block relief and residuals (each fails closed)
+### Over-block relief and residuals (bounded by the ledger, not closed by the veto; exact admitted forms: [R3_R239_HARDEN_TASK.md](R3_R239_HARDEN_TASK.md))
 
 | ID | Instance | Now |
 |---|---|---|
@@ -180,7 +180,7 @@ Input: `tasks/R3_R239_A1_REVIEW_CLAUDE.md` (FAIL: F1-F3 P2, F4-F5 P3), decisions
 | F3 | Roster subject (ENTITY text only, no merge), per-raw-text offsets, joined-apostrophe view, merged spans of overlapping or touching attributes, multi-range merges | the only gap was merged spans; the others fail closed |
 | Sibling | marked Roman: grave, diaeresis, acute, decomposed and composed forms, 2-letter non-Vietnamese skeletons (`iì`), all-caps `XÌ`; compat forms (`Ⅷ`, fullwidth) refuse earlier; Cyrillic and Greek look-alikes are script-mixed; a marked English cardinal (`Twö`, skeleton `two`) is detected as a cardinal and goes through the normal sense proof | refused; `ví da`, `vì sao`, `Louis Xì` stay admitted (Vietnamese words, not Roman spellings) |
 
-### New and corrected residuals (each fails closed or is bounded by the ledger)
+### New and corrected residuals (bounded by the ledger; R-8 and R-10 fail open when the ledger errs, see [R3_R239_HARDEN_TASK.md](R3_R239_HARDEN_TASK.md))
 
 | ID | Instance | Now |
 |---|---|---|
