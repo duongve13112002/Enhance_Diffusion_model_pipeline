@@ -117,6 +117,9 @@ class CollectorConfig(StrictModel):
     # Openverse page_size: the collector is anonymous, so the anonymous limit is the ceiling.
     openverse_page_size: StrictInt = Field(ge=1, le=OPENVERSE_ANONYMOUS_MAX_PAGE_SIZE)
     max_total_bytes: StrictInt = Field(ge=1, le=600_000_000)  # User-approved storage ceiling.
+    # Part of max_total_bytes that image admission never uses: the end-of-run report (and review
+    # records) must still fit when the images fill the cap. Declared in every profile.
+    report_reserve_bytes: StrictInt = Field(ge=1, le=100_000_000)
     max_bytes: StrictInt = Field(ge=1)
     max_pixels: StrictInt = Field(ge=1)
     max_api_bytes: StrictInt = Field(ge=1)
@@ -148,6 +151,8 @@ class CollectorConfig(StrictModel):
             raise ToolError("invalid_user_agent")
         if self.minimum_total > self.total_limit or self.per_concept_limit > self.total_limit:
             raise ToolError("invalid_limits")
+        if self.report_reserve_bytes >= self.max_total_bytes:
+            raise ToolError("invalid_report_reserve")
         if self.backoff_seconds > self.max_backoff_seconds:
             raise ToolError("invalid_backoff")
         if self.rendition_max_long_side < self.rendition_long_side:

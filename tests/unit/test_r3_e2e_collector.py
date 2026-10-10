@@ -521,6 +521,7 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         "page_size": 25,
         "openverse_page_size": 10,
         "max_total_bytes": 100000000,
+        "report_reserve_bytes": 5000000,
         "max_bytes": 1000000,
         "max_pixels": 2000000,
         "max_api_bytes": 2000000,

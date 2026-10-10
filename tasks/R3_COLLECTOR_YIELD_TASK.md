@@ -441,3 +441,37 @@ Live `--metadata-only` and collection (no network by brief); full repository sui
 - **What was already done:** the three fix items and the image-site decision; tests, lint, types, 12 mutants.
 - **What the next agent must do:** review `HttpFailureError`, the search handler in `collect`, the depth guard and the two bounds; then the PM adds `openverse_page_size: 20` to the local YAML and runs a metadata-only run, reading `http_failures` and `source_stops`; the accepted attempt updates README/docs/notes/lessons once.
 - **What must not be repeated:** the Commons or Openverse research above; a metadata-only run before the local YAML has `openverse_page_size`; passing one page size to both APIs.
+
+## a5 (Claude Sonnet 5.5, `sonnet-implementer-high`): the byte cap leaves room for the final report
+
+Requirements: R-114, R-203, R-209, R-234 (decision 228); decision 230 keeps `max_total_bytes` at 600,000,000.
+
+### Configuration impact (a5)
+
+`collector.report_reserve_bytes` (`tool_config.CollectorConfig`): required, `StrictInt`, 1..100,000,000 and below `max_total_bytes`; in `configs/evaluation/r3-e2e-collector.example.yaml` (10,000,000). The ignored local YAML needs the same line (PM).
+
+### Fixes (bug class: a late write that the earlier writes made impossible)
+
+- Image and manifest writes stop at `max_total_bytes - report_reserve_bytes`; the start-up check and the final report use the whole cap. The first `total_byte_cap_exceeded` file rejection sets `cap_reached`: no further search or download; remaining concepts get `stop_reason`; the status is `incomplete`; the report is written.
+- If the full report still exceeds the cap, a compact report (totals, per-reason counts, `report_compacted`) is written instead.
+- Sibling sweep: hard-case seed is checked before storage; a hard-case selection failure after storage is reported (`hard_cases_failure`); manifests and the review page are written during the loop (inside the reserved limit); the metadata-only report goes to the report directory, outside the quarantine, after no storage write.
+- Stale report: removed after all start-up checks pass and before the first search. A start-up refusal touches nothing, so the old report (still accurate) stays. A run that dies later leaves no report.
+- Rerun at the cap: stored files are reused (zero fetches) and the report is written (`test_rerun_at_the_cap_reuses_files_and_writes_its_report`).
+
+### Configuration audit (a5)
+
+| Value | Path | Validation | Example | Test | Class |
+|---|---|---|---|---|---|
+| report reserve | `collector.report_reserve_bytes` | StrictInt 1..1e8, < `max_total_bytes` | example YAML 10,000,000 | `OVERRIDES` (collector), `test_reserve_is_a_setting_with_an_effect`, `test_reserve_refusals`, `test_reserve_is_required`, `test_reserve_must_leave_room_for_images` | configurable |
+| 100,000,000 bound | `CollectorConfig` | field bound | n/a | `test_reserve_refusals` | safety-bound |
+| `total_byte_cap_exceeded` | rejection category | n/a | n/a | cap tests | protocol-bound |
+
+### Tests and mutants (a5)
+
+- `tests/unit/test_r3_e2e_yield_a5.py` (19 tests, mock_contract); all `test_r3_e2e_*` modules: 6,321 passed, 1 skipped (symlink); ruff format/check clean.
+- 9 mutants, all killed (reserve ignored, no admission stop, stale report kept, reserve at start-up, no compaction, no reserve<cap check, seed check removed, hard-case failure uncaught, reserve lower bound).
+
+### Residuals
+
+- The reserve is shared with review records written by `review_references.py` (full cap); 10 MB covers both.
+- A quarantine within a few KB of the cap cannot fit even the compact report: the run then refuses after storage (unchanged hazard, much narrower).

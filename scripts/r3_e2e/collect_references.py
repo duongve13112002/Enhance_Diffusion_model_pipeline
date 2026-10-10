@@ -2687,12 +2687,21 @@ def collect(
         ):
             raise ToolError("overlapping_reference_storage")
 
-        def before_write(extra: int) -> None:
-            if storage_bytes(root, storage_directories) + extra > config.max_total_bytes:
+        def check_cap(extra: int, limit: int) -> None:
+            if storage_bytes(root, storage_directories) + extra > limit:
                 raise ToolError("total_byte_cap_exceeded")
+
+        def before_write(extra: int) -> None:
+            # Images and manifests stop short of the report reserve.
+            check_cap(extra, config.max_total_bytes - config.report_reserve_bytes)
+
+        def report_write(extra: int) -> None:
+            check_cap(extra, config.max_total_bytes)
 
         def store_json(path: Path, value: Any) -> None:
             atomic_json(root, path, value, before_write=before_write)
+
+        cap_reached = False
 
         def held() -> int:
             return (
@@ -2709,11 +2718,20 @@ def collect(
             if os.path.lexists(target):
                 raise ToolError("report_file_exists")
         else:
-            before_write(0)
+            # The start-up check uses the whole cap: a rerun over a quarantine inside the
+            # reserve reuses its files and writes its report; only new admission is refused.
+            report_write(0)
+            if hard_cases is not None and selection_seed is None:
+                raise ToolError("selection_seed_required")
         if assets.keys() & previously_approved.keys():
             raise ToolError("duplicate_quarantined_approved_asset")
         if held() > config.total_limit:
             raise ToolError("cached_total_exceeds_limit")
+        if not metadata_only:
+            # Every start-up check has passed: the previous run's report no longer describes
+            # the quarantine, so it is removed rather than left looking current. A run that
+            # then fails before writing its own report leaves no report at all.
+            project_path(root, output / "collection-report.json").unlink(missing_ok=True)
         for row in prompts:
             if not row["needs_reference"]:
                 continue
@@ -2726,17 +2744,26 @@ def collect(
             count = len(counted)
             concept = {"prompt_id": prompt_id, "count": count, "status": "incomplete"}
             report["concepts"].append(concept)
+            if cap_reached:
+                concept["stop_reason"] = "total_byte_cap_exceeded"
+                continue
             try:
                 for api in ("wikimedia", "openverse"):
+                    if cap_reached:
+                        break
                     if api in report["source_stops"]:
                         concept.setdefault("source_stops", {})[api] = report["source_stops"][api]
                         continue
                     for query_index, query in enumerate(row["reference_queries"]):
-                        if api in report["source_stops"]:
+                        if cap_reached or api in report["source_stops"]:
                             break
                         cursor: dict[str, Any] = {}
                         for page in range(1, config.max_pages_per_query + 1):
-                            if count >= config.per_concept_limit or held() >= config.total_limit:
+                            if (
+                                cap_reached
+                                or count >= config.per_concept_limit
+                                or held() >= config.total_limit
+                            ):
                                 break
                             if (
                                 api == "openverse"
@@ -2931,6 +2958,15 @@ def collect(
                                     report["rejections"].append(
                                         rejection_evidence(prompt_id, api, raw, error)
                                     )
+                                    if (
+                                        isinstance(error, ToolError)
+                                        and str(error) == "total_byte_cap_exceeded"
+                                    ):
+                                        # Later files would only fill the reserve: stop the run's
+                                        # admission and keep the report.
+                                        cap_reached = True
+                                        concept["stop_reason"] = "total_byte_cap_exceeded"
+                                        break
                             if api in report["source_stops"]:
                                 break
                             if api == "wikimedia":
@@ -2964,20 +3000,31 @@ def collect(
                     failure=str(error) if isinstance(error, ToolError) else type(error).__name__,
                 )
         report["total_images"] = held()
+        report["cap_reached"] = cap_reached
         report["status"] = (
             "complete"
-            if config.minimum_total <= report["total_images"] <= config.total_limit
+            if not cap_reached
+            and config.minimum_total <= report["total_images"] <= config.total_limit
             and all(c["status"] == "complete" for c in report["concepts"])
             else "incomplete"
         )
         # Hard-case selection reads the stores, which a metadata-only run does not touch: its
         # report has no hard cases rather than misleading empty ones.
         if hard_cases is not None and not metadata_only:
-            if selection_seed is None:
-                raise ToolError("selection_seed_required")
-            report["hard_cases"] = hard_case_selection(
-                hard_cases, prompts, {**previously_approved, **assets}, selection_seed
-            )
+            # The seed was checked at start-up; a selection failure after the images are stored
+            # is reported, never allowed to discard the report.
+            try:
+                report["hard_cases"] = hard_case_selection(
+                    hard_cases,
+                    prompts,
+                    {**previously_approved, **assets},
+                    cast(int, selection_seed),
+                )
+            except (ToolError, KeyError, IndexError, TypeError, ValueError) as error:
+                report["hard_cases_failure"] = (
+                    str(error) if isinstance(error, ToolError) else type(error).__name__
+                )
+                report["status"] = "incomplete"
         report["max_total_bytes"] = config.max_total_bytes
         if metadata_only:
             report["admitted"] = [
@@ -3003,7 +3050,24 @@ def collect(
             create_json(root, target, report, before_write=report_cap)
         else:
             report["stored_bytes_before_report"] = storage_bytes(root, storage_directories)
-            store_json(output / "collection-report.json", report)
+            target_report = output / "collection-report.json"
+            try:
+                atomic_json(root, target_report, report, before_write=report_write)
+            except ToolError as error:
+                if str(error) != "total_byte_cap_exceeded":
+                    raise
+                # Even the reserve is too small for the full evidence: keep the totals and the
+                # per-reason counts, and say so, rather than ending the run without a report.
+                counts: dict[str, int] = {}
+                for rejection in report["rejections"]:
+                    counts[rejection["reason"]] = counts.get(rejection["reason"], 0) + 1
+                report["rejections"] = []
+                report["rejection_reasons"] = dict(sorted(counts.items()))
+                report["http_failures"] = []
+                report.pop("hard_cases", None)
+                report["report_compacted"] = True
+                report["status"] = "incomplete"
+                atomic_json(root, target_report, report, before_write=report_write)
     return report
 
 
