@@ -47,6 +47,7 @@ from image_correction.generation_keywords import (
 )
 from image_correction.generation_planning import (
     GenerationPlanningError,
+    generation_prompt_envelope,
     is_trusted_generation_ledger,
     plan_generation_prompt,
 )
@@ -72,7 +73,6 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleRequest,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
-from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptEnvelope, PromptRole
 from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.requirement_ledger import RequirementLedger
@@ -170,9 +170,7 @@ class GenerationRetrievalOutcome:
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
     """The ORIGINAL-role envelope ``plan_generation_prompt`` binds its ledger to."""
 
-    return build_verified_prompt_envelope(
-        request_id=request_id, role=PromptRole.ORIGINAL, raw_content=prompt, evidence=None
-    )
+    return generation_prompt_envelope(request_id, PromptRole.ORIGINAL, prompt)
 
 
 async def plan_caller_enhanced_keywords(

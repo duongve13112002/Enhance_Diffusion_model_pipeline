@@ -133,6 +133,7 @@ def stages(
     dino: Any = lambda: None,
     judge: Any = None,
     transport: ScriptedTransport | None = None,
+    planner: Any = None,
 ) -> tuple[ProductionGenerationStages, FakeText, FakeReference]:
     text = text or FakeText()
     reference = reference or FakeReference()
@@ -140,7 +141,7 @@ def stages(
     built = ProductionGenerationStages(
         settings=chosen,
         planner_settings=PLANNER,
-        planner=object(),  # type: ignore[arg-type]
+        planner=object() if planner is None else planner,
         enhancer=enhancer,
         clients=lambda _generator: GeneratorClients(text, reference),  # type: ignore[arg-type]
         retrieval_client_factory=lambda: None,
@@ -223,6 +224,23 @@ async def test_es01_every_planner_call_carries_the_job_id_as_the_escalation_id(
     ]
     assert (outcome.planner_provider_id, outcome.planner_model_id) == ("qwen", "qwen-planner")
     assert outcome.keyword_set is None  # retrieval mode is off in the committed profile
+
+
+@pytest.mark.asyncio
+async def test_a_tag_style_prompt_is_planned_by_the_model_and_names_its_planner() -> None:
+    """Decision 247 (R-244): the planner-less shortcut would leave no identity and fail the job."""
+
+    from tests.unit.test_generation_planner import EchoProvider
+    from tests.unit.test_generation_planner import make_service as planner_service
+
+    provider = EchoProvider()
+    built, _, _ = stages(planner=planner_service(provider))
+    outcome = await built.plan(context(PROMPT_TAGS))
+    assert provider.calls and provider.original_texts[0] == PROMPT_TAGS
+    assert (outcome.planner_provider_id, outcome.planner_model_id) == (
+        provider.descriptor.provider_id,
+        provider.descriptor.model_id,
+    )
 
 
 @pytest.mark.asyncio

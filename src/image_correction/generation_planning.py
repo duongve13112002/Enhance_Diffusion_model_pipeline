@@ -9,8 +9,7 @@ enhanced prompt is never given to this planner call.
 
 from __future__ import annotations
 
-from image_correction.production_prompt_formats import build_verified_prompt_envelope
-from image_correction.prompts import PromptRole
+from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.requirement_planner import (
     RequirementPlannerService,
@@ -20,6 +19,27 @@ from image_correction.requirement_planner import (
 
 class GenerationPlanningError(RuntimeError):
     """The planner returned a ledger that is not bound to the submitted original prompt."""
+
+
+def generation_prompt_envelope(
+    request_id: str, role: PromptRole, raw_content: str
+) -> PromptEnvelope:
+    """The one envelope every generation stage builds for a prompt (decision 247, R-244).
+
+    A generation prompt is always declared natural language, so a tag-style, JSON or XML
+    prompt has no explicitly typed segments and goes through the VLM planner like any other
+    prompt. The code-owned structured parser would bind such a prompt without a model
+    attempt, and a ledger with no planner attempt names no planner identity, so a job could
+    never pass. The envelope id and digest do not depend on the declared format, so every
+    stage that builds this envelope binds to the same prompt.
+    """
+
+    return build_prompt_envelope(
+        prompt_id=f"{request_id}-{role.value}",
+        role=role,
+        raw_content=raw_content,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
 
 
 def is_trusted_generation_ledger(ledger: RequirementLedger) -> bool:
@@ -71,12 +91,7 @@ async def plan_generation_prompt(
         raise TypeError("original_prompt must be a string")
     if type(allow_cloud) is not bool:
         raise TypeError("allow_cloud must be a boolean")
-    original = build_verified_prompt_envelope(
-        request_id=request_id,
-        role=PromptRole.ORIGINAL,
-        raw_content=original_prompt,
-        evidence=None,
-    )
+    original = generation_prompt_envelope(request_id, PromptRole.ORIGINAL, original_prompt)
     invocation = RequirementPlanningInvocation(
         request_id=request_id,
         allow_cloud=allow_cloud,

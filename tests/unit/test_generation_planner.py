@@ -44,6 +44,7 @@ from pydantic import ValidationError
 
 from image_correction.generation_planning import (
     GenerationPlanningError,
+    generation_prompt_envelope,
     is_trusted_generation_ledger,
     plan_generation_prompt,
 )
@@ -333,6 +334,43 @@ def test_plan_generation_prompt_makes_one_service_call(monkeypatch: pytest.Monke
     # The ledger is frozen; reuse by later stages is a GEN-PIPELINE acceptance test.
     with pytest.raises(ValidationError):
         ledger.status = LedgerStatus.NEEDS_REVIEW  # type: ignore[misc]
+
+
+TAGS = "entity:fox, attribute:red"
+
+
+@pytest.mark.parametrize("raw", [TAGS, "fox, red, snow", '{"subject": "a red fox"}'])
+def test_a_structured_style_prompt_goes_through_the_planner_for_generation(raw: str) -> None:
+    """Decision 247 (R-244): no planner-less shortcut, so the ledger names a planner identity
+    and the job can pass. The same prompt takes the code-owned parser in correction."""
+
+    provider = EchoProvider()
+    ledger = run(
+        plan_generation_prompt(
+            make_service(provider), request_id="gen-1", original_prompt=raw, allow_cloud=False
+        )
+    )
+    assert len(provider.calls) >= 1 and provider.original_texts[0] == raw
+    assert ledger.planner_attempts, "a structured shortcut ledger records no model attempt"
+    assert ledger.planner_attempts[0].provider_id == provider.descriptor.provider_id
+    assert ledger.original_prompt_sha256 == hashlib.sha256(raw.encode()).hexdigest()
+    # Correction still binds typed tags without a model call (nothing changed for it).
+    shortcut = EchoProvider()
+    result = run(make_service(shortcut).plan(text_only_invocation(raw)))
+    if raw == TAGS:
+        assert shortcut.calls == [] and result.ledger.planner_attempts == ()
+
+
+def test_the_generation_envelope_has_the_identity_of_the_routed_one_but_no_declared_format() -> (
+    None
+):
+    routed = build_verified_prompt_envelope(
+        request_id="gen-1", role=PromptRole.ORIGINAL, raw_content=TAGS, evidence=None
+    )
+    declared = generation_prompt_envelope("gen-1", PromptRole.ORIGINAL, TAGS)
+    assert routed.declared_format is PromptFormat.TAGS
+    assert declared.declared_format is PromptFormat.NATURAL_LANGUAGE
+    assert (declared.prompt_id, declared.sha256) == (routed.prompt_id, routed.sha256)
 
 
 def test_plan_generation_prompt_argument_contracts() -> None:

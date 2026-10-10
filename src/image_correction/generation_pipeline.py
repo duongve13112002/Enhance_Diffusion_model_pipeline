@@ -29,6 +29,13 @@ Fail-closed invariant (an allowlist, not a denylist):
 * every job-record write has a terminal fallback, so no persistence failure can leave a job
   open: the terminal write retries with a minimal record, and a job that still cannot be
   written is excluded from the admission count (and retried) instead of holding its slot.
+* a manual-selection wait that survived a restart can end ``completed`` only through
+  :func:`_terminal_for_verdict`, and only after the stored candidate bytes, the stored
+  verdict record (bound to that candidate digest, the request, the planner ids and the
+  configuration) and the job's own record re-hash identically (decision 247); any mismatch,
+  missing or unreadable item is a non-pass. A wait is never removed before its fallible
+  checks ran: an unexpected error leaves a wait selectable (a retryable refusal) or ends the
+  job ``failed``, and never leaves it neither selectable nor terminal.
 
 Not in this module: correction of a failed candidate (GEN-CORRECT, wave 5). There is no
 ``correcting`` state and no stub that pretends to correct.
@@ -54,6 +61,7 @@ from image_correction.config import (
 )
 from image_correction.editor_contracts import ImageRole
 from image_correction.generation_acceptance import (
+    PASS_REASON,
     CandidateVerdict,
     GenerationAcceptanceError,
     GenerationAcceptanceResult,
@@ -72,7 +80,10 @@ from image_correction.generation_jobs import (
     GenerationJobStore,
     GenerationJobStoreError,
 )
-from image_correction.generation_planning import is_trusted_generation_ledger
+from image_correction.generation_planning import (
+    generation_prompt_envelope,
+    is_trusted_generation_ledger,
+)
 from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
@@ -82,7 +93,6 @@ from image_correction.generation_retrieval import GenerationKeywordSet, Generati
 from image_correction.image_generation import GenerationError
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.images_edit_endpoint import build_image_payload
-from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
@@ -110,6 +120,10 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 # stored at all.
 _MINIMAL_RECORD_ITEMS: Final = 32
 PERSIST_FAILED: Final = "persist_failed"
+# Protocol-bound: the schema of the stored verdict record a restored wait re-hashes, and the
+# name of its failed-candidate item.
+VERDICT_RECORD_SCHEMA: Final = "generation_verdict_record_v1"
+_ITEM_CANDIDATE: Final = "candidate_bytes"
 
 
 class GenerationPipelineError(RuntimeError):
@@ -355,6 +369,52 @@ class GenerationStages(Protocol):
 # --- the terminal decision --------------------------------------------------------------
 
 
+class _VerdictClaims(Protocol):
+    """The fields of a verdict the pass decision reads: a live :class:`CandidateVerdict` or the
+    :class:`_RestoredVerdict` of a re-checked stored record."""
+
+    @property
+    def job_id(self) -> str: ...
+
+    @property
+    def candidate_sha256(self) -> str: ...
+
+    @property
+    def ledger_sha256(self) -> str: ...
+
+    @property
+    def original_prompt_sha256(self) -> str: ...
+
+    @property
+    def references_sha256(self) -> str: ...
+
+    @property
+    def cap_reasons(self) -> tuple[str, ...]: ...
+
+    @property
+    def status(self) -> FinalResultStatus: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _RestoredVerdict:
+    """The claims of a stored verdict after its record re-hashed identically (decision 247).
+
+    Built only by :meth:`GenerationPipelineService._recheck_restored`. Unlike a live verdict
+    it proves integrity (the bytes and bindings are the ones written before the restart),
+    not origin: the user accepted that trade for a restored wait.
+    """
+
+    job_id: str
+    candidate_index: int
+    candidate_sha256: str
+    ledger_sha256: str
+    original_prompt_sha256: str
+    references_sha256: str
+    cap_reasons: tuple[str, ...]
+    status: FinalResultStatus
+    reason_codes: tuple[str, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class _Facts:
     """Everything the single pass decision reads; all of it is checked, none is trusted."""
@@ -362,7 +422,7 @@ class _Facts:
     job_id: str
     job_caps: frozenset[str]
     stage_failure: str | None
-    verdict: CandidateVerdict | None
+    verdict: _VerdictClaims | None
     selection_status: str | None
     stored_sha256: str | None
     ledger_sha256: str
@@ -624,7 +684,7 @@ class _Run:
 @dataclass(slots=True)
 class _Pending:
     """A job waiting for a manual choice: in memory only, bounded by the selection deadline
-    and holding no lease. A restart turns it into ``needs_review`` (PM-2)."""
+    and holding no lease. A restart restores it as a :class:`_RestoredWait` (decision 247)."""
 
     run: _Run
     result: GenerationAcceptanceResult
@@ -638,13 +698,14 @@ class _Pending:
 
 @dataclass(slots=True)
 class _RestoredWait:
-    """A manual-selection wait that survived a restart (decision 245, ``fail`` policy).
+    """A manual-selection wait that survived a restart (decisions 245 and 247, ``fail`` policy).
 
-    No stage runs for it, but its verdict objects are gone: a deserialized verdict is never
-    evidence of a pass (generation acceptance trust boundary), so the wait ends in
-    ``needs_review`` and never in ``completed``. ``ranking`` is the stored order of
-    ``(candidate_index, candidate_sha256)``; the choice is validated against it and the
-    candidate bytes are re-hashed before the job concludes.
+    No stage runs for it. Its live verdict objects are gone, so a choice or the deadline
+    re-hashes the stored candidate bytes and the stored verdict record
+    (:meth:`GenerationPipelineService._recheck_restored`); only then does
+    :func:`_terminal_for_verdict` decide, and anything that does not re-hash identically
+    ends ``needs_review``. ``ranking`` is the stored order of
+    ``(candidate_index, candidate_sha256)``; the choice is validated against it.
     """
 
     job_id: str
@@ -714,6 +775,8 @@ class GenerationPipelineService:
         )
         waiting = await asyncio.to_thread(self._store.waiting_selection_jobs)
         for job in waiting:
+            if job.job_id in self._restored or job.job_id in self._pending:
+                continue  # a second start() never re-arms (or leaks the timer of) a known wait
             outcome = await self._restore_wait(job)
             if outcome is not None:
                 recovered.append(outcome)
@@ -812,12 +875,7 @@ class GenerationPipelineService:
             raise GenerationPipelineError(str(code), 400) from None
         # The prompt contract (length, characters, format) decides what a prompt is.
         try:
-            build_verified_prompt_envelope(
-                request_id="admission-check",
-                role=PromptRole.ORIGINAL,
-                raw_content=prompt,
-                evidence=None,
-            )
+            generation_prompt_envelope("admission-check", PromptRole.ORIGINAL, prompt)
         except ValueError:
             raise GenerationPipelineError("prompt_invalid") from None
         return ResolvedSubmission(
@@ -961,7 +1019,12 @@ class GenerationPipelineService:
             raise GenerationPipelineError("job_already_terminal", 409)
         if pending.timer is not None:
             pending.timer.cancel()
-        await self._conclude(pending, selection)
+        try:
+            await self._conclude(pending, selection)
+        except Exception as error:
+            # The wait is already removed: the job ends here, as on the timer path.
+            logger.error("generation job %s selection failed: %s", job_id, type(error).__name__)
+            await self._finalize_incident(pending.run, failure="internal_error")
         return await self.get(actor_id, job_id)
 
     async def candidate_bytes(self, actor_id: str, job_id: str, index: int) -> tuple[bytes, str]:
@@ -1157,6 +1220,10 @@ class GenerationPipelineService:
         trusted = is_trusted_generation_ledger(plan.ledger)
         run.record["ledger_sha256"] = plan.ledger.sha256
         run.record["original_prompt_sha256"] = plan.ledger.original_prompt_sha256
+        run.record["planner"] = {
+            "provider_id": plan.planner_provider_id,
+            "model_id": plan.planner_model_id,
+        }
         if not trusted:
             run.caps.add("ledger_untrusted")
         if plan.keyword_set is not None:
@@ -1284,6 +1351,7 @@ class GenerationPipelineService:
             licence=licence,
             started=self._monotonic(),
         )
+        run.record["references_sha256"] = pending.references_sha256
         selection = resolve_selection(
             result, settings.acceptance, manual_choice=None, waited_seconds=0.0
         )
@@ -1501,8 +1569,39 @@ class GenerationPipelineService:
 
     # --- selection and the terminal write --------------------------------------------
 
+    async def _store_verdict_record(self, pending: _Pending) -> None:
+        """Keep the ranked verdicts as evidence a restart can re-hash (decision 247).
+
+        A record that cannot be stored is not an error of the job: the wait is still valid,
+        but after a restart it can only end ``needs_review`` (nothing to re-check).
+        """
+
+        run = pending.run
+        document = _verdict_record_document(
+            pending,
+            request_sha256=run.submission.sha256(),
+            config_sha256=self._config_sha256,
+        )
+        data = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        try:
+            artifact = await self._db(
+                self._store.add_artifact,
+                run.job_id,
+                "verdicts",
+                0,
+                data,
+                media_type="application/json",
+            )
+        except Exception as error:
+            logger.error(
+                "generation job %s verdict record not stored: %s", run.job_id, type(error).__name__
+            )
+            return
+        run.record["verdict_record_sha256"] = artifact.sha256
+
     async def _await_selection(self, pending: _Pending) -> None:
         run = pending.run
+        await self._store_verdict_record(pending)
         await self._advance(
             run,
             GenerationJobState.AWAITING_SELECTION,
@@ -1618,7 +1717,7 @@ class GenerationPipelineService:
             }
         await self._finalize(run.job_id, state, reason, update)
 
-    # --- restored manual-selection waits (decision 245) -------------------------------
+    # --- restored manual-selection waits (decisions 245, 247) --------------------------
 
     def _restored_wait_seconds(self, wait: _RestoredWait) -> float:
         return max(0.0, (self._clock() - wait.since).total_seconds())
@@ -1631,11 +1730,21 @@ class GenerationPipelineService:
             raise GenerationPipelineError("selection_index_invalid", 400)
         if choice not in {index for index, _digest in wait.ranking}:
             raise GenerationPipelineError("selection_index_out_of_range", 400)
-        if self._restored.pop(wait.job_id, None) is None:
+        # Every fallible read happens while the wait is still registered and its timer still
+        # armed: a transient error is a retryable refusal and the deadline still applies.
+        try:
+            recheck = await self._recheck_restored(wait, choice)
+        except Exception as error:
+            logger.error(
+                "generation job %s restored re-check failed: %s", wait.job_id, type(error).__name__
+            )
+            raise GenerationPipelineError("restored_recheck_unavailable", 503) from None
+        if self._restored.get(wait.job_id) is not wait:
             raise GenerationPipelineError("job_already_terminal", 409)
+        del self._restored[wait.job_id]
         if wait.timer is not None:
             wait.timer.cancel()
-        await self._conclude_restored(wait, choice, "manual")
+        await self._apply_restored(wait, choice, "manual", recheck)
 
     async def _restored_timer(self, job_id: str, seconds: float) -> None:
         await self._sleep(seconds)
@@ -1643,7 +1752,9 @@ class GenerationPipelineService:
         if wait is None:
             return
         try:
-            await self._conclude_restored(wait, wait.ranking[0][0], "deadline_default")
+            index = wait.ranking[0][0]
+            recheck = await self._recheck_restored(wait, index)
+            await self._apply_restored(wait, index, "deadline_default", recheck)
         except Exception as error:
             logger.error("generation job %s restored wait failed: %s", job_id, type(error).__name__)
             await self._finalize(
@@ -1653,22 +1764,77 @@ class GenerationPipelineService:
                 {**wait.record, "failure": "internal_error"},
             )
 
-    async def _conclude_restored(
-        self, wait: _RestoredWait, candidate_index: int, selection_status: str
-    ) -> None:
-        """End a restored wait: ``needs_review`` for a candidate whose stored bytes still
-        match the digest that was ranked, ``failed`` otherwise. Never ``completed``: the
-        verdict that ranked it did not survive the restart."""
+    async def _recheck_restored(self, wait: _RestoredWait, candidate_index: int) -> _Recheck:
+        """Re-hash everything a restored pass would stand on; no state is changed here.
+
+        Items in order: the stored candidate bytes against the ranked digest, the job head
+        (state and configuration), the stored verdict record against the digest in the job
+        record, and its bindings (job, request, configuration, planner ids, ledger, prompt,
+        references, caps, candidate digest and rank order). A store refusal (missing, purged,
+        tampered) is a failed item; any other error propagates to the caller, which keeps the
+        wait selectable or ends the job ``failed``.
+        """
 
         digest = dict(wait.ranking).get(candidate_index)
         try:
             data, _artifact = await self._db(
                 self._store.read_artifact, wait.job_id, "candidate", candidate_index
             )
-            intact = digest is not None and hashlib.sha256(data).hexdigest() == digest
         except GenerationJobStoreError:
-            intact = False
-        if not intact:
+            return _Recheck(failure=_ITEM_CANDIDATE)
+        if digest is None or hashlib.sha256(data).hexdigest() != digest:
+            return _Recheck(failure=_ITEM_CANDIDATE)
+        job = await self._db(self._store.get_job, wait.job_id)
+        if job is None or job.state is not GenerationJobState.AWAITING_SELECTION:
+            return _Recheck(failure="job_not_waiting")
+        if job.config_sha256 != self._config_sha256:
+            return _Recheck(failure="config_changed")
+        recorded = job.record.get("verdict_record_sha256")
+        if not isinstance(recorded, str) or _DIGEST.fullmatch(recorded) is None:
+            return _Recheck(failure="verdict_record_missing")
+        try:
+            raw, _artifact = await self._db(self._store.read_artifact, wait.job_id, "verdicts", 0)
+        except GenerationJobStoreError:
+            return _Recheck(failure="verdict_record_unreadable")
+        if hashlib.sha256(raw).hexdigest() != recorded:
+            return _Recheck(failure="verdict_record_mismatch")
+        verdict = _restored_verdict(raw, job, wait, candidate_index, self._config_sha256)
+        if verdict is None:
+            return _Recheck(failure="verdict_record_invalid")
+        record = job.record
+        caps = record.get("caps")
+        facts = _Facts(
+            job_id=wait.job_id,
+            job_caps=(
+                frozenset(item for item in caps if isinstance(item, str))
+                if isinstance(caps, list)
+                else frozenset()
+            ),
+            stage_failure=None,
+            verdict=verdict,
+            selection_status="manual",
+            stored_sha256=digest,
+            ledger_sha256=_text(record.get("ledger_sha256")),
+            original_prompt_sha256=_text(record.get("original_prompt_sha256")),
+            references_sha256=_text(record.get("references_sha256")),
+        )
+        decision = _terminal_for_verdict(facts)
+        if decision.state is GenerationJobState.FAILED:
+            # A binding that does not hold is a review item, never a failed pass (decision 247).
+            return _Recheck(failure=decision.reason)
+        return _Recheck(verdict=verdict, decision=decision, record_sha256=recorded)
+
+    async def _apply_restored(
+        self, wait: _RestoredWait, candidate_index: int, selection_status: str, recheck: _Recheck
+    ) -> None:
+        """Write the one terminal state of a restored wait whose re-check ran (never raises).
+
+        The state is the live path's: ``_terminal_for_verdict`` over re-hashed evidence.
+        A candidate that cannot be read back is ``failed``; any other failed item is
+        ``needs_review``.
+        """
+
+        if recheck.failure == _ITEM_CANDIDATE:
             await self._finalize(
                 wait.job_id,
                 GenerationJobState.FAILED,
@@ -1682,24 +1848,50 @@ class GenerationPipelineService:
             if isinstance(raw_caps, list)
             else set()
         )
-        caps.add("restored_after_restart")
-        await self._finalize(
-            wait.job_id,
-            GenerationJobState.NEEDS_REVIEW,
-            "restored_after_restart",
-            {
-                **wait.record,
-                "caps": sorted(caps),
-                "restored": True,
-                "result": {
-                    "selected_candidate": candidate_index,
-                    "selection_status": selection_status,
-                    "status": FinalResultStatus.NEEDS_REVIEW.value,
-                    "passed": False,
-                    "reason_codes": ["restored_after_restart"],
+        verdict, decision = recheck.verdict, recheck.decision
+        if recheck.failure is not None or verdict is None or decision is None:
+            caps.add("restored_after_restart")
+            await self._finalize(
+                wait.job_id,
+                GenerationJobState.NEEDS_REVIEW,
+                "restored_after_restart",
+                {
+                    **wait.record,
+                    "caps": sorted(caps),
+                    "restored": True,
+                    "restored_recheck": recheck.failure or "recheck_incomplete",
+                    "result": {
+                        "selected_candidate": candidate_index,
+                        "selection_status": selection_status,
+                        "status": FinalResultStatus.NEEDS_REVIEW.value,
+                        "passed": False,
+                        "reason_codes": ["restored_after_restart"],
+                    },
                 },
+            )
+            return
+        update: dict[str, Any] = {
+            **wait.record,
+            "restored": True,
+            "restored_recheck": "verified",
+            "result": {
+                "selected_candidate": candidate_index,
+                "selection_status": selection_status,
+                "status": verdict.status.value,
+                "passed": decision.passed,
+                "reason_codes": list(verdict.reason_codes),
             },
-        )
+        }
+        if decision.passed:
+            update["pass_proof"] = {
+                "verdict_candidate_sha256": verdict.candidate_sha256,
+                "ledger_sha256": verdict.ledger_sha256,
+                "references_sha256": verdict.references_sha256,
+                "selection_status": selection_status,
+                "verdict_record_sha256": recheck.record_sha256,
+                "restored": True,
+            }
+        await self._finalize(wait.job_id, decision.state, decision.reason, update)
 
     # --- the terminal write ------------------------------------------------------------
 
@@ -1815,6 +2007,201 @@ def _generation_document(
         "failed_seeds": list(failed_seeds),
         "last_failure": last_failure,
     }
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+@dataclass(frozen=True, slots=True)
+class _Recheck:
+    """What the re-check of a restored wait found: a failed item, or a verified verdict and
+    the decision :func:`_terminal_for_verdict` took over it."""
+
+    failure: str | None = None
+    verdict: _RestoredVerdict | None = None
+    decision: _Decision | None = None
+    record_sha256: str | None = None
+
+
+def _verdict_record_document(
+    pending: _Pending, *, request_sha256: str, config_sha256: str
+) -> dict[str, Any]:
+    """The stored evidence a restored wait re-hashes: one entry per ranked verdict, bound to
+    the job, request, configuration, planner ids, ledger, prompts and references."""
+
+    run = pending.run
+    ranked = pending.result.ranked
+    planner = run.record.get("planner")
+    return {
+        "schema": VERDICT_RECORD_SCHEMA,
+        "job_id": run.job_id,
+        "request_sha256": request_sha256,
+        "config_sha256": config_sha256,
+        "planner": dict(planner) if isinstance(planner, Mapping) else {},
+        "ledger_sha256": pending.ledger_sha256,
+        "requirements_sha256": ranked[0].requirements_sha256,
+        "original_prompt_sha256": pending.original_prompt_sha256,
+        "references_sha256": pending.references_sha256,
+        "verdicts": [
+            {
+                "candidate_index": item.candidate_index,
+                "candidate_sha256": item.candidate_sha256,
+                "status": item.status.value,
+                "reason_codes": list(item.reason_codes),
+                "cap_reasons": list(item.cap_reasons),
+                "mandatory_total": item.mandatory_total,
+                "mandatory_satisfied": item.mandatory_satisfied,
+                "unverifiable_count": item.unverifiable_count,
+                "violated_count": item.violated_count,
+                "identity_total": item.identity_total,
+                "identity_matches": item.identity_matches,
+            }
+            for item in ranked
+        ],
+    }
+
+
+_VERDICT_RECORD_KEYS: Final = frozenset(
+    {
+        "schema",
+        "job_id",
+        "request_sha256",
+        "config_sha256",
+        "planner",
+        "ledger_sha256",
+        "requirements_sha256",
+        "original_prompt_sha256",
+        "references_sha256",
+        "verdicts",
+    }
+)
+_VERDICT_ENTRY_KEYS: Final = frozenset(
+    {
+        "candidate_index",
+        "candidate_sha256",
+        "status",
+        "reason_codes",
+        "cap_reasons",
+        "mandatory_total",
+        "mandatory_satisfied",
+        "unverifiable_count",
+        "violated_count",
+        "identity_total",
+        "identity_matches",
+    }
+)
+_VERDICT_COUNTS: Final = (
+    "mandatory_total",
+    "mandatory_satisfied",
+    "unverifiable_count",
+    "violated_count",
+    "identity_total",
+    "identity_matches",
+)
+
+
+def _digest_text(value: object) -> bool:
+    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+
+
+def _str_list(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return None
+    return tuple(value)
+
+
+def _restored_verdict(
+    raw: bytes,
+    job: GenerationJob,
+    wait: _RestoredWait,
+    candidate_index: int,
+    config_sha256: str,
+) -> _RestoredVerdict | None:
+    """The claims of one candidate from a stored verdict record, or ``None`` when the record
+    is malformed or any binding differs (fail closed: nothing is partially trusted).
+
+    The record bytes were already matched to the digest in the job record; this checks the
+    document itself against the job head (job, request, configuration), the job record
+    (planner ids) and the stored ranking (candidate digests in rank order). The ledger,
+    prompt, reference and cap bindings are compared by :func:`_terminal_for_verdict`.
+    """
+
+    try:
+        document = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(document, dict) or set(document) != _VERDICT_RECORD_KEYS:
+        return None
+    planner = job.record.get("planner")
+    if (
+        document["schema"] != VERDICT_RECORD_SCHEMA
+        or document["job_id"] != job.job_id
+        or job.job_id != wait.job_id
+        or document["request_sha256"] != job.request_sha256
+        or document["config_sha256"] != config_sha256
+        or not isinstance(planner, dict)
+        or not planner
+        or document["planner"] != planner
+        or not all(
+            _digest_text(document[key])
+            for key in (
+                "ledger_sha256",
+                "requirements_sha256",
+                "original_prompt_sha256",
+                "references_sha256",
+            )
+        )
+    ):
+        return None
+    entries = document["verdicts"]
+    if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+        return None
+    if [(item.get("candidate_index"), item.get("candidate_sha256")) for item in entries] != [
+        (index, digest) for index, digest in wait.ranking
+    ]:
+        return None
+    entry = next((item for item in entries if item["candidate_index"] == candidate_index), None)
+    if entry is None or set(entry) != _VERDICT_ENTRY_KEYS:
+        return None
+    reasons, caps = _str_list(entry["reason_codes"]), _str_list(entry["cap_reasons"])
+    counts = [entry[key] for key in _VERDICT_COUNTS]
+    try:
+        status = FinalResultStatus(entry["status"])
+    except ValueError:
+        return None
+    if (
+        not reasons
+        or caps is None
+        or any(type(item) is not int or item < 0 for item in counts)
+        or counts[1] + counts[2] + counts[3] != counts[0]
+        or counts[5] > counts[4]
+    ):
+        return None
+    passed = status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    if passed and (
+        reasons != (PASS_REASON,)
+        or caps
+        or counts[0] < 1
+        or counts[1] != counts[0]
+        or counts[2]
+        or counts[3]
+        or counts[5] != counts[4]
+    ):
+        return None
+    if not passed and PASS_REASON in reasons:
+        return None
+    return _RestoredVerdict(
+        job_id=job.job_id,
+        candidate_index=candidate_index,
+        candidate_sha256=entry["candidate_sha256"],
+        ledger_sha256=document["ledger_sha256"],
+        original_prompt_sha256=document["original_prompt_sha256"],
+        references_sha256=document["references_sha256"],
+        cap_reasons=caps,
+        status=status,
+        reason_codes=reasons,
+    )
 
 
 def _parse_instant(value: object) -> datetime | None:

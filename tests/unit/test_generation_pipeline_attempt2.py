@@ -5,7 +5,8 @@
   overrun never marks the whole job cancelled.
 * F2: caller text is bounded before admission and a job record can never keep a job open.
 * F3 (decision 245): ``fail`` ends a running job on restart; a manual-selection wait keeps
-  waiting and ends ``needs_review`` (never ``completed``: its verdicts did not survive).
+  waiting (attempt 3, decision 247: its choice is re-checked by hash before it can pass, see
+  ``test_generation_pipeline_attempt3.py``).
 * P3: pre-mortem rows CL-16, ID-12, PP-07 and the two mutants the first review found.
 
 No network, GPU, model or credential; every collaborator is a scripted double.
@@ -18,7 +19,7 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -69,10 +70,12 @@ class SlowClient:
     """A knowledge client that only returns when the orchestrator stops it."""
 
     principal_id = "generation_retrieval"
+    stopped_by_flag: ClassVar[list[bool]] = []
 
     def retrieve(self, _request: Any, *, now: Any, cancelled: Callable[[], bool]) -> Any:
         for _ in range(1000):
             if cancelled():
+                SlowClient.stopped_by_flag.append(True)
                 raise AutoReferenceClientError("cancelled")
             time.sleep(0.01)
         raise AutoReferenceClientError("too_late")
@@ -96,8 +99,13 @@ async def test_a_retrieval_overrun_is_text_only_generation_capped_not_a_timeout(
     settings, stages, _service = retrieval_setup()
     settings = with_deadlines(settings, stages, job_seconds=60)
     stages.retrieval_client_factory = SlowClient
+    SlowClient.stopped_by_flag.clear()
     service, _, _ = dated(tmp_path, settings, stages)
+    started = time.monotonic()
     job = await finished(service, n=1)
+    # The per-call stop flag really stopped the client: it left its loop long before its own
+    # 10 s bound (a mutant without `stop.set()` waits the whole bound, a2 review MA).
+    assert SlowClient.stopped_by_flag == [True] and time.monotonic() - started < 6
     assert job.state is State.COMPLETED_UNVERIFIED and job.reason_code == "candidate_unverified"
     assert job.record["retrieval"] == {"status": "unavailable", "cause": "stage_timeout"}
     assert "retrieval_unavailable" in job.record["caps"]
@@ -393,6 +401,8 @@ async def test_a_pass_that_cannot_be_persisted_is_demoted_never_kept_as_a_pass(
     assert calls[:2] == ["completed", "failed"]
     assert job.state is State.FAILED and job.reason_code == "persist_failed"
     assert "pass_proof" not in job.record
+    # The minimal record must not carry the pass either (a1 review MC: it kept `passed: true`).
+    assert job.record.get("result", {}).get("passed") is not True
     await service.aclose()
 
 
@@ -459,7 +469,7 @@ async def test_a_job_interrupted_while_a_stage_ran_ends_failed_interrupted(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_a_waiting_job_keeps_waiting_after_a_restart_and_a_choice_needs_review(
+async def test_a_waiting_job_keeps_waiting_after_a_restart_and_a_checked_choice_can_pass(
     tmp_path: Path,
 ) -> None:
     waiting, store = await waiting_job(tmp_path)
@@ -470,20 +480,21 @@ async def test_a_waiting_job_keeps_waiting_after_a_restart_and_a_choice_needs_re
     service, _ = restarted(tmp_path, store, clock=lambda: NOW, sleep=never)
     assert await service.start() == ()
     assert (await service.get(ACTOR, waiting.job_id)).state is State.AWAITING_SELECTION
-    # Candidate 1 passed before the restart; its verdict did not survive, so no pass.
+    # Candidate 1 passed before the restart; its bytes and verdict record re-hash identically
+    # (decision 247), so the live decision applies and the job completes.
     chosen = await service.select(ACTOR, waiting.job_id, 1)
-    assert chosen.state is State.NEEDS_REVIEW and chosen.reason_code == "restored_after_restart"
+    assert chosen.state is State.COMPLETED and chosen.reason_code == "all_automated_checks_passed"
     result = chosen.record["result"]
     assert result["selected_candidate"] == 1 and result["selection_status"] == "manual"
-    assert result["passed"] is False and "pass_proof" not in chosen.record
-    assert "restored_after_restart" in chosen.record["caps"]
+    assert result["passed"] is True and chosen.record["pass_proof"]["restored"] is True
+    assert chosen.record["restored_recheck"] == "verified" and chosen.record["caps"] == []
     data, _media = await service.candidate_bytes(ACTOR, waiting.job_id, 1)
     assert data.startswith(b"\x89PNG")
     await service.aclose()
 
 
 @pytest.mark.asyncio
-async def test_a_restored_wait_ends_at_its_original_deadline_with_the_top_ranked_candidate(
+async def test_a_restored_wait_ends_at_its_original_deadline_with_the_top_ranked_pass(
     tmp_path: Path,
 ) -> None:
     waiting, store = await waiting_job(tmp_path)
@@ -505,7 +516,7 @@ async def test_a_restored_wait_ends_at_its_original_deadline_with_the_top_ranked
     await until(lambda: store.get_job(waiting.job_id).terminal)
     final = store.get_job(waiting.job_id)
     assert slept == [0.0]  # the deadline passed while the process was down
-    assert final.state is State.NEEDS_REVIEW and final.reason_code == "restored_after_restart"
+    assert final.state is State.COMPLETED and final.record["pass_proof"]["restored"] is True
     assert final.record["result"]["selection_status"] == "deadline_default"
     assert final.record["result"]["selected_candidate"] == 1  # rank 1 before the restart
     await service.aclose()
@@ -574,6 +585,7 @@ async def test_a_restored_wait_whose_candidate_bytes_are_gone_fails_closed(
     (store.artifact_root / artifact.relative_path).unlink()
     final = await service.select(ACTOR, waiting.job_id, 1)
     assert final.state is State.FAILED and final.reason_code == "restored_candidate_unavailable"
+    assert "pass_proof" not in final.record
     await service.aclose()
 
 

@@ -8,6 +8,7 @@ independently of the implementation: ``completed`` needs every proof at once.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +16,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from image_correction.generation_jobs import TERMINAL_STATES, GenerationJobState
+from image_correction.generation_jobs import TERMINAL_STATES, GenerationJob, GenerationJobState
 from image_correction.generation_pipeline import (
     CAP_DEADLINE,
     _Facts,
@@ -228,3 +229,130 @@ def test_any_combination_of_missing_proofs_blocks_the_pass(missing: frozenset[st
         assert decision.state is not GenerationJobState.COMPLETED
     else:
         assert decision.state is GenerationJobState.COMPLETED
+
+
+# --- the stored verdict record of a restored wait (decision 247) ---------------------------------
+
+STORED = ("a" * 64, "b" * 64)
+
+
+def _valid_record() -> dict[str, Any]:
+    entry = {
+        "candidate_index": 1,
+        "candidate_sha256": STORED[1],
+        "status": "passed_automated_checks",
+        "reason_codes": ["all_automated_checks_passed"],
+        "cap_reasons": [],
+        "mandatory_total": 2,
+        "mandatory_satisfied": 2,
+        "unverifiable_count": 0,
+        "violated_count": 0,
+        "identity_total": 1,
+        "identity_matches": 1,
+    }
+    other = {
+        **entry,
+        "candidate_index": 0,
+        "candidate_sha256": STORED[0],
+        "status": "needs_review",
+        "reason_codes": ["requirement_unverifiable"],
+        "mandatory_satisfied": 1,
+        "unverifiable_count": 1,
+        "identity_matches": 0,
+    }
+    return {
+        "schema": "generation_verdict_record_v1",
+        "job_id": JOB,
+        "request_sha256": "c" * 64,
+        "config_sha256": "d" * 64,
+        "planner": {"provider_id": "qwen", "model_id": "qwen-planner"},
+        "ledger_sha256": "e" * 64,
+        "requirements_sha256": "f" * 64,
+        "original_prompt_sha256": "1" * 64,
+        "references_sha256": "2" * 64,
+        "verdicts": [entry, other],
+    }
+
+
+def _restored(document: Any) -> Any:
+    from datetime import UTC, datetime
+
+    from image_correction.generation_pipeline import _restored_verdict, _RestoredWait
+
+    now = datetime(2026, 10, 10, tzinfo=UTC)
+    job = GenerationJob(
+        job_id=JOB,
+        actor_id="actor-1",
+        state=GenerationJobState.AWAITING_SELECTION,
+        version=3,
+        request_sha256="c" * 64,
+        config_sha256="d" * 64,
+        created_at=now,
+        updated_at=now,
+        deadline_at=now,
+        terminal_at=None,
+        cancel_requested=False,
+        reason_code=None,
+        record={"planner": {"provider_id": "qwen", "model_id": "qwen-planner"}},
+    )
+    wait = _RestoredWait(JOB, dict(job.record), ((1, STORED[1]), (0, STORED[0])), now)
+    return _restored_verdict(json.dumps(document).encode(), job, wait, 1, "d" * 64)
+
+
+_JSON_VALUES = st.recursive(
+    st.none() | st.booleans() | st.integers(-3, 70) | st.text(max_size=8),
+    lambda inner: st.lists(inner, max_size=3) | st.dictionaries(st.text(max_size=5), inner),
+    max_leaves=4,
+)
+_PATHS = [(key,) for key in _valid_record()] + [
+    ("verdicts", index, key) for index in (0, 1) for key in _valid_record()["verdicts"][0]
+]
+
+
+def test_the_unmutated_stored_record_is_the_one_pass_the_re_check_reads() -> None:
+    verdict = _restored(_valid_record())
+    assert verdict is not None and verdict.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    assert verdict.candidate_sha256 == STORED[1] and verdict.cap_reasons == ()
+
+
+@given(path=st.sampled_from(_PATHS), value=_JSON_VALUES)
+def test_no_single_field_change_of_a_stored_record_forges_a_different_verdict(
+    path: tuple[Any, ...], value: Any
+) -> None:
+    """A changed record is refused or reads exactly as the original: a mutation never yields
+    another pass, another candidate or another binding."""
+
+    document = _valid_record()
+    target: Any = document
+    for step in path[:-1]:
+        target = target[step]
+    target[path[-1]] = value
+    original = _restored(_valid_record())
+    result = _restored(document)
+    assert result is None or result == original
+
+
+@given(raw=st.binary(max_size=200))
+def test_arbitrary_bytes_are_never_a_stored_record(raw: bytes) -> None:
+    from datetime import UTC, datetime
+
+    from image_correction.generation_pipeline import _restored_verdict, _RestoredWait
+
+    now = datetime(2026, 10, 10, tzinfo=UTC)
+    job = GenerationJob(
+        JOB,
+        "a",
+        GenerationJobState.AWAITING_SELECTION,
+        1,
+        "c" * 64,
+        "d" * 64,
+        now,
+        now,
+        now,
+        None,
+        False,
+        None,
+        {},
+    )
+    wait = _RestoredWait(JOB, {}, ((1, STORED[1]),), now)
+    assert _restored_verdict(raw, job, wait, 1, "d" * 64) is None

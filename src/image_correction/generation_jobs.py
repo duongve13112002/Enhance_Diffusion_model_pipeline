@@ -15,7 +15,9 @@ Fail-closed rules (an allowlist, not a denylist):
 * an artifact is served only after its bytes are re-read and re-hashed against the digest
   committed with its row, and a purged, missing or altered artifact is an error;
 * no automatic resume (PM-2): :meth:`GenerationJobStore.recover_interrupted` turns every
-  job left open by a previous process into a terminal non-pass and never re-runs a stage;
+  job a previous process left running into a terminal non-pass and never re-runs a stage; a
+  job that only waited for a manual selection stays open and the service restores its wait
+  (decisions 245 and 247);
 * every path stays inside the project (resolved links and junctions included), and
   nothing is written to the OS temporary directory.
 """

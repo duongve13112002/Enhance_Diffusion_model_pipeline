@@ -243,3 +243,116 @@ Line endings: the first LF-vs-CRLF run showed a whole-file `ruff format` diff on
 - **What was already done:** F1-F5 and the P3 list above, tests, mutants, golden digests, `configs/README.md`.
 - **What the next agent must do:** review the delta only (each finding fixed, no regression in the changed lines); triage the PM decisions; decide the `test_automatic_config` residual; align the knowledge-service and correction deployments at bundle v3.
 - **What must not be repeated:** do not run `test_auto_reference_authority` / `use_guard`; do not name `GenerationJobState.COMPLETED` outside `_terminal_for_verdict`; do not give a restored wait a pass; write source files with LF endings (a text-mode rewrite on Windows produced CRLF and a whole-file `ruff format` diff once).
+
+---
+
+# R3 GEN-PIPELINE, attempt 3
+
+Developer (Sonnet 5.5, effort high), 2026-10-10, same worktree (head `703faeb`). Risk: high. Scope: A2-1 and the three P3 test gaps of `tasks/R3_GEN_PIPELINE_A2_REVIEW_CLAUDE.md`, user decision 247 item 8 and R-244, PM decision 7, the `test_automatic_config` residual. Not in scope: Claude verification escalation for generation (R-243; still refused at load). Not committed (`git add` only).
+
+## Fix table
+
+| Finding | Class and root cause | Fix | Pinned by |
+|---|---|---|---|
+| A2-1 (P2) | An in-memory owner (a restored wait and its timer) was removed before a fallible read, and only `GenerationJobStoreError` was caught. | `_select_restored` re-checks first (`_recheck_restored`, no state change) and removes the wait only afterwards. An unexpected error leaves the wait registered and its timer armed and answers a retryable 503 `restored_recheck_unavailable`; the deadline still applies. The timer path keeps its rule (pop, then any error ends the job `failed internal_error`). | attempt3: transient `OperationalError` and `PermissionError` (the retry then succeeds), persistent error (503 twice, then `failed internal_error` at the deadline, slot freed) |
+| Decision 247 item 8 | A deserialized verdict is not evidence of a pass (acceptance trust boundary), so a restored wait could only review. | At `awaiting_selection` the ranked verdicts are stored as artifact `verdicts` (`generation_verdict_record_v1`, canonical JSON), its digest in the job record (`verdict_record_sha256`), plus `planner` and `references_sha256` in the record. A choice or the deadline re-hashes the candidate bytes, the verdict record (artifact row digest and job-record digest) and its bindings: job id, request digest and `config_sha256` (job head and service), planner ids, ledger, prompt and references digests, stored rank order, candidate digest, caps, counts and the pass allowlist. Then `_terminal_for_verdict` decides over a `_RestoredVerdict` (still the only function that names `completed`). A decision `failed` (binding mismatch) becomes `needs_review`. | attempt3: 19 tamper cases (consistent rewrites), digest/missing/changed-bytes/older-build cases, head config change, deadline path; properties: no single-field change forges a verdict |
+| R-244 (decision 247) | A tag-style prompt took the code-owned structured parser, so its ledger had no planner attempt and `planner_identity_missing` failed the job. | The planner contract refuses an invocation with no untyped segment ("the planner requires at least one untyped prompt segment"), so the shortcut cannot simply be sent to the VLM. Every generation prompt is now declared natural language (`generation_planning.generation_prompt_envelope`, used by planning, keyword building, caller-enhanced keywords and admission), so the VLM classifies all text. Envelope id and digest are unchanged. Correction keeps its parser. `planner_identity_missing` stays for a ledger with no successful attempt. | planner tests (3 raw forms, envelope identity), runtime test with a real planner service |
+| A2-2, A2-3, A2-4 (P3) | Test gaps from mutants. | Asserts added: the demoted pass has `result.passed` not true; the stop flag really stops the client (and the test ends well inside the client bound); `failed_seeds` of a partly stored overrunning call lists only unstored seeds. | attempt2 (2 asserts), attempt3 (1 test) |
+| `test_automatic_config` residual | `r3-gen-8gb.example.yaml` is an automatic profile. | Added to `AUTOMATIC_PROFILES`. | `test_automatic_config.py`: 26 passed |
+| PM decision 5 | `timed_out` for a running job past its deadline at restart. | Kept (`recover_interrupted`); documented in `configs/README.md` and below. | existing jobs tests |
+
+## Invariants
+
+- **No owner is dropped before fallible I/O.** Every path that removes a wait either concludes the job durably (`_finalize` never raises: it tries three records, then marks the job stranded and reaps it) or leaves the wait registered and selectable.
+- **A restored wait is never a pass by itself.** `completed` needs, at once, candidate bytes equal to the ranked digest, a verdict record equal to the digest in the job record, every binding above and a passing verdict whose caps equal the job caps. Any other item is `needs_review` (`restored_after_restart`; `restored_recheck` names the item); an unreadable candidate is `failed restored_candidate_unavailable` (as before).
+- **Single `completed` writer** (`_terminal_for_verdict`; the AST test still passes). The store still refuses `completed` without `pass_proof`.
+
+## Sibling sweep (decision 130)
+
+| Path | Result |
+|---|---|
+| restored choice | fixed (A2-1) |
+| restored timer | pop, then `try` around re-check and apply; any error ends `failed internal_error` (unchanged rule, now with a test) |
+| live choice (`select`) | the pending entry is popped before `_conclude`; a guard was added, so an error ends `failed internal_error` like the live timer (test) |
+| live timer | already guarded |
+| `cancel` (restored, live pending, running) | the only awaits before the pop are `get` and `request_cancel`; after the pop only `_finalize`, which never raises. Safe (test: restored cancel frees the slot) |
+| `aclose` | drops owners on purpose; the jobs stay open and the next start restores them (existing test) |
+| config change | at restore (`_restore_wait`, `_finalize`) and again at the choice (head compare) |
+| `start()` twice | a known wait is skipped, so no timer leaks (test) |
+| `_reap_stranded` | swallows (unchanged) |
+| verdict-record write | a failure is logged and the job continues; a restart then only reviews (test) |
+| field coverage of `_terminal_for_verdict` | job id, ledger, prompt, references, candidate digest, caps, status: each is bound by a tamper case; the cap case has a pass variant and a non-pass variant |
+
+## Configuration audit delta
+
+Configuration impact: no new setting, no schema change, no profile change (golden profile digests unchanged; the golden test passes). Reason: the changes are lifecycle and evidence rules.
+
+| Value | Where | Class | Test |
+|---|---|---|---|
+| `VERDICT_RECORD_SCHEMA = "generation_verdict_record_v1"`, artifact kind `verdicts` (already allowlisted in the store), `_ITEM_CANDIDATE`, record keys | `generation_pipeline.py` | protocol-bound | attempt3 schema and tamper cases |
+| 503 `restored_recheck_unavailable` | `generation_pipeline.py` | protocol-bound | transient error tests |
+| declared format `NATURAL_LANGUAGE` for generation prompts | `generation_planning.py` | protocol-bound (user decision 247, not a deployment choice) | planner and runtime tests |
+| selection deadline, interruption policy, config digest | existing settings | configurable (unchanged) | existing override tests |
+
+No literal is classified `defect`.
+
+## Mutants (copied allowlist tree, focused tests, `-n 2`, slot limiter)
+
+| Mutant (changed line) | Result |
+|---|---|
+| M1 pop the wait before the re-check (A2-1 back) | killed |
+| M2 verdict-record digest not compared to the job record | killed |
+| M3 request digest not compared | killed |
+| M4 planner ids not compared | killed |
+| M5 stored rank order not compared | killed |
+| M6 head configuration not compared at the choice | killed |
+| M7 live selection not guarded after the pop | killed |
+| M8 pass allowed with another reason code | killed |
+| M9 generation prompts declared TAGS again | killed |
+| M10 `failed_seeds` lists stored seeds (A2-4) | killed |
+| M11 retrieval stop flag not set (A2-3) | killed |
+| M12 demoted pass keeps its result (A2-2) | killed |
+| M13 `verdict_record_sha256` never recorded | killed |
+
+Known equivalent: dropping the `unverifiable`/`violated` terms of the pass-allowlist check in `_restored_verdict` is redundant given the count-sum and `satisfied == total` checks; kept as defence in depth.
+
+## Checks run
+
+| Check | Result |
+|---|---|
+| `ruff format --check` (10 changed Python files) | `10 files already formatted` |
+| `ruff check` (same files) | `All checks passed!` |
+| `mypy` (project config) | `Success: no issues found in 245 source files` |
+| Delta pytest (jobs, jobs_api, pipeline, attempt2, attempt3, config, failures, properties, runtime, wiring, planner, retrieval, run, automatic_config, r3_gen_8gb_profile, claude_escalation), slot limiter, `-n 2` | `710 passed in 131.61s` |
+| Wider group (the above plus retrieval attacks/config/service, registry, references, keyword gate, acceptance, verification, auto_reference_client, off_golden, test_config), before the last two test additions | `1808 passed, 2 warnings` |
+| Properties under `--hypothesis-profile=explore` | `20 passed` |
+
+LF endings verified (no CR in any changed file).
+
+## not_run
+
+- Live generation, VLM, DINO, Claude, any service (no network, GPU or credentials); doubles only, labelled.
+- Windows plus Ubuntu CI dispatch; full suite (worktree policy); `test_auto_reference_authority`, `test_auto_reference_use_guard` (known hang).
+- An API-level test of the 503 (the router passes `GenerationPipelineError.status` through; the service test pins the code and status).
+- Mutants beyond the 13 listed.
+
+## PM decisions pending user review
+
+1. **Unreadable or mismatching candidate bytes on a restored wait stay `failed restored_candidate_unavailable`**, not `needs_review`. The user text says every mismatch ends `needs_review` "as now", but the behaviour as now for a candidate that cannot be read back is `failed` (nothing reviewable remains). Say if `needs_review` is wanted.
+2. **R-244 as implemented:** the VLM planner cannot take explicitly typed segments (planner contract), so every generation prompt is declared natural language. Effect: kinds a user typed (`entity:cat`) are not used as bindings in generation; the VLM classifies them. A VLM failure on such a prompt gives an untrusted ledger as for any prompt. Caller-enhanced keyword planning also goes through the planner for tag-style prompts (within `enhanced_keyword_budget_calls`).
+3. **Integrity, not origin:** the restored pass rests on unkeyed digests in the same store. Someone who can rewrite the database row, the artifact file and its row consistently can forge a pass for a restored wait. This is the trade of decision 247 item 8; a keyed MAC would need a project secret and is not built.
+4. A verdict record that cannot be stored does not fail the job: the wait stays valid and only reviews after a restart.
+5. **A running job already past its deadline at restart ends `timed_out`** (kept, PM decision 7; decision 247 says an interrupted stage fails, and `timed_out` is also a terminal non-pass).
+
+## Residuals
+
+- Cancel racing the selection timer of a wait that the timer already popped lets the timer conclude (same as the live path; exactly one terminal state wins).
+- `waiting_selection_jobs` is bounded by `max_recovery_jobs`; waits beyond the bound stay unrestored until a later start (unchanged note from the a2 review).
+- Unchanged: `generation-run` calls `service.start()`; correction answers 403 for foreign jobs, generation 404.
+
+## Handoff
+
+- **Current status:** attempt 3 complete locally, staged with `git add`, no commit.
+- **What was already done:** the list above, tests, mutants, `configs/README.md`, docstrings of `generation_jobs.py` and `generation_pipeline.py`.
+- **What the next agent must do:** review the delta only (each fix, no regression in the changed lines); triage the five PM decisions; the PM updates the index, notes and lessons at acceptance.
+- **What must not be repeated:** the 710-test delta and the 13 mutants on these bytes; do not name `GenerationJobState.COMPLETED` outside `_terminal_for_verdict`; keep LF endings; do not send a fully typed tag prompt to the planner (it raises).
