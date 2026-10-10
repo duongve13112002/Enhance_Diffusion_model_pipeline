@@ -88,6 +88,7 @@ from .vlm_identity import (
     WEIGHT_FORMAT_BITS,
     expected_server_quantization_arguments,
 )
+from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 from .vlm_runtime import (
     MAX_SEED,
     MAX_TOP_K,
@@ -5542,27 +5543,6 @@ class GenerationRetrievalSettings(FrozenConfigModel):
         return self
 
 
-class GenerationPipelineSettings(FrozenConfigModel):
-    """Generation pipeline sections; GEN-RETRIEVAL owns ``retrieval`` only."""
-
-    retrieval: GenerationRetrievalSettings
-
-    @model_validator(mode="before")
-    @classmethod
-    def require_explicit_profile(cls, value: object) -> object:
-        if not isinstance(value, Mapping):
-            return value
-        if set(cls.model_fields) - set(value):
-            raise ValueError("generation pipeline must declare every section explicitly")
-        return value
-
-
-def _omit_off_generation_pipeline(value: GenerationPipelineSettings | None) -> bool:
-    """Omit an absent or retrieval-off section from dumps (configuration digest)."""
-
-    return value is None or value.retrieval.mode == "off"
-
-
 class CorrectionSettings(FrozenConfigModel):
     service: CorrectionServiceSettings
     store: CorrectionStoreSettings
@@ -6031,6 +6011,81 @@ class VerificationSettings(FrozenConfigModel):
     independence_scope: Literal["trust_all", "model", "provider"]
 
 
+class GenerationEnhancementSettings(FrozenConfigModel):
+    """Optional prompt enhancement of the generation pipeline (R-006, R-184, R-226, R-231).
+
+    The mode is chosen here and never by a request. ``off`` enhances nothing and refuses a
+    caller prompt; ``caller_supplied`` uses only the caller's prompt; ``vlm`` lets the
+    configured enhancer role write it from the original prompt and the references; and
+    ``caller_or_vlm`` prefers the caller's prompt and otherwise behaves as ``vlm``.
+    ``ledger_check`` ``additive`` admits non-mandatory details and is valid only here, in
+    the generation block; ``strict`` keeps R-187 exactly. The call budgets and deadlines
+    of the enhancer role stay in ``vlm.enhancement``.
+    """
+
+    mode: Literal["off", "caller_supplied", "vlm", "caller_or_vlm"]
+    # Verify a caller prompt with one ledger call (needs a mode that admits one).
+    verify_caller_supplied: StrictBool
+    ledger_check: Literal["strict", "additive"]
+    # One approved template ID per generator family (``GENERATION_ENHANCER_PROMPT_IDS``).
+    prompt_ids: dict[str, StrictStr]
+    # How many allocated references the enhancer role sees; 0 shows it none. The upper
+    # bound is a parser sanity bound; the context fit is checked against the role.
+    max_reference_images: StrictInt = Field(ge=0, le=32)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation enhancement must declare every setting explicitly")
+        if type(value["mode"]) is not str:
+            raise ValueError(
+                "generation_pipeline.enhancement.mode must be a string (quote off in YAML; "
+                "an unquoted off is the boolean false)"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def validate_enhancement(self) -> GenerationEnhancementSettings:
+        if set(self.prompt_ids) != set(GENERATION_ENHANCER_PROMPT_IDS):
+            raise ValueError("generation enhancement prompt_ids must name every generator family")
+        for family, prompt_id in self.prompt_ids.items():
+            if prompt_id not in GENERATION_ENHANCER_PROMPT_IDS[family]:
+                raise ValueError(
+                    f"generation enhancement prompt ID for {family} is not an approved template"
+                )
+        if self.verify_caller_supplied and self.mode not in {"caller_supplied", "caller_or_vlm"}:
+            raise ValueError(
+                "generation enhancement verify_caller_supplied needs a mode that admits a "
+                "caller prompt"
+            )
+        return self
+
+
+class GenerationPipelineSettings(FrozenConfigModel):
+    """Generation pipeline sections; each task owns one section (GEN_PIPELINE_TASK_SPLIT)."""
+
+    retrieval: GenerationRetrievalSettings
+    enhancement: GenerationEnhancementSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation pipeline must declare every section explicitly")
+        return value
+
+
+def _omit_off_generation_pipeline(value: GenerationPipelineSettings | None) -> bool:
+    """Omit an absent or fully-off section from dumps (configuration digest)."""
+
+    return value is None or (value.retrieval.mode == "off" and value.enhancement.mode == "off")
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
@@ -6049,12 +6104,12 @@ class RuntimeSettings(FrozenConfigModel):
     generation: GenerationClientSettings | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
-    requirement_planner: RequirementPlannerSettings | None = None
-    # GEN-RETRIEVAL: absent or retrieval-off sections are omitted from dumps, which keeps
-    # the settings hash of a profile that does not retrieve unchanged.
+    # Absent, or retrieval and enhancement both off, is omitted from dumps, so every profile
+    # digest that enables neither stays unchanged.
     generation_pipeline: GenerationPipelineSettings | None = Field(
         default=None, exclude_if=_omit_off_generation_pipeline
     )
+    requirement_planner: RequirementPlannerSettings | None = None
     claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
@@ -6470,7 +6525,50 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("requirement planner provider must match vlm.roles.planner")
         if self.requirement_planner is not None and self.vision is None:
             raise ValueError("configured Qwen planner requires an explicit vision profile")
+        self._validate_generation_enhancement()
         return self
+
+    def _validate_generation_enhancement(self) -> None:
+        pipeline = self.generation_pipeline
+        if pipeline is None or pipeline.enhancement.mode == "off":
+            return
+        enhancement = pipeline.enhancement
+        selection = self.vlm
+        if selection is None or self.vision is None:
+            raise ValueError("generation_pipeline.enhancement requires the vlm selection")
+        # Every mode but caller_supplied without verification runs the ledger check.
+        if (
+            enhancement.mode in {"vlm", "caller_or_vlm"} or enhancement.verify_caller_supplied
+        ) and self.requirement_planner is None:
+            raise ValueError(
+                "generation_pipeline.enhancement ledger verification requires the "
+                "requirement_planner profile"
+            )
+        if enhancement.max_reference_images == 0:
+            return
+        connection = selection.descriptor("prompt_enhancer").connection
+        vision = (
+            self.vision
+            if connection == "vision"
+            else VisionSettings.model_validate(selection.connections[connection])
+        )
+        if (
+            vision.context_size is None
+            or vision.server_parallel_slots is None
+            or vision.image_max_tokens is None
+        ):
+            return
+        # Each reference costs up to ``image_max_tokens`` of the slot's context, beside the
+        # rewrite budget and the prompt itself.
+        needed = (
+            enhancement.max_reference_images * vision.image_max_tokens
+            + selection.enhancement.max_output_tokens
+        )
+        if needed >= vision.context_size // vision.server_parallel_slots:
+            raise ValueError(
+                "generation_pipeline.enhancement.max_reference_images does not fit the "
+                "enhancer role's per-slot context"
+            )
 
     @model_validator(mode="after")
     def validate_standalone_roles(self) -> RuntimeSettings:

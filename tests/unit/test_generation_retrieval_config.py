@@ -296,7 +296,7 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
     with pytest.raises(ValidationError, match="declare every section explicitly"):
         GenerationPipelineSettings.model_validate({})
     pipeline = GenerationPipelineSettings.model_validate(
-        {"retrieval": retrieval_settings().model_dump(mode="python")}
+        {"retrieval": retrieval_settings().model_dump(mode="python")} | _off_enhancement()
     )
     assert pipeline.retrieval.mode == "auto"
 
@@ -344,6 +344,15 @@ def test_the_generation_client_names_itself_in_every_refusal() -> None:
 
 def _payload(profile: str) -> dict[str, Any]:
     return load_runtime_settings(profile, ROOT).settings.model_dump(mode="python")
+
+
+def _off_enhancement() -> dict[str, Any]:
+    """The committed off ``enhancement`` section (ENHANCE-WIRING owns it; every section is
+    required, and an off block is omitted from dumps)."""
+
+    pipeline = load_runtime_settings("configs/dev.yaml", ROOT).settings.generation_pipeline
+    assert pipeline is not None and pipeline.enhancement.mode == "off"
+    return {"enhancement": pipeline.enhancement.model_dump(mode="python")}
 
 
 @pytest.mark.parametrize("profile", PROFILES_WITH_KNOWLEDGE)
@@ -404,7 +413,7 @@ def _combined_payload(*, generation_key: str | None, enabled: bool = True) -> di
             mode="python"
         )
         | {"knowledge": client}
-    }
+    } | _off_enhancement()
     return payload
 
 
@@ -453,7 +462,7 @@ def _two_clients_payload(
             mode="python"
         )
         | {"knowledge": dict(KNOWLEDGE, **shared, api_key_file=generation_key)}
-    }
+    } | _off_enhancement()
     return payload
 
 
