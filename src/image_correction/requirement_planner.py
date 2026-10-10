@@ -194,6 +194,9 @@ class RequirementPlanningInvocation(PlannerModel):
     original_prompt: PromptEnvelope
     enhanced_prompt: PromptEnvelope | None = None
     source_image: PlannerImage | None
+    # Decision 236 job whose escalation caps and window entry every role shares; a
+    # service with escalation refuses an invocation without one (never per-call ids).
+    escalation_job_id: RegistryId | None = None
 
     @model_validator(mode="after")
     def prompt_roles_are_fixed(self) -> Self:
@@ -481,6 +484,8 @@ class RequirementPlannerService:
         # show SOURCE never degrades to a text-only plan, and no slot or counter is touched.
         if self._include_source_image and invocation.source_image is None:
             raise PlannerSourceImageMissingError()
+        if self._escalation is not None and invocation.escalation_job_id is None:
+            raise ValueError("Claude escalation needs the job id that every role shares")
         with self._state_lock:
             if self._inflight >= self._max_admitted:
                 self._rejected += 1
@@ -589,7 +594,9 @@ class RequirementPlannerService:
 
         # Decision 236: escalation only under the request's own cloud policy.
         escalation = self._escalation if invocation.allow_cloud else None
-        job_id = invocation.request_id
+        # plan() refuses a missing job id whenever escalation is composed, so the
+        # request id only types the branch where no escalation runs.
+        job_id = invocation.escalation_job_id or invocation.request_id
         window_trigger = None if escalation is None else await escalation.window_route(job_id)
         escalated: RequirementLedger | None = None
         if escalation is not None and window_trigger is not None:
@@ -680,14 +687,13 @@ class RequirementPlannerService:
                 )
 
         fallback_used = False
-        if escalation is not None and window_trigger is None:
-            # The bounded local attempt (one call plus at most one retry) failed.
+        # The bounded local attempt (one call plus at most one retry) failed. Only an
+        # allowlisted model failure enters the window or escalates; a refusal, a rate
+        # limit or a setup failure records nothing, as in verification (F5).
+        model_failure = outcome in _ESCALATION_TRIGGER_OUTCOMES or ledger is not None
+        if escalation is not None and window_trigger is None and model_failure:
             await escalation.record_local(job_id, failed=True)
-            if (
-                per_request
-                and (outcome in _ESCALATION_TRIGGER_OUTCOMES or ledger is not None)
-                and asyncio.get_running_loop().time() < work_deadline
-            ):
+            if per_request and asyncio.get_running_loop().time() < work_deadline:
                 fallback_used = True
                 provider = escalation.provider("per_request")
                 _, escalated, _, _ = await self._attempt(

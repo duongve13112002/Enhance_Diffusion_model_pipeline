@@ -527,14 +527,15 @@ class PipelineVisualVerifier:
             return await self._verifier.verify_live(request, **deadline)
         from image_correction.claude_visual_transport import local_verification_failed
 
-        if await escalation.window_route(job_id) is not None:
+        window_routed = await escalation.window_route(job_id) is not None
+        if window_routed:
             try:
                 return await escalation.verify(
                     request,
                     job_id=job_id,
                     trigger="failure_rate_window",
+                    local_report=None,
                     local_error=None,
-                    local_ran=False,
                     deadline_monotonic=deadline_monotonic,
                 )
             except VisualVerifierError:
@@ -551,15 +552,18 @@ class PipelineVisualVerifier:
             # Preflight and binding errors are not local VLM failures: never escalated.
             assert error is not None
             raise error
-        await escalation.record_local(job_id, failed=failed)
-        if failed and escalation.per_request:
+        # A window-routed job is the window's: it records no local outcome and never
+        # adds a per-request call, whatever order its roles' calls fail in (F3).
+        if not window_routed:
+            await escalation.record_local(job_id, failed=failed)
+        if failed and escalation.per_request and not window_routed:
             try:
                 return await escalation.verify(
                     request,
                     job_id=job_id,
                     trigger="per_request",
+                    local_report=report,
                     local_error=error,
-                    local_ran=True,
                     deadline_monotonic=deadline_monotonic,
                 )
             except VisualVerifierError:
@@ -892,6 +896,7 @@ def _verification_escalation(
         project_root=resolved.project_paths.root,
         settings=settings,
         evidence_store=evidence_store,
+        disagreement_directory=claude.escalation.disagreement_directory,
     )
 
 

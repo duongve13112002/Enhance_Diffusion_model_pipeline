@@ -126,12 +126,19 @@ class ClaudeEscalationPlannerProvider:
         deadline: float | None = None,
         work_deadline: float | None = None,
     ) -> PlannerProviderCompletion:
-        if not invocation.allow_cloud or attempt is not PlannerAttemptKind.FALLBACK:
+        job_id = invocation.escalation_job_id
+        if (
+            not invocation.allow_cloud
+            or attempt is not PlannerAttemptKind.FALLBACK
+            or job_id is None
+        ):
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
         request = ClaudeStageRequest(
             role="planner",
+            # The job's caps cover every planner request in it (F4): the call id names
+            # the request, the reservation names the shared job.
             call_id=escalation_call_id(
-                "claude-escalation-planner", invocation.request_id, self._trigger
+                "claude-escalation-planner", job_id, invocation.request_id, self._trigger
             ),
             prompt_revision=prompt.prompt_revision,
             system_text=prompt.system_text,
@@ -143,7 +150,7 @@ class ClaudeEscalationPlannerProvider:
             completion = await self._controller.complete(
                 request,
                 RequirementPlannerPayload.model_validate,
-                job_id=invocation.request_id,
+                job_id=job_id,
                 trigger=self._trigger,
                 deadline=work_deadline or deadline,
             )

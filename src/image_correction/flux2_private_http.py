@@ -310,6 +310,7 @@ IMPLEMENTATION_FILES = (
     "technical_verifier.py",
     "structural_verification.py",
     "verification_contracts.py",
+    "verification_merge.py",
     "visual_composition.py",
     "visual_verifier.py",
     "vlm_evidence.py",

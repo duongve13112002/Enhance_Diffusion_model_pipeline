@@ -251,8 +251,9 @@ class ClaudeVisualEscalation:
     """Decision 236 for verification: a separate, labelled Claude verification.
 
     The Claude call uses its own request id, so the local raw evidence (kept under the
-    original id) and Claude's are separate records; the returned report binds only
-    Claude's evidence and names the local attempt in its escalation label.
+    original id) and Claude's are separate records. Without a usable local report the
+    returned report is Claude's; with one it is the decision 242 per-check merge
+    (``verification_merge``), and each disagreeing check gets a review record.
     """
 
     def __init__(
@@ -262,7 +263,10 @@ class ClaudeVisualEscalation:
         project_root: Path,
         settings: VisualVerifierSettings,
         evidence_store: VisualEvidenceStore,
+        disagreement_directory: str,
     ) -> None:
+        from image_correction.paths import ProjectPaths
+
         if not controller.allows("verification"):
             raise ValueError("Claude verification escalation is not enabled by the profile")
         if (
@@ -272,8 +276,10 @@ class ClaudeVisualEscalation:
             raise ValueError("Claude escalation verifier identity mismatch")
         self._controller = controller
         self._root = project_root
+        self._paths = ProjectPaths(project_root)
         self._settings = settings
         self._evidence = evidence_store
+        self._disagreement_directory = disagreement_directory
 
     @property
     def per_request(self) -> bool:
@@ -291,24 +297,15 @@ class ClaudeVisualEscalation:
         *,
         job_id: str,
         trigger: ClaudeEscalationTrigger,
+        local_report: VerificationReport | None,
         local_error: VisualVerifierError | None,
-        local_ran: bool,
         deadline_monotonic: float | None = None,
     ) -> VerificationReport:
-        from image_correction.verification_contracts import (
-            VerificationEscalation,
-            VerificationProvenance,
-            VerificationReport,
-        )
+        """Run Claude on the same request; ``local_report`` is merged, never replaced."""
 
-        label = VerificationEscalation(
-            trigger=trigger,
-            local_outcome=(
-                "not_run" if not local_ran else "error" if local_error else "unverifiable"
-            ),
-            local_error_code=None if local_error is None else local_error.code,
-            local_evidence_request_id=request.request_id if local_ran else None,
-        )
+        if local_report is not None and local_error is not None:
+            raise ValueError("a local verification has a report or an error, not both")
+        local_ran = local_report is not None or local_error is not None
         fields = {name: getattr(request, name) for name in VisualVerificationRequest.model_fields}
         claude_request = VisualVerificationRequest(
             **(
@@ -337,7 +334,92 @@ class ClaudeVisualEscalation:
             )
         finally:
             transport.close()
-        provenance = VerificationProvenance.model_validate(
-            report.provenance.model_dump(mode="python") | {"escalation": label}
+        return await self._labelled(
+            request, claude_request, report, job_id, trigger, local_report, local_error, local_ran
         )
-        return VerificationReport(payload=report.payload, provenance=provenance)
+
+    async def _labelled(
+        self,
+        request: VisualVerificationRequest,
+        claude_request: VisualVerificationRequest,
+        report: VerificationReport,
+        job_id: str,
+        trigger: ClaudeEscalationTrigger,
+        local_report: VerificationReport | None,
+        local_error: VisualVerifierError | None,
+        local_ran: bool,
+    ) -> VerificationReport:
+        from image_correction.verification_contracts import (
+            VerificationEscalation,
+            VerificationProvenance,
+            VerificationReport,
+        )
+        from image_correction.verification_merge import (
+            DisagreementBinding,
+            VerificationMergeError,
+            merge_verification_payloads,
+            write_disagreement_records,
+        )
+
+        remote = report.provenance
+        try:
+            merged = None
+            if local_report is not None:
+                local = local_report.provenance
+                if (
+                    local.source_sha256 != remote.source_sha256
+                    or local.candidate_sha256 != remote.candidate_sha256
+                    or local.candidate_sha256 != request.candidate.descriptor.sha256
+                ):
+                    raise VerificationMergeError("both reports must judge the same candidate")
+                merged = merge_verification_payloads(
+                    local_report.payload, report.payload, context=request.validation_context()
+                )
+            label = VerificationEscalation(
+                trigger=trigger,
+                local_outcome=(
+                    "not_run" if not local_ran else "error" if local_error else "unverifiable"
+                ),
+                local_error_code=None if local_error is None else local_error.code,
+                local_evidence_request_id=request.request_id if local_ran else None,
+                claude_evidence_request_id=claude_request.request_id,
+                local_provenance=None if local_report is None else local_report.provenance,
+                claude_filled=() if merged is None else merged.claude_filled,
+                disagreements=(
+                    () if merged is None else tuple(item.check for item in merged.disagreements)
+                ),
+            )
+            provenance = VerificationProvenance.model_validate(
+                remote.model_dump(mode="python") | {"escalation": label}
+            )
+            result = VerificationReport(
+                payload=report.payload if merged is None else merged.payload,
+                provenance=provenance,
+            )
+            if merged is not None and local_report is not None:
+                # Written only for a report that validated; a replay rewrites nothing.
+                local = local_report.provenance
+                await asyncio.to_thread(
+                    write_disagreement_records,
+                    self._paths,
+                    self._disagreement_directory,
+                    DisagreementBinding(
+                        job_id=job_id,
+                        trigger=trigger,
+                        source_sha256=remote.source_sha256,
+                        candidate_sha256=remote.candidate_sha256,
+                        local_evidence_request_id=request.request_id,
+                        claude_evidence_request_id=claude_request.request_id,
+                        local_verifier=(local.verifier_provider_id, local.verifier_model_id),
+                        claude_verifier=(remote.verifier_provider_id, remote.verifier_model_id),
+                    ),
+                    merged.disagreements,
+                )
+        except (OSError, ValueError) as error:
+            # VerificationMergeError and pydantic errors are ValueErrors. The caller keeps
+            # the local result; nothing unmerged or unrecorded is returned.
+            raise VisualVerifierError(
+                "visual_escalation_merge_refused",
+                "Claude verification could not be merged with the local verification.",
+            ) from error
+        return result

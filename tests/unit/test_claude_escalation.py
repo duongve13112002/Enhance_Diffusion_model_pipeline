@@ -12,9 +12,11 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from collections import deque
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +30,8 @@ import anthropic
 import httpx2
 import pytest
 import yaml
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.claude_call_ledger import (
@@ -45,6 +49,7 @@ from image_correction.claude_escalation import (
 )
 from image_correction.claude_requirement_provider import ClaudePlannerEscalation
 from image_correction.claude_settings import (
+    CLAUDE_ESCALATION_DAY_CEILING,
     CLAUDE_RUNTIME_REVISION,
     ClaudeEscalationBudget,
     ClaudeEscalationSettings,
@@ -56,7 +61,9 @@ from image_correction.claude_visual_transport import (
     local_verification_failed,
 )
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.editor_contracts import ImageRole
 from image_correction.generation_planning import is_trusted_generation_ledger
+from image_correction.paths import ProjectPathError
 from image_correction.prompt_enhancement import LEDGER_STAGE, REWRITE_STAGE, PromptEnhancer
 from image_correction.qwen_client import QwenClientError
 from image_correction.requirement_ledger import (
@@ -72,9 +79,26 @@ from image_correction.requirement_planner import (
     PlannerServiceDecision,
     RequirementPlannerService,
 )
+from image_correction.result_gate import (
+    CandidateExecutionStatus,
+    FinalResultStatus,
+    ResultGateInput,
+    apply_result_gate,
+)
 from image_correction.verification_contracts import (
+    FrozenPreservationGoal,
+    FrozenRequirement,
     VerificationEscalation,
+    VerificationPayload,
     VerificationProvenance,
+    VerificationReport,
+    VerificationValidationContext,
+)
+from image_correction.verification_merge import (
+    DisagreementBinding,
+    VerificationMergeError,
+    merge_verification_payloads,
+    write_disagreement_records,
 )
 from image_correction.visual_composition import PipelineVisualVerifier, VisualEvidenceStore
 from image_correction.visual_verifier import (
@@ -107,7 +131,7 @@ from tests.unit.test_prompt_enhancement_modes import (
     trusted_ledger,
 )
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
-from tests.unit.test_visual_verifier import RecordingTransport, valid_output
+from tests.unit.test_visual_verifier import RecordingTransport, image_payload, valid_output
 from tests.unit.test_visual_verifier import verification_request as _verification_request
 
 ROLES = ("planner", "prompt_enhancement", "verification")
@@ -253,6 +277,11 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "budget.max_calls_per_job": (2, (0, 4, True)),
     "budget.max_calls_per_day": (10, (2, 21)),
     "budget.max_api_errors": (5, (0, 21)),
+    # Decision 242 review records: a relative child of runs/, never outside the project.
+    "disagreement_directory": (
+        "./runs/escalation-review",
+        ("", "runs", "data/review", "../runs/review", "/runs/review", "C:/runs/review", 5),
+    ),
 }
 SWITCH_ROWS = (
     "enabled",
@@ -368,17 +397,40 @@ def test_committed_profiles_keep_escalation_off(name: str) -> None:
         10,
     )
     budget = escalation.budget
+    # Decision 241: each host's share of the per-key 20 per rolling 24 h.
     assert (budget.max_calls_per_job, budget.max_calls_per_day, budget.max_api_errors) == (
         3,
-        20,
+        10,
         20,
     )
+    assert escalation.disagreement_directory == "./runs/claude-provider/escalation-disagreements"
+
+
+def test_host_day_shares_fit_the_per_key_cap() -> None:
+    """Decision 241: the 8 GB and H200 hosts share one key, so their shares sum to <= 20."""
+
+    shares, ledgers = {}, {}
+    for name in ("dev", "linux-h200", "claude-vlm.example"):
+        claude = load_runtime_settings(f"configs/{name}.yaml", ROOT).settings.claude
+        assert claude is not None
+        shares[name] = claude.escalation.budget.max_calls_per_day
+        ledgers[name] = claude.ledger.path
+    for name in ("dev", "linux-h200"):
+        overlaid_claude = RuntimeSettings.model_validate(overlaid(name)).claude
+        assert overlaid_claude is not None
+        assert overlaid_claude.escalation.budget.max_calls_per_day == shares[name]
+    assert shares == {"dev": 10, "linux-h200": 10, "claude-vlm.example": 10}
+    assert shares["dev"] + shares["linux-h200"] <= CLAUDE_ESCALATION_DAY_CEILING
+    # claude-vlm.example replaces dev on the 8 GB host and counts in the same ledger.
+    assert ledgers["claude-vlm.example"] == ledgers["dev"]
 
 
 def test_overlay_example_is_a_fragment_not_a_profile() -> None:
     fragment = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
     assert "schema_version" not in fragment and "profile" not in fragment
     assert fragment["claude"]["escalation"]["roles"]["audit"]["enabled"] is False
+    assert fragment["claude"]["escalation"]["budget"]["max_calls_per_day"] == 10
+    assert "at most 20" in OVERLAY.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("name", ["dev", "linux-h200"])
@@ -1076,10 +1128,24 @@ def planner_service(controller: ClaudeEscalationController | None, qwen: Scripte
     )
 
 
-def plain(*, allow_cloud: bool = True) -> Any:
-    """The planner fixture prompt without its enhanced part, so a full reply is trusted."""
+PLAN_JOB = "job-plan"
 
-    return invocation(allow_cloud=allow_cloud).model_copy(update={"enhanced_prompt": None})
+
+def plain(*, allow_cloud: bool = True, job: str | None = PLAN_JOB) -> Any:
+    """The planner fixture prompt without its enhanced part, so a full reply is trusted.
+
+    The job id differs from the request id ``planner-1``, so the caps and the window
+    provably key on the shared job id (F4).
+    """
+
+    return invocation(allow_cloud=allow_cloud).model_copy(
+        update={"enhanced_prompt": None, "escalation_job_id": job}
+    )
+
+
+def routes(store: ClaudeCallLedger) -> list[tuple[str, ...]]:
+    with closing(sqlite3.connect(store._path)) as connection:
+        return connection.execute("SELECT * FROM claude_escalation_routes").fetchall()
 
 
 def dropped_negation_payload() -> str:
@@ -1114,8 +1180,8 @@ async def test_planner_escalates_after_the_bounded_local_attempt(tmp_path: Path)
     assert {item.source.extraction_method for item in result.ledger.requirements} == {
         ExtractionMethod.CLAUDE
     }
-    assert store.escalation_counts("planner-1")["successful_24h"] == 1
-    assert outcomes(store) == [("planner-1", "planner", 1)]
+    assert store.escalation_counts(PLAN_JOB)["successful_24h"] == 1
+    assert outcomes(store) == [(PLAN_JOB, "planner", 1)]
     assert len(factory.client.calls) == 1
 
 
@@ -1126,7 +1192,7 @@ async def test_trusted_local_plan_never_escalates(tmp_path: Path) -> None:
     result = await planner_service(controller, qwen).plan(plain())
     assert result.decision is PlannerServiceDecision.COMPLETE and not result.fallback_used
     assert is_trusted_generation_ledger(result.ledger)
-    assert factory.calls == [] and outcomes(store) == [("planner-1", "planner", 0)]
+    assert factory.calls == [] and outcomes(store) == [(PLAN_JOB, "planner", 0)]
 
 
 @pytest.mark.asyncio
@@ -1143,8 +1209,8 @@ async def test_untrusted_complete_local_plan_escalates_and_keeps_the_local_ledge
     attempts = result.ledger.planner_attempts
     assert [item.provider_id for item in attempts][-1] == "claude-api"
     assert attempts[-1].escalation_trigger == "per_request"
-    assert outcomes(store) == [("planner-1", "planner", 1)]
-    assert store.escalation_counts("planner-1")["no_response_24h"] == 1
+    assert outcomes(store) == [(PLAN_JOB, "planner", 1)]
+    assert store.escalation_counts(PLAN_JOB)["no_response_24h"] == 1
 
 
 @pytest.mark.asyncio
@@ -1174,7 +1240,7 @@ async def test_planner_window_routes_to_claude_first(tmp_path: Path) -> None:
     assert is_trusted_generation_ledger(result.ledger)
     (claude,) = result.ledger.planner_attempts
     assert claude.escalation_trigger == "failure_rate_window"
-    assert [job for job, _, _ in outcomes(store)].count("planner-1") == 0
+    assert [job for job, _, _ in outcomes(store)].count(PLAN_JOB) == 0
 
 
 @pytest.mark.asyncio
@@ -1197,6 +1263,45 @@ async def test_planner_without_cloud_permission_never_escalates(tmp_path: Path) 
     result = await planner_service(controller, qwen).plan(plain(allow_cloud=False))
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW and not result.fallback_used
     assert factory.calls == [] and len(outcomes(store)) == 10
+    # F2: the window was tripped, yet a no-cloud request takes no cooldown slot and its
+    # ledger carries no escalation label (kills MR2, which ignored allow_cloud).
+    assert routes(store) == []
+    assert all(item.escalation_trigger is None for item in result.ledger.planner_attempts)
+
+
+@pytest.mark.asyncio
+async def test_planner_with_escalation_refuses_a_missing_job_id(tmp_path: Path) -> None:
+    controller, store, factory = controller_for(tmp_path, message(valid_payload()))
+    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    service = planner_service(controller, qwen)
+    with pytest.raises(ValueError, match="job id that every role shares"):
+        await service.plan(plain(job=None))
+    # Refused before admission: no slot, no local call, no window entry, no spend.
+    assert service.snapshot().admitted == 0 and qwen.calls == []
+    assert outcomes(store) == [] and factory.calls == []
+    # Without escalation the id stays optional.
+    plain_service = planner_service(None, ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"]))
+    assert (await plain_service.plan(plain(job=None))).decision is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        PlannerAttemptOutcome.RATE_LIMITED,
+        PlannerAttemptOutcome.SAFETY_BLOCKED,
+    ],
+)
+async def test_planner_refusals_never_enter_the_window_or_escalate(
+    tmp_path: Path, outcome: PlannerAttemptOutcome
+) -> None:
+    """F5: only allowlisted model failures count; a refusal or a rate limit records nothing."""
+
+    controller, store, factory = controller_for(tmp_path, message(valid_payload()))
+    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [PlannerProviderError(outcome)])
+    result = await planner_service(controller, qwen).plan(plain())
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW and not result.fallback_used
+    assert outcomes(store) == [] and factory.calls == []
 
 
 def test_planner_escalation_owns_the_single_fallback_slot(tmp_path: Path) -> None:
@@ -1251,7 +1356,12 @@ class LocalEnhancerDouble:
         return SimpleNamespace(content=step, sha256=digest(step))
 
 
-async def enhance(controller: ClaudeEscalationController | None, local: LocalEnhancerDouble) -> Any:
+async def enhance(
+    controller: ClaudeEscalationController | None,
+    local: LocalEnhancerDouble,
+    *,
+    job: str | None = "job-enh",
+) -> Any:
     enhancer = PromptEnhancer(
         enhancement_settings(),
         client_context=local.context(),
@@ -1274,7 +1384,7 @@ async def enhance(controller: ClaudeEscalationController | None, local: LocalEnh
         generator_identity=GeneratorTokenizerDouble.identity,
         generator_limit=GENERATOR_LIMIT,
         request_id="enh-1",
-        escalation_job_id="job-enh",
+        escalation_job_id=job,
     )
 
 
@@ -1377,6 +1487,39 @@ async def test_successful_local_enhancement_never_escalates(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+async def test_enhancer_with_escalation_refuses_a_missing_job_id(tmp_path: Path) -> None:
+    """F4: no per-call id may split one job's caps and window entry."""
+
+    controller, store, factory = controller_for(tmp_path)
+    local = LocalEnhancerDouble({REWRITE_STAGE: [rewrite(EQUIVALENT)]})
+    with pytest.raises(ValueError, match="job id that every role shares"):
+        await enhance(controller, local, job=None)
+    assert local.calls == [] and outcomes(store) == [] and factory.calls == []
+    # Without escalation the id stays optional.
+    plain_local = LocalEnhancerDouble(
+        {REWRITE_STAGE: [rewrite(EQUIVALENT)], LEDGER_STAGE: [reply(FOX_ITEMS)]}
+    )
+    assert (await enhance(None, plain_local, job=None)).enhanced_prompt == EQUIVALENT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code", ["overloaded", "setup_required", "model_mismatch", "evidence_write_failed"]
+)
+async def test_enhancer_refusals_never_enter_the_window_or_escalate(
+    tmp_path: Path, code: str
+) -> None:
+    """F5: backpressure, setup and identity failures are not local model failures."""
+
+    controller, store, factory = controller_for(tmp_path)
+    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError(code, "refused")]})
+    result = await enhance(controller, local)
+    assert result.enhanced_prompt is None and result.lineage["reason"] == f"refused_{code}"
+    assert "escalation" not in result.lineage
+    assert outcomes(store) == [] and factory.calls == []
+
+
+@pytest.mark.asyncio
 async def test_enhancement_client_refuses_reference_images(tmp_path: Path) -> None:
     controller, _, factory = controller_for(tmp_path, message())
     adapter = ClaudeEnhancementClient(controller, job_id="job-1", trigger="per_request")
@@ -1447,8 +1590,37 @@ class LocalVerifierDouble:
         ).verify_live(request)
 
 
+REVIEW_DIR = "./runs/claude-provider/escalation-disagreements"
+
+
+def visual_escalation(
+    controller: ClaudeEscalationController,
+    root: Path,
+    store: VisualEvidenceStore,
+    *,
+    settings: VisualVerifierSettings | None = None,
+) -> ClaudeVisualEscalation:
+    """Escalation rooted in the test's own project root, so review records stay there."""
+
+    prompts = root / "prompts" / "vlm"
+    if not prompts.exists():
+        shutil.copytree(ROOT / "prompts" / "vlm", prompts)
+    return ClaudeVisualEscalation(
+        controller,
+        project_root=root,
+        settings=settings or claude_verifier_settings(),
+        evidence_store=store,
+        disagreement_directory=REVIEW_DIR,
+    )
+
+
 def pipeline(
-    controller: ClaudeEscalationController, local: LocalVerifierDouble, store: VisualEvidenceStore
+    controller: ClaudeEscalationController,
+    local: LocalVerifierDouble,
+    store: VisualEvidenceStore,
+    root: Path,
+    *,
+    job: str = "job-v",
 ) -> PipelineVisualVerifier:
     return PipelineVisualVerifier(
         context=None,  # type: ignore[arg-type]
@@ -1456,14 +1628,18 @@ def pipeline(
         authority=None,  # type: ignore[arg-type]
         verifier=local,  # type: ignore[arg-type]
         transport=SimpleNamespace(evidence_store=store, close=lambda: None),  # type: ignore[arg-type]
-        escalation=ClaudeVisualEscalation(
-            controller,
-            project_root=ROOT,
-            settings=claude_verifier_settings(),
-            evidence_store=store,
-        ),
-        escalation_job_id="job-v",
+        escalation=visual_escalation(controller, root, store),
+        escalation_job_id=job,
     )
+
+
+def review_records(root: Path) -> list[dict[str, Any]]:
+    directory = root / REVIEW_DIR
+    if not directory.exists():
+        return []
+    return [
+        json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("*.json"))
+    ]
 
 
 @pytest.mark.asyncio
@@ -1478,7 +1654,9 @@ async def test_verification_escalation_is_labelled_and_keeps_evidence_apart(
         if local_kind == "error"
         else unverifiable_output()
     )
-    report = await pipeline(controller, local, evidence)._verify(verification_request(), None)
+    report = await pipeline(controller, local, evidence, tmp_path)._verify(
+        verification_request(), None
+    )
     provenance = report.provenance
     assert provenance.verifier_provider_id == "claude-api"
     assert provenance.verifier_model_id == "claude-haiku-5-5"
@@ -1486,21 +1664,39 @@ async def test_verification_escalation_is_labelled_and_keeps_evidence_apart(
     assert label is not None and label.trigger == "per_request"
     assert label.local_outcome == local_kind
     assert label.local_evidence_request_id == "verify-1"
+    claude_id = "claude-escalation." + digest("verify-1")[:40]
+    assert label.claude_evidence_request_id == claude_id
     assert label.local_error_code == (
         "visual_verifier_unavailable" if local_kind == "error" else None
     )
-    claude_id = "claude-escalation." + digest("verify-1")[:40]
+    if local_kind == "error":
+        # No local verdict to merge: the report is Claude's alone.
+        assert label.local_provenance is None and label.claude_filled == ()
+    else:
+        # Decision 242: Claude filled only the check the local verifier left unverifiable.
+        assert label.local_provenance is not None
+        assert label.local_provenance.verifier_provider_id == "qwen"
+        assert [(ref.kind, ref.check_id) for ref in label.claude_filled] == [
+            ("requirement", "requirement-1")
+        ]
+        assert label.disagreements == ()
+        statuses = {check.requirement_id: check.status.value for check in report.payload.checks}
+        assert statuses == {"requirement-1": "satisfied", "requirement-2": "not_applicable"}
+        assert "Requirement requirement-1 could not be verified." not in (
+            report.payload.uncertainties
+        )
     assert evidence.for_request(claude_id) is not None
     assert evidence.for_request("verify-1") is None  # The local double registers nothing.
     assert outcomes(store) == [("job-v", "verification", 1)]
     assert store.escalation_counts("job-v")["successful_24h"] == 1
+    assert review_records(tmp_path) == []  # Agreement writes no review record.
 
 
 @pytest.mark.asyncio
 async def test_usable_local_verdict_never_escalates(tmp_path: Path) -> None:
     controller, store, factory = controller_for(tmp_path)
     report = await pipeline(
-        controller, LocalVerifierDouble(valid_output()), VisualEvidenceStore()
+        controller, LocalVerifierDouble(valid_output()), VisualEvidenceStore(), tmp_path
     )._verify(verification_request(), None)
     assert report.provenance.verifier_provider_id == "qwen" and report.provenance.escalation is None
     assert factory.calls == [] and outcomes(store) == [("job-v", "verification", 0)]
@@ -1511,7 +1707,7 @@ async def test_preflight_errors_never_escalate_or_enter_the_window(tmp_path: Pat
     controller, store, factory = controller_for(tmp_path)
     local = LocalVerifierDouble(VisualVerifierError("visual_image_invalid", "bad input"))
     with pytest.raises(VisualVerifierError, match="bad input"):
-        await pipeline(controller, local, VisualEvidenceStore())._verify(
+        await pipeline(controller, local, VisualEvidenceStore(), tmp_path)._verify(
             verification_request(), None
         )
     assert factory.calls == [] and outcomes(store) == []
@@ -1525,7 +1721,7 @@ async def test_failed_claude_verification_keeps_the_local_result(tmp_path: Path)
     controller, store, _ = controller_for(tmp_path, status)
     local = LocalVerifierDouble(VisualVerifierError("visual_verifier_timeout", "late"))
     with pytest.raises(VisualVerifierError) as raised:
-        await pipeline(controller, local, VisualEvidenceStore())._verify(
+        await pipeline(controller, local, VisualEvidenceStore(), tmp_path)._verify(
             verification_request(), None
         )
     assert raised.value.code == "visual_verifier_timeout"
@@ -1538,7 +1734,7 @@ async def test_schema_valid_but_incomplete_claude_verdict_is_refused(tmp_path: P
     incomplete["preservation_checks"] = []
     controller, store, _ = controller_for(tmp_path, message(json.dumps(incomplete)))
     report = await pipeline(
-        controller, LocalVerifierDouble(unverifiable_output()), VisualEvidenceStore()
+        controller, LocalVerifierDouble(unverifiable_output()), VisualEvidenceStore(), tmp_path
     )._verify(verification_request(), None)
     # The same frozen-registry validation refused Claude's reply; the local verdict stands.
     assert report.provenance.verifier_provider_id == "qwen"
@@ -1551,11 +1747,11 @@ async def test_verification_window_routes_to_claude_first(tmp_path: Path) -> Non
     controller, store, _ = controller_for(tmp_path, message(json.dumps(valid_output())))
     record_window(store, failed=5)
     local = LocalVerifierDouble(valid_output())
-    report = await pipeline(controller, local, VisualEvidenceStore())._verify(
+    report = await pipeline(controller, local, VisualEvidenceStore(), tmp_path)._verify(
         verification_request(), None
     )
     label = report.provenance.escalation
-    assert label is not None and local.calls == 0
+    assert label is not None and local.calls == 0 and label.local_provenance is None
     assert (label.trigger, label.local_outcome, label.local_evidence_request_id) == (
         "failure_rate_window",
         "not_run",
@@ -1572,30 +1768,15 @@ def test_verification_wiring_refusals(tmp_path: Path) -> None:
             authority=None,  # type: ignore[arg-type]
             verifier=None,  # type: ignore[arg-type]
             transport=None,  # type: ignore[arg-type]
-            escalation=ClaudeVisualEscalation(
-                controller,
-                project_root=ROOT,
-                settings=claude_verifier_settings(),
-                evidence_store=VisualEvidenceStore(),
-            ),
+            escalation=visual_escalation(controller, tmp_path, VisualEvidenceStore()),
         )
     with pytest.raises(ValueError, match="identity mismatch"):
-        ClaudeVisualEscalation(
-            controller,
-            project_root=ROOT,
-            settings=qwen_settings(),
-            evidence_store=VisualEvidenceStore(),
-        )
+        visual_escalation(controller, tmp_path, VisualEvidenceStore(), settings=qwen_settings())
     planner_only, _, _ = controller_for(
         tmp_path / "planner-only", configured=escalation_settings(roles=("planner",))
     )
     with pytest.raises(ValueError, match="not enabled"):
-        ClaudeVisualEscalation(
-            planner_only,
-            project_root=ROOT,
-            settings=claude_verifier_settings(),
-            evidence_store=VisualEvidenceStore(),
-        )
+        visual_escalation(planner_only, tmp_path, VisualEvidenceStore())
 
 
 def test_verification_factory_composes_only_with_the_role(tmp_path: Path) -> None:
@@ -1625,35 +1806,120 @@ def test_local_failure_classification_is_an_allowlist() -> None:
     assert local_verification_failed(None, None) is None
 
 
+def provenance_of(provider: str, model: str, **updates: Any) -> VerificationProvenance:
+    values: dict[str, Any] = {
+        "independence_scope": "model",
+        "verifier_provider_id": provider,
+        "verifier_model_id": model,
+        "planner_provider_id": "qwen",
+        "planner_model_id": "planner",
+        "evidence_source": "live_service",
+        "prompt_revision": "V06",
+        "prompt_sha256": "a" * 64,
+        "source_sha256": "b" * 64,
+        "candidate_sha256": "c" * 64,
+    }
+    if provider == "claude-api":
+        values["verifier_runtime_revision"] = CLAUDE_RUNTIME_REVISION
+    return VerificationProvenance.model_validate(values | updates)
+
+
 def test_escalation_label_contract() -> None:
+    claude_id = {"claude_evidence_request_id": "claude-escalation.x"}
     with pytest.raises(ValidationError):
-        VerificationEscalation(trigger="per_request", local_outcome="not_run")
+        VerificationEscalation(trigger="per_request", local_outcome="not_run", **claude_id)
     with pytest.raises(ValidationError):
         VerificationEscalation(
             trigger="failure_rate_window",
             local_outcome="error",
             local_error_code="x",
             local_evidence_request_id="r",
+            **claude_id,
         )
     with pytest.raises(ValidationError):
         VerificationEscalation(
-            trigger="per_request", local_outcome="unverifiable", local_error_code="x"
+            trigger="per_request", local_outcome="unverifiable", local_error_code="x", **claude_id
         )
-    label = VerificationEscalation(trigger="failure_rate_window", local_outcome="not_run")
+    with pytest.raises(ValidationError, match="separate request ids"):
+        VerificationEscalation(
+            trigger="per_request",
+            local_outcome="error",
+            local_error_code="x",
+            local_evidence_request_id="claude-escalation.x",
+            **claude_id,
+        )
+    label = VerificationEscalation(
+        trigger="failure_rate_window", local_outcome="not_run", **claude_id
+    )
     with pytest.raises(ValidationError, match="only live Claude"):
-        VerificationProvenance(
-            independence_scope="model",
-            verifier_provider_id="qwen",
-            verifier_model_id="qwen-model",
-            planner_provider_id="qwen",
-            planner_model_id="planner",
-            evidence_source="live_service",
-            prompt_revision="V06",
-            prompt_sha256="a" * 64,
-            source_sha256="b" * 64,
-            candidate_sha256="c" * 64,
-            escalation=label,
+        provenance_of("qwen", "qwen-model", escalation=label)
+
+
+def test_merge_label_contract_and_trust_needs_both_verifiers() -> None:
+    local = provenance_of("qwen", "qwen-model")
+    ref = {"kind": "requirement", "check_id": "requirement-1"}
+    merged = {
+        "trigger": "per_request",
+        "local_outcome": "unverifiable",
+        "local_evidence_request_id": "verify-1",
+        "claude_evidence_request_id": "claude-escalation.x",
+    }
+    # A merged report must keep the local provenance; other outcomes must not.
+    with pytest.raises(ValidationError, match="local verifier provenance"):
+        VerificationEscalation.model_validate(merged)
+    with pytest.raises(ValidationError, match="local verifier provenance"):
+        VerificationEscalation.model_validate(
+            merged | {"local_outcome": "error", "local_error_code": "x", "local_provenance": local}
         )
+    with pytest.raises(ValidationError, match="only a merged report"):
+        VerificationEscalation.model_validate(
+            merged | {"local_outcome": "error", "local_error_code": "x", "claude_filled": [ref]}
+        )
+    with pytest.raises(ValidationError, match="once"):
+        VerificationEscalation.model_validate(
+            merged | {"local_provenance": local, "claude_filled": [ref], "disagreements": [ref]}
+        )
+    with pytest.raises(ValidationError, match="local verifier's own"):
+        VerificationEscalation.model_validate(
+            merged | {"local_provenance": provenance_of("claude-api", "claude-haiku-5-5")}
+        )
+    with pytest.raises(ValidationError, match="one global_structure check"):
+        VerificationEscalation.model_validate(
+            merged
+            | {
+                "local_provenance": local,
+                "claude_filled": [{"kind": "global_structure", "check_id": "x"}],
+            }
+        )
+    label = VerificationEscalation.model_validate(
+        merged | {"local_provenance": local, "claude_filled": [ref]}
+    )
+    report = provenance_of("claude-api", "claude-haiku-5-5", escalation=label)
+    assert report.is_trusted_verifier and report.is_independent_from_planner
+    # Durable evidence round-trips (automatic review re-validates dumped provenance).
+    assert VerificationProvenance.model_validate(report.model_dump(mode="json")) == report
+    # Both verifiers bind the same source, candidate, planner and trust scope.
+    for field, value in (
+        ("source_sha256", "d" * 64),
+        ("candidate_sha256", "d" * 64),
+        ("planner_model_id", "other-planner"),
+        ("independence_scope", "provider"),
+    ):
+        mismatched = VerificationEscalation.model_validate(
+            merged | {"local_provenance": provenance_of("qwen", "qwen-model", **{field: value})}
+        )
+        with pytest.raises(ValidationError, match="same inputs"):
+            provenance_of("claude-api", "claude-haiku-5-5", escalation=mismatched)
+    # The merged report holds local verdicts, so an untrusted local verifier (same model
+    # as the planner under scope "model") makes the merged report untrusted too.
+    same_model = provenance_of("qwen", "planner")
+    assert not same_model.is_trusted_verifier
+    untrusted = provenance_of(
+        "claude-api",
+        "claude-haiku-5-5",
+        escalation=VerificationEscalation.model_validate(merged | {"local_provenance": same_model}),
+    )
+    assert not untrusted.is_trusted_verifier and not untrusted.is_independent_from_planner
 
 
 def test_call_ids_are_content_free_and_distinct() -> None:
@@ -1661,3 +1927,526 @@ def test_call_ids_are_content_free_and_distinct() -> None:
     assert first.startswith("claude-escalation-planner:") and "job-1" not in first
     assert first != escalation_call_id("claude-escalation-planner", "job-1", "failure_rate_window")
     assert first != escalation_call_id("claude-escalation-planner", "job-2", "per_request")
+
+
+# Decision 242 (R-240): per-check merge of the local and the Claude verification.
+
+REQUIREMENT_RANK = {"satisfied": 0, "unverifiable": 1, "violated": 2}
+PRESERVATION_RANK = {"passed": 0, "unverifiable": 1, "failed": 2}
+STRUCTURE_RANK = {"unchanged": 0, "unverified": 1, "changed": 2}
+MERGE_REQUIREMENTS = (
+    FrozenRequirement(requirement_id="r1", mandatory=True),
+    FrozenRequirement(requirement_id="r2", mandatory=True),
+    FrozenRequirement(requirement_id="r3", mandatory=False),
+    FrozenRequirement(requirement_id="r4", mandatory=True, applicable=False),
+)
+MERGE_PRESERVATIONS = (
+    FrozenPreservationGoal(preservation_id="p1", mandatory=True),
+    FrozenPreservationGoal(preservation_id="p2", mandatory=False),
+)
+MERGE_CONTEXT = VerificationValidationContext(
+    requirements=MERGE_REQUIREMENTS, preservation_goals=MERGE_PRESERVATIONS
+)
+
+
+def structure_of(verdict: str | None) -> dict[str, Any] | None:
+    if verdict is None:
+        return None
+    return {
+        "schema_version": "global-structure-v1",
+        "source_inventory_complete": True,
+        "candidate_inventory_complete": True,
+        "objects": [
+            {"object_id": "o1", "description": "a person", "source_count": 1, "candidate_count": 1}
+        ],
+        "protected_identity": "passed",
+        "layout": {"unchanged": "passed", "changed": "failed", "unverified": "unverifiable"}[
+            verdict
+        ],
+        "inventory_evidence": f"{verdict} inventory",
+        "identity_evidence": f"{verdict} identity",
+        "layout_evidence": f"{verdict} layout",
+    }
+
+
+def merge_payload(
+    who: str,
+    requirements: tuple[str, ...],
+    preservations: tuple[str, ...],
+    structure: str | None,
+    *,
+    issue: str | None = None,
+) -> VerificationPayload:
+    """A payload as the observation verifier writes it (its own uncertainty sentences)."""
+
+    checks = [
+        {"requirement_id": f"r{index}", "status": status, "evidence": f"{who} r{index} {status}"}
+        for index, status in enumerate(requirements, start=1)
+    ]
+    checks.append({"requirement_id": "r4", "status": "not_applicable", "evidence": "n/a"})
+    preservation_checks = [
+        {"preservation_id": f"p{index}", "status": status, "evidence": f"{who} p{index} {status}"}
+        for index, status in enumerate(preservations, start=1)
+    ]
+    uncertainties = [
+        f"Requirement r{index} could not be verified."
+        for index, status in enumerate(requirements, start=1)
+        if status == "unverifiable"
+    ] + [
+        f"Preservation p{index} could not be verified."
+        for index, status in enumerate(preservations, start=1)
+        if status == "unverifiable"
+    ]
+    raw: dict[str, Any] = {
+        "schema_version": "0.5",
+        "stage": "verify",
+        "checks": checks,
+        "preservation_checks": preservation_checks,
+        "new_issues": []
+        if issue is None
+        else [{"description": f"{who} issue", "affected_requirement_ids": [], "severity": issue}],
+        "uncertainties": uncertainties,
+        "recommendation": "accept",
+    }
+    if structure is not None:
+        raw["structural_comparison"] = structure_of(structure)
+    return VerificationPayload.validate_payload(raw, context=MERGE_CONTEXT)
+
+
+def expected_merge(local: str, claude: str, rank: dict[str, int]) -> tuple[str, bool, bool]:
+    """The stated rule, written independently: (merged, Claude filled, disagreement)."""
+
+    if rank[local] == 1:
+        return claude, rank[claude] != 1, False
+    merged = local if rank[local] >= rank[claude] else claude
+    return merged, False, {rank[local], rank[claude]} == {0, 2}
+
+
+_TECHNICAL: list[Any] = []
+
+
+def gate_technical() -> Any:
+    from tests.unit.test_result_gate import technical_report
+
+    if not _TECHNICAL:
+        _TECHNICAL.append(technical_report())
+    return _TECHNICAL[0]
+
+
+def merged_report(local: VerificationPayload, claude: VerificationPayload) -> Any:
+    technical = gate_technical()
+    digests = {
+        "source_sha256": technical.source_sha256,
+        "candidate_sha256": technical.candidate_sha256,
+    }
+    merge = merge_verification_payloads(local, claude, context=MERGE_CONTEXT)
+    label = VerificationEscalation(
+        trigger="per_request",
+        local_outcome="unverifiable",
+        local_evidence_request_id="verify-1",
+        claude_evidence_request_id="claude-escalation.x",
+        local_provenance=provenance_of("qwen", "qwen-model", **digests),
+        claude_filled=merge.claude_filled,
+        disagreements=tuple(item.check for item in merge.disagreements),
+    )
+    provenance = provenance_of("claude-api", "claude-haiku-5-5", escalation=label, **digests)
+    return merge, VerificationReport(payload=merge.payload, provenance=provenance)
+
+
+STATUS = st.sampled_from(sorted(REQUIREMENT_RANK))
+PRESERVATION = st.sampled_from(sorted(PRESERVATION_RANK))
+STRUCTURE = st.one_of(st.none(), st.sampled_from(sorted(STRUCTURE_RANK)))
+
+
+@given(
+    local_req=st.tuples(STATUS, STATUS, STATUS),
+    claude_req=st.tuples(STATUS, STATUS, STATUS),
+    local_pres=st.tuples(PRESERVATION, PRESERVATION),
+    claude_pres=st.tuples(PRESERVATION, PRESERVATION),
+    local_structure=STRUCTURE,
+    claude_structure=STRUCTURE,
+)
+def test_merge_never_passes_a_failed_or_unjudged_check(
+    local_req: tuple[str, ...],
+    claude_req: tuple[str, ...],
+    local_pres: tuple[str, ...],
+    claude_pres: tuple[str, ...],
+    local_structure: str | None,
+    claude_structure: str | None,
+) -> None:
+    """Property over every local x Claude verdict combination, through the result gate."""
+
+    local = merge_payload("local", local_req, local_pres, local_structure)
+    claude = merge_payload("claude", claude_req, claude_pres, claude_structure)
+    merge, report = merged_report(local, claude)
+    filled = {(ref.kind, ref.check_id) for ref in merge.claude_filled}
+    conflicts = {(item.check.kind, item.check.check_id) for item in merge.disagreements}
+    merged = {check.requirement_id: check.status.value for check in merge.payload.checks}
+    assert merged["r4"] == "not_applicable"
+    any_failed = False
+    for index, (left, right) in enumerate(zip(local_req, claude_req, strict=True), start=1):
+        status, fill, conflict = expected_merge(left, right, REQUIREMENT_RANK)
+        assert merged[f"r{index}"] == status
+        assert (("requirement", f"r{index}") in filled) == fill
+        assert (("requirement", f"r{index}") in conflicts) == conflict
+        # The invariant itself: a failure by either verifier never passes, and a pass
+        # needs Claude's own pass with no local failure.
+        if "violated" in (left, right):
+            assert status == "violated"
+            any_failed = True
+        if status == "satisfied":
+            assert right == "satisfied" and left != "violated"
+    kept = {
+        check.preservation_id: check.status.value for check in merge.payload.preservation_checks
+    }
+    for index, (left, right) in enumerate(zip(local_pres, claude_pres, strict=True), start=1):
+        status, fill, conflict = expected_merge(left, right, PRESERVATION_RANK)
+        assert kept[f"p{index}"] == status
+        assert (("preservation", f"p{index}") in filled) == fill
+        assert (("preservation", f"p{index}") in conflicts) == conflict
+        if "failed" in (left, right):
+            assert status == "failed"
+            any_failed = True
+    if local_structure is None and claude_structure is None:
+        assert merge.payload.structural_comparison is None
+    else:
+        left_verdict = local_structure or "unverified"
+        right_verdict = claude_structure or "unverified"
+        verdict, fill, conflict = expected_merge(left_verdict, right_verdict, STRUCTURE_RANK)
+        chosen = merge.payload.structural_comparison
+        # An absent comparison is unverified; a present one names its verdict.
+        assert ("unverified" if chosen is None else chosen.inventory_evidence.split()[0]) == (
+            verdict
+        )
+        assert (("global_structure", "global_structure") in filled) == fill
+        assert (("global_structure", "global_structure") in conflicts) == conflict
+        if "changed" in (left_verdict, right_verdict):
+            any_failed = True
+    # Uncertainty sentences of checks Claude resolved are gone; every other one stays.
+    resolved = {
+        f"{'Requirement' if kind == 'requirement' else 'Preservation'} {check_id} "
+        "could not be verified."
+        for kind, check_id in filled
+        if kind != "global_structure"
+    }
+    assert set(merge.payload.uncertainties) == (set(local.uncertainties) - resolved) | set(
+        claude.uncertainties
+    )
+    decision = apply_result_gate(
+        ResultGateInput(
+            execution_status=CandidateExecutionStatus.READY,
+            requirements=MERGE_REQUIREMENTS,
+            preservation_goals=MERGE_PRESERVATIONS,
+            preservation_mode="semantic",
+            require_global_structure=local_structure is not None or claude_structure is not None,
+            technical_report=gate_technical(),
+            visual_report=report,
+        )
+    )
+    if any_failed or conflicts:
+        # A disagreement (or any failure) never passes acceptance.
+        assert decision.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
+
+
+def test_merge_can_pass_only_when_claude_confirms_every_local_gap() -> None:
+    local = merge_payload(
+        "local", ("unverifiable", "satisfied", "satisfied"), ("passed", "passed"), None
+    )
+    claude = merge_payload("claude", ("satisfied",) * 3, ("passed", "passed"), None)
+    merge, report = merged_report(local, claude)
+    assert [(ref.kind, ref.check_id) for ref in merge.claude_filled] == [("requirement", "r1")]
+    assert merge.payload.uncertainties == ()
+    decision = apply_result_gate(
+        ResultGateInput(
+            execution_status=CandidateExecutionStatus.READY,
+            requirements=MERGE_REQUIREMENTS,
+            preservation_goals=MERGE_PRESERVATIONS,
+            preservation_mode="semantic",
+            technical_report=gate_technical(),
+            visual_report=report,
+        )
+    )
+    assert decision.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    # Issues and free-text uncertainties of either verifier are kept.
+    with_issue = merge_payload(
+        "local",
+        ("unverifiable", "satisfied", "satisfied"),
+        ("passed", "passed"),
+        None,
+        issue="blocking",
+    )
+    merge, _ = merged_report(with_issue, claude)
+    assert [issue.description for issue in merge.payload.new_issues] == ["local issue"]
+
+
+def test_merge_refuses_reports_of_another_registry() -> None:
+    local = merge_payload("local", ("satisfied",) * 3, ("passed", "passed"), None)
+    other = VerificationValidationContext(
+        requirements=MERGE_REQUIREMENTS[:3], preservation_goals=MERGE_PRESERVATIONS
+    )
+    with pytest.raises(VerificationMergeError):
+        merge_verification_payloads(local, local, context=other)
+
+
+def disagreement_output(requirement: str, preservation: str) -> dict[str, Any]:
+    output = valid_output()
+    output["checks"][0]["status"] = requirement  # type: ignore[index]
+    output["checks"][0]["evidence"] = f"The emblem check is {requirement}."  # type: ignore[index]
+    output["preservation_checks"][0]["status"] = preservation  # type: ignore[index]
+    output["recommendation"] = "review"
+    return output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "local_status,claude_status",
+    [("violated", "satisfied"), ("satisfied", "violated")],
+)
+async def test_disagreement_never_passes_and_writes_a_review_record(
+    tmp_path: Path, local_status: str, claude_status: str
+) -> None:
+    claude_output = disagreement_output(claude_status, "passed")
+    controller, store, _ = controller_for(tmp_path, message(json.dumps(claude_output)))
+    # The unverifiable preservation check is what triggers the escalation.
+    local = LocalVerifierDouble(disagreement_output(local_status, "unverifiable"))
+    request = verification_request()
+    report = await pipeline(controller, local, VisualEvidenceStore(), tmp_path)._verify(
+        request, None
+    )
+    statuses = {check.requirement_id: check.status.value for check in report.payload.checks}
+    assert statuses["requirement-1"] == "violated"  # The stricter verdict wins.
+    assert report.payload.preservation_checks[0].status.value == "passed"  # Filled.
+    label = report.provenance.escalation
+    assert label is not None
+    assert [(ref.kind, ref.check_id) for ref in label.disagreements] == [
+        ("requirement", "requirement-1")
+    ]
+    assert [(ref.kind, ref.check_id) for ref in label.claude_filled] == [
+        ("preservation", "preserve-1")
+    ]
+    (record,) = review_records(tmp_path)
+    assert set(record) == {
+        "schema_version",
+        "job_id",
+        "trigger",
+        "source_sha256",
+        "candidate_sha256",
+        "check",
+        "merged_status",
+        "local",
+        "claude",
+    }
+    assert record["schema_version"] == "claude-verification-disagreement-v1"
+    assert (record["job_id"], record["trigger"]) == ("job-v", "per_request")
+    assert record["candidate_sha256"] == request.candidate.descriptor.sha256
+    assert record["source_sha256"] == request.source.descriptor.sha256
+    assert record["check"] == {"kind": "requirement", "check_id": "requirement-1"}
+    assert record["merged_status"] == "violated"
+    assert record["local"] == {
+        "verifier_provider_id": "qwen",
+        "verifier_model_id": "qwen-model",
+        "evidence_request_id": "verify-1",
+        "status": local_status,
+        "reason": f"The emblem check is {local_status}.",
+    }
+    assert record["claude"] == {
+        "verifier_provider_id": "claude-api",
+        "verifier_model_id": "claude-haiku-5-5",
+        "evidence_request_id": "claude-escalation." + digest("verify-1")[:40],
+        "status": claude_status,
+        "reason": f"The emblem check is {claude_status}.",
+    }
+    # Content-free: no image bytes and no secret, only verdicts and reasons.
+    raw = next((tmp_path / REVIEW_DIR).glob("*.json")).read_bytes()
+    assert request.candidate.data not in raw and len(raw) < 4_096
+    assert store.escalation_counts("job-v")["successful_24h"] == 1
+
+
+def binding() -> Any:
+    return DisagreementBinding(
+        job_id="job-v",
+        trigger="per_request",
+        source_sha256="b" * 64,
+        candidate_sha256="c" * 64,
+        local_evidence_request_id="verify-1",
+        claude_evidence_request_id="claude-escalation.x",
+        local_verifier=("qwen", "qwen-model"),
+        claude_verifier=("claude-api", "claude-haiku-5-5"),
+    )
+
+
+def test_review_records_replay_and_refuse_a_conflict(tmp_path: Path) -> None:
+    local = merge_payload("local", ("violated",) * 3, ("passed", "passed"), None)
+    claude = merge_payload("claude", ("satisfied",) * 3, ("passed", "passed"), None)
+    merge = merge_verification_payloads(local, claude, context=MERGE_CONTEXT)
+    root = paths(tmp_path)
+    first = write_disagreement_records(root, REVIEW_DIR, binding(), merge.disagreements)
+    assert len(first) == 3 and all(path.is_relative_to(tmp_path / "runs") for path in first)
+    before = [path.read_bytes() for path in first]
+    # A replay of the same merge rewrites nothing.
+    assert write_disagreement_records(root, REVIEW_DIR, binding(), merge.disagreements) == first
+    assert [path.read_bytes() for path in first] == before
+    first[0].write_bytes(b"{}")
+    with pytest.raises(ValueError, match="different disagreement record"):
+        write_disagreement_records(root, REVIEW_DIR, binding(), merge.disagreements)
+    # Paths outside runs/ refuse even if a caller bypasses the settings validation.
+    for outside in ("../outside", "data/review"):
+        with pytest.raises(ProjectPathError):
+            write_disagreement_records(root, outside, binding(), merge.disagreements)
+
+
+@pytest.mark.asyncio
+async def test_unrecorded_or_misbound_merge_keeps_the_local_result(tmp_path: Path) -> None:
+    claude_output = disagreement_output("satisfied", "passed")
+    controller, store, _ = controller_for(
+        tmp_path, message(json.dumps(claude_output)), message(json.dumps(claude_output))
+    )
+    # 1. The review record cannot be written (a conflicting file holds its name).
+    claude_id = "claude-escalation." + digest("verify-1")[:40]
+    name = digest(json.dumps(["job-v", claude_id, "requirement", "requirement-1"]))
+    target = tmp_path / REVIEW_DIR / f"disagreement-{name}.json"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"{}")
+    local = LocalVerifierDouble(disagreement_output("violated", "unverifiable"))
+    report = await pipeline(controller, local, VisualEvidenceStore(), tmp_path)._verify(
+        verification_request(), None
+    )
+    assert report.provenance.verifier_provider_id == "qwen"
+    assert report.provenance.escalation is None
+    assert report.payload.checks[0].status.value == "violated"
+    # 2. The local report judged other candidate bytes: nothing is merged.
+
+    class OtherCandidate(LocalVerifierDouble):
+        async def verify_live(self, request: Any, **kwargs: Any) -> Any:
+            other = request.model_copy(
+                update={"candidate": image_payload("candidate-image", ImageRole.CANDIDATE, "green")}
+            )
+            return await super().verify_live(other, **kwargs)
+
+    misbound = OtherCandidate(disagreement_output("satisfied", "unverifiable"))
+    report = await pipeline(
+        controller, misbound, VisualEvidenceStore(), tmp_path, job="job-w"
+    )._verify(verification_request(), None)
+    assert report.provenance.verifier_provider_id == "qwen"
+    assert report.provenance.escalation is None
+    assert len(review_records(tmp_path)) == 1  # Only the pre-existing conflicting file.
+    assert store.escalation_counts()["successful_24h"] == 2  # Claude's calls stay charged.
+
+
+class VerifySpy:
+    """Counts every Claude verification attempt the pipeline makes, by trigger."""
+
+    def __init__(self, escalation: ClaudeVisualEscalation) -> None:
+        self.triggers: list[str] = []
+        original = escalation.verify
+
+        async def spy(*args: Any, **kwargs: Any) -> Any:
+            self.triggers.append(kwargs["trigger"])
+            return await original(*args, **kwargs)
+
+        escalation.verify = spy  # type: ignore[method-assign]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["before_reservation", "after_dispatch"])
+async def test_window_routed_job_never_adds_a_per_request_call(
+    tmp_path: Path, failure: str
+) -> None:
+    """F3: whichever way the window-routed Claude call fails, local runs and nothing else."""
+
+    controller, store, factory = controller_for(
+        tmp_path,
+        anthropic.APIConnectionError(request=REQUEST),
+        anthropic.APIConnectionError(request=REQUEST),
+    )
+    record_window(store, failed=5)
+    local = LocalVerifierDouble(unverifiable_output())
+    verifier = pipeline(controller, local, VisualEvidenceStore(), tmp_path)
+    assert verifier._escalation is not None
+    spy = VerifySpy(verifier._escalation)
+    deadline = time.monotonic() - 1.0 if failure == "before_reservation" else None
+    report = await verifier._verify(verification_request(), deadline)
+    assert spy.triggers == ["failure_rate_window"]
+    assert report.provenance.verifier_provider_id == "qwen" and local.calls == 1
+    sent = 0 if failure == "before_reservation" else 1
+    assert len(factory.client.calls) == sent
+    assert store.escalation_counts("job-v")["no_response_24h"] == sent
+    # The window owns a routed job: no local outcome is recorded for it.
+    assert [job for job, _, _ in outcomes(store)].count("job-v") == 0
+    # A second verification call of the same routed job is still not per-request.
+    await verifier._verify(
+        verification_request().model_copy(update={"request_id": "verify-1.second"}), deadline
+    )
+    assert "per_request" not in spy.triggers
+
+
+@pytest.mark.asyncio
+async def test_one_job_id_spans_every_role(tmp_path: Path) -> None:
+    """F4: planner, enhancer and verification share one job: one cap, one window entry."""
+
+    controller, store, factory = controller_for(
+        tmp_path,
+        message(valid_payload()),
+        message(rewrite(EQUIVALENT)),
+        message(reply(FOX_ITEMS)),
+        message(json.dumps(valid_output())),
+    )
+    job = "job-shared"
+    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    planned = await planner_service(controller, qwen).plan(plain(job=job))
+    assert planned.fallback_used
+    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError("service_unavailable", "down")]})
+    enhanced = await enhance(controller, local, job=job)
+    assert enhanced.enhanced_prompt == EQUIVALENT
+    report = await pipeline(
+        controller,
+        LocalVerifierDouble(unverifiable_output()),
+        VisualEvidenceStore(),
+        tmp_path,
+        job=job,
+    )._verify(verification_request(), None)
+    # The per-job cap (3) is spent by the planner (1) and the enhancer (2): verification
+    # is refused before dispatch and its local result stands.
+    assert report.provenance.verifier_provider_id == "qwen"
+    assert len(factory.client.calls) == 3
+    assert store.escalation_counts(job)["successful_24h"] == 3
+    rows = outcomes(store)
+    assert {row[0] for row in rows} == {job}
+    assert sorted(row[1] for row in rows) == ["planner", "prompt_enhancement", "verification"]
+
+
+@pytest.mark.asyncio
+async def test_generation_planning_passes_the_job_id(tmp_path: Path) -> None:
+    from image_correction.generation_planning import plan_generation_prompt
+    from image_correction.generation_retrieval import plan_caller_enhanced_keywords
+
+    controller, store, _ = controller_for(
+        tmp_path, message(valid_payload()), message(valid_payload())
+    )
+    raw = "A red fox with exactly two tails and no hat."
+    service = planner_service(controller, ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"]))
+    with pytest.raises(ValueError, match="job id"):
+        await plan_generation_prompt(
+            service, request_id="gen-1", original_prompt=raw, allow_cloud=True
+        )
+    ledger = await plan_generation_prompt(
+        service,
+        request_id="gen-1",
+        original_prompt=raw,
+        allow_cloud=True,
+        escalation_job_id="job-gen",
+    )
+    assert ledger.planner_attempts[-1].escalation_trigger == "per_request"
+    service = planner_service(controller, ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"]))
+    plan = await plan_caller_enhanced_keywords(
+        service,
+        request_id="gen-1",
+        caller_enhanced_prompt=raw,
+        allow_cloud=True,
+        budget_calls=1,
+        escalation_job_id="job-gen",
+    )
+    assert plan.calls == 1
+    # Both calls counted against the generation job, never the suffixed planner id.
+    assert {row[0] for row in outcomes(store)} == {"job-gen"}
+    assert store.escalation_counts("job-gen")["successful_24h"] == 2

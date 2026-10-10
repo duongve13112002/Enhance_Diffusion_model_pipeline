@@ -177,11 +177,14 @@ async def plan_caller_enhanced_keywords(
     caller_enhanced_prompt: str,
     allow_cloud: bool,
     budget_calls: int,
+    escalation_job_id: str | None = None,
 ) -> EnhancedKeywordPlan:
     """Plan a caller-supplied enhanced prompt within ``budget_calls`` planner invocations.
 
     A busy or failing provider is retried while the budget lasts; a ledger that is not
     bound to the prompt or is not trusted yields no keyword (optional extras never cap).
+    ``escalation_job_id`` is the generation job's id, not the suffixed planner request
+    id, so Claude escalation counts this call within the same job (decision 236).
     """
 
     if type(budget_calls) is not int or budget_calls < 0:
@@ -200,6 +203,7 @@ async def plan_caller_enhanced_keywords(
                 request_id=enhanced_id,
                 original_prompt=caller_enhanced_prompt,
                 allow_cloud=allow_cloud,
+                escalation_job_id=escalation_job_id,
             )
         except (PlannerBusyError, PlannerProviderError):
             continue

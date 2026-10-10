@@ -52,7 +52,9 @@ is in the digest whenever declared, so dev and linux-h200 are recomputed from th
 settings (attribution: integration merge).
 R3-CLAUDE-ESCALATION (decision 236) adds the required, disabled ``claude.escalation`` block;
 only dev and linux-h200 carry a ``claude`` block, so only those two pins change (old/new:
-tasks/R3_CLAUDE_ESCALATION_TASK.md).
+tasks/R3_CLAUDE_ESCALATION_TASK.md). Its attempt 2 (decisions 241, 242) sets the daily share
+to 10 and adds ``claude.escalation.disagreement_directory`` in the same two profiles; those
+two pins change again (old/new: the same task file, a2).
 """
 
 from __future__ import annotations
@@ -69,8 +71,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "fe25204d80eef82360ba7f8748234b33227ddc95822294edbc0c1bf03ce14a9e",
-    "configs/linux-h200.yaml": "99a7bd6d2b40a14dbe9253a009b8ffbe4d66d9da621cebcdcdd2640dee215c78",
+    "configs/dev.yaml": "d10ef3a047c1a2e9d74a80a988fc6d1df2389549f0054f11c39ee0231d23e4c7",
+    "configs/linux-h200.yaml": "9e93f4c4878f7e4b2237c8527bc852b20520bb6b419f90763238fa963ea0527b",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),

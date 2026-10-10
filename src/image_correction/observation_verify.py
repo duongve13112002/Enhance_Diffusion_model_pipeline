@@ -28,6 +28,7 @@ from image_correction.verification_contracts import (
     PreservationStatus,
     StructuralComparison,
     VerificationRecommendation,
+    unverified_check_uncertainty,
 )
 
 OBSERVATION_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V02"] = "OBSERVATION_VERIFY_V02"
@@ -260,7 +261,7 @@ def assemble_verification_payload(
         if status is not RequirementStatus.SATISFIED:
             complete = False
             if status is RequirementStatus.UNVERIFIABLE:
-                uncertainties.append(f"Requirement {requirement_id} could not be verified.")
+                uncertainties.append(unverified_check_uncertainty("requirement", requirement_id))
             elif mandatory:
                 blocking = True
     preservation_checks: list[dict[str, Any]] = []
@@ -277,7 +278,7 @@ def assemble_verification_payload(
         if status is not PreservationStatus.PASSED:
             complete = False
             if status is PreservationStatus.UNVERIFIABLE:
-                uncertainties.append(f"Preservation {preservation_id} could not be verified.")
+                uncertainties.append(unverified_check_uncertainty("preservation", preservation_id))
             elif mandatory:
                 blocking = True
     other = payload[OTHER_KEY]

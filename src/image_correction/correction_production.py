@@ -887,6 +887,8 @@ def _planning_invocation(
     )
     planning = RequirementPlanningInvocation(
         request_id=request.request_id,
+        # The correction job id; the routes' verification escalation uses the same one.
+        escalation_job_id=request.request_id,
         allow_cloud=request.policy.allow_cloud,
         original_prompt=original,
         enhanced_prompt=enhanced,

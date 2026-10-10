@@ -333,18 +333,57 @@ def verification_trust(
     raise ValueError("verification independence scope is invalid")
 
 
+VerificationCheckKind = Literal["requirement", "preservation", "global_structure"]
+# Protocol-bound id of the single structural-comparison check in a merge record.
+GLOBAL_STRUCTURE_CHECK_ID = "global_structure"
+
+
+def unverified_check_uncertainty(
+    kind: Literal["requirement", "preservation"], check_id: str
+) -> str:
+    """The application's own uncertainty sentence for one check left unverifiable."""
+
+    label = "Requirement" if kind == "requirement" else "Preservation"
+    return f"{label} {check_id} could not be verified."
+
+
+class VerificationCheckRef(VerificationModel):
+    """One merged check named by kind and frozen registry id."""
+
+    kind: VerificationCheckKind
+    check_id: RegistryId
+
+    @model_validator(mode="after")
+    def structural_id(self) -> Self:
+        if (self.kind == "global_structure") != (self.check_id == GLOBAL_STRUCTURE_CHECK_ID):
+            raise ValueError("the structural comparison is the one global_structure check")
+        return self
+
+
 class VerificationEscalation(VerificationModel):
-    """Decision 236 label: why a Claude verification replaced the local verifier's.
+    """Decision 236 label on a Claude verification, with the decision 242 merge record.
 
     The local raw evidence stays in the evidence store under ``local_evidence_request_id``
-    (absent when the window routed the job before any local call); the Claude report
-    binds only its own raw evidence, so the two are never merged into one verdict.
+    (absent when the window routed the job before any local call) and Claude's under
+    ``claude_evidence_request_id``. Without a usable local report (``not_run``, ``error``)
+    the report is Claude's alone. With one (``unverifiable``) the report is the per-check
+    merge: ``claude_filled`` lists checks only Claude judged, ``disagreements`` the checks
+    where one verifier passed and the other failed (merged as failed), and
+    ``local_provenance`` keeps the local verifier's identity so trust needs both.
     """
 
     trigger: Literal["per_request", "failure_rate_window"]
     local_outcome: Literal["error", "unverifiable", "not_run"]
     local_error_code: RegistryId | None = None
     local_evidence_request_id: RegistryId | None = None
+    claude_evidence_request_id: RegistryId
+    local_provenance: VerificationProvenance | None = None
+    claude_filled: Annotated[
+        tuple[VerificationCheckRef, ...], Field(max_length=2 * MAX_VERIFICATION_ITEMS + 1)
+    ] = ()
+    disagreements: Annotated[
+        tuple[VerificationCheckRef, ...], Field(max_length=2 * MAX_VERIFICATION_ITEMS + 1)
+    ] = ()
 
     @model_validator(mode="after")
     def validate_local_record(self) -> Self:
@@ -354,6 +393,22 @@ class VerificationEscalation(VerificationModel):
             raise ValueError("a local error code belongs exactly to a local error")
         if (self.local_evidence_request_id is None) != (self.local_outcome == "not_run"):
             raise ValueError("a local attempt names its evidence request")
+        if self.claude_evidence_request_id == self.local_evidence_request_id:
+            raise ValueError("local and Claude evidence keep separate request ids")
+        merged = self.local_outcome == "unverifiable"
+        if (self.local_provenance is not None) != merged:
+            raise ValueError("exactly a merged report keeps the local verifier provenance")
+        if not merged and (self.claude_filled or self.disagreements):
+            raise ValueError("only a merged report records filled or disagreeing checks")
+        refs = [*self.claude_filled, *self.disagreements]
+        if len(refs) != len(set(refs)):
+            raise ValueError("a merged check is either filled by Claude or disagreeing, once")
+        local = self.local_provenance
+        if local is not None and (
+            local.escalation is not None
+            or provider_lineage_identity(local.verifier_provider_id) == "claude"
+        ):
+            raise ValueError("the merged local provenance must be the local verifier's own")
         return self
 
 
@@ -420,6 +475,15 @@ class VerificationProvenance(VerificationModel):
             or self.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
         ):
             raise ValueError("only live Claude verification can carry an escalation label")
+        local = None if self.escalation is None else self.escalation.local_provenance
+        if local is not None and (
+            local.source_sha256 != self.source_sha256
+            or local.candidate_sha256 != self.candidate_sha256
+            or local.planner_provider_id != self.planner_provider_id
+            or local.planner_model_id != self.planner_model_id
+            or local.independence_scope != self.independence_scope
+        ):
+            raise ValueError("a merged verification binds both verifiers to the same inputs")
         return self
 
     @property
@@ -427,6 +491,10 @@ class VerificationProvenance(VerificationModel):
         """Derive independence from identities; never accept a self-claimed flag."""
 
         if self.evidence_source is VerificationEvidenceSource.LUNA_AGENT_SIMULATION:
+            return False
+        local = None if self.escalation is None else self.escalation.local_provenance
+        # A merged report holds local verdicts too, so both verifiers must qualify.
+        if local is not None and not local.is_independent_from_planner:
             return False
         return self.relation != "same_model" and verification_trust(
             self.relation, self.independence_scope
@@ -437,7 +505,13 @@ class VerificationProvenance(VerificationModel):
         """Apply configured trust without mislabelling same-model evidence as independent."""
         if self.evidence_source is VerificationEvidenceSource.LUNA_AGENT_SIMULATION:
             return False
+        local = None if self.escalation is None else self.escalation.local_provenance
+        if local is not None and not local.is_trusted_verifier:
+            return False
         return verification_trust(self.relation, self.independence_scope)
+
+
+VerificationEscalation.model_rebuild()
 
 
 class VerificationReport(VerificationModel):

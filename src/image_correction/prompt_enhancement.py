@@ -205,6 +205,48 @@ _CLIENT_FAILURE_CODES = frozenset(
         "unexpected_reasoning_output",
     }
 )
+# Decision 236 trigger allowlist (F5): reasons that mean the local model answered
+# nothing usable or something the checks rejected. Only these enter the failure window
+# or escalate; backpressure (refused_overloaded), setup, identity, evidence-write and
+# unknown failures, and an untrusted original ledger record nothing, as in verification.
+_LOCAL_MODEL_FAILURE_REASONS = frozenset(
+    {
+        "timeout",
+        "invalid_output",
+        "refused_deadline_exceeded",
+        "refused_invalid_completion",
+        "refused_truncated_response",
+        "refused_transport_error",
+        "refused_response_too_large",
+        "refused_invalid_json",
+        "refused_invalid_json_structure",
+        "refused_service_unavailable",
+        "refused_unexpected_reasoning_output",
+        "generator_token_budget_overflow",
+        "candidate_image_index_unbound",
+        "candidate_contains_image_index",
+        "candidate_prompt_invalid",
+        "candidate_verification_invalid_json",
+        "candidate_ledger_invalid",
+        "candidate_ledger_untrusted",
+        "candidate_count_or_negation_differs",
+        "candidate_requirements_differ",
+        "candidate_binding_structure_differs",
+        "candidate_script_differs",
+        "count_changed",
+        "negation_added",
+        "requirement_dropped",
+        "requirement_changed",
+        "identity_added",
+        "requirement_kind_not_addable",
+        "binding_changed",
+        "script_changed",
+        "entity_added_in_negation_scope",
+        "entity_added_beside_count",
+        "addition_binding_not_entity",
+        "addition_bound_to_negated_entity",
+    }
+)
 # (shutdown deadline, work deadline) in event-loop time, as the planner provider uses.
 EnhancerClientContext = Callable[[float, float], AbstractAsyncContextManager[Any]]
 
@@ -749,7 +791,8 @@ class PromptEnhancer:
         """Resolve the prompt to generate from; a failure is a recorded plain-prompt fallback.
 
         ``escalation_job_id`` names the job whose Claude escalation budget and failure
-        window this call shares (decision 236); it defaults to ``request_id``.
+        window this call shares with every other role (decision 236). An enhancer with
+        escalation refuses ``None``: a per-call id would split one job's caps and window.
 
         ``references``, ``generator_family`` and ``compose`` belong to the generation
         pipeline and need ``GenerationEnhancementSettings``. ``references`` are the allocated
@@ -760,6 +803,8 @@ class PromptEnhancer:
         """
         mode = self.mode
         generation = self._generation
+        if self._escalation is not None and escalation_job_id is None:
+            raise ValueError("Claude escalation needs the job id that every role shares")
         if generation is None and (references or generator_family is not None or compose):
             raise ValueError("references, generator_family and compose need generation settings")
         supplied_references: tuple[InlineImageAttachment, ...] = ()
@@ -903,7 +948,8 @@ class PromptEnhancer:
         # Decision 236. Lineage top level always describes the attempt whose result is
         # returned (the local one when every attempt failed); ``escalation`` keeps the other.
         escalation = self._escalation
-        job_id = request_id if escalation_job_id is None else escalation_job_id
+        # enhance() refused a missing id when escalation is composed; see its docstring.
+        job_id = escalation_job_id or request_id
         if escalation is not None and sent_references:
             lineage["escalation_unavailable"] = "claude_references_unsupported"
             escalation = None
@@ -923,9 +969,10 @@ class PromptEnhancer:
             lineage["escalation"] = label | {"claude_attempt": _attempt_snapshot(lineage, reason)}
             _restore_attempt(lineage, initial)
         outcome = await self._local(call_kwargs, lineage)
-        if escalation is not None and window is None:
-            await escalation.record_local(job_id, "prompt_enhancement", failed=outcome[0] is None)
-            if outcome[0] is None and escalation.per_request("prompt_enhancement"):
+        model_failure = outcome[0] is None and outcome[1] in _LOCAL_MODEL_FAILURE_REASONS
+        if escalation is not None and window is None and (outcome[0] is not None or model_failure):
+            await escalation.record_local(job_id, "prompt_enhancement", failed=model_failure)
+            if model_failure and escalation.per_request("prompt_enhancement"):
                 local_attempt = _attempt_snapshot(lineage, outcome[1])
                 _restore_attempt(lineage, initial)
                 prompt, reason = await self._escalated(

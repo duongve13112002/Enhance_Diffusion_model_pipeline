@@ -35,7 +35,7 @@
 - **Counting (correction 4):** success (any HTTP 200) counts toward the per-job and per-day caps; a non-200 response counts toward `max_api_errors` only; a call with no response (timeout or connection failure before any status line) counts toward nothing (new state `no_response`). Unknown dispatched outcomes and cancellation after dispatch stay `ambiguous` and count (conservative). In-flight reservations count toward every cap.
 - **API-error stop window (PM decision pending user review):** `max_api_errors` is counted over the same rolling 24 h window; the evaluation ledger keeps its lifetime stop.
 - **Separate budgets in one ledger:** column `purpose` (`evaluation` for every existing row, `escalation` for new ones). The evaluation lifetime caps (decision 189) ignore escalation rows; escalation caps ignore evaluation rows.
-- **Failure-rate window (correction 5):** a job is identified by its request id (planner `request_id`, correction `job_id`, enhancer `escalation_job_id` or `request_id`). A job failed if any enabled role's bounded local attempt failed. When at least `failure_threshold` of the last `window_jobs` completed local jobs failed, the next `cooldown_jobs` new jobs route to Claude; then routing returns to local and the window restarts from outcomes recorded after the trip (no instant re-trip on stale history). Window-routed jobs record no local outcome. Order uses an SQLite sequence, not the clock.
+- **Failure-rate window (correction 5):** a job is identified by one mandatory `escalation_job_id` shared by every role (a2, F4; the a1 per-role request ids are superseded). A job failed if any enabled role's bounded local attempt failed. When at least `failure_threshold` of the last `window_jobs` completed local jobs failed, the next `cooldown_jobs` new jobs route to Claude; then routing returns to local and the window restarts from outcomes recorded after the trip (no instant re-trip on stale history). Window-routed jobs record no local outcome. Order uses an SQLite sequence, not the clock.
 - **Window-routed job when Claude cannot run** (budget, no response, invalid reply): the role runs its normal local path; the Claude attempt evidence is kept. Local is the baseline, not a cloud fallback.
 - **Q1 audit (correction 2):** a real conflict. R-093 records the audit role "partial: audit role refused"; R-170/decision 202j approved "Claude audit role unsupported"; `config.py` refuses `claude.roles.audit.enabled` and `claude_audit.py`/`claude_client.py` refuse until a provider-neutral audit receipt exists. The `audit` escalation switch exists, `true` is refused at load with `claude-audit-escalation-unsupported`, and the controller never admits it. Question for the user below.
 
@@ -105,7 +105,7 @@ Invariant adopted: section 3.1 points 1-4 verbatim. Point 5 ("any failed escalat
 |---|---|---|
 | 1.1 cross-process day race | `test_two_processes_never_exceed_the_job_or_day_cap` | two `Popen` workers, shared job == 3, total == 20 |
 | 1.2 in-job concurrent race | `test_threads_never_exceed_the_job_or_day_cap` | enforced by the SQLite transaction, not an in-memory `asyncio.Lock` (would not cover processes) |
-| 1.3 ledger lock held | `test_ledger_busy_timeout_refuses_without_dispatch` | busy timeout refuses before dispatch and before the secret load |
+| 1.3 ledger lock held | `test_ledger_busy_timeout_refuses_without_dispatch` | busy timeout refuses before dispatch; the key loads before the reservation (a2 F7: wording corrected, code order kept) |
 | 2.1 clock stepped back | `test_backward_clock_step_never_frees_spend` | future rows stay counted (stricter); no `ClockSkewDetectedError` |
 | 2.2 timezone or DST change | `test_invalid_clock_refuses` | reasoned N/A: UTC epoch seconds, no date key or timezone |
 | 2.3 midnight split | `test_window_binds_to_reservation_time_not_settlement` | rolling window, bound to `reserved_at` |
@@ -180,7 +180,7 @@ Paths are under `claude.escalation`. Profiles: dev, linux-h200 and claude-vlm.ex
 | `triggers.failure_rate_window.failure_threshold` | 0.5 / 0.5 | StrictFloat (0, 1] | same (0.3), `test_window_values_are_honoured` | same (0.0, 1.5, "0.5", True) | configurable default; bounds parser-bound |
 | `triggers.failure_rate_window.cooldown_jobs` | 10 / 10 | StrictInt 1..100 | same (5), `test_window_values_are_honoured` | same (0, 101) | configurable default; bounds parser-bound |
 | `budget.max_calls_per_job` | 3 / 3 | StrictInt 1..3, not above the day cap | same (2), `test_per_job_cap_and_rolling_day_cap` | same (0, 4, True), `test_haiku_only_and_cross_field_refusals` | configurable; ceiling 3 safety-bound (user cap) |
-| `budget.max_calls_per_day` | 20 / 20 | StrictInt 1..20, at least the job cap | same (10) | same (2, 21) | configurable; ceiling 20 safety-bound (user cap) |
+| `budget.max_calls_per_day` | 10 / 10 (a2, decision 241 host share) | StrictInt 1..20, at least the job cap | same (10), `test_host_day_shares_fit_the_per_key_cap` | same (2, 21) | configurable; ceiling 20 safety-bound (user cap per API key) |
 | `budget.max_api_errors` | 20 / 20 | StrictInt 1..20 (`CLAUDE_ERROR_CEILING`) | same (5), `test_api_error_stop` | same (0, 21) | configurable; ceiling reused from the evaluation ledger |
 
 Retained literals in the changed path:
@@ -201,6 +201,8 @@ Retained literals in the changed path:
 No `defect` literal found in the self-review.
 
 ## Handoff
+
+Attempt 1 handoff, kept as history; the current one is in `Attempt 2` below.
 
 - **Current status:** IMPLEMENTING complete for attempt 1; ready for review (fresh Opus CLI plus Gemini). Uncommitted in worktree `r3-claude-escalation` on branch `r3-claude-escalation-20261010` at `2fa8308`; 25 modified tracked files plus `src/image_correction/claude_escalation.py`, `tests/unit/test_claude_escalation.py`, `configs/overlays/`, this task file.
 - **What was already done:** controller, ledger v2 migration, client counting rules, settings, planner, enhancer and verification hooks, audit refusal, profiles and overlay, golden pins, hash-scope lists; ruff, mypy, delta tests and 10 targeted mutants (all killed); scratch cleaned except `.tmp/r3-claude-escalation/mutants-report.json`.
@@ -224,3 +226,130 @@ No `defect` literal found in the self-review.
 - R3: the Claude candidate-ledger attempt evidence in prompt enhancement records a NORMAL attempt without a trigger label; the enhancement lineage label carries provider, model and trigger.
 - R4: `complete_inline` (A3 inline identity judgments) is not escalated; it is refused explicitly when an escalation binding is present.
 - R5: the requirements file is at `.tmp/agy-work/claude-escalation-premortem/tasks/REQUIREMENTS.md:312-313`, not at the brief's path.
+
+## Attempt 2
+
+Developer, Opus 5.5 (`claude-opus-5-5`), effort high, worktree `r3-claude-escalation`, base `89265eb` (a1). Inputs: the Opus review `tasks/R3_CLAUDE_ESCALATION_A1_REVIEW_CLAUDE.md` (pass, F2-F7) and the Gemini review `.tmp/agy-work/esc-review-g/out/review.md` (pass; F-01..F-05 stay documented residuals, nothing to fix). No live Claude call.
+
+User decisions:
+- **241** (user "Ok"): the 20 calls per rolling 24 h cap is per API key, not per host; each profile carries its share; 8 GB and H200 get 10 each; shares on one key must sum to at most 20; no cross-host counting.
+- **242 / R-240** (user: "nếu bất đồng thì bạn mở ra thử và review á"; chose "Không pass + PM tự xem"): per-check merge; Claude fills only checks the local verifier left UNVERIFIABLE; otherwise the stricter verdict wins; a disagreement never passes and gets a durable record for PM review.
+
+### Fix table
+
+| Item | Fix | Files | Tests |
+|---|---|---|---|
+| D241 | `budget.max_calls_per_day: 10` in dev, linux-h200, claude-vlm.example (replaces dev on the 8 GB host, same ledger) and the overlay; share comments in each; overlay says shares on one key sum to at most 20 | `configs/dev.yaml`, `configs/linux-h200.yaml`, `configs/claude-vlm.example.yaml`, `configs/overlays/claude-escalation.example.yaml` | `test_host_day_shares_fit_the_per_key_cap`, `test_committed_profiles_keep_escalation_off`, overlay fragment test (day 10, "at most 20") |
+| D242 merge | New `verification_merge.py`: per-check merge, ranks pass 0 < unverifiable 1 < fail 2; local unverifiable takes Claude only if Claude judged it; else higher rank wins (tie keeps local); `{0, 2}` is a disagreement; NOT_APPLICABLE is registry-forced; the structural comparison is one check `global_structure` judged by `evaluate_global_structure`; issues union; the canonical "could not be verified" sentence of a filled check is resolved, all other uncertainties kept; stricter recommendation; result re-validated against `request.validation_context()` | `verification_merge.py`, `verification_contracts.py` (`VerificationCheckRef`, `GLOBAL_STRUCTURE_CHECK_ID`, `unverified_check_uncertainty`), `observation_verify.py` (same sentence, bytes unchanged) | `test_merge_never_passes_a_failed_or_unjudged_check` (Hypothesis, through `apply_result_gate`), `test_merge_can_pass_only_when_claude_confirms_every_local_gap`, `test_merge_refuses_reports_of_another_registry` |
+| D242 binding | `VerificationEscalation` gains `claude_evidence_request_id` (required, distinct from the local id), `local_provenance` (exactly when the local verdict was unverifiable), `claude_filled`, `disagreements`; provenance validator requires both verifiers to bind the same source and candidate digests, planner ids and independence scope; `is_trusted_verifier` and `is_independent_from_planner` are the AND of both verifiers; `_labelled` checks the candidate digest against `request.candidate.descriptor.sha256` before merging | `verification_contracts.py`, `claude_visual_transport.py` | `test_merge_label_contract_and_trust_needs_both_verifiers` (incl. JSON round trip), `test_escalation_label_contract`, `test_unrecorded_or_misbound_merge_keeps_the_local_result` |
+| D242 records | One JSON record per disagreement (schema `claude-verification-disagreement-v1`: job, trigger, source and candidate digests, check, merged status, both verifier ids, verdicts, reasons and evidence request ids; no image bytes, no credentials) under `claude.escalation.disagreement_directory` (must resolve inside `runs/`); content-addressed name, exclusive create, identical replay accepted, different bytes refused; written only after label, provenance and report validate; any write or validation error becomes `visual_escalation_merge_refused` and the caller keeps the local result | `verification_merge.py`, `claude_visual_transport.py`, `claude_settings.py`, `claude_capabilities.py`, `visual_composition.py` | `test_disagreement_never_passes_and_writes_a_review_record[local_pass_claude_fail, local_fail_claude_pass]`, `test_review_records_replay_and_refuse_a_conflict` |
+| F2 | Existing test asserts a no-cloud request takes no cooldown slot and its attempts carry no trigger | test only | `test_planner_without_cloud_permission_never_escalates` |
+| F3 | `_verify`: a window-routed job runs Claude only; `record_local` and the per-request call run only when not window routed | `visual_composition.py` | `test_window_routed_job_never_adds_a_per_request_call[before_reservation, after_dispatch]` |
+| F4 | `escalation_job_id` mandatory when escalation is composed: `RequirementPlanningInvocation.escalation_job_id` refused before admission in `plan()`; `enhance()` refuses a missing id; one id passed by `correction_production` (`request.request_id` = the `create_job` id), `plan_generation_prompt`, `plan_caller_enhanced_keywords` (was a suffixed request id), `ImageGenerationClient.generate` | `requirement_planner.py`, `prompt_enhancement.py`, `correction_production.py`, `generation_planning.py`, `generation_retrieval.py`, `image_generation_client.py` | `test_planner_with_escalation_refuses_a_missing_job_id`, `test_enhancer_with_escalation_refuses_a_missing_job_id`, `test_one_job_id_spans_every_role`, `test_generation_planning_passes_the_job_id` |
+| F4 sibling | `ClaudeEscalationPlannerProvider` reserved under `invocation.request_id`; now reserves under the job id (refuses when absent) with call id `escalation_call_id(prefix, job_id, request_id, trigger)` | `claude_requirement_provider.py` | `test_one_job_id_spans_every_role` (M8) |
+| F5 | Planner records a window outcome only for `_ESCALATION_TRIGGER_OUTCOMES` or an untrusted complete ledger; enhancer only for `_LOCAL_MODEL_FAILURE_REASONS` (or a success); refusals record nothing and never escalate | `requirement_planner.py`, `prompt_enhancement.py` | `test_planner_refusals_never_enter_the_window_or_escalate[RATE_LIMITED, SAFETY_BLOCKED]`, `test_enhancer_refusals_never_enter_the_window_or_escalate[overloaded, setup_required, model_mismatch, evidence_write_failed]` |
+| F6 | Three profile comments point to `configs/overlays/claude-escalation.example.yaml` | three profiles | grep: no `configs/claude-escalation` left outside the review file |
+| F7 | Code order kept (the key loads before the reservation, so a key-load failure costs no reservation and needs no release); pre-mortem row 1.3 wording corrected | this file | `test_ledger_busy_timeout_refuses_without_dispatch` (unchanged) |
+
+### Invariants
+
+- **Merge (decision 242):** the merged report never passes a check that either verifier failed, and never passes a check that neither verifier judged. A check passes only if both passed, or the local verifier left it unverifiable and Claude passed it.
+- **Binding:** a merged report is valid only if both verifiers bind the same source and candidate digests, planner ids and independence scope, under distinct evidence request ids; merged trust requires both verifiers to be trusted.
+- **Disagreement:** counted as not passed (merged status fail, and `apply_result_gate` cannot accept it); recorded before the merged report is returned, or the merge refuses.
+- **Job:** with escalation composed, every role of a job uses one caller-supplied `escalation_job_id`; nothing mints one. The per-job cap and the window see the job once.
+- **Window:** only allowlisted local model failures enter the window or trigger escalation, in every role; a window-routed job makes exactly one Claude call per role and records no local outcome.
+
+### Sibling sweeps
+
+| Class | Forms probed | Result |
+|---|---|---|
+| Looser verdict wins | requirements, preservation goals, structural comparison, recommendation, new issues, uncertainties, NOT_APPLICABLE, trust and independence properties | all strictest-wins or union; trust and independence ANDed; NOT_APPLICABLE validated equal on both sides |
+| Unjudged check passes | local unverifiable + Claude unverifiable; structural None on one side; canonical vs free-text uncertainty | kept unverifiable; None judged UNVERIFIED; only the canonical sentence of a filled check is resolved, free text stays (routes to review) |
+| Evidence cross-binding | source digest, candidate digest, planner ids, scope, request ids, registry | all validated; another registry refused (`VerificationMergeError`) |
+| Per-call job id | planner `plan()`, Claude planner provider reservation (found and fixed), enhancer, verifier, correction production, generation planning, caller-enhanced keywords (found: suffixed id), generation client | one id everywhere; scripts and `vlm_diagnostic` pass none and refuse if escalation is composed (fail closed) |
+| Second call in a window-routed job | planner, enhancer, verification (found, fixed) | no per-request call after a window route in any role |
+| Non-model failure counted | planner outcomes, enhancer reasons, verification `_LOCAL_FAILURE_CODES` (a1), audit (refused) | allowlists in all three roles |
+| Stale overlay path | `configs/`, `docs/`, `src/`, `tests/`, `tasks/` | none left |
+
+### Configuration audit delta
+
+| Path | Committed / overlay | Validation | Override test | Refusal test | Literal class |
+|---|---|---|---|---|---|
+| `claude.escalation.budget.max_calls_per_day` | 10 / 10 (was 20 / 20) | unchanged (StrictInt 1..20, at least the job cap) | `test_escalation_value_override_and_refusal[budget.max_calls_per_day]`, `test_host_day_shares_fit_the_per_key_cap` | same (2, 21) | configurable host share; ceiling 20 safety-bound (per API key) |
+| `claude.escalation.disagreement_directory` (new) | `./runs/claude-provider/escalation-disagreements` both | `str` 1..512, must be under `runs/` (`_under`), resolved by `ProjectPaths` with `approved_directories={"runs"}` at setup and write | `test_escalation_value_override_and_refusal[disagreement_directory]` (`./runs/escalation-review`) | same (`""`, `"runs"`, `"data/review"`, `"../runs/review"`, `"/runs/review"`, `"C:/runs/review"`, `5`); `test_review_records_replay_and_refuse_a_conflict` (`../outside`, `data/review` -> `ProjectPathError`) | configurable |
+
+Retained literals in the changed path:
+
+| Literal | Where | Class |
+|---|---|---|
+| `DISAGREEMENT_SCHEMA_VERSION = "claude-verification-disagreement-v1"` | `verification_merge.py:37` | protocol-bound |
+| rank maps (pass 0, unverifiable 1, fail 2; accept/review/reject) | `verification_merge.py:39-58` | safety-bound (decision 242 order) |
+| `"schema_version": "0.5"`, `"stage": "verify"` in the merged payload | `verification_merge.py:210-211` | protocol-bound (verification payload schema) |
+| `GLOBAL_STRUCTURE_CHECK_ID = "global_structure"`, check kinds | `verification_contracts.py:338` | protocol-bound |
+| `_LOCAL_MODEL_FAILURE_REASONS` | `prompt_enhancement.py:212` | safety-bound (only genuine local model failures escalate) |
+| `"runs"` approved root for records | `claude_settings.py:186`, `claude_capabilities.py`, `verification_merge.py:259` | safety-bound (evidence stays under `runs/`) |
+| `"visual_escalation_merge_refused"` | `claude_visual_transport.py` | protocol-bound (error code) |
+| test values (`job-plan`, `job-v`, review dirs) | `test_claude_escalation.py` | test-only |
+
+No `defect` literal found in the self-review.
+
+### Hash scopes and pins (a2)
+
+| Item | Old (a1) | New | Reason |
+|---|---|---|---|
+| `configs/dev.yaml` `runtime_config_sha256` | `fe25204d80eef82360ba7f8748234b33227ddc95822294edbc0c1bf03ce14a9e` | `d10ef3a047c1a2e9d74a80a988fc6d1df2389549f0054f11c39ee0231d23e4c7` | day share 10, `disagreement_directory` |
+| `configs/linux-h200.yaml` `runtime_config_sha256` | `99a7bd6d2b40a14dbe9253a009b8ffbe4d66d9da621cebcdcdd2640dee215c78` | `9e93f4c4878f7e4b2237c8527bc852b20520bb6b419f90763238fa963ea0527b` | same |
+| Other seven pins, gate BASE digests | unchanged | unchanged | no `claude` block |
+| Five implementation hash scopes | | `verification_merge.py` added after `verification_contracts.py` in each list; scoped files changed | **Stale** again: requalify bound evidence before reuse; no recorded run rewritten |
+
+### Checks (a2)
+
+Same environment as a1, scratch under `.tmp/r3ce-a2/`, every pytest through `test_slot.py`, `-n 2`.
+
+| Check | Result |
+|---|---|
+| `ruff format --check src tests scripts` | `651 files already formatted` (after one `ruff format`: 3 files reformatted) |
+| `ruff check src tests scripts` | `All checks passed!` |
+| `mypy src` | `Success: no issues found in 235 source files` |
+| Delta suites (42 files: every file touching a changed module) | `2 failed, 2378 passed, 2 warnings in 470.92s`; the 2 failures were the dev and h200 pins, recomputed above |
+| Final, on current bytes: `test_claude_escalation.py`, `test_claude_config.py`, `test_auto_reference_off_golden.py`, `test_evidence_hash_scopes.py`, `test_verification_contracts.py` | `296 passed in 122.94s` |
+
+### Mutants (a2)
+
+Copied allowlisted tree (`src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks`, plus `pyproject.toml` for the pytest configuration) under `.tmp/r3ce-a2/mut-tree`; focused `-k` selections of `test_claude_escalation.py`; every baseline exit 0. Report `.tmp/r3ce-a2/mutants-report.json` (kept).
+
+| Mutant | Change | Result |
+|---|---|---|
+| M1 | `_choose`: Claude fills a local gap even when unverifiable itself | killed (1 failed) |
+| M2 | disagreement set `{0, 2}` -> `{1, 2}` | killed (2 failed) |
+| M3 | the looser verdict wins | killed (2 failed) |
+| M4 | merged trust ignores the local verifier | killed (1 failed) |
+| M5 | `_verify` drops the `not window_routed` guard (F3) | killed (2 failed) |
+| M6 | planner treats every outcome as a model failure (F5) | killed (1 failed) |
+| M7 | enhancer drops the reason allowlist (F5) | killed (2 failed) |
+| M8 | Claude planner provider reserves under the request id (F4 sibling) | killed (1 failed) |
+
+### not_run (a2)
+
+| Item | Reason |
+|---|---|
+| Full suite, Windows plus Ubuntu CI | Worktrees never run it (decision 120); PM at code freeze and the R3 batch merge |
+| Live Claude call, GPU, live local VLM | Not authorized; tests use dummy keys and fake transports (contract evidence, not live) |
+| Hypothesis `explore` profile | Reviewer's hunt (decision 130); the `ci` profile ran |
+| `ImageGenerationClient.generate` job-id pass-through test | Covered by code reading only (one keyword pass-through to `enhance`); the enhancer refusal and `test_one_job_id_spans_every_role` cover the receiving side |
+| `generation_acceptance.py` wiring | File not in this branch; GEN-PIPELINE must pass one `escalation_job_id` to `plan_generation_prompt`, `plan_caller_enhanced_keywords`, `generate` and the verifier |
+| `configs/README.md` overlay entry, `implementation-notes.md`, README | Deferred to acceptance (decision 113); N070 and the note index were updated in a2 because the brief asked for the per-key share in docs |
+| Pre-existing failures from a1 (`test_vlm_diagnostic_config`, `test_weellm_runtime_pin`) | Not re-checked; outside the delta |
+
+### Residuals (a2)
+
+- R6: free-text local uncertainties survive a fill, so a merged report with them routes to review even if every check passed (conservative).
+- R7: a window-routed verification is Claude-only (local not run, a1 correction 5); it is not a merge, so no disagreement can arise there.
+- R8: disagreement records are written only after full validation; a crash between the write and the caller's use leaves a record for a result that was not returned (harmless; the record is still a true disagreement).
+
+### Handoff (a2)
+
+- **Current status:** IMPLEMENTING complete for attempt 2; ready for the delta re-review. Staged with `git add`, not committed, on `r3-claude-escalation-20261010` at `89265eb`.
+- **What was already done:** decisions 241 and 242, F2-F7 plus the F4 planner-provider sibling, N070 and index, pins, hash-scope lists; ruff, mypy, delta tests, 8 mutants (all killed); scratch cleaned except `.tmp/r3ce-a2/mutants-report.json`.
+- **What the next agent must do:** re-reviewers check only the delta (`git diff --cached 89265eb`) against the fix table and invariants, focusing on `verification_merge.py`, `VerificationEscalation` validators and `_labelled` in `claude_visual_transport.py`. PM: tell GEN-PIPELINE to pass one `escalation_job_id` through every role; at acceptance update `configs/README.md`, `implementation-notes.md`, R-240/R-236 status; requalify evidence bound to the five scopes.
+- **What must not be repeated:** the a1 base-extract check of pre-existing failures; mutant baselines (exit 0); re-deriving the merge truth table (the Hypothesis property covers all 3 x 3 combinations per check); a whole-tree mutant copy.

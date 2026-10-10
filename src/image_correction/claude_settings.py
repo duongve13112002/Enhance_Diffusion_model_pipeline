@@ -178,9 +178,12 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
     roles: ClaudeEscalationRoles
     triggers: ClaudeEscalationTriggers
     budget: ClaudeEscalationBudget
+    # Decision 242: one review record per local/Claude verification disagreement.
+    disagreement_directory: str = Field(min_length=1, max_length=512)
 
     @model_validator(mode="after")
     def explicit_route(self) -> Self:
+        _under(self.disagreement_directory, "runs")
         if self.enabled:
             if not any(
                 getattr(self.roles, role).enabled
