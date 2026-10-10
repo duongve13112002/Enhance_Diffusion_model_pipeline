@@ -189,3 +189,59 @@ Mutants (copied allowlist tree, focused tests): 14, all killed. M1 requirements 
 - not_run: live DINO, Qwen and judge calls; GPU; real-transport httpx timing (a mock transport with `asyncio.sleep` was used, and the whole-call bound does not depend on httpx per-chunk semantics); the full suite (CI is canonical); the real `.secrets` loader on an existing key file (the Windows ACL probe; the factory is tested with an injected reader, and with the real loader only for an absent file); re-recording of the stale hash-scope reports (same list as a1, `visual_verifier.py` was edited again).
 - Residual for GEN-PIPELINE: Opus N-2 (one `VerifierMeasurementRecord` per prompt versus per-candidate flags), and wiring `resolve_selection`, the factory and `deadline_monotonic` into the orchestrator.
 - Handoff labels. *Current status:* a2 implemented and self-reviewed. *What was already done:* the table above. *What the next agent must do:* a delta re-review of the fix-table rows. *What must not be repeated:* the 14 mutants unless the binding, order or deadline code changes.
+
+## Attempt 3 (a3): redesign of the verdict's identity binding (A2-F01)
+
+Status: READY FOR REVIEW (delta re-review only; nothing committed, `git add` only). Review: Opus `tasks/R3_GEN_SELECT_ACCEPT_A2_REVIEW_CLAUDE.md` (FAIL, one P2: A2-F01).
+
+### Invariant (A2-F01, bug class: obligation derived from evidence instead of from the bound inputs)
+
+A verdict is a pass only if, for its own `references_sha256`: with no references (`references_sha256(())`) it claims no identity judgement (`identity_total == 0`, `identity_matches == 0`, no evidence); with references `identity_total >= 1`, every reference has identity evidence bound to this candidate (bytes digest, request id `<job>-c<index>`) and to exactly these references (`IdentityEvidence.references_sha256`), and each is a confirmed match. Construction refuses anything else (`verdict_binding_invalid` for a dropped, zeroed, foreign or other-reference obligation; `verdict_pass_incomplete` for a pass without every match). The obligation is read from the verdict's own references digest, which the report binding already fixes, never from the presence of evidence.
+
+### Fix table
+
+| ID | Fix | Tracked tests |
+|---|---|---|
+| A2-F01 (1) obligation zeroed after `judge_missing` | `_require_bound_evidence`: references digest other than "none" requires `identity_total >= 1` | `test_a2f01_a_verdict_with_references_cannot_drop_its_identity_obligation` |
+| A2-F01 (2) `mismatch` verdict, evidence and total dropped | same check; no-references digest refuses any claimed judgement | same test |
+| A2-F01 (3) evidence judged for other reference bytes | `IdentityEvidence.references_sha256` (set by `judge_reference_identity`); compared in `judge_candidate` (`identity_reference_mismatch`) and in the verdict | `test_a2f01_a_verdict_cannot_carry_identity_judged_for_other_references`, `test_f01b_the_judge_stamps_...` |
+| class hunt | Hypothesis: mix every field of 54 genuine verdicts (with and without references, report outcomes, identity states) plus foreign evidence into any verdict via `replace`; an accepted pass must equal a genuine pass in every rule field | `test_property_a_replace_copy_passes_only_as_a_genuine_pass_of_its_references` (default and `explore`) |
+| N-A caps | `GenerationAcceptanceResult` refuses verdicts that disagree on `cap_reasons` (`verdicts_span_caps`). Proof of the limit: a verdict cannot prove job state, so a lone forged verdict, or a result where every verdict was changed alike, is not detectable here (residual, below). The ranking fixtures now draw caps once per job | `test_a2_na_a_verdict_whose_caps_were_dropped_...`; pools and `test_ranking_orders_...` use one job's caps |
+| N-B | label rows "Oscar"/"car" (lookbehind) and "two cars" (plural) | `test_requirement_label_names_its_subjects_by_whole_word` |
+| N-C | trust boundary stated in the module docstring and the `CandidateVerdict` docstring | docs only |
+
+### Sibling sweep (decision 130)
+
+- Identity: `IdentityEvidence` also refuses duplicate keyword ids and a non-digest references digest (`test_a2f01_identity_evidence_is_validated`); a verdict without references cannot claim evidence or a total; swapping the references digest to "none" is refused.
+- Report side is unchanged (a2 hunt found no forged pass); the new property re-covers it with mixed donors.
+- Caps are the only verdict field not provable by the constructor; the hunt holds them fixed (an uncapped donor equals the flipped copy, so a varied cap would only restate N-A).
+- Not closable by any constructor re-check (recorded, not fixed): two genuine judgements of one candidate and references with different outcomes, and hand-built `IdentityEvidence` or `GenerationVerificationProvenance` with matching digests.
+
+### Configuration audit
+
+No setting, profile, literal or default was added or changed (`references_sha256` is a protocol-bound digest of existing inputs; `verdicts_span_caps` is a fixed error code). Configuration impact: None, because the delta only tightens construction-time checks on existing types. Digest pins are unchanged (no YAML edit; the golden test passes).
+
+### Checks (slot limiter, `-n 2`, worktree `src` import origin asserted, basetemp under `.tmp/gsa3/`)
+
+| Check | Result |
+|---|---|
+| Delta tests: the same 8 files as the a2 review | 439 passed, 1 skipped (Windows symlink privilege) |
+| Explore Hypothesis, `-k "property or a2"`, `test_generation_acceptance.py` | 10 passed |
+| `ruff format` | first run reformatted 2 files; `ruff format --check` then: `3 files already formatted` |
+| `ruff check` (3 changed files) | `All checks passed!` |
+| `mypy` (`src/image_correction`) | `Success: no issues found in 235 source files` |
+
+Mutants (copied allowlist tree, `test_generation_acceptance.py`, `-x`), 7, all killed: M1 `identity_total >= 1` check removed, M2 verdict ignores evidence references digest, M3 `judge_candidate` ignores it, M4 judge stamps a wrong digest, M5 result cap check removed, M6 label lookbehind dropped (the a2 survivor M-C), M7 no-references verdict may carry evidence.
+
+### Wiring notes for GEN-PIPELINE (N-C and the reviewer's wiring note)
+
+- Trust only the output of `judge_candidate` (and `rank_candidates` over it). Never deserialize, rebuild or `replace` a verdict, report or identity evidence and treat it as proof; the constructors prove consistency, not origin.
+- Keep the job's caps as job state: compare `cap_reasons` of the selected verdict with the caps passed to the driver before reporting a pass.
+- Build the DINO client per job (`dino_identity_client_from_settings` reads the key eagerly). A `DinoIdentityClientError` (for example `service_key_unavailable`) must be recorded as an `unavailable` metric with that cause. Passing `dino_client=None` records `not_configured`, which would misreport a configured client, so the orchestrator needs either a failing client double or a driver cause parameter; the metric never changes a verdict. Residual for GEN-PIPELINE.
+- Still open from a2: Opus N-2 (one `VerifierMeasurementRecord` per prompt versus per-candidate flags) and wiring `resolve_selection`, the factory and `deadline_monotonic`.
+
+### not_run
+
+Live DINO, Qwen and judge calls; GPU; the full suite (CI is canonical); the author's a2 mutants M1-M14 (not replayed: binding code for reports, order and deadline is unchanged); re-recording of stale hash-scope reports (no scoped file was edited in a3).
+
+Handoff labels. *Current status:* a3 implemented and self-reviewed. *What was already done:* the table above. *What the next agent must do:* delta re-review of A2-F01, N-A, N-B and N-C only. *What must not be repeated:* the 7 mutants unless the identity binding, result checks or label code changes.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import hashlib
 import json
 import math
@@ -104,6 +105,17 @@ def _verdict(
         report=used,
         cap_reasons=caps,
         dino=dino,
+    )
+
+
+def _unverified(index: int) -> CandidateVerdict:
+    """A verdict whose verification was never obtained (no cap, so it can share a job)."""
+
+    return judge_candidate(
+        job_id=JOB_ID,
+        candidate=generation_candidate(index, f"#{index * 7 % 256:02x}0000", seed=INDEX_SEED),
+        ledger=LEDGER,
+        report=None,
     )
 
 
@@ -718,8 +730,8 @@ def _measured(mean: float) -> DinoMetric:
 
 def test_ranking_orders_by_tier_then_satisfied_then_unverifiable() -> None:
     passed = _verdict(index=0)
-    unverified = _verdict(index=1, caps=["time_budget_exhausted"])
-    review = _verdict(index=2, statuses={"r0": UNCLEAR})
+    review = _verdict(index=1, statuses={"r0": UNCLEAR})
+    unverified = _unverified(index=2)
     failed = _verdict(index=3, statuses={"r1": MISSING})
     worse = _verdict(index=4, statuses={"r1": MISSING, "r2": NEGATIVE_VIOLATED})
     result = rank_candidates([failed, worse, review, unverified, passed], identity_metric="report")
@@ -796,22 +808,23 @@ _PASSED = _verdict(index=0)
 _FAILED = _verdict(index=1, statuses={"r0": MISSING})
 _REVIEW = _verdict(index=2, statuses={"r1": UNCLEAR})
 _UNVER = _verdict(index=3, caps=["time_budget_exhausted"])
-# (statuses, caps) recipes: a verdict is rebuilt per index so its report names that index.
-_RECIPES: tuple[tuple[dict[str, str], tuple[str, ...]], ...] = (
-    ({}, ()),
-    ({"r0": MISSING}, ()),
-    ({"r1": UNCLEAR}, ()),
-    ({}, ("time_budget_exhausted",)),
-    ({"r0": MISSING, "r2": NEGATIVE_VIOLATED}, ()),
+# Report recipes: a verdict is rebuilt per index so its report names that index. The caps
+# belong to the job, so a pool draws them once.
+_RECIPES: tuple[dict[str, str], ...] = (
+    {},
+    {"r0": MISSING},
+    {"r1": UNCLEAR},
+    {"r0": MISSING, "r2": NEGATIVE_VIOLATED},
 )
 
 
 @st.composite
 def _verdict_pools(draw: st.DrawFn) -> list[CandidateVerdict]:
     size = draw(st.integers(min_value=1, max_value=8))
+    caps = ("time_budget_exhausted",) if draw(st.booleans()) else ()
     pool: list[CandidateVerdict] = []
     for index in range(size):
-        statuses, caps = draw(st.sampled_from(_RECIPES))
+        statuses = draw(st.sampled_from(_RECIPES))
         seed = draw(st.one_of(st.none(), st.integers(min_value=0, max_value=3)))
         mean = draw(st.one_of(st.none(), st.floats(min_value=-1.0, max_value=1.0, allow_nan=False)))
         dino = _measured(mean) if mean is not None else DinoMetric(status="not_configured")
@@ -1250,6 +1263,7 @@ def test_f01b_the_judge_stamps_the_evidence_with_its_candidate_and_references() 
     )
     assert evidence.candidate_sha256 == hashlib.sha256(first.image.data).hexdigest()
     assert evidence.owner_run_id == f"{JOB_ID}-c0"
+    assert evidence.references_sha256 == references_sha256(refs)
     assert [item.reference_sha256 for item in evidence.items] == [
         item.image.descriptor.sha256 for item in refs
     ]
@@ -1717,6 +1731,8 @@ def test_f04_the_tracked_profiles_select_automatically_through_resolve_selection
         ("two horses", ["horse"], "two horses"),
         ("no spoon", ["spoon"], "no spoon"),
         ("Scarlet", ["car"], "Scarlet (about: car)"),
+        ("Oscar", ["car"], "Oscar (about: car)"),
+        ("two cars", ["car"], "two cars"),
         ("Romantic", ["man"], "Romantic (about: man)"),
         ("black fur", ["horse", "cat"], "black fur (about: horse; cat)"),
         ("a RED Horse", ["horse"], "a RED Horse"),
@@ -1771,3 +1787,220 @@ def test_driver_records_an_unexpected_dino_client_failure_on_that_candidate_only
         item.dino == DinoMetric(status="unavailable", cause="client_failed")
         for item in result.ranked
     )
+
+
+# --- a3: the verdict's identity obligation is bound to its own references ---------------
+
+
+def _job_with_references():
+    refs = (reference_item("k1", "#112233", [IDS[0]]), reference_item("k2", "#223344", [IDS[3]]))
+    other_refs = (
+        reference_item("k1", "#999999", [IDS[0]]),
+        reference_item("k2", "#223344", [IDS[3]]),
+    )
+    candidate = generation_candidate(0, "red")
+    report = make_report(LEDGER, candidate, original_prompt=PROMPT, references=refs)
+    return refs, other_refs, candidate, report
+
+
+def _judged(candidate, report, refs, **kwargs):
+    return judge_candidate(
+        job_id=JOB_ID, candidate=candidate, ledger=LEDGER, report=report, references=refs, **kwargs
+    )
+
+
+def _forged_pass(verdict: CandidateVerdict, **changes: object) -> CandidateVerdict:
+    return dataclasses.replace(
+        verdict,
+        status=FinalResultStatus.PASSED_AUTOMATED_CHECKS,
+        reason_codes=(PASS_REASON,),
+        **changes,
+    )
+
+
+def _mismatch_verdict(candidate, report, refs) -> CandidateVerdict:
+    evidence = identity_evidence(candidate, refs, {"k1": ("mismatch", "consistent")})
+    return _judged(candidate, report, refs, identity=evidence)
+
+
+def test_a2f01_a_verdict_with_references_cannot_drop_its_identity_obligation() -> None:
+    refs, _, candidate, report = _job_with_references()
+    # Instance 1: identity never judged, then identity_total zeroed.
+    unjudged = _judged(candidate, report, refs, identity_failure="judge_missing")
+    assert (unjudged.identity_total, unjudged.identity) == (2, None)
+    with pytest.raises(GenerationAcceptanceError, match="verdict_binding_invalid"):
+        _forged_pass(unjudged, identity_total=0)
+    # Instance 2: identity judged mismatch, then the evidence and the total dropped.
+    mismatch = _mismatch_verdict(candidate, report, refs)
+    assert mismatch.status is FinalResultStatus.NOT_COMPLETED
+    with pytest.raises(GenerationAcceptanceError, match="verdict_binding_invalid"):
+        _forged_pass(mismatch, identity_total=0, identity_matches=0, identity=None)
+    # Without touching the total, a pass still needs every reference matched.
+    with pytest.raises(GenerationAcceptanceError, match="verdict_pass_incomplete"):
+        _forged_pass(mismatch)
+    with pytest.raises(GenerationAcceptanceError, match="verdict_pass_incomplete"):
+        _forged_pass(unjudged)
+    # A verdict without references cannot claim an identity judgement either.
+    plain = _verdict(index=0)
+    assert (plain.identity_total, plain.identity) == (0, None)
+    with pytest.raises(GenerationAcceptanceError, match="verdict_binding_invalid"):
+        dataclasses.replace(plain, identity_total=2, identity_matches=2)
+    with pytest.raises(GenerationAcceptanceError, match="verdict_binding_invalid"):
+        dataclasses.replace(plain, identity=identity_evidence(candidate, refs))
+    # The references digest of a verdict with references cannot be swapped for "none".
+    with pytest.raises(GenerationAcceptanceError, match="verdict_binding_invalid"):
+        dataclasses.replace(mismatch, references_sha256=references_sha256(()))
+
+
+def test_a2f01_a_verdict_cannot_carry_identity_judged_for_other_references() -> None:
+    refs, other_refs, candidate, report = _job_with_references()
+    mismatch = _mismatch_verdict(candidate, report, refs)
+    foreign = identity_evidence(candidate, other_refs)
+    # Instance 3: same candidate and owner, evidence judged against other reference bytes.
+    with pytest.raises(GenerationAcceptanceError, match="verdict_binding_invalid"):
+        _forged_pass(mismatch, identity=foreign, identity_matches=2)
+    with pytest.raises(GenerationAcceptanceError, match="verdict_binding_invalid"):
+        dataclasses.replace(mismatch, identity=foreign)
+    # A different number of references is another digest as well.
+    one = identity_evidence(candidate, refs[:1])
+    with pytest.raises(GenerationAcceptanceError, match="verdict_binding_invalid"):
+        _forged_pass(mismatch, identity=one, identity_total=1, identity_matches=1)
+    # judge_candidate refuses the same evidence at the producer.
+    with pytest.raises(GenerationAcceptanceError, match="identity_reference_mismatch"):
+        _judged(candidate, report, refs, identity=foreign)
+    stale = dataclasses.replace(identity_evidence(candidate, refs), references_sha256="0" * 64)
+    with pytest.raises(GenerationAcceptanceError, match="identity_reference_mismatch"):
+        _judged(candidate, report, refs, identity=stale)
+
+
+def test_a2f01_the_genuine_verdict_with_references_still_passes_and_binds() -> None:
+    refs, _, candidate, report = _job_with_references()
+    verdict = _judged(candidate, report, refs, identity=identity_evidence(candidate, refs))
+    assert verdict.passed
+    assert verdict.identity is not None
+    assert verdict.identity.references_sha256 == verdict.references_sha256
+    assert verdict.references_sha256 == references_sha256(refs)
+    assert dataclasses.replace(verdict, dino=DinoMetric(status="off")).passed
+
+
+def test_a2f01_identity_evidence_is_validated() -> None:
+    refs, _, candidate, _ = _job_with_references()
+    good = identity_evidence(candidate, refs)
+    with pytest.raises(GenerationAcceptanceError, match="identity_evidence_invalid"):
+        dataclasses.replace(good, references_sha256="not-a-digest")
+    with pytest.raises(GenerationAcceptanceError, match="identity_evidence_invalid"):
+        dataclasses.replace(good, items=(good.items[0], good.items[0]))
+
+
+def test_a2_na_a_verdict_whose_caps_were_dropped_cannot_join_its_capped_siblings() -> None:
+    capped = [_verdict(index=index, caps=["time_budget_exhausted"]) for index in range(2)]
+    assert all(item.status is FinalResultStatus.COMPLETED_UNVERIFIED for item in capped)
+    forged = _forged_pass(capped[0], cap_reasons=())
+    # A verdict cannot prove its caps (job state), so the copy itself is constructible ...
+    assert forged.passed
+    # ... but a result of one job refuses it next to the verdicts that kept them.
+    with pytest.raises(GenerationAcceptanceError, match="verdicts_span_caps"):
+        rank_candidates([forged, capped[1]], identity_metric="report")
+    with pytest.raises(GenerationAcceptanceError, match="verdicts_span_caps"):
+        GenerationAcceptanceResult(
+            job_id=JOB_ID, identity_metric="report", ranked=(forged, capped[1])
+        )
+    honest = rank_candidates(capped, identity_metric="report")
+    assert honest.automatic_passes == ()
+
+
+_DONOR_REFS = (
+    reference_item("k1", "#112233", [IDS[0]]),
+    reference_item("k2", "#223344", [IDS[3]]),
+)
+_DONOR_OTHER_REFS = (
+    reference_item("k1", "#999999", [IDS[0]]),
+    reference_item("k2", "#223344", [IDS[3]]),
+)
+_VERDICT_FIELDS = tuple(item.name for item in dataclasses.fields(CandidateVerdict))
+
+
+@functools.cache
+def _genuine_donors(capped: bool) -> tuple[tuple[CandidateVerdict, ...], tuple[object, ...]]:
+    """Genuine verdicts of one job (every producer path) and foreign identity evidence."""
+
+    caps = ("time_budget_exhausted",) if capped else ()
+    donors: list[CandidateVerdict] = []
+    foreign: list[object] = []
+    for index in range(3):
+        candidate = generation_candidate(index, f"#{index + 1:02x}0000")
+        for refs in ((), _DONOR_REFS):
+            for statuses in ({}, {"r0": MISSING}, {"r1": UNCLEAR}):
+                report = make_report(
+                    LEDGER, candidate, original_prompt=PROMPT, statuses=statuses, references=refs
+                )
+                evidences: list[object] = [None]
+                if refs:
+                    evidences = [
+                        identity_evidence(candidate, refs),
+                        identity_evidence(candidate, refs, {"k1": ("mismatch", "consistent")}),
+                        identity_evidence(candidate, refs, {"k2": ("match", "unknown")}),
+                        "not_judged",
+                    ]
+                for evidence in evidences:
+                    judged = not isinstance(evidence, str)
+                    donors.append(
+                        judge_candidate(
+                            job_id=JOB_ID,
+                            candidate=candidate,
+                            ledger=LEDGER,
+                            report=report,
+                            references=refs,
+                            identity=evidence if judged else None,  # type: ignore[arg-type]
+                            identity_failure=None if judged else "judge_missing",
+                            cap_reasons=caps,
+                        )
+                    )
+        foreign.append(identity_evidence(candidate, _DONOR_OTHER_REFS))
+        foreign.append(identity_evidence(candidate, _DONOR_REFS[:1]))
+    return tuple(donors), tuple(foreign)
+
+
+def _rule_fields(verdict: CandidateVerdict) -> CandidateVerdict:
+    return dataclasses.replace(verdict, seed=None, dino=DinoMetric(status="off"))
+
+
+@given(capped=st.booleans(), data=st.data())
+def test_property_a_replace_copy_passes_only_as_a_genuine_pass_of_its_references(
+    capped: bool, data: st.DataObject
+) -> None:
+    # Mix any fields (counters, status, reasons, report, identity, digests) of genuine
+    # verdicts of one job, plus identity evidence judged for other references, into another
+    # genuine verdict. Whatever the constructor accepts and calls a pass must be a genuine
+    # pass, and every accepted verdict keeps its identity obligation bound to its own
+    # references digest. Caps are not varied: they are job state (see the a3 caps test).
+    donors, foreign = _genuine_donors(capped)
+    genuine_passes = [item for item in donors if item.passed]
+    assert bool(genuine_passes) is not capped
+    base = data.draw(st.sampled_from(donors))
+    names = data.draw(st.lists(st.sampled_from(_VERDICT_FIELDS), unique=True, max_size=9))
+    changes: dict[str, object] = {}
+    for name in names:
+        if name == "cap_reasons":
+            continue
+        values: list[object] = [getattr(item, name) for item in donors]
+        if name == "status":
+            values.append(FinalResultStatus.PASSED_AUTOMATED_CHECKS)
+        elif name == "reason_codes":
+            values.append((PASS_REASON,))
+        elif name == "identity":
+            values.extend(foreign)
+        elif name in {"identity_total", "identity_matches"}:
+            values.extend(range(4))
+        changes[name] = data.draw(st.sampled_from(values))
+    try:
+        built = dataclasses.replace(base, **changes)
+    except GenerationAcceptanceError:
+        return
+    assert (built.references_sha256 == references_sha256(())) == (built.identity_total == 0)
+    if built.identity is not None:
+        assert built.identity.references_sha256 == built.references_sha256
+    if built.passed:
+        # Seed and DINO are ordering inputs outside the pass rule, so they are not compared.
+        assert _rule_fields(built) in [_rule_fields(item) for item in genuine_passes]
+        assert built.identity_total == 0 or built.identity is not None

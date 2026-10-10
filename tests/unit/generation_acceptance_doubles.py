@@ -31,6 +31,7 @@ from image_correction.generation_acceptance import (
     IdentityItemVerdict,
     build_generation_verification_request,
     candidate_request_id,
+    references_sha256,
 )
 from image_correction.observation_verify import (
     GEN_OBSERVATION_VERIFY_REVISION,
@@ -346,6 +347,7 @@ def identity_evidence(
         calls=1,
         candidate_sha256=hashlib.sha256(candidate.image.data).hexdigest(),
         owner_run_id=candidate_request_id(job_id, candidate.index),
+        references_sha256=references_sha256(references),
     )
 
 

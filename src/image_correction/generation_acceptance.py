@@ -14,6 +14,14 @@ pass. The DINO identity metric is report-only: it can order candidates inside on
 rank and never changes a verdict. Selection (automatic or manual) picks a candidate and
 never edits its verdict.
 
+Trust boundary: the constructors of the evidence and verdict types re-check consistency
+(bindings, counters, the pass allowlist) but cannot prove origin, since every type is freely
+constructible. Only the output of :func:`judge_candidate` (and :func:`rank_candidates` over
+such verdicts) may be trusted; a deserialized, hand-built or fabricated verdict, report or
+identity evidence is never evidence of a pass. The job's cap reasons are job state that a
+verdict cannot prove: a result refuses verdicts that disagree on them, and the caller keeps
+the caps it passed in and compares them with ``cap_reasons`` of the selected verdict.
+
 All pure functions here are synchronous and bounded; the single async driver
 :func:`accept_generation_candidates` calls the injected verifier, judge and DINO client
 once per candidate with no retry beyond the clients' own bounded policy, and keeps one
@@ -190,7 +198,9 @@ class IdentityEvidence:
     """The identity judgement of one candidate: one entry per reference, in reference order.
 
     ``candidate_sha256`` and ``owner_run_id`` (the candidate's request id) bind the
-    evidence to the one candidate it judged; evidence of another candidate is refused.
+    evidence to the one candidate it judged, and ``references_sha256`` (the digest of the
+    exact references judged, as :func:`references_sha256` computes it) to those references;
+    evidence of another candidate or of other references is refused.
     """
 
     items: tuple[IdentityItemVerdict, ...]
@@ -199,12 +209,15 @@ class IdentityEvidence:
     calls: int
     candidate_sha256: str
     owner_run_id: str
+    references_sha256: str
 
     def __post_init__(self) -> None:
         if (
             not isinstance(self.items, tuple)
             or any(not isinstance(item, IdentityItemVerdict) for item in self.items)
+            or len({item.keyword_id for item in self.items}) != len(self.items)
             or not _is_digest(self.candidate_sha256)
+            or not _is_digest(self.references_sha256)
             or not isinstance(self.owner_run_id, str)
             or not self.owner_run_id
         ):
@@ -255,9 +268,16 @@ class CandidateVerdict:
     to the ledger it holds. Construction re-checks everything the verdict itself can
     prove, so a hand-built or ``dataclasses.replace`` copy cannot carry another
     candidate's report: the report's provenance must name this job, this candidate index,
-    these candidate bytes and the verdict's own ledger, requirement and prompt digests;
-    the counters must equal the report's check statuses; the identity evidence must be
-    this candidate's; and a pass must satisfy every condition of the allowlist.
+    these candidate bytes and the verdict's own ledger, requirement, prompt and reference
+    digests; the counters must equal the report's check statuses; and a pass must satisfy
+    every condition of the allowlist.
+
+    Identity invariant, for the verdict's own ``references_sha256``: with no references the
+    verdict claims no identity judgement (``identity_total == 0``, no evidence); with
+    references ``identity_total`` is at least 1, and any evidence is this candidate's
+    (bytes digest, request id) and was produced for exactly these references. A pass needs
+    every reference judged a confirmed match, so a pass with references always carries
+    evidence. The constructor proves consistency, not origin (see the module docstring).
     """
 
     job_id: str
@@ -362,12 +382,20 @@ class CandidateVerdict:
             ):
                 raise GenerationAcceptanceError("verdict_binding_invalid")
         identity = self.identity
-        if identity is None:
+        if self.references_sha256 == references_sha256(()):
+            # No references: no identity obligation exists, and none may be claimed.
+            if self.identity_total or self.identity_matches or identity is not None:
+                raise GenerationAcceptanceError("verdict_binding_invalid")
+        elif self.identity_total < 1:
+            # References exist, so each is an obligation; zero would drop them all.
+            raise GenerationAcceptanceError("verdict_binding_invalid")
+        elif identity is None:
             if self.identity_matches:
                 raise GenerationAcceptanceError("verdict_binding_invalid")
         elif (
             identity.candidate_sha256 != self.candidate_sha256
             or identity.owner_run_id != request_id
+            or identity.references_sha256 != self.references_sha256
             or len(identity.items) != self.identity_total
             or identity.confirmed_count != self.identity_matches
         ):
@@ -408,9 +436,12 @@ class GenerationAcceptanceResult:
     """Every candidate's verdict, best first, with the ranking policy that ordered them.
 
     Construction re-derives the order: the verdicts must belong to one job and one
-    ledger, have unique candidate indexes and already be in the total order of
-    ``identity_metric``. A hand-built result in any other order is refused, and ``best``
-    is recomputed from the verdicts rather than read from their position.
+    ledger and share the job's cap reasons, have unique candidate indexes and already be
+    in the total order of ``identity_metric``. A hand-built result in any other order is
+    refused, and ``best`` is recomputed from the verdicts rather than read from their
+    position. The cap check catches a verdict whose caps were dropped while its siblings
+    kept them; a result in which every verdict was changed alike cannot be detected here
+    (the caller owns the caps).
     """
 
     job_id: str
@@ -442,6 +473,8 @@ class GenerationAcceptanceResult:
         }
         if len(ledgers) != 1:
             raise GenerationAcceptanceError("verdicts_span_ledgers")
+        if len({item.cap_reasons for item in items}) != 1:
+            raise GenerationAcceptanceError("verdicts_span_caps")
         if items != _ordered(items, self.identity_metric):
             raise GenerationAcceptanceError("ranking_order_invalid")
 
@@ -695,6 +728,7 @@ def judge_reference_identity(
         calls=run.calls,
         candidate_sha256=candidate_sha256,
         owner_run_id=owner_run_id,
+        references_sha256=references_sha256(references),
     )
 
 
@@ -816,8 +850,9 @@ def judge_candidate(
     7. the report judged exactly the rows this ledger yields and the original prompt:
        its requirements and prompt digests equal digests computed here from the ledger,
        never a digest the report merely declares; and
-    8. the identity evidence is this candidate's: it names these candidate bytes, this
-       request id and the digest of each reference judged.
+    8. the identity evidence is this candidate's and was produced for these references: it
+       names these candidate bytes, this request id, the digest of the references held here
+       and the digest of each reference judged.
 
     Anything else is ``not_completed`` (a known failure), ``needs_review`` (evidence that
     leaves an obligation uncertain) or ``completed_unverified`` (evidence that was never
@@ -923,9 +958,9 @@ def judge_candidate(
         else:
             if identity.candidate_sha256 != digest or identity.owner_run_id != request_id:
                 raise GenerationAcceptanceError("identity_binding_mismatch")
-            if tuple((item.keyword_id, item.reference_sha256) for item in identity.items) != tuple(
-                (item.keyword_id, item.image.descriptor.sha256) for item in refs
-            ):
+            if identity.references_sha256 != references_digest or tuple(
+                (item.keyword_id, item.reference_sha256) for item in identity.items
+            ) != tuple((item.keyword_id, item.image.descriptor.sha256) for item in refs):
                 raise GenerationAcceptanceError("identity_reference_mismatch")
             matches = identity.confirmed_count
             if any(item.verdict == "mismatch" for item in identity.items):
