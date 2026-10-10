@@ -950,6 +950,18 @@ def test_reflected_token_never_enters_failure_exception_logs_or_artifact(
     assert key not in json.dumps(job.spawned[0], default=str)
 
 
+REFUSAL_CAUSES: dict[str, str] = {
+    "missing": "it is missing, too large or not the report the evidence binds",
+    "normal": "test mode requires a TLS/key-aware report schema",
+    "ca": "its test producer ca_certificates_sha256 differs from the profile",
+    "key": "its test producer service_key_sha256 differs from the profile",
+    "mode": "its test producer mode differs from the profile",
+    "service_id": "its test producer service_id differs from the profile",
+    "base_url": "its test producer base_url differs from the profile",
+    "invalid_listener": "its recorded listener settings are invalid",
+}
+
+
 @pytest.mark.parametrize("route_id", [FLUX_ROUTE, CAPACITY_ONE_ROUTE])
 @pytest.mark.parametrize(
     "change",
@@ -1023,11 +1035,13 @@ def test_correction_serve_composition_enforces_b3_report(
     else:
         with pytest.raises(
             production.CorrectionProductionError, match="evidence is unavailable or invalid"
-        ):
+        ) as refused:
             production.serve_correction_jobs(
                 resolved, run_server=lambda *a, **kw: pytest.fail("server started")
             )
         assert not calls
+        # A blanket refusal must not pass: each change names its own cause.
+        assert REFUSAL_CAUSES[change] in str(refused.value.__cause__)
 
 
 @pytest.mark.parametrize("route_id", [FLUX_ROUTE, CAPACITY_ONE_ROUTE])
@@ -1091,7 +1105,10 @@ def test_b3_consumer_refuses_unmarked_normal_evidence_through_composition(
 
 @pytest.mark.parametrize("route_id", [FLUX_ROUTE, CAPACITY_ONE_ROUTE])
 def test_marked_evidence_composes_in_test_mode_and_unmarked_in_normal_mode(
-    tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, route_id: str
+    tmp_path: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route_id: str,
 ) -> None:
     """Positive controls: each mode still accepts its own evidence."""
 
@@ -1314,7 +1331,11 @@ def _as_external_listener(managed: dict[str, Any]) -> dict[str, Any]:
 )
 @pytest.mark.parametrize("route_id", [FLUX_ROUTE, CAPACITY_ONE_ROUTE])
 def test_rehashed_listener_tampering_is_refused_through_composition(
-    tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, route_id: str, tamper: str
+    tmp_path: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route_id: str,
+    tamper: str,
 ) -> None:
     """The recorded listener is self-referential, so each of its own checks must fire."""
 

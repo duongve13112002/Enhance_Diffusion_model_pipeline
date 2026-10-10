@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import subprocess
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -22,6 +23,7 @@ from image_correction.config import (
     SDXL_INPAINT_REVISION,
     ConfigurationError,
     ExecutionSettings,
+    LocalEditorSettings,
     ModelSetupSettings,
     PathSettings,
     RetrievalSettings,
@@ -2014,3 +2016,36 @@ def test_b3_acl_all_tracked_runtime_profiles_still_load(project_root: Path) -> N
         services
     )
     print(f"Runtime profile sweep: {len(checked)} checked, including registered refusal")
+
+
+def _flux_listener_projection(project_root: Path) -> dict[str, Any]:
+    resolved = load_runtime_settings("configs/flux2-klein-native-mask.example.yaml", project_root)
+    return resolved.settings.editor.local.edit_evidence_projection()
+
+
+def test_recorded_flux_listener_projection_parses_only_in_projection_context(
+    project_root: Path,
+) -> None:
+    """The recorded projection omits the operation policies and re-parses without inventing them."""
+
+    projection = _flux_listener_projection(project_root)
+    assert config_module.EDIT_EVIDENCE_EXCLUDED_POLICIES.isdisjoint(projection)
+    # Fail-closed outside the evidence context: a FLUX listener must declare its policies.
+    with pytest.raises(ValueError, match="images_generations explicitly"):
+        LocalEditorSettings.model_validate(projection)
+    parsed = LocalEditorSettings.model_validate(
+        projection, context=config_module.EDIT_EVIDENCE_PROJECTION_CONTEXT
+    )
+    assert parsed.edit_evidence_projection() == projection
+    assert parsed.images_generations is None and parsed.flux_global_edit is None
+
+
+def test_recorded_flux_listener_projection_still_requires_every_other_setting(
+    project_root: Path,
+) -> None:
+    projection = _flux_listener_projection(project_root)
+    del projection["dtype"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        LocalEditorSettings.model_validate(
+            projection, context=config_module.EDIT_EVIDENCE_PROJECTION_CONTEXT
+        )

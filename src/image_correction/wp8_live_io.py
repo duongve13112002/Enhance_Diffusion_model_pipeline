@@ -324,6 +324,12 @@ class JobReceipt:
 _RECEIPT_KEYS = frozenset(
     {"job_id", "state", "reason_code", "candidate_index", "cancel_requested", "etag", "version"}
 )
+# The server omits these when unset (exclude_if None); when present they must be valid.
+_RECEIPT_OPTIONAL_VALUES: dict[str, frozenset[str]] = {
+    "effective_preservation_mode": frozenset({"semantic", "pixel_exact"}),
+    "preservation_mode_source": frozenset({"request", "deployment_default"}),
+    "candidate_review_mode": frozenset({"automatic", "always_review", "policy_selectable"}),
+}
 
 
 def _strict_object(data: bytes, *, max_bytes: int, label: str) -> dict[str, object]:
@@ -348,8 +354,12 @@ def parse_job_receipt(data: bytes, *, expected_job_id: str, max_bytes: int) -> J
     """Parse one job receipt; it must echo the requested job and a known state."""
 
     value = _strict_object(data, max_bytes=max_bytes, label="job receipt")
-    if set(value) != _RECEIPT_KEYS:
+    keys = set(value)
+    if not keys >= _RECEIPT_KEYS or not keys <= _RECEIPT_KEYS | _RECEIPT_OPTIONAL_VALUES.keys():
         raise WP8LiveError("job receipt fields differ from the protocol")
+    for name, allowed in _RECEIPT_OPTIONAL_VALUES.items():
+        if name in value and (not isinstance(value[name], str) or value[name] not in allowed):
+            raise WP8LiveError(f"job receipt {name} is invalid")
     job_id = value["job_id"]
     state = value["state"]
     reason = value["reason_code"]

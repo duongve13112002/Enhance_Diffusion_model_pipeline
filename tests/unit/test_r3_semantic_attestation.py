@@ -637,19 +637,21 @@ async def test_r3_automatic_review_mode_never_completes_a_placement_child(
     coordinator._settings = replace(
         coordinator._settings, review_mode=CandidateReviewMode.AUTOMATIC
     )
+    # R3-AUTO-MODE a2 (f9b4af1c): a person-attested child would inherit the automatic mode and
+    # rest at a human exit, so the fork is refused and the claimed child is settled as failed.
     try:
-        result = fork_reviewed_child(
-            composition,
-            packet(fixture),
-            evaluated_at=datetime.now(UTC),
-            reviewer_id="human-operator",
-        )
-        assert result.child_job_id is not None
-        child = composition.runtime.store.get_job(result.child_job_id)
+        with pytest.raises(OperatorReviewError, match="placement acceptance refused") as raised:
+            fork_reviewed_child(
+                composition,
+                packet(fixture),
+                evaluated_at=datetime.now(UTC),
+                reviewer_id="human-operator",
+            )
+        assert str(raised.value.__cause__) == "automatic_reviewed_fork_unavailable"
+        child = composition.runtime.store.get_job("placement-child")
         assert child is not None
-        paused = await composition.runtime.run_candidates(child.job_id, expected_etag=child.etag)
-        assert paused.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
-        assert paused.reason_code == PLACEMENT_FINAL_COUNT_REQUIRED
+        assert child.state is CorrectionJobState.FAILED
+        assert child.reason_code == "placement_fork_failed"
     finally:
         await composition.runtime.close()
 

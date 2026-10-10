@@ -73,7 +73,9 @@ def test_parity_constants_equal_the_server_code() -> None:
     from image_correction import wp8_live_io
 
     assert worker_fields | {"slot"} == wp8_live_io._WORKER_KEYS
-    assert set(CorrectionJobReceipt.model_fields) == wp8_live_io._RECEIPT_KEYS
+    assert set(CorrectionJobReceipt.model_fields) == (
+        wp8_live_io._RECEIPT_KEYS | wp8_live_io._RECEIPT_OPTIONAL_VALUES.keys()
+    )
     assert {item.value for item in CorrectionJobState} == wp8_live_io._JOB_STATES
 
 
@@ -605,9 +607,30 @@ def test_job_receipt_parser_accepts_the_server_model() -> None:
     assert receipt.reason_code == "planning_failed" and receipt.etag == ETAG
 
 
+def test_job_receipt_parser_accepts_the_optional_mode_fields() -> None:
+    value = CorrectionJobReceipt(
+        job_id=JOB,
+        state=CorrectionJobState.QUEUED.value,
+        reason_code=None,
+        candidate_index=0,
+        cancel_requested=False,
+        etag=ETAG,
+        version=1,
+        effective_preservation_mode="pixel_exact",
+        preservation_mode_source="request",
+        candidate_review_mode="automatic",
+    ).model_dump(mode="json")
+    assert value["candidate_review_mode"] == "automatic"
+    receipt = parse_job_receipt(json.dumps(value).encode(), expected_job_id=JOB, max_bytes=4_096)
+    assert receipt.state == "queued"
+
+
 @pytest.mark.parametrize(
     "payload",
     [
+        _receipt(candidate_review_mode="manual"),
+        _receipt(effective_preservation_mode=3),
+        _receipt(preservation_mode_source="env"),
         _receipt(job_id="wp8-t1-another"),
         _receipt(state="paused"),
         _receipt(reason_code="Bad Code"),
@@ -624,6 +647,9 @@ def test_job_receipt_parser_accepts_the_server_model() -> None:
         {key: value for key, value in _receipt().items() if key != "version"},
     ],
     ids=[
+        "review-mode-value",
+        "preservation-mode-type",
+        "preservation-source-value",
         "other-job",
         "unknown-state",
         "reason-shape",
