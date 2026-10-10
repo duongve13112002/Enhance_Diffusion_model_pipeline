@@ -466,6 +466,7 @@ class SubprocessFlux2QualificationRunner:
                     start_new_session=True,
                 )
             pid = self._child.pid
+            observed_process_ids: set[int] = {pid}
             deadline = time.monotonic() + self.plan.timeout_seconds
             while self._child.poll() is None:
                 if time.monotonic() >= deadline:
@@ -475,6 +476,7 @@ class SubprocessFlux2QualificationRunner:
                     if self._job is not None
                     else linux_process_group_ids(self._child.pid)
                 )
+                observed_process_ids.update(owned_process_ids)
                 current_rss = _process_tree_rss_bytes(owned_process_ids)
                 if current_rss is not None:
                     rss.append(current_rss)
@@ -498,11 +500,13 @@ class SubprocessFlux2QualificationRunner:
                 self.plan.output_directory / _generation_report_name(case_names),
                 Flux2GenerationEvidence,
             )
-            from .resources import validate_precision_owner
+            from .resources import precision_owner_in_tree, validate_precision_owner
 
             validate_precision_owner(generation.precision_owner, self.plan.backend.allow_tf32)
-            if generation.precision_owner["process_id"] != pid:
-                raise Flux2QualificationError("FLUX ownership belongs to a different child")
+            if not precision_owner_in_tree(generation.precision_owner, observed_process_ids):
+                raise Flux2QualificationError(
+                    "FLUX ownership belongs to a process outside the child tree"
+                )
         finally:
             self._reap_active_child()
         after = _gpu_sample(self.plan.backend)
