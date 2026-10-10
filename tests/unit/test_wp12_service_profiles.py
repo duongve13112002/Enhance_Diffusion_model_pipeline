@@ -127,7 +127,14 @@ def test_standalone_profile_validates_only_its_own_sections(project_root: Path) 
     ("kind", "section", "donor", "match"),
     [
         ("sam3", "segmentation", "configs/external-sam3.example.yaml", "own a managed"),
-        ("vlm", "vision", "configs/external-qwen.example.yaml", "managed gateway"),
+        # Only ``vision`` is swapped, so the unchanged ``vlm`` descriptors no longer match it
+        # (R3-VLM-SELECT cross-check, which runs before the role check); the next test swaps both.
+        (
+            "vlm",
+            "vision",
+            "configs/external-qwen.example.yaml",
+            "descriptor_connection_identity_mismatch",
+        ),
         ("embedding", "knowledge", "configs/external-knowledge.example.yaml", "own the managed"),
         ("correction", "segmentation", "configs/dev.yaml", "external endpoint bindings"),
     ],
@@ -138,6 +145,17 @@ def test_standalone_profile_must_own_its_role(
     payload = _payload(project_root, EXAMPLES[kind])
     payload[section] = _payload(project_root, donor)[section]
     with pytest.raises(ValueError, match=match):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_vlm_standalone_profile_with_external_vision_must_own_a_managed_gateway(
+    project_root: Path,
+) -> None:
+    payload = _payload(project_root, EXAMPLES["vlm"])
+    donor = _payload(project_root, "configs/external-qwen.example.yaml")
+    payload["vision"] = donor["vision"]
+    payload["vlm"] = donor["vlm"]
+    with pytest.raises(ValueError, match="managed gateway"):
         RuntimeSettings.model_validate(payload)
 
 
