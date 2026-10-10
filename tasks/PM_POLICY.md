@@ -43,7 +43,23 @@ The user's words: "giờ dùng hoàn toàn claude code CIL nha"; "bạn sẽ tư
   - An implementer session never reviews its own change; reviewer sessions stay separate from implementer sessions, so review independence holds.
   - Retire a session when its context passes about 150K tokens, when the next task is unrelated, or after 60 idle minutes (the cache is gone).
   - No keep-alive pings unless a known task follows within the hour.
-- **Slots:** the number of busy workers follows the active mode below; test slots are unchanged.
+- **Slots:** at most 4 busy CLI workers plus 1 Gemini job (decision 233); test slots are unchanged.
+- **Tiers by difficulty (decision 233, supersedes the Sonnet-first rule of decision 213 for new tasks):**
+
+| Task | Implementer |
+|---|---|
+| Easy or medium | Haiku 5.5 |
+| Moderately hard | Sonnet 5.5 |
+| Hard or high-risk | Opus 5.5 |
+| Opus fails repeatedly (its attempt budget or a recurring bug class) | Fable 5.1 |
+
+  - Fable is also the PM's advisor: one consultation per hard decision.
+  - Gemini (agy) may implement or review where it fits.
+  - A reviewer is never weaker than the implementer. Haiku never reviews.
+- **Edge-case scout before every implementation:** a small worker writes a facts-only list of edge cases, callers, hash scopes and prior findings for the implementer. Haiku CLI at `low` effort does this, or Gemini. High-risk work still gets the Gemini pre-mortem.
+- **Do not delete what a cache can reuse:** keep CLI sessions, agy conversations and their workspaces until the task chain is accepted and no follow-up is expected. Continue them with `cli_worker.py send` and `gemini-launch.ps1 -Conversation <id>`.
+- **PM stays active within the hour:** the supervisor is always armed with `-MaxMinutes 50` or less, so the PM's own cache never lapses while long jobs run.
+- **Web tools:** workers have WebSearch and WebFetch.
 
 ## Sonnet-first mode (decision 213, 2026-10-09; current default)
 
