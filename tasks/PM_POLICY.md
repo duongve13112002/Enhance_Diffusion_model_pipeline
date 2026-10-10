@@ -1,4 +1,4 @@
-# PM Dispatch Policy (models, ladder, review routing, Gemini, Claude-light and Claude-scarce modes)
+﻿# PM Dispatch Policy (models, ladder, review routing, Gemini, Claude-light and Claude-scarce modes)
 
 Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section 13; both files point here. These rules were section 13 subsections in release 0.21 and moved here unchanged in substance so that implementers and reviewers do not load PM-only dispatch rules every turn. The PM reads this file at session start and before every assignment. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md).
 
@@ -59,7 +59,7 @@ The user's words: "giờ dùng hoàn toàn claude code CIL nha"; "bạn sẽ tư
 - **Edge-case scout before every implementation:** a small worker writes a facts-only list of edge cases, callers, hash scopes and prior findings for the implementer. Haiku CLI at `low` effort does this, or Gemini. High-risk work still gets the Gemini pre-mortem.
 - **Do not delete what a cache can reuse:** keep CLI sessions, agy conversations and their workspaces until the task chain is accepted and no follow-up is expected. Continue them with `cli_worker.py send` and `gemini-launch.ps1 -Conversation <id>`.
 - **PM stays active within the hour:** the supervisor is always armed with `-MaxMinutes 50` or less, so the PM's own cache never lapses while long jobs run.
-- **Web tools:** workers have WebSearch and WebFetch.
+- **Tools:** workers have the normal subagent tool set: file, shell, web, Monitor, NotebookEdit, ToolSearch, Skill, ReportFindings and the read-only research connectors (Context7, Hugging Face search and details, Claude Docs read). Orchestration, scheduling, cross-session, publishing and worktree tools are withheld, as are Google Drive and connector writes. The full set costs about 44K context tokens per session, cached; it was about 17K with only Read/Grep/Glob.
 
 ## Sonnet-first mode (decision 213, 2026-10-09; current default)
 
