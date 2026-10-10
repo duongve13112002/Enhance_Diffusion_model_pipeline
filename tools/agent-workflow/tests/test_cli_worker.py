@@ -75,3 +75,154 @@ def test_permission_path_syntax() -> None:
 def test_secrets_deny_rules_follow_the_project_root() -> None:
     deny = cw.SETTINGS["permissions"]["deny"]
     assert f"Read({cw.permission_path(cw.ROOT)}/.secrets/**)" in deny
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("off", None),
+        ("none", None),
+        ("", None),
+        ("100000", 100000),
+        ("230000", 230000),
+        ("1000000", 1000000),
+    ],
+)
+def test_validate_autocompact_window_accepts(text: str, expected: int | None) -> None:
+    assert cw.validate_autocompact_window(text) == expected
+
+
+@pytest.mark.parametrize("text", ["abc", "99999", "1000001", "0", "-5", "2e5", "200k", "1.5"])
+def test_validate_autocompact_window_rejects_outside_the_documented_range(text: str) -> None:
+    with pytest.raises(SystemExit):
+        cw.validate_autocompact_window(text)
+
+
+def test_default_window_is_in_range_and_above_the_default_nudge() -> None:
+    window = cw.validate_autocompact_window(cw.DEFAULT_AUTOCOMPACT_WINDOW)
+    assert window is not None and cw.AUTOCOMPACT_MIN <= window <= cw.AUTOCOMPACT_MAX
+    assert int(cw.validate_ctx_nudge(cw.DEFAULT_CTX_NUDGE).split(",")[-1]) < window
+    assert cw.DEFAULT_CTX_NUDGE == "170000"
+
+
+def test_child_env_sets_the_window_only_for_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(cw.AUTOCOMPACT_ENV, raising=False)
+    assert cw.AUTOCOMPACT_ENV not in cw.child_env("1h")
+    assert cw.AUTOCOMPACT_ENV not in cw.child_env("1h", None)
+    assert cw.child_env("1h", 230000)[cw.AUTOCOMPACT_ENV] == "230000"
+    assert (
+        cw.AUTOCOMPACT_ENV not in __import__("os").environ
+    )  # the launcher's own environment is untouched
+    monkeypatch.setenv(cw.AUTOCOMPACT_ENV, "400000")
+    assert cw.child_env("1h", 150000)[cw.AUTOCOMPACT_ENV] == "150000"  # overrides an ambient value
+
+
+def test_nudge_hook_receives_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cw, "venv_python", lambda: "py")
+    cmd = cw.build_command(
+        {
+            **WORKER,
+            "hooks": {"ctx_nudge": "170000", "loop_window": 5},
+            "autocompact_window": 230000,
+        },
+        "m",
+        resume=True,
+    )
+    args = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["PostToolUse"][0]["hooks"][0][
+        "args"
+    ]
+    assert args[args.index("--autocompact-window") + 1] == "230000"
+    legacy = cw.build_command({**WORKER, "hooks": {"ctx_nudge": "170000"}}, "m", resume=True)
+    assert (
+        "--autocompact-window"
+        not in json.loads(legacy[legacy.index("--settings") + 1])["hooks"]["PostToolUse"][0][
+            "hooks"
+        ][0]["args"]
+    )
+
+
+@pytest.fixture
+def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[dict]]:
+    monkeypatch.setattr(cw, "REGISTRY", tmp_path / "cli-workers.json")
+    monkeypatch.setattr(cw, "LOCK", tmp_path / "cli-workers.lock")
+    monkeypatch.setattr(cw, "venv_python", lambda: "py")
+    turns: list[dict] = []
+    monkeypatch.setattr(cw, "run_turn", lambda name, worker, *a, **k: turns.append(worker) or 0)
+    msg = tmp_path / "brief.md"
+    msg.write_text("hi", encoding="utf-8")
+    monkeypatch.setattr(cw, "ROOT", tmp_path)
+    (tmp_path / "wt").mkdir()
+    return msg, turns
+
+
+def cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, msg: Path, *args: str) -> int:
+    base = ["cli_worker.py", "start", "--name", "w", "--model", "haiku", "--effort", "low"]
+    base += ["--cwd", str(tmp_path / "wt"), "--message-file", str(msg), "--cache-ttl", "5m"]
+    monkeypatch.setattr("sys.argv", [*base, *args])
+    return cw.main()
+
+
+def stored(tmp_path: Path) -> dict:
+    return json.loads((tmp_path / "cli-workers.json").read_text(encoding="utf-8"))["w"]
+
+
+def test_start_stores_the_default_window_and_a_custom_one(
+    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, turns = registry
+    cli(monkeypatch, tmp_path, msg)
+    assert stored(tmp_path)["autocompact_window"] == 230000
+    assert turns[-1]["autocompact_window"] == 230000
+    (tmp_path / "cli-workers.json").unlink()
+    cli(monkeypatch, tmp_path, msg, "--autocompact-window", "150000", "--ctx-nudge", "100000")
+    assert stored(tmp_path)["autocompact_window"] == 150000
+
+
+def test_start_off_stores_null_and_out_of_range_is_refused(
+    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, _ = registry
+    with pytest.raises(SystemExit):
+        cli(monkeypatch, tmp_path, msg, "--autocompact-window", "50000")
+    assert not (tmp_path / "cli-workers.json").exists()
+    cli(monkeypatch, tmp_path, msg, "--autocompact-window", "off")
+    assert stored(tmp_path)["autocompact_window"] is None
+
+
+def test_start_refuses_a_nudge_at_or_above_the_window(
+    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, _ = registry
+    with pytest.raises(SystemExit, match="below"):
+        cli(monkeypatch, tmp_path, msg, "--autocompact-window", "150000")  # default nudge 170000
+    cli(monkeypatch, tmp_path, msg, "--autocompact-window", "150000", "--ctx-nudge", "off")
+    assert stored(tmp_path)["autocompact_window"] == 150000
+
+
+def test_send_keeps_the_stored_window_and_legacy_workers_stay_unset(
+    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, turns = registry
+
+    def set_idle(**drop: bool) -> None:  # the stubbed turn does not move the worker out of `busy`
+        data = json.loads((tmp_path / "cli-workers.json").read_text(encoding="utf-8"))
+        data["w"]["status"] = "idle"
+        for key in drop:
+            del data["w"][key]
+        (tmp_path / "cli-workers.json").write_text(json.dumps(data), encoding="utf-8")
+
+    cli(monkeypatch, tmp_path, msg)
+    set_idle()
+    monkeypatch.setattr(
+        "sys.argv", ["cli_worker.py", "send", "--name", "w", "--message-file", str(msg)]
+    )
+    assert cw.main() == 0
+    assert (
+        turns[-1]["autocompact_window"] == 230000
+        and stored(tmp_path)["autocompact_window"] == 230000
+    )
+    # A worker registered before the flag existed has no entry; send must not add one.
+    set_idle(autocompact_window=True)
+    assert cw.main() == 0
+    assert "autocompact_window" not in stored(tmp_path) and "autocompact_window" not in turns[-1]
+    assert cw.AUTOCOMPACT_ENV not in cw.child_env("1h", turns[-1].get("autocompact_window"))

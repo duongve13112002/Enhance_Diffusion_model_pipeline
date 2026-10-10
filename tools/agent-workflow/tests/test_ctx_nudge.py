@@ -76,12 +76,38 @@ def test_crossing_prints_once_per_threshold(tmp_path: Path) -> None:
     args = ("--thresholds", "120000,150000")
     first = run(tmp_path, event(tmp_path, transcript(tmp_path, 125_000)), *args)
     assert first[0] == 0 and "125K" in message(first[1]) and "120K" in message(first[1])
-    assert "retired" not in message(first[1])
+    assert "retire" not in message(first[1]) and "task file" in message(first[1])
     again = run(tmp_path, event(tmp_path, transcript(tmp_path, 130_000)), *args)
     assert again[1] == ""
     second = run(tmp_path, event(tmp_path, transcript(tmp_path, 155_000)), *args)
-    assert "150K" in message(second[1]) and "retired" in message(second[1])
+    assert "150K" in message(second[1]) and "retire" not in message(second[1])
     assert run(tmp_path, event(tmp_path, transcript(tmp_path, 190_000)), *args)[1] == ""
+
+
+def test_nudge_text_names_the_policy_and_keeps_the_truth(tmp_path: Path) -> None:
+    out = message(
+        run(tmp_path, event(tmp_path, transcript(tmp_path, 175_000)), "--thresholds", "170000")[1]
+    )
+    assert "175K" in out and "170K" in out
+    for needed in ("progress", "decisions", "open findings", "next step", "task file", "summary"):
+        assert needed in out, needed
+    assert (
+        "Nothing was compacted." in out and "window" not in out
+    )  # no window configured: not named
+
+
+def test_nudge_text_states_the_configured_window(tmp_path: Path) -> None:
+    out = message(
+        run(
+            tmp_path,
+            event(tmp_path, transcript(tmp_path, 175_000)),
+            "--thresholds",
+            "170000",
+            "--autocompact-window",
+            "230000",
+        )[1]
+    )
+    assert "230K window" in out and "Nothing was compacted." in out
 
 
 def test_both_thresholds_crossed_at_once_prints_one_line(tmp_path: Path) -> None:
@@ -205,3 +231,106 @@ def test_description_field_does_not_hide_a_loop(tmp_path: Path) -> None:
     assert "[loop-warning]" in message(
         run(tmp_path, ev, "--thresholds", "off", "--loop-window", "3")[1]
     )
+
+
+PM = ("--role", "pm", "--thresholds", "300000,350000")
+
+
+def test_pm_nudge_names_the_continuation_note_and_never_the_worker_advice(tmp_path: Path) -> None:
+    out = message(run(tmp_path, event(tmp_path, transcript(tmp_path, 310_000)), *PM)[1])
+    assert "310K" in out and "300K" in out and ".tmp/pm-state/pm-continuation.md" in out
+    for needed in (
+        "authoritative snapshot",
+        "decisions",
+        "Gemini jobs",
+        "pending user questions",
+        "next steps",
+    ):
+        assert needed in out, needed
+    assert "370K" in out and "PreCompact" in out and "mechanical snapshot" in out
+    assert "Nothing was compacted." in out
+    assert "retire" not in out.lower() and "task file" not in out
+
+
+def test_pm_nudge_fires_once_per_threshold_and_names_a_configured_compaction_point(
+    tmp_path: Path,
+) -> None:
+    assert run(tmp_path, event(tmp_path, transcript(tmp_path, 250_000)), *PM)[1] == ""
+    assert "300K" in message(run(tmp_path, event(tmp_path, transcript(tmp_path, 305_000)), *PM)[1])
+    assert run(tmp_path, event(tmp_path, transcript(tmp_path, 320_000)), *PM)[1] == ""
+    out = message(
+        run(
+            tmp_path,
+            event(tmp_path, transcript(tmp_path, 355_000)),
+            *PM,
+            "--compaction-near",
+            "385000",
+        )[1]
+    )
+    assert "350K" in out and "385K" in out and "370K" not in out
+
+
+def test_pm_loop_warning_defaults_to_four_and_only_warns(tmp_path: Path) -> None:
+    for n in range(1, 4):
+        assert run(tmp_path, event(tmp_path, None, "poll"), "--role", "pm")[1] == "", n
+    fourth = run(tmp_path, event(tmp_path, None, "poll"), "--role", "pm")
+    out = message(fourth[1])
+    assert fourth[0] == 0 and "4 tool calls" in out
+    assert "polling" in out and "supervisor" in out and "task notification" in out
+    assert run(tmp_path, event(tmp_path, None, "poll"), "--role", "pm")[1] == ""
+
+
+def test_pm_loop_window_can_be_overridden_or_disabled(tmp_path: Path) -> None:
+    args = ("--role", "pm", "--loop-window", "2")
+    run(tmp_path, event(tmp_path, None, "a"), *args)
+    assert "2 tool calls" in message(run(tmp_path, event(tmp_path, None, "a"), *args)[1])
+    for _ in range(8):
+        out = run(
+            tmp_path,
+            event(tmp_path, None, "b", session="off"),
+            "--role",
+            "pm",
+            "--loop-window",
+            "0",
+        )
+        assert out[1] == ""
+
+
+def test_worker_defaults_are_unchanged_by_the_pm_role(tmp_path: Path) -> None:
+    for _ in range(4):
+        assert run(tmp_path, event(tmp_path, None, "same"), "--thresholds", "off")[1] == ""
+    out = message(run(tmp_path, event(tmp_path, None, "same"), "--thresholds", "off")[1])
+    assert "5 tool calls" in out and "polling" not in out and "change approach" in out
+    nudge = message(
+        run(
+            tmp_path,
+            event(tmp_path, transcript(tmp_path, 175_000), session="w"),
+            "--thresholds",
+            "170000",
+        )[1]
+    )
+    assert "task file" in nudge and "pm-continuation" not in nudge and "PreCompact" not in nudge
+    explicit = message(
+        run(
+            tmp_path,
+            event(tmp_path, transcript(tmp_path, 175_000), session="w2"),
+            "--role",
+            "worker",
+            "--thresholds",
+            "170000",
+        )[1]
+    )
+    assert explicit == nudge
+
+
+def test_pm_and_worker_state_do_not_collide(tmp_path: Path) -> None:
+    t = transcript(tmp_path, 320_000)
+    pm = run(tmp_path, event(tmp_path, t, session="same"), *PM)
+    worker = run(tmp_path, event(tmp_path, t, session="same"), "--thresholds", "300000")
+    assert pm[1] != "" and worker[1] != ""
+    assert (tmp_path / "state" / "pm-same.json").exists() and (
+        tmp_path / "state" / "same.json"
+    ).exists()
+    assert (
+        run(tmp_path, event(tmp_path, t, session="same"), *PM)[1] == ""
+    )  # per-session state still dedupes

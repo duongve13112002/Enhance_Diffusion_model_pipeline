@@ -6,8 +6,13 @@ input; the transcript is written asynchronously, so the figure may lag by one ca
 session; a streak of identical tool calls (same name and input) fires at the window size and at every further
 multiple. Output is `additionalContext` for the model (documented PostToolUse JSON output); exit code is always 0.
 
-Usage (hook command args): ctx_nudge.py --thresholds 120000,150000 [--loop-window 5] [--state-dir DIR]
-`--thresholds off` disables the size nudge; `--loop-window 0` disables the loop warning.
+Usage (hook command args): ctx_nudge.py --thresholds 170000 [--role worker|pm] [--loop-window 5]
+[--autocompact-window N] [--compaction-near N] [--state-dir DIR]
+`--thresholds off` disables the size nudge; `--loop-window 0` disables the loop warning; `--autocompact-window` is the
+worker's configured auto-compact window, named in the nudge text (compaction fires somewhat below it).
+`--role pm` is for the PM session: the nudge asks for a rewrite of the continuation note (`--compaction-near` is the
+token count named as the point where the user's setting compacts, default 370000), the loop warning window defaults
+to 4 and suggests waiting for the supervisor, and the state file is prefixed `pm-` so it never collides with a worker's.
 """
 
 from __future__ import annotations
@@ -28,6 +33,10 @@ STATE_DIR = Path(
     or Path(__file__).resolve().parents[3] / ".tmp" / "pm-state"
 )
 DEFAULT_STATE = STATE_DIR / "ctx-nudge"
+PM_NOTE = ".tmp/pm-state/pm-continuation.md"
+# PM compaction point named in the nudge: the user's 400K window minus the measured offset of about 30K (configurable).
+PM_COMPACTION_NEAR = 370000
+DEFAULT_LOOP_WINDOW = {"worker": 5, "pm": 4}
 
 
 def parse_thresholds(text: str) -> list[int]:
@@ -88,7 +97,14 @@ def call_digest(event: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def nudge_lines(thresholds: list[int], tokens: int | None, state: dict[str, Any]) -> list[str]:
+def nudge_lines(
+    thresholds: list[int],
+    tokens: int | None,
+    state: dict[str, Any],
+    window: int | None = None,
+    role: str = "worker",
+    near: int = PM_COMPACTION_NEAR,
+) -> list[str]:
     if not thresholds or tokens is None:
         return []
     fired = int(state.get("fired", 0))
@@ -96,19 +112,31 @@ def nudge_lines(thresholds: list[int], tokens: int | None, state: dict[str, Any]
     if crossed <= fired:
         return []
     state["fired"] = crossed
-    last = crossed == len(thresholds)
-    advice = (
-        "write your state into the task file now and expect to be retired after this task"
-        if last
-        else "finish the current step and keep the handoff state current"
+    if role == "pm":
+        return [
+            f"[ctx-nudge] Context is about {tokens // 1000}K tokens (threshold {thresholds[crossed - 1] // 1000}K): "
+            f"rewrite your authoritative snapshot in {PM_NOTE} now (decisions, running workers and Gemini jobs, "
+            "pending user questions, next steps). "
+            f"Compaction runs near {near // 1000}K and the PreCompact hook only appends a mechanical snapshot "
+            "(git status, busy workers, Gemini jobs), so decisions and open questions not written there may be lost. "
+            "Then continue. Nothing was compacted."
+        ]
+    compaction = (
+        f"auto-compaction is configured for a {window // 1000}K window and runs a little below it"
+        if window
+        else "auto-compaction runs automatically before the context limit"
     )
     return [
-        f"[ctx-nudge] Context is about {tokens // 1000}K tokens (threshold {thresholds[crossed - 1] // 1000}K): {advice}. "
-        "Nothing was compacted."
+        f"[ctx-nudge] Context is about {tokens // 1000}K tokens (threshold {thresholds[crossed - 1] // 1000}K): "
+        "write your progress, decisions, open findings and next step into the task file now; "
+        f"{compaction} and keeps only a summary, so anything not in the task file may be lost. "
+        "Then continue the task. Nothing was compacted."
     ]
 
 
-def loop_lines(window: int, digest: str, state: dict[str, Any], tool_name: str) -> list[str]:
+def loop_lines(
+    window: int, digest: str, state: dict[str, Any], tool_name: str, role: str = "worker"
+) -> list[str]:
     if window <= 0:
         return []
     recent = [*state.get("recent", []), digest][-max(window * 4, window) :]
@@ -120,6 +148,12 @@ def loop_lines(window: int, digest: str, state: dict[str, Any], tool_name: str) 
         streak += 1
     state["streak"] = streak
     if streak >= window and streak % window == 0:
+        if role == "pm":
+            return [
+                f"[loop-warning] The last {streak} tool calls were identical ({tool_name}, same input). "
+                "That is probably polling: wait for the background supervisor or the task notification instead "
+                "of repeating the call, or change approach."
+            ]
         return [
             f"[loop-warning] The last {streak} tool calls were identical ({tool_name}, same input). "
             "If the result is not changing, stop repeating it and change approach or report the blocker."
@@ -130,7 +164,10 @@ def loop_lines(window: int, digest: str, state: dict[str, Any], tool_name: str) 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--thresholds", default="off")
-    ap.add_argument("--loop-window", type=int, default=5)
+    ap.add_argument("--role", choices=["worker", "pm"], default="worker")
+    ap.add_argument("--loop-window", type=int, default=None)
+    ap.add_argument("--compaction-near", type=int, default=PM_COMPACTION_NEAR)
+    ap.add_argument("--autocompact-window", type=int, default=0)
     ap.add_argument("--state-dir", default=str(DEFAULT_STATE))
     a = ap.parse_args()
     try:
@@ -141,13 +178,21 @@ def main() -> int:
     if not isinstance(event, dict) or not event.get("session_id"):
         return 0
     session = re.sub(r"[^A-Za-z0-9_-]", "_", str(event["session_id"]))[:80]
-    state_file = Path(a.state_dir) / f"{session}.json"
+    state_file = Path(a.state_dir) / f"{'pm-' if a.role == 'pm' else ''}{session}.json"
+    loop_window = DEFAULT_LOOP_WINDOW[a.role] if a.loop_window is None else a.loop_window
     state = load_state(state_file)
     lines: list[str] = []
     transcript = event.get("transcript_path")
     if thresholds and isinstance(transcript, str):
-        lines += nudge_lines(thresholds, context_tokens(Path(transcript)), state)
-    lines += loop_lines(a.loop_window, call_digest(event), state, str(event.get("tool_name")))
+        lines += nudge_lines(
+            thresholds,
+            context_tokens(Path(transcript)),
+            state,
+            a.autocompact_window or None,
+            a.role,
+            a.compaction_near,
+        )
+    lines += loop_lines(loop_window, call_digest(event), state, str(event.get("tool_name")), a.role)
     try:
         state_file.parent.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps(state), encoding="utf-8")
