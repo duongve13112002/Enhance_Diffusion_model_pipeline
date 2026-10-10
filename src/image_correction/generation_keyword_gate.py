@@ -33,6 +33,10 @@ roster subject):
    VIII", "anh Ba") or in the closed Vietnamese kinship form ("ba tôi", "ba của em"), not
    in a counting or index position. Rules 1 and 2 are never lifted. A Roman numeral spelled
    with a mark ("VIIÌ") is a numeral token that no sense can waive (``_marked_roman``).
+   The veto is a cross-check of the ledger, not a classifier: when the ledger binds a
+   count as one ENTITY with no COUNT, the forms it still admits are listed in
+   ``tasks/R3_R239_HARDEN_TASK.md`` (residuals R-6, R-8, R-10, R-19); the index-head vocabulary is
+   ``generation_index_heads`` (one concept table, every covered language).
 
 The cue lists are safety-bound literals, not deployment choices. Provenance: the English,
 Vietnamese and Chinese cues are a superset of the reviewed-ledger lexicon
@@ -61,6 +65,13 @@ from image_correction.auto_reference_negation import (
 )
 from image_correction.auto_reference_safety import skeleton_tokens
 from image_correction.editor_contracts import MAX_REFERENCE_SUBJECT
+from image_correction.generation_index_heads import (
+    COVERED_LANGUAGES,
+    HeadForm,
+    all_forms,
+    german_transliteration,
+    subject_prepositions,
+)
 from image_correction.knowledge_auto_bundles import letter_script_families
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
 
@@ -211,10 +222,14 @@ _WEAK_NOUNS = _words(
     "copy copies layer layers tile tiles crop crops",
 )
 _WINDOW = 2
-# Safety-bound: how many words before a waived number an index head may sit. Four covers a
-# two-word head plus two modifiers ("ví dụ mới tốt Hai") and a one-word head plus two
-# modifiers ("Final Big Example Two"); a wider reach would over-block unrelated names.
+# Safety-bound: how many words before a waived number any veto word (index head, image
+# noun, weak noun, index marker) may sit. Four covers a two-word head plus two modifiers
+# ("ví dụ mới tốt Hai") and a one-word head plus two modifiers ("Final Big Example Two");
+# a wider reach would over-block unrelated names. After the number the reach is
+# ``_HEAD_AFTER``. ``_head_scope`` is the only place that applies them; image and weak
+# nouns also stop at a subject preposition (``_PREPOSITIONS``).
 _HEAD_REACH = 4
+_HEAD_AFTER = 2
 # Safety-bound: cardinal number words (skeleton forms) of English and the covered
 # languages; the article-like "one" forms of the other languages are left out. Only these
 # and Roman numerals may be waived by a trusted ledger sense (R-239).
@@ -332,20 +347,17 @@ _BLANK_SYMBOLS = frozenset(
 )
 # Safety-bound: the non-letter characters a roster subject may hold.
 _SUBJECT_PUNCTUATION = frozenset(" -'\N{RIGHT SINGLE QUOTATION MARK}")
-# Safety-bound (R-239 veto): the only characters that may follow a waived number word
-# in its segment (after spaces); anything else, a word above all, is a counting position.
-_NAME_CLOSERS = frozenset(
-    ',.;:!?)]}"\N{RIGHT DOUBLE QUOTATION MARK}\N{RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK}'
-)
+# Safety-bound (R-239 veto): the only characters that may follow a waived number word in
+# its segment (after spaces); anything else, a word above all, is a counting position. The
+# colon is not one: it introduces the enumeration of the counted things ("Dogs Two: a
+# retriever and a poodle", "ba con: mèo, chó"). One list serves the name and kinship forms.
+_CLAUSE_CLOSERS: Final = frozenset(',.;!?)]}"”»')
 # Safety-bound: the shortest name word a waived number word may follow ("x two" is not).
 _MIN_NAME_WORD = 2
 # Safety-bound (R-239 kinship form): the closed set of Vietnamese cardinals that are also a
 # kinship noun. Only "ba" (father) has a non-count reading in "ba tôi"; every other cardinal
 # before a pronoun ("năm con", "hai em", "mười họ") is a count and is never waivable there.
 _KINSHIP_NOUNS: Final = _nfc(("ba",))
-# Safety-bound: the kinship form closes on the name closers minus ":", since a colon after
-# "ba con" introduces the enumeration of the counted things ("ba con: mèo, chó").
-_KINSHIP_CLOSERS: Final = _NAME_CLOSERS - frozenset(":")
 # Safety-bound (R-239 kinship form, PM triage of attempt 1): the closed Vietnamese personal
 # and possessive pronouns that may follow a cardinal used as a kinship noun ("ba tôi" = my
 # father), NFC and case-folded, matched exactly (no unaccented folding). "nó" is listed but
@@ -369,39 +381,6 @@ _KINSHIP_FOLLOWERS: Final = tuple(
     )
 )
 _KINSHIP_POSSESSIVE: Final = unicodedata.normalize("NFC", "của")
-# Safety-bound (R-239 veto only): nouns that number a choice, draft, step or part of a
-# series ("Index Two", "Take Two", "Step Three"), as skeleton forms (singular; regular English
-# "-s", "-es" and "-ies" plurals are matched by ``_index_head``, the irregular and foreign
-# plurals are listed). They are not image nouns of
-# ``auto_reference_safety`` and refuse nothing by themselves; the veto reads them within
-# ``_HEAD_REACH`` words before, or two after, a waived number word. An open list: unlisted
-# index nouns are residual R-10.
-_INDEX_HEADS: Final = _words(
-    "index variation choice alternative draft take attempt edit output result generation",
-    "mockup sketch step part scene item entry tab card still plate template layout pick case",
-    "number numero nummer nomor sample example option version variant render shot panel",
-    "row column line slot section chapter round stage level phase type set batch group",
-    "concept design idea proposal revision iteration trial test pose scenario size sizes",
-    "indices schritte beispiele voorbeelden stappen",
-    "ejemplo opcion variante muestra paso beispiel schritt exemple etape esempio passo",
-    "opzione voorbeeld stap contoh langkah pilihan nomer",
-    "so mau buoc canh luot muc loai",
-)
-# Safety-bound: the same, as accented Vietnamese words (exact) whose unaccented skeleton
-# is a common name or word ("lần" and "Lan", "kiểu" and "Kiều").
-_VIETNAMESE_INDEX_HEADS: Final = _nfc(
-    ("số", "mẫu", "kiểu", "lần", "bước", "phần", "cảnh", "lượt", "cỡ")
-)
-# Safety-bound: two-word Vietnamese index nouns, as adjacent skeleton pairs.
-_INDEX_HEAD_PAIRS: Final = frozenset(
-    {
-        ("vi", "du"),
-        ("phuong", "an"),
-        ("lua", "chon"),
-        ("ket", "qua"),
-        ("phien", "ban"),
-    }
-)
 # Safety-bound: Vietnamese words whose skeleton reads as a Roman numeral ("vì", "xì", "lì");
 # any other marked Roman skeleton ("viiì", "iì") is a numeral spelling and is refused, and
 # these three in capitals ("XÌ") are refused too (over-blocks all-capitals Vietnamese).
@@ -486,9 +465,36 @@ def _character_class(character: str, *, joined: bool) -> str:
     return "other"
 
 
+# Safety-bound: Vietnamese writes the tone of "oa", "oe" and "uy" on the first vowel ("hòa",
+# "tùy") or on the second one ("hoà", "tuỳ"); both spellings are one word. "qu" is a consonant,
+# so "quý" is not touched. Applied to table forms only; prompt text is never rewritten, so
+# French or Spanish words ("poésie", "Zoé") fold as before.
+_TONES: Final = r"[̣̀́̉̃]"
+_TONE_ON_FIRST: Final = re.compile(rf"(?<!q)(o(?={_TONES}[ae])|u(?={_TONES}y))({_TONES})([aey])")
+_TONE_ON_SECOND: Final = re.compile(rf"(?<!q)(o(?=[ae])|u(?=y))([aey])({_TONES})")
+
+
+def _casefold(text: str) -> str:
+    """Case-folded NFC text that keeps the eszett as a mark."""
+
+    folded = "ß".join(part.casefold() for part in text.split("ß"))
+    return unicodedata.normalize("NFC", folded)
+
+
+def _tone_spellings(folded: str) -> set[str]:
+    """``folded`` and its other Vietnamese tone-placement spellings."""
+
+    decomposed = unicodedata.normalize("NFD", folded)
+    return {
+        folded,
+        unicodedata.normalize("NFC", _TONE_ON_FIRST.sub(r"\g<1>\g<3>\g<2>", decomposed)),
+        unicodedata.normalize("NFC", _TONE_ON_SECOND.sub(r"\g<1>\g<3>\g<2>", decomposed)),
+    }
+
+
 def _fold(text: str) -> str:
     folded = unicodedata.normalize("NFKC", "".join("'" if _is_apostrophe(c) else c for c in text))
-    return unicodedata.normalize("NFC", folded.casefold())
+    return _casefold(folded)
 
 
 def _tokens(
@@ -722,7 +728,124 @@ def _marked(folded: str) -> bool:
     return (
         any(unicodedata.combining(character) for character in unicodedata.normalize("NFD", folded))
         or "đ" in folded
+        or "ß" in folded
     )
+
+
+def _form_keys(language: str, form: HeadForm) -> tuple[set[str], set[str]]:
+    """The exact marked spelling and the skeleton spellings a table word is matched by.
+
+    A marked word of the prompt matches only an exact marked table word; an unmarked word
+    matches a skeleton. Vietnamese marked words have no skeleton key ("lần" is a head,
+    "Lan" a name), nor does an ambiguous one (``~``: "Große" is not "Größe"); the German
+    transliteration ("groesse") is an unmarked spelling of its own and always matches.
+    """
+
+    folded = _casefold(unicodedata.normalize("NFC", form.text))
+    exact: set[str] = set()
+    skeletons: set[str] = set()
+    marked = _marked(folded)
+    if marked:
+        exact |= _tone_spellings(folded) if language == "vi" else {folded}
+    if not form.ambiguous and not (marked and language == "vi"):
+        skeletons.add(_skeleton(folded))
+    umlaut = any(character in folded for character in "äöü")
+    if language == "de" and "ß" in folded and _marked(folded.replace("ß", "ss")):
+        exact.add(folded.replace("ß", "ss"))  # Swiss "Grösse" is an exact marked spelling too
+    # "maß~" transliterates to the English word "mass": only an umlaut makes it unambiguous.
+    if language == "de" and (not form.ambiguous or (marked and (umlaut or "ß" not in folded))):
+        skeletons.add(_skeleton(german_transliteration(folded)))
+    return exact, skeletons
+
+
+def _pair_keys(word: str) -> set[str]:
+    folded = _casefold(unicodedata.normalize("NFC", word))
+    return {_skeleton(folded)} | (_tone_spellings(folded) if _marked(folded) else set())
+
+
+def _table_key(token: _Token) -> str:
+    return token.folded if _marked(token.folded) else token.skeleton
+
+
+def _index_vocabulary() -> tuple[
+    frozenset[str], frozenset[str], frozenset[tuple[str, str]], frozenset[str], frozenset[str]
+]:
+    """Skeleton and exact heads, adjacent pairs and German or Dutch compound tails."""
+
+    skeletons: set[str] = set()
+    exact: set[str] = set()
+    pairs: set[tuple[str, str]] = set()
+    tail_skeletons: set[str] = set()
+    tail_exact: set[str] = set()
+    english = {_skeleton(form.text.casefold()) for form in all_forms("en")}
+    for language in COVERED_LANGUAGES:
+        for form in all_forms(language):
+            words = form.text.split()
+            if len(words) == 2:
+                # A pair is specific: its unmarked spelling matches too ("vi du").
+                left, right = (_pair_keys(word) for word in words)
+                pairs.update((first, second) for first in left for second in right)
+                continue
+            found_exact, found_skeletons = _form_keys(language, form)
+            exact |= found_exact
+            skeletons |= found_skeletons
+            if language in _COMPOUND_LANGUAGES:
+                tail_exact |= {
+                    item for item in found_exact if len(item) >= _MIN_COMPOUND_TAIL or "ß" in item
+                }
+                tail_skeletons |= {
+                    item
+                    for item in found_skeletons
+                    if len(item) >= _MIN_COMPOUND_TAIL and item not in english
+                }
+    return (
+        frozenset(skeletons),
+        frozenset(exact),
+        frozenset(pairs),
+        frozenset(tail_skeletons),
+        frozenset(tail_exact),
+    )
+
+
+# Safety-bound (R-239 veto only): nouns that number a choice, draft, step, part, size or
+# measure, derived from the concept table of ``generation_index_heads`` (every covered
+# language, singular and plural). They are not image nouns of ``auto_reference_safety`` and
+# refuse nothing by themselves; the veto reads them within ``_head_scope``. An open list:
+# an unlisted or ambiguous (``~``) index noun is residual R-10 or R-19. Regular English
+# "-s", "-es" and "-ies" plurals are also matched by ``_index_head``. German and Dutch write
+# many heads as closed compounds ("Bildnummer", "Schuhgröße", "Schoenmaat"): a word that ends
+# with such a head, after a stem of at least ``_MIN_COMPOUND_STEM`` letters, is a head too
+# (tails of at least ``_MIN_COMPOUND_TAIL`` letters, never an English table word, so
+# "Greatest" is not "test").
+_COMPOUND_LANGUAGES: Final = ("de", "nl")
+_MIN_COMPOUND_TAIL: Final = 4
+_MIN_COMPOUND_STEM: Final = 3
+(
+    _INDEX_HEADS,
+    _EXACT_INDEX_HEADS,
+    _INDEX_HEAD_PAIRS,
+    _COMPOUND_TAILS,
+    _EXACT_COMPOUND_TAILS,
+) = _index_vocabulary()
+
+
+def _preposition_vocabulary() -> tuple[frozenset[str], frozenset[str]]:
+    """Skeletons and exact marked words of ``SUBJECT_PREPOSITIONS``."""
+
+    skeletons: set[str] = set()
+    exact: set[str] = set()
+    for language in COVERED_LANGUAGES:
+        for word in subject_prepositions(language):
+            found_exact, found_skeletons = _form_keys(language, word)
+            exact |= found_exact
+            skeletons |= found_skeletons
+    return frozenset(skeletons), frozenset(exact)
+
+
+# Safety-bound (R-239 veto only): words that introduce the depicted subject of an image or
+# weak noun. Matched on any language (like every list here), so a word that is also a common
+# word of another covered language is flagged ``~`` in the table and stops nothing.
+_PREPOSITIONS, _EXACT_PREPOSITIONS = _preposition_vocabulary()
 
 
 def _is_roman(skeleton: str, folded: str) -> bool:
@@ -973,34 +1096,97 @@ def _plain_word(token: _Token) -> bool:
         and token.folded not in _VIETNAMESE_WEAK
         and token.skeleton not in _GLUED_INDEX_MARKERS
         and not _index_head(token)
+        and not _subject_preposition(token)
     )
 
 
-def _index_head(token: _Token) -> bool:
-    """A noun that numbers a choice, draft, step or part ("Index", "Take", "số", "bước")."""
+def _subject_preposition(token: _Token) -> bool:
+    if _marked(token.folded):
+        return token.folded in _EXACT_PREPOSITIONS
+    return token.skeleton in _PREPOSITIONS
 
+
+def _index_head(token: _Token) -> bool:
+    """A noun that numbers a choice, draft, step, part or size ("Index", "Take", "số")."""
+
+    if _marked(token.folded):
+        # A marked word matches an exact marked table word only ("dễ" is not "de").
+        # A compound with a marked stem ends with a marked or a plain table word.
+        return token.folded in _EXACT_INDEX_HEADS or _compound_head(
+            token.folded, _EXACT_COMPOUND_TAILS | _COMPOUND_TAILS
+        )
     skeleton = token.skeleton
     forms = {skeleton, skeleton.removesuffix("s"), skeleton.removesuffix("es")}
     if skeleton.endswith("ies"):
         forms.add(skeleton[:-3] + "y")
-    return bool(forms & _INDEX_HEADS) or token.folded in _VIETNAMESE_INDEX_HEADS
+    return bool(forms & _INDEX_HEADS) or _compound_head(skeleton, _COMPOUND_TAILS)
 
 
-def _has_index_head(words: Sequence[_Token]) -> bool:
-    return any(_index_head(word) for word in words) or any(
-        (left.skeleton, right.skeleton) in _INDEX_HEAD_PAIRS
-        for left, right in itertools.pairwise(words)
+def _compound_head(word: str, tails: frozenset[str]) -> bool:
+    """A German or Dutch closed compound that ends with a head ("Bildnummer", "Schoenmaat")."""
+
+    return any(
+        word.endswith(tail) and len(word) - len(tail) >= _MIN_COMPOUND_STEM for tail in tails
     )
 
 
-def _closes_clause(
-    raw: str, position: int, high: int, closers: frozenset[str] = _NAME_CLOSERS
-) -> bool:
-    """Only spaces, then the end of the segment or one of ``closers``."""
+def _head_scope(words: Sequence[_Token], position: int) -> tuple[int, int, int]:
+    """The word indexes every veto list reads around the number at ``position`` (one reach).
+
+    Returns the first and the end index of the scope and the first index of the subject
+    run: the words after the nearest subject preposition that has a word between it and
+    the number ("photo of Henry VIII"). Reference nouns before that run belong to a larger
+    phrase and do not count; index heads and markers always count.
+    """
+
+    low = max(0, position - _HEAD_REACH)
+    high = position + 1 + _HEAD_AFTER
+    run = low
+    for index in range(position - 2, low - 1, -1):
+        if _subject_preposition(words[index]):
+            run = index + 1
+            break
+    return low, high, run
+
+
+def _reference_noun(token: _Token) -> bool:
+    """An image noun or weak noun: it numbers a supplied image only without a subject."""
+
+    return (
+        token.skeleton in _IMAGE_NOUNS
+        or token.folded in _VIETNAMESE_IMAGE
+        or _glued_image_noun(token.skeleton)
+        or token.skeleton in _WEAK_NOUNS
+        or token.folded in _VIETNAMESE_WEAK
+    )
+
+
+def _index_word(token: _Token) -> bool:
+    """An index marker or index head: it numbers a choice, draft, step or part."""
+
+    return token.skeleton in _GLUED_INDEX_MARKERS or _index_head(token)
+
+
+def _veto_scope(words: Sequence[_Token], position: int) -> bool:
+    low, high, run = _head_scope(words, position)
+    if any(_reference_noun(word) for word in words[run:high]):
+        return True
+    if any(_index_word(word) for word in words[low:high]):
+        return True
+    # A two-word head ("ví dụ") counts when its word nearest the number is in scope: the last
+    # word before the number, the first word after it.
+    return any(
+        (_table_key(left), _table_key(right)) in _INDEX_HEAD_PAIRS
+        for left, right in itertools.pairwise(words[max(0, low - 1) : high + 1])
+    )
+
+
+def _closes_clause(raw: str, position: int, high: int) -> bool:
+    """Only spaces, then the end of the segment or one of ``_CLAUSE_CLOSERS``."""
 
     while position < high and raw[position] == " ":
         position += 1
-    return position >= high or raw[position] in closers
+    return position >= high or raw[position] in _CLAUSE_CLOSERS
 
 
 def _spaces_only(raw: str, left: int, right: int) -> bool:
@@ -1067,7 +1253,7 @@ def _kinship_form(
         ):
             return False
         tail = chain[-1].end + low
-        return tail <= last and _closes_clause(raw, tail, high, _KINSHIP_CLOSERS)
+        return tail <= last and _closes_clause(raw, tail, high)
     return False
 
 
@@ -1086,12 +1272,13 @@ def number_in_name_position(
 
     1. Whole words: the token and the ENTITY span start and end on word boundaries.
     2. No index word (image noun, weak noun, index marker, or an index head such as
-       "Index", "Take", "Step", "ví dụ", "số") within two words either side.
+       "Index", "Take", "Chapter", "Größe", "ví dụ", "số") in ``_head_scope``: four words
+       before the token and two after, one reach for every list.
 
     Name form ("Henry VIII", "anh Ba"):
 
     N1. No counting position: after the token, only spaces and then the end of its
-        segment or one of ``_NAME_CLOSERS``; any following word (an unlisted classifier
+        segment or one of ``_CLAUSE_CLOSERS``; any following word (an unlisted classifier
         such as "pho", a plural or partitive noun, an adjective) vetoes, unless K holds.
     N2. A name head: spaces only, then a plain word of at least two letters inside the
         ENTITY span; a number, ordinal, image noun, weak noun, index marker or deixis
@@ -1107,7 +1294,7 @@ def number_in_name_position(
         has a kinship form.
     K2. After it: spaces only, an optional "của", then one closed Vietnamese personal or
         possessive pronoun of ``_KINSHIP_FOLLOWERS`` with its exact accents, all inside
-        the ENTITY span, then only a clause end as in N1 without ":" (``_KINSHIP_CLOSERS``).
+        the ENTITY span, then only a clause end as in N1.
         Any other word, before or after the pronoun, vetoes ("ba con mèo", "ba tôi và
         mèo", "năm mới", "ba toi").
     K3. A word before the token inside the ENTITY span is a plain word (as in N2).
@@ -1140,17 +1327,7 @@ def number_in_name_position(
         for position, item in enumerate(view_words):
             if (item.start + low, item.end + low) != (start, end):
                 continue
-            nearby = view_words[max(0, position - _WINDOW) : position + 1 + _WINDOW]
-            reach = view_words[max(0, position - _HEAD_REACH) : position + 1 + _WINDOW]
-            if _has_index_head(reach) or any(
-                neighbour.skeleton in _IMAGE_NOUNS
-                or neighbour.folded in _VIETNAMESE_IMAGE
-                or _glued_image_noun(neighbour.skeleton)
-                or neighbour.skeleton in _WEAK_NOUNS
-                or neighbour.folded in _VIETNAMESE_WEAK
-                or neighbour.skeleton in _GLUED_INDEX_MARKERS
-                for neighbour in nearby
-            ):
+            if _veto_scope(view_words, position):
                 return False
     (index,) = found
     if _closes_clause(raw, end, high):
