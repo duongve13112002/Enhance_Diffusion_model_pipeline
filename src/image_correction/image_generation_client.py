@@ -230,6 +230,7 @@ class AsyncImageGenerationClient:
             outbound_ca_forbidden_secret_root,
             project_service_secret_loader,
         )
+        from .generation_registry import GeneratorSettings
         from .qwen_client import ProjectSecretCredentialProvider
 
         if (
@@ -238,6 +239,9 @@ class AsyncImageGenerationClient:
         ):
             raise GenerationError("generation_not_configured", 503)
         _, generator = resolved.settings.generation_pipeline.select_generator(generator_id)
+        if not isinstance(generator, GeneratorSettings):
+            # A cloud Gemini generator has its own client (``gemini_generator``).
+            raise GenerationError("generator_kind_mismatch", 400)
         settings = generator.client
         assert settings is not None  # An enabled generator always defines its client.
         loader = project_service_secret_loader(resolved)

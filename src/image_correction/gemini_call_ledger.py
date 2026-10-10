@@ -7,7 +7,7 @@ import math
 import os
 import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -38,6 +38,9 @@ GEMINI_PLANNER_CALL_SAFETY_MAXIMUM = 12
 GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM = 25
 # Decision 106: D2 reference-influence evidence has its own six-call budget.
 GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT = 6
+# Protocol-bound parser sanity bound of the generation role's configured ceiling; the
+# ceiling itself is the user-approved ``max_calls_total`` of the Gemini generator (R-223).
+GEMINI_GENERATION_CALL_SAFETY_MAXIMUM = 1_000
 _WAL_BUSY_POLL_SECONDS = 0.01  # Bounded SQLite bootstrap polling, not a transport retry.
 
 
@@ -49,6 +52,8 @@ class GeminiCallRole(StrEnum):
     # Evaluation-only VLM diagnostic (R2 WP9); usable only when a limit is configured.
     DIAGNOSTIC = "diagnostic"
     REFERENCE_EVIDENCE = "reference_evidence"
+    # Optional cloud text-to-image generator (R3 GEN-GEMINI); refused without a limit.
+    GENERATION = "generation"
 
 
 class GeminiCallLedgerError(RuntimeError):
@@ -67,6 +72,10 @@ def _missing_commit_token(generation: int) -> GeminiCallLedgerError:
 
 class GeminiBudgetExhaustedError(GeminiCallLedgerError):
     """Raised before network work when a role has reached its hard ceiling."""
+
+
+class GeminiCallAlreadyReservedError(GeminiCallLedgerError):
+    """Raised when a batch names a logical call that already has a reservation."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +117,7 @@ class GeminiCallLedger:
         busy_timeout_ms: int = 5_000,
         diagnostic_limit: int | None = None,
         reference_evidence_limit: int | None = None,
+        generation_limit: int | None = None,
         require_existing: bool = False,
         expected_instance_id: str | None = None,
     ) -> None:
@@ -151,6 +161,12 @@ class GeminiCallLedger:
                 reference_evidence_limit,
                 GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT,
                 "reference-evidence",
+            )
+        if generation_limit is not None:
+            self._limits[GeminiCallRole.GENERATION] = self._validate_limit(
+                generation_limit,
+                GEMINI_GENERATION_CALL_SAFETY_MAXIMUM,
+                "generation",
             )
         if type(allow_inactive_planner_history) is not bool:
             raise ValueError("Inactive planner history mode must be a boolean")
@@ -249,6 +265,25 @@ class GeminiCallLedger:
             logical_call_sha256,
             expected_sequence,
         )
+
+    async def reserve_batch(
+        self,
+        role: GeminiCallRole,
+        logical_call_ids: Sequence[str],
+    ) -> tuple[GeminiCallReservation, ...]:
+        """Atomically reserve every slot of a batch, or none of them.
+
+        The whole batch must fit under the role ceiling and none of its logical calls may have
+        a reservation yet; otherwise nothing is written and ``GeminiBudgetExhaustedError`` or
+        ``GeminiCallAlreadyReservedError`` is raised. Reserved slots stay counted even when a
+        call is never dispatched (fail closed).
+        """
+
+        validated_role = self._validate_role(role)
+        digests = tuple(_logical_call_sha256(item) for item in logical_call_ids)
+        if not digests or len(set(digests)) != len(digests):
+            raise ValueError("Gemini batch needs distinct logical call identifiers")
+        return await run_non_abandonable_thread(self._reserve_batch_sync, validated_role, digests)
 
     async def claim_transport_attempt(
         self,
@@ -673,8 +708,13 @@ class GeminiCallLedger:
                         and self._allow_inactive_planner_history
                         and observed <= GEMINI_PLANNER_CALL_SAFETY_MAXIMUM
                     )
-                    if observed < 0 or (observed > limit and not permitted_inactive_history):
+                    if observed < 0:
                         raise GeminiCallLedgerError(
+                            f"Gemini {role.value} durable usage exceeds configured limit"
+                        )
+                    if observed > limit and not permitted_inactive_history:
+                        # A lowered configured ceiling is a budget fact, not a ledger fault.
+                        raise GeminiBudgetExhaustedError(
                             f"Gemini {role.value} durable usage exceeds configured limit"
                         )
                 self._commit_write(connection)
@@ -779,6 +819,62 @@ class GeminiCallLedger:
                     state="reserved",
                     created=True,
                 )
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+
+    def _reserve_batch_sync(
+        self,
+        role: GeminiCallRole,
+        logical_call_digests: tuple[str, ...],
+    ) -> tuple[GeminiCallReservation, ...]:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                for digest in logical_call_digests:
+                    existing = connection.execute(
+                        """
+                        SELECT 1 FROM gemini_call_reservations
+                        WHERE role = ? AND logical_call_sha256 = ?
+                        """,
+                        (role.value, digest),
+                    ).fetchone()
+                    if existing is not None:
+                        raise GeminiCallAlreadyReservedError(
+                            "Gemini logical call already has a reservation"
+                        )
+                used = connection.execute(
+                    "SELECT COUNT(*) FROM gemini_call_reservations WHERE role = ?",
+                    (role.value,),
+                ).fetchone()
+                if used is None:
+                    raise GeminiCallLedgerError("Gemini call ledger count is unavailable")
+                first = int(used[0]) + 1
+                if first + len(logical_call_digests) - 1 > self.limit_for(role):
+                    raise GeminiBudgetExhaustedError(
+                        f"Gemini {role.value} call budget is exhausted"
+                    )
+                reservations: list[GeminiCallReservation] = []
+                for offset, digest in enumerate(logical_call_digests):
+                    connection.execute(
+                        """
+                        INSERT INTO gemini_call_reservations
+                            (role, logical_call_sha256, sequence_number, state)
+                        VALUES (?, ?, ?, 'reserved')
+                        """,
+                        (role.value, digest, first + offset),
+                    )
+                    reservations.append(
+                        GeminiCallReservation(
+                            role=role,
+                            logical_call_sha256=digest,
+                            sequence_number=first + offset,
+                            state="reserved",
+                            created=True,
+                        )
+                    )
+                self._commit_write(connection)
+                return tuple(reservations)
             except BaseException:
                 connection.execute("ROLLBACK")
                 raise

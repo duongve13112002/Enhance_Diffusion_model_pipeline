@@ -320,3 +320,34 @@ def generator_client(
     client = pipeline["generators"][generator_id]["client"]
     assert isinstance(client, dict)
     return client
+
+
+def gemini_generator_payload(**changes: object) -> dict[str, object]:
+    """A raw ``generation_pipeline.generators.<id>`` entry of the cloud Gemini kind.
+
+    Mirrors ``configs/overlays/gemini-generator.example.yaml`` (a test guards the match).
+    """
+
+    block: dict[str, object] = {
+        "kind": "gemini",
+        "enabled": True,
+        "model": "gemini-3.1-flash-lite-image",
+        "api_key_file": "./.secrets/gemini.api-key",
+        "image_size": "1K",
+        "aspect_ratio": None,
+        "thinking_level": "minimal",
+        "max_calls_per_job": 4,
+        "max_calls_total": 20,
+        "call_ledger_path": "./.tmp/gemini-generation-call-ledger.sqlite3",
+        "max_transport_attempts": 1,
+        "max_concurrent_requests": 2,
+        "request_timeout_seconds": 180.0,
+        "max_candidate_bytes": 16_777_216,
+        "max_output_pixels": 4_194_304,
+        "cloud_references": "forbidden",
+        "require_cloud_retention": True,
+        "max_reference_images": 4,
+        "max_reference_image_bytes": 16_777_216,
+        "max_total_reference_bytes": 67_108_864,
+    }
+    return {**block, **changes}

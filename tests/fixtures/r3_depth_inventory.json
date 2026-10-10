@@ -898,6 +898,17 @@
     "byte_cap": "GeminiEditorConfig.max_candidate_bytes (post-SDK image cap; no raw SDK JSON byte cap)"
   },
   {
+    "file": "gemini_generator.py",
+    "function": "_one_call",
+    "parser": "client.aio.interactions.create",
+    "ordinal": 1,
+    "call": "client.aio.interactions.create(**self._interaction_arguments(blocks))",
+    "bounded": false,
+    "class": "LIBRARY-INTERNAL",
+    "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
+    "byte_cap": "CorrectionTechnicalVerificationSettings.max_candidate_bytes (post-SDK image cap; no raw SDK JSON byte cap)"
+  },
+  {
     "file": "gemini_reference_smoke.py",
     "function": "_binding",
     "parser": "loads_bounded",
