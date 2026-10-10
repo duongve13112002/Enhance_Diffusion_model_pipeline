@@ -60,6 +60,7 @@ from image_correction.visual_verifier import (
 )
 
 if TYPE_CHECKING:
+    from image_correction.claude_escalation import ClaudeEscalationController
     from image_correction.claude_visual_transport import ClaudeVisualEscalation
     from image_correction.reviewed_authorizations import RegistryResolvedReview
 
@@ -864,21 +865,22 @@ def visual_pipeline_verifier_from_settings(
     )
 
 
-def _verification_escalation(
-    resolved: ResolvedRuntimeSettings, evidence_store: VisualEvidenceStore
-) -> ClaudeVisualEscalation | None:
-    """Decision 236 verification escalation, or ``None`` when the profile does not enable it."""
+def claude_verifier_settings_from_runtime(
+    resolved: ResolvedRuntimeSettings, controller: ClaudeEscalationController
+) -> VisualVerifierSettings:
+    """The Claude verifier settings of a decision 236 escalation, from validated configuration.
 
-    from image_correction.claude_escalation import escalation_controller_from_settings
+    Shared by correction and generation: the protocol is the profile's, the bounds are the
+    Claude profile's, and the pinned SDK revision is the one the runtime verified.
+    """
+
     from image_correction.claude_runtime import verified_claude_runtime_revision
-    from image_correction.claude_visual_transport import ClaudeVisualEscalation
 
-    controller = escalation_controller_from_settings(resolved, "verification")
     claude = resolved.settings.claude
-    if controller is None or claude is None:
-        return None
+    if claude is None:
+        raise ValueError("Claude escalation needs the Claude profile")
     selection = resolved.settings.verification
-    settings = VisualVerifierSettings(
+    return VisualVerifierSettings(
         independence_scope=selection.independence_scope,
         verifier_provider_id="claude-api",
         verifier_model_id=controller.model_id,
@@ -891,10 +893,24 @@ def _verification_escalation(
         max_total_image_bytes=claude.max_total_image_bytes,
         max_images=claude.max_images,
     )
+
+
+def _verification_escalation(
+    resolved: ResolvedRuntimeSettings, evidence_store: VisualEvidenceStore
+) -> ClaudeVisualEscalation | None:
+    """Decision 236 verification escalation, or ``None`` when the profile does not enable it."""
+
+    from image_correction.claude_escalation import escalation_controller_from_settings
+    from image_correction.claude_visual_transport import ClaudeVisualEscalation
+
+    controller = escalation_controller_from_settings(resolved, "verification")
+    claude = resolved.settings.claude
+    if controller is None or claude is None:
+        return None
     return ClaudeVisualEscalation(
         controller,
         project_root=resolved.project_paths.root,
-        settings=settings,
+        settings=claude_verifier_settings_from_runtime(resolved, controller),
         evidence_store=evidence_store,
         disagreement_directory=claude.escalation.disagreement_directory,
     )

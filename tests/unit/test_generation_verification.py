@@ -210,9 +210,25 @@ def test_generation_call_refuses_unqualified_protocols_and_providers() -> None:
         verifier_provider_id="claude-api",
         verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
     )
+    # Decision 248: Claude is admitted only for a request that allows the cloud (the labelled
+    # escalation); without that policy the call is refused before any image is read.
     with pytest.raises(VisualVerifierError) as provider:
         claude.build_generation_call(request)
-    assert provider.value.code == "generation_verification_provider_unsupported"
+    assert provider.value.code == "claude_cloud_not_allowed"
+    cloud = build_generation_verification_request(
+        job_id=JOB_ID,
+        candidate=generation_candidate(0, "red"),
+        ledger=LEDGER,
+        original_prompt=PROMPT,
+        references=(),
+        planner_provider_id="qwen",
+        planner_model_id="qwen-planner",
+        allow_cloud=True,
+    )
+    assert claude.build_generation_call(cloud).evidence_source == "claude_live"
+    assert real_verifier(ScriptedTransport()).build_generation_call(request).evidence_source != (
+        "claude_live"
+    )
     with pytest.raises(TypeError):
         real_verifier(ScriptedTransport()).build_generation_call(object())  # type: ignore[arg-type]
 

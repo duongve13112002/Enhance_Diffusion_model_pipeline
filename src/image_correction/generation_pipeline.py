@@ -817,7 +817,7 @@ def candidate_payload(
 
 def verdict_summary(verdict: CandidateVerdict, rank: int) -> dict[str, Any]:
     passed, unverifiable = verdict_measurement_flags(verdict)
-    return {
+    summary: dict[str, Any] = {
         "rank": rank,
         "candidate_index": verdict.candidate_index,
         "seed": verdict.seed,
@@ -839,6 +839,23 @@ def verdict_summary(verdict: CandidateVerdict, rank: int) -> dict[str, Any]:
         "passed": passed,
         "unverifiable": unverifiable,
     }
+    provenance = None if verdict.verification is None else verdict.verification.provenance
+    escalation = None if provenance is None else provenance.escalation
+    if provenance is not None and escalation is not None:
+        # Decision 236 and 248: Claude's verification is always labelled with its provider and
+        # model, and the local failure that caused it stays visible.
+        summary["escalation"] = {
+            "provider_id": provenance.verifier_provider_id,
+            "model_id": provenance.verifier_model_id,
+            "trigger": escalation.trigger,
+            "local_outcome": escalation.local_outcome,
+            "local_error_code": escalation.local_error_code,
+            "local_evidence_request_id": escalation.local_evidence_request_id,
+            "claude_evidence_request_id": escalation.claude_evidence_request_id,
+            "claude_filled": len(escalation.claude_filled),
+            "disagreements": len(escalation.disagreements),
+        }
+    return summary
 
 
 # --- run state --------------------------------------------------------------------------
