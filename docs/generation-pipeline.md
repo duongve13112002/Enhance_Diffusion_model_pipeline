@@ -1,0 +1,97 @@
+# Generation Pipeline (R3)
+
+Owner of the generation job stage machine, terminals, interruption policy, enhancement deadline, hosted (Gemini) route and Claude verification escalation for text-to-image jobs (R-165, R-219..R-223, R-232, R-233, R-241, R-243, R-244). Setting ranges and examples are in [configs/README.md](../configs/README.md). Per-task evidence, tests and residuals are in the linked `tasks/R3_GEN_*_TASK.md` files. Committed profiles keep `generation_pipeline.enabled: false`; nothing here is GPU-, cloud- or 8 GB-measured (`not_run`).
+
+## Stage machine
+
+`accepted` → `planning` → `retrieving` → `enhancing` → `generating` → `verifying` → [`awaiting_selection`, manual selection only] → [`correcting`, only with `generation_pipeline.correction`] → one terminal. Source: `generation_jobs.py` (`GenerationJobState`, `NON_TERMINAL_ORDER`); orchestrator `generation_pipeline.py`; production stages `generation_pipeline_runtime.py`.
+
+- Only forward edges or an edge to a terminal are legal; a terminal row is immutable in SQLite (trigger).
+- `completed` is named by one function (`_terminal_for_verdict`). It needs a full generation pass (verdict bound to job, candidate bytes, ledger, original prompt and references digests, caps equal to the job caps) or a bound correction pass.
+- The manual-selection wait is outside the job deadline (`acceptance.selection_deadline_seconds`) and holds no GPU lease.
+- Every prompt, tag-style included, goes through the VLM planner (R-244).
+
+## Terminals
+
+| State | Reason (examples) | Meaning |
+|---|---|---|
+| `completed` | `all_automated_checks_passed`, `corrected_checks_passed` | Full automatic pass; `deliverable` names the generation or the corrected image |
+| `completed_unverified` | `candidate_unverified`, `deadline_exceeded`, any cap | A candidate exists, no pass. Never reported as passed |
+| `needs_review` | `candidate_needs_review` | Verdict asks for review |
+| `not_completed` | `candidate_not_completed` | Known failure of the best candidate |
+| `failed` | `interrupted`, `config_changed`, `correction_interrupted`, `max_resumes_exceeded`, `resume_*`, `verdict_binding_mismatch`, `verdict_cap_mismatch`, `selection_missing`, stage codes | Fail-closed; the code is the cause |
+| `cancelled` | `cancelled_by_caller` | Caller cancel |
+| `timed_out` | `deadline_exceeded` | Job deadline with no candidate |
+
+Caps (`CAP_*` in `generation_pipeline.py`): `deadline_exceeded`, `n_incomplete`, `retrieval_unavailable`, `reference_not_assignable`, `references_not_verified`, `enhancement_timeout`, `verification_timeout`; the hosted route adds `cloud_references_forbidden`, a frozen expired bundle adds `bundle_expired`. A capped job cannot end `completed` by its own verdict. With `correction.mode: after_generation` a capped generation can still end `completed` when the bound correction passes with no cap (recorded residual, [GEN-ENHANCE-DEADLINE](../tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md)).
+
+## Interruption policy (R-241, decisions 245, 246, 253, 255)
+
+`generation_pipeline.store.interruption_policy`: `fail` (default) or `resume`. Task: [GEN-RESUME](../tasks/R3_GEN_RESUME_TASK.md).
+
+| Situation after a restart | `fail` | `resume` |
+|---|---|---|
+| Running stage | `failed` / `interrupted` | continued (below) |
+| `awaiting_selection` | keeps waiting; deadline applies | same |
+| `correcting` | `failed` / `correction_interrupted` | same (a correction is never continued) |
+| Deadline passed in the downtime | `timed_out` | `timed_out` (a waiting job applies the configured deadline action) |
+| Configuration digest changed | `failed` / `config_changed` | same |
+| Restarts used up (`max_resumes_per_job`, 0-10) | n/a | `failed` / `max_resumes_exceeded` |
+
+- Resumable stages (allowlist `RESUMABLE_STATES`): `accepted`, `planning`, `retrieving`, `enhancing`, `generating`, `verifying`.
+- One compare-and-set claim per restart; writes of a superseded run are fenced by the resume count. Two live processes on one store are unsupported.
+- Durable inputs: request, plan and prompt documents, a `progress` record written before each candidate artifact, the hosted dispatch marker. Every binding is re-checked (candidate bytes, bundle, references, ledger, generator identity, prompt digest, bundle expiry). A binding that does not re-verify ends the job `failed` with `resume_*` (`resume_request_unavailable`, `_plan_`, `_prompt_`, `_retrieval_unavailable|partial|expired`, `_candidate_unavailable|tampered`, `_progress_unreadable`, `_generator_identity_changed|unavailable`, `_cloud_rights_unavailable`, `_state_not_resumable`, `_failed`).
+- Verified candidates are kept; only missing seeds are generated, continuing the seed sequence. A stored enhanced prompt is reused (the enhancer is not called again). A job in `verifying` is verified again; no earlier verdict is carried.
+- A hosted (Gemini) call is never sent again: uncovered seeds become failed seeds (`cloud_dispatch_interrupted`, `cloud_resume_not_redispatched`), so a resumed hosted job may end with fewer candidates.
+- Claude: a call in flight at the crash is exempt from the per-job cap (`claude_escalation_resumed` table) but still counts in the rolling day share.
+- Every record a stage writes under `fail` is also durable under `resume` and appended across attempts, never overwritten.
+- Residuals: no liveness lease; terminal writes are not epoch-fenced; no revocation channel for a stored bundle's rights.
+
+## Enhancement deadline and scheduling (decision 250b, ruling decision 254)
+
+Task: [GEN-ENHANCE-DEADLINE](../tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md). Root cause of the observed timeout (code reading and CPU doubles; no 8 GB measurement yet):
+
+- The enhancer's own window (`vlm.enhancement.timeout_seconds`, was 60) covered GPU-lease wait, cold model load and both VLM calls, and cut `vision.startup_timeout_seconds` short.
+- `unload_when_idle` with `idle_grace_seconds: 0` makes each enhancement a cold start.
+- The heavy slot was FIFO, so a queued enhancement waited behind a generation.
+
+Behaviour now:
+
+- **Static budget**, validated at load (`RuntimeSettings.validate_generation_enhancement_budget`): `vlm.enhancement.timeout_seconds` ≥ managed startup + (calls + verification calls) × `call_timeout_seconds` + `deadline_margin_seconds`; that window + `requirement_planner.cleanup_timeout_seconds` (+ one window when Claude escalation covers prompt enhancement) ≤ `generation_pipeline.deadlines.enhancement_seconds`. Nothing grows at run time.
+- **Overrun path**: the job generates from the original prompt through the enhancement-off path (same prompt-budget check, references kept), is capped `enhancement_timeout` and never ends `completed` by its own verdict. A fallback refusal stands; a fallback that itself overruns fails as `enhancement_fallback_timeout`.
+- **Reasons**: `timeout` and `refused_deadline_exceeded` (model) are counted and may escalate to Claude; `enhancer_startup_timeout` (GPU lease, readiness, lease pre-check) and `enhancer_shutdown_timeout` (cleanup past its reserve) are infrastructure: capped, original-prompt fallback, never a model failure and never a paid escalation. A work-deadline `timeout` keeps its label when the teardown also overruns.
+- **Telemetry**: `lineage["timing"]` (GPU-lease wait, VLM load, per-call seconds, timer that fired, configured values); non-finite or negative durations are written as null.
+- **Scheduling**: `_PriorityGate` replaces the heavy semaphore: the enhancement stage is admitted before queued generation stages, then by arrival; no pre-emption; cancel-safe. It orders only this process; the cross-process host GPU lease is not ordered by it.
+
+## Hosted Gemini generator (R-223, R-232, decisions 247, 250a, 253)
+
+Task: [GEN-GEMINI-WIRING](../tasks/R3_GEN_GEMINI_WIRING_TASK.md). Enabled by a `kind: gemini` entry under `generation_pipeline.generators` ([overlay example](../configs/overlays/gemini-generator.example.yaml)); no live call has been made.
+
+- A Gemini job is `completed` only with `policy.allow_cloud`, an atomically reserved budget, rights-checked or withheld references and a bound provider/model/kind identity; a request without `allow_cloud` is refused at admission (403 `cloud_not_allowed`).
+- No fallback between Gemini and local generators; a failed hosted call ends the job with its precise reason (for example `gemini_provider_blocked`, `gemini_rate_limited`, `cloud_budget_exhausted`).
+- References: `cloud_references: forbidden` (default) retrieves with all references dropped and caps `cloud_references_forbidden`; `rights_checked` sends only references whose frozen rights grant cloud transfer, none if any is withheld by a mismatch.
+- The generation stage skips the local heavy slot (the generator's `max_concurrent_requests` bounds in-flight calls); plan, prepare and accept stages still use it.
+- Admission order: request validation, replay lookup, then the advisory budget read (400 `cloud_budget_exhausted` when remaining < n; the reservation stays authoritative). A replay never runs new-job admission.
+- Partial results: the pipeline keeps the paid candidates of a partly failed call and caps `n_incomplete`; an overrun or job deadline salvages finished slots; cancel and shutdown do not.
+- Evidence: `generator_route`, `generator_identity`, `cloud_generation` (reserved calls, response ids, entry outcome `dispatching|interrupted|failed|partial|completed`), written durably for every exit that may have reached the provider. The provider has no seed: `generation.seed_kind` is `slot_index`.
+- A reference over the generator's pixel bound fails the stage `gemini_reference_pixels_exceeded` before any paid call.
+- Prompt gate is characters × `max_tokens_per_character` (an upper bound under an assumed tokenizer, not a count). Enhancement uses the dedicated Gemini template (`enhancement.prompt_ids.gemini`).
+
+## Claude verification escalation for generation (R-243, R-240, decisions 236, 245, 248, 254)
+
+Task: [GEN-VERIFY-ESC](../tasks/R3_GEN_VERIFY_ESC_TASK.md). Haiku 5.5 only, composed only when the job allows the cloud and the profile enables `claude.escalation.roles.verification`; it needs `verification.protocol: observation_first_v1`. Committed profiles keep it off ([overlay](../configs/overlays/claude-escalation.example.yaml)).
+
+- All n candidates are verified locally first. Then at most one Claude call, for the top-ranked candidate whose local verification failed or left a check unverifiable. A locally passed job, a locally violated (`NOT_COMPLETED`) candidate, a capped candidate, an unconfirmed identity or an automatic reference without cloud release is not escalated.
+- Per check the stricter verdict wins; Claude fills only checks the local verifier could not verify. SATISFIED against VIOLATED merges to VIOLATED and writes a `claude-generation-verification-disagreement-v1` record (job, trigger, candidate index, candidate, ledger and references digests; no source digest). A disagreement never passes.
+- `resolve_review` (generation only) lifts REVIEW to ACCEPT only when every check is SATISFIED, every preservation check passed and no uncertainty or issue remains; REJECT is never lifted.
+- A trusted verdict needs both verifiers trusted and a label; Claude evidence without a label is refused.
+- Cap and day share are shared with correction, planner and enhancer: 3 calls per job (`escalation_job_id` = job id), one rolling day share.
+- The failure-rate window routes once per job (a window-routed job records no local outcome); every other job records one local outcome.
+
+## Generate then correct (R-233, decision 253)
+
+`generation_pipeline.correction.mode: after_generation` runs correction on the selected candidate's exact bytes with the job's trusted ledger and frozen bundle (no second planner or retrieval call). A bound, uncapped automatic pass completes the job; the generation verdict is kept beside it. See [N077](note/N077-generate-then-correct-flow.md) and [configs/README.md](../configs/README.md). Task: [GEN-CORRECT](../tasks/R3_GEN_CORRECT_TASK.md). Orchestrator, store and routes: [GEN-PIPELINE](../tasks/R3_GEN_PIPELINE_TASK.md).
+
+## Concurrency
+
+Jobs overlap up to `admission.max_concurrent_jobs`; local GPU stages share `admission.max_concurrent_heavy_stages` (1 on dev and the 8 GB example, 4 elsewhere) behind the host GPU lease; the hosted generation stage uses its own limit. See [gpu-execution.md](gpu-execution.md).

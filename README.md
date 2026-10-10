@@ -270,4 +270,6 @@ Failed launches retain ownership and cannot restore adapter health without done/
 
 Claude is available as an explicitly enabled cloud VLM for planner primary/fallback and verification. Claude audit activation refuses until a provider-neutral approval receipt exists. It uses a hash-bound capability snapshot and a separate durable call budget. All runtime profiles now declare configurable verifier trust; self-verification remains explicitly labelled. Setup and qualification limits: [Claude configuration](configs/README.md#claude-vlm-roles-and-verifier-trust), [N070](docs/note/N070-claude-provider-implementation.md).
 
+Text-to-image jobs (stage machine, terminals, resume policy, enhancement deadline, Gemini route, Claude verification escalation) are described in [docs/generation-pipeline.md](docs/generation-pipeline.md); committed profiles keep the pipeline disabled.
+
 Qwen-Image-2.1 also exposes an independently qualified Images Generations route and client; see [N072](docs/note/N072-qwen21-images-generations.md) for configuration and the operator GPU smoke. The shipped generation profiles remain disabled.
