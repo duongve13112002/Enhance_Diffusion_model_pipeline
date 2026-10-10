@@ -1,0 +1,2286 @@
+"""Generation pipeline orchestrator (GEN-PIPELINE, R-165, R-206, R-219, R-221, R-229).
+
+One job runs: plan the original prompt (once) -> retrieve references (optional) -> prepare
+the prompt (optional enhancement, code-owned roster) -> generate ``n`` candidates -> verify
+and rank them -> select -> one terminal state. Every stage is an injected
+:class:`GenerationStages` call, so the state machine, the deadlines, the caps and the
+terminal decision live here and are testable without a model.
+
+Fail-closed invariant (an allowlist, not a denylist):
+
+* the terminal set is closed (:data:`generation_jobs.TERMINAL_STATES`) and a job reaches
+  one of them exactly once (a compare-and-set in the store);
+* ``completed`` is the only pass and exactly one function, :func:`_terminal_for_verdict`,
+  can name it; it needs the selected verdict to be a pass produced for this job, ledger,
+  prompt and sent references, over the stored candidate bytes, with the job's cap set empty
+  and equal to the verdict's caps;
+* every other outcome is the most severe allowlisted non-pass; an exception that is not on
+  an explicit mapping becomes ``failed`` with ``internal_error``; there is no default
+  branch that yields ``completed``;
+* a cap is job state: every stage adds its reasons to one set that acceptance receives and
+  the final decision compares again;
+* a job past its deadline with at least one candidate is ``completed_unverified`` and never
+  a pass (R-205); without a candidate it is ``timed_out``;
+* a stage that overruns its own seconds is not the job deadline: it follows that stage's
+  failure rule (planning ``failed``; retrieval text-only and capped ``retrieval_unavailable``;
+  enhancement plain text-only and capped; generation keeps the finished candidates and caps
+  ``n_incomplete``; verification ``completed_unverified``), and only the job deadline is
+  ``timed_out``;
+* every job-record write has a terminal fallback, so no persistence failure can leave a job
+  open: the terminal write retries with a minimal record, and a job that still cannot be
+  written is excluded from the admission count (and retried) instead of holding its slot.
+* a manual-selection wait that survived a restart can end ``completed`` only through
+  :func:`_terminal_for_verdict`, and only after the stored candidate bytes, the stored
+  verdict record (bound to that candidate digest, the request, the planner ids and the
+  configuration) and the job's own record re-hash identically (decision 247); any mismatch,
+  missing or unreadable item is a non-pass. A wait is never removed before its fallible
+  checks ran: an unexpected error leaves a wait selectable (a retryable refusal) or ends the
+  job ``failed``, and never leaves it neither selectable nor terminal.
+
+Not in this module: correction of a failed candidate (GEN-CORRECT, wave 5). There is no
+``correcting`` state and no stub that pretends to correct.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import threading
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, Protocol, TypeVar
+
+from image_correction.config import (
+    GenerationPipelineSettings,
+)
+from image_correction.editor_contracts import ImageRole
+from image_correction.generation_acceptance import (
+    PASS_REASON,
+    CandidateVerdict,
+    GenerationAcceptanceError,
+    GenerationAcceptanceResult,
+    GenerationCandidate,
+    GenerationReferenceItem,
+    GenerationSelection,
+    references_sha256,
+    resolve_selection,
+    verdict_measurement_flags,
+)
+from image_correction.generation_jobs import (
+    TERMINAL_STATES,
+    GenerationJob,
+    GenerationJobConflictError,
+    GenerationJobState,
+    GenerationJobStore,
+    GenerationJobStoreError,
+)
+from image_correction.generation_planning import (
+    generation_prompt_envelope,
+    is_trusted_generation_ledger,
+)
+from image_correction.generation_references import (
+    GenerationReferenceBundle,
+    GenerationReferenceRecord,
+)
+from image_correction.generation_registry import GenerationCall
+from image_correction.generation_retrieval import GenerationKeywordSet, GenerationRetrievalOutcome
+from image_correction.image_generation import GenerationError
+from image_correction.image_headers import read_encoded_image_header
+from image_correction.images_edit_endpoint import build_image_payload
+from image_correction.prompts import PromptRole
+from image_correction.requirement_ledger import RequirementLedger
+from image_correction.result_gate import FinalResultStatus
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+# Protocol-bound: cap reasons the orchestrator itself adds (retrieval, prompt and licence
+# reasons come from their stages; the set is open on purpose, a reason only ever *blocks*).
+CAP_DEADLINE: Final = "deadline_exceeded"
+CAP_N_INCOMPLETE: Final = "n_incomplete"
+CAP_RETRIEVAL_UNAVAILABLE: Final = "retrieval_unavailable"
+CAP_REFERENCE_NOT_ASSIGNABLE: Final = "reference_not_assignable"
+CAP_REFERENCES_NOT_VERIFIED: Final = "references_not_verified"
+CAP_ENHANCEMENT_TIMEOUT: Final = "enhancement_timeout"
+CAP_VERIFICATION_TIMEOUT: Final = "verification_timeout"
+# Protocol-bound: the enhancement modes that admit a caller-supplied enhanced prompt.
+_CALLER_ENHANCED_MODES: Final = frozenset({"caller_supplied", "caller_or_vlm"})
+# Protocol-bound: bound of one reason code (the store's own pattern).
+_CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+# Protocol-bound: caps kept in the minimal terminal record of a persistence fallback (the
+# full record is what failed to fit) and the reason code of a job whose result cannot be
+# stored at all.
+_MINIMAL_RECORD_ITEMS: Final = 32
+PERSIST_FAILED: Final = "persist_failed"
+# Protocol-bound: the schema of the stored verdict record a restored wait re-hashes, and the
+# name of its failed-candidate item.
+VERDICT_RECORD_SCHEMA: Final = "generation_verdict_record_v1"
+_ITEM_CANDIDATE: Final = "candidate_bytes"
+
+
+class GenerationPipelineError(RuntimeError):
+    """A refusal or conflict with a fixed ``code`` and the HTTP status that carries it."""
+
+    def __init__(self, code: str, status: int = 400) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+class StageFailureError(RuntimeError):
+    """A stage ended the job with a known failure; ``code`` becomes the reason code."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code if _CODE.fullmatch(code) is not None else "stage_failed"
+
+
+class _DeadlineExceededError(Exception):
+    """The JOB deadline was reached (never an ``Exception`` a stage may swallow)."""
+
+
+class _StageOverrunError(Exception):
+    """One stage used up its own seconds (or its client timed out); the job deadline was
+    not reached. Each stage maps this to its own failure rule."""
+
+    def __init__(self, stage: str) -> None:
+        super().__init__(stage)
+        self.stage = stage
+
+
+class _UnverifiedError(Exception):
+    """The candidates exist but could not be verified in time: never a pass."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+# --- request ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationSubmission:
+    """What a caller may send: the prompt, an optional enhanced prompt, ``n``, a generator
+    id, a seed and the cloud permission. Selection mode, deadlines and correction are
+    profile settings and can never be set here."""
+
+    prompt: str
+    enhanced_prompt: str | None = None
+    n: int | None = None
+    generator_id: str | None = None
+    seed: int | None = None
+    allow_cloud: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedSubmission:
+    """A validated submission with the generator and ``n`` resolved from the profile."""
+
+    prompt: str
+    enhanced_prompt: str | None
+    n: int
+    generator_id: str
+    seed: int | None
+    allow_cloud: bool
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "prompt": self.prompt,
+            "enhanced_prompt": self.enhanced_prompt,
+            "n": self.n,
+            "generator_id": self.generator_id,
+            "seed": self.seed,
+            "allow_cloud": self.allow_cloud,
+        }
+
+    def record_document(self) -> dict[str, Any]:
+        """The request as the job record keeps it: digests and lengths of the prompts, never
+        their text, so a caller can never grow the record (F2)."""
+
+        enhanced = self.enhanced_prompt
+        return {
+            "prompt_sha256": _sha256_text(self.prompt),
+            "prompt_characters": len(self.prompt),
+            "enhanced_prompt_sha256": None if enhanced is None else _sha256_text(enhanced),
+            "enhanced_prompt_characters": None if enhanced is None else len(enhanced),
+            "n": self.n,
+            "generator_id": self.generator_id,
+            "seed": self.seed,
+            "allow_cloud": self.allow_cloud,
+            "request_sha256": self.sha256(),
+        }
+
+    def sha256(self) -> str:
+        """Digest of the exact UTF-8 bytes of every field (no normalization, UN-01)."""
+
+        text = json.dumps(
+            self.document(),
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _text_refusal(value: object, code: str, *, limit: int) -> str:
+    """A prompt is text without NUL or lone surrogates, within the configured length."""
+
+    if not isinstance(value, str) or not value.strip():
+        raise GenerationPipelineError(code)
+    if len(value) > limit:
+        raise GenerationPipelineError(code.replace("_invalid", "_too_long"), 413)
+    if "\x00" in value:
+        raise GenerationPipelineError(code)
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise GenerationPipelineError(code) from None
+    return value
+
+
+# --- stage contract ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class StageContext:
+    """What one stage may read: the job id (also the escalation job id of every role), the
+    resolved request, the monotonic deadline and the cancel flag (thread safe)."""
+
+    job_id: str
+    submission: ResolvedSubmission
+    deadline_monotonic: float
+    cancelled: Callable[[], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratorLimits:
+    """Facts of the selected generator the orchestrator needs before it calls it."""
+
+    identity: Mapping[str, str]
+    reference_limit: int
+    candidate_max_pixels: int
+    reference_max_pixels: int
+
+
+@dataclass(frozen=True, slots=True)
+class PlanOutcome:
+    """The one planner result of a job: the original trusted-or-not ledger, the keyword set
+    (``None`` while retrieval is off) and the planner identity acceptance needs."""
+
+    ledger: RequirementLedger
+    keyword_set: GenerationKeywordSet | None
+    planner_provider_id: str
+    planner_model_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class PromptOutcome:
+    """The prompt the generator receives and whether the references travel with it.
+
+    ``send_references`` False means the stage dropped the roster (budget, index conflict,
+    generator limit) and the text-only client is used; the reasons are in ``cap_reasons``.
+    ``enhancer_saw`` lists the roster indexes the enhancer role looked at (Q-2).
+    """
+
+    generator_prompt: str
+    enhanced_prompt: str | None
+    send_references: bool
+    cap_reasons: tuple[str, ...]
+    enhancer_saw: tuple[int, ...]
+    lineage: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedChunk:
+    """The reply of one generator call: bytes, effective seeds, digests and identity."""
+
+    images: tuple[bytes, ...]
+    seeds: tuple[int, ...]
+    sha256s: tuple[str, ...]
+    identity: Mapping[str, str]
+
+
+class GenerationStages(Protocol):
+    """The model-facing steps of a job. Production wiring: ``generation_pipeline_runtime``."""
+
+    def limits(self, generator_id: str) -> GeneratorLimits: ...
+
+    def plan_calls(
+        self, generator_id: str, n: int, seed: int | None
+    ) -> tuple[GenerationCall, ...]: ...
+
+    async def plan(self, context: StageContext) -> PlanOutcome: ...
+
+    def retrieve(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        *,
+        now: datetime,
+        horizon: datetime,
+        generator_max_reference_images: int,
+    ) -> GenerationRetrievalOutcome:
+        """Blocking (a synchronous HTTP client); the orchestrator runs it in a thread."""
+        ...
+
+    async def prepare_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome: ...
+
+    async def generate_call(
+        self,
+        context: StageContext,
+        call: GenerationCall,
+        prompt: str,
+        references: Sequence[bytes],
+    ) -> GeneratedChunk: ...
+
+    async def accept(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        *,
+        candidates: tuple[GenerationCandidate, ...],
+        references: tuple[GenerationReferenceItem, ...],
+        cap_reasons: tuple[str, ...],
+    ) -> GenerationAcceptanceResult: ...
+
+    async def release(self, job_id: str) -> None:
+        """Release everything the job's stages hold (leases, clients); always called."""
+        ...
+
+    async def aclose(self) -> None: ...
+
+
+# --- the terminal decision --------------------------------------------------------------
+
+
+class _VerdictClaims(Protocol):
+    """The fields of a verdict the pass decision reads: a live :class:`CandidateVerdict` or the
+    :class:`_RestoredVerdict` of a re-checked stored record."""
+
+    @property
+    def job_id(self) -> str: ...
+
+    @property
+    def candidate_sha256(self) -> str: ...
+
+    @property
+    def ledger_sha256(self) -> str: ...
+
+    @property
+    def original_prompt_sha256(self) -> str: ...
+
+    @property
+    def references_sha256(self) -> str: ...
+
+    @property
+    def cap_reasons(self) -> tuple[str, ...]: ...
+
+    @property
+    def status(self) -> FinalResultStatus: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _RestoredVerdict:
+    """The claims of a stored verdict after its record re-hashed identically (decision 247).
+
+    Built only by :meth:`GenerationPipelineService._recheck_restored`. Unlike a live verdict
+    it proves integrity (the bytes and bindings are the ones written before the restart),
+    not origin: the user accepted that trade for a restored wait.
+    """
+
+    job_id: str
+    candidate_index: int
+    candidate_sha256: str
+    ledger_sha256: str
+    original_prompt_sha256: str
+    references_sha256: str
+    cap_reasons: tuple[str, ...]
+    status: FinalResultStatus
+    reason_codes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Facts:
+    """Everything the single pass decision reads; all of it is checked, none is trusted."""
+
+    job_id: str
+    job_caps: frozenset[str]
+    stage_failure: str | None
+    verdict: _VerdictClaims | None
+    selection_status: str | None
+    stored_sha256: str | None
+    ledger_sha256: str
+    original_prompt_sha256: str
+    references_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Decision:
+    state: GenerationJobState
+    reason: str
+    passed: bool = False
+
+
+def _terminal_for_verdict(facts: _Facts) -> _Decision:
+    """The ONLY place that can name ``completed`` (pre-mortem invariant, single writer).
+
+    Order: a recorded stage failure and every binding mismatch end ``failed`` before the
+    verdict's own tier is read; a verdict tier maps to its non-pass state; only a pass that
+    survives every proof is ``completed``.
+    """
+
+    verdict = facts.verdict
+    if facts.stage_failure is not None:
+        return _Decision(GenerationJobState.FAILED, facts.stage_failure)
+    if verdict is None or facts.selection_status not in {"automatic", "manual", "deadline_default"}:
+        return _Decision(GenerationJobState.FAILED, "selection_missing")
+    if verdict.job_id != facts.job_id:
+        return _Decision(GenerationJobState.FAILED, "verdict_binding_mismatch")
+    if (
+        verdict.ledger_sha256 != facts.ledger_sha256
+        or verdict.original_prompt_sha256 != facts.original_prompt_sha256
+        or verdict.references_sha256 != facts.references_sha256
+        or facts.stored_sha256 is None
+        or verdict.candidate_sha256 != facts.stored_sha256
+    ):
+        return _Decision(GenerationJobState.FAILED, "verdict_binding_mismatch")
+    if frozenset(verdict.cap_reasons) != facts.job_caps:
+        return _Decision(GenerationJobState.FAILED, "verdict_cap_mismatch")
+    if verdict.status is FinalResultStatus.NOT_COMPLETED:
+        return _Decision(GenerationJobState.NOT_COMPLETED, "candidate_not_completed")
+    if verdict.status is FinalResultStatus.NEEDS_REVIEW:
+        return _Decision(GenerationJobState.NEEDS_REVIEW, "candidate_needs_review")
+    if verdict.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS:
+        return _Decision(GenerationJobState.COMPLETED_UNVERIFIED, "candidate_unverified")
+    if facts.job_caps:
+        # A pass that carries a cap is inconsistent evidence, never a pass.
+        return _Decision(GenerationJobState.FAILED, "verdict_cap_mismatch")
+    return _Decision(GenerationJobState.COMPLETED, "all_automated_checks_passed", passed=True)
+
+
+def _incident_terminal(
+    *,
+    cancelled: bool,
+    deadline: bool,
+    shutdown: bool,
+    failure: str | None,
+    candidates: int,
+    unverified: str | None = None,
+) -> tuple[GenerationJobState, str]:
+    """Terminal state of a run that ended without a verdict (never ``completed``)."""
+
+    if cancelled:
+        return GenerationJobState.CANCELLED, "cancelled_by_caller"
+    if shutdown:
+        return GenerationJobState.FAILED, "interrupted"
+    if failure is not None:
+        return GenerationJobState.FAILED, failure
+    if unverified is not None:
+        # Candidates exist but no verdict does: an unverifiable result, never a pass.
+        if candidates > 0:
+            return GenerationJobState.COMPLETED_UNVERIFIED, unverified
+        return GenerationJobState.FAILED, unverified
+    if deadline:
+        if candidates > 0:
+            return GenerationJobState.COMPLETED_UNVERIFIED, CAP_DEADLINE
+        return GenerationJobState.TIMED_OUT, CAP_DEADLINE
+    return GenerationJobState.FAILED, "internal_error"
+
+
+# --- evidence helpers -------------------------------------------------------------------
+
+
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _has_duty(record: GenerationReferenceRecord) -> bool:
+    return bool(record.license_id or record.rights_holder or record.attribution_duties)
+
+
+def licence_duties(
+    records: Sequence[GenerationReferenceRecord],
+    *,
+    sent: bool,
+    enhancer_saw: Sequence[int],
+) -> list[dict[str, Any]]:
+    """The licence and attribution duties of the references that shaped the result.
+
+    A reference that went to the generator carries its frozen duty (``use: generator``);
+    one only the enhancer looked at is recorded too (Q-2, over-recording is the safe legal
+    error) as ``use: enhancer_only``. A dropped reference nobody looked at adds nothing.
+    The values come from the frozen bundle, never from a later registry lookup, and are
+    bound to the policy id, version and payload digest of that moment.
+    """
+
+    duties: list[dict[str, Any]] = []
+    for record in records:
+        if not _has_duty(record):
+            continue
+        if sent:
+            use = "generator"
+        elif record.roster_index in set(enhancer_saw):
+            use = "enhancer_only"
+        else:
+            continue
+        duties.append(
+            {
+                "roster_index": record.roster_index,
+                "reference_asset_id": record.reference_asset_id,
+                "use": use,
+                "license_id": record.license_id,
+                "rights_holder": record.rights_holder,
+                "attribution_duties": list(record.attribution_duties),
+                "rights_policy_id": record.rights_policy_id,
+                "rights_version_id": record.rights_version_id,
+                "rights_payload_sha256": record.rights_payload_sha256,
+            }
+        )
+    return duties
+
+
+def reference_items(
+    bundle: GenerationReferenceBundle,
+    images: Mapping[str, bytes],
+    ledger: RequirementLedger,
+    *,
+    max_image_pixels: int,
+) -> tuple[tuple[GenerationReferenceItem, ...], bool]:
+    """The references the generator received, as acceptance items, in send order.
+
+    A reference is bound to the ORIGINAL-ledger requirements of its keywords; one that
+    only a caller-enhanced keyword asked for has none and cannot be verified (cap
+    ``reference_not_assignable``). The second value is True when any reference was left out
+    for that reason. Never reads a blob that is not in ``images``.
+    """
+
+    known = {item.id for item in ledger.requirements}
+    keyword_by_id = {item.keyword_id: item for item in bundle.keywords}
+    items: list[GenerationReferenceItem] = []
+    unassignable = False
+    for record in bundle.references:
+        owned = tuple(
+            dict.fromkeys(
+                keyword_by_id[keyword_id].ledger_requirement_id
+                for keyword_id in record.keyword_ids
+                if keyword_by_id[keyword_id].source == "original"
+                and keyword_by_id[keyword_id].ledger_requirement_id in known
+            )
+        )
+        if not owned:
+            unassignable = True
+            continue
+        data = images[record.blob_id]
+        header = read_encoded_image_header(data, max_image_pixels=max_image_pixels)
+        payload = build_image_payload(
+            data,
+            media=header.media_type,
+            image_id=f"reference-{record.roster_index}",
+            role=ImageRole.REFERENCE,
+            max_image_pixels=max_image_pixels,
+        )
+        first = keyword_by_id[record.keyword_ids[0]]
+        items.append(
+            GenerationReferenceItem(
+                keyword_id=f"R{record.roster_index}",
+                description=record.subject,
+                image=payload,
+                requirement_ids=owned,
+                stated_attributes=first.stated_attributes,
+            )
+        )
+    return tuple(items), unassignable
+
+
+def candidate_payload(
+    index: int, seed: int | None, data: bytes, sha256: str, *, max_image_pixels: int
+) -> GenerationCandidate:
+    header = read_encoded_image_header(data, max_image_pixels=max_image_pixels)
+    payload = build_image_payload(
+        data,
+        media=header.media_type,
+        image_id=f"candidate-{index}",
+        role=ImageRole.CANDIDATE,
+        max_image_pixels=max_image_pixels,
+    )
+    return GenerationCandidate(index=index, seed=seed, image=payload, expected_sha256=sha256)
+
+
+def verdict_summary(verdict: CandidateVerdict, rank: int) -> dict[str, Any]:
+    passed, unverifiable = verdict_measurement_flags(verdict)
+    return {
+        "rank": rank,
+        "candidate_index": verdict.candidate_index,
+        "seed": verdict.seed,
+        "candidate_sha256": verdict.candidate_sha256,
+        "status": verdict.status.value,
+        "reason_codes": list(verdict.reason_codes),
+        "mandatory_total": verdict.mandatory_total,
+        "mandatory_satisfied": verdict.mandatory_satisfied,
+        "unverifiable_count": verdict.unverifiable_count,
+        "violated_count": verdict.violated_count,
+        "identity_total": verdict.identity_total,
+        "identity_matches": verdict.identity_matches,
+        "cap_reasons": list(verdict.cap_reasons),
+        "dino": {
+            "status": verdict.dino.status,
+            "cause": verdict.dino.cause,
+            "mean": verdict.dino.mean,
+        },
+        "passed": passed,
+        "unverifiable": unverifiable,
+    }
+
+
+# --- run state --------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Stored:
+    index: int
+    seed: int | None
+    sha256: str
+    data: bytes
+
+
+@dataclass(slots=True)
+class _Run:
+    job_id: str
+    submission: ResolvedSubmission
+    deadline_monotonic: float
+    cancel: threading.Event = field(default_factory=threading.Event)
+    caps: set[str] = field(default_factory=set)
+    candidates: list[_Stored] = field(default_factory=list)
+    record: dict[str, Any] = field(default_factory=dict)
+    timeline: list[dict[str, Any]] = field(default_factory=list)
+    shutdown: bool = False
+    deadline_hit: bool = False
+
+    def context(self) -> StageContext:
+        return StageContext(
+            job_id=self.job_id,
+            submission=self.submission,
+            deadline_monotonic=self.deadline_monotonic,
+            cancelled=self.cancel.is_set,
+        )
+
+
+@dataclass(slots=True)
+class _Pending:
+    """A job waiting for a manual choice: in memory only, bounded by the selection deadline
+    and holding no lease. A restart restores it as a :class:`_RestoredWait` (decision 247)."""
+
+    run: _Run
+    result: GenerationAcceptanceResult
+    ledger_sha256: str
+    original_prompt_sha256: str
+    references_sha256: str
+    licence: list[dict[str, Any]]
+    started: float
+    timer: asyncio.Task[None] | None = None
+
+
+@dataclass(slots=True)
+class _RestoredWait:
+    """A manual-selection wait that survived a restart (decisions 245 and 247, ``fail`` policy).
+
+    No stage runs for it. Its live verdict objects are gone, so a choice or the deadline
+    re-hashes the stored candidate bytes and the stored verdict record
+    (:meth:`GenerationPipelineService._recheck_restored`); only then does
+    :func:`_terminal_for_verdict` decide, and anything that does not re-hash identically
+    ends ``needs_review``. ``ranking`` is the stored order of
+    ``(candidate_index, candidate_sha256)``; the choice is validated against it.
+    """
+
+    job_id: str
+    record: dict[str, Any]
+    ranking: tuple[tuple[int, str], ...]
+    since: datetime
+    timer: asyncio.Task[None] | None = None
+
+
+class GenerationPipelineService:
+    """Durable, concurrent generation jobs over injected stages.
+
+    Admission: up to ``admission.max_concurrent_jobs`` jobs overlap; up to
+    ``max_queue_jobs`` more wait in ``accepted``; beyond that a submission is refused with
+    429. Model stages are bounded by ``max_concurrent_heavy_stages`` (1 keeps one heavy
+    model resident on the 8 GB profile), so CPU-side work overlaps while GPU stages
+    serialize; the measured timeline is stored with the job and is never a claim of
+    parallel GPU execution.
+    """
+
+    def __init__(
+        self,
+        *,
+        settings: GenerationPipelineSettings,
+        store: GenerationJobStore,
+        stages: GenerationStages,
+        config_sha256: str,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._settings = settings
+        self._store = store
+        self._stages = stages
+        self._config_sha256 = config_sha256
+        self._clock = clock
+        self._monotonic = monotonic
+        self._sleep = sleep
+        self._slots = asyncio.Semaphore(settings.admission.max_concurrent_jobs)
+        self._heavy = asyncio.Semaphore(settings.admission.max_concurrent_heavy_stages)
+        self._admit_lock = asyncio.Lock()
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._runs: dict[str, _Run] = {}
+        self._pending: dict[str, _Pending] = {}
+        self._restored: dict[str, _RestoredWait] = {}
+        # Jobs whose terminal state could not be written at all; they do not hold a
+        # queue slot and every submit and lookup retries their terminal write.
+        self._stranded: set[str] = set()
+        self._closing = False
+
+    # --- lifecycle -------------------------------------------------------------------
+
+    async def start(self) -> tuple[tuple[str, GenerationJobState, str], ...]:
+        """Apply ``store.interruption_policy`` (decision 245) and purge expired bytes.
+
+        ``fail``: a job a previous process left running ends ``failed`` with ``interrupted``
+        (no stage is re-run); a job that only waited for a manual selection keeps waiting
+        and its selection deadline still applies.
+        """
+
+        recovered = list(
+            await asyncio.to_thread(
+                self._store.recover_interrupted,
+                now=self._clock(),
+                config_sha256=self._config_sha256,
+            )
+        )
+        waiting = await asyncio.to_thread(self._store.waiting_selection_jobs)
+        for job in waiting:
+            if job.job_id in self._restored or job.job_id in self._pending:
+                continue  # a second start() never re-arms (or leaks the timer of) a known wait
+            outcome = await self._restore_wait(job)
+            if outcome is not None:
+                recovered.append(outcome)
+        await asyncio.to_thread(self._store.sweep_expired, self._clock())
+        return tuple(recovered)
+
+    async def _restore_wait(self, job: GenerationJob) -> tuple[str, GenerationJobState, str] | None:
+        """Re-arm one stored manual-selection wait, or end it when it cannot be kept."""
+
+        record = dict(job.record)
+        since = _parse_instant(record.get("awaiting_since"))
+        ranking = _stored_ranking(record.get("ranking"))
+        if job.config_sha256 != self._config_sha256:
+            # Written under another configuration (the selection rules may differ).
+            reason = "config_changed"
+        elif since is None or not ranking:
+            reason = "selection_state_unreadable"
+        else:
+            reason = ""
+        if reason:
+            await self._finalize(
+                job.job_id,
+                GenerationJobState.NEEDS_REVIEW,
+                reason,
+                {**record, "failure": reason, "restored": True},
+            )
+            return job.job_id, GenerationJobState.NEEDS_REVIEW, reason
+        assert since is not None
+        wait = _RestoredWait(job.job_id, record, ranking, since)
+        self._restored[job.job_id] = wait
+        deadline = self._settings.acceptance.selection_deadline_seconds
+        remaining = max(0.0, deadline - (self._clock() - since).total_seconds())
+        wait.timer = asyncio.create_task(self._restored_timer(job.job_id, remaining))
+        return None
+
+    async def aclose(self) -> None:
+        """Cancel running jobs (they end ``failed: interrupted``), stop timers, close stages.
+
+        A manual-selection wait is left open exactly as a crash would leave it: no work runs
+        for it, so the next start restores it (decision 245).
+        """
+
+        self._closing = True
+        for run in self._runs.values():
+            run.shutdown = True
+        for task in list(self._tasks.values()):
+            task.cancel()
+        for pending in list(self._pending.values()):
+            if pending.timer is not None:
+                pending.timer.cancel()
+        for wait in list(self._restored.values()):
+            if wait.timer is not None:
+                wait.timer.cancel()
+        await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        self._pending.clear()
+        self._restored.clear()
+        await self._stages.aclose()
+
+    async def wait_idle(self) -> None:
+        """Wait until no runner task is active (tests and graceful shutdown)."""
+
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+
+    # --- admission -------------------------------------------------------------------
+
+    def _resolve(self, submission: GenerationSubmission) -> ResolvedSubmission:
+        pipeline = self._settings
+        if not isinstance(submission, GenerationSubmission):
+            raise GenerationPipelineError("request_invalid")
+        limit = pipeline.admission.max_prompt_characters
+        prompt = _text_refusal(submission.prompt, "prompt_invalid", limit=limit)
+        enhanced = submission.enhanced_prompt
+        if enhanced is not None:
+            enhanced = _text_refusal(enhanced, "enhanced_prompt_invalid", limit=limit)
+            mode = pipeline.enhancement.mode
+            if mode not in _CALLER_ENHANCED_MODES:
+                raise GenerationPipelineError(f"enhanced_prompt_refused_mode_{mode}")
+        if type(submission.allow_cloud) is not bool:
+            raise GenerationPipelineError("allow_cloud_invalid")
+        if submission.seed is not None and (
+            type(submission.seed) is not int or submission.seed < 0
+        ):
+            raise GenerationPipelineError("seed_invalid")
+        try:
+            generator_id, _generator = pipeline.select_generator(submission.generator_id)
+            n = pipeline.resolve_count(submission.n)
+            self._stages.plan_calls(generator_id, n, submission.seed)
+        except GenerationError as error:
+            raise GenerationPipelineError(error.code, error.status) from None
+        except GenerationPipelineError:
+            raise
+        except ValueError as error:
+            # ProductCountError and a seed range outside the generator's bounds.
+            code = getattr(error, "code", "request_invalid")
+            raise GenerationPipelineError(str(code), 400) from None
+        # The prompt contract (length, characters, format) decides what a prompt is.
+        try:
+            generation_prompt_envelope("admission-check", PromptRole.ORIGINAL, prompt)
+        except ValueError:
+            raise GenerationPipelineError("prompt_invalid") from None
+        return ResolvedSubmission(
+            prompt=prompt,
+            enhanced_prompt=enhanced,
+            n=n,
+            generator_id=generator_id,
+            seed=submission.seed,
+            allow_cloud=submission.allow_cloud,
+        )
+
+    async def submit(
+        self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
+    ) -> tuple[GenerationJob, bool]:
+        """Admit a job (``(job, created)``); a refusal creates no job and calls no stage."""
+
+        if not self._settings.enabled:
+            raise GenerationPipelineError("generation_pipeline_disabled", 503)
+        if self._closing:
+            raise GenerationPipelineError("service_closing", 503)
+        resolved = self._resolve(submission)
+        digest = resolved.sha256()
+        admission = self._settings.admission
+        capacity = admission.max_concurrent_jobs + admission.max_queue_jobs
+        now = self._clock()
+        try:
+            async with self._admit_lock:
+                replay = await asyncio.to_thread(
+                    self._store.lookup_replay,
+                    actor_id=actor_id,
+                    idempotency_key=idempotency_key,
+                    request_sha256=digest,
+                    now=now,
+                )
+                if replay is not None:
+                    return replay, False
+                await self._reap_stranded()
+                open_jobs = await asyncio.to_thread(self._store.count_open)
+                if open_jobs - len(self._stranded) >= capacity:
+                    raise GenerationPipelineError("generation_queue_full", 429)
+                deadline_at = now + timedelta(seconds=self._settings.deadlines.job_seconds)
+                job, created = await asyncio.to_thread(
+                    self._store.create_job,
+                    actor_id=actor_id,
+                    idempotency_key=idempotency_key,
+                    request_sha256=digest,
+                    config_sha256=self._config_sha256,
+                    deadline_at=deadline_at,
+                    now=now,
+                )
+        except GenerationJobConflictError as error:
+            raise GenerationPipelineError(error.code, 409) from None
+        except ValueError:
+            raise GenerationPipelineError("identifier_invalid") from None
+        if created:
+            run = _Run(
+                job_id=job.job_id,
+                submission=resolved,
+                deadline_monotonic=self._monotonic() + self._settings.deadlines.job_seconds,
+            )
+            run.record["request"] = resolved.record_document()
+            run.record["escalation_job_id"] = job.job_id
+            self._runs[job.job_id] = run
+            self._tasks[job.job_id] = asyncio.create_task(self._run(run))
+        return job, created
+
+    # --- queries ---------------------------------------------------------------------
+
+    async def get(self, actor_id: str, job_id: str) -> GenerationJob:
+        # A foreign job answers exactly like an unknown one (404, no existence oracle). The
+        # correction listener answers 403 for the same condition: a recorded PM decision.
+        if job_id in self._stranded:
+            await self._reap_stranded()
+        job = await asyncio.to_thread(self._store.get_job, job_id)
+        if job is None or job.actor_id != actor_id:
+            raise GenerationPipelineError("generation_job_not_found", 404)
+        return job
+
+    async def cancel(self, actor_id: str, job_id: str) -> GenerationJob:
+        """Request a cancel; the job ends ``cancelled`` unless another terminal state won."""
+
+        job = await self.get(actor_id, job_id)
+        if job.terminal:
+            raise GenerationPipelineError("job_already_terminal", 409)
+        await asyncio.to_thread(self._store.request_cancel, job_id)
+        run = self._runs.get(job_id)
+        pending = self._pending.pop(job_id, None)
+        restored = self._restored.pop(job_id, None)
+        if restored is not None:
+            if restored.timer is not None:
+                restored.timer.cancel()
+            await self._finalize(
+                job_id,
+                GenerationJobState.CANCELLED,
+                "cancelled_by_caller",
+                {**restored.record, "failure": "cancelled_by_caller"},
+            )
+        elif pending is not None:
+            if pending.timer is not None:
+                pending.timer.cancel()
+            await self._finalize_incident(pending.run, failure=None, cancelled=True)
+        elif run is not None:
+            run.cancel.set()
+            task = self._tasks.get(job_id)
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        return await self.get(actor_id, job_id)
+
+    async def select(self, actor_id: str, job_id: str, choice: object) -> GenerationJob:
+        """Apply a manual choice (strict ``candidate_index``) to an ``awaiting_selection`` job."""
+
+        job = await self.get(actor_id, job_id)
+        if self._settings.acceptance.selection != "manual":
+            raise GenerationPipelineError("manual_selection_not_enabled", 409)
+        pending = self._pending.get(job_id)
+        restored = self._restored.get(job_id)
+        if job.state is not GenerationJobState.AWAITING_SELECTION or (
+            pending is None and restored is None
+        ):
+            raise GenerationPipelineError("job_not_awaiting_selection", 409)
+        if restored is not None:
+            await self._select_restored(restored, choice)
+            return await self.get(actor_id, job_id)
+        assert pending is not None
+        waited = self._monotonic() - pending.started
+        try:
+            selection = resolve_selection(
+                pending.result,
+                self._settings.acceptance,
+                manual_choice=choice,
+                waited_seconds=max(0.0, waited),
+            )
+        except GenerationAcceptanceError as error:
+            code = str(error)
+            status = 409 if code == "selection_deadline_expired" else 400
+            raise GenerationPipelineError(code, status) from None
+        if selection is None:
+            raise GenerationPipelineError("selection_pending", 409)
+        if self._pending.pop(job_id, None) is None:
+            raise GenerationPipelineError("job_already_terminal", 409)
+        if pending.timer is not None:
+            pending.timer.cancel()
+        try:
+            await self._conclude(pending, selection)
+        except Exception as error:
+            # The wait is already removed: the job ends here, as on the timer path.
+            logger.error("generation job %s selection failed: %s", job_id, type(error).__name__)
+            await self._finalize_incident(pending.run, failure="internal_error")
+        return await self.get(actor_id, job_id)
+
+    async def candidate_bytes(self, actor_id: str, job_id: str, index: int) -> tuple[bytes, str]:
+        """Bytes (re-hashed) and media type of one candidate of a job that has a result."""
+
+        job = await self.get(actor_id, job_id)
+        if job.state not in _RESULT_STATES:
+            raise GenerationPipelineError("job_has_no_result", 409)
+        if type(index) is not int or index < 0:
+            raise GenerationPipelineError("candidate_index_invalid", 400)
+        try:
+            data, artifact = await asyncio.to_thread(
+                self._store.read_artifact, job_id, "candidate", index
+            )
+        except GenerationJobStoreError as error:
+            raise GenerationPipelineError(
+                error.code, 410 if "purged" in error.code else 404
+            ) from None
+        return data, artifact.media_type
+
+    # --- runner ----------------------------------------------------------------------
+
+    async def _db(self, function: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+        return await asyncio.to_thread(function, *args, **kwargs)
+
+    async def _advance(
+        self, run: _Run, state: GenerationJobState, update: Mapping[str, Any] | None = None
+    ) -> None:
+        """One compare-and-set forward; a concurrent cancel flag bump only changes the
+        version, so the version is re-read (twice at most) rather than trusted."""
+
+        for _attempt in range(3):
+            job = await self._db(self._store.get_job, run.job_id)
+            if job is None:
+                raise StageFailureError("job_missing")
+            if job.terminal:
+                raise StageFailureError("job_already_terminal")
+            try:
+                await self._db(
+                    self._store.transition,
+                    run.job_id,
+                    expected_version=job.version,
+                    to_state=state,
+                    record_update={**run.record, **(update or {})},
+                )
+                return
+            except GenerationJobConflictError as error:
+                if error.code != "job_version_stale":
+                    raise
+        raise StageFailureError("job_version_conflict")
+
+    def _remaining(self, run: _Run) -> float:
+        return run.deadline_monotonic - self._monotonic()
+
+    async def _stage(
+        self,
+        run: _Run,
+        name: str,
+        seconds: float,
+        call: Callable[[], Awaitable[T]],
+        *,
+        heavy: bool,
+    ) -> T:
+        """Run one stage; two different events can end it early (F1).
+
+        The OUTER scope is the job deadline (what remains of ``job_seconds``, expiry ``>=``)
+        and covers the wait for a heavy slot: its expiry is :class:`_DeadlineExceededError`.
+        The INNER scope is the stage's own seconds and starts only once the stage runs: its
+        expiry, like a client's own ``TimeoutError``, is :class:`_StageOverrunError`, which
+        each stage maps to its own failure rule. If both fire at once the job deadline wins.
+        """
+
+        remaining = self._remaining(run)
+        if remaining <= 0:
+            raise _DeadlineExceededError
+        started = self._monotonic()
+        entry: dict[str, Any] = {"stage": name, "queued_at": started, "started_at": None}
+        run.timeline.append(entry)
+        job_scope: asyncio.Timeout | None = None
+        try:
+            async with asyncio.timeout(remaining) as job_scope:
+                if heavy:
+                    async with self._heavy:
+                        entry["started_at"] = self._monotonic()
+                        return await self._within_stage(name, seconds, call)
+                entry["started_at"] = self._monotonic()
+                return await self._within_stage(name, seconds, call)
+        except TimeoutError:
+            if job_scope is not None and job_scope.expired():
+                raise _DeadlineExceededError from None
+            raise _StageOverrunError(name) from None
+        except _StageOverrunError:
+            entry["overrun"] = True
+            raise
+        finally:
+            entry["finished_at"] = self._monotonic()
+
+    @staticmethod
+    async def _within_stage(name: str, seconds: float, call: Callable[[], Awaitable[T]]) -> T:
+        try:
+            async with asyncio.timeout(seconds):
+                return await call()
+        except TimeoutError:
+            raise _StageOverrunError(name) from None
+
+    @staticmethod
+    async def _blocking(stop: threading.Event, function: Callable[[], T]) -> T:
+        """Run a blocking call in a thread and never abandon it: when this await is cancelled
+        (job cancel, job deadline or a stage overrun) the call's own ``stop`` flag is set and
+        the thread is awaited (its client has its own bound). The flag belongs to this call
+        only, so one stage's overrun never reads as a job cancel in a later stage."""
+
+        task = asyncio.ensure_future(asyncio.to_thread(function))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Only our own await was cancelled; the thread's own exceptions propagate
+            # unchanged and must not look like a cancel.
+            stop.set()
+            await asyncio.wait({task})
+            raise
+
+    async def _run(self, run: _Run) -> None:
+        failure: str | None = None
+        unverified: str | None = None
+        cancelled = False
+        try:
+            async with self._slots:
+                await self._execute(run)
+            return
+        except asyncio.CancelledError:
+            cancelled = not run.shutdown
+        except _DeadlineExceededError:
+            run.deadline_hit = True
+            run.caps.add(CAP_DEADLINE)
+        except _UnverifiedError as error:
+            unverified = error.reason
+        except _StageOverrunError as error:
+            # A stage with no softer rule of its own: failed, never timed out (F1).
+            failure = f"{error.stage}_timeout"
+        except StageFailureError as error:
+            failure = error.code
+        except GenerationAcceptanceError as error:
+            failure = "acceptance_binding_error"
+            run.record["acceptance_error"] = str(error)[:128]
+        except GenerationError as error:
+            failure = "generator_failed"
+            run.record["generator_error"] = error.code
+        except GenerationJobStoreError as error:
+            failure = "store_failed"
+            run.record["store_error"] = error.code
+        except Exception as error:
+            # Allowlist: nothing unmapped can yield a pass. Only the type is logged; the
+            # text of an exception may carry prompt or path content.
+            logger.error("generation job %s failed: %s", run.job_id, type(error).__name__)
+            failure = "internal_error"
+        finally:
+            self._tasks.pop(run.job_id, None)
+            with suppress(Exception):
+                await asyncio.shield(self._stages.release(run.job_id))
+        if self._pending.get(run.job_id) is None:
+            await self._finalize_incident(
+                run,
+                failure=failure,
+                cancelled=cancelled,
+                deadline=run.deadline_hit,
+                unverified=unverified,
+            )
+
+    async def _execute(self, run: _Run) -> None:
+        settings = self._settings
+        deadlines = settings.deadlines
+        submission = run.submission
+        stages = self._stages
+        context = run.context()
+        limits = stages.limits(submission.generator_id)
+        run.record["generator_identity"] = dict(limits.identity)
+
+        await self._advance(run, GenerationJobState.PLANNING)
+        try:
+            plan = await self._stage(
+                run,
+                "planning",
+                deadlines.planning_seconds,
+                lambda: stages.plan(context),
+                heavy=True,
+            )
+        except _StageOverrunError:
+            # No ledger exists, so nothing can be generated or verified: failed (F1).
+            raise StageFailureError("planning_timeout") from None
+        if plan.ledger.enhanced_prompt_id is not None:
+            raise StageFailureError("ledger_binding_mismatch")
+        trusted = is_trusted_generation_ledger(plan.ledger)
+        run.record["ledger_sha256"] = plan.ledger.sha256
+        run.record["original_prompt_sha256"] = plan.ledger.original_prompt_sha256
+        run.record["planner"] = {
+            "provider_id": plan.planner_provider_id,
+            "model_id": plan.planner_model_id,
+        }
+        if not trusted:
+            run.caps.add("ledger_untrusted")
+        if plan.keyword_set is not None:
+            run.caps.update(plan.keyword_set.cap_reasons)
+
+        await self._advance(run, GenerationJobState.RETRIEVING)
+        bundle: GenerationReferenceBundle | None = None
+        images: Mapping[str, bytes] = {}
+        if not trusted:
+            run.record["retrieval"] = {"status": "skipped", "reason": "ledger_untrusted"}
+        elif settings.retrieval.mode == "off" or plan.keyword_set is None:
+            run.record["retrieval"] = {"status": "off"}
+        else:
+            bundle, images = await self._retrieve(run, plan, limits)
+
+        references: tuple[GenerationReferenceRecord, ...] = (
+            () if bundle is None else bundle.references
+        )
+
+        await self._advance(run, GenerationJobState.ENHANCING)
+        if trusted:
+            try:
+                prompt = await self._stage(
+                    run,
+                    "enhancement",
+                    deadlines.enhancement_seconds,
+                    lambda: stages.prepare_prompt(context, plan, references, images),
+                    heavy=True,
+                )
+            except _StageOverrunError:
+                # The composed prompt was never measured, so the roster cannot be trusted:
+                # plain text-only generation, capped. Whatever the enhancer may have seen
+                # is recorded as an enhancer-only duty (Q-2: over-recording is the safe
+                # legal error).
+                prompt = PromptOutcome(
+                    generator_prompt=submission.prompt,
+                    enhanced_prompt=None,
+                    send_references=False,
+                    cap_reasons=(CAP_ENHANCEMENT_TIMEOUT,),
+                    enhancer_saw=tuple(record.roster_index for record in references),
+                    lineage={"stage_overrun": CAP_ENHANCEMENT_TIMEOUT},
+                )
+        else:
+            # An untrusted ledger skips the enhancer and the roster (plain text generation).
+            prompt = PromptOutcome(
+                generator_prompt=submission.prompt,
+                enhanced_prompt=None,
+                send_references=False,
+                cap_reasons=(),
+                enhancer_saw=(),
+                lineage={"skipped": "ledger_untrusted"},
+            )
+        run.caps.update(prompt.cap_reasons)
+        send = prompt.send_references and bool(references)
+        sent_records = references if send else ()
+        run.record["prompt"] = {
+            "enhanced_prompt_sha256": (
+                None if prompt.enhanced_prompt is None else _sha256_text(prompt.enhanced_prompt)
+            ),
+            "generator_prompt_sha256": _sha256_text(prompt.generator_prompt),
+            "send_references": send,
+            "lineage": dict(prompt.lineage),
+        }
+        licence = licence_duties(references, sent=send, enhancer_saw=prompt.enhancer_saw)
+        if licence:
+            run.record["licence"] = licence
+        if len(sent_records) > limits.reference_limit:
+            raise StageFailureError("reference_limit_exceeded")
+        sent_images = tuple(images[item.blob_id] for item in sent_records)
+
+        await self._advance(run, GenerationJobState.GENERATING)
+        await self._generate(run, limits, prompt.generator_prompt, sent_images)
+
+        run.record["caps"] = sorted(run.caps)
+        await self._advance(run, GenerationJobState.VERIFYING)
+        candidates = tuple(
+            candidate_payload(
+                item.index,
+                item.seed,
+                item.data,
+                item.sha256,
+                max_image_pixels=limits.candidate_max_pixels,
+            )
+            for item in run.candidates
+        )
+        items: tuple[GenerationReferenceItem, ...] = ()
+        if sent_records:
+            assert bundle is not None
+            sent_bundle = bundle
+            items, unassignable = reference_items(
+                sent_bundle,
+                images,
+                plan.ledger,
+                max_image_pixels=limits.reference_max_pixels,
+            )
+            if unassignable:
+                run.caps.add(CAP_REFERENCE_NOT_ASSIGNABLE)
+        run.record["caps"] = sorted(run.caps)
+        accept_caps = tuple(sorted(run.caps))
+        try:
+            result = await self._stage(
+                run,
+                "verification",
+                deadlines.verification_seconds,
+                lambda: stages.accept(
+                    context, plan, candidates=candidates, references=items, cap_reasons=accept_caps
+                ),
+                heavy=True,
+            )
+        except _StageOverrunError:
+            # Candidates exist and no verdict does: unverifiable, never a pass (F1).
+            run.caps.add(CAP_VERIFICATION_TIMEOUT)
+            raise _UnverifiedError(CAP_VERIFICATION_TIMEOUT) from None
+        if result.job_id != run.job_id:
+            raise StageFailureError("verdict_binding_mismatch")
+        ranking = [verdict_summary(item, rank) for rank, item in enumerate(result.ranked, 1)]
+        run.record["ranking"] = ranking
+        run.record["automatic_passes"] = list(result.automatic_passes)
+        pending = _Pending(
+            run=run,
+            result=result,
+            ledger_sha256=plan.ledger.sha256,
+            original_prompt_sha256=plan.ledger.original_prompt_sha256,
+            references_sha256=references_sha256(items),
+            licence=licence,
+            started=self._monotonic(),
+        )
+        run.record["references_sha256"] = pending.references_sha256
+        selection = resolve_selection(
+            result, settings.acceptance, manual_choice=None, waited_seconds=0.0
+        )
+        if selection is not None:
+            await self._conclude(pending, selection)
+            return
+        await self._await_selection(pending)
+
+    async def _retrieve(
+        self, run: _Run, plan: PlanOutcome, limits: GeneratorLimits
+    ) -> tuple[GenerationReferenceBundle | None, Mapping[str, bytes]]:
+        """Retrieve in a worker thread. An unavailable service is text-only AND capped
+        (R-229); an empty result is text-only and not capped; neither is a no-op."""
+
+        stages = self._stages
+        # The stop flag is this call's own: a stage overrun stops the retrieval client
+        # without marking the whole job cancelled.
+        stop = threading.Event()
+        base = run.context()
+        context = replace(base, cancelled=lambda: base.cancelled() or stop.is_set())
+        now = self._clock()
+        horizon = now + timedelta(seconds=self._remaining(run))
+        try:
+            outcome = await self._stage(
+                run,
+                "retrieval",
+                self._settings.deadlines.retrieval_seconds,
+                lambda: self._blocking(
+                    stop,
+                    lambda: stages.retrieve(
+                        context,
+                        plan,
+                        now=now,
+                        horizon=horizon,
+                        generator_max_reference_images=limits.reference_limit,
+                    ),
+                ),
+                heavy=False,
+            )
+        except (_DeadlineExceededError, asyncio.CancelledError):
+            raise
+        except _StageOverrunError:
+            # A slow knowledge service is "unavailable", not the job deadline: text-only
+            # generation, capped (R-229, FT-06).
+            run.record["retrieval"] = {"status": "unavailable", "cause": "stage_timeout"}
+            run.caps.add(CAP_RETRIEVAL_UNAVAILABLE)
+            return None, {}
+        except StageFailureError:
+            raise
+        except Exception as error:
+            run.record["retrieval"] = {
+                "status": "unavailable",
+                "cause": "orchestrator_error",
+                "error_type": type(error).__name__,
+            }
+            run.caps.add(CAP_RETRIEVAL_UNAVAILABLE)
+            return None, {}
+        if run.cancel.is_set():
+            # A cancel that reached the client must never read as "retrieval unavailable".
+            raise asyncio.CancelledError
+        bundle = outcome.bundle
+        binding_ok = (
+            bundle.job_id == run.job_id
+            and bundle.original_prompt_sha256 == plan.ledger.original_prompt_sha256
+            and plan.keyword_set is not None
+            and bundle.ledger_sha256 == plan.keyword_set.ledger_sha256
+            and (bundle.expires_at is None or bundle.expires_at > self._clock())
+        )
+        if not binding_ok:
+            run.record["retrieval"] = {"status": "unavailable", "cause": "bundle_binding"}
+            run.caps.add(CAP_RETRIEVAL_UNAVAILABLE)
+            return None, {}
+        run.caps.update(bundle.cap_reasons)
+        document = bundle.model_dump_json().encode("utf-8")
+        await self._db(
+            self._store.add_artifact,
+            run.job_id,
+            "bundle",
+            0,
+            document,
+            media_type="application/json",
+        )
+        if outcome.service_bundle_bytes is not None:
+            await self._db(
+                self._store.add_artifact,
+                run.job_id,
+                "service_bundle",
+                0,
+                outcome.service_bundle_bytes,
+                media_type="application/json",
+            )
+        for record in bundle.references:
+            await self._db(
+                self._store.add_artifact,
+                run.job_id,
+                "reference",
+                record.roster_index - 1,
+                outcome.images[record.blob_id],
+                media_type=record.media_type,
+                purge_at=bundle.expires_at,
+            )
+        run.record["retrieval"] = {
+            "status": bundle.status,
+            "failure": bundle.retrieval_failure,
+            "bundle_sha256": bundle.sha256,
+            "references": len(bundle.references),
+            "cap_reasons": list(bundle.cap_reasons),
+        }
+        return bundle, outcome.images
+
+    async def _generate(
+        self, run: _Run, limits: GeneratorLimits, prompt: str, references: tuple[bytes, ...]
+    ) -> None:
+        """Run the generator calls of one job in one heavy hold, keeping every candidate
+        produced so far if the deadline hits. The same generator serves every call."""
+
+        stages = self._stages
+        submission = run.submission
+        admission = self._settings.admission
+        calls = stages.plan_calls(submission.generator_id, submission.n, submission.seed)
+        failed_seeds: list[int] = []
+        last_failure: str | None = None
+        expected = dict(limits.identity)
+
+        inflight: list[GenerationCall] = []
+
+        async def loop() -> None:
+            nonlocal last_failure
+            for call in calls:
+                if run.cancel.is_set():
+                    raise asyncio.CancelledError
+                inflight[:] = [call]
+                chunk = await self._call_with_retry(run, call, prompt, references, admission)
+                if isinstance(chunk, str):
+                    last_failure = chunk
+                    failed_seeds.extend(range(call.seed, call.seed + call.n))
+                    inflight.clear()
+                    continue
+                if dict(chunk.identity) != expected:
+                    raise StageFailureError("generator_identity_mismatch")
+                if not (len(chunk.images) == len(chunk.seeds) == len(chunk.sha256s) == call.n):
+                    raise StageFailureError("generator_output_invalid")
+                produced = zip(chunk.images, chunk.seeds, chunk.sha256s, strict=True)
+                for data, seed, claimed in produced:
+                    digest = hashlib.sha256(data).hexdigest()
+                    if digest != claimed:
+                        raise StageFailureError("candidate_digest_mismatch")
+                    index = len(run.candidates)
+                    try:
+                        header = read_encoded_image_header(
+                            data, max_image_pixels=limits.candidate_max_pixels
+                        )
+                    except ValueError:
+                        raise StageFailureError("generator_output_invalid") from None
+                    await self._db(
+                        self._store.add_artifact,
+                        run.job_id,
+                        "candidate",
+                        index,
+                        data,
+                        media_type=header.media_type,
+                    )
+                    run.candidates.append(_Stored(index, seed, digest, data))
+                inflight.clear()
+
+        try:
+            await self._stage(
+                run, "generation", self._settings.deadlines.generation_seconds, loop, heavy=True
+            )
+        except _StageOverrunError:
+            # The stage's seconds are spent, the job deadline is not: the call in flight
+            # fails, nothing more starts (the stage budget is the bound), and the finished
+            # candidates are kept and verified, capped ``n_incomplete`` (F1).
+            last_failure = "generation_timeout"
+            for call in inflight:
+                stored = {item.seed for item in run.candidates}
+                failed_seeds.extend(
+                    seed for seed in range(call.seed, call.seed + call.n) if seed not in stored
+                )
+        except _DeadlineExceededError:
+            run.caps.update({CAP_DEADLINE, CAP_N_INCOMPLETE})
+            run.record["generation"] = _generation_document(run, failed_seeds, last_failure)
+            raise
+        run.record["generation"] = _generation_document(run, failed_seeds, last_failure)
+        if not run.candidates:
+            raise StageFailureError(last_failure or "generator_failed")
+        if len(run.candidates) < submission.n:
+            run.caps.add(CAP_N_INCOMPLETE)
+
+    async def _call_with_retry(
+        self,
+        run: _Run,
+        call: GenerationCall,
+        prompt: str,
+        references: tuple[bytes, ...],
+        admission: Any,
+    ) -> GeneratedChunk | str:
+        """One generator call; ``overloaded`` is retried a bounded number of times inside
+        the stage deadline. Returns the failure code on a chunk failure (other chunks still
+        run); a different generator is never tried."""
+
+        context = run.context()
+        for attempt in range(admission.generator_busy_retries + 1):
+            try:
+                return await self._stages.generate_call(context, call, prompt, references)
+            except GenerationError as error:
+                run.record.setdefault("generator_errors", []).append(error.code)
+                if error.code == "overloaded":
+                    if attempt < admission.generator_busy_retries:
+                        await self._sleep(admission.generator_busy_backoff_seconds)
+                        continue
+                    return "generator_busy"
+                return "generator_failed"
+        return "generator_busy"
+
+    # --- selection and the terminal write --------------------------------------------
+
+    async def _store_verdict_record(self, pending: _Pending) -> None:
+        """Keep the ranked verdicts as evidence a restart can re-hash (decision 247).
+
+        A record that cannot be stored is not an error of the job: the wait is still valid,
+        but after a restart it can only end ``needs_review`` (nothing to re-check).
+        """
+
+        run = pending.run
+        document = _verdict_record_document(
+            pending,
+            request_sha256=run.submission.sha256(),
+            config_sha256=self._config_sha256,
+        )
+        data = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        try:
+            artifact = await self._db(
+                self._store.add_artifact,
+                run.job_id,
+                "verdicts",
+                0,
+                data,
+                media_type="application/json",
+            )
+        except Exception as error:
+            logger.error(
+                "generation job %s verdict record not stored: %s", run.job_id, type(error).__name__
+            )
+            return
+        run.record["verdict_record_sha256"] = artifact.sha256
+
+    async def _await_selection(self, pending: _Pending) -> None:
+        run = pending.run
+        await self._store_verdict_record(pending)
+        await self._advance(
+            run,
+            GenerationJobState.AWAITING_SELECTION,
+            {"awaiting_since": self._clock().isoformat()},
+        )
+        self._pending[run.job_id] = pending
+        deadline = self._settings.acceptance.selection_deadline_seconds
+        pending.timer = asyncio.create_task(self._selection_timer(run.job_id, deadline))
+
+    async def _selection_timer(self, job_id: str, seconds: float) -> None:
+        await self._sleep(seconds)
+        pending = self._pending.pop(job_id, None)
+        if pending is None:
+            return
+        try:
+            selection = resolve_selection(
+                pending.result,
+                self._settings.acceptance,
+                manual_choice=None,
+                waited_seconds=max(seconds, self._monotonic() - pending.started),
+            )
+            if selection is None:
+                raise StageFailureError("selection_missing")
+            await self._conclude(pending, selection)
+        except Exception as error:
+            logger.error("generation job %s selection failed: %s", job_id, type(error).__name__)
+            await self._finalize_incident(pending.run, failure="internal_error")
+
+    async def _conclude(self, pending: _Pending, selection: GenerationSelection) -> None:
+        """Write the one terminal state of a job that has a selected verdict."""
+
+        run = pending.run
+        verdict = selection.verdict
+        stored = next((c for c in run.candidates if c.index == verdict.candidate_index), None)
+        facts = _Facts(
+            job_id=run.job_id,
+            job_caps=frozenset(run.caps),
+            stage_failure=None,
+            verdict=verdict,
+            selection_status=selection.selection_status,
+            stored_sha256=None if stored is None else stored.sha256,
+            ledger_sha256=pending.ledger_sha256,
+            original_prompt_sha256=pending.original_prompt_sha256,
+            references_sha256=pending.references_sha256,
+        )
+        decision = _terminal_for_verdict(facts)
+        state, reason = decision.state, decision.reason
+        passed, unverifiable = verdict_measurement_flags(verdict)
+        update: dict[str, Any] = {
+            **run.record,
+            "caps": sorted(run.caps),
+            "timeline": run.timeline,
+            "result": {
+                "selected_candidate": verdict.candidate_index,
+                "selection_status": selection.selection_status,
+                "status": verdict.status.value,
+                "passed": decision.passed,
+                "reason_codes": list(verdict.reason_codes),
+            },
+            # PM-5: one aggregate measurement record per job (the selected candidate's flags;
+            # the human label is added by the evaluation, never here).
+            "measurement": {
+                "candidates": len(run.candidates),
+                "automatic_passes": len(pending.result.automatic_passes),
+                "selected_passed": passed,
+                "selected_unverifiable": unverifiable,
+            },
+        }
+        if pending.licence:
+            update["licence"] = pending.licence
+        if state is GenerationJobState.FAILED:
+            update["failure"] = reason
+        if decision.passed:
+            update["pass_proof"] = {
+                "verdict_candidate_sha256": verdict.candidate_sha256,
+                "ledger_sha256": pending.ledger_sha256,
+                "references_sha256": pending.references_sha256,
+                "selection_status": selection.selection_status,
+            }
+        await self._finalize(run.job_id, state, reason, update)
+
+    async def _finalize_incident(
+        self,
+        run: _Run,
+        *,
+        failure: str | None,
+        cancelled: bool = False,
+        deadline: bool = False,
+        shutdown: bool = False,
+        unverified: str | None = None,
+    ) -> None:
+        state, reason = _incident_terminal(
+            cancelled=cancelled,
+            deadline=deadline or run.deadline_hit,
+            shutdown=shutdown or run.shutdown,
+            failure=failure,
+            candidates=len(run.candidates),
+            unverified=unverified,
+        )
+        update: dict[str, Any] = {
+            **run.record,
+            "caps": sorted(run.caps),
+            "timeline": run.timeline,
+            "failure": reason,
+        }
+        if state is GenerationJobState.COMPLETED_UNVERIFIED and run.candidates:
+            update["result"] = {
+                "selected_candidate": run.candidates[0].index,
+                "selection_status": "unverified_default",
+                "status": FinalResultStatus.COMPLETED_UNVERIFIED.value,
+                "passed": False,
+                "reason_codes": [reason],
+            }
+        await self._finalize(run.job_id, state, reason, update)
+
+    # --- restored manual-selection waits (decisions 245, 247) --------------------------
+
+    def _restored_wait_seconds(self, wait: _RestoredWait) -> float:
+        return max(0.0, (self._clock() - wait.since).total_seconds())
+
+    async def _select_restored(self, wait: _RestoredWait, choice: object) -> None:
+        deadline = self._settings.acceptance.selection_deadline_seconds
+        if self._restored_wait_seconds(wait) >= deadline:
+            raise GenerationPipelineError("selection_deadline_expired", 409)
+        if type(choice) is not int:
+            raise GenerationPipelineError("selection_index_invalid", 400)
+        if choice not in {index for index, _digest in wait.ranking}:
+            raise GenerationPipelineError("selection_index_out_of_range", 400)
+        # Every fallible read happens while the wait is still registered and its timer still
+        # armed: a transient error is a retryable refusal and the deadline still applies.
+        try:
+            recheck = await self._recheck_restored(wait, choice)
+        except Exception as error:
+            logger.error(
+                "generation job %s restored re-check failed: %s", wait.job_id, type(error).__name__
+            )
+            raise GenerationPipelineError("restored_recheck_unavailable", 503) from None
+        if self._restored.get(wait.job_id) is not wait:
+            raise GenerationPipelineError("job_already_terminal", 409)
+        del self._restored[wait.job_id]
+        if wait.timer is not None:
+            wait.timer.cancel()
+        await self._apply_restored(wait, choice, "manual", recheck)
+
+    async def _restored_timer(self, job_id: str, seconds: float) -> None:
+        await self._sleep(seconds)
+        wait = self._restored.pop(job_id, None)
+        if wait is None:
+            return
+        try:
+            index = wait.ranking[0][0]
+            recheck = await self._recheck_restored(wait, index)
+            await self._apply_restored(wait, index, "deadline_default", recheck)
+        except Exception as error:
+            logger.error("generation job %s restored wait failed: %s", job_id, type(error).__name__)
+            await self._finalize(
+                job_id,
+                GenerationJobState.FAILED,
+                "internal_error",
+                {**wait.record, "failure": "internal_error"},
+            )
+
+    async def _recheck_restored(self, wait: _RestoredWait, candidate_index: int) -> _Recheck:
+        """Re-hash everything a restored pass would stand on; no state is changed here.
+
+        Items in order: the stored candidate bytes against the ranked digest, the job head
+        (state and configuration), the stored verdict record against the digest in the job
+        record, and its bindings (job, request, configuration, planner ids, ledger, prompt,
+        references, caps, candidate digest and rank order). A store refusal (missing, purged,
+        tampered) is a failed item; any other error propagates to the caller, which keeps the
+        wait selectable or ends the job ``failed``.
+        """
+
+        digest = dict(wait.ranking).get(candidate_index)
+        try:
+            data, _artifact = await self._db(
+                self._store.read_artifact, wait.job_id, "candidate", candidate_index
+            )
+        except GenerationJobStoreError:
+            return _Recheck(failure=_ITEM_CANDIDATE)
+        if digest is None or hashlib.sha256(data).hexdigest() != digest:
+            return _Recheck(failure=_ITEM_CANDIDATE)
+        job = await self._db(self._store.get_job, wait.job_id)
+        if job is None or job.state is not GenerationJobState.AWAITING_SELECTION:
+            return _Recheck(failure="job_not_waiting")
+        if job.config_sha256 != self._config_sha256:
+            return _Recheck(failure="config_changed")
+        recorded = job.record.get("verdict_record_sha256")
+        if not isinstance(recorded, str) or _DIGEST.fullmatch(recorded) is None:
+            return _Recheck(failure="verdict_record_missing")
+        try:
+            raw, _artifact = await self._db(self._store.read_artifact, wait.job_id, "verdicts", 0)
+        except GenerationJobStoreError:
+            return _Recheck(failure="verdict_record_unreadable")
+        if hashlib.sha256(raw).hexdigest() != recorded:
+            return _Recheck(failure="verdict_record_mismatch")
+        verdict = _restored_verdict(raw, job, wait, candidate_index, self._config_sha256)
+        if verdict is None:
+            return _Recheck(failure="verdict_record_invalid")
+        record = job.record
+        caps = record.get("caps")
+        facts = _Facts(
+            job_id=wait.job_id,
+            job_caps=(
+                frozenset(item for item in caps if isinstance(item, str))
+                if isinstance(caps, list)
+                else frozenset()
+            ),
+            stage_failure=None,
+            verdict=verdict,
+            selection_status="manual",
+            stored_sha256=digest,
+            ledger_sha256=_text(record.get("ledger_sha256")),
+            original_prompt_sha256=_text(record.get("original_prompt_sha256")),
+            references_sha256=_text(record.get("references_sha256")),
+        )
+        decision = _terminal_for_verdict(facts)
+        if decision.state is GenerationJobState.FAILED:
+            # A binding that does not hold is a review item, never a failed pass (decision 247).
+            return _Recheck(failure=decision.reason)
+        return _Recheck(verdict=verdict, decision=decision, record_sha256=recorded)
+
+    async def _apply_restored(
+        self, wait: _RestoredWait, candidate_index: int, selection_status: str, recheck: _Recheck
+    ) -> None:
+        """Write the one terminal state of a restored wait whose re-check ran (never raises).
+
+        The state is the live path's: ``_terminal_for_verdict`` over re-hashed evidence.
+        A candidate that cannot be read back is ``failed``; any other failed item is
+        ``needs_review``.
+        """
+
+        if recheck.failure == _ITEM_CANDIDATE:
+            await self._finalize(
+                wait.job_id,
+                GenerationJobState.FAILED,
+                "restored_candidate_unavailable",
+                {**wait.record, "failure": "restored_candidate_unavailable", "restored": True},
+            )
+            return
+        raw_caps = wait.record.get("caps")
+        caps = (
+            {item for item in raw_caps if isinstance(item, str)}
+            if isinstance(raw_caps, list)
+            else set()
+        )
+        verdict, decision = recheck.verdict, recheck.decision
+        if recheck.failure is not None or verdict is None or decision is None:
+            caps.add("restored_after_restart")
+            await self._finalize(
+                wait.job_id,
+                GenerationJobState.NEEDS_REVIEW,
+                "restored_after_restart",
+                {
+                    **wait.record,
+                    "caps": sorted(caps),
+                    "restored": True,
+                    "restored_recheck": recheck.failure or "recheck_incomplete",
+                    "result": {
+                        "selected_candidate": candidate_index,
+                        "selection_status": selection_status,
+                        "status": FinalResultStatus.NEEDS_REVIEW.value,
+                        "passed": False,
+                        "reason_codes": ["restored_after_restart"],
+                    },
+                },
+            )
+            return
+        update: dict[str, Any] = {
+            **wait.record,
+            "restored": True,
+            "restored_recheck": "verified",
+            "result": {
+                "selected_candidate": candidate_index,
+                "selection_status": selection_status,
+                "status": verdict.status.value,
+                "passed": decision.passed,
+                "reason_codes": list(verdict.reason_codes),
+            },
+        }
+        if decision.passed:
+            update["pass_proof"] = {
+                "verdict_candidate_sha256": verdict.candidate_sha256,
+                "ledger_sha256": verdict.ledger_sha256,
+                "references_sha256": verdict.references_sha256,
+                "selection_status": selection_status,
+                "verdict_record_sha256": recheck.record_sha256,
+                "restored": True,
+            }
+        await self._finalize(wait.job_id, decision.state, decision.reason, update)
+
+    # --- the terminal write ------------------------------------------------------------
+
+    @staticmethod
+    def _terminal_attempts(
+        state: GenerationJobState, reason: str, update: Mapping[str, Any]
+    ) -> list[tuple[GenerationJobState, str, Mapping[str, Any], bool]]:
+        """The terminal writes to try, in order: the full record merged in, then a minimal
+        record that replaces it, then the smallest possible one. A pass is never retried
+        as a pass (its proof does not fit a minimal record): it ends ``failed``."""
+
+        # The store accepts a pass only with its proof, and that proof is too big to carry
+        # into a minimal record: an update that holds one is demoted, never kept as a pass.
+        fallback_state = GenerationJobState.FAILED if "pass_proof" in update else state
+        fallback_reason = PERSIST_FAILED if fallback_state is not state else reason
+        caps = update.get("caps")
+        minimal: dict[str, Any] = {
+            "failure": fallback_reason,
+            "persist_fallback": True,
+            "caps": (
+                [item for item in caps if isinstance(item, str)][:_MINIMAL_RECORD_ITEMS]
+                if isinstance(caps, list)
+                else []
+            ),
+        }
+        result = update.get("result")
+        if fallback_state is state and isinstance(result, Mapping):
+            minimal["result"] = {
+                key: result.get(key)
+                for key in ("selected_candidate", "selection_status", "status", "passed")
+                if isinstance(result.get(key), str | int | bool)
+            }
+        smallest: dict[str, Any] = {"failure": PERSIST_FAILED, "persist_fallback": True}
+        return [
+            (state, reason, update, False),
+            (fallback_state, fallback_reason, minimal, True),
+            (GenerationJobState.FAILED, PERSIST_FAILED, smallest, True),
+        ]
+
+    async def _write_terminal(
+        self,
+        job_id: str,
+        attempts: Sequence[tuple[GenerationJobState, str, Mapping[str, Any], bool]],
+    ) -> bool:
+        """True when a terminal row exists for the job afterwards (written now or earlier)."""
+
+        for state, reason, update, replace_record in attempts:
+            assert state in TERMINAL_STATES
+            try:
+                await self._db(
+                    self._store.finalize,
+                    job_id,
+                    expected_version=None,
+                    terminal_state=state,
+                    reason_code=reason,
+                    record_update=update,
+                    now=self._clock(),
+                    replace_record=replace_record,
+                )
+                return True
+            except Exception as error:
+                logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
+        return False
+
+    async def _reap_stranded(self) -> None:
+        """Retry the terminal write of jobs whose every attempt failed (a transient lock)."""
+
+        for job_id in list(self._stranded):
+            smallest = {"failure": PERSIST_FAILED, "persist_fallback": True}
+            attempt = [(GenerationJobState.FAILED, PERSIST_FAILED, smallest, True)]
+            if await self._write_terminal(job_id, attempt):
+                self._stranded.discard(job_id)
+
+    async def _finalize(
+        self, job_id: str, state: GenerationJobState, reason: str, update: Mapping[str, Any]
+    ) -> None:
+        """Write the one terminal state of a job; it can never stay open on a write error.
+
+        Order: the full record, a minimal record (replacing the stored one), the smallest
+        one. A job none of them could be written for is excluded from the admission count
+        and retried by later submissions and lookups, so it never holds a queue slot.
+        """
+
+        assert state in TERMINAL_STATES
+        if not await self._write_terminal(job_id, self._terminal_attempts(state, reason, update)):
+            self._stranded.add(job_id)
+        self._runs.pop(job_id, None)
+        with suppress(Exception):
+            await self._db(self._store.sweep_expired, self._clock())
+
+
+_RESULT_STATES: Final = frozenset(
+    {
+        GenerationJobState.AWAITING_SELECTION,
+        GenerationJobState.COMPLETED,
+        GenerationJobState.COMPLETED_UNVERIFIED,
+        GenerationJobState.NEEDS_REVIEW,
+        GenerationJobState.NOT_COMPLETED,
+    }
+)
+
+
+def _generation_document(
+    run: _Run, failed_seeds: Sequence[int], last_failure: str | None
+) -> dict[str, Any]:
+    return {
+        "requested": run.submission.n,
+        "produced": len(run.candidates),
+        "candidates": [
+            {"index": item.index, "seed": item.seed, "sha256": item.sha256}
+            for item in run.candidates
+        ],
+        "failed_seeds": list(failed_seeds),
+        "last_failure": last_failure,
+    }
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+@dataclass(frozen=True, slots=True)
+class _Recheck:
+    """What the re-check of a restored wait found: a failed item, or a verified verdict and
+    the decision :func:`_terminal_for_verdict` took over it."""
+
+    failure: str | None = None
+    verdict: _RestoredVerdict | None = None
+    decision: _Decision | None = None
+    record_sha256: str | None = None
+
+
+def _verdict_record_document(
+    pending: _Pending, *, request_sha256: str, config_sha256: str
+) -> dict[str, Any]:
+    """The stored evidence a restored wait re-hashes: one entry per ranked verdict, bound to
+    the job, request, configuration, planner ids, ledger, prompts and references."""
+
+    run = pending.run
+    ranked = pending.result.ranked
+    planner = run.record.get("planner")
+    return {
+        "schema": VERDICT_RECORD_SCHEMA,
+        "job_id": run.job_id,
+        "request_sha256": request_sha256,
+        "config_sha256": config_sha256,
+        "planner": dict(planner) if isinstance(planner, Mapping) else {},
+        "ledger_sha256": pending.ledger_sha256,
+        "requirements_sha256": ranked[0].requirements_sha256,
+        "original_prompt_sha256": pending.original_prompt_sha256,
+        "references_sha256": pending.references_sha256,
+        "verdicts": [
+            {
+                "candidate_index": item.candidate_index,
+                "candidate_sha256": item.candidate_sha256,
+                "status": item.status.value,
+                "reason_codes": list(item.reason_codes),
+                "cap_reasons": list(item.cap_reasons),
+                "mandatory_total": item.mandatory_total,
+                "mandatory_satisfied": item.mandatory_satisfied,
+                "unverifiable_count": item.unverifiable_count,
+                "violated_count": item.violated_count,
+                "identity_total": item.identity_total,
+                "identity_matches": item.identity_matches,
+            }
+            for item in ranked
+        ],
+    }
+
+
+_VERDICT_RECORD_KEYS: Final = frozenset(
+    {
+        "schema",
+        "job_id",
+        "request_sha256",
+        "config_sha256",
+        "planner",
+        "ledger_sha256",
+        "requirements_sha256",
+        "original_prompt_sha256",
+        "references_sha256",
+        "verdicts",
+    }
+)
+_VERDICT_ENTRY_KEYS: Final = frozenset(
+    {
+        "candidate_index",
+        "candidate_sha256",
+        "status",
+        "reason_codes",
+        "cap_reasons",
+        "mandatory_total",
+        "mandatory_satisfied",
+        "unverifiable_count",
+        "violated_count",
+        "identity_total",
+        "identity_matches",
+    }
+)
+_VERDICT_COUNTS: Final = (
+    "mandatory_total",
+    "mandatory_satisfied",
+    "unverifiable_count",
+    "violated_count",
+    "identity_total",
+    "identity_matches",
+)
+
+
+def _digest_text(value: object) -> bool:
+    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+
+
+def _str_list(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return None
+    return tuple(value)
+
+
+def _restored_verdict(
+    raw: bytes,
+    job: GenerationJob,
+    wait: _RestoredWait,
+    candidate_index: int,
+    config_sha256: str,
+) -> _RestoredVerdict | None:
+    """The claims of one candidate from a stored verdict record, or ``None`` when the record
+    is malformed or any binding differs (fail closed: nothing is partially trusted).
+
+    The record bytes were already matched to the digest in the job record; this checks the
+    document itself against the job head (job, request, configuration), the job record
+    (planner ids) and the stored ranking (candidate digests in rank order). The ledger,
+    prompt, reference and cap bindings are compared by :func:`_terminal_for_verdict`.
+    """
+
+    try:
+        document = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(document, dict) or set(document) != _VERDICT_RECORD_KEYS:
+        return None
+    planner = job.record.get("planner")
+    if (
+        document["schema"] != VERDICT_RECORD_SCHEMA
+        or document["job_id"] != job.job_id
+        or job.job_id != wait.job_id
+        or document["request_sha256"] != job.request_sha256
+        or document["config_sha256"] != config_sha256
+        or not isinstance(planner, dict)
+        or not planner
+        or document["planner"] != planner
+        or not all(
+            _digest_text(document[key])
+            for key in (
+                "ledger_sha256",
+                "requirements_sha256",
+                "original_prompt_sha256",
+                "references_sha256",
+            )
+        )
+    ):
+        return None
+    entries = document["verdicts"]
+    if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+        return None
+    if [(item.get("candidate_index"), item.get("candidate_sha256")) for item in entries] != [
+        (index, digest) for index, digest in wait.ranking
+    ]:
+        return None
+    entry = next((item for item in entries if item["candidate_index"] == candidate_index), None)
+    if entry is None or set(entry) != _VERDICT_ENTRY_KEYS:
+        return None
+    reasons, caps = _str_list(entry["reason_codes"]), _str_list(entry["cap_reasons"])
+    counts = [entry[key] for key in _VERDICT_COUNTS]
+    try:
+        status = FinalResultStatus(entry["status"])
+    except ValueError:
+        return None
+    if (
+        not reasons
+        or caps is None
+        or any(type(item) is not int or item < 0 for item in counts)
+        or counts[1] + counts[2] + counts[3] != counts[0]
+        or counts[5] > counts[4]
+    ):
+        return None
+    passed = status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    if passed and (
+        reasons != (PASS_REASON,)
+        or caps
+        or counts[0] < 1
+        or counts[1] != counts[0]
+        or counts[2]
+        or counts[3]
+        or counts[5] != counts[4]
+    ):
+        return None
+    if not passed and PASS_REASON in reasons:
+        return None
+    return _RestoredVerdict(
+        job_id=job.job_id,
+        candidate_index=candidate_index,
+        candidate_sha256=entry["candidate_sha256"],
+        ledger_sha256=document["ledger_sha256"],
+        original_prompt_sha256=document["original_prompt_sha256"],
+        references_sha256=document["references_sha256"],
+        cap_reasons=caps,
+        status=status,
+        reason_codes=reasons,
+    )
+
+
+def _parse_instant(value: object) -> datetime | None:
+    """A stored UTC timestamp, or ``None`` when it is missing, naive or not UTC."""
+
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _stored_ranking(value: object) -> tuple[tuple[int, str], ...]:
+    """``(candidate_index, candidate_sha256)`` in rank order, or ``()`` if the stored ranking
+    is not exactly that (a malformed ranking is never partially trusted)."""
+
+    if not isinstance(value, list):
+        return ()
+    ranking: list[tuple[int, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            return ()
+        index, digest = item.get("candidate_index"), item.get("candidate_sha256")
+        if (
+            type(index) is not int
+            or index < 0
+            or not isinstance(digest, str)
+            or _DIGEST.fullmatch(digest) is None
+        ):
+            return ()
+        ranking.append((index, digest))
+    if len({index for index, _digest in ranking}) != len(ranking):
+        return ()
+    return tuple(ranking)
+
+
+def job_document(job: GenerationJob) -> dict[str, Any]:
+    """The JSON-safe view of a job (no bytes, no secrets)."""
+
+    return {
+        "job_id": job.job_id,
+        "state": job.state.value,
+        "terminal": job.terminal,
+        "reason_code": job.reason_code,
+        "created_at": job.created_at.isoformat(),
+        "updated_at": job.updated_at.isoformat(),
+        "deadline_at": job.deadline_at.isoformat(),
+        "terminal_at": None if job.terminal_at is None else job.terminal_at.isoformat(),
+        "cancel_requested": job.cancel_requested,
+        "record": dict(job.record),
+    }
+
+
+__all__ = [
+    "CAP_DEADLINE",
+    "CAP_ENHANCEMENT_TIMEOUT",
+    "CAP_N_INCOMPLETE",
+    "CAP_REFERENCE_NOT_ASSIGNABLE",
+    "CAP_RETRIEVAL_UNAVAILABLE",
+    "CAP_VERIFICATION_TIMEOUT",
+    "PERSIST_FAILED",
+    "GeneratedChunk",
+    "GenerationPipelineError",
+    "GenerationPipelineService",
+    "GenerationStages",
+    "GenerationSubmission",
+    "GeneratorLimits",
+    "PlanOutcome",
+    "PromptOutcome",
+    "ResolvedSubmission",
+    "StageContext",
+    "StageFailureError",
+    "candidate_payload",
+    "job_document",
+    "licence_duties",
+    "reference_items",
+    "verdict_summary",
+]

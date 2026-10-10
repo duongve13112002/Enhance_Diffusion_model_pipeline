@@ -573,6 +573,43 @@ class ReferenceGenerationClient:
         if transport is None:
             self._client = _openai_client(settings, credential_provider, ca_bundle)
 
+    @classmethod
+    def from_resolved(
+        cls, resolved: Any, *, generator_id: str | None = None
+    ) -> ReferenceGenerationClient:
+        """Build the reference client of one registered generator (the profile default when
+        unnamed). An unknown, disabled or capability-less generator is refused; there is no
+        fallback to another generator."""
+
+        from .config import (
+            ResolvedRuntimeSettings,
+            outbound_ca_forbidden_secret_root,
+            project_service_secret_loader,
+        )
+        from .outbound_tls import resolve_ca_bundle
+        from .qwen_client import ProjectSecretCredentialProvider
+
+        if (
+            not isinstance(resolved, ResolvedRuntimeSettings)
+            or resolved.settings.generation_pipeline is None
+        ):
+            raise GenerationError("generation_not_configured", 503)
+        _, generator = resolved.settings.generation_pipeline.select_generator(generator_id)
+        settings = generator.client
+        assert settings is not None  # An enabled generator always defines its client.
+        loader = project_service_secret_loader(resolved)
+        credential = (
+            (lambda: "loopback-generation-placeholder")
+            if settings.service_api_key_file is None
+            else ProjectSecretCredentialProvider(loader, settings.service_api_key_file, resolved)
+        )
+        ca = resolve_ca_bundle(
+            resolved.project_paths,
+            settings.tls_ca_bundle_file,
+            forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
+        )
+        return cls(settings, resolved.project_paths.root, credential, ca_bundle=ca)
+
     @property
     def capability(self) -> str:
         return REFERENCE_GENERATION_CAPABILITY

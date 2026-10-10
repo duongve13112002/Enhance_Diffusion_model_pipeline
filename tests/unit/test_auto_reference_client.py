@@ -30,6 +30,7 @@ from auto_reference_doubles import (
 )
 
 from image_correction.auto_reference_client import (
+    BUNDLE_CONTRACT_VERSION_UNSUPPORTED,
     AutoReferenceClientError,
     AutoReferenceKnowledgeClient,
     knowledge_bearer_authorization,
@@ -37,6 +38,7 @@ from image_correction.auto_reference_client import (
 )
 from image_correction.config import CorrectionReferenceKnowledgeSettings
 from image_correction.knowledge_auto_bundles import (
+    AUTO_BUNDLE_CONTRACT_VERSION,
     AutoBundleFacet,
     AutoBundleKeyword,
     AutoBundleRequest,
@@ -245,6 +247,63 @@ def test_parse_stored_bundle_uses_the_strict_wire_rules() -> None:
         with pytest.raises(AutoReferenceClientError) as raised:
             parse_stored_bundle(data)
         assert raised.value.code == "bundle_invalid"
+
+
+def _with_version(data: bytes, version: Any) -> bytes:
+    document = json.loads(data)
+    if version is None:
+        document.pop("contract_version")
+    else:
+        document["contract_version"] = version
+    return json.dumps(document, separators=(",", ":")).encode("utf-8")
+
+
+def test_the_producer_and_the_client_agree_on_bundle_contract_v3() -> None:
+    """F5 (GEN-PIPELINE attempt 2): the licence fields made the wire bundle v3."""
+
+    assert AUTO_BUNDLE_CONTRACT_VERSION == "auto_reference_bundle_v3"
+    assert _built().bundle.contract_version == "auto_reference_bundle_v3"
+
+
+@pytest.mark.parametrize(
+    "version", ["auto_reference_bundle_v1", "auto_reference_bundle_v2", "v9", ""]
+)
+def test_a_bundle_of_another_contract_version_is_refused_with_a_precise_code(
+    version: str,
+) -> None:
+    """Correction and generation both read bundles through this client: an old peer (a
+    stored or served v2 bundle) fails with an actionable code, not a generic schema error."""
+
+    built = _built()
+    data = _with_version(built.bundle_bytes, version)
+    with pytest.raises(AutoReferenceClientError) as raised:
+        parse_stored_bundle(data)
+    assert raised.value.code == BUNDLE_CONTRACT_VERSION_UNSUPPORTED
+    service = Service(built, bundle_bytes=data)
+    assert _code(_client(service)) == "bundle_contract_version_unsupported"
+    assert [request.method for request in service.requests] == ["POST"]  # no blob was fetched
+
+
+def test_a_genuine_v2_shaped_bundle_gets_the_version_code_not_a_schema_error() -> None:
+    built = _built()
+    document = json.loads(built.bundle_bytes)
+    document["contract_version"] = "auto_reference_bundle_v2"
+    for keyword in document["keywords"]:  # the v2 rights block had no licence fields
+        for entry in keyword["entries"]:
+            for key in ("license_id", "rights_holder", "attribution_duties"):
+                entry["rights"].pop(key)
+    data = json.dumps(document, separators=(",", ":")).encode("utf-8")
+    service = Service(built, bundle_bytes=data)
+    assert _code(_client(service)) == "bundle_contract_version_unsupported"
+
+
+@pytest.mark.parametrize("version", [None, 3, ["auto_reference_bundle_v3"], {"v": 3}])
+def test_a_missing_or_non_string_contract_version_is_an_invalid_bundle(version: Any) -> None:
+    built = _built()
+    data = _with_version(built.bundle_bytes, version)
+    with pytest.raises(AutoReferenceClientError) as raised:
+        parse_stored_bundle(data)
+    assert raised.value.code == "bundle_invalid"
 
 
 @pytest.mark.parametrize(

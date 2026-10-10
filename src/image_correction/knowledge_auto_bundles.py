@@ -35,7 +35,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -44,6 +44,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -88,7 +89,10 @@ from image_correction.references import (
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
 # so that a semantic change invalidates every calibrated threshold.
 AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-request-v1"
-AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v2"] = "auto_reference_bundle_v2"
+# v3 (GEN-PIPELINE PM-1): every entry's rights block carries the licence id, the rights
+# holder and the attribution duties. A v2 peer cannot parse a v3 bundle and the reverse
+# (``extra="forbid"``), so the version names the schema and a mismatch is refused precisely.
+AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v3"] = "auto_reference_bundle_v3"
 AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v3"] = "auto-threshold-set-v3"
 QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-v2"] = (
     "nfc-blank-space-drop-ignorable-casefold-v2"
@@ -119,6 +123,8 @@ _MAX_QUERY_INPUT_CHARACTERS = KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 _MAX_FACET_VALUE_CHARACTERS = 1_024
 _MAX_REQUEST_KEYWORDS = 256
 _MAX_REASON_CODES = 64
+# Protocol-bound: licence attribution duties one frozen rights policy may carry.
+_MAX_ATTRIBUTION_DUTIES = 32
 # Safety-bound: categories a normalized key can never contain. Unassigned, private-use
 # and surrogate code points have no stable folding, so they are refused, not dropped.
 _REMOVED_CATEGORIES = frozenset({"Cc", "Cf"})
@@ -303,6 +309,14 @@ class AutoBundleRights(_AutoModel):
     expires_at: datetime | None
     granted_actions: frozenset[RightsAction]
     cloud_retention_allowed: bool | None
+    # GEN-PIPELINE PM-1: the licence terms the policy was frozen with, so a generation job can
+    # record the duties of the references it used from this frozen bundle and never from a
+    # later registry read. Required (no default): a bundle without them fails to parse.
+    license_id: str | None = Field(max_length=512)
+    rights_holder: str | None = Field(max_length=1_024)
+    attribution_duties: tuple[Annotated[str, StringConstraints(max_length=1_024)], ...] = Field(
+        max_length=_MAX_ATTRIBUTION_DUTIES
+    )
 
     @field_validator("expires_at")
     @classmethod
@@ -390,7 +404,7 @@ class AutoProjectionEntry(_AutoModel):
 class AutoReferenceBundleBody(_AutoModel):
     """Every bound field of a bundle; the digest covers exactly this content."""
 
-    contract_version: Literal["auto_reference_bundle_v2"]
+    contract_version: Literal["auto_reference_bundle_v3"]
     owner_principal: RegistryId
     job_id: RegistryId
     ledger_sha256: Sha256Digest
@@ -1107,6 +1121,9 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
                 if policy.decision_for(action) is RightsDecision.GRANTED
             ),
             cloud_retention_allowed=policy.cloud_retention_allowed,
+            license_id=policy.license_id,
+            rights_holder=policy.rights_holder,
+            attribution_duties=policy.attribution_duties,
         ),
         transfer=AutoBundleTransfer(
             policy_id=authorization.transfer_policy_id,

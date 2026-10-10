@@ -558,3 +558,27 @@ def test_enhancement_evidence_is_required_for_every_enabled_managed_generator(
     # Disabling the second generator again removes the requirement.
     second["request"]["mode"] = "disabled"
     resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
+
+
+def test_c01_an_external_generator_registered_first_does_not_skip_a_later_managed_one(
+    tmp_path: Path,
+) -> None:
+    """The h200 order: an enabled external generator precedes the managed one. The evidence
+    loop must ``continue`` past the external entry, not stop at it."""
+
+    from test_vlm_selection_a2 import generation_root
+
+    root, raw = generation_root(tmp_path, ["prompt"])
+    raw["vlm"]["enhancement"]["mode"] = "vlm"
+    external = _client_of("external-sglang-qwen-image-2-1.example.yaml")
+    external["request"].update(mode="qualification", evidence_path=None, evidence_sha256=None)
+    generators = raw["generation_pipeline"]["generators"]
+    raw["generation_pipeline"]["generators"] = {
+        "qwen-external": {"kind": "openai_images", "host_scope": "any", "client": external},
+        **generators,
+    }
+    settings = RuntimeSettings.model_validate(raw)
+    runtimes = [item.runtime for item in settings.enabled_generation_clients()]
+    assert runtimes[0] != "managed_weellm" and "managed_weellm" in runtimes
+    with pytest.raises(ConfigurationError, match="enhanced_prompt"):
+        resolve_runtime_settings(settings, root)

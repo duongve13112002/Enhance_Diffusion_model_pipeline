@@ -1648,6 +1648,38 @@ generation_pipeline:
   n:
     default: 2
     max: 4
+  # GEN-PIPELINE (R-165, R-219): job and stage deadlines in seconds (the stage times must fit in
+  # job_seconds; a manual selection wait is outside the job, see acceptance), the durable job store
+  # (project-contained; idempotency and byte retention TTLs), concurrent admission, and how each
+  # generator family names its reference images.
+  deadlines:
+    job_seconds: 7200
+    planning_seconds: 300
+    retrieval_seconds: 300
+    enhancement_seconds: 600
+    generation_seconds: 3600
+    verification_seconds: 1800
+  store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    database_path: ./data/generation/jobs.sqlite3
+    artifact_root: ./runs/generation
+    busy_timeout_ms: 5000
+    idempotency_ttl_seconds: 86400
+    retention_seconds: 604800
+    max_recovery_jobs: 1000
+    interruption_policy: fail
+  admission:
+    max_concurrent_jobs: 2
+    max_queue_jobs: 8
+    max_concurrent_heavy_stages: 1
+    generator_busy_retries: 2
+    generator_busy_backoff_seconds: 5.0
+    max_prompt_characters: 8192
+  roster_style:
+    flux2: image_n
+    qwen_image: qwen_angle
   generators:
     flux2-klein:
       kind: openai_images
@@ -1828,6 +1860,8 @@ generation_pipeline:
     selection: automatic
     selection_deadline_seconds: 3600
     dino: null
+    max_identity_references_per_call: 4
+    max_identity_extra_calls: 1
 policy:
   allow_cloud: false
   allow_pose_change: false

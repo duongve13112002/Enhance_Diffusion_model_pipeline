@@ -41,7 +41,9 @@ from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionA
 from image_correction.correction_jobs_api import (
     PlanReviewAuthorization,
     RequestAuthorizer,
+    correction_api_limits_from_runtime,
     correction_jobs_app_from_runtime,
+    correction_request_authorizer,
 )
 from image_correction.correction_runtime import (
     CorrectionRuntimeError,
@@ -73,6 +75,9 @@ from image_correction.flux_prompt_preflight import compile_flux_plan_prompt
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
 from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
 from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
+from image_correction.generation_jobs_api import mount_generation_routes
+from image_correction.generation_pipeline import StageFailureError
+from image_correction.generation_pipeline_runtime import generation_service_from_runtime
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.managed_service_server import (
@@ -105,7 +110,10 @@ from image_correction.qwen_prompt_tokens import (
 from image_correction.reference_pipeline import BoundReferenceContext, InputRefusalCode
 from image_correction.reference_prompt_compiler import ReferencePromptError
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
-from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+from image_correction.requirement_runtime import (
+    RequirementAuditRuntime,
+    requirement_audit_runtime_from_settings,
+)
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
@@ -426,12 +434,13 @@ def correction_production_from_settings(
             return input_refusal.value
         return "qwen_prompt_budget_unsupported" if qwen_budget_routes else False
 
+    requirement_runtime = requirement_audit_runtime_from_settings(
+        resolved,
+        pre_review_check=pre_review_check if flux_budget_routes or qwen_budget_routes else None,
+    )
     runtime = DurableCorrectionRuntime(
         store=store,
-        requirement_runtime=requirement_audit_runtime_from_settings(
-            resolved,
-            pre_review_check=pre_review_check if flux_budget_routes or qwen_budget_routes else None,
-        ),
+        requirement_runtime=requirement_runtime,
         candidates=candidates,
         settings=runtime_settings,
         placement_publisher=lambda job, outcome: _publish_pending_placement(
@@ -485,6 +494,13 @@ def correction_production_from_settings(
         trusted_gateway_authorizer=trusted_gateway_authorizer,
         support_preview=preview_support,
     )
+    _mount_generation_pipeline(
+        app,
+        resolved,
+        requirement_runtime,
+        config_sha256=runtime_settings.config_sha256,
+        trusted_gateway_authorizer=trusted_gateway_authorizer,
+    )
     composition = CorrectionProductionComposition(
         app=app,
         runtime=runtime,
@@ -495,6 +511,39 @@ def correction_production_from_settings(
         qwen_budget_routes=qwen_budget_routes,
     )
     return composition
+
+
+def _mount_generation_pipeline(
+    app: FastAPI,
+    resolved: ResolvedRuntimeSettings,
+    requirement_runtime: RequirementAuditRuntime,
+    *,
+    config_sha256: str,
+    trusted_gateway_authorizer: RequestAuthorizer | None,
+) -> None:
+    """Add the generation routes when ``generation_pipeline.enabled`` (inert otherwise).
+
+    The routes share the correction listener, its limits and its authorizer; the service
+    starts and stops with the app lifespan, and no model loads before a job arrives.
+    """
+
+    try:
+        service = generation_service_from_runtime(
+            resolved,
+            requirement_runtime=requirement_runtime,
+            config_sha256=config_sha256,
+        )
+    except StageFailureError as error:
+        raise CorrectionProductionError(error.code) from None
+    if service is None:
+        return
+    limits = correction_api_limits_from_runtime(resolved)
+    mount_generation_routes(
+        app,
+        service=service,
+        limits=limits,
+        authorize_request=correction_request_authorizer(limits, trusted_gateway_authorizer),
+    )
 
 
 def _preview_support_from_packet(

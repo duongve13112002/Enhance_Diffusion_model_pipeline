@@ -26,6 +26,7 @@ AUTOMATIC_PROFILES = (
     "configs/services/correction.example.yaml",
     "configs/r1-gemini-planner-e2e.example.yaml",
     "configs/r1-white-mug-e2e.example.yaml",
+    "configs/evaluation/r3-gen-8gb.example.yaml",
 )
 # Declared review blocks that stay non-automatic, each for a documented reason: the
 # automatic guard refuses their non-production routes (evaluation and external runtimes).
