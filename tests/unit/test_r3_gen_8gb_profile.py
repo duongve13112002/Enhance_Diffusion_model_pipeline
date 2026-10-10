@@ -1,0 +1,139 @@
+"""R3-READY-8GB: the tracked 8 GB generator-only profile loads through the real loader.
+
+The example keeps generation disabled (committed profiles stay off). The ignored local copy
+differs by exactly three switches, which are applied here to the parsed example: the listener
+generation mode, the registry switch and the registry client mode. No service, model or
+transport is started.
+"""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
+from image_correction.image_generation import GenerationError
+
+ROOT = Path(__file__).resolve().parents[2]
+EXAMPLE = "configs/evaluation/r3-gen-8gb.example.yaml"
+SEED = 182
+PRODUCT_N = 2
+SIZE = "1024x1024"
+# Unset-evidence digest convention: an all-zero value fails closed until the report is bound.
+UNSET_DIGEST = "0" * 64
+
+
+def raw_example() -> dict[str, Any]:
+    raw: dict[str, Any] = yaml.safe_load((ROOT / EXAMPLE).read_text(encoding="utf-8"))
+    return raw
+
+
+def listener(raw: dict[str, Any]) -> dict[str, Any]:
+    block: dict[str, Any] = raw["editor"]["local_services"]["flux2-klein"]
+    return block
+
+
+def client(raw: dict[str, Any]) -> dict[str, Any]:
+    block: dict[str, Any] = raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]
+    return block
+
+
+def switch_on(raw: dict[str, Any]) -> dict[str, Any]:
+    """The three documented local switches; everything else stays as committed."""
+
+    listener(raw)["images_generations"]["mode"] = "qualification"
+    raw["generation_pipeline"]["enabled"] = True
+    client(raw)["request"]["mode"] = "qualification"
+    return raw
+
+
+def test_example_loads_with_generation_disabled_and_the_explicit_run_values() -> None:
+    resolved = load_runtime_settings(EXAMPLE, ROOT)
+    pipeline = resolved.settings.generation_pipeline
+    assert pipeline is not None and pipeline.enabled is False
+    assert pipeline.default_generator == "flux2-klein"
+    with pytest.raises(GenerationError, match="generator_disabled"):
+        pipeline.select_generator()
+    raw = raw_example()
+    for policy in (listener(raw)["images_generations"], client(raw)["request"]):
+        assert policy["mode"] == "disabled"
+        assert (policy["size"], policy["seed"], policy["n"]) == (SIZE, SEED, PRODUCT_N)
+    assert client(raw)["base_url"] == listener(raw)["base_url"] == "http://127.0.0.1:8101/v1"
+    # Stale R2 evidence is replaced by unset digests, never carried over.
+    service = listener(raw)["service"]
+    assert service["capability_evidence_sha256"] == UNSET_DIGEST
+    assert service["concurrency_evidence_sha256"] == UNSET_DIGEST
+    assert service["capability_evidence_path"].startswith("./runs/r3-ready-8gb/")
+    assert service["concurrency_evidence_path"].startswith("./runs/r3-ready-8gb/")
+
+
+def test_local_switches_enable_the_flux_generator_with_the_run_values() -> None:
+    raw = switch_on(raw_example())
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+    pipeline = resolved.settings.generation_pipeline
+    assert pipeline is not None and pipeline.enabled
+    generator_id, generator = pipeline.select_generator()
+    assert generator_id == "flux2-klein"
+    assert generator.client is not None
+    request = generator.client.request
+    assert (request.mode, request.size, request.seed, request.n) == (
+        "qualification",
+        SIZE,
+        SEED,
+        PRODUCT_N,
+    )
+    # The Qwen generator stays selectable by name but disabled: no reroute.
+    with pytest.raises(GenerationError, match="generator_disabled"):
+        pipeline.select_generator("qwen-image-2.1")
+
+
+def test_run_values_follow_the_profile_not_the_source() -> None:
+    raw = switch_on(raw_example())
+    for policy in (listener(raw)["images_generations"], client(raw)["request"]):
+        policy.update(seed=7, n=1, size="512x512")
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+    pipeline = resolved.settings.generation_pipeline
+    assert pipeline is not None
+    client_settings = pipeline.select_generator()[1].client
+    assert client_settings is not None
+    request = client_settings.request
+    assert (request.seed, request.n, request.size) == (7, 1, "512x512")
+
+
+def test_inconsistent_switches_are_refused() -> None:
+    # Registry enabled while its default generator is still disabled.
+    raw = raw_example()
+    raw["generation_pipeline"]["enabled"] = True
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(raw)
+    # A listener policy that differs from the client policy (here: the seed).
+    raw = switch_on(raw_example())
+    client(raw)["request"]["seed"] = SEED + 1
+    with pytest.raises(ValueError):
+        resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+
+
+def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
+    dev = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    example = raw_example()
+    expected = copy.deepcopy(dev)
+    expected["profile"] = example["profile"]
+    for policy in (
+        listener(expected)["images_generations"],
+        client(expected)["request"],
+    ):
+        policy.update(seed=SEED, n=PRODUCT_N)
+    service = listener(expected)["service"]
+    for key in (
+        "capability_evidence_path",
+        "capability_evidence_sha256",
+        "concurrency_evidence_path",
+        "concurrency_evidence_sha256",
+    ):
+        service[key] = listener(example)["service"][key]
+    assert example == expected
