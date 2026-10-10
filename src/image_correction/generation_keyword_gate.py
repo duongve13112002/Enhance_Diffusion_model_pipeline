@@ -24,6 +24,15 @@ roster subject):
 3. Reference safety: no image noun, index marker, numeral, number word, ordinal, Roman
    numeral or deictic, relative or position word that could name, number or point at a
    supplied image (a superset of the ``auto_reference_safety`` denylists).
+4. Number sense (R-239, decision 242b), a fail-closed allowlist: rule 3 is lifted for a
+   token only when ALL hold. The token is a cardinal number word or a Roman numeral (never
+   an image noun, index marker, deixis or position word, ordinal, zero word or numeral
+   character). ``generation_keywords`` proves its sense from the trusted ledger (see
+   ``number_waiver`` there) and names its exact offsets in a ``NumberWaiver``. The
+   deterministic veto ``number_in_name_position`` agrees that it sits in name form ("Henry
+   VIII", "anh Ba") or in the closed Vietnamese kinship form ("ba tôi", "ba của em"), not
+   in a counting or index position. Rules 1 and 2 are never lifted. A Roman numeral spelled
+   with a mark ("VIIÌ") is a numeral token that no sense can waive (``_marked_roman``).
 
 The cue lists are safety-bound literals, not deployment choices. Provenance: the English,
 Vietnamese and Chinese cues are a superset of the reviewed-ledger lexicon
@@ -40,7 +49,7 @@ from __future__ import annotations
 import itertools
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
@@ -202,37 +211,47 @@ _WEAK_NOUNS = _words(
     "copy copies layer layers tile tiles crop crops",
 )
 _WINDOW = 2
-# Safety-bound: number words and ordinals (skeleton forms) of English and the covered
-# languages; the article-like "one" forms of the other languages are left out.
-_NUMBER_WORDS = _words(
+# Safety-bound: how many words before a waived number an index head may sit. Four covers a
+# two-word head plus two modifiers ("ví dụ mới tốt Hai") and a one-word head plus two
+# modifiers ("Final Big Example Two"); a wider reach would over-block unrelated names.
+_HEAD_REACH = 4
+# Safety-bound: cardinal number words (skeleton forms) of English and the covered
+# languages; the article-like "one" forms of the other languages are left out. Only these
+# and Roman numerals may be waived by a trusted ledger sense (R-239).
+_CARDINAL_WORDS = _words(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen",
     "fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty",
     "sixty seventy eighty ninety hundred thousand million dozen",
+    "uno dos tres cuatro cinco seis siete ocho nueve diez doce veinte cien",
+    "eins zwei drei vier funf sechs sieben acht neun zehn zwolf zwanzig hundert",
+    "deux trois quatre cinq sept huit neuf dix douze vingt",
+    "tre quattro sei sette otto nove dieci dodici venti cento",
+    "dois duas quatro cinco sete oito dez vinte",
+    "twee drie vijf zes zeven negen tien twaalf twintig honderd",
+    "satu dua tiga empat lima enam tujuh delapan sembilan sepuluh",
+)
+# Safety-bound: ordinals (skeleton forms); never waivable, since the ledger has no INDEX
+# kind that could tell an ordinal from an image index (R-239, pre-mortem flaw 3).
+_ORDINAL_WORDS = _words(
     "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth",
     "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth",
     "twentieth thirtieth fortieth fiftieth hundredth thousandth",
-    "uno dos tres cuatro cinco seis siete ocho nueve diez doce veinte cien",
     "primero primera segundo segunda tercero tercera cuarto cuarta quinto quinta",
-    "eins zwei drei vier funf sechs sieben acht neun zehn zwolf zwanzig hundert",
     "erste ersten erster zweite zweiten zweiter dritte dritten dritter vierte",
-    "deux trois quatre cinq sept huit neuf dix douze vingt",
     "deuxieme troisieme quatrieme second seconde",
-    "tre quattro sei sette otto nove dieci dodici venti cento",
     "primo prima secondo seconda terzo terza quarto quarta",
-    "dois duas quatro cinco sete oito dez vinte",
     "primeiro primeira segundo segunda terceiro terceira",
-    "twee drie vijf zes zeven negen tien twaalf twintig honderd",
     "eerste tweede derde vierde",
-    "satu dua tiga empat lima enam tujuh delapan sembilan sepuluh",
     "pertama kedua ketiga keempat",
 )
+_NUMBER_WORDS = _CARDINAL_WORDS | _ORDINAL_WORDS
 # Safety-bound: Roman numerals up to 89 (the reference limits stay below that), matched on
 # an unmarked token of two or more letters ("ii", "viii", "xl"; not "vì").
 _ROMAN = re.compile(r"(?:xl|l?x{0,3})(?:ix|iv|v?i{0,3})")
 # Safety-bound: Vietnamese image nouns, number words, ordinal marker, deixis and weak nouns
 # with their marks (exact match on the folded token). "tranh" (painting) is unmarked.
 _VIETNAMESE_IMAGE = _nfc(("ảnh", "hình", "tranh"))
-_VIETNAMESE_NUMBERS = _nfc(
+_VIETNAMESE_CARDINALS = _nfc(
     (
         "hai",
         "ba",
@@ -248,10 +267,10 @@ _VIETNAMESE_NUMBERS = _nfc(
         "trăm",
         "nghìn",
         "ngàn",
-        "nhì",
-        "thứ",
     )
 )
+# "nhì" (second) and the ordinal marker "thứ" are never waivable.
+_VIETNAMESE_NUMBERS = _VIETNAMESE_CARDINALS | _nfc(("nhì", "thứ"))
 _VIETNAMESE_DEIXIS = _nfc(
     ("này", "kia", "đó", "nó", "ấy", "trái", "phải", "khác", "cuối", "trước", "sau")
 )
@@ -313,6 +332,80 @@ _BLANK_SYMBOLS = frozenset(
 )
 # Safety-bound: the non-letter characters a roster subject may hold.
 _SUBJECT_PUNCTUATION = frozenset(" -'\N{RIGHT SINGLE QUOTATION MARK}")
+# Safety-bound (R-239 veto): the only characters that may follow a waived number word
+# in its segment (after spaces); anything else, a word above all, is a counting position.
+_NAME_CLOSERS = frozenset(
+    ',.;:!?)]}"\N{RIGHT DOUBLE QUOTATION MARK}\N{RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK}'
+)
+# Safety-bound: the shortest name word a waived number word may follow ("x two" is not).
+_MIN_NAME_WORD = 2
+# Safety-bound (R-239 kinship form): the closed set of Vietnamese cardinals that are also a
+# kinship noun. Only "ba" (father) has a non-count reading in "ba tôi"; every other cardinal
+# before a pronoun ("năm con", "hai em", "mười họ") is a count and is never waivable there.
+_KINSHIP_NOUNS: Final = _nfc(("ba",))
+# Safety-bound: the kinship form closes on the name closers minus ":", since a colon after
+# "ba con" introduces the enumeration of the counted things ("ba con: mèo, chó").
+_KINSHIP_CLOSERS: Final = _NAME_CLOSERS - frozenset(":")
+# Safety-bound (R-239 kinship form, PM triage of attempt 1): the closed Vietnamese personal
+# and possessive pronouns that may follow a cardinal used as a kinship noun ("ba tôi" = my
+# father), NFC and case-folded, matched exactly (no unaccented folding). "nó" is listed but
+# a keyword holding it is still refused by rule 3 as deixis. Two-word forms come first.
+_KINSHIP_FOLLOWERS: Final = tuple(
+    tuple(unicodedata.normalize("NFC", word) for word in phrase.split())
+    for phrase in (
+        "chúng tôi",
+        "chúng ta",
+        "chúng mình",
+        "tôi",
+        "tao",
+        "mình",
+        "em",
+        "anh",
+        "chị",
+        "con",
+        "cháu",
+        "nó",
+        "họ",
+    )
+)
+_KINSHIP_POSSESSIVE: Final = unicodedata.normalize("NFC", "của")
+# Safety-bound (R-239 veto only): nouns that number a choice, draft, step or part of a
+# series ("Index Two", "Take Two", "Step Three"), as skeleton forms (singular; regular English
+# "-s", "-es" and "-ies" plurals are matched by ``_index_head``, the irregular and foreign
+# plurals are listed). They are not image nouns of
+# ``auto_reference_safety`` and refuse nothing by themselves; the veto reads them within
+# ``_HEAD_REACH`` words before, or two after, a waived number word. An open list: unlisted
+# index nouns are residual R-10.
+_INDEX_HEADS: Final = _words(
+    "index variation choice alternative draft take attempt edit output result generation",
+    "mockup sketch step part scene item entry tab card still plate template layout pick case",
+    "number numero nummer nomor sample example option version variant render shot panel",
+    "row column line slot section chapter round stage level phase type set batch group",
+    "concept design idea proposal revision iteration trial test pose scenario size sizes",
+    "indices schritte beispiele voorbeelden stappen",
+    "ejemplo opcion variante muestra paso beispiel schritt exemple etape esempio passo",
+    "opzione voorbeeld stap contoh langkah pilihan nomer",
+    "so mau buoc canh luot muc loai",
+)
+# Safety-bound: the same, as accented Vietnamese words (exact) whose unaccented skeleton
+# is a common name or word ("lần" and "Lan", "kiểu" and "Kiều").
+_VIETNAMESE_INDEX_HEADS: Final = _nfc(
+    ("số", "mẫu", "kiểu", "lần", "bước", "phần", "cảnh", "lượt", "cỡ")
+)
+# Safety-bound: two-word Vietnamese index nouns, as adjacent skeleton pairs.
+_INDEX_HEAD_PAIRS: Final = frozenset(
+    {
+        ("vi", "du"),
+        ("phuong", "an"),
+        ("lua", "chon"),
+        ("ket", "qua"),
+        ("phien", "ban"),
+    }
+)
+# Safety-bound: Vietnamese words whose skeleton reads as a Roman numeral ("vì", "xì", "lì");
+# any other marked Roman skeleton ("viiì", "iì") is a numeral spelling and is refused, and
+# these three in capitals ("XÌ") are refused too (over-blocks all-capitals Vietnamese).
+_VIETNAMESE_ROMAN_WORDS: Final = frozenset({"vi", "xi", "li"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,6 +422,28 @@ class KeywordGate:
             raise ValueError("scripts must be a non-empty frozenset")
         if not self.scripts <= KEYWORD_SCRIPTS:
             raise ValueError("scripts must name admitted keyword scripts only")
+
+
+@dataclass(frozen=True, slots=True)
+class NumberWaiver:
+    """Number words a trusted ledger sense waived for one keyword (R-239).
+
+    ``spans`` holds, per raw text of the keyword, the offsets (into that text) of the
+    waived tokens; ``words`` holds their skeletons and is read only where no offsets
+    exist: the normalized query and the roster subject (the same ENTITY text). Only a
+    cardinal number word or a Roman numeral is ever waived; every other refusal stands.
+    """
+
+    spans: tuple[frozenset[tuple[int, int]], ...]
+    words: frozenset[str]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.spans, tuple) or not all(
+            isinstance(item, frozenset) for item in self.spans
+        ):
+            raise TypeError("spans must be a tuple of frozensets")
+        if not isinstance(self.words, frozenset):
+            raise TypeError("words must be a frozenset")
 
 
 @dataclass(frozen=True, slots=True)
@@ -603,14 +718,41 @@ def _script_refusal(text: str, scripts: frozenset[str]) -> str | None:
     return None
 
 
+def _marked(folded: str) -> bool:
+    return (
+        any(unicodedata.combining(character) for character in unicodedata.normalize("NFD", folded))
+        or "đ" in folded
+    )
+
+
 def _is_roman(skeleton: str, folded: str) -> bool:
     """A Roman numeral spelled without diacritics (dotless-i look-alikes still count)."""
 
-    marked = (
-        any(unicodedata.combining(character) for character in unicodedata.normalize("NFD", folded))
-        or "\N{LATIN SMALL LETTER D WITH STROKE}" in folded
+    return len(skeleton) >= 2 and not _marked(folded) and _ROMAN.fullmatch(skeleton) is not None
+
+
+def _marked_roman(skeleton: str, folded: str) -> bool:
+    """A Roman numeral spelled with a mark ("viiì"): refused, never waivable.
+
+    The marked Vietnamese words "vì", "xì" and "lì" read as Roman skeletons and stay plain
+    words; any other marked Roman skeleton is a numeral spelling.
+    """
+
+    return (
+        len(skeleton) >= 2
+        and _marked(folded)
+        and _ROMAN.fullmatch(skeleton) is not None
+        and skeleton not in _VIETNAMESE_ROMAN_WORDS
     )
-    return len(skeleton) >= 2 and not marked and _ROMAN.fullmatch(skeleton) is not None
+
+
+def _shouted_roman_word(text: str, token: _Token) -> bool:
+    """ "VÌ", "XÌ", "LÌ" in capitals: a Roman numeral spelling, not the Vietnamese word."""
+
+    if token.kind != "word" or token.skeleton not in _VIETNAMESE_ROMAN_WORDS:
+        return False
+    letters = [character for character in text[token.start : token.end] if character.isalpha()]
+    return _marked(token.folded) and len(letters) >= 2 and all(item.isupper() for item in letters)
 
 
 def _number_like(skeleton: str) -> bool:
@@ -651,7 +793,12 @@ def _word_reference(token: _Token) -> str | None:
         return IMAGE_REFERENCE
     if skeleton in _DEIXIS_WORDS or folded in _VIETNAMESE_DEIXIS:
         return DEIXIS
-    if skeleton in _NUMBER_WORDS or folded in _VIETNAMESE_NUMBERS or _is_roman(skeleton, folded):
+    if (
+        skeleton in _NUMBER_WORDS
+        or folded in _VIETNAMESE_NUMBERS
+        or _is_roman(skeleton, folded)
+        or _marked_roman(skeleton, folded)
+    ):
         return NUMERAL
     return None
 
@@ -685,14 +832,37 @@ def _joined_reference(words: Sequence[_Token]) -> str | None:
     return None
 
 
-def _reference_refusal(text: str) -> str | None:
+def _waivable_number(token: _Token) -> bool:
+    """A cardinal number word or Roman numeral: the only refusal a ledger sense may waive.
+
+    Image nouns, index markers, deixis, ordinals, zero words, digits and every other
+    numeral character are never waivable (R-239, pre-mortem flaws 2 and 3).
+    """
+
+    if token.kind != "word" or _word_reference(token) != NUMERAL:
+        return False
+    if token.skeleton in _ORDINAL_WORDS or token.skeleton in _ZERO_WORDS:
+        return False
+    return (
+        token.skeleton in _CARDINAL_WORDS
+        or token.folded in _VIETNAMESE_CARDINALS
+        or _is_roman(token.skeleton, token.folded)
+    )
+
+
+def _reference_refusal(text: str, waived: Callable[[_Token], bool] | None = None) -> str | None:
     if any(character in _INDEX_MARKERS for character in text):
         return IMAGE_REFERENCE
     for tokens in _views(text):
         for token in tokens:
             found = _cjk_reference(token.folded) if token.kind == "cjk" else _word_reference(token)
-            if found is not None:
-                return found
+            if found is None and _shouted_roman_word(text, token):
+                found = NUMERAL
+            if found is None:
+                continue
+            if waived is not None and _waivable_number(token) and waived(token):
+                continue
+            return found
         joined = _joined_reference([token for token in tokens if token.kind == "word"])
         if joined is not None:
             return joined
@@ -703,8 +873,22 @@ def _reference_refusal(text: str) -> str | None:
     return None
 
 
+def _span_waiver(spans: frozenset[tuple[int, int]]) -> Callable[[_Token], bool]:
+    return lambda token: (token.start, token.end) in spans
+
+
+def _word_waiver(words: frozenset[str]) -> Callable[[_Token], bool]:
+    return lambda token: token.skeleton in words
+
+
 def _refusal(
-    raw_texts: Sequence[str], text: str, *, max_characters: int, scripts: frozenset[str]
+    raw_texts: Sequence[str],
+    text: str,
+    *,
+    max_characters: int,
+    scripts: frozenset[str],
+    waiver: NumberWaiver | None = None,
+    raw_by_words: bool = False,
 ) -> str | None:
     for candidate in (*raw_texts, text):
         denial = denial_refusal(candidate)
@@ -721,35 +905,274 @@ def _refusal(
     script = _script_refusal(text, scripts)
     if script is not None:
         return script
-    for candidate in (*raw_texts, text):
-        reference = _reference_refusal(candidate)
+    for index, candidate in enumerate(raw_texts):
+        waived: Callable[[_Token], bool] | None = None
+        if waiver is not None:
+            waived = (
+                _word_waiver(waiver.words) if raw_by_words else _span_waiver(waiver.spans[index])
+            )
+        reference = _reference_refusal(candidate, waived)
         if reference is not None:
             return reference
-    return None
+    query_waived = None if waiver is None else _word_waiver(waiver.words)
+    return _reference_refusal(text, query_waived)
 
 
-def keyword_refusal(raw_texts: Sequence[str], query: str, gate: KeywordGate) -> str | None:
+def keyword_refusal(
+    raw_texts: Sequence[str],
+    query: str,
+    gate: KeywordGate,
+    *,
+    waiver: NumberWaiver | None = None,
+) -> str | None:
     """Why a normalized keyword ``query`` (from the prompt spans ``raw_texts``) is refused.
 
     ``None`` admits it. A code in ``DENIAL_REFUSALS`` means the text itself carries a
-    denial; any other code means the query is unsupported.
+    denial; any other code means the query is unsupported. ``waiver`` (built only by
+    ``generation_keywords`` from a trusted ledger) lifts the numeral refusal of exactly
+    the cardinal and Roman tokens it names; it never lifts any other rule.
     """
 
     if not isinstance(query, str) or isinstance(raw_texts, str):
         raise TypeError("query must be a string and raw_texts a sequence of strings")
     if not all(isinstance(item, str) for item in raw_texts):
         raise TypeError("raw_texts must hold strings only")
-    return _refusal(raw_texts, query, max_characters=gate.max_characters, scripts=gate.scripts)
+    if waiver is not None:
+        if not isinstance(waiver, NumberWaiver):
+            raise TypeError("waiver must be a NumberWaiver")
+        if len(waiver.spans) != len(raw_texts):
+            raise ValueError("waiver must hold one span set per raw text")
+    return _refusal(
+        raw_texts, query, max_characters=gate.max_characters, scripts=gate.scripts, waiver=waiver
+    )
 
 
-def generation_subject_refusal(subject: object) -> str | None:
+def number_tokens(text: str) -> tuple[tuple[int, int, str], ...]:
+    """Offsets and skeleton of every waivable number token of ``text`` in every view."""
+
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    found = {
+        (token.start, token.end, token.skeleton)
+        for tokens in _views(text)
+        for token in tokens
+        if _waivable_number(token)
+    }
+    return tuple(sorted(found))
+
+
+def _plain_word(token: _Token) -> bool:
+    """A word that names nothing a reference could point at (no number, noun or deixis)."""
+
+    return (
+        token.kind == "word"
+        and len(token.skeleton) >= _MIN_NAME_WORD
+        and _word_reference(token) is None
+        and not _glued_image_noun(token.skeleton)
+        and token.skeleton not in _WEAK_NOUNS
+        and token.folded not in _VIETNAMESE_WEAK
+        and token.skeleton not in _GLUED_INDEX_MARKERS
+        and not _index_head(token)
+    )
+
+
+def _index_head(token: _Token) -> bool:
+    """A noun that numbers a choice, draft, step or part ("Index", "Take", "số", "bước")."""
+
+    skeleton = token.skeleton
+    forms = {skeleton, skeleton.removesuffix("s"), skeleton.removesuffix("es")}
+    if skeleton.endswith("ies"):
+        forms.add(skeleton[:-3] + "y")
+    return bool(forms & _INDEX_HEADS) or token.folded in _VIETNAMESE_INDEX_HEADS
+
+
+def _has_index_head(words: Sequence[_Token]) -> bool:
+    return any(_index_head(word) for word in words) or any(
+        (left.skeleton, right.skeleton) in _INDEX_HEAD_PAIRS
+        for left, right in itertools.pairwise(words)
+    )
+
+
+def _closes_clause(
+    raw: str, position: int, high: int, closers: frozenset[str] = _NAME_CLOSERS
+) -> bool:
+    """Only spaces, then the end of the segment or one of ``closers``."""
+
+    while position < high and raw[position] == " ":
+        position += 1
+    return position >= high or raw[position] in closers
+
+
+def _spaces_only(raw: str, left: int, right: int) -> bool:
+    return right > left and raw[left:right] == " " * (right - left)
+
+
+def _name_form(
+    raw: str, words: Sequence[_Token], index: int, *, low: int, first: int, text: str
+) -> bool:
+    """Rules N2 and N3 (N1, the clause end, is checked by the caller)."""
+
+    token = words[index]
+    if index == 0:
+        return False
+    head = words[index - 1]
+    if head.start + low < first or not _spaces_only(raw, head.end + low, token.start + low):
+        return False
+    if not _plain_word(head):
+        return False
+    shown = unicodedata.normalize("NFC", raw[token.start + low : token.end + low])
+    letters = [character for character in shown if character.isalpha()]
+    if not letters or not letters[0].isupper():
+        return False
+    if _is_roman(token.skeleton, token.folded) and not all(
+        character.isupper() for character in letters
+    ):
+        return False
+    return any(character.islower() for character in text)
+
+
+def _kinship_form(
+    raw: str,
+    words: Sequence[_Token],
+    index: int,
+    *,
+    low: int,
+    high: int,
+    entity: tuple[int, int],
+) -> bool:
+    """Rules K1-K3: a Vietnamese cardinal, then an optional "của" and one closed follower.
+
+    Followers are matched on their exact accented form, so "ba toi" never qualifies;
+    anything after the follower but a clause end vetoes, since "con" is also a
+    classifier ("ba con mèo").
+    """
+
+    first, last = entity
+    token = words[index]
+    if token.folded not in _KINSHIP_NOUNS:
+        return False
+    if index > 0 and words[index - 1].start + low >= first and not _plain_word(words[index - 1]):
+        return False
+    position = index + 1
+    if position < len(words) and words[position].folded == _KINSHIP_POSSESSIVE:
+        position += 1
+    for follower in _KINSHIP_FOLLOWERS:
+        chosen = words[position : position + len(follower)]
+        if tuple(item.folded for item in chosen) != follower:
+            continue
+        chain = words[index : position + len(follower)]
+        if not all(
+            _spaces_only(raw, left.end + low, right.start + low)
+            for left, right in itertools.pairwise(chain)
+        ):
+            return False
+        tail = chain[-1].end + low
+        return tail <= last and _closes_clause(raw, tail, high, _KINSHIP_CLOSERS)
+    return False
+
+
+def number_in_name_position(
+    raw: str,
+    start: int,
+    end: int,
+    *,
+    entity: tuple[int, int],
+    segment: tuple[int, int],
+) -> bool:
+    """The deterministic R-239 veto: True only when ``raw[start:end]`` is not a count.
+
+    An allowlist of two shapes, read on the authoritative prompt (never on a slice). Both
+    need rules 1 and 2, then exactly one of the name form (N) or the kinship form (K):
+
+    1. Whole words: the token and the ENTITY span start and end on word boundaries.
+    2. No index word (image noun, weak noun, index marker, or an index head such as
+       "Index", "Take", "Step", "ví dụ", "số") within two words either side.
+
+    Name form ("Henry VIII", "anh Ba"):
+
+    N1. No counting position: after the token, only spaces and then the end of its
+        segment or one of ``_NAME_CLOSERS``; any following word (an unlisted classifier
+        such as "pho", a plural or partitive noun, an adjective) vetoes, unless K holds.
+    N2. A name head: spaces only, then a plain word of at least two letters inside the
+        ENTITY span; a number, ordinal, image noun, weak noun, index marker or deixis
+        word as the head vetoes.
+    N3. Name spelling: the token starts with an upper-case letter (a Roman numeral is
+        upper case throughout) and its segment holds a lower-case letter, so neither
+        "dog two" nor an all-capitals prompt is read as a name.
+
+    Kinship form ("ba tôi", "ba của em", "ba con" at a clause end; the user's father case):
+
+    K1. The token is the kinship noun "ba" (father, ``_KINSHIP_NOUNS``); every other
+        cardinal before a pronoun ("năm con", "hai em") is a count, and no other language
+        has a kinship form.
+    K2. After it: spaces only, an optional "của", then one closed Vietnamese personal or
+        possessive pronoun of ``_KINSHIP_FOLLOWERS`` with its exact accents, all inside
+        the ENTITY span, then only a clause end as in N1 without ":" (``_KINSHIP_CLOSERS``).
+        Any other word, before or after the pronoun, vetoes ("ba con mèo", "ba tôi và
+        mèo", "năm mới", "ba toi").
+    K3. A word before the token inside the ENTITY span is a plain word (as in N2).
+    """
+
+    low, high = segment
+    first, last = entity
+    if not (0 <= low <= first <= start < end <= last <= high <= len(raw)):
+        return False
+
+    def cuts_a_word(position: int) -> bool:
+        return 0 < position < len(raw) and all(
+            _character_class(raw[index], joined=True) != "other"
+            for index in (position - 1, position)
+        )
+
+    if any(cuts_a_word(position) for position in (first, start, end, last)):
+        return False
+    text = raw[low:high]
+    words = [item for item in _tokens(text) if item.kind == "word"]
+    found = [
+        index
+        for index, item in enumerate(words)
+        if (item.start + low, item.end + low) == (start, end)
+    ]
+    if len(found) != 1:
+        return False
+    for view in _views(text):
+        view_words = [item for item in view if item.kind == "word"]
+        for position, item in enumerate(view_words):
+            if (item.start + low, item.end + low) != (start, end):
+                continue
+            nearby = view_words[max(0, position - _WINDOW) : position + 1 + _WINDOW]
+            reach = view_words[max(0, position - _HEAD_REACH) : position + 1 + _WINDOW]
+            if _has_index_head(reach) or any(
+                neighbour.skeleton in _IMAGE_NOUNS
+                or neighbour.folded in _VIETNAMESE_IMAGE
+                or _glued_image_noun(neighbour.skeleton)
+                or neighbour.skeleton in _WEAK_NOUNS
+                or neighbour.folded in _VIETNAMESE_WEAK
+                or neighbour.skeleton in _GLUED_INDEX_MARKERS
+                for neighbour in nearby
+            ):
+                return False
+    (index,) = found
+    if _closes_clause(raw, end, high):
+        return _name_form(raw, words, index, low=low, first=first, text=text)
+    return _kinship_form(raw, words, index, low=low, high=high, entity=entity)
+
+
+def generation_subject_refusal(
+    subject: object, *, waived_numbers: frozenset[str] = frozenset()
+) -> str | None:
     """Why a roster subject (the ENTITY text the ledger bound) cannot name a reference.
 
     The subject is letters, marks, spaces, hyphens and apostrophes within the editor
     subject bound and passes every gate rule; the admitted scripts are all listed ones,
     since the configured script set already bounded the keyword query that holds it.
+    ``waived_numbers`` are the skeletons the keyword's ledger sense waived inside this
+    same ENTITY text (``GenerationKeyword.waived_numbers``); only their numeral refusal
+    is lifted.
     """
 
+    if not isinstance(waived_numbers, frozenset):
+        raise TypeError("waived_numbers must be a frozenset")
     if not isinstance(subject, str) or not subject.strip():
         return EMPTY_TEXT
     if len(subject) > MAX_REFERENCE_SUBJECT:
@@ -761,13 +1184,21 @@ def generation_subject_refusal(subject: object) -> str | None:
             continue
         return SUBJECT_CHARACTER
     normalized = unicodedata.normalize("NFC", subject)
+    waiver = NumberWaiver(spans=(frozenset(),), words=waived_numbers)
     return _refusal(
-        (subject,), normalized, max_characters=MAX_REFERENCE_SUBJECT, scripts=KEYWORD_SCRIPTS
+        (subject,),
+        normalized,
+        max_characters=MAX_REFERENCE_SUBJECT,
+        scripts=KEYWORD_SCRIPTS,
+        waiver=waiver if waived_numbers else None,
+        raw_by_words=True,
     )
 
 
-def generation_subject_is_safe(subject: object) -> bool:
-    return generation_subject_refusal(subject) is None
+def generation_subject_is_safe(
+    subject: object, *, waived_numbers: frozenset[str] = frozenset()
+) -> bool:
+    return generation_subject_refusal(subject, waived_numbers=waived_numbers) is None
 
 
 __all__ = [
@@ -787,10 +1218,13 @@ __all__ = [
     "ZERO_QUANTITY",
     "KeywordGate",
     "KeywordScript",
+    "NumberWaiver",
     "denial_cue_spans",
     "denial_refusal",
     "generation_subject_is_safe",
     "generation_subject_refusal",
     "keyword_refusal",
+    "number_in_name_position",
+    "number_tokens",
     "skeleton_text",
 ]
