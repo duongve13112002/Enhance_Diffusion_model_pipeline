@@ -83,6 +83,8 @@ def write_review_json(root: Path, config: EvaluationConfig, path: Path, value: A
 
 
 HEX64 = r"^[0-9a-f]{64}$"
+# Protocol-bound: the reviewer id of a record the user decided (decision 238a), not an agent.
+USER_REVIEWER = "user"
 
 
 class AgentProvenance(StrictModel):
@@ -901,7 +903,7 @@ def plan_agent_review(
                     context_sha256=agent_context_hash(concepts),
                     concepts={key: list(queries) for key, queries in concepts.items()},
                     decision=decision,
-                    reviewer="user" if by_user else settings.reviewer_label,
+                    reviewer=USER_REVIEWER if by_user else settings.reviewer_label,
                     reason=reason,
                     timestamp=now,
                     review_kind="agent_review",

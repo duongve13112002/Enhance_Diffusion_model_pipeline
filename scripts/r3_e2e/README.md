@@ -228,7 +228,9 @@ A review done by Claude Code CLI agents is promoted with `review_references.py p
 (add `--dry-run` to print the per-image outcomes only). The `agent_review` block of the evaluation
 config names the directory of `verdicts-batch-N.json` and `batch-N.json` (N in 1..`batch_count`),
 the exact reviewer label, the user-decision overlay file and id, the PM spot-check prefixes and the
-JSON report path. Only those fixed file names are read; any other file in the directory (for
+JSON report path. Keep the inputs in the durable ignored copy under
+`data/private/r3-e2e/agent-review/` (the example value), not under `.tmp/`, which is subject
+to cleanup. Only those fixed file names are read; any other file in the directory (for
 example `*.INVALID-*`) is ignored. The block is opt-in: promotion is refused while it is absent.
 
 Fail-closed rules: the label and batch number must match exactly; every row must be `seen`;
@@ -269,15 +271,24 @@ reports success. It is opt-in (`knowledge_export` block; absent means refused), 
 and does not import, index or serve anything: the store import is a separate step.
 
 - Per image: asset, rights policy, applicability, transfer policy, provenance activity, source
-  document, one assertion per shown concept; per concept: a concept record; per API: a publisher.
-  All records use domain `other`, active lifecycle and an approved review by `reviewer_id`.
+  document, one assertion per shown concept; per concept: a concept record; per publisher: a
+  publisher. All records use domain `other`, active lifecycle and an approved review by
+  `reviewer_id`, or by `user_reviewer_id` for an image the user approved (decision 238a).
+- The index embeds nearly the whole record graph as JSON (`knowledge_index.py` `_searchable_text`
+  and `_join_assertion`), so ids are short: `<kind>-<first 12 hex of the image digest>` (a shared
+  prefix is refused; the asset `sha256` keeps the full digest). The provenance method holds
+  labels only; the verdict, batch and overlay file hashes are in `export-report.json`
+  (`provenance`) and in `review-records.json`. The source title is a short description from the
+  concept label and the approved query.
 - Rights grant exactly `index_text` and `use_as_editor_input`; the licence id, creator, licence
-  URL and source URL come from the collector manifest. A licence outside `accepted_licenses`,
-  an unmapped API, or a missing or markup creator, licence URL or source URL refuses the export.
-- Text fields come from the configured reference queries (concept label, assertion value, source
-  title); the provenance method holds labels and SHA-256 values only, never agent notes.
-- Fails closed on any approved/ versus review-record binding, hash, licence or concept mismatch;
-  the files are staged, validated, then published atomically; the same input gives the same bytes.
+  URL and source URL come from the collector manifest. A CC BY-SA licence adds a ShareAlike entry
+  to `attribution_duties` (the contract has no ShareAlike field); no grant is added. A licence
+  outside `accepted_licenses`, a source host outside `publisher_hosts` (the publisher follows the
+  real source host, not the discovery API), or a missing or markup creator, licence URL or source
+  URL refuses the export.
+- Fails closed on any approved/ versus review-record binding, hash, licence or concept mismatch.
+  Each file is staged, validated, then replaced atomically; the pair is not one transaction, and a
+  mixed pair (new JSONL, old ZIP) is refused by the validator. The same input gives the same bytes.
 
 ### Generation
 

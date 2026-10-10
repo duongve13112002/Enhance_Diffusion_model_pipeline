@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import zipfile
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from image_correction.config import load_runtime_settings
@@ -59,7 +61,7 @@ from image_correction.references import (
 
 if TYPE_CHECKING or __package__:
     from .collect_references import ReferenceManifest, atomic_json
-    from .review_references import ReviewRecord, read_records, validated_approved
+    from .review_references import USER_REVIEWER, ReviewRecord, read_records, validated_approved
     from .tool_config import (
         PRIVATE_AREA,
         EvaluationConfig,
@@ -71,7 +73,7 @@ if TYPE_CHECKING or __package__:
     )
 else:
     from collect_references import ReferenceManifest, atomic_json
-    from review_references import ReviewRecord, read_records, validated_approved
+    from review_references import USER_REVIEWER, ReviewRecord, read_records, validated_approved
     from tool_config import (
         PRIVATE_AREA,
         EvaluationConfig,
@@ -86,10 +88,18 @@ else:
 PACKAGE_FORMAT = "r3-e2e-knowledge-import-v1"
 # Protocol-bound: one whole-image selector; the claims are about the image, not a region.
 WHOLE_IMAGE_SELECTOR = "whole-image"
-# Protocol-bound: the depiction claim and the facet that stays explicitly unknown (the
-# collector knows neither jurisdiction nor period of a depicted subject).
+# Protocol-bound: the depiction claim and a placeholder facet that stays explicitly unknown (the
+# collector knows neither jurisdiction nor period of a depicted subject). The contract requires
+# at least one facet; the name is not a gate facet, so no request can state it, and any stated
+# gate facet is missing on these records, which makes the gate UNKNOWN (fail-closed, never a pass).
 DEPICTION_PREDICATE = "depicts"
 UNKNOWN_FACET = "depiction_context"
+# Protocol-bound: record ids carry this many leading hex digits of the image digest so the text
+# the index embeds stays mostly concept text; the asset sha256 field keeps the full digest and a
+# prefix shared by two images is refused (`export_id_collision`).
+ID_DIGEST_CHARS = 12
+# Protocol-bound: SPDX Creative Commons ShareAlike family (CC-BY-SA-x.y, CC-BY-NC-SA-x.y).
+SHARE_ALIKE = re.compile(r"-SA-\d")
 # Safety-bound: only these two actions are ever granted; every other action stays denied.
 GRANTED_ACTIONS = (RightsAction.INDEX_TEXT, RightsAction.USE_AS_EDITOR_INPUT)
 # Protocol-bound: the stored media type decides the member extension, never a file name.
@@ -120,41 +130,91 @@ def attribution_text(manifest: ReferenceManifest) -> str:
     return f"{parts[0]}; licence {parts[1]} ({parts[2]}); source {parts[3]}"
 
 
+def attribution_duties(manifest: ReferenceManifest) -> tuple[str, ...]:
+    """Attribution plus the ShareAlike duty of a CC BY-SA licence.
+
+    `RightsPolicy` has no ShareAlike field and its `attribution_duties` list is the only duty
+    field (references.py), so the obligation is a second duty entry, not a new grant.
+    """
+
+    duties = [attribution_text(manifest)]
+    if SHARE_ALIKE.search(manifest.license):
+        duties.append(
+            f"ShareAlike: adaptations must be shared under {manifest.license} or a compatible"
+            " licence"
+        )
+    return tuple(duties)
+
+
+def publisher_key(settings: KnowledgeExportConfig, manifest: ReferenceManifest) -> str:
+    """The publisher follows the real source host, not the discovery API that listed it."""
+
+    host = (urlsplit(manifest.source_url).hostname or "").lower()
+    key = settings.publisher_hosts.get(host)
+    if key is None or key not in settings.publishers:
+        raise ToolError("export_publisher_unmapped")
+    return key
+
+
 def check_rights(settings: KnowledgeExportConfig, manifest: ReferenceManifest) -> None:
     if manifest.license not in settings.accepted_licenses:
         raise ToolError("export_license_not_accepted")
-    if manifest.api not in settings.publishers:
-        raise ToolError("export_publisher_unmapped")
+    publisher_key(settings, manifest)
     attribution_text(manifest)
 
 
 def provenance_method(record: ReviewRecord) -> str:
-    """Review lineage as hashes and labels only; free agent or web text never enters."""
+    """Short review lineage (labels only); hashes live in the review records and the report."""
 
     provenance = record.agent_provenance
     if provenance is None:
-        return (
-            f"{record.review_kind} by {record.reviewer}; manifest sha256 {record.manifest_sha256};"
-            f" context sha256 {record.context_sha256}"
-        )
-    user = (
-        f"; user decision {provenance.user_decision_id} file sha256 "
-        f"{provenance.user_decisions_sha256}"
-        if provenance.user_decision_id
-        else ""
-    )
+        return f"{record.review_kind} by {record.reviewer}"
+    user = f"; user decision {provenance.user_decision_id}" if provenance.user_decision_id else ""
     return (
-        f"{record.review_kind} by {provenance.agent_reviewer}; verdict "
-        f"{provenance.verdict_file} sha256 {provenance.verdict_sha256}; batch "
-        f"{provenance.batch_file} sha256 {provenance.batch_sha256}; pm spot check "
+        f"{record.review_kind} by {provenance.agent_reviewer}; pm spot check "
         f"{'yes' if provenance.pm_spot_checked else 'no'}{user}"
     )
+
+
+def provenance_row(digest: str, record: ReviewRecord) -> dict[str, Any]:
+    """Hashes and files that bind an image to its review; kept out of the embedded records."""
+
+    row: dict[str, Any] = {
+        "sha256": digest,
+        "id_key": digest[:ID_DIGEST_CHARS],
+        "reviewer": record.reviewer,
+        "manifest_sha256": record.manifest_sha256,
+        "context_sha256": record.context_sha256,
+    }
+    if (provenance := record.agent_provenance) is not None:
+        row.update(
+            verdict_file=provenance.verdict_file,
+            verdict_sha256=provenance.verdict_sha256,
+            batch_file=provenance.batch_file,
+            batch_sha256=provenance.batch_sha256,
+            user_decision_id=provenance.user_decision_id,
+            user_decisions_sha256=provenance.user_decisions_sha256,
+        )
+    return row
+
+
+def reference_description(concepts: Mapping[str, list[str]], labels: Mapping[str, str]) -> str:
+    """Short description from the concept label and the approved query (never web or agent text)."""
+
+    parts: list[str] = []
+    for concept in sorted(concepts):
+        label, approved = labels[concept], concepts[concept][0]
+        text = label if approved == label else f"{label} ({approved})"
+        if text not in parts:
+            parts.append(text)
+    return "Reference image of " + "; ".join(parts)
 
 
 def _record(
     payload: KnowledgePayload,
     settings: KnowledgeExportConfig,
     reviewed_at: datetime,
+    reviewer: str | None = None,
 ) -> KnowledgeRecord:
     record_id = payload_identity(payload)
     return KnowledgeRecord(
@@ -168,7 +228,7 @@ def _record(
         lifecycle_state=KnowledgeLifecycleState.ACTIVE,
         review=ReviewDecision(
             state=ReviewState.APPROVED,
-            reviewed_by=settings.reviewer_id,
+            reviewed_by=reviewer or settings.reviewer_id,
             reviewed_at=reviewed_at,
         ),
         payload_sha256=knowledge_payload_sha256(payload),
@@ -207,23 +267,29 @@ def build_records(
     concept_times: dict[str, datetime] = {}
     publisher_times: dict[str, datetime] = {}
     per_image: list[KnowledgeRecord] = []
+    keys = {digest: digest[:ID_DIGEST_CHARS] for digest in approved}
+    if len(set(keys.values())) != len(keys):
+        raise ToolError("export_id_collision")
     for digest in sorted(approved):
         manifest = approved[digest]
         review = reviews[digest]
         check_rights(settings, manifest)
+        key = keys[digest]
+        publisher = publisher_key(settings, manifest)
+        # The user approved this image when the review record names the user (decision 238a).
+        reviewer = settings.user_reviewer_id if review.reviewer == USER_REVIEWER else None
+        reviewer_id = reviewer or settings.reviewer_id
         stamp = datetime.fromisoformat(review.timestamp)
         for concept in review.concepts:
             concept_times[concept] = min(stamp, concept_times.get(concept, stamp))
-        publisher_times[manifest.api] = min(stamp, publisher_times.get(manifest.api, stamp))
-        activity_id = f"activity-{digest}"
-        rights_id = f"rights-{digest}"
-        applicability_id = f"applicability-{digest}"
-        transfer_id = f"transfer-{digest}"
-        source_id = f"source-{digest}"
-        publisher_id = f"publisher-{manifest.api}"
-        assertion_ids = tuple(
-            f"assertion-{digest}-{concept}" for concept in sorted(review.concepts)
-        )
+        publisher_times[publisher] = min(stamp, publisher_times.get(publisher, stamp))
+        activity_id = f"activity-{key}"
+        rights_id = f"rights-{key}"
+        applicability_id = f"applicability-{key}"
+        transfer_id = f"transfer-{key}"
+        source_id = f"source-{key}"
+        publisher_id = f"publisher-{publisher}"
+        assertion_ids = tuple(f"assertion-{key}-{concept}" for concept in sorted(review.concepts))
         permissions = dict.fromkeys(GRANTED_ACTIONS, RightsDecision.GRANTED)
         per_image.extend(
             (
@@ -235,31 +301,34 @@ def build_records(
                             permissions=permissions,
                             license_id=manifest.license,
                             rights_holder=manifest.author_or_attribution,
-                            attribution_duties=(attribution_text(manifest),),
+                            attribution_duties=attribution_duties(manifest),
                         )
                     ),
                     settings,
                     stamp,
+                    reviewer,
                 ),
                 _record(
                     ApplicabilityPayload(
                         applicability_id=applicability_id,
-                        subject_id=f"asset-{digest}",
+                        subject_id=f"asset-{key}",
                         facets={UNKNOWN_FACET: FacetValue(state=FacetState.UNKNOWN)},
                     ),
                     settings,
                     stamp,
+                    reviewer,
                 ),
                 _record(
                     TransferPolicyPayload(
                         transfer_policy_id=transfer_id,
-                        subject_id=f"asset-{digest}",
+                        subject_id=f"asset-{key}",
                         transfer_policy=TransferPolicy(
                             allowed_properties=frozenset(settings.allowed_transfer_properties)
                         ),
                     ),
                     settings,
                     stamp,
+                    reviewer,
                 ),
                 _record(
                     ProvenanceActivityPayload(
@@ -270,12 +339,13 @@ def build_records(
                     ),
                     settings,
                     stamp,
+                    reviewer,
                 ),
                 *(
                     _record(
                         AssertionPayload(
                             assertion=ReferenceAssertion(
-                                assertion_id=f"assertion-{digest}-{concept}",
+                                assertion_id=f"assertion-{key}-{concept}",
                                 subject_id=f"concept-{concept}",
                                 predicate=DEPICTION_PREDICATE,
                                 object_or_value=approved_queries[0],
@@ -285,23 +355,24 @@ def build_records(
                                 authority_tier=settings.authority_tier,
                                 extraction_activity_id=activity_id,
                                 asserted_by=settings.curator_id,
-                                reviewed_by=settings.reviewer_id,
+                                reviewed_by=reviewer_id,
                                 reviewed_at=stamp,
                                 status=AssertionStatus(settings.assertion_status),
-                                version_id=f"assertion-{digest}-{concept}-ref-v1",
+                                version_id=f"assertion-{key}-{concept}-ref-v1",
                                 sha256=digest,
                             )
                         ),
                         settings,
                         stamp,
+                        reviewer,
                     )
                     for concept, approved_queries in sorted(review.concepts.items())
                 ),
                 _record(
                     AssetPayload(
                         asset=ReferenceAsset(
-                            asset_id=f"asset-{digest}",
-                            version_id=f"asset-{digest}-ref-v1",
+                            asset_id=f"asset-{key}",
+                            version_id=f"asset-{key}-ref-v1",
                             sha256=digest,
                             content_type=media_types[digest],
                             roles=(ReferenceRole(settings.reference_role),),
@@ -314,18 +385,22 @@ def build_records(
                     ),
                     settings,
                     stamp,
+                    reviewer,
                 ),
                 _record(
                     SourceDocumentPayload(
                         source_document_id=source_id,
-                        title=review.concepts[sorted(review.concepts)[0]][0],
+                        title=reference_description(
+                            review.concepts, {c: queries[c][0] for c in review.concepts}
+                        ),
                         publisher_id=publisher_id,
-                        asset_id=f"asset-{digest}",
+                        asset_id=f"asset-{key}",
                         source_locator=manifest.source_url,
                         selector=WHOLE_IMAGE_SELECTOR,
                     ),
                     settings,
                     stamp,
+                    reviewer,
                 ),
             )
         )
@@ -346,16 +421,16 @@ def build_records(
                 concept_times[concept],
             )
         )
-    for api in sorted(publisher_times):
+    for publisher in sorted(publisher_times):
         records.append(
             _record(
                 PublisherPayload(
-                    publisher_id=f"publisher-{api}",
-                    name=settings.publishers[api],
+                    publisher_id=f"publisher-{publisher}",
+                    name=settings.publishers[publisher],
                     authority_tier=settings.authority_tier,
                 ),
                 settings,
-                publisher_times[api],
+                publisher_times[publisher],
             )
         )
     return [*records, *per_image]
@@ -368,7 +443,11 @@ def write_package(
     images: Mapping[str, bytes],
     limits: KnowledgeImportLimits,
 ) -> dict[str, Any]:
-    """Write to staging names, validate with the real validator, then publish atomically."""
+    """Write to staging names, validate with the real validator, then replace each file.
+
+    Each replacement is atomic but the pair is not one transaction: a failure between them
+    leaves a new JSONL beside the old ZIP, which the validator refuses (fail-closed).
+    """
 
     jsonl = project_path(root, settings.jsonl_file, area=PRIVATE_AREA)
     archive = project_path(root, settings.assets_file, area=PRIVATE_AREA)
@@ -463,6 +542,7 @@ def export_knowledge(root: Path, config: EvaluationConfig) -> dict[str, Any]:
             for name in sorted({m.license for m in approved.values()})
         },
         "granted_actions": [action.value for action in GRANTED_ACTIONS],
+        "provenance": [provenance_row(digest, reviews[digest]) for digest in sorted(approved)],
         "validator": "KnowledgeImportValidator",
         **result,
     }

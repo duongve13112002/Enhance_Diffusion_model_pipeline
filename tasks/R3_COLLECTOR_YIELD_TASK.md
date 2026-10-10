@@ -621,7 +621,7 @@ Main checkout as `--project-root`, worktree code on `PYTHONPATH`, ignored profil
 2. Assertion status `user_approved` (decision 238d, 238a); role `illustration` (SHOULD_GUIDE, editor input allowed); authority tier `community_licensed`.
 3. Transfer phrases shape, color, texture, material; the standard prohibited groups stay denied.
 4. Provenance method (hashes, file names, label) and the attribution text (creator, licence, source URL) enter the searchable embedding text by design of the index; creator names and URLs are web metadata, not reviewed text.
-5. Facet `depiction_context` is unknown, so a requirement that states it gets gate UNKNOWN, never a pass.
+5. Facet `depiction_context` is a placeholder the contract requires (at least one facet); it is not a gate facet, so no request can state it. Any stated gate facet (for example `season`) is missing on these records, so the gate is UNKNOWN and the entry is dropped, never a pass (a9 correction of the a8 wording).
 
 ### Not run, residuals
 
@@ -629,3 +629,82 @@ Main checkout as `--project-root`, worktree code on `PYTHONPATH`, ignored profil
 - No GPU, provider, network or CI run; non-collector suites not run.
 - CC0 (3 images) is within the collector's admitted licences although the brief spoke of the BY and BY-SA family; it is in the example `accepted_licenses` and is exported with the same two grants.
 - `r3-e2e-collector.local.yaml` is not in this worktree; the PM adds the `agent_review` block (a7) and the `knowledge_export` block (both are in the example YAML) to it.
+
+## a9 (COLLECTOR a9, Claude Sonnet 5.5, effort medium): P3 fixes from the a7+a8 Opus review
+
+Source: `tasks/R3_COLLECTOR_A78_REVIEW_CLAUDE.md` (PASS, 7 P3). User words: "Nhập ngay" (decision 238d). The Gemini review covers a7+a8+a9 together.
+
+### Research evidence
+
+| Source | Finding | Class |
+|---|---|---|
+| `src/image_correction/knowledge_index.py:590-607` (`_searchable_text`), `:470-540` (`_join_assertion`) | The embedded text is the canonical JSON of the asset, applicability, transfer policy, rights policy and, per assertion, the assertion, subject, source, publisher and provenance activity payloads. Every payload field is embedded; only record-level fields (`record_id`, `review`, `created_by`) are not. No payload field can hold a hash outside the embedding | code inspection |
+| `src/image_correction/references.py:223-234` (`RightsPolicy`) | The only duty field is `attribution_duties: tuple[str, ...]`; there is no ShareAlike or derivative-licence field | code inspection |
+| `src/image_correction/references.py:189-205` (`ReferenceAssertion`), `:251-258` (`ReferenceAsset`) | `sha256` is required (64 hex) on the assertion and the asset, so two full digests per document stay | code inspection |
+| `src/image_correction/contracts.py:39-46` (`RegistryId`) | ids: `[A-Za-z0-9][A-Za-z0-9._:-]*`, max 128 | code inspection |
+| `knowledge_auto_bundles.py:111-114`, `knowledge_index.py:186-194` (via review F2) | `depiction_context` is not a gate facet | code inspection (review) |
+| Real package before/after (`measure.py`, read-only, labelled stand-in snapshot, no embedding) | numbers below | measured |
+| `data/private/r3-e2e/references/approved/*/manifest.json` (39) | source host: `commons.wikimedia.org` for all 39 (35 `wikimedia` API, 4 `openverse` API) | data |
+
+### Fix table (class, fix, sibling sweep)
+
+| Id | Class | Fix | Sibling sweep |
+|---|---|---|---|
+| F1 | retrieval-text pollution | ids `<kind>-<12 hex>` (`ID_DIGEST_CHARS`, prefix collision refused `export_id_collision`); provenance method holds labels only; hashes and files move to `export-report.json` `provenance` rows and stay in `review-records.json`; source title is a short description from concept label and approved query | rights `attribution_duties` URLs and `rights_holder` stay (required licence metadata); assertion/asset `sha256` stay (contract-required); the rest is JSON keys and boilerplate that only an index change (separate task, not done) can remove |
+| F7 | binding subset untested | `test_record_binds_only_the_shown_concepts_not_the_assigned_ones` (batch assigns two queries, reviewer saw one; agent approval and user overlay approval); mutant m6 dies | both promotion paths use the one line; `concepts_bound` unit test unchanged |
+| F4 | evidence in temp storage | example and docs point at `data/private/r3-e2e/agent-review/` (configurable, `project_path` containment); the durable copy's hashes equal every hash recorded in the 50 records (0 mismatches over 10 files + overlay) | no other `.tmp/haiku-review` reference remains in tracked files except the history in this task file and the review file |
+| F3 | identity labelling | `user_reviewer_id` (required, registry id, must differ from `reviewer_id`); a record whose review is by `USER_REVIEWER` (new constant, also used by promotion) gets it on all per-image records and the assertion; the extraction activity keeps the agent as `agent_id` | `asserted_by` stays the curator; concept and publisher records are not per-image reviews |
+| F5 | aggregator vs publisher | `publisher_hosts` (source host to publisher id); `publishers` is now keyed by publisher id; unmapped host refuses; Openverse is gone from the example | the 35 Wikimedia rows were already right |
+| F2 | doc vs contract | comment on `UNKNOWN_FACET` and decision 5 above corrected | README carries no facet claim |
+| F6 | doc vs code | `write_package` docstring and README: each file replaced atomically, a mixed pair is refused by the validator; markup sentence now matches the code | |
+| SA | licence obligation | CC BY-SA licences (`-SA-<n>` in the id) add a second `attribution_duties` entry "ShareAlike: adaptations must be shared under <id> or a compatible licence". No contract field for ShareAlike exists, so it is attribution text (the duty list). No grant added; `create_derivative` and `publish_output` stay denied by omission | PM decision pending user review: whether published generations guided by BY-SA references must carry this notice is a product question; no runtime gate reads it |
+
+### Real run (local only; no network, no GPU, no embedding, no serve)
+
+Profile: ignored `configs/evaluation/r3-e2e-agent-promotion-a9.local.yaml` in the main checkout (the a8 profile plus `agent_review` paths at `data/private/r3-e2e/agent-review`, `publisher_hosts`, `user_reviewer_id: user-decision-238a`). The PM should apply the same keys to `r3-e2e-collector.local.yaml`.
+
+- Promotion: not rerun. The 50 records already exist (a7) and promotion refuses existing records (`promote-agent-review --dry-run` returns `ToolError`, the existing-record gate); instead every recorded verdict, batch and overlay hash was recomputed from the new durable copy: 0 mismatches.
+- Export rerun: 285 records (39 assets, 11 concepts, 1 publisher), `KnowledgeImportValidator` with the profile limits: 285 records and 39 assets validated. JSONL sha256 `0d9949174f1e...dfd6c`; ZIP sha256 `fc14304b58ed...33a1` (unchanged, same image bytes). Reviewer on assets: 38 `claude-haiku-5-5-agent-review`, 1 `user-decision-238a`. 28 CC BY-SA records carry the ShareAlike duty.
+- Embedded text (39 documents, `_project_snapshot` with a labelled stand-in snapshot; no embedding run):
+
+| Measure | Before (a8) min / median / max | After (a9) min / median / max |
+|---|---|---|
+| text length (chars) | 4,313 / 4,436 / 4,707 | 3,260 / 3,391 / 3,611 |
+| runs of 12+ hex chars | 29.1% / 30.4% / 31.2% | 9.2% / 9.8% / 10.5% |
+| concept text (query + labels) | 1.4% / 2.0% / 2.3% | 1.8% / 2.5% / 3.0% |
+| concept text + description title | 1.7% / 2.4% / 2.8% | 2.7% / 3.7% / 4.7% |
+
+F1 is only partly solved: the text is 24% shorter and the hex share is a third of before, but concept text is still under 5% because the index embeds JSON keys, ids, lifecycle fields, licence and URL metadata. Making the text concept-dominant needs an index change (embed only semantic fields), which this task may not do (src). Dense cosine for the 11 concept queries is unmeasured (R3-A4 calibration, PM).
+
+### Configuration impact and audit
+
+| Value | Path | Validation | Example | Test | Class |
+|---|---|---|---|---|---|
+| inputs directory, user decisions file | `agent_review.directory`, `user_decisions_file` | `project_path` (inside root, no links) | `data/private/r3-e2e/agent-review` | a7 override tests (non-default `.tmp/other-review`), real run | configurable |
+| source host to publisher | `knowledge_export.publisher_hosts` | non-empty; lowercase host chars; values must be listed publishers | `commons.wikimedia.org: wikimedia` | override (paired with `publishers`), 4 refusals, `test_publisher_follows_the_source_host_not_the_discovery_api`, unmapped refusals, Hypothesis | configurable |
+| publisher id to name | `knowledge_export.publishers` | registry-id keys (was: collector API ids) | `wikimedia` | override, refusal | configurable |
+| user reviewer id | `knowledge_export.user_reviewer_id` | required registry id, differs from `reviewer_id` | `user-decision-238a` | override, required test, refusals, `test_user_reviewer_id_override_reaches_the_records`, `test_user_approval_is_recorded_with_the_user_reviewer_id` | configurable |
+| `ID_DIGEST_CHARS = 12` | code | prefix collision refused | n/a | `test_ids_are_short_and_a_shared_prefix_is_refused`, mutants m4, m5 | protocol-bound (id format) |
+| `SHARE_ALIKE` (`-SA-\d` over the licence id) | code | n/a | n/a | parametrised ShareAlike test, Hypothesis, m3 | protocol-bound (SPDX CC family) |
+| `USER_REVIEWER = "user"` | `review_references.py` | n/a | n/a | a7 tests, m1 | protocol-bound (record schema value, now one constant) |
+| `UNKNOWN_FACET`, `DEPICTION_PREDICATE`, `GRANTED_ACTIONS`, selector | code | unchanged | n/a | unchanged | protocol-bound / safety-bound |
+
+No literal in the changed path is a `defect`. Behaviour change: the example `publishers` no longer lists `openverse`, and existing local profiles need `publisher_hosts` and `user_reviewer_id` (required, no hidden default).
+
+### Tests, mutants, checks
+
+- Delta: `test_r3_e2e_collector_a7.py`, `test_r3_e2e_knowledge_export_a8.py`, `test_r3_e2e_generator.py`, `test_r3_e2e_collector.py`, `test_r3_e2e_collector_a6.py`: 373 passed, `-n 2` through the slot limiter, `ANTHROPIC_*` removed. New tests: 1 (a7) and 13 cases (a8); several a8 tests updated for short ids and host mapping.
+- `ruff format --check`: `12 files already formatted`; `ruff check`: `All checks passed!`; mypy on `knowledge_export.py`, `tool_config.py`: only `import-not-found` for the relative script imports and `no-any-return` that follows from them (same noise as a8; project mypy covers `src`).
+- Mutants (copied allowlisted tree, a7+a8 tests, `-x -n 2`), all killed: m1 user reviewer ignored, m2 publisher ignores host, m3 ShareAlike never matches, m4 collision unchecked, m5 full-digest ids, m6 assigned concepts bound (the review's F7 mutant).
+
+### Not run
+
+- Embedding, index build, store import, retrieval, dense-cosine calibration, generation, GPU, network, CI; non-collector suites; promotion rerun (refused by design, hashes verified instead).
+- Review non-blocking notes not acted on: unmatched or multiply matched `pm_spot_check_prefixes` still accepted; revision path for a second import; `AgentProvenance` still lacks the person/logo flags (the durable copy of the verdict files holds them).
+
+### Handoff
+
+- **Current status:** a9 fixes done and staged; not committed (sandbox denies commit).
+- **What was already done:** F1 (partial), F2-F7, ShareAlike duty, real export rerun and validated, durable-copy hash check.
+- **What the next agent must do:** PM commits; copy `publisher_hosts`, `user_reviewer_id` and the new `agent_review` paths into `r3-e2e-collector.local.yaml`; decide on an index task that embeds only semantic fields; run the store import and the dense-cosine calibration; user decision on ShareAlike notice for generations.
+- **What must not be repeated:** the delta tests, m1-m6, the embedded-text measurement (numbers above).

@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -30,6 +31,8 @@ from image_correction.knowledge_contracts import (
     AssertionPayload,
     AssetPayload,
     ConceptPayload,
+    ProvenanceActivityPayload,
+    PublisherPayload,
     RightsPolicyPayload,
 )
 from image_correction.knowledge_import import KnowledgeImportLimits, KnowledgeImportValidator
@@ -129,10 +132,10 @@ def test_package_projects_into_the_index_and_binds_the_shown_concept(store: Any)
     documents = knowledge_index._project_snapshot(
         Snapshot(), validated.records, evaluated_at=datetime.now(UTC)
     )
-    assert [d.record_id for d in documents] == [f"asset-{digest}:illustration"]
+    assert [d.record_id for d in documents] == [f"asset-{digest[:12]}:illustration"]
     document = documents[0]
     assert document.candidate.reference_role is ReferenceRole.ILLUSTRATION
-    assert document.evidence.subject_ids == {f"asset-{digest}", "concept-e2e-0"}
+    assert document.evidence.subject_ids == {f"asset-{digest[:12]}", "concept-e2e-0"}
     assert document.rights_policy.decision_for(RightsAction.USE_AS_EDITOR_INPUT) is (
         RightsDecision.GRANTED
     )
@@ -150,7 +153,7 @@ def test_package_projects_into_the_index_and_binds_the_shown_concept(store: Any)
 
 
 def test_provenance_carries_the_review_lineage_without_free_text(store: Any) -> None:
-    root, cfg, digest, _ = store
+    root, cfg, digest, report = store
     method = next(
         r_["payload"]["method"]
         for r_ in load_package(root, cfg)
@@ -159,9 +162,17 @@ def test_provenance_carries_the_review_lineage_without_free_text(store: Any) -> 
     record = r.read_records(root, cfg)[digest]
     prov = record.agent_provenance
     assert prov is not None
-    for part in (LABEL, "agent_review", prov.verdict_sha256, prov.batch_sha256, "pm spot check no"):
-        assert part in method
-    assert "synthetic" not in method
+    assert method == f"agent_review by {LABEL}; pm spot check no"
+    # Hashes stay out of every embedded payload except the contract-required sha256 fields.
+    embedded = json.dumps(
+        [r_["payload"] for r_ in load_package(root, cfg) if r_["payload"]["kind"] != "asset"]
+    )
+    assert prov.verdict_sha256 not in embedded and prov.batch_sha256 not in embedded
+    row = report["provenance"][0]
+    assert (row["sha256"], row["id_key"]) == (digest, digest[:12])
+    assert row["verdict_sha256"] == prov.verdict_sha256
+    assert row["batch_sha256"] == prov.batch_sha256
+    assert row["verdict_file"] == prov.verdict_file
 
 
 def test_export_is_reproducible_for_the_same_input(store: Any) -> None:
@@ -190,7 +201,8 @@ def with_export(cfg: EvaluationConfig, **changes: Any) -> EvaluationConfig:
     ("changes", "match"),
     [
         ({"accepted_licenses": ["CC0-1.0"]}, "export_license_not_accepted"),
-        ({"publishers": {"openverse": "Openverse"}}, "export_publisher_unmapped"),
+        ({"publisher_hosts": {"other.example": "wikimedia"}}, "export_publisher_unmapped"),
+        ({"publisher_hosts": {"commons.wikimedia.org": "gone"}}, "export_publisher_unmapped"),
     ],
 )
 def test_licence_and_publisher_outside_the_configuration_are_refused(
@@ -301,17 +313,21 @@ CREATORS = st.sampled_from(["Fixture author"] * 6 + ["", "  ", "<a>Markup</a>"])
     url=st.sampled_from(["https://creativecommons.org/licenses/by/4.0"] * 6 + ["", " "]),
     source=st.sampled_from(["https://commons.wikimedia.org/wiki/File:Dog.png"] * 6 + ["", " "]),
     concepts=st.sets(CONCEPT_IDS, min_size=1),
-    api=st.sampled_from(["wikimedia"] * 4 + ["openverse", "flickr"]),
+    host=st.sampled_from(["commons.wikimedia.org"] * 4 + ["www.flickr.com", "example.org"]),
 )
 def test_rights_and_concept_binding_invariant(
-    licence: str, creator: str, url: str, source: str, concepts: set[str], api: str
+    licence: str, creator: str, url: str, source: str, concepts: set[str], host: str
 ) -> None:
     config = export_settings()
     sha = "a" * 64
     shown = {c: [f"{c} query"] for c in concepts}
     manifest = fixture_manifest(
-        license=licence, author_or_attribution=creator, license_url=url, source_url=source, api=api
+        license=licence,
+        author_or_attribution=creator,
+        license_url=url,
+        source_url=source.replace("commons.wikimedia.org", host),
     )
+    mapped = urlsplit(manifest.source_url).hostname in config.publisher_hosts
     try:
         records = k.build_records(
             config,
@@ -328,15 +344,18 @@ def test_rights_and_concept_binding_invariant(
             or "<" in creator
             or not url.strip()
             or not source.strip()
-            or api not in config.publishers
+            or not mapped
         )
         return
-    assert licence in config.accepted_licenses and api in config.publishers
+    assert licence in config.accepted_licenses and mapped
     assert creator.strip() and "<" not in creator and url.strip() and source.strip()
     rights = [r_.payload for r_ in records if isinstance(r_.payload, RightsPolicyPayload)]
     assert len(rights) == 1
     policy = rights[0].rights_policy
     assert policy.license_id == licence
+    # A ShareAlike licence records the obligation as a duty entry, never as an extra grant.
+    assert (len(policy.attribution_duties) == 2) == ("-SA-" in licence)
+    assert all("ShareAlike" in d for d in policy.attribution_duties[1:])
     assert {a for a, d in policy.permissions.items() if d is RightsDecision.GRANTED} == set(
         k.GRANTED_ACTIONS
     )
@@ -364,6 +383,8 @@ def test_example_declares_the_knowledge_export_block() -> None:
     assert cfg.knowledge_export is not None
     assert cfg.knowledge_export.reference_role == "illustration"
     assert "wikimedia" in cfg.knowledge_export.publishers
+    assert cfg.knowledge_export.publisher_hosts == {"commons.wikimedia.org": "wikimedia"}
+    assert cfg.knowledge_export.user_reviewer_id != cfg.knowledge_export.reviewer_id
 
 
 OVERRIDES = {
@@ -373,9 +394,11 @@ OVERRIDES = {
     "report_file": "data/private/r3-e2e/other/report.json",
     "accepted_licenses": ["CC-BY-4.0"],
     "publishers": {"flickr": "Flickr"},
+    "publisher_hosts": {"www.flickr.com": "flickr"},
     "authority_tier": "other_tier",
     "curator_id": "other-curator",
     "reviewer_id": "other-reviewer",
+    "user_reviewer_id": "other-user",
     "reference_role": "identity_reference",
     "assertion_status": "expert_curated",
     "allowed_transfer_properties": ["silhouette"],
@@ -384,7 +407,12 @@ OVERRIDES = {
 
 @pytest.mark.parametrize(("field", "value"), OVERRIDES.items())
 def test_knowledge_export_override(tmp_path: Path, field: str, value: Any) -> None:
-    cfg = EvaluationConfig.model_validate(example_with(**{field: value}))
+    # Hosts must name a listed publisher, so the two mappings are overridden together.
+    paired = {
+        "publishers": {"publisher_hosts": {"www.flickr.com": "flickr"}},
+        "publisher_hosts": {"publishers": {"flickr": "Flickr"}},
+    }.get(field, {})
+    cfg = EvaluationConfig.model_validate(example_with(**{field: value}, **paired))
     cfg.validate_paths(tmp_path)
     assert getattr(cfg.knowledge_export, field) == value
 
@@ -394,7 +422,11 @@ def test_overrides_change_the_exported_records(tmp_path: Path) -> None:
     sha = "b" * 64
     records = k.build_records(
         settings_.model_copy(
-            update={"accepted_licenses": ["CC-BY-4.0"], "publishers": {"wikimedia": "Other"}}
+            update={
+                "accepted_licenses": ["CC-BY-4.0"],
+                "publishers": {"wikimedia": "Other"},
+                "publisher_hosts": {"commons.wikimedia.org": "wikimedia"},
+            }
         ),
         {sha: fixture_manifest()},
         {sha: fixture_review(sha, {"e2e-1": ["q"]})},
@@ -403,6 +435,7 @@ def test_overrides_change_the_exported_records(tmp_path: Path) -> None:
     )
     by_kind = {type(r_.payload).__name__: r_ for r_ in records}
     assert by_kind["AssetPayload"].payload.bundle_path == f"assets/{sha}.jpg"
+    assert by_kind["AssetPayload"].payload.asset.asset_id == f"asset-{sha[:12]}"
     assert by_kind["AssetPayload"].payload.asset.roles == (ReferenceRole.IDENTITY_REFERENCE,)
     assert by_kind["PublisherPayload"].payload.name == "Other"
     assert by_kind["PublisherPayload"].payload.authority_tier == "other_tier"
@@ -434,6 +467,12 @@ def test_knowledge_export_field_is_required_and_typed(field: str) -> None:
         {"publishers": {}},
         {"publishers": {"bad id": "Name"}},
         {"publishers": {"wikimedia": " "}},
+        {"publisher_hosts": {}},
+        {"publisher_hosts": {"Commons.Wikimedia.org": "wikimedia"}},
+        {"publisher_hosts": {"commons.wikimedia.org/path": "wikimedia"}},
+        {"publisher_hosts": {"commons.wikimedia.org": "unlisted"}},
+        {"user_reviewer_id": "claude-haiku-5-5-agent-review"},
+        {"user_reviewer_id": "has space"},
         {"authority_tier": ""},
         {"curator_id": "has space"},
         {"reviewer_id": ""},
@@ -476,3 +515,111 @@ def test_knowledge_export_block_is_optional() -> None:
 def test_limits_type_is_the_real_import_limits(store: Any) -> None:
     root, cfg, _, _ = store
     assert isinstance(k.knowledge_limits(root, cfg.knowledge_export), KnowledgeImportLimits)
+
+
+def build_one(
+    sha: str = "a" * 64, *, reviewer: str = "fixture reviewer", **manifest_changes: Any
+) -> list[Any]:
+    review = fixture_review(sha, {"e2e-1": ["q"]}).model_copy(update={"reviewer": reviewer})
+    return k.build_records(
+        export_settings(),
+        {sha: fixture_manifest(**manifest_changes)},
+        {sha: review},
+        {"e2e-1": ["q", "q two"]},
+        {sha: "image/png"},
+    )
+
+
+def test_ids_are_short_and_a_shared_prefix_is_refused() -> None:
+    sha = "ab" * 32
+    ids = {r_.record_id for r_ in build_one(sha)}
+    assert f"asset-{sha[:12]}" in ids and all(sha not in i for i in ids)
+    assert all(len(i) < 40 for i in ids)
+    other = sha[:12] + "0" * 52
+    reviews = {h: fixture_review(h, {"e2e-1": ["q"]}) for h in (sha, other)}
+    with pytest.raises(ToolError, match="export_id_collision"):
+        k.build_records(
+            export_settings(),
+            {sha: fixture_manifest(), other: fixture_manifest()},
+            reviews,
+            {"e2e-1": ["q"]},
+            {sha: "image/png", other: "image/png"},
+        )
+
+
+def test_only_contract_required_fields_carry_the_digest() -> None:
+    sha = "cd" * 32
+    records = build_one(sha)
+    plain = [r_ for r_ in records if not isinstance(r_.payload, (AssetPayload, AssertionPayload))]
+    assert sha not in " ".join(json.dumps(r_.payload.model_dump(mode="json")) for r_ in plain)
+    source = next(r_.payload for r_ in records if hasattr(r_.payload, "source_locator"))
+    assert source.title == "Reference image of q"
+
+
+def test_description_names_the_label_and_a_differing_approved_query() -> None:
+    labels = {"e2e-1": "q", "e2e-2": "q"}
+    text = k.reference_description({"e2e-1": ["q two"], "e2e-2": ["q"]}, labels)
+    assert text == "Reference image of q (q two); q"
+
+
+def test_user_approval_is_recorded_with_the_user_reviewer_id() -> None:
+    config = export_settings()
+    for reviewer, expected in (
+        (r.USER_REVIEWER, config.user_reviewer_id),
+        ("agent", config.reviewer_id),
+    ):
+        records = build_one(reviewer=reviewer)
+        per_image = [
+            x for x in records if not isinstance(x.payload, (ConceptPayload, PublisherPayload))
+        ]
+        assert {x.review.reviewed_by for x in per_image} == {expected}
+        assertion = next(x for x in records if isinstance(x.payload, AssertionPayload))
+        assert assertion.payload.assertion.reviewed_by == expected
+        activity = next(x for x in records if isinstance(x.payload, ProvenanceActivityPayload))
+        assert activity.payload.agent_id == config.reviewer_id
+
+
+def test_user_reviewer_id_override_reaches_the_records() -> None:
+    sha = "a" * 64
+    review = fixture_review(sha, {"e2e-1": ["q"]}).model_copy(update={"reviewer": r.USER_REVIEWER})
+    records = k.build_records(
+        export_settings().model_copy(update={"user_reviewer_id": "someone-else"}),
+        {sha: fixture_manifest()},
+        {sha: review},
+        {"e2e-1": ["q"]},
+        {sha: "image/png"},
+    )
+    asset = next(x for x in records if isinstance(x.payload, AssetPayload))
+    assert asset.review.reviewed_by == "someone-else"
+
+
+def test_publisher_follows_the_source_host_not_the_discovery_api() -> None:
+    records = build_one(api="openverse")
+    publisher = next(x.payload for x in records if isinstance(x.payload, PublisherPayload))
+    assert (publisher.publisher_id, publisher.name) == ("publisher-wikimedia", "Wikimedia Commons")
+    with pytest.raises(ToolError, match="export_publisher_unmapped"):
+        build_one(source_url="https://example.org/File:Dog.png")
+
+
+@pytest.mark.parametrize(
+    ("licence", "url", "share_alike"),
+    [
+        ("CC-BY-SA-4.0", "https://creativecommons.org/licenses/by-sa/4.0", True),
+        ("CC-BY-SA-2.0", "https://creativecommons.org/licenses/by-sa/2.0", True),
+        ("CC-BY-4.0", "https://creativecommons.org/licenses/by/4.0", False),
+        ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0", False),
+    ],
+)
+def test_share_alike_is_recorded_as_a_duty_without_new_grants(
+    licence: str, url: str, share_alike: bool
+) -> None:
+    records = build_one(license=licence, license_url=url)
+    policy = next(
+        x.payload.rights_policy for x in records if isinstance(x.payload, RightsPolicyPayload)
+    )
+    duties = policy.attribution_duties
+    assert ("ShareAlike" in " ".join(duties)) is share_alike
+    assert len(duties) == (2 if share_alike else 1)
+    if share_alike:
+        assert licence in duties[1]
+    assert set(policy.permissions) == set(k.GRANTED_ACTIONS)

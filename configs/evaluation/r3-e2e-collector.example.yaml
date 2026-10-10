@@ -81,10 +81,11 @@ add_review:
 # Promotion from a reference review done by Claude Code CLI agents (no provider call). Opt-in:
 # `review_references.py promote-agent-review` refuses while this block is absent.
 agent_review:
-  directory: .tmp/haiku-review  # verdicts-batch-N.json and batch-N.json for N in 1..batch_count
+  # verdicts-batch-N.json and batch-N.json for N in 1..batch_count (durable ignored copy).
+  directory: data/private/r3-e2e/agent-review
   reviewer_label: claude-haiku-5-5 via Claude Code CLI (agent review)  # Exact label required.
   batch_count: 5
-  user_decisions_file: .tmp/haiku-review/user-decisions.json
+  user_decisions_file: data/private/r3-e2e/agent-review/user-decisions.json
   user_decision_id: "238a"
   pm_spot_check_prefixes: [2ae099b41b07, 096f20303a6f, 2ab156769d25]
   report_file: data/private/r3-e2e/agent-review-report.json
@@ -106,13 +107,18 @@ knowledge_export:
     - CC-BY-SA-2.0
     - CC-BY-SA-3.0
     - CC-BY-SA-4.0
-  # Collector API id to publisher name; every API present in approved/ must be listed.
+  # Publisher id to publisher name.
   publishers:
     wikimedia: Wikimedia Commons
-    openverse: Openverse
+  # Source host of the manifest source URL to a publisher id; an unlisted host refuses the export.
+  # Openverse only lists Commons files, so its records map by their commons.wikimedia.org host.
+  publisher_hosts:
+    commons.wikimedia.org: wikimedia
   authority_tier: community_licensed
   curator_id: r3-e2e-collector
   reviewer_id: claude-haiku-5-5-agent-review
+  # Reviewer of a record the user decided (decision 238a); must differ from reviewer_id.
+  user_reviewer_id: user-decision-238a
   # Must be an editor-input role (references.EDITOR_INPUT_ROLES); illustration is SHOULD_GUIDE.
   reference_role: illustration
   # user_approved: the user approved this import (decision 238d); an agent is not expert_curated.

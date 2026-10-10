@@ -491,3 +491,36 @@ def test_block_is_optional() -> None:
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     del raw["agent_review"]
     assert EvaluationConfig.model_validate(raw).agent_review is None
+
+
+def test_record_binds_only_the_shown_concepts_not_the_assigned_ones(base: Any) -> None:
+    root, cfg, digests = base
+    wide = [{**prompts()[0], "reference_queries": ["Basenji", "Beagle"]}]
+    payload = json.dumps(wide).encode()
+    (root / "wide-prompts.json").write_bytes(payload)
+    wide_set = cfg.prompt_set.model_copy(
+        update={"file": "wide-prompts.json", "sha256": hashlib.sha256(payload).hexdigest()}
+    )
+    acfg = agent_config(
+        cfg.model_copy(update={"prompt_set": wide_set}), f"agent-{uuid.uuid4().hex[:8]}"
+    )
+    write_inputs(
+        root,
+        acfg,
+        [verdict(digests[0]), verdict(digests[1], "needs_user", logo_or_trademark=True)],
+        [(digests[1], "approved")],
+    )
+    batch_path = root / acfg.agent_review.directory / "batch-1.json"  # type: ignore[union-attr]
+    rows = json.loads(batch_path.read_text())
+    # The batch assigned two queries per image; the reviewer saw only the first (CONCEPT).
+    for row in rows:
+        row["concepts"] = {"e2e-0": ["Basenji", "Beagle"]}
+    batch_path.write_text(json.dumps(rows))
+    assets = r.cached_assets(root, root / cfg.review.quarantine_directory, cfg.collector)
+    selection = r.bound_selection(root, acfg, assets, wide, persist=False)
+    records, outcomes = r.plan_agent_review(root, acfg, assets, selection, NOW)
+    assert {o["source"] for o in outcomes} == {"agent", "user_overlay"}
+    for record in records:
+        assert record.decision == "approved"
+        assert record.concepts == CONCEPT
+        assert record.context_sha256 == r.agent_context_hash(CONCEPT)

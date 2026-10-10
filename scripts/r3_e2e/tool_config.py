@@ -281,11 +281,16 @@ class KnowledgeExportConfig(StrictModel):
     report_file: StrictStr
     # Only these licence ids may be exported; a record outside the list is refused.
     accepted_licenses: list[StrictStr] = Field(min_length=1)
-    # Collector API id to the publisher name recorded in the knowledge store.
+    # Publisher id to the publisher name recorded in the knowledge store.
     publishers: dict[StrictStr, StrictStr] = Field(min_length=1)
+    # Source host (lowercase, from the manifest source URL) to a publisher id: the publisher is
+    # the real source, not the discovery API that listed it (Openverse lists Commons files).
+    publisher_hosts: dict[StrictStr, StrictStr] = Field(min_length=1)
     authority_tier: StrictStr = Field(min_length=1, max_length=128)
     curator_id: StrictStr = Field(pattern=REGISTRY_ID)
     reviewer_id: StrictStr = Field(pattern=REGISTRY_ID)
+    # Reviewer id of a record the user decided (decision 238a); never the agent id.
+    user_reviewer_id: StrictStr = Field(pattern=REGISTRY_ID)
     reference_role: StrictStr
     # How the knowledge store labels the depiction claim; unverified is never indexable.
     assertion_status: StrictStr
@@ -302,6 +307,13 @@ class KnowledgeExportConfig(StrictModel):
             for api, name in self.publishers.items()
         ):
             raise ToolError("invalid_publishers")
+        if any(
+            host != host.strip().lower() or not re.fullmatch(r"[a-z0-9.-]+", host)
+            for host in self.publisher_hosts
+        ) or not set(self.publisher_hosts.values()) <= set(self.publishers):
+            raise ToolError("invalid_publisher_hosts")
+        if self.user_reviewer_id == self.reviewer_id:
+            raise ToolError("user_reviewer_id_equals_agent")
         try:
             role = ReferenceRole(self.reference_role)
         except ValueError as error:
