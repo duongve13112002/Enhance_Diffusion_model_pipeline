@@ -115,6 +115,13 @@ _DETAILED_REASONS = frozenset(
 # ENTITY whose clause is not proven negation-free (T4).
 CAP_REASON_NEGATION_SCOPE = "auto_reference_negation_scope_unproven"
 CAP_REASON_IDENTITY = "auto_reference_identity_unconfirmed"
+# GEN-CORRECT: a frozen bundle whose rights expired before correction ran (nothing is
+# re-retrieved). The failure code differs from a retrieval's own ``bundle_expired`` so the
+# standalone evidence is unchanged; the cap reason is ``bundle_expired``.
+FROZEN_BUNDLE_EXPIRED = "frozen_bundle_expired"
+# The generation job froze no bundle: nothing to use and nothing is retrieved.
+FROZEN_BUNDLE_ABSENT = "frozen_bundle_absent"
+CAP_REASON_BUNDLE_EXPIRED = "bundle_expired"
 RetrievalFailure = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 DetailCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 # Protocol-bound bounds of recorded stated text: the A2 facet schema's value bound and a
@@ -557,6 +564,8 @@ def cap_reasons_for(
         item.reason == "negation_scope_unproven" for item in excluded
     ):
         caps.add(CAP_REASON_NEGATION_SCOPE)
+    if retrieval_failure == FROZEN_BUNDLE_EXPIRED:
+        caps.add(CAP_REASON_BUNDLE_EXPIRED)
     return tuple(sorted(caps))
 
 
@@ -564,9 +573,12 @@ __all__ = [
     "AUTO_REFERENCE_EVIDENCE_VERSION",
     "AUTO_REFERENCE_OVERLAY_VERSION",
     "AUTO_REFERENCE_RECORD_VERSION",
+    "CAP_REASON_BUNDLE_EXPIRED",
     "CAP_REASON_BY_DECISION",
     "CAP_REASON_IDENTITY",
     "CAP_REASON_NEGATION_SCOPE",
+    "FROZEN_BUNDLE_ABSENT",
+    "FROZEN_BUNDLE_EXPIRED",
     "MAX_PLACEMENT_REPLIES",
     "MAX_STATED_ITEMS",
     "MAX_STATED_TEXT_CHARACTERS",

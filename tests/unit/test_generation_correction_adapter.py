@@ -1,0 +1,773 @@
+"""GEN-CORRECT: the in-process adapter, the entry wiring and the end-to-end no-retrieval proof.
+
+Labelled doubles: a fake job store, a stub correction runtime that runs the REAL gate and
+automatic reference stage (with spies on the planner and the knowledge client) and a fake
+dispatcher for the lifecycle cases. Nothing is a live service, model or network call.
+Pre-mortem rows: ATK-COR-BIND-01/02/04, EXP-01, SPY-01/02/03, LIFE-01/02 and the dual-output
+rule (the adapter never decides a generation verdict).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from image_correction.audit_service import AuditInvocation
+from image_correction.auto_reference_stage import AutoReferenceStage
+from image_correction.automatic_review import AUTOMATIC_DISPOSITION_SCHEMA
+from image_correction.config import GenerationCorrectionSettings
+from image_correction.contracts import CorrectionRequest
+from image_correction.correction_gate import (
+    CorrectionGateInvocation,
+    PreEditorStatus,
+    RequirementAuditCoordinator,
+)
+from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
+from image_correction.correction_jobs_api import (
+    IN_PROCESS_JOB_ID,
+    DurableCorrectionDispatcher,
+)
+from image_correction.generation_correction import (
+    GenerationCorrectionError,
+    InProcessGenerationCorrector,
+    correction_job_id,
+)
+from image_correction.generation_pipeline import CorrectionHandoff, StageFailureError
+from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from image_correction.qwen_client import LocalImageAttachment
+from image_correction.requirement_planner import (
+    PlannerImage,
+    RequirementPlanningInvocation,
+)
+from image_correction.vlm_prompts import ImageManifestEntry
+from tests.config_factories import generation_correction_payload
+from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle
+from tests.unit.test_auto_reference_client import Service
+from tests.unit.test_auto_reference_client import _client as knowledge_client
+from tests.unit.test_auto_reference_stage import (
+    PLANNER,
+    SOURCE_PNG,
+    _references,
+)
+from tests.unit.test_correction_gate import ScriptedAuditor, _coordinator
+from tests.unit.test_correction_gate_prior import FailingPlanner, generation_ledger
+
+GEN_JOB = "gen-0123456789abcdef01234567"
+ACTOR = "actor-1"
+SOURCE_SHA = hashlib.sha256(SOURCE_PNG).hexdigest()
+
+
+def settings(**updates: Any) -> GenerationCorrectionSettings:
+    values = generation_correction_payload(
+        mode="after_generation", provider_profile_id="profile-1", **updates
+    )
+    return GenerationCorrectionSettings.model_validate(values)
+
+
+@dataclass
+class Job:
+    state: CorrectionJobState
+    reason_code: str | None = None
+    etag: str = "e" * 64
+    actor_id: str = ACTOR
+
+
+class FakeStore:
+    def __init__(self) -> None:
+        self.jobs: dict[str, Job] = {}
+        self.artifacts: dict[str, list[Any]] = {}
+        self.blobs: dict[str, bytes] = {}
+
+    def get_job(self, job_id: str) -> Job | None:
+        return self.jobs.get(job_id)
+
+    def artifacts_for_job(self, job_id: str) -> tuple[Any, ...]:
+        return tuple(self.artifacts.get(job_id, ()))
+
+    def read_artifact(self, artifact_id: str) -> bytes:
+        return self.blobs[artifact_id]
+
+    def add(
+        self, job_id: str, kind: CorrectionArtifactKind, data: bytes, sha: str | None = None
+    ) -> None:
+        artifact_id = f"{job_id}-{kind.value}-{len(self.blobs)}"
+        self.blobs[artifact_id] = data
+        digest = sha or hashlib.sha256(data).hexdigest()
+        self.artifacts.setdefault(job_id, []).append(
+            SimpleNamespace(artifact_id=artifact_id, kind=kind, sha256=digest)
+        )
+
+
+def disposition_document(own_job_id: str, sha: str, **overrides: Any) -> bytes:
+    """The correction job's own automatic-pass record (``automatic_review.write_disposition``)."""
+
+    delivered = {
+        "candidate_sha256": sha,
+        "result_sha256": sha,
+        "mandatory_violated": 0,
+        "mandatory_unverifiable": 0,
+        "mandatory_preservation_failed": 0,
+    }
+    delivered.update(overrides.pop("delivered", {}))
+    document: dict[str, Any] = {
+        "schema": AUTOMATIC_DISPOSITION_SCHEMA,
+        "job_id": own_job_id,
+        "review_mode": "automatic",
+        "gate_id": "automatic_pass",
+        "outcome": "passed_automated_checks",
+        "terminal_state": "completed",
+        "passed_automated_checks": True,
+        "defect_reasons": [],
+        "delivered_candidate": delivered,
+    }
+    document.update(overrides)
+    return json.dumps(document).encode()
+
+
+class FakeDispatcher:
+    """Records submissions and cancels; the job's state is scripted by the test."""
+
+    def __init__(
+        self,
+        store: FakeStore,
+        *,
+        final: CorrectionJobState | None,
+        disposition: dict[str, Any] | bool | None = True,
+    ) -> None:
+        self.store = store
+        self.final = final
+        # True: a valid automatic-pass record; a dict: overrides; None/False: no record.
+        self.disposition = disposition
+        self.submitted: list[tuple[Any, bytes, str, Any]] = []
+        self.cancels: list[str] = []
+        self.idle_waits: list[str] = []
+
+    async def submit_in_process(
+        self, envelope: Any, source: bytes, actor: str, *, prior: Any
+    ) -> Any:
+        self.submitted.append((envelope, source, actor, prior))
+        job_id = envelope.request.request_id
+        self.store.jobs[job_id] = Job(CorrectionJobState.QUEUED)
+        self.store.add(job_id, CorrectionArtifactKind.SOURCE_IMAGE, source)
+        if self.final is not None:
+            self.store.jobs[job_id] = Job(self.final, reason_code="fake")
+            self.store.add(job_id, CorrectionArtifactKind.RAW_CANDIDATE, b"corrected")
+            if self.disposition:
+                overrides = self.disposition if isinstance(self.disposition, dict) else {}
+                self.store.add(
+                    job_id,
+                    CorrectionArtifactKind.AUTOMATIC_DISPOSITION,
+                    disposition_document(
+                        job_id, hashlib.sha256(b"corrected").hexdigest(), **overrides
+                    ),
+                )
+        return SimpleNamespace(job=SimpleNamespace(job_id=job_id))
+
+    async def wait_job_idle(self, job_id: str) -> bool:
+        self.idle_waits.append(job_id)
+        return True
+
+    async def cancel(self, job_id: str, *, expected_etag: str, actor_id: str) -> Any:
+        self.cancels.append(job_id)
+        self.store.jobs[job_id] = Job(CorrectionJobState.CANCELLED)
+        return self.store.jobs[job_id]
+
+
+def handoff(**updates: Any) -> CorrectionHandoff:
+    ledger = generation_ledger()
+    values: dict[str, Any] = {
+        "job_id": GEN_JOB,
+        "actor_id": ACTOR,
+        "original_prompt": "entity:cat",
+        "candidate_index": 1,
+        "candidate_sha256": SOURCE_SHA,
+        "candidate_bytes": SOURCE_PNG,
+        "media_type": "image/png",
+        "width": 8,
+        "height": 8,
+        "ledger": ledger,
+        "bundle": None,
+        "service_bundle_bytes": None,
+        "reference_blobs": {},
+        "allow_cloud": False,
+        "generator_identity": {"model_id": "m"},
+    }
+    values.update(updates)
+    return CorrectionHandoff(**values)
+
+
+def adapter(dispatcher: Any, store: FakeStore, **config: Any) -> InProcessGenerationCorrector:
+    return InProcessGenerationCorrector(
+        dispatcher=dispatcher,
+        store=store,  # type: ignore[arg-type]
+        settings=settings(**config),
+        output_root="runs/generation",
+        poll_seconds=0.01,
+    )
+
+
+def frozen_service(ledger: Any, **overrides: Any) -> tuple[Any, Any]:
+    """A generation-principal service bundle and the generation-bundle stand-in naming it."""
+
+    cat = ledger.requirements[0].id
+    built = build_bundle(
+        [(cat, "cat", [Ref("cat-1", raw=0.9)])],
+        job_id=overrides.pop("job_id", GEN_JOB),
+        ledger_sha256=overrides.pop("ledger_sha256", ledger.sha256),
+        principal_id=GENERATION_PRINCIPAL_ID,
+        **overrides,
+    )
+    bundle = SimpleNamespace(
+        sha256="9" * 64,
+        service_bundle_id=built.bundle.bundle_id,
+        service_bundle_sha256=built.bundle.bundle_sha256,
+        request_sha256=built.bundle.request_sha256,
+    )
+    return built, bundle
+
+
+# --- request building ------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_request_binds_the_candidate_the_policy_and_the_reserved_job_id() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    corrector = adapter(
+        dispatcher,
+        store,
+        preservation_mode="pixel_exact",
+        max_edit_rounds=2,
+        max_reference_images=3,
+    )
+    outcome = await corrector.correct(handoff(allow_cloud=True))
+    envelope, source, actor, prior = dispatcher.submitted[0]
+    request: CorrectionRequest = envelope.request
+    assert request.request_id == correction_job_id(GEN_JOB)
+    assert IN_PROCESS_JOB_ID.fullmatch(request.request_id)
+    assert source == SOURCE_PNG and actor == ACTOR
+    assert request.source_sha256 == SOURCE_SHA and request.enhanced_prompt is None
+    assert (request.source_size.width, request.source_size.height) == (8, 8)
+    assert request.policy.allow_cloud is True and request.policy.preservation_mode == "pixel_exact"
+    assert request.policy.max_edit_rounds == 2 and request.policy.max_reference_images == 3
+    assert request.policy.allow_global_edit is False and request.policy.allow_pose_change is False
+    assert (
+        request.policy.allow_partial_result is False and request.provider_profile_id == "profile-1"
+    )
+    assert request.output_dir == f"runs/generation/{GEN_JOB}/correction"
+    assert request.upstream_metadata["ledger_sha256"] == handoff().ledger.sha256
+    assert request.upstream_metadata["generator_model_id"] == "m"
+    assert request.generated_image.source_sha256 == SOURCE_SHA
+    assert prior.ledger is handoff().ledger or prior.ledger.sha256 == handoff().ledger.sha256
+    assert outcome.source_sha256 == SOURCE_SHA and outcome.passed is True
+    assert outcome.result_sha256 == hashlib.sha256(b"corrected").hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_bind04_bytes_that_do_not_match_their_digest_are_never_submitted() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    with pytest.raises(GenerationCorrectionError, match="source_byte_hash_mismatch"):
+        await adapter(dispatcher, store).correct(handoff(candidate_bytes=SOURCE_PNG + b"x"))
+    assert dispatcher.submitted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "code"),
+    [
+        ("other_job", "frozen_bundle_binding_mismatch"),
+        ("other_ledger", "frozen_bundle_binding_mismatch"),
+        ("no_material", "frozen_bundle_material_missing"),
+        ("other_bundle_id", "frozen_bundle_binding_mismatch"),
+    ],
+)
+async def test_bind02_a_foreign_or_incomplete_frozen_bundle_is_never_submitted(
+    case: str, code: str
+) -> None:
+    ledger = generation_ledger()
+    options: dict[str, Any] = {}
+    if case == "other_job":
+        options["job_id"] = "gen-ffffffffffffffffffffffff"
+    if case == "other_ledger":
+        options["ledger_sha256"] = "f" * 64
+    built, bundle = frozen_service(ledger, **options)
+    if case == "other_bundle_id":
+        bundle.service_bundle_id = "another-bundle"
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    material = None if case == "no_material" else built.bundle_bytes
+    with pytest.raises(GenerationCorrectionError, match=code):
+        await adapter(dispatcher, store).correct(
+            handoff(ledger=ledger, bundle=bundle, service_bundle_bytes=material)
+        )
+    assert dispatcher.submitted == []
+
+
+def test_a_profile_without_correction_cannot_build_the_adapter() -> None:
+    off = GenerationCorrectionSettings.model_validate(generation_correction_payload())
+    with pytest.raises(StageFailureError, match="correction_not_wired"):
+        InProcessGenerationCorrector(
+            dispatcher=object(),  # type: ignore[arg-type]
+            store=object(),  # type: ignore[arg-type]
+            settings=off,
+            output_root="runs/x",
+        )
+
+
+# --- what counts as a pass --------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "disposition"),
+    [
+        ("no_record", None),
+        ("human_review", {"review_mode": "human"}),
+        ("not_the_pass_gate", {"gate_id": "automatic_exit"}),
+        ("not_passed", {"passed_automated_checks": False}),
+        ("not_completed_record", {"terminal_state": "completed_unverified"}),
+        ("other_job", {"job_id": "gen-ffffffffffffffffffffffff-correction"}),
+        ("other_schema", {"schema": "other-v1"}),
+        ("defects", {"defect_reasons": ["mandatory_requirement_violated"]}),
+        ("violated", {"delivered": {"mandatory_violated": 1}}),
+        ("unverifiable", {"delivered": {"mandatory_unverifiable": 1}}),
+        ("preservation", {"delivered": {"mandatory_preservation_failed": 1}}),
+        ("foreign_digest", {"delivered": {"candidate_sha256": "f" * 64}}),
+        ("no_delivered", {"delivered_candidate": None}),
+    ],
+)
+async def test_a_completed_state_alone_is_never_a_pass(
+    case: str, disposition: dict[str, Any] | None
+) -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED, disposition=disposition)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.state == "completed" and outcome.passed is False, case
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_automatic_pass_names_the_delivered_digest() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.passed is True
+    assert outcome.result_sha256 == hashlib.sha256(b"corrected").hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_an_automatic_pass_that_carries_a_cap_is_not_a_pass() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    submit = dispatcher.submit_in_process
+
+    async def with_cap(envelope: Any, source: bytes, actor: str, *, prior: Any) -> Any:
+        result = await submit(envelope, source, actor, prior=prior)
+        evidence = {"auto_references": {"cap_reasons": ["bundle_expired"]}}
+        store.add(
+            envelope.request.request_id,
+            CorrectionArtifactKind.PLANNING_EVIDENCE,
+            json.dumps(evidence).encode(),
+        )
+        return result
+
+    dispatcher.submit_in_process = with_cap  # type: ignore[method-assign]
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.cap_reasons == ("bundle_expired",) and outcome.passed is False
+
+
+# --- lifecycle -------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_job_paused_for_a_person_is_reported_and_not_waited_on_or_cancelled() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.AWAITING_PLAN_REVIEW)
+    corrector = adapter(dispatcher, store)
+    outcome = await asyncio.wait_for(corrector.correct(handoff()), timeout=5)
+    assert outcome.state == "awaiting_plan_review" and outcome.passed is False
+    await corrector.release(GEN_JOB)
+    assert dispatcher.cancels == []
+
+
+@pytest.mark.asyncio
+async def test_life01_cancelling_the_wait_cancels_the_running_correction_job() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    corrector = adapter(dispatcher, store)
+    task = asyncio.ensure_future(corrector.correct(handoff()))
+    for _ in range(100):
+        if dispatcher.submitted:
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert dispatcher.cancels == [correction_job_id(GEN_JOB)]
+    await corrector.release(GEN_JOB)
+    assert dispatcher.cancels == [correction_job_id(GEN_JOB)]
+
+
+@pytest.mark.asyncio
+async def test_release_cancels_a_job_that_is_still_running_and_never_raises() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    corrector = adapter(dispatcher, store)
+    task = asyncio.ensure_future(corrector.correct(handoff()))
+    for _ in range(100):
+        if dispatcher.submitted:
+            break
+        await asyncio.sleep(0.01)
+    await corrector.release(GEN_JOB)
+    assert dispatcher.cancels == [correction_job_id(GEN_JOB)]
+    outcome = await asyncio.wait_for(task, timeout=5)
+    assert outcome.state == "cancelled"
+    await corrector.release("gen-unknown")
+
+
+# --- end to end through the real dispatcher, gate and stage ----------------------------------
+
+
+class GateRuntime:
+    """A stub durable runtime whose planning step runs the real gate and records its outcome."""
+
+    def __init__(
+        self, store: FakeStore, coordinator: RequirementAuditCoordinator, root: Path
+    ) -> None:
+        self.store = store
+        self.coordinator = coordinator
+        self.root = root
+        self.outcomes: list[Any] = []
+
+    def submit(self, request: Any, **kwargs: Any) -> Any:
+        self.store.jobs[request.request_id] = Job(CorrectionJobState.QUEUED)
+        self.store.add(
+            request.request_id, CorrectionArtifactKind.SOURCE_IMAGE, kwargs["source_bytes"]
+        )
+        job = SimpleNamespace(job_id=request.request_id, state=CorrectionJobState.QUEUED)
+        return SimpleNamespace(job=job, created=True, planning_request=request)
+
+    async def execute_planning(self, submission: Any, invocation: CorrectionGateInvocation) -> Any:
+        outcome = await self.coordinator.run(invocation)
+        self.outcomes.append(outcome)
+        job_id = submission.job.job_id
+        state = {
+            PreEditorStatus.NO_OP: CorrectionJobState.COMPLETED,
+            PreEditorStatus.NEEDS_REVIEW: CorrectionJobState.NEEDS_REVIEW,
+        }.get(outcome.status, CorrectionJobState.AWAITING_PLAN_REVIEW)
+        if (
+            outcome.auto_reference_payload is not None
+            and outcome.auto_reference_payload.bundle_bytes
+        ):
+            self.store.add(
+                job_id,
+                CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
+                outcome.auto_reference_payload.bundle_bytes,
+            )
+        self.store.jobs[job_id] = Job(state)
+        return SimpleNamespace(job_id=job_id, state=state, candidate_review_mode=None), None
+
+    def record_background_failure(self, job_id: str) -> None:
+        raise AssertionError("no background failure expected")
+
+
+def invocation_for(root: Path, submission: Any, source: bytes) -> CorrectionGateInvocation:
+    request = submission.planning_request
+    folder = root / "runs" / "e2e"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "source.png"
+    path.write_bytes(source)
+    original = build_prompt_envelope(
+        prompt_id="correction-original",
+        role=PromptRole.ORIGINAL,
+        raw_content=request.original_prompt,
+        declared_format=PromptFormat.TAGS,
+    )
+    planning = RequirementPlanningInvocation(
+        request_id=request.request_id,
+        allow_cloud=request.policy.allow_cloud,
+        original_prompt=original,
+        source_image=PlannerImage(
+            image_id=request.source_image_id,
+            sha256=request.source_sha256,
+            media_type="image/png",
+            width=8,
+            height=8,
+            data=source,
+        ),
+    )
+    attachment = LocalImageAttachment(
+        ImageManifestEntry(
+            label="SOURCE",
+            image_id=request.source_image_id,
+            sha256=request.source_sha256,
+            width=8,
+            height=8,
+        ),
+        path,
+    )
+    return CorrectionGateInvocation(
+        request=request,
+        planning=planning,
+        audit=AuditInvocation(request=request, source_image=attachment),
+    )
+
+
+def end_to_end(root: Path, clock_now: Any = NOW) -> tuple[Any, ...]:
+    ledger = generation_ledger()
+    built, bundle = frozen_service(ledger)
+    service = Service(built)
+    calls: list[int] = []
+
+    def factory() -> Any:
+        calls.append(1)
+        return knowledge_client(service)
+
+    stage = AutoReferenceStage(
+        settings=_references(trigger="always"),
+        planner_settings=PLANNER,
+        client_factory=factory,
+        judge=ScriptedJudge(default="mismatch"),
+        project_root=root,
+        max_source_bytes=1_000_000,
+        clock=lambda: clock_now,
+    )
+    base = _coordinator(ScriptedAuditor(mode="no_op"))
+    FailingPlanner.calls = 0
+    planner = FailingPlanner(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        qwen=base._planner._qwen,
+    )
+    coordinator = RequirementAuditCoordinator(
+        planner=planner, auditor=ScriptedAuditor(mode="no_op"), auto_references=stage
+    )
+    store = FakeStore()
+    runtime = GateRuntime(store, coordinator, root)
+    dispatcher = DurableCorrectionDispatcher(
+        runtime=runtime,  # type: ignore[arg-type]
+        planning_factory=lambda submission, source: invocation_for(root, submission, source),
+        max_concurrent_jobs=2,
+        max_queue_jobs=2,
+        shutdown_timeout_seconds=5.0,
+    )
+    corrector = adapter(dispatcher, store)
+    return corrector, runtime, service, calls, ledger, built, bundle
+
+
+@pytest.mark.asyncio
+async def test_spy01_spy02_spy03_correction_never_plans_retrieves_or_downloads(
+    tmp_path: Path,
+) -> None:
+    corrector, runtime, service, calls, ledger, built, bundle = end_to_end(tmp_path)
+    outcome = await asyncio.wait_for(
+        corrector.correct(
+            handoff(
+                ledger=ledger,
+                bundle=bundle,
+                service_bundle_bytes=built.bundle_bytes,
+                reference_blobs=dict(built.blobs),
+            )
+        ),
+        timeout=30,
+    )
+    assert FailingPlanner.calls == 0 and calls == [] and service.requests == []
+    gate = runtime.outcomes[0]
+    assert gate.ledger_sha256 == ledger.sha256
+    assert gate.auto_references is not None
+    assert gate.auto_references.bundle_sha256 == built.bundle.bundle_sha256
+    assert gate.auto_references.retrieval_failure is None
+    # The same bundle id/digest and ledger digest appear on the correction side.
+    assert outcome.bundle_id == bundle.service_bundle_id == built.bundle.bundle_id
+    assert outcome.bundle_sha256 == bundle.service_bundle_sha256
+    assert outcome.ledger_sha256 == ledger.sha256 and outcome.source_sha256 == SOURCE_SHA
+
+
+@pytest.mark.asyncio
+async def test_exp01_an_expired_bundle_is_text_only_capped_and_not_retrieved(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    ledger = generation_ledger()
+    built, _ = frozen_service(ledger)
+    later = built.bundle.expires_at + timedelta(seconds=1)
+    corrector, runtime, service, calls, ledger, built, bundle = end_to_end(
+        tmp_path, clock_now=later
+    )
+    outcome = await asyncio.wait_for(
+        corrector.correct(
+            handoff(
+                ledger=ledger,
+                bundle=bundle,
+                service_bundle_bytes=built.bundle_bytes,
+                reference_blobs=dict(built.blobs),
+            )
+        ),
+        timeout=30,
+    )
+    gate = runtime.outcomes[0]
+    assert FailingPlanner.calls == 0 and calls == [] and service.requests == []
+    assert gate.auto_references is not None
+    assert gate.auto_references.retrieval_failure == "frozen_bundle_expired"
+    assert "bundle_expired" in gate.auto_references.cap_reasons
+    assert gate.status is PreEditorStatus.NEEDS_REVIEW and outcome.passed is False
+
+
+# --- entry wiring ----------------------------------------------------------------------------
+
+
+def entry_context(correction: Any, state: Any) -> Any:
+    pipeline = SimpleNamespace(
+        correction=correction, store=SimpleNamespace(artifact_root="runs\\gen/./jobs")
+    )
+    return SimpleNamespace(
+        resolved=SimpleNamespace(settings=SimpleNamespace(generation_pipeline=pipeline)),
+        app=SimpleNamespace(state=state),
+    )
+
+
+def test_the_entry_builds_no_corrector_while_correction_is_off_or_absent() -> None:
+    from image_correction.generation_entry import _corrector
+
+    off = GenerationCorrectionSettings.model_validate(generation_correction_payload())
+    assert _corrector(entry_context(off, SimpleNamespace())) is None
+    assert _corrector(entry_context(None, SimpleNamespace())) is None
+
+
+def test_the_entry_builds_the_adapter_over_the_apps_own_dispatcher_and_store() -> None:
+    from image_correction.generation_entry import _corrector
+
+    store = FakeStore()
+    state = SimpleNamespace(
+        correction_dispatcher=FakeDispatcher(store, final=None),
+        correction_runtime=SimpleNamespace(store=store),
+    )
+    built = _corrector(entry_context(settings(), state))
+    assert isinstance(built, InProcessGenerationCorrector)
+    assert built._output_root == "runs/gen/jobs"
+    assert built._store is store and built._dispatcher is state.correction_dispatcher
+
+
+def test_the_entry_fails_closed_when_the_correction_service_is_not_mounted() -> None:
+    from image_correction.correction_production import CorrectionProductionError
+    from image_correction.generation_entry import _corrector
+
+    with pytest.raises(CorrectionProductionError, match="correction_not_wired"):
+        _corrector(entry_context(settings(), SimpleNamespace()))
+
+
+# --- precise causes, unreadable cap records, abandon and drain ---------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("disposition", "cause"),
+    [
+        (None, "disposition_missing"),
+        ({"review_mode": "human"}, "not_an_automatic_pass"),
+        # ``result_sha256`` of a ranking record is the final report's digest, not an image.
+        ({"delivered": {"candidate_sha256": None}}, "delivered_digest_missing"),
+        ({"delivered": {"candidate_sha256": "f" * 64}}, "delivered_digest_not_stored"),
+    ],
+)
+async def test_an_unproven_completion_names_its_cause(
+    disposition: dict[str, Any] | None, cause: str
+) -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED, disposition=disposition)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.passed is False and outcome.unverified_reason == cause
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_cap_record_counts_as_capped() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    submit = dispatcher.submit_in_process
+
+    async def with_garbage(envelope: Any, source: bytes, actor: str, *, prior: Any) -> Any:
+        result = await submit(envelope, source, actor, prior=prior)
+        store.add(
+            envelope.request.request_id, CorrectionArtifactKind.PLANNING_EVIDENCE, b"{not json"
+        )
+        return result
+
+    dispatcher.submit_in_process = with_garbage  # type: ignore[method-assign]
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.cap_reasons == ("cap_record_unreadable",)
+    assert outcome.passed is False and outcome.unverified_reason == "capped"
+
+
+@pytest.mark.asyncio
+async def test_abandon_stops_a_running_child_from_the_actor_in_its_own_row() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    child = correction_job_id(GEN_JOB)
+    store.jobs[child] = Job(CorrectionJobState.CANDIDATE_RUNNING, actor_id="actor-from-row")
+    corrector = adapter(dispatcher, store)
+    await corrector.abandon(GEN_JOB)
+    assert dispatcher.cancels == [child] and dispatcher.idle_waits == [child]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", ["missing", "terminal"])
+async def test_abandon_leaves_a_missing_or_finished_child_alone(row: str) -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    if row == "terminal":
+        store.jobs[correction_job_id(GEN_JOB)] = Job(CorrectionJobState.COMPLETED)
+    await adapter(dispatcher, store).abandon(GEN_JOB)
+    assert dispatcher.cancels == [] and dispatcher.idle_waits == []
+
+
+async def started(corrector: InProcessGenerationCorrector, dispatcher: FakeDispatcher) -> Any:
+    task = asyncio.ensure_future(corrector.correct(handoff()))
+    for _ in range(100):
+        if dispatcher.submitted:
+            break
+        await asyncio.sleep(0.01)
+    return task
+
+
+@pytest.mark.asyncio
+async def test_release_waits_until_the_child_is_idle() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    corrector = adapter(dispatcher, store)
+    task = await started(corrector, dispatcher)
+    await corrector.release(GEN_JOB)
+    assert dispatcher.idle_waits == [correction_job_id(GEN_JOB)]
+    await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_aclose_cancels_and_drains_every_tracked_child() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=None)
+    corrector = adapter(dispatcher, store)
+    task = await started(corrector, dispatcher)
+    await corrector.aclose()
+    assert dispatcher.cancels == [correction_job_id(GEN_JOB)]
+    assert dispatcher.idle_waits == [correction_job_id(GEN_JOB)]
+    assert corrector._actors == {}
+    outcome = await asyncio.wait_for(task, timeout=5)
+    assert outcome.state == "cancelled"
+    await corrector.aclose()
+    assert dispatcher.cancels == [correction_job_id(GEN_JOB)]
+
+
+def test_the_link_to_the_child_is_the_reserved_id() -> None:
+    corrector = adapter(FakeDispatcher(FakeStore(), final=None), FakeStore())
+    assert corrector.job_id_for(GEN_JOB) == correction_job_id(GEN_JOB)
+    assert IN_PROCESS_JOB_ID.fullmatch(corrector.job_id_for(GEN_JOB))

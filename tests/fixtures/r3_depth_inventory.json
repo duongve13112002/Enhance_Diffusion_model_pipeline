@@ -969,6 +969,26 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "generation_correction.py",
+    "function": "_verified_pass",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Automatic-disposition artifact of the correction job store: written by the store's own add_artifact, bytes re-hashed and size-capped by read_artifact; a parse error or any wrong field is a non-pass."
+  },
+  {
+    "file": "generation_correction.py",
+    "function": "_cap_reasons",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Planning-evidence and plan-review artifacts of the correction job store: bytes re-hashed and size-capped by the store's read_artifact; read only to copy the closed cap-reason list and any parse error skips the artifact."
+  },
+  {
     "file": "generation_jobs.py",
     "function": "_load",
     "parser": "loads_bounded",

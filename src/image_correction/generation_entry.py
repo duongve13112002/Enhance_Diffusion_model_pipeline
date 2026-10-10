@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import json
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from .cli import (
     _require_project_environment,
@@ -30,6 +31,33 @@ from .correction_production import (
     ProductionAppContext,
     register_production_app_extension,
 )
+
+if TYPE_CHECKING:
+    from .generation_pipeline import GenerationCorrector
+
+
+def _corrector(context: ProductionAppContext) -> GenerationCorrector | None:
+    """The in-process correction adapter when the profile asks for generate-then-correct,
+    built over this app's own dispatcher and store (``None`` while correction is off)."""
+
+    from .config import generation_correction_output_root
+    from .generation_correction import InProcessGenerationCorrector
+
+    pipeline = context.resolved.settings.generation_pipeline
+    correction = None if pipeline is None else pipeline.correction
+    if pipeline is None or correction is None or correction.mode != "after_generation":
+        return None
+    state = context.app.state
+    dispatcher = getattr(state, "correction_dispatcher", None)
+    runtime = getattr(state, "correction_runtime", None)
+    if dispatcher is None or runtime is None:
+        raise CorrectionProductionError("correction_not_wired")
+    return InProcessGenerationCorrector(
+        dispatcher=dispatcher,
+        store=runtime.store,
+        settings=correction,
+        output_root=generation_correction_output_root(pipeline.store.artifact_root),
+    )
 
 
 def mount_generation_pipeline(context: ProductionAppContext) -> None:
@@ -52,6 +80,7 @@ def mount_generation_pipeline(context: ProductionAppContext) -> None:
             context.resolved,
             requirement_runtime=context.requirement_runtime,
             config_sha256=context.config_sha256,
+            corrector=_corrector(context),
         )
     except StageFailureError as error:
         raise CorrectionProductionError(error.code) from None

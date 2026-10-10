@@ -1680,6 +1680,21 @@ generation_pipeline:
   roster_style:
     flux2: image_n
     qwen_image: qwen_angle
+  # GEN-CORRECT (R-008, R-165): optional correction of the selected candidate after
+  # generation, with the job's own ledger and frozen reference bundle (no second plan or
+  # retrieval). mode off runs generation alone (Q-3: run it alone first); after_generation also
+  # needs provider_profile_id (the correction request's provider profile). correct_when
+  # not_passed corrects only a candidate that did not pass; always corrects every selected one.
+  # timeout_seconds bounds the whole stage; the generation result is always kept beside it.
+  correction:
+    mode: "off"  # off | after_generation; quote off (YAML reads bare off as false)
+    correct_when: not_passed
+    timeout_seconds: 3600
+    provider_profile_id: null
+    preservation_mode: semantic
+    max_edit_rounds: 1
+    max_reference_images: 4
+    max_extra_vlm_calls: 1
   generators:
     flux2-klein:
       kind: openai_images

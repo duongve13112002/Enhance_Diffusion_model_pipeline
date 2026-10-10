@@ -1,0 +1,428 @@
+"""In-process generate-then-correct adapter (GEN-CORRECT, R-008, R-165).
+
+Turns a :class:`generation_pipeline.CorrectionHandoff` into one correction job on this host's
+durable dispatcher and waits for it. The correction job is planned from the generation job's
+own trusted ledger and uses its frozen reference bundle: ``DurableCorrectionDispatcher
+.submit_in_process`` hands both to the gate, which never calls the planner or the knowledge
+client for them. This module sits outside every qualified evidence scope (the correction
+modules never import generation code; this adapter imports both and is wired from
+``generation_entry``).
+
+Fail-closed rules: the correction source is the selected candidate's exact bytes (digest
+checked against the handoff before submission); a frozen bundle is used only after its stored
+service reply re-parses to the bundle ids the generation record names; a correction that
+pauses for a person is reported as such and never waited on (the pipeline's heavy slot is not
+held for a review); cancellation, timeout and release cancel a correction job that is still
+running, and a job already terminal or paused for review is left alone.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from typing import Any, Final, Literal, cast
+
+from image_correction.auto_reference_client import (
+    AutoReferenceClientError,
+    RetrievedBundle,
+    parse_stored_bundle,
+)
+from image_correction.auto_reference_stage import FrozenBundleInput
+from image_correction.automatic_review import AUTOMATIC_DISPOSITION_SCHEMA
+from image_correction.config import GenerationCorrectionSettings
+from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
+from image_correction.correction_gate import PriorGenerationMaterial
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionJobState,
+    CorrectionJobStore,
+    DurableCorrectionJob,
+)
+from image_correction.correction_jobs_api import (
+    CorrectionJobSubmissionEnvelope,
+    DurableCorrectionDispatcher,
+)
+from image_correction.generation_pipeline import (
+    CorrectionHandoff,
+    CorrectionOutcome,
+    StageFailureError,
+)
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
+
+logger = logging.getLogger(__name__)
+
+# Protocol-bound: the correction output sits inside the generation job's own artifact
+# directory (the generation purge unlinks recorded files only, so it never reaches it).
+_OUTPUT_LEAF: Final = "correction"
+# Protocol-bound: polling cadence of the local job-row read, bounded by the stage timeout.
+_POLL_SECONDS: Final = 0.25
+# Safety-bound: an unreadable cap record counts as a cap (never as "no cap").
+_CAP_RECORD_UNREADABLE: Final = "cap_record_unreadable"
+# Protocol-bound: the correction job id and idempotency key derived from the generation job
+# (the reserved in-process namespace of ``correction_jobs_api.IN_PROCESS_JOB_ID``).
+_JOB_SUFFIX: Final = "-correction"
+_KEY_SUFFIX: Final = "-correction-key"
+_MediaType = Literal["image/png", "image/jpeg", "image/webp"]
+
+
+class GenerationCorrectionError(RuntimeError):
+    """A correction could not be started or read back; ``code`` is a fixed reason."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def correction_job_id(generation_job_id: str) -> str:
+    return generation_job_id + _JOB_SUFFIX
+
+
+class InProcessGenerationCorrector:
+    """The :class:`generation_pipeline.GenerationCorrector` over this host's dispatcher."""
+
+    def __init__(
+        self,
+        *,
+        dispatcher: DurableCorrectionDispatcher,
+        store: CorrectionJobStore,
+        settings: GenerationCorrectionSettings,
+        output_root: str,
+        poll_seconds: float = _POLL_SECONDS,
+    ) -> None:
+        if settings.mode != "after_generation" or settings.provider_profile_id is None:
+            raise StageFailureError("correction_not_wired")
+        self._dispatcher = dispatcher
+        self._store = store
+        self._settings = settings
+        self._output_root = output_root.strip("/")
+        self._poll_seconds = poll_seconds
+        self._actors: dict[str, str] = {}
+
+    # --- GenerationCorrector ---------------------------------------------------------
+
+    async def correct(self, handoff: CorrectionHandoff) -> CorrectionOutcome:
+        job_id = correction_job_id(handoff.job_id)
+        self._actors[handoff.job_id] = handoff.actor_id
+        envelope, prior = self._build(handoff, job_id)
+        try:
+            await self._dispatcher.submit_in_process(
+                envelope, handoff.candidate_bytes, handoff.actor_id, prior=prior
+            )
+            job = await self._wait(job_id)
+        except asyncio.CancelledError:
+            await asyncio.shield(self._cancel(job_id, handoff.actor_id))
+            raise
+        return await asyncio.to_thread(self._outcome, handoff, job_id, job, prior)
+
+    async def release(self, job_id: str) -> None:
+        """Cancel a correction job that is still running and wait until it is idle;
+        idempotent and never raises."""
+
+        actor = self._actors.pop(job_id, None)
+        if actor is not None:
+            with suppress(Exception):
+                await self._stop(correction_job_id(job_id), actor)
+
+    def job_id_for(self, job_id: str) -> str:
+        return correction_job_id(job_id)
+
+    async def abandon(self, job_id: str) -> None:
+        """Stop the correction job of a generation job that a restart already ended.
+
+        The actor is read from the correction job's own row (nothing is kept in memory across
+        a restart); a missing or finished job is left alone."""
+
+        correction = correction_job_id(job_id)
+        job = await asyncio.to_thread(self._store.get_job, correction)
+        if job is None or job.state.is_terminal:
+            return
+        await self._stop(correction, job.actor_id)
+
+    async def aclose(self) -> None:
+        """Cancel every correction job started here that is still tracked and wait for each
+        to be idle, so none keeps running after the generation service has closed."""
+
+        for job_id, actor in list(self._actors.items()):
+            self._actors.pop(job_id, None)
+            with suppress(Exception):
+                await self._stop(correction_job_id(job_id), actor)
+
+    async def _stop(self, job_id: str, actor_id: str) -> None:
+        await self._cancel(job_id, actor_id)
+        if not await self._dispatcher.wait_job_idle(job_id):
+            logger.error("correction job %s still running after its cancel", job_id)
+
+    # --- request building ------------------------------------------------------------
+
+    def _build(
+        self, handoff: CorrectionHandoff, job_id: str
+    ) -> tuple[CorrectionJobSubmissionEnvelope, PriorGenerationMaterial]:
+        if hashlib.sha256(handoff.candidate_bytes).hexdigest() != handoff.candidate_sha256:
+            raise GenerationCorrectionError("source_byte_hash_mismatch")
+        settings = self._settings
+        bundle = handoff.bundle
+        metadata: dict[str, Any] = {
+            "generation_job_id": handoff.job_id,
+            "candidate_index": handoff.candidate_index,
+            "candidate_sha256": handoff.candidate_sha256,
+            "ledger_sha256": handoff.ledger.sha256,
+            "generation_bundle_sha256": None if bundle is None else bundle.sha256,
+            "bundle_id": None if bundle is None else bundle.service_bundle_id,
+            "bundle_sha256": None if bundle is None else bundle.service_bundle_sha256,
+        }
+        # The frozen contract mapping cannot be re-validated with a nested mapping inside.
+        for key, value in sorted(handoff.generator_identity.items()):
+            metadata[f"generator_{key}"] = value
+        request = CorrectionRequest(
+            request_id=job_id,
+            original_prompt=handoff.original_prompt,
+            enhanced_prompt=None,
+            source_image_id=f"{handoff.job_id}-candidate-{handoff.candidate_index}",
+            source_sha256=handoff.candidate_sha256,
+            source_size=ImageSize(width=handoff.width, height=handoff.height),
+            user_selections={},
+            explicit_reference_ids=(),
+            policy=CorrectionPolicy(
+                allow_cloud=handoff.allow_cloud,
+                preservation_mode=settings.preservation_mode,
+                max_edit_rounds=settings.max_edit_rounds,
+                max_reference_images=settings.max_reference_images,
+                max_extra_vlm_calls=settings.max_extra_vlm_calls,
+            ),
+            provider_profile_id=cast(str, settings.provider_profile_id),
+            output_dir=f"{self._output_root}/{handoff.job_id}/{_OUTPUT_LEAF}",
+            upstream_metadata=metadata,
+        )
+        envelope = CorrectionJobSubmissionEnvelope(
+            idempotency_key=handoff.job_id + _KEY_SUFFIX,
+            request=request,
+            source_media_type=cast(_MediaType, handoff.media_type),
+            source_byte_count=len(handoff.candidate_bytes),
+        )
+        prior = PriorGenerationMaterial(
+            ledger=handoff.ledger,
+            ledger_sha256=handoff.ledger.sha256,
+            frozen_bundle=self._frozen(handoff),
+        )
+        return envelope, prior
+
+    @staticmethod
+    def _frozen(handoff: CorrectionHandoff) -> FrozenBundleInput:
+        """The generation job's service bundle, re-parsed and re-bound; None when it froze
+        none (the stage then records text-only and never retrieves)."""
+
+        bundle = handoff.bundle
+        if bundle is None or bundle.service_bundle_sha256 is None:
+            return FrozenBundleInput(
+                retrieved=None,
+                owner_principal=GENERATION_PRINCIPAL_ID,
+                job_id=handoff.job_id,
+                request_sha256="0" * 64,
+            )
+        if handoff.service_bundle_bytes is None or bundle.request_sha256 is None:
+            raise GenerationCorrectionError("frozen_bundle_material_missing")
+        try:
+            service = parse_stored_bundle(handoff.service_bundle_bytes)
+        except AutoReferenceClientError:
+            raise GenerationCorrectionError("frozen_bundle_unreadable") from None
+        if (
+            service.bundle_id != bundle.service_bundle_id
+            or service.bundle_sha256 != bundle.service_bundle_sha256
+            or service.request_sha256 != bundle.request_sha256
+            or service.job_id != handoff.job_id
+            or service.ledger_sha256 != handoff.ledger.sha256
+        ):
+            raise GenerationCorrectionError("frozen_bundle_binding_mismatch")
+        member_ids = {
+            entry.blob.blob_id for keyword in service.keywords for entry in keyword.entries
+        }
+        blobs = {
+            blob_id: data
+            for blob_id, data in handoff.reference_blobs.items()
+            if blob_id in member_ids
+        }
+        return FrozenBundleInput(
+            retrieved=RetrievedBundle(
+                bundle=service, bundle_bytes=handoff.service_bundle_bytes, blobs=blobs
+            ),
+            owner_principal=GENERATION_PRINCIPAL_ID,
+            job_id=handoff.job_id,
+            request_sha256=bundle.request_sha256,
+        )
+
+    # --- waiting and reading back ----------------------------------------------------
+
+    async def _wait(self, job_id: str) -> DurableCorrectionJob:
+        """Poll the durable row until the job is terminal or paused for a person."""
+
+        while True:
+            job = await asyncio.to_thread(self._store.get_job, job_id)
+            if job is None:
+                raise GenerationCorrectionError("correction_job_missing")
+            if job.state.is_terminal or job.state.is_review_pause:
+                return job
+            await asyncio.sleep(self._poll_seconds)
+
+    async def _cancel(self, job_id: str, actor_id: str) -> None:
+        """Request a cancel of a job that is neither terminal nor paused (best effort)."""
+
+        job = await asyncio.to_thread(self._store.get_job, job_id)
+        if job is None or job.state.is_terminal or job.state.is_review_pause:
+            return
+        try:
+            await self._dispatcher.cancel(job_id, expected_etag=job.etag, actor_id=actor_id)
+        except Exception as error:
+            logger.error("correction job %s cancel failed: %s", job_id, type(error).__name__)
+
+    def _outcome(
+        self,
+        handoff: CorrectionHandoff,
+        job_id: str,
+        job: DurableCorrectionJob,
+        prior: PriorGenerationMaterial,
+    ) -> CorrectionOutcome:
+        """Read the durable record back: the source digest from the stored source artifact,
+        the bundle ids from the stored automatic bundle, the result digest from the last
+        composite or raw candidate. Anything unreadable is an empty value, which the
+        orchestrator's binding check then refuses."""
+
+        artifacts = self._store.artifacts_for_job(job_id)
+        source = [item for item in artifacts if item.kind is CorrectionArtifactKind.SOURCE_IMAGE]
+        bundles = [
+            item for item in artifacts if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
+        ]
+        finals = [
+            item
+            for item in artifacts
+            if item.kind
+            in {CorrectionArtifactKind.COMPOSITE_CANDIDATE, CorrectionArtifactKind.RAW_CANDIDATE}
+        ]
+        bundle_id: str | None = None
+        bundle_sha: str | None = None
+        ledger_sha = prior.ledger.sha256
+        if bundles:
+            stored = parse_stored_bundle(self._store.read_artifact(bundles[-1].artifact_id))
+            bundle_id, bundle_sha, ledger_sha = (
+                stored.bundle_id,
+                stored.bundle_sha256,
+                stored.ledger_sha256,
+            )
+        caps = self._cap_reasons(artifacts)
+        delivered, cause = self._verified_pass(job, job_id, artifacts, finals)
+        if delivered is not None and caps:
+            cause = "capped"
+        return CorrectionOutcome(
+            correction_job_id=job_id,
+            state=job.state.value,
+            reason_code=job.reason_code,
+            source_sha256=source[-1].sha256 if source else "",
+            ledger_sha256=ledger_sha,
+            bundle_id=bundle_id,
+            bundle_sha256=bundle_sha,
+            result_sha256=delivered or (finals[-1].sha256 if finals else None),
+            cap_reasons=caps,
+            # A pass is only what the correction job itself recorded as an automatic pass
+            # (never a bare ``completed`` state, which a human review could also reach).
+            passed=delivered is not None and not caps,
+            unverified_reason=cause,
+        )
+
+    def _verified_pass(
+        self,
+        job: DurableCorrectionJob,
+        job_id: str,
+        artifacts: Sequence[Any],
+        finals: Sequence[Any],
+    ) -> tuple[str | None, str | None]:
+        """``(delivered image digest, None)`` for a correction job whose stored disposition
+        says it passed its automatic checks, else ``(None, cause)`` (fail closed on anything
+        else; the cause is a fixed code, ``None`` when the job is not ``completed`` at all).
+
+        The record must name this job, the automatic review mode, the ``completed`` terminal,
+        a pass without a mandatory violation, unverifiable check or failed preservation, and
+        its delivered image digest (``candidate_sha256``, the composite final when one exists)
+        must be one of the job's own stored final images.
+        """
+
+        if job.state is not CorrectionJobState.COMPLETED:
+            return None, None
+        records = [
+            item for item in artifacts if item.kind is CorrectionArtifactKind.AUTOMATIC_DISPOSITION
+        ]
+        if not records:
+            return None, "disposition_missing"
+        try:
+            document = loads_bounded(
+                self._store.read_artifact(records[-1].artifact_id),
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+        except (ValueError, OSError):
+            return None, "disposition_unreadable"
+        if not isinstance(document, Mapping):
+            return None, "disposition_unreadable"
+        delivered = document.get("delivered_candidate")
+        if (
+            document.get("schema") != AUTOMATIC_DISPOSITION_SCHEMA
+            or document.get("job_id") != job_id
+            or document.get("review_mode") != "automatic"
+            or document.get("gate_id") != "automatic_pass"
+            or document.get("outcome") != "passed_automated_checks"
+            or document.get("terminal_state") != "completed"
+            or document.get("passed_automated_checks") is not True
+            or document.get("defect_reasons") != []
+            or not isinstance(delivered, Mapping)
+            or delivered.get("mandatory_violated") != 0
+            or delivered.get("mandatory_unverifiable") != 0
+            or delivered.get("mandatory_preservation_failed") != 0
+        ):
+            return None, "not_an_automatic_pass"
+        # ``result_sha256`` of the ranking record is the final report's digest, not an image.
+        digest = delivered.get("candidate_sha256")
+        if not isinstance(digest, str):
+            return None, "delivered_digest_missing"
+        if digest not in {item.sha256 for item in finals}:
+            return None, "delivered_digest_not_stored"
+        return digest, None
+
+    def _cap_reasons(self, artifacts: Any) -> tuple[str, ...]:
+        """The automatic-reference cap reasons of the stored planning evidence; a record that
+        exists but cannot be read counts as capped."""
+
+        for item in reversed(list(artifacts)):
+            if item.kind not in {
+                CorrectionArtifactKind.PLANNING_EVIDENCE,
+                CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+            }:
+                continue
+            try:
+                document = loads_bounded(
+                    self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+                )
+            except Exception:
+                return (_CAP_RECORD_UNREADABLE,)
+            found = _find_cap_reasons(document)
+            if found is not None:
+                return found
+        return ()
+
+
+def _find_cap_reasons(document: object) -> tuple[str, ...] | None:
+    if not isinstance(document, Mapping):
+        return None
+    auto = document.get("auto_references")
+    if isinstance(auto, Mapping):
+        caps = auto.get("cap_reasons")
+        if isinstance(caps, list) and all(isinstance(item, str) for item in caps):
+            return tuple(caps)
+    for value in document.values():
+        found = _find_cap_reasons(value)
+        if found is not None:
+            return found
+    return None
+
+
+__all__ = ["GenerationCorrectionError", "InProcessGenerationCorrector", "correction_job_id"]

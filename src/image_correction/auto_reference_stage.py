@@ -55,6 +55,8 @@ from image_correction.auto_reference_client import (
 )
 from image_correction.auto_reference_evidence import (
     AUTO_REFERENCE_EVIDENCE_VERSION,
+    FROZEN_BUNDLE_ABSENT,
+    FROZEN_BUNDLE_EXPIRED,
     AuditVerdict,
     AutoReferenceEvidence,
     ReferenceConsistency,
@@ -123,6 +125,24 @@ class AutoReferenceStageResult:
     placement_prompt_sha256: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class FrozenBundleInput:
+    """A bundle a generation job already retrieved and froze (GEN-CORRECT).
+
+    The stage verifies it against the expected owner principal, job id and request digest
+    and against this job's ledger, then uses it instead of retrieving. It never calls the
+    knowledge client; an unusable bundle (binding, keyword or expiry mismatch) leaves every
+    requested keyword text-only and capped, exactly like an unavailable retrieval.
+    """
+
+    # None: the generation job froze no bundle (retrieval off, skipped or unavailable). The
+    # stage then records every requested keyword as text-only and capped; it never retrieves.
+    retrieved: RetrievedBundle | None
+    owner_principal: str
+    job_id: str
+    request_sha256: str
+
+
 class AutoReferenceStage:
     """Run keyword extraction, retrieval, audit, decision and synthesis for one job."""
 
@@ -174,6 +194,7 @@ class AutoReferenceStage:
         plan: AuditPlan,
         context: AuditPlanValidationContext,
         cancelled: Callable[[], bool] = lambda: False,
+        frozen: FrozenBundleInput | None = None,
     ) -> AutoReferenceStageResult:
         settings = self._settings
         if explicit_references:
@@ -206,7 +227,9 @@ class AutoReferenceStage:
         requested = extraction.requested
         retrieved: RetrievedBundle | None = None
         failure: str | None = None
-        if requested:
+        if requested and frozen is not None:
+            retrieved, failure = self._use_frozen(frozen, ledger, requested)
+        elif requested:
             retrieved, failure = self._retrieve(request, ledger, requested, cancelled)
         bundle = None if retrieved is None else retrieved.bundle
         statuses = (
@@ -429,6 +452,42 @@ class AutoReferenceStage:
         except Exception:
             return None, _RETRIEVAL_FAILED
 
+    def _use_frozen(
+        self,
+        frozen: FrozenBundleInput,
+        ledger: RequirementLedger,
+        requested: tuple[KeywordCandidate, ...],
+    ) -> tuple[RetrievedBundle | None, str | None]:
+        """Verify a pre-frozen bundle without any network call (allowlist of checks)."""
+
+        if frozen.retrieved is None:
+            return None, FROZEN_BUNDLE_ABSENT
+        bundle = frozen.retrieved.bundle
+        if (
+            bundle.owner_principal != frozen.owner_principal
+            or bundle.job_id != frozen.job_id
+            or bundle.ledger_sha256 != ledger.sha256
+            or bundle.destination != "local"
+            or bundle.request_sha256 != frozen.request_sha256
+        ):
+            return None, "bundle_binding_mismatch"
+        asked = {item.requirement_id: (item.query, tuple(item.facets)) for item in requested}
+        for keyword in bundle.keywords:
+            wanted = asked.get(keyword.requirement_id)
+            have = (
+                keyword.query_text,
+                tuple((str(name), str(value)) for name, value in keyword.stated_facets),
+            )
+            if wanted is not None and have != wanted:
+                return None, "bundle_keyword_mismatch"
+        now = self._clock()
+        if now.tzinfo is None or now.utcoffset() is None:
+            # A naive clock cannot be compared with the aware expiry: fail closed.
+            return None, "clock_not_aware"
+        if bundle.expires_at <= now:
+            return None, FROZEN_BUNDLE_EXPIRED
+        return frozen.retrieved, None
+
     def _source_attachment(self, source: LocalImageAttachment) -> InlineImageAttachment | None:
         """Read the audited source exactly as the Qwen client does; None on any doubt."""
 
@@ -487,4 +546,5 @@ __all__ = [
     "NEGATION_SCOPE_UNPROVEN",
     "AutoReferenceStage",
     "AutoReferenceStageResult",
+    "FrozenBundleInput",
 ]
