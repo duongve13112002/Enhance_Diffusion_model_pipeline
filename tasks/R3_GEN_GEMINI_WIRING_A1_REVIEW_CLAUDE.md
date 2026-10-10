@@ -78,3 +78,58 @@ All runs used the project `.venv`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECOD
 | Lifecycle and cleanup (`release` drops rights and staged refs) | static plus shutdown probe | none |
 | Tests and mutants | 2 reviewer mutants | F6 |
 | Docs truthfulness | static | F5 |
+
+## Attempt 2 delta re-review
+
+Diff `79d60663..16a1d05c`, reviewed for the delta only (decision 112, step 5). No code was edited.
+
+### Verdict
+
+**FAIL** on N1 (P2, a regression in the changed lines). F1-F6 are all fixed. The fix for N1 is a single-line move. A re-review then covers only that move and its test.
+
+### Per-finding status
+
+| ID | Status | Concrete scenario checked |
+|---|---|---|
+| F1 | **fixed** | `_generate_hosted` registers a live `cloud_generation` entry through `StageContext.cloud_record` before the request (`generation_pipeline_runtime.py:661-678`). It fills the entry from `GeminiProgress` in `finally` (`:699`). `progress.lineage` is set before reservation (`gemini_generator.py:392`).<br>The author's tests cover overrun ×2 modes ×{0,1} finished, caller cancel ×2 modes, shutdown ×2 modes, and deadline ×2 modes ×{0,1}. All pass.<br>My probe (overrun, n=2, one slot finished, forbidden mode) found `outcome: interrupted`, reserved 2, dispatched 2, `images_completed` 1, one response id, lineage present, used 2.<br>Reviewer mutant M1 (drop `_sync_cloud_entry`) was killed: 13 failed. |
+| F2 | **fixed** | With `allow_partial`, the finished slots are returned. `ingest` (`generation_pipeline.py:1779-1826`) checks a partial chunk: equal lengths, `1 <= len <= call.n`, seeds inside `[call.seed, call.seed+n)` and strictly increasing. It records the missing seeds as `failed_seeds`. Each image is digest- and header-checked, as before.<br>Partial results end `completed_unverified` with cap `n_incomplete` and `automatic_passes == []` (author's FP-03 test). My overrun probe found `completed_unverified candidate_unverified`, caps `['n_incomplete']`, `failed_seeds [1]`.<br>On the deadline path, `salvage()` runs and `CAP_DEADLINE` plus `CAP_N_INCOMPLETE` are added (`:1875-1877`).<br>On cancel and shutdown, `run.salvaged` is filled but `salvage()` is never called, so the images are dropped; the author's cancel test asserts this. No pass is possible: the kept candidates still go through verification, and the cap blocks an automatic pass.<br>Mutant M2 (`inside` forced True) was killed: 1 failed. |
+| F3 | **fixed** | `_stage_cloud_references` (`generation_pipeline_runtime.py:479-486`) reads the header against `binding.reference_max_pixels` before any reservation and raises `gemini_reference_pixels_exceeded`. The author's tests check over the bound (uncharged) and at the bound (sent). The audit row is in the task file.<br>Note (not blocking): any header `ValueError` (for example, an unreadable header) gets this same code. The bytes are already validated upstream, so the case is reasoned to be unreachable. |
+| F4 | **fixed** | `seed_kind: slot_index` is present in both the `cloud_generation` entry and the `generation` document (`generation_pipeline.py:2690`). The probe confirmed it. |
+| F5 | **fixed** | The overlay comment (`gemini-generator.example.yaml:20-22`) now describes local-route retrieval and grant re-checks at staging. The `GeneratorCallError` docstring was updated. |
+| F6 | **fixed** | The `test_f6_r1_*` and `test_f6_r2_*` tests (×3 fields) are present. The author reports R1 and R2 killed. I did not replay them (decision 110: their targets did not change). |
+| Gemini P3 (admission pre-check) | **fixed, with a regression (N1)** | The read is advisory, and the reservation stays authoritative (race test). An unreadable budget defers to the reservation. M3 (`<` → `<=`) was killed: 3 failed. See N1. |
+| Extra `parse_stored_bundle` | ok | Errors map to `AutoReferenceClientError`, so the rights are not recovered and the references are withheld (fail-closed). |
+
+### New findings
+
+| ID | Sev | File:line | Input | Observed vs expected | Minimal fix | Proof | Bug class and sibling sweep |
+|---|---|---|---|---|---|---|---|
+| N1 | P2 | `src/image_correction/generation_pipeline.py:1176` (call), with the replay lookup at `:1183-1191` | `max_calls_per_job=2`, `max_calls_total=2`. `submit(key="k", n=2)` completes (used 2). Then `submit(key="k", n=2)` again with the same idempotency key and the same submission. A second case sends the same replay while the first job is still running and holding its 2 reserved slots. | **Observed:** `GenerationPipelineError cloud_budget_exhausted 400` in both cases.<br>**Expected:** the stored job comes back with `created=False`, as it did before a2 and as it still does for local generators.<br>**Why it matters:** the pre-check runs before `lookup_replay`, so the job's own spending makes its idempotent retry fail. A client whose first response was lost can no longer learn its job id. This breaks the brief's rule "never refuse a job that the reservation would have admitted": a replay needs no reservation. | Call `_check_cloud_budget(resolved)` only on the create branch, after `lookup_replay` returns `None` (inside the same admission section). Add a test: spend the budget, replay the same key, assert the same job id and `created=False`. | **reproduced**: probes `test_probe_replay_after_budget_spent` and `test_probe_replay_while_running` | **Class:** a state-dependent admission check placed ahead of the idempotency lookup.<br>**Sweep:** the other checks before the lookup are `_closing` and `_resolve`. `_resolve` is deterministic for the same submission, so a replay is refused only when the original would have been. `_closing` is a service-wide state, so it is correct there. The budget read is the only check whose result the job itself changes. |
+
+### Regression checks on the changed lines
+
+| Dimension | Result |
+|---|---|
+| Budget accounting | used, reserved and dispatched match on every probe. Partial-n slots stay spent (FP-03 used 2). The reservation is unchanged and atomic. |
+| Slot release | The semaphore path is unchanged. The cancel and shutdown tests pass with `transport.active == 0`. |
+| `allow_cloud` | Unchanged: admission check plus the generator constructor. |
+| Evidence binding | The entry binds `generator_kind`, `provider_id` and `model` from the binding identity. The partial chunk carries `binding.identity`, and `ingest` checks it against the expected identity. |
+| No fallback | `local_clients == []` in every Gemini test. The partial path never starts another generator. |
+| Hash-scope test (`test_evidence_hash_scopes.py`) | No change to it or to its closure in this diff. |
+
+### Checks
+
+All commands used a copied allowlisted tree, the slot limiter and `-n` ≤ 2. The import origin was asserted as the copied `src`.
+
+| Check | Result |
+|---|---|
+| `test_generation_pipeline_gemini.py` + `test_generation_pipeline_gemini_evidence.py` + `test_gemini_generator.py` | 293 passed |
+| Probes (3) | N1 reproduced in 2 probes; overrun partial record confirmed |
+| Reviewer mutants M1, M2, M3 (focused files only) | all killed (13, 1 and 3 failures); sources restored and checked with `diff -q` |
+
+**not_run:**
+- ruff and mypy: the author ran them, and the PM reruns them at integration (decision 111).
+- Full suite: CI is canonical.
+- Mutant replay of R1 and R2: targets unchanged; the author reports them killed.
+- Live Gemini, GPU and Linux runs: not authorized or unavailable.
+- Known INT failures: excluded per the brief.
