@@ -178,15 +178,15 @@ def ledger_with_planner() -> Any:
 # --- facts -------------------------------------------------------------------------------
 
 
-def test_a_gemini_registry_entry_is_unavailable_to_the_pipeline_stages() -> None:
-    # INT-GENPIPE-FIX: config load refuses it; the stage guard is the second wall.
+def test_a_gemini_registry_entry_is_a_cloud_generator_of_the_pipeline_stages() -> None:
+    # R3 GEN-GEMINI wiring: the registry entry is supported; it is never built as a local client.
     gemini = GeminiGeneratorSettings.model_validate(gemini_generator_payload())
     base = enabled_references(pipeline_settings())
     generators = {**base.generators, "gemini": gemini}
     built, _, _ = stages(settings=base.model_copy(update={"generators": generators}))
-    with pytest.raises(StageFailureError) as refused:
-        built.limits("gemini")
-    assert refused.value.code == "generator_unavailable"
+    limits = built.limits("gemini")
+    assert limits.cloud is True and limits.reference_limit == 0
+    assert dict(limits.identity)["model"] == gemini.model
 
 
 def test_limits_come_from_the_generator_settings_not_from_a_default() -> None:

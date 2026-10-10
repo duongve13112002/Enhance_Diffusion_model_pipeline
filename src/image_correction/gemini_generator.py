@@ -36,7 +36,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
@@ -96,6 +96,17 @@ _REFERENCE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 MAX_PROMPT_CHARACTERS = 65_536
 
 
+def gemini_generator_identity(settings: GeminiGeneratorSettings) -> dict[str, str]:
+    """The delivery identity of a configured Gemini generator (no client or ledger needed)."""
+
+    return {
+        "provider_id": GEMINI_GENERATOR_PROVIDER_ID,
+        "model": settings.model,
+        "model_revision": GEMINI_GENERATOR_MODEL_REVISION,
+        "runtime_revision": GEMINI_RUNTIME_REVISION,
+    }
+
+
 class GeminiGeneratorError(RuntimeError):
     """A fixed, payload-free refusal or failure of the Gemini generator.
 
@@ -142,12 +153,32 @@ class GeminiReference:
 
 
 @dataclass(slots=True)
+class GeminiProgress:
+    """Live, payload-free state of one ``generate`` request, readable after ANY exit.
+
+    A caller that passes one keeps the evidence of an exit that cannot carry a payload (a
+    cancellation, a stage timeout, a shutdown): what may have left the machine (``lineage``,
+    set before the slots are reserved), how many slots were reserved and dispatched, and the
+    images that finished (paid and valid) before the request ended, by slot index.
+    """
+
+    lineage: dict[str, Any] | None = None
+    reserved_calls: int = 0
+    dispatched_calls: int = 0
+    completed: dict[int, tuple[bytes, str | None]] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class _Dispatch:
     """Shared state of one request's calls: the stop flag, first failure and send count."""
 
     stop: asyncio.Event
-    dispatched: int = 0
+    progress: GeminiProgress
     failure: GeminiGeneratorError | None = None
+
+    @property
+    def dispatched(self) -> int:
+        return self.progress.dispatched_calls
 
 
 class GeminiGenerator:
@@ -243,12 +274,7 @@ class GeminiGenerator:
 
     @property
     def identity(self) -> dict[str, str]:
-        return {
-            "provider_id": GEMINI_GENERATOR_PROVIDER_ID,
-            "model": self._settings.model,
-            "model_revision": GEMINI_GENERATOR_MODEL_REVISION,
-            "runtime_revision": GEMINI_RUNTIME_REVISION,
-        }
+        return gemini_generator_identity(self._settings)
 
     def partition_references(
         self, references: Sequence[GeminiReference]
@@ -309,14 +335,19 @@ class GeminiGenerator:
         job_id: str,
         n: int = 1,
         references: Sequence[GeminiReference] = (),
+        progress: GeminiProgress | None = None,
+        allow_partial: bool = False,
     ) -> dict[str, Any]:
         """Return ``n`` independent candidates (one provider call each) or raise.
 
         The result mirrors the OpenAI Images generator delivery (``request``, ``identity``,
         ``images``, ``image_sha256s``, ``qualified``, ``quality_acceptance``,
         ``prompt_enhancement``) and adds ``cloud``: the reference lineage and call receipts.
-        All candidates must succeed; a failed call fails the request (no partial result and no
-        other generator).
+        By default all candidates must succeed and a failed call fails the request. With
+        ``allow_partial``, a request where at least one call delivered returns the finished
+        slots instead (``cloud["slots"]`` are their indexes, ``cloud["failure"]`` the first
+        failure). A call that has not started is never begun after a failure, and no other
+        generator is ever tried. ``progress`` is filled as the request advances.
         """
 
         settings = self._settings
@@ -356,6 +387,9 @@ class GeminiGenerator:
         except SecretLoadError:
             raise GeminiGeneratorError("gemini_credential_unavailable") from None
         lineage = _lineage(settings.cloud_references, len(references), sent, withheld)
+        progress = GeminiProgress() if progress is None else progress
+        # Set before the slots are reserved: from here on the sent references may leave.
+        progress.lineage = lineage
         try:
             # Every slot is reserved before anything is sent, so exhaustion (also from a
             # concurrent job) is found while nothing has left the machine.
@@ -367,13 +401,14 @@ class GeminiGenerator:
             raise GeminiGeneratorError("cloud_budget_exhausted") from None
         except GeminiCallAlreadyReservedError:
             raise GeminiGeneratorError("gemini_call_already_attempted") from None
+        progress.reserved_calls = len(reservations)
         blocks = _input_blocks(prompt, sent)
-        dispatch = _Dispatch(stop=asyncio.Event())
+        dispatch = _Dispatch(stop=asyncio.Event(), progress=progress)
         try:
             results = await asyncio.gather(
                 *(
-                    self._one_call(loaded.value, blocks, reservation, sent, dispatch)
-                    for reservation in reservations
+                    self._one_call(loaded.value, blocks, reservation, sent, dispatch, slot)
+                    for slot, reservation in enumerate(reservations)
                 ),
                 return_exceptions=True,
             )
@@ -392,13 +427,14 @@ class GeminiGenerator:
                 if isinstance(outcome, BaseException) or outcome is None:
                     failure = GeminiGeneratorError("gemini_request_failed")
                     break
-        if failure is not None:
+        if failure is not None and not (allow_partial and progress.completed):
             raise GeminiGeneratorError(
                 failure.reason,
                 status="failed" if dispatch.dispatched else "refused",
                 record=_record(lineage, len(reservations), dispatch),
             ) from None
-        calls = [cast(tuple[bytes, str | None], outcome) for outcome in results]
+        slots = tuple(sorted(progress.completed)) if failure is not None else tuple(range(n))
+        calls = [progress.completed[slot] for slot in slots]
         images = tuple(image for image, _ in calls)
         digests = tuple(hashlib.sha256(image).hexdigest() for image in images)
         return {
@@ -420,8 +456,23 @@ class GeminiGenerator:
             "cloud": {
                 "provider_response_ids": tuple(response_id for _, response_id in calls),
                 "cloud_references": lineage,
+                "slots": slots,
+                "failure": None if failure is None else failure.reason,
             },
         }
+
+    async def remaining_calls(self) -> int:
+        """Read-only: how many generation calls the durable total budget still allows.
+
+        Advisory (an admission pre-check): the atomic reservation in ``generate`` stays the
+        authority, so a concurrent job may still take the slots between this read and it.
+        """
+
+        return max(
+            0,
+            self._ledger.limit_for(GeminiCallRole.GENERATION)
+            - await self._ledger.used(GeminiCallRole.GENERATION),
+        )
 
     def _rights_live(self, sent: Sequence[GeminiReference]) -> bool:
         """Judge the frozen rights again at the moment of a send (clock-based expiry)."""
@@ -436,6 +487,7 @@ class GeminiGenerator:
         reservation: GeminiCallReservation,
         sent: Sequence[GeminiReference],
         dispatch: _Dispatch,
+        slot: int,
     ) -> tuple[bytes, str | None] | None:
         """One reserved logical call: claim, dispatch, settle (never twice).
 
@@ -460,7 +512,7 @@ class GeminiGenerator:
                     if not got:
                         raise GeminiGeneratorError("gemini_call_already_attempted")
                     if not claimed:
-                        dispatch.dispatched += 1
+                        dispatch.progress.dispatched_calls += 1
                     claimed = True
                     client: _GeminiClient | None = None
                     try:
@@ -480,6 +532,8 @@ class GeminiGenerator:
                         )
                         image, response_id = self._parse_response(response)
                         outcome = "completed"
+                        # Kept at once: a cancelled request must not lose a paid image.
+                        dispatch.progress.completed[slot] = (image, response_id)
                         return image, response_id
                     except (genai_errors.APIError, nextgen_errors.APIError) as error:
                         reason = _gemini_api_failure_reason(error)
