@@ -101,7 +101,8 @@ Codex and Gemini carry most implementation and review; Claude subagents are the 
 - **Slots:** at most 4 agents at once with at most 1 Claude subagent (normally Codex up to 3), plus one Gemini job kept busy (implementation or review). Never leave Gemini idle when a fitting job is queued. A Haiku 5.5 tier-1 implementer does not count toward the 1-Claude-subagent limit: one extra Haiku slot, still inside the 4-agent total (decision 171).
 - **Gemini counts:** a Gemini review is a required cross-family review, never an "extra" one.
 - **Small fixes:** P3 and test-only fixes go to the PM or Gemini, each with one fresh cross-family reviewer.
-- **Quota:** check Codex (`rate_limits` in the newest rollout) and Gemini (job stderr) before large batches; on a limit, substitute per decision 136.
+- **Quota:** check Codex (`rate_limits` in the newest rollout) and Gemini (job stderr) before large batches; on a limit, substitute per decision 136. Check the Claude plan (5-hour and weekly percent, `get_usage`) on every wake and pace worker count and effort to it.
+- **Reviewer out of quota (decision 243):** when Gemini or Codex is out of quota, one fresh Claude reviewer (never weaker than the implementer) is enough to proceed; never hold a task waiting for the reset. When quota returns, start the Gemini or Codex review as a supplementary check on already-accepted work; a finding it proves becomes a follow-up fix.
 
 ## Independent review routing
 
