@@ -1,0 +1,560 @@
+"""R3 GEN-CONFIG: generator registry, per-request generator, product ``n``, migration.
+
+Fail-closed invariants under test (allowlists, not denylists):
+
+* A request reaches a generator only by naming a registered, enabled id exactly or by
+  taking the profile default; every other id is refused (``generator_unknown`` /
+  ``generator_disabled``) and never rerouted to another generator.
+* A product ``n`` is an ``int`` (not ``bool``) from 1 to ``n.max``; above it is refused with
+  ``n_exceeds_profile_limit``. The split into per-call ``max_n`` chunks keeps consecutive,
+  non-repeating seeds.
+* The old root ``generation`` block is refused with a precise migration message.
+
+Doubles are labelled: no transport, no model and no service is started here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import dataclasses
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from hypothesis import example, given
+from hypothesis import strategies as st
+from pydantic import ValidationError
+from test_image_generation import settings as text_settings
+
+from image_correction.config import (
+    ConfigurationError,
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
+from image_correction.flux2_editor import FLUX2_MODEL_ID
+from image_correction.generation_registry import (
+    GENERATOR_ID_PATTERN,
+    LEGACY_GENERATION_MESSAGE,
+    MAX_GENERATORS,
+    PRODUCT_N_SANITY_BOUND,
+    GenerationCall,
+    GenerationPipelineSettings,
+    ProductCountError,
+    plan_generation_calls,
+)
+from image_correction.image_generation import GenerationError, normalize_generation
+from image_correction.image_generation_client import AsyncImageGenerationClient
+from image_correction.qwen21_editor import QWEN21_MODEL_ID
+from tests.config_factories import generation_pipeline_payload, generator_client
+
+ROOT = Path(__file__).resolve().parents[2]
+TURBO = "qwen-image-2.1-turbo"
+
+
+def profile(name: str) -> dict[str, Any]:
+    return yaml.safe_load((ROOT / "configs" / name).read_text(encoding="utf-8"))
+
+
+def pipeline_of(raw: dict[str, Any]) -> GenerationPipelineSettings:
+    return GenerationPipelineSettings.model_validate(raw["generation_pipeline"])
+
+
+def enable(raw: dict[str, Any], generator_id: str) -> None:
+    """Switch one generator on; its policy mode is the evidence state, ``qualification``."""
+
+    generator_client(raw, generator_id)["request"]["mode"] = "qualification"
+
+
+# --- committed profiles -------------------------------------------------------------------
+
+
+def test_dev_registry_defaults_flux2_klein_and_h200_defaults_qwen() -> None:
+    dev, h200 = (pipeline_of(profile(name)) for name in ("dev.yaml", "linux-h200.yaml"))
+    # Q-5: "FLUX.2 Klein trên 8 GB" is the dev default; Qwen-Image-2.1 stays selectable.
+    assert dev.default_generator == "flux2-klein"
+    assert {"flux2-klein", "qwen-image-2.1", TURBO} <= set(dev.generators)
+    assert h200.default_generator == "qwen-image-2.1"
+    assert {"flux2-klein", "qwen-image-2.1", TURBO} <= set(h200.generators)
+
+
+def test_committed_profiles_keep_the_pipeline_and_every_generator_off() -> None:
+    for name in ("dev.yaml", "linux-h200.yaml"):
+        pipeline = pipeline_of(profile(name))
+        assert pipeline.enabled is False
+        assert not any(generator.enabled for generator in pipeline.generators.values())
+
+
+def test_n_default_is_two_with_a_per_profile_limit() -> None:
+    # Q-3 "Mặc định 2" and Q-5 "giới hạn theo máy trong config": 2 is the default everywhere,
+    # the limit is each profile's own (dev 4 provisional, decision 227c).
+    for name in ("dev.yaml", "linux-h200.yaml", "qwen-image-2-1.example.yaml"):
+        assert pipeline_of(profile(name)).n.default == 2
+    assert pipeline_of(profile("dev.yaml")).n.max == 4
+    assert pipeline_of(profile("linux-h200.yaml")).n.max == 8
+
+
+def test_turbo_slot_is_vast_only_reserved_and_disabled_outside_vast() -> None:
+    for name in ("dev.yaml", "linux-h200.yaml"):
+        pipeline = pipeline_of(profile(name))
+        slot = pipeline.generators[TURBO]
+        assert slot.host_scope == "vast" and slot.client is None and not slot.enabled
+        assert pipeline.host_class == "local"
+        with pytest.raises(GenerationError, match="generator_disabled"):
+            pipeline.select_generator(TURBO)
+
+
+def test_every_committed_profile_loads_with_the_registry() -> None:
+    for name in ("dev.yaml", "linux-h200.yaml", "qwen-image-2-1.example.yaml"):
+        resolved = load_runtime_settings("configs/" + name, ROOT)
+        assert resolved.settings.generation_pipeline is not None
+
+
+# --- selection: unknown / disabled / never rerouted -------------------------------------
+
+
+def test_default_and_named_selection_return_the_requested_generator() -> None:
+    raw = profile("dev.yaml")
+    enable(raw, "flux2-klein")
+    enable(raw, "qwen-image-2.1")
+    pipeline = pipeline_of(raw)
+    assert pipeline.select_generator()[0] == "flux2-klein"
+    assert pipeline.select_generator(None)[0] == "flux2-klein"
+    assert pipeline.select_generator("qwen-image-2.1")[0] == "qwen-image-2.1"
+    # Override of the profile default: the other generator becomes the default.
+    raw["generation_pipeline"]["default_generator"] = "qwen-image-2.1"
+    assert pipeline_of(raw).select_generator()[0] == "qwen-image-2.1"
+
+
+@pytest.mark.parametrize(
+    "requested",
+    [
+        "",
+        "unknown",
+        "Flux2-Klein",  # case
+        " flux2-klein",  # whitespace
+        "flux2-klein ",
+        "flux2-klein\n",
+        "flux2\u2011klein",  # Unicode hyphen look-alike
+        "\uff46lux2-klein",  # full-width letter
+        "../flux2-klein",
+        "flux2-klein/..",
+        "a" * 65,
+        5,
+        True,
+        ("flux2-klein",),
+        b"flux2-klein",
+    ],
+)
+def test_unknown_generator_id_is_refused_exactly(requested: Any) -> None:
+    raw = profile("dev.yaml")
+    enable(raw, "flux2-klein")
+    with pytest.raises(GenerationError) as error:
+        pipeline_of(raw).select_generator(requested)
+    assert error.value.code == "generator_unknown" and error.value.status == 400
+
+
+def test_disabled_generator_is_refused_and_never_rerouted_to_the_default() -> None:
+    raw = profile("dev.yaml")
+    enable(raw, "flux2-klein")  # the enabled default
+    pipeline = pipeline_of(raw)
+    for disabled in ("qwen-image-2.1", TURBO):
+        with pytest.raises(GenerationError) as error:
+            pipeline.select_generator(disabled)
+        assert error.value.code == "generator_disabled" and error.value.status == 503
+
+
+def test_a_disabled_default_is_refused_not_replaced_by_another_generator() -> None:
+    raw = profile("dev.yaml")
+    enable(raw, "qwen-image-2.1")  # flux2-klein (the default) stays disabled
+    pipeline = pipeline_of(raw)
+    with pytest.raises(GenerationError, match="generator_disabled"):
+        pipeline.select_generator()
+    assert pipeline.select_generator("qwen-image-2.1")[0] == "qwen-image-2.1"
+
+
+@given(st.text(max_size=70))
+@example("flux2-klein")
+@example("qwen-image-2.1")
+@example(TURBO)
+def test_property_selection_returns_the_exact_key_or_refuses(requested: str) -> None:
+    pipeline = _enabled_dev_pipeline()
+    try:
+        name, generator = pipeline.select_generator(requested)
+    except GenerationError as error:
+        assert error.code in {"generator_unknown", "generator_disabled"}
+    else:
+        assert name == requested and generator is pipeline.generators[requested]
+
+
+_DEV_ENABLED: list[GenerationPipelineSettings] = []
+
+
+def _enabled_dev_pipeline() -> GenerationPipelineSettings:
+    if not _DEV_ENABLED:
+        raw = profile("dev.yaml")
+        enable(raw, "flux2-klein")
+        _DEV_ENABLED.append(pipeline_of(raw))
+    return _DEV_ENABLED[0]
+
+
+# --- from_resolved resolves per generator id --------------------------------------------
+
+
+def _resolved_with_enabled(*generator_ids: str) -> Any:
+    raw = profile("dev.yaml")
+    for generator_id in generator_ids:
+        enable(raw, generator_id)
+    settings = RuntimeSettings.model_validate(raw)
+    resolved = resolve_runtime_settings(settings, ROOT)
+    # The enhancer needs the managed VLM pool; this test owns only the generator client.
+    return dataclasses.replace(
+        resolved, settings=resolved.settings.model_copy(update={"vlm": None})
+    )
+
+
+def test_from_resolved_builds_the_client_of_the_requested_generator() -> None:
+    resolved = _resolved_with_enabled("flux2-klein", "qwen-image-2.1")
+
+    async def run() -> tuple[str, str, str]:
+        async with AsyncImageGenerationClient.from_resolved(resolved) as default:
+            default_model = default.settings.identity["model"]
+        async with AsyncImageGenerationClient.from_resolved(
+            resolved, generator_id="qwen-image-2.1"
+        ) as named:
+            named_model = named.settings.identity["model"]
+            named_url = named.settings.base_url
+        return default_model, named_model, named_url
+
+    default_model, named_model, named_url = asyncio.run(run())
+    assert (default_model, named_model) == (FLUX2_MODEL_ID, QWEN21_MODEL_ID)
+    assert named_url.endswith(":8102/v1")
+
+
+def test_from_resolved_refuses_unknown_disabled_and_unconfigured_without_rerouting() -> None:
+    resolved = _resolved_with_enabled("flux2-klein")
+    with pytest.raises(GenerationError, match="generator_unknown"):
+        AsyncImageGenerationClient.from_resolved(resolved, generator_id="nope")
+    for disabled in ("qwen-image-2.1", TURBO):
+        with pytest.raises(GenerationError, match="generator_disabled"):
+            AsyncImageGenerationClient.from_resolved(resolved, generator_id=disabled)
+    unconfigured = dataclasses.replace(
+        resolved,
+        settings=resolved.settings.model_copy(update={"generation_pipeline": None}),
+    )
+    with pytest.raises(GenerationError, match="generation_not_configured"):
+        AsyncImageGenerationClient.from_resolved(unconfigured)
+    committed = load_runtime_settings("configs/dev.yaml", ROOT)
+    with pytest.raises(GenerationError, match="generator_disabled"):
+        AsyncImageGenerationClient.from_resolved(committed)
+
+
+# --- registry validation ----------------------------------------------------------------
+
+
+def _client_of(name: str, generator_id: str = "qwen-image-2.1") -> dict[str, Any]:
+    return copy.deepcopy(generator_client(profile(name), generator_id))
+
+
+def test_pipeline_enabled_requires_an_enabled_default_generator() -> None:
+    raw = profile("dev.yaml")
+    raw["generation_pipeline"]["enabled"] = True
+    with pytest.raises(ValidationError, match="enabled default_generator"):
+        pipeline_of(raw)
+    enable(raw, "flux2-klein")
+    assert pipeline_of(raw).enabled is True
+
+
+def test_default_generator_must_be_registered_and_well_formed() -> None:
+    raw = profile("dev.yaml")
+    raw["generation_pipeline"]["default_generator"] = "missing"
+    with pytest.raises(ValidationError, match="not a registered generator"):
+        pipeline_of(raw)
+    for bad in ("Flux", "", " flux2-klein", "flux2-klein\n", "x" * 65):
+        raw["generation_pipeline"]["default_generator"] = bad
+        with pytest.raises(ValidationError, match="valid generator id"):
+            pipeline_of(raw)
+
+
+def test_generator_ids_must_match_the_grammar_and_the_registry_is_bounded() -> None:
+    import re
+
+    assert re.fullmatch(GENERATOR_ID_PATTERN, "qwen-image-2.1")
+    client = _client_of("linux-h200.yaml")
+    for bad in ("Qwen", "", "-a", "a b", "a" * 65, "é"):
+        raw = generation_pipeline_payload(client, generator_id="ok")
+        raw["generators"] = {bad: raw["generators"]["ok"]}
+        raw["default_generator"] = bad
+        with pytest.raises(ValidationError):
+            GenerationPipelineSettings.model_validate(raw)
+    many = generation_pipeline_payload(client, generator_id="g0")
+    many["generators"] = {f"g{i}": many["generators"]["g0"] for i in range(MAX_GENERATORS + 1)}
+    with pytest.raises(ValidationError):
+        GenerationPipelineSettings.model_validate(many)
+    many["generators"] = {}
+    with pytest.raises(ValidationError):
+        GenerationPipelineSettings.model_validate(many)
+
+
+def test_vast_only_slot_is_enabled_only_on_a_vast_host() -> None:
+    raw = profile("linux-h200.yaml")
+    slot = raw["generation_pipeline"]["generators"][TURBO]
+    slot["client"] = copy.deepcopy(generator_client(raw, "qwen-image-2.1"))
+    slot["client"]["request"]["mode"] = "qualification"
+    with pytest.raises(ValidationError, match="Vast-only"):
+        pipeline_of(raw)
+    raw["generation_pipeline"]["host_class"] = "vast"
+    assert pipeline_of(raw).select_generator(TURBO)[0] == TURBO
+    # Disabled again (mode disabled) it is allowed anywhere.
+    slot["client"]["request"]["mode"] = "disabled"
+    raw["generation_pipeline"]["host_class"] = "local"
+    assert not pipeline_of(raw).generators[TURBO].enabled
+
+
+def test_registry_entries_and_the_block_are_strict() -> None:
+    raw = profile("dev.yaml")
+    base = raw["generation_pipeline"]
+    for mutate in (
+        lambda b: b.update(unknown_field=1),
+        lambda b: b.pop("host_class"),
+        lambda b: b.pop("enabled"),
+        lambda b: b.pop("n"),
+        lambda b: b.update(enabled="false"),
+        lambda b: b["generators"]["flux2-klein"].update(kind="gemini"),
+        lambda b: b["generators"]["flux2-klein"].update(host_scope="anywhere"),
+        lambda b: b["generators"]["flux2-klein"].pop("client"),
+        lambda b: b["generators"]["flux2-klein"].update(extra=1),
+        lambda b: b.update(host_class="cloud"),
+    ):
+        changed = copy.deepcopy(base)
+        mutate(changed)
+        with pytest.raises(ValidationError):
+            GenerationPipelineSettings.model_validate(changed)
+
+
+# --- product n ----------------------------------------------------------------------------
+
+
+def test_n_default_and_limit_overrides_take_effect() -> None:
+    raw = profile("dev.yaml")
+    raw["generation_pipeline"]["n"] = {"default": 3, "max": 6}
+    pipeline = pipeline_of(raw)
+    assert pipeline.resolve_count() == 3 and pipeline.resolve_count(None) == 3
+    assert pipeline.resolve_count(6) == 6 and pipeline.resolve_count(1) == 1
+    with pytest.raises(GenerationError, match="n_exceeds_profile_limit"):
+        pipeline.resolve_count(7)
+
+
+def test_n_above_the_limit_is_refused_with_the_limit_attached() -> None:
+    pipeline = pipeline_of(profile("dev.yaml"))
+    assert pipeline.resolve_count(4) == 4
+    with pytest.raises(ProductCountError) as error:
+        pipeline.resolve_count(5)
+    assert error.value.code == "n_exceeds_profile_limit" and error.value.status == 400
+    assert (error.value.requested, error.value.limit) == (5, 4)
+
+
+@pytest.mark.parametrize("n", [0, -1, True, False, 2.0, "2", [2], b"2"])
+def test_n_must_be_a_positive_int(n: Any) -> None:
+    pipeline = pipeline_of(profile("dev.yaml"))
+    with pytest.raises(GenerationError, match="inference_setting_out_of_bounds"):
+        pipeline.resolve_count(n)
+
+
+def test_n_block_refusals() -> None:
+    base = profile("dev.yaml")["generation_pipeline"]
+    for n in (
+        {"default": 5, "max": 4},
+        {"default": 0, "max": 4},
+        {"default": 1, "max": 0},
+        {"default": 1, "max": PRODUCT_N_SANITY_BOUND + 1},
+        {"default": True, "max": 4},
+        {"default": 2.0, "max": 4},
+        {"default": 2},
+        {"max": 4},
+        {"default": 2, "max": 4, "unlimited": True},
+    ):
+        changed = copy.deepcopy(base)
+        changed["n"] = n
+        with pytest.raises(ValidationError):
+            GenerationPipelineSettings.model_validate(changed)
+    # The sanity bound itself is a valid limit; it is a parser bound, not a product maximum.
+    changed = copy.deepcopy(base)
+    changed["n"] = {"default": 2, "max": PRODUCT_N_SANITY_BOUND}
+    assert GenerationPipelineSettings.model_validate(changed).resolve_count(64) == 64
+
+
+# --- chunking: per-call max_n and consecutive seeds -----------------------------------
+
+
+def test_n5_with_per_call_2_is_three_calls_with_consecutive_seeds() -> None:
+    config = text_settings(max_n=2, max_seed=1000)
+    calls = plan_generation_calls(config, 5, 100)
+    assert calls == (GenerationCall(100, 2), GenerationCall(102, 2), GenerationCall(104, 1))
+    seeds = [call.seed + i for call in calls for i in range(call.n)]
+    assert seeds == [100, 101, 102, 103, 104] and len(set(seeds)) == 5
+
+
+def test_chunking_boundaries_and_default_seed() -> None:
+    config = text_settings(max_n=2, max_seed=1000, seed=7)
+    assert plan_generation_calls(config, 1) == (GenerationCall(7, 1),)
+    assert plan_generation_calls(config, 2) == (GenerationCall(7, 2),)
+    assert plan_generation_calls(config, 4) == (GenerationCall(7, 2), GenerationCall(9, 2))
+    # A per-call limit of the protocol maximum 8 keeps one call for n up to 8.
+    wide = text_settings(max_n=8, max_seed=1000)
+    assert plan_generation_calls(wide, 8, 0) == (GenerationCall(0, 8),)
+    assert plan_generation_calls(wide, 9, 0) == (GenerationCall(0, 8), GenerationCall(8, 1))
+
+
+@pytest.mark.parametrize(
+    ("n", "seed"),
+    [(0, 5), (-1, 5), (True, 5), (2.0, 5), (3, -1), (3, True), (3, 99), (1, 100), (3, 98)],
+)
+def test_chunking_refuses_invalid_n_and_seed_ranges(n: Any, seed: Any) -> None:
+    config = text_settings(max_n=2, max_seed=99)
+    with pytest.raises(GenerationError, match="inference_setting_out_of_bounds"):
+        plan_generation_calls(config, n, seed)
+    # The last seed that still fits is accepted.
+    assert plan_generation_calls(config, 3, 97)[-1] == GenerationCall(99, 1)
+
+
+@given(
+    n=st.integers(min_value=1, max_value=PRODUCT_N_SANITY_BOUND),
+    per_call=st.integers(min_value=1, max_value=8),
+    seed=st.integers(min_value=0, max_value=1_000_000),
+)
+def test_property_chunks_cover_the_range_once_in_order_within_the_per_call_limit(
+    n: int, per_call: int, seed: int
+) -> None:
+    config = text_settings(max_n=per_call, max_seed=2_000_000, seed=5)
+    calls = plan_generation_calls(config, n, seed)
+    assert len(calls) == -(-n // per_call)
+    assert all(1 <= call.n <= per_call for call in calls)
+    seeds = [call.seed + i for call in calls for i in range(call.n)]
+    assert seeds == list(range(seed, seed + n))
+    # Each call is a request the generator's own normalizer accepts.
+    for call in calls:
+        normalize_generation({"prompt": "p", "n": call.n, "seed": call.seed}, config)
+
+
+def test_chunking_respects_the_flux_seed_floor() -> None:
+    from test_flux2_generation import policy
+
+    flux = policy(min_seed=10, max_seed=99, seed=10, max_n=2)
+    assert plan_generation_calls(flux, 3)[0] == GenerationCall(10, 2)
+    with pytest.raises(GenerationError, match="inference_setting_out_of_bounds"):
+        plan_generation_calls(flux, 1, 9)
+
+
+# --- migration of the old root block ------------------------------------------------------
+
+
+def test_root_generation_block_is_refused_with_a_migration_message(project_tmp: Path) -> None:
+    raw = profile("dev.yaml")
+    old = generator_client(raw, "qwen-image-2.1")
+    del raw["generation_pipeline"]
+    raw["generation"] = old
+    config_dir = project_tmp / "configs"
+    config_dir.mkdir()
+    (config_dir / "candidate.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ConfigurationError) as error:
+        load_runtime_settings("configs/candidate.yaml", project_tmp)
+    assert str(error.value) == LEGACY_GENERATION_MESSAGE
+    assert "generation_pipeline.generators" in str(error.value)
+    # A direct model validation refuses it as well, never as a silent alias.
+    with pytest.raises(ValueError, match=r"generation_pipeline\.generators"):
+        RuntimeSettings.model_validate(raw)
+    # Declaring both blocks is refused too.
+    both = profile("dev.yaml")
+    both["generation"] = old
+    (config_dir / "candidate.yaml").write_text(yaml.safe_dump(both), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="legacy root generation"):
+        load_runtime_settings("configs/candidate.yaml", project_tmp)
+
+
+def test_a_null_root_generation_key_is_still_the_legacy_block(project_tmp: Path) -> None:
+    raw = profile("dev.yaml")
+    raw["generation"] = None
+    config_dir = project_tmp / "configs"
+    config_dir.mkdir()
+    (config_dir / "candidate.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="legacy root generation"):
+        load_runtime_settings("configs/candidate.yaml", project_tmp)
+
+
+def test_no_committed_profile_or_example_still_declares_the_root_block() -> None:
+    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        if "evaluation" in path.parts:
+            continue  # WP8 evaluation settings own a different, unrelated ``generation`` section.
+        text = path.read_text(encoding="utf-8")
+        assert not any(line.startswith("generation:") for line in text.splitlines()), path
+        loaded = yaml.safe_load(text)
+        if isinstance(loaded, dict) and "generation_pipeline" in loaded:
+            assert loaded["generation_pipeline"]["enabled"] is False, path
+
+
+def test_profile_without_the_block_omits_it_from_dumps() -> None:
+    resolved = load_runtime_settings("configs/services/correction.example.yaml", ROOT)
+    assert resolved.settings.generation_pipeline is None
+    assert "generation_pipeline" not in resolved.settings.model_dump(mode="json")
+
+
+# --- registry-driven binding of enabled generators ----------------------------------------
+
+
+def test_each_enabled_generator_is_bound_to_its_own_listener_and_identity() -> None:
+    raw = profile("dev.yaml")
+    enable(raw, "flux2-klein")
+    enable(raw, "qwen-image-2.1")
+    settings = RuntimeSettings.model_validate(raw)
+    assert [c.identity["model"] for c in settings.enabled_generation_clients()] == [
+        FLUX2_MODEL_ID,
+        QWEN21_MODEL_ID,
+    ]
+    # A wrong identity on the second generator is refused although the first is correct.
+    generator_client(raw, "qwen-image-2.1")["identity"]["model"] = "wrong"
+    with pytest.raises(ValueError, match="identity differs"):
+        RuntimeSettings.model_validate(raw)
+    # A disabled generator is not bound, so the same edit is accepted while it is off.
+    generator_client(raw, "qwen-image-2.1")["request"]["mode"] = "disabled"
+    assert len(RuntimeSettings.model_validate(raw).enabled_generation_clients()) == 1
+
+
+def test_loopback_inventory_lists_every_enabled_generator_once() -> None:
+    from image_correction.config import _loopback_outbound_destinations
+
+    raw = profile("dev.yaml")
+    enable(raw, "flux2-klein")
+    enable(raw, "qwen-image-2.1")
+    settings = RuntimeSettings.model_validate(raw)
+    inventory = _loopback_outbound_destinations(settings)
+    for client in settings.enabled_generation_clients():
+        assert sum(item is client for item in inventory) == 1
+
+
+def test_enhancement_evidence_is_required_for_every_enabled_managed_generator(
+    tmp_path: Path,
+) -> None:
+    from test_vlm_selection_a2 import generation_root
+
+    root, raw = generation_root(tmp_path, ["prompt", "enhanced_prompt"])
+    raw["vlm"]["enhancement"]["mode"] = "vlm"
+    resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
+    # A second enabled managed generator on the same listener, without qualification
+    # evidence, is refused even though the first one lists enhanced_prompt.
+    second = copy.deepcopy(generator_client(raw))
+    second["request"].update(mode="qualification", evidence_path=None, evidence_sha256=None)
+    raw["generation_pipeline"]["generators"]["qwen-second"] = {
+        "kind": "openai_images",
+        "host_scope": "any",
+        "client": second,
+    }
+    settings = RuntimeSettings.model_validate(raw)
+    assert len(settings.enabled_generation_clients()) == 2
+    with pytest.raises(ConfigurationError, match="enhanced_prompt"):
+        resolve_runtime_settings(settings, root)
+    # Disabling the second generator again removes the requirement.
+    second["request"]["mode"] = "disabled"
+    resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)

@@ -34,6 +34,10 @@ or external ``generation`` client; only dev, linux-h200, r1-c06 and r1-private c
 only those four pins change (attribution: tasks/R3_GEN_WIRE_TASK.md).
 GEN-WIRE a2 (decision 229) adds the required ``max_total_pixels`` key to those same blocks;
 the four pins change again and nothing else does (attribution: tasks/R3_GEN_WIRE_TASK.md, a2).
+R3-GEN-CONFIG replaces the root ``generation`` block with ``generation_pipeline`` (generator
+registry, default generator, product ``n``) in dev and linux-h200 only: those two pins change
+and the other seven are unchanged because the field is omitted from dumps while absent
+(attribution: tasks/R3_GEN_CONFIG_TASK.md).
 """
 
 from __future__ import annotations
@@ -50,8 +54,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "1fec157d1a10fe8baef876d74001aea194473732a38c184313b6706a763c00c0",
-    "configs/linux-h200.yaml": "2146b41b29e7541c5093aaf881c20b9fccc6ee5b4d2c95a81c6ade5d9deb151e",
+    "configs/dev.yaml": "53b76cd16a00ee55c4f8b23d98f529ad96bad4dc5bc77dfcdaae5c7815ad36eb",
+    "configs/linux-h200.yaml": "13129d022b2417bf55976f50784fc764b938e366223c0372969eb3d670f0599b",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),

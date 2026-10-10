@@ -51,6 +51,7 @@ from image_correction.managed_service_server import (
     generation_listener_digest,
     global_edit_listener_projection,
 )
+from tests.config_factories import generator_client
 
 
 def test_compatible_concurrent_qwen_edits_form_one_batch_of_two() -> None:
@@ -370,7 +371,8 @@ def test_no_listener_generation_identity_check(flux):
     values["editor"]["services"] = {}
     values["editor"]["openai_images_routes"] = {}
     values["correction"] = None
-    values["generation"]["request"]["mode"] = "qualification"
+    client = generator_client(values, "flux2-klein" if flux else "qwen-image-2.1")
+    client["request"]["mode"] = "qualification"
     if flux:
         from image_correction.config import FLUX2_KLEIN_REVISION
         from image_correction.flux2_editor import (
@@ -379,15 +381,15 @@ def test_no_listener_generation_identity_check(flux):
             FLUX2_RUNTIME_REVISION,
         )
 
-        values["generation"]["request"] = policy().model_dump()
-        values["generation"]["identity"] = {
+        client["request"] = policy().model_dump()
+        client["identity"] = {
             "model": FLUX2_MODEL_ID,
             "provider_id": FLUX2_PROVIDER_ID,
             "model_revision": FLUX2_KLEIN_REVISION,
             "runtime_revision": FLUX2_RUNTIME_REVISION,
         }
     RuntimeSettings.model_validate(values)
-    values["generation"]["identity"]["model"] = "unbound-model"
+    client["identity"]["model"] = "unbound-model"
     with pytest.raises(ValueError, match="selected policy"):
         RuntimeSettings.model_validate(values)
 

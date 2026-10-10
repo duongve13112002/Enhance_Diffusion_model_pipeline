@@ -776,7 +776,7 @@ def test_managed_flux_generation_configuration_binding_and_unsupported_variant()
     values = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
     local = values["editor"]["local_services"]["flux2-klein"]
     local["images_generations"]["mode"] = "qualification"
-    generation = values["generation"]
+    generation = values["generation_pipeline"]["generators"]["flux2-klein"]["client"]
     from image_correction.config import FLUX2_KLEIN_REVISION
     from image_correction.flux2_editor import (
         FLUX2_MODEL_ID,
@@ -796,7 +796,8 @@ def test_managed_flux_generation_configuration_binding_and_unsupported_variant()
         },
     )
     result = RuntimeSettings.model_validate(values)
-    assert isinstance(result.generation.request, FluxGenerationSettings)
+    (enabled,) = result.enabled_generation_clients()
+    assert isinstance(enabled.request, FluxGenerationSettings)
     generation["identity"]["model"] = "other"
     with pytest.raises(ValidationError, match="identity differs"):
         RuntimeSettings.model_validate(values)

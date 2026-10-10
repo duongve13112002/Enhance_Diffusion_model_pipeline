@@ -327,6 +327,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "gemini_editor.py",
     "gemini_reference_smoke.py",
     "gemini_smoke.py",
+    "generation_registry.py",
     "knowledge_api.py",
     "knowledge_auto_bundles.py",
     "knowledge_contracts.py",

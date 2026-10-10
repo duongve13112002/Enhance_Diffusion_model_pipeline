@@ -252,3 +252,38 @@ def managed_segmentation_settings() -> SegmentationSettings:
             server_header_enabled=False,
         ),
     )
+
+
+def generation_pipeline_payload(
+    client: dict[str, object] | None,
+    *,
+    generator_id: str = "qwen-image-2.1",
+    default: int = 2,
+    maximum: int = 4,
+    enabled: bool = False,
+    host_class: str = "local",
+    host_scope: str = "any",
+) -> dict[str, object]:
+    """A raw ``generation_pipeline`` block holding one registered generator."""
+
+    return {
+        "enabled": enabled,
+        "host_class": host_class,
+        "default_generator": generator_id,
+        "n": {"default": default, "max": maximum},
+        "generators": {
+            generator_id: {"kind": "openai_images", "host_scope": host_scope, "client": client}
+        },
+    }
+
+
+def generator_client(
+    raw: dict[str, object], generator_id: str = "qwen-image-2.1"
+) -> dict[str, object]:
+    """The raw client block of one generator in a loaded profile mapping."""
+
+    pipeline = raw["generation_pipeline"]
+    assert isinstance(pipeline, dict)
+    client = pipeline["generators"][generator_id]["client"]
+    assert isinstance(client, dict)
+    return client
