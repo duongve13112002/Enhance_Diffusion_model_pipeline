@@ -109,7 +109,7 @@ Add new full entries here (newest first).
 - **Symptom:** a Gemini review (`review-qcs-a3-g`) exited at once with `agy.exe: unexpected argument "triage"` because its prompt quoted section names in double quotes. In the same session the PM appended sections to tracked task files with `[IO.File]::WriteAllText`, which the digest forbids. Earlier the PM ran `codex-companion.mjs task --help`, which started a real Codex turn with `--help` as the prompt.
 - **Root cause:** all three rules were in the digest or memory, but nothing checked them at the point of use.
 - **Prevention:**
-  - Launch Gemini only through `.tmp/pm-scripts/gemini-launch.ps1`, which refuses a prompt containing double quotes or more than one line, or an existing result for the job id.
+  - Launch Gemini only through `tools/agent-workflow/gemini-launch.ps1`, which refuses a prompt containing double quotes or more than one line, or an existing result for the job id.
   - Patch tracked files only with the Edit tool (read the tail, then anchor on the last line); never `WriteAllText` for tracked files.
   - Never probe a wrapper CLI with `--help` unless its help path is documented; read its source instead.
 - **Evidence:** `.tmp/agy-work/_results/review-qcs-a3-g.stderr.txt` (removed after the rerun); session log 2026-10-08 01:00-02:10.
@@ -120,7 +120,7 @@ Add new full entries here (newest first).
 - **Symptom:** while the user was away, three Codex jobs finished and stayed unprocessed, and a Codex review sat in `running / finalizing` for an hour after its turn was interrupted; the user noticed the idle slots, the PM did not. In the same day a Gemini review returned an empty `response` with `status: SUCCESS`, and the agent count briefly exceeded the cap.
 - **Root cause:** one-shot waiters, one per job, that the PM had to re-arm by hand after every completion (forgotten once); waiters that only matched terminal states, so an interrupted job that never reaches a terminal state was invisible; `codex-companion cancel` hangs and its interrupt leaves the job non-terminal; Gemini success was read from `status` without checking `response` and `denied_actions` (the prompt had invited it to run the project `.venv`, so it read outside its workspace and the headless deny emptied the answer).
 - **Prevention:**
-  - One supervisor (`.tmp/pm-scripts/pm-supervisor.ps1`) watches every job in the registry `.tmp/pm-state/agents.json`. It bounds each status call, flags `stalled` (log idle 30 min), `overtime`, `empty_response` and denied actions, and always ends with a heartbeat. Register a job the moment it launches and remove it only after its result is processed.
+  - One supervisor (`tools/agent-workflow/pm-supervisor.ps1`) watches every job in the registry `.tmp/pm-state/agents.json`. It bounds each status call, flags `stalled` (log idle 30 min), `overtime`, `empty_response` and denied actions, and always ends with a heartbeat. Register a job the moment it launches and remove it only after its result is processed.
   - A recurring session heartbeat (CronCreate, every 20 min) re-arms the supervisor and fills free slots from `.tmp/pm-state/queue.md`. Keep the queue stocked with ready prompts so a freed slot is refilled at once.
   - Never chain anything after `codex-companion cancel`; run it bounded and alone, then treat the job as dead.
   - Gemini review prompts say "read only inside your workspace, run no commands"; a result counts only if `response` is non-empty.

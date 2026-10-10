@@ -26,7 +26,7 @@ Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section
 ## Claude Code CLI workers (decision 232, 2026-10-10; how every Claude task runs)
 
 The user's words: "giờ dùng hoàn toàn claude code CIL nha"; "bạn sẽ tương tác trực tiếp giống tui"; "set theo độ khó của task nha linh hoạt giữa các mức effort ko fix cứng"; "tiết kiệm token và có thể sử dụng lại chúng trong khoảng 1 hour".
-- **Mechanism:** every Claude implementer, reviewer, scout or checker is a persistent Claude Code CLI conversation (`claude -p`, `--session-id` then `--resume`), started and continued only through `.tmp/pm-scripts/cli_worker.py` (`start`, `send`, `status`, `retire`; registry `.tmp/pm-state/cli-workers.json`; logs and results `.tmp/cli-jobs/<worker>/`), run in the background. The PM talks to a worker turn by turn as the user talks to the PM. The Agent tool is no longer used for Claude workers.
+- **Mechanism:** every Claude implementer, reviewer, scout or checker is a persistent Claude Code CLI conversation (`claude -p`, `--session-id` then `--resume`), started and continued only through `tools/agent-workflow/cli_worker.py` (`start`, `send`, `status`, `retire`; registry `.tmp/pm-state/cli-workers.json`; logs and results `.tmp/cli-jobs/<worker>/`), run in the background. The PM talks to a worker turn by turn as the user talks to the PM. The Agent tool is no longer used for Claude workers.
 - **Locked by the launcher:** a tool allowlist without Agent, Task or Workflow (no subagents); no MCP servers; deny rules for `.secrets` and for git commit or push; the host's `ANTHROPIC_*` variables removed; the CLI's own login. Never `--dangerously-skip-permissions` or `bypassPermissions`.
 - **Effort by difficulty, chosen per task and changeable per turn:**
 
@@ -67,6 +67,12 @@ The user's words: "giờ dùng hoàn toàn claude code CIL nha"; "bạn sẽ tư
     - Otherwise ask it for a short handoff summary, save the summary in the workspace, and start a new conversation from it.
 - **PM stays active within the hour:** the supervisor is always armed with `-MaxMinutes 50` or less, so the PM's own cache never lapses while long jobs run.
 - **Tools:** workers have the normal subagent tool set: file, shell, web, Monitor, NotebookEdit, ToolSearch, Skill, ReportFindings and the read-only research connectors (Context7, Hugging Face search and details, Claude Docs read). Orchestration, scheduling, cross-session, publishing and worktree tools are withheld, as are Google Drive and connector writes. The full set costs about 44K context tokens per session, cached; it was about 17K with only Read/Grep/Glob.
+
+## Workflow tools and guard hooks (decision 249, 2026-10-10)
+
+- The PM tooling is tracked in `tools/agent-workflow/` (worker launcher, process-guard and context-nudge hooks, context audit, supervisor, Gemini helpers, test-slot limiter, metrics). Usage, flags, rollback, the evaluation method and limits are in [tools/agent-workflow/README.md](../tools/agent-workflow/README.md); the how-to for CLI subagents, prompt-cache and usage checks and Gemini jobs is [tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md). Do not restate them here.
+- Workers started through `cli_worker.py start` get the hooks by default (`--process-guard on`, `--ctx-nudge 120000,150000`, `--loop-warning 5`); pass the `off` values only with a recorded reason. A guard is a safety net, not a sandbox.
+- Compare workflow changes with `workflow_metrics.py` (baseline: the last 10 completed workers before the guard); `--mcp minimal` is opt-in per worker and costs the allowlisted research connectors.
 
 ## Sonnet-first mode (decision 213, 2026-10-09; current default)
 
