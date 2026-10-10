@@ -143,6 +143,10 @@ class HybridStages(ScriptedStages):
     def plan_calls(self, generator_id: str, n: int, seed: int | None) -> tuple[GenerationCall, ...]:
         return self.production.plan_calls(generator_id, n, seed)
 
+    async def remaining_cloud_calls(self, generator_id: str) -> int | None:
+        self.calls.setdefault("remaining", []).append(generator_id)
+        return await self.production.remaining_cloud_calls(generator_id)
+
     def retrieve(self, context: StageContext, plan: PlanOutcome, **kwargs: Any) -> Any:
         self._log("retrieve", context)
         return self.production.retrieve(context, plan, **{**kwargs, "now": NOW, "horizon": NOW})
@@ -155,6 +159,7 @@ class HybridStages(ScriptedStages):
         images: Mapping[str, bytes],
     ) -> PromptOutcome:
         self._log("prepare_prompt", context)
+        await self._behave(self.on_prepare, context)
         return await self.production.prepare_prompt(context, plan, references, images)
 
     async def generate_call(
@@ -180,10 +185,13 @@ class Harness:
         *,
         refs: Any = None,
         transport: FakeInteractions | None = None,
+        deadlines: Any = None,
         **changes: Any,
     ) -> None:
         self.entry = gemini_settings(**changes)
         base = pipeline_settings(retrieval=retrieval_settings())
+        if deadlines is not None:
+            base = base.model_copy(update={"deadlines": deadlines})
         generators = {**base.generators, GEMINI: self.entry}
         self.settings = base.model_copy(update={"generators": generators})
         keyword_set = _keyword_set(PAIR)
@@ -217,6 +225,9 @@ class Harness:
     def _no_local_client(self, generator_id: str) -> GeneratorClients:
         self.local_clients.append(generator_id)
         raise AssertionError("a local generator client must never be built for a Gemini job")
+
+    def open_service(self, tmp_path: Path, **kwargs: Any) -> Any:
+        return dated(tmp_path, self.settings, self.stages, **kwargs)[0]
 
     async def run(self, tmp_path: Path, **fields: Any) -> Any:
         fields.setdefault("generator_id", GEMINI)
@@ -339,7 +350,7 @@ async def test_rr01_forbidden_default_sends_text_only_and_caps_the_job(
     assert job.record["generator_route"] == "cloud"
     assert sent_images(harness.transport.calls[0]) == 0
     assert harness.local_clients == []
-    assert harness.stages.chunks[0].cloud is not None
+    assert job.record["cloud_generation"][0]["cloud_references"]["sent"] == []
 
 
 @pytest.mark.asyncio
@@ -379,8 +390,8 @@ async def test_rr_rights_checked_sends_the_granted_references_with_their_lineage
     assert job.state is State.COMPLETED, job.record
     assert job.record["caps"] == []
     assert sent_images(harness.transport.calls[0]) == 3
-    lineage = harness.stages.chunks[0].cloud["cloud_references"]  # type: ignore[index]
-    assert lineage and "cat-1" in repr(lineage)
+    lineage = job.record["cloud_generation"][0]["cloud_references"]
+    assert len(lineage["sent"]) == 3 and "cat-1" in repr(lineage)
     assert len(harness.stages.calls["generate_args"][0][2]) == 3
 
 
@@ -532,20 +543,66 @@ async def test_provider_failures_end_the_job_with_the_precise_cause_and_stay_cha
 
 
 @pytest.mark.asyncio
-async def test_bq02_an_exhausted_total_budget_fails_without_a_provider_call_or_fallback(
+async def test_bq02_an_exhausted_total_budget_is_refused_at_admission_without_a_job_or_fallback(
     harness_for: Any, tmp_path: Path
 ) -> None:
     harness = harness_for(refs={}, max_calls_per_job=1, max_calls_total=1)
     first = await harness.run(tmp_path)
     assert first.state is State.COMPLETED, first.record
-    second = await harness.run(tmp_path, key="key-2")
-    assert second.state is State.FAILED and second.reason_code == "cloud_budget_exhausted"
+    service = harness.open_service(tmp_path)
+    with pytest.raises(GenerationPipelineError) as refused:
+        await service.submit(
+            actor_id=ACTOR,
+            idempotency_key="key-2",
+            submission=GenerationSubmission(PAIR, generator_id=GEMINI, n=1, allow_cloud=True),
+        )
+    await service.aclose()
+    assert (refused.value.code, refused.value.status) == ("cloud_budget_exhausted", 400)
     assert len(harness.transport.calls) == 1 and await harness.used() == 1
     assert harness.local_clients == []
 
 
 @pytest.mark.asyncio
-async def test_fp03_a_failed_candidate_discards_the_whole_request(
+async def test_the_admission_budget_read_is_advisory_and_the_reservation_stays_authoritative(
+    harness_for: Any, tmp_path: Path
+) -> None:
+    # Race: the read said "enough" (another job took the slots after it). The atomic
+    # reservation inside the generator still refuses, before any call is sent.
+    harness = harness_for(refs={}, max_calls_per_job=1, max_calls_total=1)
+    first = await harness.run(tmp_path)
+    assert first.state is State.COMPLETED, first.record
+
+    async def stale_read(_generator_id: str) -> int:
+        return 1
+
+    harness.stages.remaining_cloud_calls = stale_read  # type: ignore[method-assign]
+    second = await harness.run(tmp_path, key="key-2")
+    assert second.state is State.FAILED and second.reason_code == "cloud_budget_exhausted"
+    assert len(harness.transport.calls) == 1 and await harness.used() == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_budget_defers_to_the_reservation_and_a_local_job_never_asks(
+    harness_for: Any, tmp_path: Path
+) -> None:
+    harness = harness_for(refs={})
+
+    async def broken(_generator_id: str) -> int:
+        raise OSError("ledger unreadable")
+
+    harness.stages.remaining_cloud_calls = broken  # type: ignore[method-assign]
+    job = await harness.run(tmp_path)
+    assert job.state is State.COMPLETED, job.record
+    settings = pipeline_settings()
+    stages = ScriptedStages(settings)
+    service, _, _ = dated(tmp_path / "local", settings, stages)
+    await finished(service, n=1)
+    await service.aclose()
+    assert "remaining" not in stages.calls
+
+
+@pytest.mark.asyncio
+async def test_fp03_a_failed_candidate_keeps_the_paid_ones_and_caps_the_job(
     harness_for: Any, tmp_path: Path
 ) -> None:
     script: list[object] = [interaction(), interaction(images=())]
@@ -553,10 +610,18 @@ async def test_fp03_a_failed_candidate_discards_the_whole_request(
         refs={}, transport=FakeInteractions(script=script), max_concurrent_requests=1
     )
     job = await harness.run(tmp_path, n=2)
-    # All-or-nothing: the successful candidate is not accepted on its own, both slots stay spent.
-    assert job.state is State.FAILED and job.reason_code == "gemini_image_missing"
-    assert harness.stages.chunks == []
-    assert await harness.used() == 2
+    # The pipeline's partial-candidate rule (as for a local generator): the paid candidate is
+    # kept, still verified later, and the job is capped; it can never pass automatically.
+    assert job.state is State.COMPLETED_UNVERIFIED, job.record
+    assert "n_incomplete" in job.record["caps"] and job.record["automatic_passes"] == []
+    generation = job.record["generation"]
+    assert generation["produced"] == 1 and generation["failed_seeds"] == [1]
+    assert generation["last_failure"] == "gemini_image_missing"
+    assert generation["seed_kind"] == "slot_index"
+    entry = job.record["cloud_generation"][0]
+    assert entry["outcome"] == "partial" and entry["failure"] == "gemini_image_missing"
+    assert entry["images_completed"] == 1 and entry["reserved_calls"] == 2
+    assert await harness.used() == 2  # Both slots stay spent.
 
 
 @pytest.mark.asyncio
@@ -590,7 +655,6 @@ async def test_ib01_a_candidate_with_another_identity_fails_the_job(
             seeds=chunk.seeds,
             sha256s=chunk.sha256s,
             identity={"provider_id": "openai", "model": "flux2-klein"},
-            cloud=chunk.cloud,
         )
 
     harness.production.generate_call = spoofed  # type: ignore[method-assign]
@@ -612,7 +676,6 @@ async def test_ib04_a_candidate_whose_digest_differs_from_its_bytes_fails_the_jo
             seeds=chunk.seeds,
             sha256s=(hashlib.sha256(b"other").hexdigest(),) * len(chunk.images),
             identity=chunk.identity,
-            cloud=chunk.cloud,
         )
 
     harness.production.generate_call = tampered  # type: ignore[method-assign]

@@ -62,6 +62,7 @@ from image_correction.gemini_generator import (
     MAX_PROMPT_CHARACTERS,
     GeminiGenerator,
     GeminiGeneratorError,
+    GeminiProgress,
     GeminiReference,
 )
 from image_correction.generation_registry import (
@@ -1068,6 +1069,85 @@ async def test_one_failed_candidate_fails_the_request_without_a_partial_result(
     assert failed.value.reason == "gemini_provider_unavailable" and failed.value.status == "failed"
     assert DUMMY_KEY not in str(failed.value) and failed.value.__cause__ is None
     assert await ledger.used(GeminiCallRole.GENERATION) == 2
+
+
+async def test_allow_partial_delivers_the_finished_slots_with_the_failure(
+    ledger_path: Path,
+) -> None:
+    broken = genai_errors.APIError(500, {"status": "INTERNAL", "message": DUMMY_KEY})
+    transport = FakeInteractions(script=[interaction(), broken, interaction()])
+    generator, _, _, ledger = build(
+        transport, ledger_path=ledger_path, max_concurrent_requests=1, max_calls_per_job=3
+    )
+    progress = GeminiProgress()
+    result = await generator.generate(
+        "three cats", job_id="job-p2", n=3, progress=progress, allow_partial=True
+    )
+    cloud = result["cloud"]
+    assert cloud["failure"] == "gemini_provider_unavailable" and cloud["slots"] == (0,)
+    assert len(result["images"]) == 1 == len(result["image_sha256s"])
+    assert len(cloud["provider_response_ids"]) == 1
+    # Slot 2 never started (fail-fast), and all three slots stay counted.
+    assert len(transport.calls) == 2 and await ledger.used(GeminiCallRole.GENERATION) == 3
+    assert progress.reserved_calls == 3 and progress.dispatched_calls == 2
+    assert sorted(progress.completed) == [0] and progress.lineage is not None
+
+
+async def test_allow_partial_still_raises_when_no_slot_finished(ledger_path: Path) -> None:
+    broken = genai_errors.APIError(500, {"status": "INTERNAL", "message": DUMMY_KEY})
+    transport = FakeInteractions(script=[broken, interaction()])
+    generator, _, _, ledger = build(
+        transport, ledger_path=ledger_path, max_concurrent_requests=1, max_calls_per_job=2
+    )
+    progress = GeminiProgress()
+    with pytest.raises(GeminiGeneratorError) as failed:
+        await generator.generate(
+            "two cats", job_id="job-p3", n=2, progress=progress, allow_partial=True
+        )
+    assert failed.value.reason == "gemini_provider_unavailable"
+    assert progress.completed == {} and progress.dispatched_calls == 1
+    assert await ledger.used(GeminiCallRole.GENERATION) == 2
+
+
+async def test_progress_is_filled_before_the_call_returns_and_survives_a_cancel(
+    ledger_path: Path,
+) -> None:
+    transport = FakeInteractions(script=[interaction(), interaction()], delay=0.0)
+    generator, _, _, _ = build(
+        transport, ledger_path=ledger_path, max_concurrent_requests=1, max_calls_per_job=2
+    )
+    gate = asyncio.Event()
+    original = transport.create
+
+    async def hang_second(**kwargs: Any) -> object:
+        if transport.calls:
+            transport.calls.append(kwargs)
+            gate.set()
+            await asyncio.sleep(60)
+        return await original(**kwargs)
+
+    transport.create = hang_second  # type: ignore[method-assign]
+    progress = GeminiProgress()
+    task = asyncio.create_task(
+        generator.generate("two cats", job_id="job-p4", n=2, progress=progress, allow_partial=True)
+    )
+    await asyncio.wait_for(gate.wait(), timeout=5.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert progress.reserved_calls == 2 and progress.dispatched_calls == 2
+    assert sorted(progress.completed) == [0] and progress.lineage is not None
+
+
+async def test_remaining_calls_is_the_unspent_total_budget(ledger_path: Path) -> None:
+    generator, _, _, _ = build(ledger_path=ledger_path, max_calls_per_job=2, max_calls_total=3)
+    assert await generator.remaining_calls() == 3
+    await generator.generate("two cats", job_id="job-r5", n=2)
+    assert await generator.remaining_calls() == 1
+    with pytest.raises(GeminiGeneratorError) as refused:
+        await generator.generate("two more", job_id="job-r6", n=2)
+    assert refused.value.reason == "cloud_budget_exhausted"
+    assert await generator.remaining_calls() == 1
 
 
 async def test_rate_limit_retry_is_bounded_and_one_logical_call(ledger_path: Path) -> None:

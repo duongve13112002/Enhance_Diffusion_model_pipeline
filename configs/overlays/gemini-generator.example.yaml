@@ -17,8 +17,9 @@
 # true. The rights are judged again before every provider attempt (each queued call and each
 # retry) and must outlast request_timeout_seconds; a reference whose rights ended stops the
 # request. Each sent or withheld reference is hashed in the delivery lineage, also when the
-# request fails. Retrieval itself must also run for the cloud destination before such a
-# reference can exist.
+# request fails. Retrieval runs on the local route (a reference is only a candidate there);
+# the grant tuple (policy, version, payload hash) is checked again when the references are
+# staged for the call, and one missing or mismatching grant withholds all of them.
 #
 # Budget: max_calls_per_job caps one request and max_calls_total is a durable ceiling for the
 # life of the ledger file. There is no per-day window (the ledger stores no timestamps). All

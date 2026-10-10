@@ -41,7 +41,7 @@ Committed profiles keep `generation_pipeline.enabled: false` (R-233).
 
 ### Partial-n semantics (reported, per the brief)
 
-Gemini is all-or-nothing: `generate()` reserves all n slots atomically and one failed image fails the request (FP-03, `test_fp03_a_failed_candidate_discards_the_whole_request`). The pipeline's partial-candidate semantics (`n_incomplete`, keep what was produced) do not apply because a Gemini job is one `GenerationCall(0, n)`; a failure yields zero candidates and `FAILED` with the precise reason. Reserved calls that reached the provider stay counted.
+Superseded by attempt 2 (F2, below): the pipeline now keeps the paid candidates of a partly failed request and caps the job `n_incomplete`. Attempt 1 text: Gemini is all-or-nothing: `generate()` reserves all n slots atomically and one failed image fails the request (FP-03, `test_fp03_a_failed_candidate_discards_the_whole_request`). The pipeline's partial-candidate semantics (`n_incomplete`, keep what was produced) do not apply because a Gemini job is one `GenerationCall(0, n)`; a failure yields zero candidates and `FAILED` with the precise reason. Reserved calls that reached the provider stay counted.
 
 ### Research evidence
 
@@ -98,7 +98,7 @@ New pipeline tests are in `tests/unit/test_generation_pipeline_gemini.py` (`gp-`
 | IB-03 | gp `test_the_cloud_evidence_binds_provider_model_and_generator_kind` | |
 | IB-04 | gp `test_ib04_...` | |
 | FP-01, FP-02, FP-04 | gp `test_provider_failures_end_the_job_...` (blocked, image_missing, data_invalid, rate_limited, timeout) | failure stays charged, no local client |
-| FP-03 | gp `test_fp03_...` | all-or-nothing |
+| FP-03 | gp `test_fp03_a_failed_candidate_keeps_the_paid_ones_and_caps_the_job` | attempt 2: partial candidates kept, capped |
 | FP-05..FP-07 | gg | |
 | CL-01, CL-02 | gp `test_cl01_...`, `test_cl02_...`, `test_a_gemini_job_holds_no_local_heavy_slot_...`, `test_a_local_job_holds_a_heavy_slot_...` | |
 | CL-03..CL-05 | gp `test_bq04_...` (fail-closed re-run only) | resume out of scope (decision 246) |
@@ -135,11 +135,11 @@ Mutants (copied allowlisted tree, each against `test_generation_pipeline_gemini.
 
 ### Residuals (fail closed unless stated)
 
-- No total-budget pre-check at admission: `generate()` checks before spending, so an exhausted budget fails the job (`cloud_budget_exhausted`), not the submit.
-- A stage overrun cancels the in-flight call, which stays charged; its record appears only in the exception note, not in `cloud_generation`.
+- Closed in attempt 2: a read-only admission pre-check now refuses with `cloud_budget_exhausted` (400); the atomic reservation stays authoritative for the race.
+- Closed in attempt 2 (F1): the call record is a live entry in the job record, registered before the call and updated on every exit, so an overrun, a cancel, the deadline or a shutdown keeps it in `cloud_generation`.
 - In `rights_checked` mode the knowledge request is still `destination="local"`; rights are enforced by `partition_references` and the all-or-nothing check.
 - No resume continuation (GEN-RESUME, decision 246); a re-run is refused.
-- Gemini returns no seeds; seeds in the record are synthetic.
+- Gemini returns no seeds; the numbers in the record are slot indexes, labelled `seed_kind: slot_index` (attempt 2, F4).
 
 ### `not_run`
 
@@ -148,9 +148,108 @@ Mutants (copied allowlisted tree, each against `test_generation_pipeline_gemini.
 - Full suite: not run in the worktree (CI is canonical).
 - Pre-mortem rows CL-06, NQ-01..NQ-05, RR-08 and the pipeline-level forms of UN-01, UN-03: not pinned with a new pipeline test; the code paths they target are unchanged here (generator-level tests or cancellation/queue code untouched).
 
-## Handoff
+## Handoff (attempt 1, superseded by attempt 2 below)
 
 - **Current status:** implemented and self-reviewed; changes unstaged in `r3-gen-gemwire`; lint, types, new tests and 10 mutants clean; 3 unrelated baseline failures in the delta run.
 - **What was already done:** the full list in "Important changes" and the tables above; scratch (`.tmp/gemwire`, `.tmp/mutants`, `.tmp/mypy-gemwire`, `.tmp/base-head`, `.tmp/runpt.sh`) removed, only `.tmp/mutants-report.txt` kept.
 - **What the next agent must do:** review all dimensions in one pass (the Research evidence and Configuration audit tables first); stage and commit (PM); decide the residuals above; GEN-RESUME later.
 - **What must not be repeated:** do not call `stages.limits` at admission (it breaks the job-deadline timing test); do not widen evidence scopes; do not edit `test_evidence_hash_scopes.py`; do not add a fallback between Gemini and local generators.
+
+## Attempt 2 (PM-deduplicated review list: F1 blocking, F2-F6, Gemini P3)
+
+### Rulings applied
+
+| Item | Ruling | Result |
+|---|---|---|
+| F1 (P2) | Every call that may have reached the provider leaves a durable `cloud_generation` record on every terminal | A live entry dict is registered through `StageContext.cloud_record` before `generate` is awaited; the job record holds it by reference and the next transition or the terminal write persists it. `GeminiProgress` (lineage, reserved, dispatched, finished slots) is filled by the generator before the reservation, per dispatch and per finished slot, so a cancelled call still reports. `GeneratorCallError.record` and `GeneratedChunk.cloud` are removed (one path) |
+| F2 | Keep k valid paid candidates, cap `n_incomplete`, also after an overrun with k<n | `generate(allow_partial=True)` returns the finished slots plus `failure`; a partial `GeneratedChunk` (`failure` set) is validated (1..n images, one length, strictly increasing seeds inside the call range) and its missing seeds go to `failed_seeds`. An overrun or the job deadline salvages the finished slots of the cut-off call (`StageContext.salvage`); a caller cancel or shutdown does not turn them into candidates. The generator default stays all-or-nothing |
+| F3 | Pixel bound before any upload, precise cause | `_stage_cloud_references` reads each reference header with `max_image_pixels=binding.reference_max_pixels` and raises `gemini_reference_pixels_exceeded` before a call is reserved |
+| F4 | Label the placeholder seeds | job `generation.seed_kind` and entry `seed_kind` are `slot_index` on the cloud route |
+| F5 | Docs | overlay comment rewritten (retrieval is local; grant tuple checked at staging); residual wording fixed |
+| F6 | R1, R2 tests | see Tests |
+| Gemini P3 | Read-only admission pre-check | `_check_cloud_budget` (gemini only, separate stage method `remaining_cloud_calls`, never `limits`) refuses `cloud_budget_exhausted` (400) when remaining < n; an unreadable budget defers to the reservation; the atomic reservation stays authoritative (race test) |
+
+### Configuration audit (rows added or changed)
+
+| Value | Configuration path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Reference pixel bound of a hosted call | derived: `_binding.reference_max_pixels = generator.max_output_pixels` (`...gemini.max_output_pixels`, 1..16_777_216) | `read_encoded_image_header(max_image_pixels=...)` before any upload | overlay (existing field) | `test_f3_an_oversized_reference_is_refused_before_any_call_is_paid` (`max_output_pixels=12` refuses 16 px, 0 calls, 0 charged), `test_f3_a_reference_at_the_bound_is_sent` | artifact-bound (derived from the configured generator) |
+| Partial-delivery switch | none: `allow_partial=True` is passed by the pipeline only; the generator default stays `False` | keyword argument | n/a (code contract, not a deployment choice) | `test_allow_partial_delivers_the_finished_slots_with_the_failure`, `test_allow_partial_still_raises_when_no_slot_finished`, `test_one_failed_candidate_fails_the_request_without_a_partial_result` | protocol-bound |
+| Admission budget read | `...gemini.max_calls_total` (existing) | advisory read, no new setting | overlay | `test_bq02_...`, `test_the_precheck_refuses_only_when_the_remaining_budget_is_below_n`, `test_the_admission_budget_read_is_advisory_...`, `test_an_unreadable_budget_defers_...` | configurable (existing) |
+| `seed_kind` value `slot_index` | none | fixed evidence label | n/a | `test_fp03_...`, F1 tests | protocol-bound |
+| Entry outcomes `dispatching`, `interrupted`, `failed`, `partial`, `completed` | none | fixed evidence vocabulary | n/a | F1 tests (`interrupted`), `test_fp03_...` (`partial`), `test_provider_failures_...` | protocol-bound |
+
+No other value changed. No profile changed (an overlay comment only), so the three profile suites were not rerun.
+
+### Pre-mortem rows touched
+
+| Row | Test |
+|---|---|
+| FP-03 (rewritten) | `test_fp03_a_failed_candidate_keeps_the_paid_ones_and_caps_the_job` |
+| CL-06 (cancel, shutdown, overrun, deadline exits; was not pinned for Gemini) | `test_f1_*` (each exit in both reference modes) |
+| BQ-02 | `test_bq02_an_exhausted_total_budget_is_refused_at_admission_...` plus the race test |
+| RR-02..RR-04 | `test_f6_r2_...` (policy, version and payload mismatch withhold all references) |
+| RR-08 (staged but text-only) | `test_f6_r1_staged_references_are_never_sent_when_the_prompt_goes_text_only` |
+
+### Sibling sweep (bug classes)
+
+- **Evidence lost on an abnormal end (F1):** swept every exit of `_generate_hosted` (success, `GeminiGeneratorError`, cancel, any other exception through `finally`), the reservation failure before dispatch (entry `failed`, `reserved_calls=0`) and the persistence path (`_advance`, `_finalize_incident`, the cancel and shutdown terminals all copy `run.record`). Not covered, recorded as a residual: a hard process kill during a call.
+- **Partial results (F2):** swept the producers of partial output (fail-fast failure, overrun, deadline); cancel and shutdown intentionally drop the images (no result was asked for). Chunk validation covers range, order, duplicates, count and ragged lengths (`test_f2_a_partial_chunk_must_stay_inside_its_call_and_increase`).
+- **Unchecked bound before paid work (F3):** the reference pixel bound was the only limit the hosted route checked after generation; prompt length, reference count and bytes were already refused before the reservation. Residual: on the local route an oversized reference is still found after generation (`reference_items` `ValueError` becomes `internal_error`); that route costs GPU time, not provider calls, and is unchanged here.
+- **Mislabelled evidence (F4):** the only other numbers derived from slot position are `failed_seeds` and the candidate `seed`; both sit in the document that now carries `seed_kind`.
+
+### Tests
+
+| Test file | What |
+|---|---|
+| `test_generation_pipeline_gemini_evidence.py` (new) | F1 overrun, cancel, shutdown and deadline in both reference modes (k=0 and k=1 where the terminal keeps images); F2 keeps k with the caps and the zero-success failure; partial-chunk validation table; F3 both sides of the bound; F6 R1 and R2 (three tuple fields); pre-check refusal and the one-slot-left admission |
+| `test_generation_pipeline_gemini.py` | bq02 rewritten, advisory-read race test, unreadable-budget test, fp03 rewritten, rr01 and the rights_checked test read the job record |
+| `test_gemini_generator.py` | `allow_partial`, progress on a cancel, `remaining_calls` |
+
+### Checks
+
+| Check | Result |
+|---|---|
+| ruff check | `All checks passed!` |
+| ruff format --check | `254 files already formatted` |
+| mypy `src/image_correction` | `Success: no issues found in 251 source files` |
+| Delta tests | 1027 passed, 1 failed in 170 s (`test_generation_pipeline*`, `test_gemini_generator`, `test_json_depth`, `test_evidence_hash_scopes`, `test_generation_registry`, `test_generation_prompt_budget`); the 1 failure is the baseline inventory mismatch below |
+| Baseline failures (files not touched here) | `test_json_depth.py::test_closed_capability_inventory` (mismatch inside the untouched `images_edit_served_evidence.py`, argument `context=EDIT_EVIDENCE_PROJECTION_CONTEXT`); the three attempt-1 baseline failures: `test_r3_gen_8gb_profile::test_example_differs_from_dev_only_in_the_documented_fields`, the `test_wp12_service_profiles` external-qwen managed-gateway case, `test_image_generation` safetensors refusal |
+| Latent attempt-1 defect fixed on the way | `_remember_rights` parsed the stored bundle with an unbounded `model_validate_json`; it now uses `parse_stored_bundle` (the bounded parser), so the depth inventory sees no site from this task |
+
+### Mutants (copied allowlisted tree; focused tests: both Gemini pipeline files and `test_gemini_generator.py`; report `.tmp/mutants-report-2.txt`)
+
+11 of 11 killed (`-x`, 2 workers each).
+
+| Mutant | Killed by |
+|---|---|
+| A1 `allow_partial` accepted with no finished slot | `test_provider_failures_end_the_job_...`, `test_allow_partial_still_raises_when_no_slot_finished` |
+| A2 entry not registered before the await | `test_f1_a_stage_overrun_keeps_the_record_...[0-forbidden]` |
+| A3 overrun salvage skipped | `test_f1_a_stage_overrun_...[1-forbidden]` |
+| A4 deadline salvage skipped | `test_f1_the_job_deadline_...[1-forbidden]` |
+| A5 reference pixel bound unchecked | `test_f3_an_oversized_reference_...` |
+| A6 pre-check never refuses | `test_the_precheck_refuses_only_when_...` |
+| A7 `seed_kind` not labelled | `test_fp03_...` |
+| A8 (attempt-1 R1) `sent = staged` | `test_f6_r1_...` |
+| A9 (attempt-1 R2) grant tuple unchecked | `test_f6_r2_...` |
+| A10 partial chunk range/order unchecked | `test_f2_a_partial_chunk_must_stay_inside_its_call_and_increase` |
+| A11 interrupted images not salvaged | `test_f1_a_stage_overrun_...` |
+
+### `not_run`
+
+- Live Gemini calls, network, `.secrets`, GPU, Linux and CRLF platform runs, the full suite (CI is canonical).
+- `test_r3_gen_8gb_profile`, `test_auto_reference_off_golden`, `test_wp12_service_profiles`: no profile or example changed, so not rerun.
+- Replay of the attempt-1 mutants M1..M10: their targets are unchanged, superseded.
+
+### Residuals
+
+- A hard process kill mid-call keeps the ledger reservations (durable) but not the in-memory entry.
+- Local-route oversized references still end `internal_error` after generation (see sweep).
+- Entry outcome `interrupted` does not say which of cancel, overrun, deadline or shutdown ended the call; the job state, caps and reason carry that.
+
+## Handoff (attempt 2)
+
+- **Current status:** F1-F6 and the pre-check implemented and self-reviewed; changes unstaged in `r3-gen-gemwire`; lint, format, types and the delta tests clean apart from the listed baseline failures; mutant results above.
+- **What was already done:** the rulings, tests, audit rows and sweep above; the stale overlay comment and residual wording corrected; scratch removed except the cited mutant reports.
+- **What the next agent must do:** re-review the delta only (F1..F6 fixed, no regression in the changed lines; start with `tests/unit/test_generation_pipeline_gemini_evidence.py`); stage and commit (PM); decide the residuals.
+- **What must not be repeated:** do not call `stages.limits` at admission; do not rename `_one_call` or change the `client.aio.interactions.create(**self._interaction_arguments(blocks))` expression (the depth inventory pins them); parse stored bundles only with the bounded parser; do not make `allow_partial` the generator default; do not widen evidence scopes or edit `test_evidence_hash_scopes.py`; do not add a fallback between Gemini and local generators.

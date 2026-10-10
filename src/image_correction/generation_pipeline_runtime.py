@@ -31,6 +31,7 @@ Rules kept here:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from image_correction.auto_reference_audit import JudgeCallable
+from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.config import (
     GenerationPipelineSettings,
     RequirementPlannerSettings,
@@ -49,6 +51,7 @@ from image_correction.dino_identity_client import DinoIdentityClient, DinoIdenti
 from image_correction.gemini_generator import (
     GeminiGenerator,
     GeminiGeneratorError,
+    GeminiProgress,
     GeminiReference,
     gemini_generator_identity,
 )
@@ -108,7 +111,8 @@ from image_correction.image_generation import (
     GenerationSettings,
 )
 from image_correction.image_generation_client import AsyncImageGenerationClient
-from image_correction.knowledge_auto_bundles import AutoBundleRights, AutoReferenceBundle
+from image_correction.image_headers import read_encoded_image_header
+from image_correction.knowledge_auto_bundles import AutoBundleRights
 from image_correction.prompt_enhancement import PromptEnhancer, prompt_budget_refusal
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.reference_generation import ReferenceGenerationClient
@@ -415,8 +419,9 @@ class ProductionGenerationStages:
         rights: dict[str, AutoBundleRights] = {}
         if outcome.service_bundle_bytes is not None and outcome.bundle.references:
             try:
-                service = AutoReferenceBundle.model_validate_json(outcome.service_bundle_bytes)
-            except ValidationError:
+                # The same depth-bounded, duplicate-key-rejecting parser the stored bundle gets.
+                service = parse_stored_bundle(outcome.service_bundle_bytes)
+            except AutoReferenceClientError:
                 service = None
             if (
                 service is not None
@@ -471,6 +476,14 @@ class ProductionGenerationStages:
                     record.rights_payload_sha256,
                 ):
                     return False
+                # Before any upload or charge: the acceptance stage could not verify against a
+                # reference above the generator's pixel bound, so a call must not be paid for.
+                try:
+                    read_encoded_image_header(
+                        images[record.blob_id], max_image_pixels=binding.reference_max_pixels
+                    )
+                except ValueError:
+                    raise StageFailureError("gemini_reference_pixels_exceeded") from None
                 staged.append(
                     GeminiReference(
                         reference_id=record.record_id,
@@ -645,38 +658,99 @@ class ProductionGenerationStages:
             raise GeneratorCallError("gemini_references_unbound")
         sent = staged if references else ()
         identity = binding.identity
+        # The record exists before the request starts and is updated in place on every exit
+        # (also a cancellation, which carries no payload), so a charged call is never lost.
+        entry: dict[str, Any] = {
+            "generator_kind": "gemini",
+            "provider_id": identity["provider_id"],
+            "model": identity["model"],
+            "outcome": "dispatching",
+            "failure": None,
+            "request_status": None,
+            "requested_calls": call.n,
+            "reserved_calls": 0,
+            "dispatched_calls": 0,
+            "images_completed": 0,
+            "provider_response_ids": [],
+            "cloud_references": None,
+            "seed_kind": "slot_index",
+        }
+        if context.cloud_record is not None:
+            context.cloud_record(entry)
+        progress = GeminiProgress()
+        outcome = "interrupted"
         try:
             generator = await self._gemini_generator(binding.generator_id)
             delivery = await generator.generate(
-                prompt, job_id=context.job_id, n=call.n, references=sent
+                prompt,
+                job_id=context.job_id,
+                n=call.n,
+                references=sent,
+                progress=progress,
+                allow_partial=True,
             )
+            outcome = "completed"
         except GeminiGeneratorError as error:
-            raise GeneratorCallError(
-                error.reason,
-                {
-                    "generator_kind": "gemini",
-                    "provider_id": identity["provider_id"],
-                    "model": identity["model"],
-                    "request_status": error.status,
-                    **(error.record or {}),
-                },
-            ) from None
-        images = tuple(delivery["images"])
+            outcome = "failed"
+            entry["failure"] = error.reason
+            entry["request_status"] = error.status
+            raise GeneratorCallError(error.reason) from None
+        finally:
+            self._sync_cloud_entry(entry, progress, outcome)
+            if outcome == "interrupted" and progress.completed and context.salvage is not None:
+                context.salvage(
+                    self._hosted_chunk(binding, call, progress, "generator_interrupted")
+                )
         cloud = delivery["cloud"]
+        failure = cloud["failure"]
+        if failure is not None:
+            entry["outcome"] = "partial"
+            entry["failure"] = failure
+            return self._hosted_chunk(binding, call, progress, failure)
         return GeneratedChunk(
-            images=images,
-            seeds=tuple(call.seed + index for index in range(len(images))),
+            images=tuple(delivery["images"]),
+            seeds=tuple(call.seed + slot for slot in cloud["slots"]),
             sha256s=tuple(delivery["image_sha256s"]),
             identity=dict(delivery["identity"]),
-            cloud={
-                "generator_kind": "gemini",
-                "provider_id": identity["provider_id"],
-                "model": identity["model"],
-                "reserved_calls": call.n,
-                "provider_response_ids": list(cloud["provider_response_ids"]),
-                "cloud_references": cloud["cloud_references"],
-            },
         )
+
+    @staticmethod
+    def _sync_cloud_entry(entry: dict[str, Any], progress: GeminiProgress, outcome: str) -> None:
+        """Copy the payload-free facts of the request so far into its job record entry."""
+
+        entry["outcome"] = outcome
+        entry["reserved_calls"] = progress.reserved_calls
+        entry["dispatched_calls"] = progress.dispatched_calls
+        entry["images_completed"] = len(progress.completed)
+        entry["provider_response_ids"] = [
+            progress.completed[slot][1] for slot in sorted(progress.completed)
+        ]
+        entry["cloud_references"] = progress.lineage
+
+    @staticmethod
+    def _hosted_chunk(
+        binding: _Binding, call: GenerationCall, progress: GeminiProgress, failure: str
+    ) -> GeneratedChunk:
+        """The finished slots of a request that did not finish, as a partial chunk."""
+
+        slots = sorted(progress.completed)
+        images = tuple(progress.completed[slot][0] for slot in slots)
+        return GeneratedChunk(
+            images=images,
+            seeds=tuple(call.seed + slot for slot in slots),
+            sha256s=tuple(hashlib.sha256(image).hexdigest() for image in images),
+            identity=dict(binding.identity),
+            failure=failure,
+        )
+
+    async def remaining_cloud_calls(self, generator_id: str) -> int | None:
+        """Advisory admission read of the durable generation call budget (see the pipeline)."""
+
+        try:
+            generator = await self._gemini_generator(generator_id)
+        except GeminiGeneratorError:
+            return None
+        return await generator.remaining_calls()
 
     async def accept(
         self,

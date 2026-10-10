@@ -162,15 +162,14 @@ class StageFailureError(RuntimeError):
 class GeneratorCallError(RuntimeError):
     """A generator call that failed with a fixed, payload-free ``code`` (never provider text).
 
-    ``record`` is the egress record of a hosted generator (counts, reference hashes, rights
-    ids): a failed cloud call still names every reference that left the machine. The failed
-    chunk is recorded and the job ends with this ``code``; no other generator is tried.
+    The failed chunk is recorded and the job ends with this ``code``; no other generator is
+    tried. A hosted generator's egress record is not carried here: it registers it through
+    :attr:`StageContext.cloud_record` before the call, so it also survives a cancellation.
     """
 
-    def __init__(self, code: str, record: Mapping[str, Any] | None = None) -> None:
+    def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code if _CODE.fullmatch(code) is not None else "generator_failed"
-        self.record = record
 
 
 class _DeadlineExceededError(Exception):
@@ -290,6 +289,12 @@ class StageContext:
     submission: ResolvedSubmission
     deadline_monotonic: float
     cancelled: Callable[[], bool]
+    # Hosted generator evidence sinks (None outside a job run). ``cloud_record`` takes a LIVE
+    # dict that the job record then holds by reference, so a call that is cut off by a
+    # cancellation, an overrun or the deadline still leaves its record; ``salvage`` takes the
+    # finished candidates of such a call (kept only on an overrun or the job deadline).
+    cloud_record: Callable[[dict[str, Any]], None] | None = None
+    salvage: Callable[[GeneratedChunk], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,14 +340,18 @@ class PromptOutcome:
 
 @dataclass(frozen=True, slots=True)
 class GeneratedChunk:
-    """The reply of one generator call: bytes, effective seeds, digests and identity."""
+    """The reply of one generator call: bytes, effective seeds, digests and identity.
+
+    ``failure`` set marks a PARTIAL reply: a hosted call stopped after the images it holds,
+    which are kept like the finished chunks of a local generator (``1 <= len <= call.n``
+    images with strictly increasing seeds inside the call's seed range).
+    """
 
     images: tuple[bytes, ...]
     seeds: tuple[int, ...]
     sha256s: tuple[str, ...]
     identity: Mapping[str, str]
-    # Payload-free egress and provider receipt of a hosted generator (recorded as evidence).
-    cloud: Mapping[str, Any] | None = None
+    failure: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -417,6 +426,11 @@ class GenerationStages(Protocol):
     """The model-facing steps of a job. Production wiring: ``generation_pipeline_runtime``."""
 
     def limits(self, generator_id: str) -> GeneratorLimits: ...
+
+    async def remaining_cloud_calls(self, generator_id: str) -> int | None:
+        """Advisory admission read of a hosted generator's remaining total call budget
+        (``None``: unknown). Called only for a hosted generator; never authoritative."""
+        ...
 
     def plan_calls(
         self, generator_id: str, n: int, seed: int | None
@@ -851,6 +865,7 @@ class _Run:
     shutdown: bool = False
     deadline_hit: bool = False
     correction_task: asyncio.Task[CorrectionOutcome] | None = None
+    salvaged: list[GeneratedChunk] = field(default_factory=list)
 
     def context(self) -> StageContext:
         return StageContext(
@@ -858,7 +873,12 @@ class _Run:
             submission=self.submission,
             deadline_monotonic=self.deadline_monotonic,
             cancelled=self.cancel.is_set,
+            cloud_record=self._register_cloud_record,
+            salvage=self.salvaged.append,
         )
+
+    def _register_cloud_record(self, entry: dict[str, Any]) -> None:
+        self.record.setdefault("cloud_generation", []).append(entry)
 
 
 @dataclass(slots=True)
@@ -1123,6 +1143,26 @@ class GenerationPipelineService:
             allow_cloud=submission.allow_cloud,
         )
 
+    async def _check_cloud_budget(self, resolved: ResolvedSubmission) -> None:
+        """Refuse a hosted job the remaining TOTAL call budget cannot cover (read-only).
+
+        Advisory: the atomic all-n reservation inside the generator stays the authority, so a
+        concurrent job that takes the slots after this read is still refused there (before any
+        call is sent), as ``cloud_budget_exhausted`` of the job. An unreadable budget defers
+        to that reservation instead of refusing.
+        """
+
+        generator = self._settings.select_generator(resolved.generator_id)[1]
+        if generator.kind != "gemini":
+            return
+        try:
+            remaining = await self._stages.remaining_cloud_calls(resolved.generator_id)
+        except Exception as error:
+            logger.warning("cloud budget pre-check unavailable: %s", type(error).__name__)
+            return
+        if remaining is not None and remaining < resolved.n:
+            raise GenerationPipelineError("cloud_budget_exhausted", 400)
+
     async def submit(
         self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
     ) -> tuple[GenerationJob, bool]:
@@ -1133,6 +1173,7 @@ class GenerationPipelineService:
         if self._closing:
             raise GenerationPipelineError("service_closing", 503)
         resolved = self._resolve(submission)
+        await self._check_cloud_budget(resolved)
         digest = resolved.sha256()
         admission = self._settings.admission
         capacity = admission.max_concurrent_jobs + admission.max_queue_jobs
@@ -1735,6 +1776,55 @@ class GenerationPipelineService:
 
         inflight: list[GenerationCall] = []
 
+        async def ingest(call: GenerationCall, chunk: GeneratedChunk) -> None:
+            """Validate and store one chunk; a partial chunk records its missing seeds."""
+
+            nonlocal last_failure
+            if dict(chunk.identity) != expected:
+                raise StageFailureError("generator_identity_mismatch")
+            sizes = {len(chunk.images), len(chunk.seeds), len(chunk.sha256s)}
+            if chunk.failure is None:
+                if sizes != {call.n}:
+                    raise StageFailureError("generator_output_invalid")
+            else:
+                inside = all(call.seed <= seed < call.seed + call.n for seed in chunk.seeds)
+                increasing = all(a < b for a, b in zip(chunk.seeds, chunk.seeds[1:], strict=False))
+                if (
+                    len(sizes) != 1
+                    or not 1 <= len(chunk.images) <= call.n
+                    or not (inside and increasing)
+                ):
+                    raise StageFailureError("generator_output_invalid")
+            produced = zip(chunk.images, chunk.seeds, chunk.sha256s, strict=True)
+            for data, seed, claimed in produced:
+                digest = hashlib.sha256(data).hexdigest()
+                if digest != claimed:
+                    raise StageFailureError("candidate_digest_mismatch")
+                index = len(run.candidates)
+                try:
+                    header = read_encoded_image_header(
+                        data, max_image_pixels=limits.candidate_max_pixels
+                    )
+                except ValueError:
+                    raise StageFailureError("generator_output_invalid") from None
+                await self._db(
+                    self._store.add_artifact,
+                    run.job_id,
+                    "candidate",
+                    index,
+                    data,
+                    media_type=header.media_type,
+                )
+                run.candidates.append(_Stored(index, seed, digest, data))
+            if chunk.failure is not None:
+                last_failure = (
+                    chunk.failure if _CODE.fullmatch(chunk.failure) else "generator_failed"
+                )
+                kept = set(chunk.seeds)
+                failed_seeds.extend(
+                    seed for seed in range(call.seed, call.seed + call.n) if seed not in kept
+                )
+
         async def loop() -> None:
             nonlocal last_failure
             for call in calls:
@@ -1747,34 +1837,19 @@ class GenerationPipelineService:
                     failed_seeds.extend(range(call.seed, call.seed + call.n))
                     inflight.clear()
                     continue
-                if dict(chunk.identity) != expected:
-                    raise StageFailureError("generator_identity_mismatch")
-                if chunk.cloud is not None:
-                    run.record.setdefault("cloud_generation", []).append(dict(chunk.cloud))
-                if not (len(chunk.images) == len(chunk.seeds) == len(chunk.sha256s) == call.n):
-                    raise StageFailureError("generator_output_invalid")
-                produced = zip(chunk.images, chunk.seeds, chunk.sha256s, strict=True)
-                for data, seed, claimed in produced:
-                    digest = hashlib.sha256(data).hexdigest()
-                    if digest != claimed:
-                        raise StageFailureError("candidate_digest_mismatch")
-                    index = len(run.candidates)
-                    try:
-                        header = read_encoded_image_header(
-                            data, max_image_pixels=limits.candidate_max_pixels
-                        )
-                    except ValueError:
-                        raise StageFailureError("generator_output_invalid") from None
-                    await self._db(
-                        self._store.add_artifact,
-                        run.job_id,
-                        "candidate",
-                        index,
-                        data,
-                        media_type=header.media_type,
-                    )
-                    run.candidates.append(_Stored(index, seed, digest, data))
+                await ingest(call, chunk)
                 inflight.clear()
+
+        async def salvage() -> None:
+            """Keep the paid images a cut-off hosted call finished (overrun or job deadline)."""
+
+            for call in inflight:
+                for chunk in run.salvaged:
+                    try:
+                        await ingest(call, chunk)
+                    except StageFailureError as error:
+                        run.record.setdefault("generator_errors", []).append(error.code)
+            run.salvaged.clear()
 
         try:
             await self._stage(
@@ -1788,13 +1863,17 @@ class GenerationPipelineService:
             # The stage's seconds are spent, the job deadline is not: the call in flight
             # fails, nothing more starts (the stage budget is the bound), and the finished
             # candidates are kept and verified, capped ``n_incomplete`` (F1).
+            await salvage()
             last_failure = "generation_timeout"
             for call in inflight:
                 stored = {item.seed for item in run.candidates}
                 failed_seeds.extend(
-                    seed for seed in range(call.seed, call.seed + call.n) if seed not in stored
+                    seed
+                    for seed in range(call.seed, call.seed + call.n)
+                    if seed not in stored and seed not in failed_seeds
                 )
         except _DeadlineExceededError:
+            await salvage()
             run.caps.update({CAP_DEADLINE, CAP_N_INCOMPLETE})
             run.record["generation"] = _generation_document(run, failed_seeds, last_failure)
             raise
@@ -1822,10 +1901,6 @@ class GenerationPipelineService:
                 return await self._stages.generate_call(context, call, prompt, references)
             except GeneratorCallError as failure:
                 run.record.setdefault("generator_errors", []).append(failure.code)
-                if failure.record is not None:
-                    run.record.setdefault("cloud_generation", []).append(
-                        {"failure": failure.code, **failure.record}
-                    )
                 return failure.code
             except GenerationError as error:
                 run.record.setdefault("generator_errors", []).append(error.code)
@@ -2612,6 +2687,8 @@ def _generation_document(
         ],
         "failed_seeds": list(failed_seeds),
         "last_failure": last_failure,
+        # A hosted generator has no seed: its numbers only name the slot of the candidate.
+        "seed_kind": "slot_index" if run.record.get("generator_route") == "cloud" else "seed",
     }
 
 
