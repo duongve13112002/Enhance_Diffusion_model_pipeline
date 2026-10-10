@@ -72,6 +72,7 @@ def labelled_precision_unit_ownership(
         "test_runtime_pins.py",
         "test_weellm_runtime_pin.py",
         "test_sam3_adapter.py",
+        "test_sam3_worker.py",
         "test_qwen_embedding_backend.py",
         "test_embedding_gemma2_backend.py",
     }

@@ -34,6 +34,7 @@ from image_correction.sam3_worker_protocol import (
     parse_responses,
     read_frame,
 )
+from tests.support.precision import precision_backends
 
 
 def work_item() -> SamWorkItem:
@@ -142,6 +143,9 @@ def read_ready(output: io.BytesIO, generation: int) -> None:
 def install_doubles(monkeypatch: pytest.MonkeyPatch, adapter: FakeAdapter) -> list[tuple[str, int]]:
     calls: list[tuple[str, int]] = []
     torch = ModuleType("torch")
+    # Labelled Torch global-state double: the child initializes precision ownership itself.
+    torch.backends = precision_backends()
+    torch.get_float32_matmul_precision = lambda: "highest"
     torch.set_num_threads = lambda value: calls.append(("intra", value))
     torch.set_num_interop_threads = lambda value: calls.append(("inter", value))
     monkeypatch.setitem(__import__("sys").modules, "torch", torch)
