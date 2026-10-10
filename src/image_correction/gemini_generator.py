@@ -323,7 +323,7 @@ class GeminiGenerator:
         if (
             not isinstance(prompt, str)
             or not prompt.strip()
-            or len(prompt) > MAX_PROMPT_CHARACTERS
+            or len(prompt) > min(MAX_PROMPT_CHARACTERS, settings.max_prompt_characters)
             or not isinstance(job_id, str)
             or _JOB_ID_PATTERN.fullmatch(job_id) is None
             or type(n) is not int

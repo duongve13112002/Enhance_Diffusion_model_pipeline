@@ -62,3 +62,69 @@ Per N080 "Tests required", plus: config override and refusal per new field; sibl
 ### Not run
 
 No mutants, no tests (research only). GPU, vLLM-Omni Qwen trace and Windows/Ubuntu: `not_run`.
+
+## Implementation attempt 1 (sonnet-gentok2) - progress note
+
+- Gemini limit CLOSED: `https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image` fetched 2026-10-10: "Input token limit 65,536", "Output token limit 4,096" (documented, primary).
+- Scope fact (experiment, closure probe of `test_evidence_hash_scopes` helpers): `config`, `image_generation(_client)`, `generation_registry`, `qwen_prompt_tokens`, `flux_prompt_tokens`, `prompt_enhancement`, `model_artifacts` are inside every qualified closure; `generation_pipeline_runtime`, `gemini_generator` are not. So: no in-closure file may import the new module (it would widen a scope); the settings model lives in `generation_registry.py` (already in closure), the budget module `generation_prompt_budget.py` is imported only by `generation_pipeline_runtime`.
+- Decision: `prompt_budget` sits on `GeneratorSettings` (sibling of `client`), not in `GenerationClientSettings`, so the client `deployment()` bytes stay unchanged.
+
+## Implementation attempt 1 (sonnet-gentok2) - result
+
+### Implemented
+
+- `generation_registry.py`: `GeneratorSettings.prompt_budget` (`rule`, `tokenizer_path` under `models/`, `tokenizer_manifest_sha256`) with validator `prompt_budget_binds_the_route`: an enabled generator needs a budget; the rule matches the family; Qwen on `vllm_omni` is refused (`generator_prompt_budget_unsupported`); the manifest equals the approved one; FLUX `max_prompt_tokens <= 512`. `GeminiGeneratorSettings.max_input_tokens` and `max_prompt_characters` (characters never exceed the documented token limit; a character gate, not a token count).
+- New `generation_prompt_budget.py` (imported only by `generation_pipeline_runtime`, so no evidence-hash scope widens): `GeneratorTokenizerBudget` over the verified torch-free loaders (`flux_prompt_tokens`, new `qwen_prompt_tokens.load_verified_qwen_tokenizer`). FLUX counts the chat-templated prompt (12 template tokens) and refuses above the limit (no silent truncation). Qwen counts the bare prompt against the listener limit, refuses a template frame at or above 8192 and refuses reserved control text. A lone surrogate gives `prompt_not_encodable`. The build refuses a missing budget, an unapproved manifest, another model revision, and an absent or changed tokenizer; nothing is estimated.
+- `generation_pipeline_runtime.py`: `Utf8UpperBoundBudget` removed; the per-generator budget is built once (a failure is not cached); `prepare_prompt` measures the final prompt and records `lineage["prompt_budget"]` (rule, template, manifest sha, limit, tokens); `generate_call` re-checks before the client call (closes the enhancement-timeout fallback).
+- `gemini_generator.py`: gate `len(prompt) > min(65,536 constant, max_prompt_characters)`.
+- `config.py` (prompt-budget block only): `generation_prompt_tokenizer_<name>` component under `models`.
+- Profiles: `prompt_budget` in dev (2), h200 (FLUX only; the vllm_omni Qwen has a comment, no key), qwen and sglang examples, r3-gen-8gb example (2); Gemini overlay `max_input_tokens: 65536`, `max_prompt_characters: 8192`.
+
+### Research evidence (closed this attempt)
+
+| Question | Source | Class | Finding |
+|---|---|---|---|
+| Gemini limit | `https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image`, fetched 2026-10-10 | documented (primary) | input 65,536, output 4,096 |
+| vLLM-Omni Qwen-Image-2.1 template and truncation | none | unverified | untraced; route refused by config (`generator_prompt_budget_unsupported`), no estimate |
+| Real tokenizer vs `Qwen2TokenizerFast` | test run | experiment | counts equal on the bounded corpus |
+| Vietnamese | self-built 1,590-byte prompt (the original N080 text was not recorded) | experiment | FLUX 372 / Qwen 360 tokens; the byte bound over-rejected it |
+
+### Configuration audit
+
+| Value | Config path | Validation | Profile | Override / refusal test | Literal class |
+|---|---|---|---|---|---|
+| rule | `generators.<id>.prompt_budget.rule` | Literal; matches family; Qwen+vllm_omni refused | dev, h200, examples | config tests in `test_generation_prompt_budget.py` | configurable |
+| tokenizer dir | `prompt_budget.tokenizer_path` | under `models/`, no `..`, links resolved | dev, h200, examples | outside-path and missing-dir refusals | configurable |
+| manifest sha | `prompt_budget.tokenizer_manifest_sha256` | 64 lowercase hex, equals approved | all | mismatch and tamper refusals | artifact-bound |
+| model revision | existing `client.identity` | equals approved revision (at build) | all | wrong-revision refusal | artifact-bound |
+| prompt limit | `request.max_prompt_tokens` (existing) | FLUX <= 512 | all | 512/513 boundary, non-default override, above-ceiling refusal | configurable |
+| Gemini token limit | `gemini.max_input_tokens` | 1..1,048,576 | gemini overlay | VALUE_ROWS override, cross-field refusal | configurable |
+| Gemini char bound | `gemini.max_prompt_characters` | 1..1,048,576, <= `max_input_tokens` | gemini overlay | gate test, refusal | configurable |
+| 512 ceiling | `FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS` | n/a | n/a | ceiling test | artifact-bound |
+| 8192 positions | `_QWEN_ROPE_POSITIONS` | n/a | n/a | 8191/8192 double test (unreachable at dev limit 2048) | protocol-bound |
+| template text and ids | `_QWEN_TEMPLATE_*`, `_FLUX_TEMPLATE_ID`, `_QWEN_TEMPLATE_ID` | n/a | n/a | golden counts 12 and 22 | artifact-bound |
+| `prompt_not_encodable`, `generator_token_budget_identity_mismatch` | failure codes | match the code regex | n/a | tests | protocol-bound |
+| `MAX_PROMPT_CHARACTERS` 65,536 | existing constant | n/a | n/a | existing | protocol-bound |
+| `WordTokenizer` double | tests only | n/a | n/a | n/a | test-only |
+
+### Tests and mutants
+
+- New `tests/unit/test_generation_prompt_budget.py` (50 tests; the real-tokenizer ones skip cleanly when files are absent and, from a worktree, read the canonical root `models/` read-only): golden counts, 512 boundary, Vietnamese/CJK/emoji/NUL/surrogate sweep, reserved tokens, tamper/missing/extra file, parity with `Qwen2TokenizerFast`, Hypothesis (monotone under append; `check` refuses iff `count > limit`; FLUX ceiling), config override and refusal, profile sweep. Wiring tests added to `test_generation_pipeline_runtime.py` and `test_gemini_generator.py`; `test_generation_registry.py`, `test_image_generation.py` and `test_auto_reference_off_golden.py` (digests re-pinned) updated. `test_evidence_hash_scopes.py` is unchanged and passes.
+- Delta run (`-n 2`): 693 passed, 25 skipped (existing Qwen/FLUX tests that look for models inside the worktree).
+- ruff check: "All checks passed". `ruff format --check`: "14 files already formatted". mypy: "Success: no issues found in 252 source files".
+- Mutants, 11 of 11 killed on a copied tree (focused tests, `-x`): M1 rule selection `==` to `!=`; M2 `check` `>` to `>=`; M3 RoPE `>=` to `>`; M4 drop count removed; M5 reserved-token check off; M6 runtime identity check off; M7 `generate_call` fit removed; M8 `final` to `candidate`; M9 blank `" "` substitution removed; M10 registry FLUX ceiling off; M11 Gemini bound replaced by the constant.
+
+### Not run
+
+GPU or live generation; vLLM-Omni Qwen source trace; Windows and Ubuntu CI; full suite (PM at integration); FLUX 9B (no approved manifest, refused); real-tokenizer tests in an environment without any `models/` (they skip); the Qwen 8192 rule against the real tokenizer (unreachable at limit 2048, double only).
+
+### Residuals
+
+The negative prompt is not budgeted. The Gemini gate counts characters, not tokens. The first budget build is a ~0.3 s load run through `asyncio.to_thread`. Docs, README, `implementation-notes.md` and the lesson on finding 5 are left to acceptance (decision 113).
+
+### Handoff labels
+
+- **Current status:** implemented, self-reviewed, delta tests green, 11 of 11 mutants killed, staged with `git add`, not committed.
+- **What was already done:** everything above.
+- **What the next agent must do:** review (`opus-qa-high`); at acceptance update README, example docs, `implementation-notes.md`, `tasks/LESSONS_LEARNED.md` (byte-proxy false assumption) and the N080 Gemini row to "documented, primary"; trace vLLM-Omni Qwen before enabling that route.
+- **What must not be repeated:** the N080 research; any byte or character estimate for the generator; a `transformers` import in the counting path; re-running the killed mutants.

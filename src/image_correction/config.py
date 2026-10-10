@@ -7960,6 +7960,12 @@ def resolve_runtime_settings(
                 components[f"generation_gemini_{name}_call_ledger"] = project_paths.resolve(
                     generator.call_ledger_path, approved_directories={".tmp", "runs"}
                 )
+            elif generator.prompt_budget is not None:
+                # Containment is checked at load even while the directory is absent; the
+                # counter verifies its files when it is built (R-245).
+                components[f"generation_prompt_tokenizer_{name}"] = project_paths.resolve(
+                    generator.prompt_budget.tokenizer_path, approved_directories={"models"}
+                )
     if settings.vlm_diagnostic is not None:
         # Resolved (never read) even while disabled, so a bad path fails at load.
         credentials["vlm_diagnostic_gemini"] = _resolve_direct_secret(

@@ -10,7 +10,9 @@ from types import SimpleNamespace
 import yaml
 
 from image_correction.config import (
+    FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
     FLUX2_KLEIN_REVISION,
+    QWEN21_METADATA_MANIFEST_SHA256,
     QWEN21_REVISION,
     GpuSharingSettings,
     ManagedServiceApiSettings,
@@ -347,17 +349,47 @@ def generation_pipeline_payload(
     enabled: bool = False,
     host_class: str = "local",
     host_scope: str = "any",
+    prompt_budget: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    """A raw ``generation_pipeline`` block holding one registered generator."""
+    """A raw ``generation_pipeline`` block holding one registered generator.
 
+    ``prompt_budget`` defaults to the approved tokenizer binding of the client's family,
+    because an enabled generator is refused without one (R-245); a disabled-policy client
+    keeps it too, so enabling a test generator is a one-field change.
+    """
+
+    entry: dict[str, object] = {"kind": "openai_images", "host_scope": host_scope, "client": client}
+    budget = prompt_budget
+    if budget is None and client is not None:
+        budget = generator_prompt_budget_payload(client)
+    if budget is not None:
+        entry["prompt_budget"] = budget
     return {
         "enabled": enabled,
         "host_class": host_class,
         "default_generator": generator_id,
         "n": {"default": default, "max": maximum},
-        "generators": {
-            generator_id: {"kind": "openai_images", "host_scope": host_scope, "client": client}
-        },
+        "generators": {generator_id: entry},
+    }
+
+
+def generator_prompt_budget_payload(client: dict[str, object]) -> dict[str, object] | None:
+    """The raw approved ``prompt_budget`` of a raw client block, or ``None`` if untraced."""
+
+    request = client["request"]
+    assert isinstance(request, dict)
+    if "guidance_mode" in request:
+        return {
+            "rule": "flux2_klein_4b_chat",
+            "tokenizer_path": "./models/editors/flux2-klein-native-mask/components/tokenizer",
+            "tokenizer_manifest_sha256": FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
+        }
+    if client["runtime"] == "vllm_omni":
+        return None
+    return {
+        "rule": "qwen_image21_raw",
+        "tokenizer_path": "./models/editors/qwen-image-2.1/official/processor",
+        "tokenizer_manifest_sha256": QWEN21_METADATA_MANIFEST_SHA256,
     }
 
 
@@ -400,5 +432,7 @@ def gemini_generator_payload(**changes: object) -> dict[str, object]:
         "max_reference_images": 4,
         "max_reference_image_bytes": 16_777_216,
         "max_total_reference_bytes": 67_108_864,
+        "max_input_tokens": 65_536,
+        "max_prompt_characters": 8_192,
     }
     return {**block, **changes}
