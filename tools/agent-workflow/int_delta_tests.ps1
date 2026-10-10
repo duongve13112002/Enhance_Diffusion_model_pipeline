@@ -2,7 +2,7 @@
 # Usage: int_delta_tests.ps1 -Worktree <name under .tmp/worktrees> -Tests <pytest args...>
 param([Parameter(Mandatory = $true)][string]$Worktree, [string[]]$Tests)
 # Project root = two levels above this script (tools/agent-workflow/).
-$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path -replace '\', '/'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path -replace '\\', '/'
 $py = if ($IsLinux -or $IsMacOS) { "$root/.venv/bin/python" } else { "$root/.venv/Scripts/python.exe" }
 $wt = "$root/.tmp/worktrees/$Worktree"
 foreach ($v in [Environment]::GetEnvironmentVariables().Keys) { if ($v -like 'ANTHROPIC_*') { [Environment]::SetEnvironmentVariable($v, $null) } }

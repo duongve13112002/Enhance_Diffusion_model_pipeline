@@ -10,7 +10,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 # Project root = two levels above this script (tools/agent-workflow/).
-$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path -replace '\', '/'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path -replace '\\', '/'
 $ws = "$root/.tmp/agy-work/$Workspace"
 if (Test-Path -LiteralPath $ws) { throw "Workspace exists: $ws" }
 New-Item -ItemType Directory -Path "$ws/notes", "$ws/out" | Out-Null
