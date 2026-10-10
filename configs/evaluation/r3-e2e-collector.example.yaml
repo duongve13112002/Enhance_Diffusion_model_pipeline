@@ -51,7 +51,7 @@ generator:
 
 review:
   model_profile: configs/claude-vlm.example.yaml
-  batch_size: 10
+  batch_size: 10  # Upper bound; a call also stops at the Claude profile max_total_image_bytes.
   sample_size: 50
   sample_seed: 205
   selection_file: data/private/r3-e2e/haiku-sample.json

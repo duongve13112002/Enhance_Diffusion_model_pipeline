@@ -312,6 +312,37 @@ def bound_selection(
     return plan
 
 
+def pack_batches(
+    sizes: list[tuple[str, int]], max_images: int, max_total_bytes: int
+) -> list[list[str]]:
+    """Greedy in-order packing: a batch closes at the image count or the summed byte limit.
+
+    An image alone above the byte limit can never be sent, so the whole plan is refused.
+    """
+    batches: list[list[str]] = []
+    current: list[str] = []
+    used = 0
+    for digest, size in sizes:
+        if size > max_total_bytes:
+            raise ToolError("review_image_exceeds_byte_budget")
+        if current and (len(current) >= max_images or used + size > max_total_bytes):
+            batches.append(current)
+            current, used = [], 0
+        current.append(digest)
+        used += size
+    if current:
+        batches.append(current)
+    return batches
+
+
+def image_limits(resolved: Any, config: EvaluationConfig) -> tuple[int, int]:
+    """Images per call and summed original bytes per call, from the review and Claude profiles."""
+    settings = resolved.settings.claude
+    if settings is None:
+        raise ToolError("claude_not_configured")
+    return min(config.review.batch_size, settings.max_images), settings.max_total_image_bytes
+
+
 def requests_for_review(
     root: Path,
     config: EvaluationConfig,
@@ -319,6 +350,9 @@ def requests_for_review(
     records: dict[str, ReviewRecord],
     prompts: list[dict[str, Any]],
     selection: dict[str, Any] | None = None,
+    *,
+    max_total_image_bytes: int,
+    max_images: int | None = None,
 ) -> list[ClaudeStageRequest]:
     selected = (selection if selection is not None else review_selection(config, assets, prompts))[
         "selected_sha256s"
@@ -335,17 +369,25 @@ def requests_for_review(
     if config.review.max_claude_calls == 0:
         pending = []
     concept_queries = {row["id"]: row["reference_queries"] for row in prompts}
+    payloads: dict[str, bytes] = {}
+    for digest in pending:
+        path = project_path(
+            root,
+            Path(config.review.quarantine_directory) / digest / "image.png",
+            area=PRIVATE_AREA,
+        )
+        payloads[digest] = read_bounded(path, config.collector.max_bytes)
+    batches = pack_batches(
+        [(digest, len(data)) for digest, data in payloads.items()],
+        min(config.review.batch_size, max_images or config.review.batch_size),
+        max_total_image_bytes,
+    )
     requests = []
-    for offset in range(0, len(pending), config.review.batch_size):
+    for batch in batches:
         images, concepts = [], []
-        for digest in pending[offset : offset + config.review.batch_size]:
+        for digest in batch:
             manifest = assets[digest]
-            path = project_path(
-                root,
-                Path(config.review.quarantine_directory) / digest / "image.png",
-                area=PRIVATE_AREA,
-            )
-            data = read_bounded(path, config.collector.max_bytes)
+            data = payloads[digest]
             images.append(
                 ClaudeImage(
                     "REFERENCE:" + digest,
@@ -391,8 +433,12 @@ def requests_for_review(
     return requests
 
 
-def check_budget(config: EvaluationConfig, planned: int, remaining: int) -> None:
-    if planned > config.review.max_claude_calls or planned > remaining:
+def check_budget(
+    config: EvaluationConfig, planned: int, remaining: int, repair_allowance: int = 0
+) -> None:
+    """Planned calls plus the repair allowance must fit both the review and ledger budgets."""
+    needed = planned + repair_allowance
+    if needed > config.review.max_claude_calls or needed > remaining:
         raise ToolError("review_call_budget_exceeded")
 
 
@@ -462,7 +508,17 @@ async def review(
         assets = cached_assets(root, quarantine, config.collector)
         records = read_records(root, config)
         selection = bound_selection(root, config, assets, prompts, persist=False)
-        requests = requests_for_review(root, config, assets, records, prompts, selection)
+        max_images, max_bytes = image_limits(resolved, config)
+        requests = requests_for_review(
+            root,
+            config,
+            assets,
+            records,
+            prompts,
+            selection,
+            max_total_image_bytes=max_bytes,
+            max_images=max_images,
+        )
         manifest_hashes = {
             h: hashlib.sha256(
                 read_bounded(
@@ -472,7 +528,12 @@ async def review(
             ).hexdigest()
             for h in assets
         }
-        check_budget(config, len(requests), remaining_probe(resolved))
+        check_budget(
+            config,
+            len(requests),
+            remaining_probe(resolved),
+            len(requests) * (resolved.settings.claude.max_attempts_per_call - 1),
+        )
         settings = resolved.settings.claude
         if (
             settings is None
@@ -666,9 +727,27 @@ def main() -> int:
         assets = cached_assets(root, quarantine, config.collector)
         records = read_records(root, config)
         selection = bound_selection(root, config, assets, prompts, persist=False)
-        planned = len(requests_for_review(root, config, assets, records, prompts, selection))
+        max_images, max_bytes = image_limits(resolved, config)
+        planned = len(
+            requests_for_review(
+                root,
+                config,
+                assets,
+                records,
+                prompts,
+                selection,
+                max_total_image_bytes=max_bytes,
+                max_images=max_images,
+            )
+        )
         remaining = budget_remaining(resolved)
-        check_budget(config, planned, remaining)
+        # max_attempts_per_call is pinned to 1, so a call has no repair attempt to budget.
+        check_budget(
+            config,
+            planned,
+            remaining,
+            planned * (resolved.settings.claude.max_attempts_per_call - 1),
+        )
         if args.dry_run:
             print(
                 json.dumps(

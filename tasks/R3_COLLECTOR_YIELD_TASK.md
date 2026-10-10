@@ -479,3 +479,16 @@ Requirements: R-114, R-203, R-209, R-234 (decision 228); decision 230 keeps `max
 ### a5 P3 fix (review F-1)
 
 `main()` printed `rejections 0` and empty `rejection_reasons` for a compacted report because it counted the emptied `rejections` list. New `rejection_summary()` returns the report's own `rejection_reasons` when `report_compacted`, else counts the list; `main()` uses it. Test: `test_compact_report_when_the_evidence_exceeds_the_reserve` (extended).
+
+## Attempt 6 (COLLECTOR a6): byte-aware review batching
+
+Cause: the live Haiku review was refused locally (`Claude original image bytes exceed the configured budget`, `claude_client.py:526`) because ten PNG originals (~26 MB) exceed `max_total_image_bytes`. Ledger unchanged.
+
+- `review_references.py`: `pack_batches()` packs the sampled order greedily; a batch closes at `min(review.batch_size, claude.max_images)` images or when summed original bytes would exceed `claude.max_total_image_bytes` (`image_limits()` reads both from the resolved profile). `requests_for_review()` takes the byte limit as a required keyword (no fail-open default).
+- Oversized single image: the whole plan is refused (`review_image_exceeds_byte_budget`) before the client exists; nothing is sent or marked reviewed.
+- `check_budget()` counts planned calls plus a repair allowance (`planned * (max_attempts_per_call - 1)`, 0 today because the profile pins 1 attempt) against `review.max_claude_calls` and the ledger; it runs before client creation, as before. Preparation of every request still precedes the first call.
+- Example YAML `batch_size` comment updated. No new setting; the local profile value (`max_total_image_bytes: 22000000`) is the PM's.
+- Tests: `tests/unit/test_r3_e2e_collector_a6.py` (count, byte, exact fit, oversized, Hypothesis invariants, requests, repair allowance, over-budget and oversized refusal with no client, profile limits); `claude_resolved` double gained `max_images`, `max_total_image_bytes`, `max_attempts_per_call`; two call sites pass the new keyword.
+- Verified: 622 passed (a6, collector, a2, a3, add_review, a7; `-n 2`, slot limiter, no ANTHROPIC_*); ruff format/check clean. mypy on `review_references.py`: only `import-untyped` errors for `image_correction.*` (project mypy covers `src` only).
+- Mutants (4, all killed): `>` to `>=` on bytes, oversized check removed, repair allowance ignored, count off by one.
+- Real 50-image sample (`haiku-sample.json`, 125.4 MB, max image 5.58 MB), batch 10: at 22,000,000 bytes: 7 calls, sizes [9,7,10,9,7,7,1], largest batch 21.86 MB (29.1 MB after base64, under 32 MB). At 16,000,000: 9 calls.

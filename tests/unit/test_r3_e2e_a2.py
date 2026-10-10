@@ -47,7 +47,9 @@ def test_sample_budget_only_selected(tmp_path: Path) -> None:
             )
         }
     )
-    requests = r.requests_for_review(tmp_path, cfg, assets, {}, prompts())
+    requests = r.requests_for_review(
+        tmp_path, cfg, assets, {}, prompts(), max_total_image_bytes=10**9
+    )
     r.check_budget(cfg, len(requests), 1)
     assert sum(len(q.images) for q in requests) == 1
 
@@ -61,7 +63,12 @@ async def test_failed_review_is_resumable_without_synthetic_records(tmp_path: Pa
             tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: client, lambda _: 2
         )
     assert r.read_records(tmp_path, cfg) == {}
-    assert len(r.requests_for_review(tmp_path, cfg, assets, {}, prompts())) == 2
+    assert (
+        len(
+            r.requests_for_review(tmp_path, cfg, assets, {}, prompts(), max_total_image_bytes=10**9)
+        )
+        == 2
+    )
 
 
 def test_incomplete_categories_do_not_fail_concept(tmp_path: Path) -> None:
