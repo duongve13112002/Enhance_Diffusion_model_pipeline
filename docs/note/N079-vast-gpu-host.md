@@ -55,7 +55,7 @@ No lock file is written. The server writes `pip freeze`, `pip check`, `nvidia-sm
 
 | Layer | Pin | Where | Compatibility basis |
 | --- | --- | --- | --- |
-| Driver | at least 580 (checked, never installed) | host profile `driver.min_version` | CUDA 13.x release notes |
+| Driver | at least 580.65.06 (checked, never installed) | host profile `driver.min_version` | CUDA 13.0 release notes, driver table |
 | CUDA toolkit (nvcc) | whatever the image provides, 13.x expected | preflight requires `nvcc` | needed only to build llama.cpp |
 | Python | 3.12 (system `python3.12` or the sha256-verified `uv` 0.12.19 binary into `.cache`) | `bootstrap.sh` | `requirements.txt` markers use 3.12 |
 | torch, torchvision | 2.14.0, 0.29.0 from `--index-url .../whl/cu130`, `--only-binary=:all:` | `.venv` | sm_89 and sm_120 in the cu130 arch list (checked on the host) |
@@ -105,7 +105,7 @@ Enforcement (`vram` block of the host profile; budget, headroom, idle limit, wat
 - Every GPU step and every served runtime runs under `VramWatcher`, which samples `nvidia-smi` and terminates the process group on overrun. Preflight verifies physical VRAM and the cap; `bootstrap verify` and `gpu-free` verify idleness; every serve run checks release after stop.
 - Mixed GPU lease (`host_lease`) values in the generated profile come from `dev.yaml` unchanged.
 
-RTX 5090 differences: cap 33.1 GB; vLLM fraction 0.96; `cuda_architecture` 120; SGLang bf16 Qwen snapshot does not fit alone, so `serve-sglang-run` would be killed by the watcher or fail to load (`not_run` it by `--skip`); Qwen managed and vLLM FLUX cannot sit beside the VLM. `configs/vast/rtx5090-host.json` differs from the L40S file only in `host_id`, name fragment, compute capability, architecture and physical VRAM (tested).
+RTX 5090 differences: cap 33.1 GB; vLLM fraction 0.96; `cuda_architecture` 120; SGLang bf16 Qwen snapshot does not fit alone, so `serve-sglang` would be killed by the watcher or fail to load (leave it out: run the other serve steps with `run_plan.sh --only <id>`); Qwen managed and vLLM FLUX cannot sit beside the VLM. `configs/vast/rtx5090-host.json` differs from the L40S file only in `host_id`, name fragment, compute capability, architecture and physical VRAM (tested).
 
 MTP draft model (`MTP/mtp-Qwen3.8-27B-Q4_0.gguf`): `not_run`. The pinned launcher has no speculative-decoding flags and nothing here documents b10883 support for this model, so no draft file is downloaded or passed.
 
@@ -128,7 +128,7 @@ Observed on 2026-10-09, unpinned: repository `DogukanUrker/Qwen-Image-2.1-Turbo-
 
 ## Ordered run plan (L40S, serial estimate; times are estimates, not measurements)
 
-Source of truth: `configs/vast/l40s-host.json`; print it with `bash scripts/vast/run_plan.sh --list`.
+Source of truth: `configs/vast/l40s-host.json`; print it with `bash scripts/vast/run_plan.sh --list`. `--list --phase <p>` and `--only <id>` narrow the listing. `run_plan.sh --only <id>` reruns exactly that step in any phase: its `depends_on` entries outside the named steps are not checked (they ran earlier), and the run says so (`NOTE` lines, `ignored_dependencies` in `plan-report.json`); a named dependency that fails still blocks its dependent. Teardown: a step's process group gets SIGTERM, then SIGKILL for every member still alive after the grace period (a leader that exits early does not end the wait); the runner waits `2 x terminate_grace_seconds + watch_interval_seconds + 10 s` so that it never kills a serve script in the middle of its own cleanup.
 
 | Window (min) | Steps | What | If it fails or an input is missing |
 | --- | --- | --- | --- |
@@ -167,8 +167,8 @@ Steps that need input files (`runs/vast-inputs/...`) are `not_run` with `missing
 | CUDA libraries unresolved for `llama-server` (RUNPATH) | `bootstrap verify` runs `ldd` and stops |
 | torch 2.14 cu130 on sm_89/sm_120 | `verify` runs a matmul and prints the arch list; no other index is substituted |
 | WeeLLM, torchao, av or triton Linux wheel missing | `editor-deps` soft-fails; managed FLUX/Qwen steps `not_run` |
-| `uv` fetch needs pip on the host | install python3.12 from the image; otherwise stop |
-| SGLang or vLLM flags (`--host`, `/health`) differ | scripts probe the full `--help`, warn, and fall back to a keyed `/v1/models` check; SGLang has no key option, so the loopback proxy enforces the key, and vLLM reads it from `VLLM_API_KEY`, so it is not on a command line; runtime logs are redacted afterwards |
+| the pinned `uv` binary cannot be fetched or fails its sha256 | the `python` step stops (the binary comes from the HTTPS release asset and never needs pip); a venv-capable system `python3.12` is used when present, but the SGLang and vLLM venvs still need `uv` |
+| SGLang or vLLM flags (`--host`, `/health`) differ | the scripts read the full `--help` and refuse to start when a flag the command uses is not listed (`help_requires`; dynamic `--component-weights-paths.*` exempt); there is no fallback health check; SGLang has no key option, so the loopback proxy enforces the key, and vLLM reads it from `VLLM_API_KEY`, so it is not on a command line; runtime logs are redacted afterwards |
 | vLLM-Omni PR 7759 head does not launch Qwen-Image-2.1 | `serve-vllm-qwen` records the log; a finding about the unreleased revision, not a kit defect; alternative head PR 8099 recorded |
 | SGLang cannot load the third-party Q4_K_M transformer GGUF | rerun `serve_sglang.sh run --probe --weights-format bf16` (fits by SGLang's documented peak) |
 | torch 2.13 resolution inside `.venv-sglang`/`.venv-vllm` | those serve steps `not_run` |

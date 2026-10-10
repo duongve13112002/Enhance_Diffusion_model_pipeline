@@ -4,7 +4,16 @@
 # watcher, a PID-aware health wait, probes, a run-directory record and a VRAM release check
 # after the process groups stop. An EXIT/INT/TERM trap stops every group it started (TERM, the
 # profile's grace period, then KILL), removes the key and redacts the logs, so an interrupted
-# or failed run leaves no server behind. Source it; do not execute it.
+# or failed run leaves no server behind (HUP is not trapped: the kit runs inside tmux, and a
+# killed shell is covered by `serve_*.sh stop`, which stops the recorded groups). Source it; do
+# not execute it.
+#
+# Exit status: 0 when health, loopback bind, key enforcement, VRAM release and (with --probe)
+# both probes are ok and the VRAM cap was verified (`vram_cap=ok`); 3 when any of them failed; 130 / 143
+# after INT / TERM. `vram_cap=not_run` (no readable watcher report) also gives 3 (fail closed): the
+# 45 GB budget was not verified, so the run does not count as qualified; the warning says
+# `vram_cap_unverified` and the record carries the check `vram_cap=not_run` plus the label
+# `qualification=vram_cap_unverified`.
 #
 # The caller sets these globals, then calls serve_lifecycle:
 #   SV_RUNTIME       short runtime name (record directory, pid files)
@@ -251,6 +260,11 @@ serve_lifecycle() {
     released="true"
   fi
   vram_cap_check "${out_rel}/watch.json"
+  if [ "${cap_check}" = not_run ]; then
+    # Fail closed: a run whose VRAM budget could not be verified is not a qualified run.
+    warn "${SV_RUNTIME}: vram_cap_unverified: the VRAM watcher left no readable report, so the cap was not verified; failing the run"
+    labels+=(--label "qualification=vram_cap_unverified")
+  fi
 
   checks=(--check "server_health=${health}" --check "loopback_bind=${bind}" --check "auth_enforced=${auth}"
     --check "probe_generation=${gen}" --check "probe_edit=${edit}" --check "vram_cap=${cap_check}"
@@ -266,7 +280,7 @@ serve_lifecycle() {
   lc_cleanup
 
   if [ "${health}" != ok ] || [ "${bind}" != ok ] || [ "${auth}" != ok ] || [ "${released}" != true ] \
-    || [ "${cap_check}" = failed ]; then
+    || [ "${cap_check}" != ok ]; then
     code=3
   fi
   if [ "${SV_PROBE}" = "1" ] && { [ "${gen}" != ok ] || [ "${edit}" != ok ]; }; then code=3; fi

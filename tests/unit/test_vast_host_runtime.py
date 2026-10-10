@@ -316,7 +316,61 @@ def test_terminate_grace_override_reaches_the_overrun_stop(
         dry_run=False,
         runner=lambda argv: (0, over),
     )
-    assert results[0].outcome == "failed" and grace and set(grace) == {7.5}
+    # The runner waits longer than the script's own cleanup (two group stops, the watcher wait).
+    expected = vast_host.runner_stop_grace(profile.vram)
+    assert expected == 2 * 7.5 + 0.02 + vast_host.STEP_STOP_SLACK_SECONDS
+    assert results[0].outcome == "failed" and grace and set(grace) == {expected}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "minimum"),
+    [
+        ({"vram.terminate_grace_seconds": 30.0, "vram.watch_interval_seconds": 2.0}, 62.0),
+        ({"vram.terminate_grace_seconds": 5.0, "vram.watch_interval_seconds": 1.0}, 12.0),
+        ({"vram.terminate_grace_seconds": 120.0, "vram.watch_interval_seconds": 9.0}, 249.0),
+    ],
+)
+def test_the_runner_grace_exceeds_the_sum_of_the_script_graces(
+    tmp_path: Path, overrides: dict[str, Any], minimum: float
+) -> None:
+    """Review F3: equal graces let the runner SIGKILL the script mid-cleanup."""
+
+    profile = load_host_profile(_write_profile(tmp_path / "p.json", **overrides))
+    grace = vast_host.runner_stop_grace(profile.vram)
+    # The script stops the proxy and the server one after the other, each with its grace, sleeps
+    # one second after each SIGKILL, then waits for the watcher (one interval).
+    script_sum = 2 * profile.vram.terminate_grace_seconds + 2 + profile.vram.watch_interval_seconds
+    assert grace > script_sum and grace > minimum
+
+
+@pytest.mark.parametrize("key", ["sglang_port", "sglang_proxy_port", "vllm_port"])
+def test_a_runtime_port_equal_to_the_vlm_port_is_refused_when_the_profile_is_derived(
+    tmp_path: Path, key: str
+) -> None:
+    """Review note: the base profile's managed VLM listens on 8080; no runtime may take it."""
+
+    base = (ROOT / "configs/dev.yaml").read_text(encoding="utf-8")
+    assert "base_url: http://127.0.0.1:8080/v1" in base.split("\nsegmentation:\n")[0]
+    clash = load_host_profile(_write_profile(tmp_path / "p.json", **{f"runtime_flags.{key}": 8080}))
+    with pytest.raises(VastHostError, match=rf"{key}.*VLM port 8080"):
+        vast_host.render_vast_profile(base, clash)
+    assert "dev_vast_" in vast_host.render_vast_profile(base, _profile())
+    moved = base.replace("http://127.0.0.1:8080/v1", "http://127.0.0.1:30011/v1", 1)
+    with pytest.raises(VastHostError, match="sglang_proxy_port"):
+        vast_host.render_vast_profile(moved, _profile())
+    for broken in (
+        base.replace("http://127.0.0.1:8080/v1", "http://127.0.0.1/v1", 1),
+        base.replace("\nvision:\n", "\nvisionx:\n", 1),
+    ):
+        with pytest.raises(VastHostError, match="vision"):
+            vast_host.render_vast_profile(broken, _profile())
+
+
+def test_the_shipped_cut_orders_name_only_non_blocking_steps() -> None:
+    for name in ("l40s-host.json", "rtx5090-host.json"):
+        profile = load_host_profile(ROOT / "configs/vast" / name)
+        blocking = {step.step_id for step in profile.steps if step.blocking}
+        assert not blocking & set(profile.session.cut_order), name
 
 
 def test_vlm_sizing_fields_change_the_estimate_and_the_derived_profile() -> None:
@@ -480,6 +534,8 @@ HOST_FIELD_REFUSALS = [
     ("session.deadline_minutes", 0, "deadline_minutes"),
     ("session.cut_order", ["no-such-step"], "cut_order"),
     ("session.cut_order", ["plan-doctor", "plan-doctor"], "cut_order"),
+    ("session.cut_order", ["plan-sdxl-service", "plan-qwen-verify"], "blocking steps"),
+    ("session.cut_order", ["verify"], "blocking steps"),
     ("llama_build_jobs", 0, "llama_build_jobs"),
     ("llama_build_jobs", 257, "llama_build_jobs"),
     ("derived_profile.embedding_dtype", "int8", "embedding_dtype"),
@@ -610,6 +666,164 @@ def test_run_plan_cut_and_deadline_make_steps_not_run_but_a_shorter_step_still_r
         cut_ids=frozenset({"first"}),
     )
     assert all(item.reason.startswith("dry_run:") for item in dry)
+
+
+def _cli_dry_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], *extra: str
+) -> tuple[int, str]:
+    code = vast_host.main(
+        [
+            "run-plan",
+            "--dry-run",
+            "--project-root",
+            str(tmp_path),
+            "--host-profile",
+            str(L40S_PROFILE),
+            "--config",
+            "x.yaml",
+            "--gpu-csv-file",
+            str(_gpu_csv(tmp_path)),
+            *extra,
+        ]
+    )
+    return code, capsys.readouterr().out
+
+
+def _gpu_csv(tmp_path: Path) -> Path:
+    path = tmp_path / "gpu.csv"
+    path.write_text("0, NVIDIA L40S, 46068, 1, 580.95.05, 8.9" + chr(10), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("step_id", "ignored"),
+    [
+        ("plan-qwen-verify", "plan-doctor"),
+        ("layout", "prereqs"),
+        ("plan-qwen-live", None),
+        ("plan-flux-service", None),
+    ],
+)
+def test_cli_only_runs_a_step_whose_dependencies_are_outside_the_selection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], step_id: str, ignored: str | None
+) -> None:
+    """Review F1: ``--only X`` once ended as ``dependency_..._not_passed`` with exit 0."""
+
+    profile = _profile()
+    step = next(item for item in profile.steps if item.step_id == step_id)
+    assert step.depends_on, "the parametrised step must have dependencies"
+    code, out = _cli_dry_run(tmp_path, capsys, "--only", step_id)
+    assert code == 0
+    assert "dependency_" not in out
+    assert re.search(rf"NOT_RUN\s+{re.escape(step_id)}: dry_run:", out)
+    note = re.search(rf"NOTE\s+{re.escape(step_id)}: .*not checked: (.*)", out)
+    assert note is not None and set(note.group(1).split(", ")) == set(step.depends_on)
+    if ignored is not None:
+        assert ignored in note.group(1)
+
+
+def test_cli_only_with_the_dependency_selected_too_reports_no_ignored_dependency(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    profile = _profile()
+    step = next(item for item in profile.steps if len(item.depends_on) == 1)
+    dependency = step.depends_on[0]
+    code, out = _cli_dry_run(tmp_path, capsys, "--only", dependency, "--only", step.step_id)
+    assert code == 0 and "NOTE" not in out
+    assert f"{dependency}: dry_run:" in out and f"{step.step_id}: dry_run:" in out
+
+
+def test_run_plan_gates_on_dependencies_unless_the_selection_ignores_them(tmp_path: Path) -> None:
+    raw = _raw()
+    raw["session"]["cut_order"] = []
+    raw["steps"] = _plan_steps("base", "child", "grandchild")
+    raw["steps"][1]["depends_on"] = ["base"]
+    raw["steps"][2]["depends_on"] = ["child"]
+    profile = parse_host_profile(raw)
+    run_dir = tmp_path / "runs/vast/t"
+    run_dir.mkdir(parents=True)
+    kwargs: dict[str, Any] = {
+        "context": {},
+        "physical_mib": 46068,
+        "dry_run": False,
+    }
+    gated = run_plan(profile, tmp_path, run_dir, steps=profile.steps[1:], **kwargs)
+    assert [(r.step_id, r.outcome, r.reason) for r in gated] == [
+        ("child", "not_run", "dependency_base_not_passed"),
+        ("grandchild", "not_run", "dependency_child_not_passed"),
+    ]
+    ignoring = run_plan(
+        profile,
+        tmp_path,
+        run_dir,
+        steps=profile.steps[1:],
+        ignore_unselected_dependencies=True,
+        **kwargs,
+    )
+    assert [(r.step_id, r.outcome) for r in ignoring] == [
+        ("child", "passed"),
+        ("grandchild", "passed"),
+    ]
+    assert vast_host.unselected_dependencies(profile.steps[1:]) == {"child": ("base",)}
+    # A selected dependency that fails still blocks its dependent.
+    raw["steps"][1]["command"] = [sys.executable, "-c", "import sys; sys.exit(5)"]
+    failing = parse_host_profile(raw)
+    blocked = run_plan(
+        failing,
+        tmp_path,
+        run_dir,
+        steps=failing.steps[1:],
+        ignore_unselected_dependencies=True,
+        **kwargs,
+    )
+    assert [(r.step_id, r.outcome, r.reason) for r in blocked] == [
+        ("child", "failed", "exit_code_5"),
+        ("grandchild", "not_run", "dependency_child_not_passed"),
+    ]
+
+
+def test_cli_only_writes_the_ignored_dependencies_into_the_report(tmp_path: Path) -> None:
+    raw = _raw()
+    raw["session"]["cut_order"] = []
+    raw["steps"] = _plan_steps("base", "child")
+    raw["steps"][1]["depends_on"] = ["base"]
+    host = tmp_path / "host.json"
+    host.write_text(json.dumps(raw), encoding="utf-8")
+    code = vast_host.main(
+        [
+            "run-plan",
+            "--project-root",
+            str(tmp_path),
+            "--host-profile",
+            str(host),
+            "--config",
+            "x.yaml",
+            "--gpu-csv-file",
+            str(_gpu_csv(tmp_path)),
+            "--run-id",
+            "r1",
+            "--only",
+            "child",
+        ]
+    )
+    assert code == 0
+    report = json.loads((tmp_path / "runs/vast/r1/plan-report.json").read_text(encoding="utf-8"))
+    assert report["ignored_dependencies"] == {"child": ["base"]}
+    assert [(r["step_id"], r["outcome"]) for r in report["results"]] == [("child", "passed")]
+
+
+def test_cli_only_defaults_to_no_phase_while_a_plain_run_uses_the_plan_phase(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review F2 (M1): ``--only serve-sglang`` once selected nothing (default phase ``plan``)."""
+
+    code, out = _cli_dry_run(tmp_path, capsys, "--only", "serve-sglang")
+    assert code == 0 and re.search(r"NOT_RUN\s+serve-sglang: dry_run:", out)
+    assert out.count("dry_run:") == 1
+    code, plain = _cli_dry_run(tmp_path, capsys)
+    assert code == 0 and "serve-sglang" not in plain and "plan-doctor" in plain
+    code, mismatch = _cli_dry_run(tmp_path, capsys, "--phase", "plan", "--only", "serve-sglang")
+    assert code == 2 and "dry_run:" not in mismatch
 
 
 def test_session_start_marker_is_written_once_and_validated(
@@ -1626,3 +1840,127 @@ def test_non_placeholder_braces_are_left_untouched(bad: str) -> None:
 def test_an_unknown_placeholder_is_an_error() -> None:
     with pytest.raises(VastHostError, match="unknown command placeholder missing_name"):
         vast_host.format_command(["{missing_name}"], {})
+
+
+# --------------------------------------------------------------------------------------
+# Process-group teardown: SIGKILL reaches the whole group, not only the leader (review F3)
+# --------------------------------------------------------------------------------------
+
+needs_posix_groups = pytest.mark.skipif(
+    sys.platform != "linux", reason="process groups and SIGKILL semantics need Linux"
+)
+_KILL = getattr(vast_host.signal, "SIGKILL", vast_host.signal.SIGTERM)
+
+
+def _stop(alive_states: list[bool]) -> tuple[str, list[int], list[float]]:
+    signals: list[int] = []
+    sleeps: list[float] = []
+    states = iter(alive_states)
+    last = alive_states[-1]
+
+    def alive(pid: int) -> bool:
+        return next(states, last)
+
+    result = vast_host.stop_group_by_pid(
+        4321,
+        grace_seconds=1.0,
+        alive=alive,
+        sleep=sleeps.append,
+        killpg=lambda pid, sig: signals.append(sig),
+    )
+    return result, signals, sleeps
+
+
+def test_stop_group_by_pid_kills_a_group_member_that_outlives_its_leader() -> None:
+    # The group stays non-empty after SIGTERM for the whole grace period: SIGKILL follows.
+    result, signals, sleeps = _stop([True] * 100)
+    assert result == "killed"
+    assert signals == [vast_host.signal.SIGTERM, _KILL]
+    assert sum(sleeps) >= 1.0
+
+
+def test_stop_group_by_pid_does_not_kill_a_group_that_emptied_after_sigterm() -> None:
+    result, signals, _ = _stop([True, True, False])
+    assert result == "terminated" and signals == [vast_host.signal.SIGTERM]
+
+
+def test_stop_group_by_pid_leaves_a_gone_group_alone() -> None:
+    result, signals, sleeps = _stop([False])
+    assert result == "gone" and signals == [] and sleeps == []
+    assert (
+        vast_host.stop_group_by_pid(1, grace_seconds=1.0, alive=lambda pid: True, killpg=None)
+        == "unsupported"
+    )
+
+
+_STUBBORN_MEMBER = (
+    "(trap '' TERM; echo $BASHPID > {pidfile}; exec sleep 120) & "
+    "while [ ! -s {pidfile} ]; do sleep 0.05; done; echo ready; "
+    "trap 'exit 0' TERM; while :; do sleep 0.1; done"
+)
+
+
+def _spawn_group_with_stubborn_member(tmp_path: Path) -> tuple[Any, int]:
+    """A group whose leader exits on SIGTERM and whose member ignores it (labelled double)."""
+
+    import subprocess
+
+    pidfile = tmp_path / "member.pid"
+    process = subprocess.Popen(
+        ["bash", "-c", _STUBBORN_MEMBER.format(pidfile=pidfile.as_posix())],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert process.stdout is not None
+    assert process.stdout.readline().strip() == b"ready"
+    return process, int(pidfile.read_text(encoding="ascii"))
+
+
+@needs_posix_groups
+def test_terminate_process_group_kills_a_term_ignoring_member_after_the_leader_exits(
+    tmp_path: Path,
+) -> None:
+    process, member = _spawn_group_with_stubborn_member(tmp_path)
+    try:
+        started = time.monotonic()
+        vast_host.terminate_process_group(process, grace_seconds=1.5)
+        assert time.monotonic() - started < 20
+        assert process.poll() is not None
+        assert not vast_host._pid_alive(member), "the SIGTERM-ignoring member survived"
+    finally:
+        if vast_host._pid_alive(member):
+            vast_host.os.kill(member, _KILL)
+        if process.stdout is not None:
+            process.stdout.close()
+
+
+@needs_posix_groups
+def test_stop_group_by_pid_kills_a_term_ignoring_member_after_the_leader_exits(
+    tmp_path: Path,
+) -> None:
+    process, member = _spawn_group_with_stubborn_member(tmp_path)
+    try:
+        result = vast_host.stop_group_by_pid(
+            process.pid,
+            grace_seconds=1.5,
+            alive=lambda pid: (process.poll(), vast_host._group_exists(pid))[1],
+        )
+        assert result == "killed"
+        assert not vast_host._pid_alive(member), "the SIGTERM-ignoring member survived"
+    finally:
+        if vast_host._pid_alive(member):
+            vast_host.os.kill(member, _KILL)
+        process.wait(timeout=10)
+        if process.stdout is not None:
+            process.stdout.close()
+
+
+def test_the_default_group_probes_are_group_wide() -> None:
+    """Review F3: the injected-callable tests above must not hide a leader-only default."""
+
+    import inspect
+
+    default = inspect.signature(vast_host.stop_group_by_pid).parameters["alive"].default
+    assert default is vast_host._group_exists
+    source = inspect.getsource(vast_host.terminate_process_group)
+    assert "_group_exists(process.pid)" in source and "SIGKILL" in source

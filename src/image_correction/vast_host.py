@@ -59,6 +59,15 @@ MAX_PROBE_RESPONSE_BYTES = 256 * MIB
 MAX_EDIT_IMAGE_BYTES = 32 * MIB
 # protocol-bound: poll tick of the bounded wait between SIGTERM and SIGKILL.
 STOP_POLL_SECONDS = 0.2
+# protocol-bound: process groups a serve script stops one after the other (the key proxy, then
+# the server; ``serve_common.sh`` ``lc_stop_processes``), each with its own SIGTERM grace.
+SCRIPT_STOP_GROUPS = 2
+# safety-bound: seconds beyond the script's graces and the watcher wait that the runner leaves a
+# step for its own cleanup (two one-second settle sleeps after SIGKILL, process start-up); a
+# runner that gave up earlier would SIGKILL the script mid-cleanup and orphan its server group.
+STEP_STOP_SLACK_SECONDS = 10.0
+# safety-bound: one week, the ceiling of every rental deadline value (profile and command line).
+MAX_SESSION_MINUTES = 10080
 # protocol-bound: loopback bind address of the key-checking proxy and of every probe target.
 LOOPBACK_HOST = "127.0.0.1"
 
@@ -730,6 +739,12 @@ def parse_host_profile(raw: object) -> HostProfile:
     cut_order = _text_list(session["cut_order"], "session.cut_order")
     if len(set(cut_order)) != len(cut_order) or not set(cut_order) <= set(ids):
         raise VastHostError("session.cut_order must list distinct known step ids")
+    # A blocking step failing stops every later GPU step; cutting one would only hide that.
+    cut_blocking = sorted(
+        step.step_id for step in steps if step.blocking and step.step_id in cut_order
+    )
+    if cut_blocking:
+        raise VastHostError(f"session.cut_order must not name blocking steps {cut_blocking}")
     sglang_mode = _text(flags["sglang_performance_mode"], "runtime_flags.sglang_performance_mode")
     if sglang_mode not in SGLANG_PERFORMANCE_MODES:
         raise VastHostError("runtime_flags.sglang_performance_mode is not a documented mode")
@@ -883,7 +898,9 @@ def parse_host_profile(raw: object) -> HostProfile:
             ),
         ),
         session=SessionPlan(
-            _positive_float(session["deadline_minutes"], "session.deadline_minutes", maximum=10080),
+            _positive_float(
+                session["deadline_minutes"], "session.deadline_minutes", maximum=MAX_SESSION_MINUTES
+            ),
             cut_order,
         ),
         artifacts=artifact_paths,
@@ -1427,6 +1444,23 @@ def _replace_block_values(
     return text[:begin] + block + text[stop:]
 
 
+_VLM_BASE_URL_PATTERN = re.compile(r"^  base_url: https?://[^/:\s]+:(\d+)(?:/\S*)?$", re.MULTILINE)
+
+
+def _vlm_port(base_text: str) -> int:
+    """Port of the managed VLM endpoint in the base profile's ``vision`` block."""
+
+    try:
+        begin = base_text.index("\nvision:\n")
+        block = base_text[begin : base_text.index("\nsegmentation:\n", begin)]
+    except ValueError as error:
+        raise VastHostError("base profile has no vision block") from error
+    matches = _VLM_BASE_URL_PATTERN.findall(block)
+    if len(matches) != 1:
+        raise VastHostError("base profile vision.base_url needs exactly one explicit port")
+    return int(matches[0])
+
+
 def render_vast_profile(
     base_text: str, profile: HostProfile, *, model_id: str | None = None
 ) -> str:
@@ -1443,6 +1477,21 @@ def render_vast_profile(
 
     if "\r\n" in base_text:
         raise VastHostError("base profile must use LF line endings")
+    vlm_port = _vlm_port(base_text)
+    flags = profile.runtime_flags
+    clashing = sorted(
+        name
+        for name, port in (
+            ("sglang_port", flags.sglang_port),
+            ("sglang_proxy_port", flags.sglang_proxy_port),
+            ("vllm_port", flags.vllm_port),
+        )
+        if port == vlm_port
+    )
+    if clashing:
+        raise VastHostError(
+            f"runtime_flags {clashing} equal the VLM port {vlm_port} of the base profile"
+        )
     chosen = model_id or profile.vlm.model_id
     try:
         identity = approved_vlm_gguf_identity(chosen)
@@ -1512,27 +1561,69 @@ def render_vast_profile(
 # ---------------------------------------------------------------------------------------
 
 
-def terminate_process_group(process: subprocess.Popen[bytes], *, grace_seconds: float) -> None:
-    """Stop a child and its group: SIGTERM, wait, then SIGKILL (Windows falls back to kill)."""
+def runner_stop_grace(vram: VramPolicy) -> float:
+    """Seconds the plan runner waits for a step's process group before it is killed.
 
-    if process.poll() is not None:
-        return
+    A serve step is a bash script whose own cleanup trap stops its key proxy and its server,
+    each with ``terminate_grace_seconds``, then waits for the VRAM watcher. The runner's wait
+    must exceed that whole sequence, or its SIGKILL would land on the script mid-cleanup and
+    leave the server group (its own session) running with the VRAM held.
+    """
+
+    return (
+        SCRIPT_STOP_GROUPS * vram.terminate_grace_seconds
+        + vram.watch_interval_seconds
+        + STEP_STOP_SLACK_SECONDS
+    )
+
+
+def _group_exists(pgid: int) -> bool:
+    """True while any process of group ``pgid`` exists (a leader that exited does not end it)."""
+
     if sys.platform == "win32":  # pragma: no cover - exercised only on non-POSIX hosts
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def terminate_process_group(process: subprocess.Popen[bytes], *, grace_seconds: float) -> None:
+    """Stop a child and its whole group: SIGTERM, wait, then SIGKILL (Windows: terminate, kill).
+
+    The wait ends when the *group* is empty, not when the leader exits: a leader that obeys
+    SIGTERM can leave a member that ignores it, and that member still holds the GPU memory.
+    Whatever is left after the grace period receives SIGKILL.
+    """
+
+    if sys.platform == "win32":  # pragma: no cover - exercised only on non-POSIX hosts
+        if process.poll() is not None:
+            return
         process.terminate()
         try:
             process.wait(timeout=grace_seconds)
             return
         except subprocess.TimeoutExpired:
             process.kill()
-    else:
+        process.wait(timeout=grace_seconds)
+        return
+    if process.poll() is not None and not _group_exists(process.pid):
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGTERM)
+    deadline = time.monotonic() + grace_seconds
+    while time.monotonic() < deadline:
+        # poll() reaps the leader so that a zombie does not keep the group alive.
+        process.poll()
+        if not _group_exists(process.pid):
+            break
+        time.sleep(min(STOP_POLL_SECONDS, grace_seconds))
+    if _group_exists(process.pid):
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGTERM)
-        try:
-            process.wait(timeout=grace_seconds)
-            return
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(process.pid, signal.SIGKILL)
+            os.killpg(process.pid, signal.SIGKILL)
     process.wait(timeout=grace_seconds)
 
 
@@ -1711,6 +1802,17 @@ class DeadlineGuard:
         return None
 
 
+def unselected_dependencies(steps: Sequence[StepSpec]) -> dict[str, tuple[str, ...]]:
+    """Per step, the dependencies that are not part of the selection (``--only`` ignores them)."""
+
+    selected = {step.step_id for step in steps}
+    return {
+        step.step_id: tuple(dep for dep in step.depends_on if dep not in selected)
+        for step in steps
+        if any(dep not in selected for dep in step.depends_on)
+    }
+
+
 def run_plan(
     profile: HostProfile,
     root: Path,
@@ -1724,6 +1826,7 @@ def run_plan(
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
     deadline: DeadlineGuard | None = None,
     cut_ids: frozenset[str] = frozenset(),
+    ignore_unselected_dependencies: bool = False,
 ) -> list[StepResult]:
     """Run steps in order; a missing input, credential or dependency becomes ``not_run``.
 
@@ -1732,10 +1835,14 @@ def run_plan(
     A step named in ``cut_ids`` is ``not_run: cut_order``; with a ``deadline`` a step whose
     estimate no longer fits the remaining rental time is ``not_run: deadline:...`` (a later,
     shorter step may still run). Neither applies to a dry run, which lists every command.
+    With ``ignore_unselected_dependencies`` (the ``--only`` form) a dependency that is not among
+    ``steps`` does not gate its dependent: the operator named the step to rerun it, and the
+    steps outside the selection ran in an earlier invocation.
     """
 
     cap = effective_cap_bytes(profile.vram.budget_bytes, physical_mib, profile.vram.headroom_mib)
-    grace = profile.vram.terminate_grace_seconds
+    grace = runner_stop_grace(profile.vram)
+    selected = {step.step_id for step in steps}
     results: list[StepResult] = []
     outcome_by_id: dict[str, str] = {}
     gpu_blocked: str | None = None
@@ -1746,8 +1853,13 @@ def run_plan(
 
     for step in steps:
         finish = partial(record, step.step_id)
+        gating = (
+            [dep for dep in step.depends_on if dep in selected]
+            if ignore_unselected_dependencies
+            else step.depends_on
+        )
         failed_dependency = next(
-            (dep for dep in step.depends_on if outcome_by_id.get(dep, "not_run") != "passed"), None
+            (dep for dep in gating if outcome_by_id.get(dep, "not_run") != "passed"), None
         )
         if failed_dependency is not None:
             finish("not_run", f"dependency_{failed_dependency}_not_passed")
@@ -2051,7 +2163,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     # The plan phase is the default only when no explicit step ids are given.
     phase = args.phase if args.phase is not None else (None if args.only else "plan")
     steps = select_steps(profile, phase=phase, only=args.only or ())
-    if args.deadline_minutes is not None and not 0 < args.deadline_minutes <= 10080:
+    if args.deadline_minutes is not None and not 0 < args.deadline_minutes <= MAX_SESSION_MINUTES:
         raise VastHostError("--deadline-minutes must be positive")
     deadline = DeadlineGuard(
         read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()),
@@ -2062,6 +2174,9 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         ),
     )
     cut_ids = select_cut_ids(profile, int(args.cut))
+    # --only names the steps to (re)run: dependencies outside the selection ran earlier.
+    ignore_unselected = bool(args.only)
+    ignored = unselected_dependencies(steps) if ignore_unselected else {}
     if not args.dry_run:
         run_dir.mkdir(parents=True, exist_ok=False)
     physical = _physical_mib(profile, args)
@@ -2075,6 +2190,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         dry_run=bool(args.dry_run),
         deadline=deadline,
         cut_ids=cut_ids,
+        ignore_unselected_dependencies=ignore_unselected,
     )
     report = {
         "schema_version": "vast-plan-report-v1",
@@ -2083,8 +2199,14 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         "deadline_minutes": deadline.deadline_minutes,
         "elapsed_minutes_at_end": round(deadline.elapsed_minutes(), 1),
         "cut_ids": sorted(cut_ids),
+        "ignored_dependencies": {key: list(value) for key, value in sorted(ignored.items())},
         "results": [{key: getattr(item, key) for key in item.__slots__} for item in results],
     }
+    for step_id, dependencies in sorted(ignored.items()):
+        print(
+            f"NOTE     {step_id}: dependencies outside --only not checked: "
+            + ", ".join(dependencies)
+        )
     for item in results:
         print(f"{item.outcome.upper():8} {item.step_id}: {item.reason}")
     if not args.dry_run:
@@ -2158,14 +2280,18 @@ def stop_group_by_pid(
     pid: int,
     *,
     grace_seconds: float,
-    alive: Callable[[int], bool] = _pid_alive,
+    alive: Callable[[int], bool] = _group_exists,
     sleep: Callable[[float], None] = time.sleep,
     killpg: Callable[[int, int], None] | None = _KILLPG,
 ) -> str:
     """SIGTERM the process group of ``pid``, wait the grace period, then SIGKILL it.
 
-    Returns ``gone`` (nothing to stop), ``terminated`` or ``killed``. On a platform without
-    process groups the call is a no-op returning ``unsupported`` (the kit targets Linux).
+    ``alive`` tells whether the *group* still has a member: a leader that exits on SIGTERM
+    must not end the wait while a member that ignores SIGTERM keeps the GPU memory, so the
+    SIGKILL goes to every group that is not empty after the grace period.
+    Returns ``gone`` (nothing to stop), ``terminated`` (empty before SIGKILL) or ``killed``. On
+    a platform without process groups the call is a no-op returning ``unsupported`` (the kit
+    targets Linux).
     """
 
     if killpg is None:
@@ -2865,7 +2991,7 @@ def _cmd_deadline_check(args: argparse.Namespace) -> int:
         if args.deadline_minutes is not None
         else profile.session.deadline_minutes
     )
-    if not 0 < limit <= 10080:
+    if not 0 < limit <= MAX_SESSION_MINUTES:
         raise VastHostError("--deadline-minutes must be positive")
     guard = DeadlineGuard(
         read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()), limit

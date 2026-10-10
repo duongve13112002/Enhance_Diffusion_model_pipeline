@@ -205,7 +205,7 @@ Requirements: R-187, R-191, R-210..R-217 (decisions 217, 218, 221, 222, 223). Ba
 | 4 | D2, D3, D6, H4 | fresh-image prerequisites | `bootstrap.sh` (`prereqs`, `python`), `common.sh` (pinned uv sha256, `python312_path`, `nvcc` search), `vast_host.py` (`find-tool`) | `test_find_tool_*`, `--only venv` refusals, pin tests | apt gated by `host.allow_apt_install` (deviation: apt runs on the rented machine only, the brief allowed detect-and-install or refuse) |
 | 5 | D4 | absent HF token failed bootstrap | `bootstrap.sh`, `vast_host.py` (`requires_credentials`) | `test_run_plan_missing_input_or_credential_is_not_run_never_a_failure`, fetch-group exit-four tests | every credential-bound step |
 | 6 | F4 | token copied to extra locations | `unpack_bundle.sh` (`--hf-token-stdin`, `umask 077`, `.secrets/` 700, file 600), `vast_host.py` (`store-token`) | `test_store_token_*` | no scp of the token file, no argument, no log |
-| 7 | F5, F14 | cleanup after crash or signal, VRAM release, log redaction | `serve_common.sh` (idempotent EXIT INT TERM HUP trap, group stop with TERM then KILL, `vram_cap_check`, redaction), `common.sh` (`stop_group`) | `test_stop_group_terminates_then_kills_a_stubborn_group` (Linux only), cap-check tests, `test_redact_key_*` | both serve scripts and run_plan |
+| 7 | F5, F14 | cleanup after crash or signal, VRAM release, log redaction | `serve_common.sh` (idempotent EXIT INT TERM trap (HUP is not trapped; corrected in a3), group stop with TERM then KILL, `vram_cap_check`, redaction), `common.sh` (`stop_group`) | `test_stop_group_terminates_then_kills_a_stubborn_group` (Linux only), cap-check tests, `test_redact_key_*` | both serve scripts and run_plan |
 | 8 | F6a, D5, H6 | key and loopback optional | `serve_common.sh`, `serve_sglang.sh` (loopback proxy, upstream on 127.0.0.1), `serve_vllm.sh` (`VLLM_API_KEY` env), `vast_host.py` (`check-auth`, `verify-bind`, proxy) | `test_check_auth_*`, `test_key_proxy_*`, `test_listener_report_*`, `test_the_vllm_key_is_passed_by_environment_never_on_the_command_line` | every socket of the group is checked, not only the HTTP port; `ps` exposure remains for the SGLang upstream only through the proxy design (no key reaches SGLang) |
 | 9 | F6b | uncited or unprobed flags; blind health wait | `serve_*.sh` headers cite the sources; `--help` probe with dynamic prefix; `vast_host.py` `wait-http` takes the PID | `test_wait_for_http_ok_*`, dry-run override tests | SGLang dynamic flag `--component-weights-paths.` documented as not in `--help` |
 | 10 | R-213, R-214 | GGUF per runtime | profile `runtime_flags.*_weights_format`, serve scripts, matrix below | `test_sglang_dry_run_follows_the_profile_overrides`, `test_vllm_dry_run_...refuses_qwen_gguf` | every runtime x model cell has a verdict |
@@ -325,3 +325,66 @@ scp -P PORT -r root@HOST:/workspace/image-correction/runs/vast ./runs/vast-host-
 ```
 
 Serial estimate 256 min of the 360 min deadline (`run_plan.sh --list`); cut order: `plan-sdxl-service`, `plan-flux-service`, `plan-qwen-service`, `plan-vlm-concurrency`, `plan-sam3-smoke`, `plan-embedding-smoke`, `plan-sdxl-live`, `serve-vllm-qwen`, `serve-vllm-flux`.
+
+
+---
+
+# R3-VAST-READY a3 (Claude Sonnet 5.5, effort high, DevOps; fixes `tasks/R3_VAST_READY_A2_REVIEW_CLAUDE.md`)
+
+Base `e568b2f`. Nothing was installed, downloaded, started on a GPU or run on Linux. Labels: unit/contract = CPU tests on this Windows machine (Git Bash, shimmed `setsid`/`flock`); `linux_only` = skipped here, runs on the Ubuntu CI job.
+
+## a3 Handoff
+
+- **Current status:** F1-F6 and both configuration refusals are implemented and CPU-tested; 14 of 14 mutants killed; ruff, ruff format and mypy clean. Not committed (`git add` is the PM's).
+- **What was already done:** the fix table, sibling sweeps, audit delta and mutants below.
+- **What the next agent must do:** commit; let the Ubuntu CI run the `linux_only` tests (3 real process-group tests); decide the PM question below; the a2 list (requalification of Images Edit digests, foreign inventory rows, docs at acceptance) is unchanged.
+- **What must not be repeated:** the dependency-gating design, the group-stop design and the stub-runtime fixture (`served` in `tests/unit/test_vast_kit_lifecycle.py`).
+- **PM decision applied (a3 follow-up):** `vram_cap=not_run` (no readable watcher report) now fails closed: `serve_lifecycle` exits 3, warns `vram_cap_unverified`, and the runtime record carries the check `vram_cap=not_run` (the check allowlist stays ok/failed/not_run) plus the label `qualification=vram_cap_unverified`.
+
+## a3 Fix table
+
+| ID | Class fixed | Change | Tests | Sibling sweep |
+| --- | --- | --- | --- | --- |
+| F1 (P2) | a selected step is gated by a step that is not part of the selection (`--only` could never rerun a step with `depends_on`) | `run_plan(..., ignore_unselected_dependencies)`; `--only` sets it; dependencies outside the selection are not checked, printed as `NOTE` lines and written to `plan-report.json` `ignored_dependencies`; a selected dependency still gates. No `--ignore-deps` flag (one form: `--only` is the operator's statement that they ran earlier) | `test_cli_only_runs_a_step_whose_dependencies_are_outside_the_selection[plan-qwen-verify, layout, plan-qwen-live, plan-flux-service]`, `..._with_the_dependency_selected_too...`, `test_run_plan_gates_on_dependencies_unless_the_selection_ignores_them` (default, ignore, failing selected dependency), `test_cli_only_writes_the_ignored_dependencies_into_the_report`, `test_run_plan_sh_dry_run_only_selects...` | `bootstrap.sh --only` has no cross-step gating (markers only); `steps --only` lists only; dependencies are always inside one phase in both profiles (checked), so `--phase` runs are unchanged |
+| F2 | D7 fix tested in one of three layers | CLI-level `run-plan --dry-run --only serve-sglang`, plain run stays on `plan`, `--phase plan --only serve-sglang` exits 2; `run_plan.sh --dry-run --only ...`, `--phase plan --only serve-sglang` fails | `test_cli_only_defaults_to_no_phase_while_a_plain_run_uses_the_plan_phase`, `test_run_plan_sh_dry_run_only_selects_the_named_step_in_any_phase` | mutants R1, R2 (= a2 M1, M2) killed |
+| F3 | teardown keyed on the leader; runner grace equals the script grace | `common.sh`: `group_alive` (`kill -0 -- -pid`, leader fallback) drives `stop_group`, which now SIGKILLs the group when any member lives after the grace loop; `vast_host.py`: `stop_group_by_pid` default `alive=_group_exists`, `terminate_process_group` waits for the group to empty and SIGKILLs the rest; `runner_stop_grace` = `2 x terminate_grace_seconds + watch_interval_seconds + 10 s` is used by `run_plan` (timeout, cap overrun, watcher join) | injected-callable tests (leader gone, group lingers -> SIGKILL; group empties -> no SIGKILL; gone; unsupported), `test_the_runner_grace_exceeds_the_sum_of_the_script_graces[3 profiles]`, `test_terminate_grace_override_reaches_the_overrun_stop` (updated), static guards `test_stop_group_judges_the_group_never_only_its_leader`, `test_the_default_group_probes_are_group_wide`; `linux_only`: `test_terminate_process_group_kills_a_term_ignoring_member_after_the_leader_exits`, `test_stop_group_by_pid_kills_...`, `test_stop_group_kills_a_term_ignoring_member_after_the_leader_exits` (bash) | all `kill -0/-TERM/-KILL/killpg/terminate()` sites in `scripts/vast` and `vast_host.py` listed; `do_stop` of both serve scripts uses `stop_group`; the Linux owner classes in other modules (`LinuxOwnedProcess`) were not touched |
+| F4 | non-dry-run lifecycle untested | real `serve_sglang.sh run` against a labelled stub (`served` fixture: stub interpreter that runs the real `get`/`json-get`/`redact-key` and records every other helper call; stub `sglang`; `setsid`/`flock` shims only where missing) | `test_a_healthy_run_exits_zero_and_leaves_no_server_key_or_pid_file`, `test_a_failed_gate_exits_three_and_later_gates_do_not_run[6 gates]` (health, bind x2, auth, edit probe, GPU release), `test_a_pre_start_failure_stops_before_any_server_or_key_exists`, `test_the_vram_cap_outcome_maps_to_the_exit_code_and_unverified_fails_closed[ok->0, none->3 + label, overrun->3]`, `test_the_log_is_redacted_before_the_key_file_is_removed`, `test_a_term_during_the_health_wait_cleans_up_and_exits_143`, `test_the_lifecycle_traps_cover_exit_int_and_term_only` | HUP wording corrected (a2 row 7 and `serve_common.sh` header: EXIT INT TERM; the kit runs in tmux and `serve_*.sh stop` covers a killed shell); `vram_cap=not_run` now exits 3 with `vram_cap_unverified` (header documents it); env-key mode (`serve_vllm.sh`) shares `serve_lifecycle` and is covered through the shared function, its own dry-run tests are unchanged |
+| F5 | stale doc statements | `docs/note/N079-vast-gpu-host.md`: driver 580.65.06, `serve-sglang`, pinned `uv` binary (no pip), `help_requires` refusal instead of a keyed fallback; added `--only`/`--list --phase`/teardown semantics | read | other N079 statements re-read against the profile (driver, steps, cut order) |
+| F6 | `--list` ignored `--phase`; unnamed literals | `run_plan.sh` passes `--phase` to `steps` and documents `--only`/`--list`; `MAX_SESSION_MINUTES` named (was `10080` in three places) | `test_run_plan_sh_list_honours_the_phase_and_the_only_ids` | literals classified below |
+| Refusal 1 | blocking step in `cut_order` | `parse_host_profile` refuses (`session.cut_order must not name blocking steps [...]`) | `HOST_FIELD_REFUSALS` x2, `test_the_shipped_cut_orders_name_only_non_blocking_steps` | both shipped profiles load |
+| Refusal 2 | runtime port equals the VLM port | `render_vast_profile` reads the base profile's `vision.base_url` port and refuses a clash with `sglang_port`, `sglang_proxy_port` or `vllm_port`; a base profile without exactly one explicit port is refused | `test_a_runtime_port_equal_to_the_vlm_port_is_refused_when_the_profile_is_derived[3 keys]` | the derived profile step (`bootstrap.sh profile`) is the only caller |
+
+## a3 Configuration audit delta
+
+| Value | Config path | Validation | Profile | Override or failure test | Literal class |
+| --- | --- | --- | --- | --- | --- |
+| Runner stop grace | derived from `vram.terminate_grace_seconds` and `vram.watch_interval_seconds` (no new field) | both validated as before | both | `test_the_runner_grace_exceeds_the_sum_of_the_script_graces[3]`, `test_terminate_grace_override_reaches_the_overrun_stop` | derived; `SCRIPT_STOP_GROUPS = 2` protocol-bound (proxy then server); `STEP_STOP_SLACK_SECONDS = 10.0` safety-bound (the runner must outwait the script's own cleanup; reason in code) |
+| `session.cut_order` | `session.cut_order` | must not contain blocking steps | both | two refusal rows | configurable |
+| Runtime ports vs VLM port | `runtime_flags.sglang_port`, `sglang_proxy_port`, `vllm_port` against `vision.base_url` of the base profile | refused on equality at derivation | both | clash test x3 | configurable |
+| `MAX_SESSION_MINUTES = 10080` | deadline values (profile, `--deadline-minutes`) | upper bound | n/a | existing deadline tests, `deadline_minutes` refusal rows | safety-bound (one week) |
+| `read(33)` / `\d{9,12}` / `now + 60` | session start marker | bounded parser; future-dated marker refused | n/a | `test_session_start_marker_is_written_once_and_validated` | protocol-bound (33 bytes bound an epoch integer; 60 s clock-skew tolerance) |
+| `curl --retry 3` | `bootstrap.sh` `python` step (uv download) | curl bounded retry | n/a | dry-run test | protocol-bound (bounded retry of one pinned HTTPS asset; checksum follows) |
+| `sleep 1` x2 in `stop_group`, `tail -n 12` | `common.sh`, `bootstrap.sh` | settle time after SIGKILL; log excerpt length for the failure report | n/a | lifecycle tests | protocol-bound (settle) and test-only/report cosmetic (`tail`); no deployment effect |
+| Stub fixture values (`cap_bytes`, peaks, pids) | tests only | n/a | n/a | n/a | test-only |
+
+No retained literal is a `defect`.
+
+## a3 Tests run
+
+All CPU, through the slot limiter, `-n 2`, `PYTHONNOUSERSITE=1`, worktree `src` import origin asserted by the modules.
+
+- `test_vast_host`, `test_vast_host_runtime`, `test_vast_kit`, `test_vast_kit_lifecycle`: 381 passed, 5 skipped (symlink privilege; 4 `linux_only`: runtime x2 process-group tests, lifecycle x2 `setsid` tests incl. the new bash member test).
+- `ruff check src tests scripts`: `All checks passed!`. mypy (project config): `Success: no issues found in 228 source files`.
+- Mutants (copied allowlist tree, focused tests, 14 of 14 killed): M1 `--only` no longer ignores unselected dependencies; M2 flag ignored in `run_plan`; M3 runner grace back to the script grace; M4 `stop_group_by_pid` leader-only default; M5 blocking steps allowed in `cut_order`; M6 VLM port clash allowed; M7 bash `stop_group` leader-only probe; M8 key removed before redaction; M9 `--list` drops `--phase`; M10 TERM trap exits 0; M11 auth checked after a failed bind; M12 `not_run` cap silent (a3 version; the fail-closed change makes the `none -> 3` row cover it; not replayed after the change); R1 and R2 (the reviewer's a2 M1, M2) phase default `plan` with `--only` in the helper and in `run_plan.sh`. M4 and M7 are killed by static guards because the real process-group tests are `linux_only`.
+
+`ruff format --check src tests scripts`, quoted exactly:
+
+```
+633 files already formatted
+```
+
+## a3 Not run (`not_run`)
+
+- `linux_only` tests: real SIGTERM-ignoring group member for `terminate_process_group`, `stop_group_by_pid` and bash `stop_group` (need Linux process groups; Ubuntu CI). The stub-runtime lifecycle tests ran here with `setsid`/`flock` shims, where `kill -- -pid` falls back to the single pid; real group semantics of those runs are `not_run`.
+- Everything on a GPU or a rented host; `serve_vllm.sh` non-dry-run (env-key mode) beyond the shared function; the full suite and a mutant replay by the reviewer.
+- Residual: the `NOTE`/`ignored_dependencies` record is operator information, not proof that the ignored steps passed earlier.

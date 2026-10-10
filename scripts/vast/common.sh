@@ -336,24 +336,32 @@ start_group_with_key() {
   STARTED_PID=$!
 }
 
-# TERM the group, wait the profile's grace period, then KILL it. A group that is already gone
-# is fine; a group that survives KILL is reported (the VRAM check then fails the run).
+# True while any process of the group led by $1 exists. A leader that exited on SIGTERM does not
+# end the group: a member that ignores SIGTERM still holds its GPU memory. (Without group
+# support the leader alone is probed.)
+group_alive() {
+  kill -0 -- "-$1" 2>/dev/null || kill -0 "$1" 2>/dev/null
+}
+
+# TERM the group, wait the profile's grace period, then KILL whatever is left of the GROUP (not
+# only the leader). A group that is already gone is fine; a group that survives KILL is
+# reported (the VRAM check then fails the run).
 stop_group() {
   local pid="$1" grace="${2:-}" waited=0
   [ "${DRY_RUN}" = "1" ] && return 0
   [ "${pid}" != 0 ] || return 0
-  kill -0 "${pid}" 2>/dev/null || return 0
+  group_alive "${pid}" || return 0
   if [ -z "${grace}" ]; then grace="$(host_get vram.terminate_grace_seconds)"; fi
   kill -TERM -- "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
-  while kill -0 "${pid}" 2>/dev/null && [ "${waited}" -lt "${grace%.*}" ]; do
+  while group_alive "${pid}" && [ "${waited}" -lt "${grace%.*}" ]; do
     sleep 1
     waited=$((waited + 1))
   done
-  if kill -0 "${pid}" 2>/dev/null; then
+  if group_alive "${pid}"; then
     kill -KILL -- "-${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
     sleep 1
   fi
-  if kill -0 "${pid}" 2>/dev/null; then
+  if group_alive "${pid}"; then
     warn "process group ${pid} survived SIGKILL"
   fi
 }

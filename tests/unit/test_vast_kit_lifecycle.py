@@ -647,5 +647,352 @@ def test_an_overrun_turns_the_serve_exit_code_into_three() -> None:
     """The decision above is wired to the exit code and to the recorded check."""
 
     text = (SCRIPT_DIR / "serve_common.sh").read_text(encoding="utf-8")
-    assert '|| [ "${cap_check}" = failed ]; then\n    code=3' in text
+    assert '|| [ "${cap_check}" != ok ]; then\n    code=3' in text
     assert '--check "vram_cap=${cap_check}"' in text
+
+
+# --------------------------------------------------------------------------------------
+# run_plan.sh at the command line (review F2: the D7 fix has three layers)
+# --------------------------------------------------------------------------------------
+
+
+def test_run_plan_sh_dry_run_only_selects_the_named_step_in_any_phase(mini: Path) -> None:
+    done = _script(mini, "run_plan.sh", "--dry-run", "--only", "serve-sglang")
+    assert done.returncode == 0, done.stderr
+    assert re.search(r"NOT_RUN\s+serve-sglang: dry_run:", done.stdout)
+    assert done.stdout.count("dry_run:") == 1, done.stdout
+    # A step with dependencies outside the selection runs (review F1) and says what it skipped.
+    gated = _script(mini, "run_plan.sh", "--dry-run", "--only", "plan-qwen-verify")
+    assert gated.returncode == 0, gated.stderr
+    assert "dependency_" not in gated.stdout
+    assert re.search(r"NOTE\s+plan-qwen-verify: .*not checked: plan-doctor", gated.stdout)
+    plain = _script(mini, "run_plan.sh", "--dry-run")
+    assert plain.returncode == 0 and "serve-sglang" not in plain.stdout
+    assert "plan-doctor" in plain.stdout
+    wrong = _script(mini, "run_plan.sh", "--dry-run", "--phase", "plan", "--only", "serve-sglang")
+    assert wrong.returncode != 0 and "not in phase 'plan'" in wrong.stderr
+
+
+def _listed_ids(output: str) -> list[str]:
+    rows = re.findall(r"^t\+.*? min\s+\S+\s+(\S+)", output, re.MULTILINE)
+    assert rows, output
+    return rows
+
+
+def test_run_plan_sh_list_honours_the_phase_and_the_only_ids(mini: Path) -> None:
+    serve = _script(mini, "run_plan.sh", "--list", "--phase", "serve")
+    assert serve.returncode == 0, serve.stderr
+    assert _listed_ids(serve.stdout) == ["serve-sglang", "serve-vllm-flux", "serve-vllm-qwen"]
+    one = _script(mini, "run_plan.sh", "--list", "--only", "plan-doctor")
+    assert _listed_ids(one.stdout) == ["plan-doctor"]
+    everything = _script(mini, "run_plan.sh", "--list")
+    assert len(_listed_ids(everything.stdout)) > 3
+    bad = _script(mini, "run_plan.sh", "--list", "--phase", "plan", "--only", "serve-sglang")
+    assert bad.returncode != 0
+
+
+# --------------------------------------------------------------------------------------
+# Real serve script against a stub runtime (labelled test double; no GPU, no server software)
+# --------------------------------------------------------------------------------------
+
+_STUB_PYTHON = r"""#!/bin/bash
+# Test double of the project interpreter. get / json-get / redact-key run the real helper; every
+# other helper subcommand is a recorded stub whose outcome the test selects through STUB_FAIL.
+if [ "$1" = "-c" ]; then exec "$REAL_PY" "$@"; fi
+sub="$4"
+printf '%s\n' "$sub" >> "$STUB_CALLS"
+n="$(grep -cx -- "$sub" "$STUB_CALLS")"
+fails() {
+  case " ${STUB_FAIL:-} " in *" $sub "*|*" $sub:$n "*) return 0 ;; esac
+  return 1
+}
+flag_value() {
+  local want="$1"
+  shift
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "$want" ]; then printf '%s' "$2"; return 0; fi
+    shift
+  done
+}
+case "$sub" in
+  get|json-get|redact-key)
+    PYTHONPATH="$MINI/src" exec "$REAL_PY" "$@" ;;
+  acquire-manifest) fails && exit 1; echo '{"status": "ok"}' ;;
+  vram-plan) echo '{"cap_bytes": 45000000000, "vlm_fits": true}' ;;
+  gpu-free) fails && exit 3; echo "gpu_used_mib=1 released=true" ;;
+  watch)
+    pid="$(flag_value --pid "$@")"
+    while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+    case "${STUB_WATCH:-ok}" in
+      ok) echo '{"peak_mib": 123, "overrun_mib": null}' ;;
+      overrun) echo '{"peak_mib": 99999, "overrun_mib": 50000}'; exit 3 ;;
+      none) ;;
+    esac ;;
+  wait-http)
+    # Both groups have announced themselves before any gate runs (the starts are asynchronous).
+    for _ in $(seq 100); do
+      [ -s "$STUB_SERVER_PIDFILE" ] && [ -s "$STUB_PROXY_PIDFILE" ] \
+        && [ -s "$STUB_SEEN_KEY" ] && break
+      sleep 0.1
+    done
+    if [ "${STUB_TERM_SELF:-}" = "$sub" ]; then kill -TERM "$PPID"; exit 1; fi
+    fails && exit 1
+    exit 0 ;;
+  verify-bind|check-auth|probe-images) fails && exit 1; exit 0 ;;
+  serve-proxy)
+    root="$(flag_value --project-root "$@")"
+    keyrel="$(flag_value --api-key-file "$@")"
+    cp "$root/$keyrel" "$STUB_SEEN_KEY"
+    echo "proxy started with key $(cat "$root/$keyrel")"
+    echo $$ > "$STUB_PROXY_PIDFILE"
+    exec sleep 600 ;;
+  runtime-record)
+    out="$(flag_value --output "$@")"
+    root="$(flag_value --project-root "$@")"
+    printf '%s\n' "$*" > "$root/$out" ;;
+  *) echo "unexpected helper subcommand $sub" >&2; exit 97 ;;
+esac
+"""
+
+_STUB_SGLANG = r"""#!/bin/bash
+if [ "$1" = "serve" ] && [ "$2" = "--help" ]; then
+  echo "usage: sglang serve --model-path --model-id --host --port --strict-ports"
+  echo "  --attention-backend --performance-mode"
+  exit 0
+fi
+echo $$ > "$STUB_SERVER_PIDFILE"
+echo "stub server started"
+exec sleep 600
+"""
+
+
+@pytest.fixture
+def served(mini: Path) -> Path:
+    """The mini root plus a stub interpreter and a stub SGLang runtime under ``.venv*``."""
+
+    for relative, body in (
+        (".venv/bin/python", _STUB_PYTHON),
+        (".venv-sglang/bin/sglang", _STUB_SGLANG),
+    ):
+        path = mini / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body.encode("utf-8"))
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    shim = mini / "shim"
+    for tool, body in (("setsid", b'#!/bin/sh\nexec "$@"\n'), ("flock", b"#!/bin/sh\nexit 0\n")):
+        if shutil.which(tool) is None:  # Windows test hosts have neither; Linux uses the real ones
+            (shim / tool).write_bytes(body)
+            (shim / tool).chmod(0o755)
+    return mini
+
+
+def _serve(
+    mini: Path, *args: str, **extra: str
+) -> tuple[subprocess.CompletedProcess[str], dict[str, Path]]:
+    files = {
+        "calls": mini / "stub-calls.txt",
+        "seen_key": mini / "stub-seen-key.txt",
+        "server_pid": mini / "stub-server.pid",
+        "proxy_pid": mini / "stub-proxy.pid",
+    }
+    files["calls"].write_bytes(b"")
+    done = _script(
+        mini,
+        "serve_sglang.sh",
+        "run",
+        *args,
+        MINI=mini.as_posix(),
+        REAL_PY=Path(sys.executable).as_posix(),
+        STUB_CALLS=files["calls"].as_posix(),
+        STUB_SEEN_KEY=files["seen_key"].as_posix(),
+        STUB_SERVER_PIDFILE=files["server_pid"].as_posix(),
+        STUB_PROXY_PIDFILE=files["proxy_pid"].as_posix(),
+        **extra,
+    )
+    return done, files
+
+
+def _calls(files: dict[str, Path]) -> list[str]:
+    return files["calls"].read_text(encoding="utf-8").split()
+
+
+def _out_dir(mini: Path) -> Path:
+    found = sorted((mini / "runs/vast").glob("*-sglang"))
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _pid_gone(mini: Path, pidfile: Path) -> bool:
+    pid = pidfile.read_text(encoding="ascii").strip()
+    return _bash(mini, "-c", f"kill -0 {pid} 2>/dev/null").returncode != 0
+
+
+def _checks(mini: Path) -> dict[str, str]:
+    record = (_out_dir(mini) / "runtime-record.json").read_text(encoding="utf-8")
+    return dict(re.findall(r"--check (\w+)=(\w+)", record))
+
+
+KEY_FILE = ".secrets/sglang-diffusion-images.api-key"
+
+
+def test_a_healthy_run_exits_zero_and_leaves_no_server_key_or_pid_file(served: Path) -> None:
+    done, files = _serve(served, "--probe")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _checks(served) == {
+        "server_health": "ok",
+        "loopback_bind": "ok",
+        "auth_enforced": "ok",
+        "probe_generation": "ok",
+        "probe_edit": "ok",
+        "vram_cap": "ok",
+        "gpu_released": "ok",
+    }
+    assert not (served / KEY_FILE).exists()
+    assert not list((served / ".tmp/vast").glob("*.pid"))
+    assert _pid_gone(served, files["server_pid"]) and _pid_gone(served, files["proxy_pid"])
+    calls = _calls(files)
+    # The bind is proven for the server and the proxy, then the key, then both probes.
+    assert calls.count("verify-bind") == 2 and calls.count("check-auth") == 1
+    assert calls.index("check-auth") > max(i for i, c in enumerate(calls) if c == "verify-bind")
+    assert calls.count("probe-images") == 2 and calls[-1] == "redact-key"
+    # The record is written before the cleanup redacts the logs and deletes the key.
+    assert calls.index("runtime-record") < calls.index("redact-key")
+    assert calls.count("gpu-free") == 2  # before the start and after the stop
+
+
+@pytest.mark.parametrize(
+    ("fail", "checks", "forbidden"),
+    [
+        (
+            "wait-http",
+            {"server_health": "failed", "loopback_bind": "not_run"},
+            ["verify-bind", "check-auth", "probe-images"],
+        ),
+        (
+            "verify-bind",
+            {"server_health": "ok", "loopback_bind": "failed", "auth_enforced": "not_run"},
+            ["check-auth", "probe-images"],
+        ),
+        (
+            "verify-bind:2",
+            {"loopback_bind": "failed", "auth_enforced": "not_run"},
+            ["check-auth", "probe-images"],
+        ),
+        (
+            "check-auth",
+            {"loopback_bind": "ok", "auth_enforced": "failed", "probe_generation": "not_run"},
+            ["probe-images"],
+        ),
+        (
+            "probe-images:2",
+            {"auth_enforced": "ok", "probe_generation": "ok", "probe_edit": "failed"},
+            [],
+        ),
+        ("gpu-free:2", {"gpu_released": "failed"}, []),
+    ],
+)
+def test_a_failed_gate_exits_three_and_later_gates_do_not_run(
+    served: Path, fail: str, checks: dict[str, str], forbidden: list[str]
+) -> None:
+    done, files = _serve(served, "--probe", STUB_FAIL=fail)
+    assert done.returncode == 3, done.stdout + done.stderr
+    recorded = _checks(served)
+    assert {key: recorded[key] for key in checks} == checks
+    assert not set(forbidden) & set(_calls(files))
+    # Whatever failed, nothing is left behind.
+    assert not (served / KEY_FILE).exists()
+    assert _pid_gone(served, files["server_pid"]) and _pid_gone(served, files["proxy_pid"])
+
+
+def test_a_pre_start_failure_stops_before_any_server_or_key_exists(served: Path) -> None:
+    done, files = _serve(served, STUB_FAIL="acquire-manifest")
+    assert done.returncode != 0
+    assert not files["server_pid"].exists() and not (served / KEY_FILE).exists()
+    assert "watch" not in _calls(files)
+
+
+@pytest.mark.parametrize(
+    ("watch", "cap", "code"),
+    [("ok", "ok", 0), ("none", "not_run", 3), ("overrun", "failed", 3)],
+)
+def test_the_vram_cap_outcome_maps_to_the_exit_code_and_unverified_fails_closed(
+    served: Path, watch: str, cap: str, code: int
+) -> None:
+    done, _ = _serve(served, STUB_WATCH=watch)
+    assert done.returncode == code, done.stdout + done.stderr
+    assert _checks(served)["vram_cap"] == cap
+    assert ("vram_cap_unverified" in done.stderr) is (cap == "not_run")
+    record = (_out_dir(served) / "runtime-record.json").read_text(encoding="utf-8")
+    assert ("--label qualification=vram_cap_unverified" in record) is (cap == "not_run")
+
+
+def test_the_log_is_redacted_before_the_key_file_is_removed(served: Path) -> None:
+    done, files = _serve(served)
+    assert done.returncode == 0, done.stdout + done.stderr
+    key = files["seen_key"].read_text(encoding="utf-8").strip()
+    assert len(key) >= 32
+    proxy_log = (_out_dir(served) / "proxy.log").read_text(encoding="utf-8")
+    assert key not in proxy_log and "proxy started with key <redacted>" in proxy_log
+    assert not (served / KEY_FILE).exists()
+    for artifact in _out_dir(served).rglob("*"):
+        if artifact.is_file():
+            assert key not in artifact.read_text(encoding="utf-8", errors="replace"), artifact
+
+
+def test_a_term_during_the_health_wait_cleans_up_and_exits_143(served: Path) -> None:
+    done, files = _serve(served, "--probe", STUB_TERM_SELF="wait-http")
+    assert done.returncode == 143, done.stdout + done.stderr
+    calls = _calls(files)
+    # The trap ran at once: nothing after the interrupted wait was started or recorded.
+    assert "verify-bind" not in calls and "runtime-record" not in calls
+    assert not (served / KEY_FILE).exists()
+    assert _pid_gone(served, files["server_pid"]) and _pid_gone(served, files["proxy_pid"])
+    key = files["seen_key"].read_text(encoding="utf-8").strip()
+    assert key not in (_out_dir(served) / "proxy.log").read_text(encoding="utf-8")
+    assert not list((served / ".tmp/vast").glob("*.pid"))
+
+
+def test_the_lifecycle_traps_cover_exit_int_and_term_only() -> None:
+    """The handoff once said HUP too; the kit runs in tmux and `serve_*.sh stop` covers the rest."""
+
+    text = (SCRIPT_DIR / "serve_common.sh").read_text(encoding="utf-8")
+    body = text.split("lc_install_traps() {", 1)[1].split("\n}\n", 1)[0]
+    assert re.findall(r"^\s+trap .* (\w+)$", body, re.MULTILINE) == ["EXIT", "INT", "TERM"]
+    assert "HUP" not in body
+
+
+@needs_linux
+def test_stop_group_kills_a_term_ignoring_member_after_the_leader_exits(mini: Path) -> None:
+    """Review F3: the leader leaves on SIGTERM, a member ignores it; the group still dies."""
+
+    path = mini / "stop_member.sh"
+    path.write_bytes(
+        b'source "$MINI/scripts/vast/common.sh"\n'
+        b"DRY_RUN=0\n"
+        b"host_get() { printf 2; }\n"
+        b'rm -f "$MINI/member.pid"\n'
+        b'setsid bash -c \'(trap "" TERM; echo $BASHPID > "$MINI/member.pid"; exec sleep 60) & '
+        b'trap "exit 0" TERM; while :; do sleep 0.1; done\' &\n'
+        b"leader=$!\n"
+        b'while [ ! -s "$MINI/member.pid" ]; do sleep 0.05; done\n'
+        b'member="$(cat "$MINI/member.pid")"\n'
+        b'stop_group "$leader" 2\n'
+        b'state="$(ps -o stat= -p "$member" 2>/dev/null | cut -c1)"\n'
+        b'if kill -0 "$member" 2>/dev/null && [ "$state" != Z ]; then\n'
+        b"  echo member-alive\nelse\n  echo member-gone\nfi\n"
+    )
+    done = _bash(mini, str(path), MINI=mini.as_posix())
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().splitlines()[-1] == "member-gone", done.stdout + done.stderr
+
+
+def test_stop_group_judges_the_group_never_only_its_leader() -> None:
+    """Linux-independent guard of review F3: every liveness probe in the stop path is group-wide."""
+
+    text = (SCRIPT_DIR / "common.sh").read_text(encoding="utf-8")
+    probe = text.split("group_alive() {", 1)[1].split("\n}\n", 1)[0]
+    assert 'kill -0 -- "-$1"' in probe
+    stop = text.split("stop_group() {", 1)[1].split("\n}\n", 1)[0]
+    assert "kill -0" not in stop and stop.count("group_alive") == 4
+    assert 'kill -KILL -- "-${pid}"' in stop
+    assert stop.index("group_alive") < stop.index("kill -TERM") < stop.index("kill -KILL")

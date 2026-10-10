@@ -11,6 +11,10 @@
 #                                  [--deadline-minutes N] [--cut N] [--session-start]
 #   --session-start       record the rental start once (the clock the deadline counts from)
 #   --cut N               skip the first N entries of the profile's cut order
+#   --only ID             run exactly this step (repeatable, any phase); dependencies that are not
+#                         among the named steps are NOT checked (they ran earlier) and are listed
+#                         as NOTE lines and in plan-report.json "ignored_dependencies"
+#   --list                print the schedule instead (honours --phase and --only)
 set -euo pipefail
 
 # shellcheck source=scripts/vast/common.sh
@@ -36,7 +40,7 @@ while [ "$#" -gt 0 ]; do
     --cut) CUT="${2:?--cut needs a number}"; shift ;;
     --session-start) SESSION_START=1 ;;
     --list) LIST=1 ;;
-    -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
@@ -59,7 +63,9 @@ if [ "${SESSION_START}" = 1 ]; then
 fi
 
 if [ "${LIST}" = 1 ]; then
-  exec "${PY}" -B -m image_correction.vast_host steps --host-profile "${HOST_PROFILE}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"}
+  LIST_ARGS=(steps --host-profile "${HOST_PROFILE}")
+  [ -z "${PHASE}" ] || LIST_ARGS+=(--phase "${PHASE}")
+  exec "${PY}" -B -m image_correction.vast_host "${LIST_ARGS[@]}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"}
 fi
 
 # No --phase: the helper runs the plan phase, or exactly the --only ids across phases.
