@@ -1130,7 +1130,7 @@
     "function": "validate_loopback_external_served_report",
     "parser": "validate_json_bounded",
     "ordinal": 1,
-    "call": "validate_json_bounded(LocalEditorSettings, json.dumps(report.get('listener')), max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "validate_json_bounded(LocalEditorSettings, json.dumps(report.get('listener')), max_depth=MAX_STORED_JSON_DEPTH, context=EDIT_EVIDENCE_PROJECTION_CONTEXT)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
