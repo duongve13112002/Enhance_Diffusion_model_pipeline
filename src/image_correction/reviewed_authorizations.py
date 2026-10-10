@@ -9,6 +9,7 @@ import os
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, fields, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
@@ -352,6 +353,33 @@ class _AutoReferenceGrant:
         return self.material.bundle.job_id
 
 
+@dataclass(slots=True)
+class _EvaluationScope:
+    """Per-call memo of derivations whose inputs one automatic-reference check already read.
+
+    A scope lives only inside one registry call (a check, a mint or a material
+    resolution) and is dropped when that call returns, so no result is ever served to a
+    later call. It holds only derivations; every revocation, purge and clock read stays
+    live. Failures are never stored.
+    """
+
+    owner: ReviewedExecutionRegistry
+    placements: dict[tuple[str, str], RegistryResolvedPlacement] = dataclass_field(
+        default_factory=dict
+    )
+    bindings: list[tuple[str, AuditPlanValidationContext, dict[str, Any]]] = dataclass_field(
+        default_factory=list
+    )
+    loads: list[tuple[CorrectionAuthorizationRecord, ReviewedExecutionAuthorization]] = (
+        dataclass_field(default_factory=list)
+    )
+
+
+_EVALUATION_SCOPE: ContextVar[_EvaluationScope | None] = ContextVar(
+    "reviewed_authorization_evaluation_scope", default=None
+)
+
+
 class ReviewedExecutionRegistry:
     """Persist and reload typed authorizations without trusting SkipValidation JSON."""
 
@@ -393,6 +421,22 @@ class ReviewedExecutionRegistry:
     def store(self) -> CorrectionJobStore:
         """The consuming store identity, carried independently of a reference use."""
         return self._store
+
+    @contextmanager
+    def _evaluation_scope(self) -> Iterator[None]:
+        """Share derivations inside one call; never held across a consumer dispatch."""
+        if self._active_scope() is not None:
+            yield
+            return
+        token = _EVALUATION_SCOPE.set(_EvaluationScope(self))
+        try:
+            yield
+        finally:
+            _EVALUATION_SCOPE.reset(token)
+
+    def _active_scope(self) -> _EvaluationScope | None:
+        scope = _EVALUATION_SCOPE.get()
+        return scope if scope is not None and scope.owner is self else None
 
     def register(
         self,
@@ -561,6 +605,20 @@ class ReviewedExecutionRegistry:
         self, child_job_id: str, *, actor_id: str
     ) -> RegistryResolvedPlacement | None:
         """Resolve only the one durable, accepted and claimed placement child."""
+        scope = self._active_scope()
+        if scope is None:
+            return self._resolve_placement(child_job_id, actor_id=actor_id)
+        key = (child_job_id, actor_id)
+        resolved = scope.placements.get(key)
+        if resolved is None:
+            resolved = self._resolve_placement(child_job_id, actor_id=actor_id)
+            if resolved is not None:
+                scope.placements[key] = resolved
+        return resolved
+
+    def _resolve_placement(
+        self, child_job_id: str, *, actor_id: str
+    ) -> RegistryResolvedPlacement | None:
         from image_correction.audit_plan import PlacementPlanData
 
         publication = self._store.placement_for_child(child_job_id)
@@ -699,7 +757,16 @@ class ReviewedExecutionRegistry:
         hash-checked only inside dispatch. None means the job has no automatic evidence
         (references off). Purged images (T11) fail closed, and a bundle whose rights
         have expired is purged now and fails closed.
+
+        Derivations repeated inside this one call share a single evaluation; the
+        purge state, rights expiry and registry reads stay live.
         """
+        with self._evaluation_scope():
+            return self._auto_reference_material(authorization)
+
+    def _auto_reference_material(
+        self, authorization: ReviewedExecutionAuthorization
+    ) -> AutoReferenceMaterial | None:
         from image_correction.auto_reference_artifacts import (
             StoredReplyError,
             purge_and_report,
@@ -864,9 +931,13 @@ class ReviewedExecutionRegistry:
 
     def _check_auto_reference_grant(self, use: AutoReferenceUse) -> datetime:
         """Read lifetime and digest from verified registry evidence on every check."""
+        grant = self._auto_reference_grant(use)
+        with self._evaluation_scope():
+            return self._check_auto_reference_grant_scoped(grant)
+
+    def _check_auto_reference_grant_scoped(self, grant: _AutoReferenceGrant) -> datetime:
         from image_correction.auto_reference_client import AutoReferenceClientError
 
-        grant = self._auto_reference_grant(use)
         authorization = self._fresh_auto_reference_authorization(grant.authorization)
         try:
             self.require_auto_reference_current(authorization.job_id)
@@ -1154,6 +1225,21 @@ class ReviewedExecutionRegistry:
                 raise ReviewedAuthorizationError("destination dispatch admission refused")
 
     def _load(self, record: CorrectionAuthorizationRecord) -> ReviewedExecutionAuthorization:
+        scope = self._active_scope()
+        if scope is None:
+            return self._load_uncached(record)
+        # The record is read live by the caller; an unchanged record in the same call
+        # shares one validation, a changed or replaced record is validated afresh.
+        for known, loaded in scope.loads:
+            if known == record:
+                return loaded
+        loaded = self._load_uncached(record)
+        scope.loads.append((record, loaded))
+        return loaded
+
+    def _load_uncached(
+        self, record: CorrectionAuthorizationRecord
+    ) -> ReviewedExecutionAuthorization:
         try:
             _validate_authorization(record)
         except (TypeError, ValueError) as error:
@@ -1631,6 +1717,19 @@ class ReviewedExecutionRegistry:
         )
 
     def _stored_review_binding(
+        self, job_id: str, audit_context: AuditPlanValidationContext
+    ) -> dict[str, Any]:
+        scope = self._active_scope()
+        if scope is None:
+            return self._stored_review_binding_uncached(job_id, audit_context)
+        for known_job, known_context, known in scope.bindings:
+            if known_job == job_id and known_context == audit_context:
+                return dict(known)
+        binding = self._stored_review_binding_uncached(job_id, audit_context)
+        scope.bindings.append((job_id, audit_context, binding))
+        return dict(binding)
+
+    def _stored_review_binding_uncached(
         self, job_id: str, audit_context: AuditPlanValidationContext
     ) -> dict[str, Any]:
         records = [
