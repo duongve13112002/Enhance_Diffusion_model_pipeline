@@ -57,8 +57,40 @@ Commands (limiter, `-n 2`, from the worktree; `PYTHONNOUSERSITE=1`, `PYTHONDONTW
 - Mutants P1-P6 (pm loop default, state prefix, PM nudge text, PM loop text, worker default window, compaction-near ignored): all 6 killed.
 - not_run: the PM hook in a live PM session (needs the user's settings edit); whether the PM's real compaction point is 370K.
 
+## Attempt 2 (Gemini review FAIL, PM triage)
+Bug classes fixed, each with a sibling sweep (probe lists in `tests/test_process_guard_consumers.py`):
+| Id | Result | Fix |
+|---|---|---|
+| F-01 line continuation | Not a bypass by the PM's inputs, but only by luck: after `` ` `` + newline the pipe flag was lost (`Get-Process p \| `+newline+`Stop-Process` was **allowed**, reproduced) | Continuation consumed by the tokenizer (bash joins, PowerShell breaks the word; `
+` and `
+`); both PM inputs plus `
+`, pipe, glued-word and numeric-target twins are tests |
+| F-02 string piped into an evaluator | Fixed (also old bug) | `_reader()`: `iex`/`Invoke-Expression`, `source`, `.`, `eval`, shells (incl. `powershell -Command -`, `pwsh -`) run their input; a bare string/here-string piped to any code reader is parsed; `echo`/`printf`/`Write-Output` arguments only for a known executor (keeps `echo "$msg" \| gh ...` data); `[scriptblock]::Create('...')` / `.InvokeScript('...')` literals parsed |
+| F-03 assignment prefix | Fixed (also old bug) | `_strip_assignments()`: `$x=`, `$x =`, `$x =cmd`, `[type]$x=`, `$env:X=`, `$script:x=`, `$x+=`, `${x}=` (tokenizer keeps `${name}` one token), `$h.Name=`, `$null =`, chains; the right-hand side is a command position, a lone literal stays data |
+| F-04 `source /dev/stdin <<EOF` (regression) | Fixed | Invariant inverted: a heredoc/`<<<` body is skipped only when **every reader in the pipeline is a known data command or an interpreter** (`DATA_CONSUMERS`, `INTERPRETER_NAMES`); every other consumer (unknown names, `xargs`, `awk`, `ssh`, `ksh`, `sudo -u root bash`, `sed -e e` / `s///e` / `w`) gets the body parsed as code |
+| F-05 parse-failure verbs | Confirmed gap: `LOOSE_VERB` lacked `kill`, `.Kill(`, `.Terminate(`, `Invoke-Cim/WmiMethod`, `iwmi`, `Remove-Cim/WmiInstance/Object`, `killall5`, `pskill64`, `terminate` | Pattern extended; test forces `_parse` to raise for **every** blocked example in the suite (`BLOCKED_BASH`/`BLOCKED_PS`) and checks every classifier verb name is covered; nesting deeper than `MAX_DEPTH` now also fails closed on a guarded verb (was fail-open) |
+| F-06 audit rows | Added below | |
+
+**Deviation to confirm (PM):** the PM list put `python`/`python3` among consumers whose heredoc is code. They run stdin as *Python*, which the guard never inspects; parsing the body as a shell script would block the logged false positive 3 (README text with the method-call words) that this task must keep allowed. Interpreters therefore stay a separate, documented skip class (`INTERPRETER_NAMES` + `python*`), outside the data allowlist and excluded from the Hypothesis property. Change `_reader()` if the PM prefers the stricter reading and accepts losing replay 3.
+
+Configuration audit additions (F-06):
+| Config path | Validation | Example/profile | Override or refusal test | Literal class |
+|---|---|---|---|---|
+| `ctx_nudge.py --role worker\|pm` (default `worker`) | argparse `choices` | README PM block | `test_pm_*`, `test_worker_defaults_are_unchanged_by_the_pm_role` | configurable |
+| `--compaction-near` (default `PM_COMPACTION_NEAR` 370000) | int | README PM block | `test_pm_nudge_fires_once_per_threshold_and_names_a_configured_compaction_point` (385000) | configurable (user's 400K window minus measured ~30K offset) |
+| PM loop window default (`DEFAULT_LOOP_WINDOW["pm"]` = 4; worker 5) | int, `0` disables | README PM block (`--loop-window 4`) | `test_pm_loop_warning_defaults_to_four_and_only_warns`, `test_pm_loop_window_can_be_overridden_or_disabled` | configurable |
+| PM thresholds `300000,350000` | existing grammar | README PM block | `test_pm_nudge_*` | configurable (passed by PM settings, not a default) |
+| PM state prefix `pm-` | n/a | n/a | `test_pm_and_worker_state_do_not_collide` | protocol-bound (file naming) |
+| `PM_NOTE` path text | n/a | n/a | `test_pm_nudge_names_the_continuation_note_and_never_the_worker_advice` | protocol-bound (the continuation-note path) |
+| guard `DATA_CONSUMERS`, `INTERPRETER_NAMES`, `EVALUATORS`, `STDIN_EXECUTORS`, `SED_EXECUTES`, `LOOSE_VERB` | fixed lists | README "Command positions only" | `test_process_guard_consumers.py` | safety-bound (classifier allowlists; adding a name only widens what is skipped, tested per list) |
+
+Checks (all on the final bytes): `test_slot.py ... pytest -q -n 2 tools/agent-workflow/tests` -> **718 passed**; `ruff format --check` -> `22 files already formatted`; `ruff check` -> `All checks passed!`; `mypy --ignore-missing-imports` on the 3 scripts -> `Success: no issues found in 3 source files`.
+- New file `tests/test_process_guard_consumers.py` (322 tests incl. 4 Hypothesis properties: non-allowlisted consumer gets a heredoc / `<<<` / pipeline body as code; non-allowlisted consumer gets a piped literal as code; data consumers skip the heredoc; an assignment prefix never hides a command). Exploration: randomized, 4000 examples each, 9 property tests (both guard files) passed.
+- Mutants A1-A10 (unknown consumer as data, interpreter parsed as code, evaluators unrecognised, assignments unstripped, continuation unconsumed, `kill` dropped from `LOOSE_VERB`, depth fail-open, `sed` e/w check removed, embedded script blocks ignored, piped literal ignored): **all 10 killed** (scratch runner, deleted).
+- not_run: live PowerShell/Bash execution of the forms; `$s='...'; iex $s` and `Get-Content f | iex` (unknowable text, documented); process substitution `<(...)`; F-09..F-11 unchanged.
+
 ## Labels
-- **Current status:** implemented, tested, self-reviewed; awaiting Gemini review and the PM live smoke.
+- **Current status:** attempt 2 implemented (Gemini F-01..F-06 triaged and fixed), tested, self-reviewed; awaiting delta re-review and the PM live smoke.
 - **What was already done:** Items 1 and 2 as above, docs in `README.md` and `CLAUDE_CLI_SUBAGENTS.md`, 12 mutants, Hypothesis exploration.
 - **What the next agent must do:** review the parser (`_parse`, `_stream_scripts`, `_is_data_segment`) for false negatives with the pre-mortem classes (quoting, heredoc forms, PowerShell here-strings); PM runs the live smoke and confirms or corrects `DEFAULT_AUTOCOMPACT_WINDOW`.
 - **What must not be repeated:** the 12 mutants and the 5000-example exploration (already clean); do not reintroduce whole-text scanning of heredoc bodies; do not use `/autocompact` or touch `~/.claude`.

@@ -128,8 +128,12 @@ TEXT_PATTERNS = [
         "wmic process delete/terminate",
     ),
 ]
+# Parse-failure fallback: every verb the classifier or TEXT_PATTERNS can block, so that a parser crash fails closed.
+# tests/test_process_guard.py checks it against every blocked example.
 LOOSE_VERB = re.compile(
-    r"(?<![\w.-])(taskkill|pkill|killall|skill|stop-process|spps|wmic|tskill|pskill)(\.exe)?(?![\w-])",
+    r"(?<![\w.-])(taskkill|pkill|killall5?|skill|kill|terminate|stop-process|spps|wmic|tskill|pskill(?:64)?|iwmi"
+    r"|invoke-(?:cim|wmi)method|remove-(?:cim|wmi)(?:instance|object))(\.exe)?(?![\w-])"
+    r"|\.\s*['\"]?(?:kill|terminate)['\"]?\s*\(",
     re.I,
 )
 # Commands whose quoted arguments are data, not code. Anything else keeps its quoted text under the whole-text patterns.
@@ -170,8 +174,81 @@ DATA_HEADS = {
     ),
 }
 DATA_HEAD_PATTERN = re.compile(r"(python|pypy)[\d.]*")
-ASSIGN_OPS = {"=", "+=", "-=", "*=", "/=", "%="}
-PS_GLUED_ASSIGN = re.compile(r"^\$\{?[\w:]+\}?[-+*/%]?=")
+# PowerShell assignment prefix, optionally typed: `$x=`, `$env:X=`, `[int]$x+=`, `${x}=`, `$h.Name=`.
+PS_VARIABLE = r"(?:\[[^\]]*\])*\$(?:\{[^}]*\}|[\w:.]+)"
+PS_ASSIGN_PREFIX = re.compile(PS_VARIABLE + r"[-+*/%]?=")
+PS_VARIABLE_ONLY = re.compile(PS_VARIABLE + "$")
+PS_ASSIGN_OP = re.compile(r"[-+*/%]?=")
+# What reads a heredoc, here-string or piped text. Only a known data command may skip the text; an interpreter runs it
+# as its own language (not inspected, like all interpreter code); anything else is treated as code.
+EVALUATORS = {"iex", "invoke-expression"}  # PowerShell: run their input as code
+STDIN_EXECUTORS = {"source", ".", "eval"}  # bash: run their input as code
+INTERPRETER_NAMES = {
+    "py",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "rscript",
+    "julia",
+}
+DATA_CONSUMERS = {
+    *(
+        "cat",
+        "echo",
+        "printf",
+        "tee",
+        "sed",
+        "head",
+        "tail",
+        "wc",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "nl",
+        "fold",
+    ),
+    *(
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "diff",
+        "cmp",
+        "column",
+        "base64",
+        "xxd",
+        "od",
+        "less",
+        "more",
+    ),
+    *(
+        "md5sum",
+        "sha1sum",
+        "sha256sum",
+        "read",
+        "true",
+        "false",
+        ":",
+        "git",
+        "gh",
+        "jq",
+        "curl",
+        "patch",
+    ),
+    *("clip", "write-output", "write-host", "set-content", "add-content", "out-file", "tee-object"),
+    *("out-null", "out-string", "select-string", "sls", "measure-object", "sort-object"),
+    *("convertto-json", "convertfrom-json"),
+}
+SED_EXECUTES = (
+    re.compile(r"(^|[;{}\n])\s*[\d$,]*\s*[ew]\b"),  # the `e` and `w` commands
+    re.compile(r"s(.).*?\1.*?\1[A-Za-z0-9]*[ew]"),  # the `e` and `w` flags of `s`
+)
 REDIRECT = re.compile(r"^(\*|\d)*[<>]{1,2}&?\S*$")
 BARE_REDIRECT = re.compile(r"^(\*|\d)*[<>]{1,2}$")
 
@@ -319,6 +396,8 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
         end_word()
         if words or seg_heredocs or seg_subs:
             stripped, here_strings = _strip_redirects(words)
+            if shell == "ps":
+                stripped = _strip_assignments(stripped)
             segments.append(Segment(stripped, piped, seg_heredocs, seg_subs, here_strings))
             if _is_data_segment(stripped):
                 blank.extend(seg_regions)
@@ -329,6 +408,12 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
     i, n = 0, len(text)
     while i < n:
         c = text[i]
+        if shell == "ps" and c == "$" and text.startswith("${", i) and "}" in text[i:]:
+            end = text.index("}", i)  # `${name}` is one variable token, not a script block
+            cur.append(text[i : end + 1])
+            cur_plain = in_word = True
+            i = end + 1
+            continue
         if c in "\"'":
             j = i + 1
             while j < n and text[j] != c:
@@ -408,6 +493,12 @@ def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
                 pending.append(heredoc)
                 i = end
                 continue
+        if escape and c == escape and text.startswith(("\n", "\r\n"), i + 1):
+            # Line continuation: bash joins the text across it, PowerShell reads it as whitespace in the command.
+            if shell == "ps":
+                end_word()
+            i += 2 if text[i + 1] == "\n" else 3
+            continue
         if escape and c == escape and i + 1 < n and text[i + 1] != "\n":
             cur.append(text[i + 1])
             cur_plain = in_word = True
@@ -492,25 +583,48 @@ def _command_head(words: list[Word]) -> tuple[int | None, bool]:
     return (i if i < len(words) else None), seen_wrapper
 
 
+def _strip_assignments(words: list[Word]) -> list[Word]:
+    """Drop PowerShell assignment prefixes so the right-hand side is a command position (`$x=Stop-Process ...`)."""
+    while words:
+        first = str(words[0])
+        match = PS_ASSIGN_PREFIX.match(first)
+        if match:
+            rest = first[match.end() :]
+            # What follows `=` inside the same word: a plain command word, or the quoted literal that was assigned.
+            words = (
+                [Word(rest, words[0].quoted, words[0].quoted), *words[1:]] if rest else words[1:]
+            )
+        elif (
+            PS_VARIABLE_ONLY.match(first)
+            and len(words) > 1
+            and (operator := PS_ASSIGN_OP.match(words[1]))
+        ):
+            rest = str(words[1])[operator.end() :]  # `$x = cmd` and `$x =cmd`
+            words = (
+                [Word(rest, words[1].quoted, words[1].quoted), *words[2:]] if rest else words[2:]
+            )
+        else:
+            break
+    return words
+
+
+def _is_literal_statement(words: list[Word]) -> bool:
+    """A bare string statement, not a quoted command name followed by arguments."""
+    index, seen_wrapper = _command_head(words)
+    if index is None or seen_wrapper:
+        return False
+    head = words[index]
+    return head.literal and bool(re.search(r"\s", head) or index == len(words) - 1)
+
+
 def _is_data_segment(words: list[Word]) -> bool:
     """True when the segment's quoted text is data: a data command, an assignment, or a bare string statement."""
     if not words:
         return True
-    first = str(words[0])
-    if first.startswith("$"):
-        if PS_GLUED_ASSIGN.match(first):
-            return True
-        if len(words) > 1 and str(words[1]) in ASSIGN_OPS:
-            return _is_data_segment(
-                words[2:]
-            )  # `$x = Invoke-Expression '...'` runs its right-hand side
-    index, seen_wrapper = _command_head(words)
-    if index is None:
+    index, _ = _command_head(words)
+    if index is None or _is_literal_statement(words):
         return True
-    head = words[index]
-    if not seen_wrapper and head.literal and (re.search(r"\s", head) or index == len(words) - 1):
-        return True  # a string statement, not a quoted command name followed by arguments
-    name = _head(head)
+    name = _head(words[index])
     return name in DATA_HEADS or bool(DATA_HEAD_PATTERN.fullmatch(name))
 
 
@@ -677,47 +791,103 @@ def _shell_kind(word: str) -> str | None:
     return SHELLS.get(_head(word))
 
 
-def _stream_scripts(segments: list[Segment], idx: int) -> tuple[list[str], str | None]:
-    """Texts a segment feeds to a shell (heredocs, `<<<`, its output piped into one) and that shell's kind."""
+def _is_interpreter(name: str) -> bool:
+    return name in INTERPRETER_NAMES or bool(DATA_HEAD_PATTERN.fullmatch(name))
+
+
+def _reader(words: list[Word]) -> tuple[str, str | None]:
+    """What consumes the text a segment receives: ("data" | "interpreter" | "code", shell kind when known).
+    Fail closed: only a known data command or an interpreter skips the text; every other consumer gets it as code."""
+    index, seen_wrapper = _command_head(words)
+    for word in words[
+        : len(words) if index is None else index + 1
+    ]:  # `iex` and `source` are also wrappers
+        name = _head(word)
+        if name in EVALUATORS or name in STDIN_EXECUTORS:
+            return "code", "ps" if name in EVALUATORS else "bash"
+    if index is None:
+        return ("code", None) if seen_wrapper else ("data", None)
+    name = _head(words[index])
+    args = [str(a) for a in words[index + 1 :]]
+    if name in SHELLS:
+        return "code", SHELLS[name]
+    if _is_interpreter(name):
+        return "interpreter", None
+    if name == "sed" and any(p.search(a) for a in args for p in SED_EXECUTES):
+        return "code", None
+    if name in DATA_CONSUMERS:
+        return "data", None
+    # Unknown consumer: code, parsed as the shell of any shell word it carries (`sudo -u root bash <<EOF`).
+    return "code", next((k for k in map(_shell_kind, words) if k), None)
+
+
+def _stream_scripts(segments: list[Segment], idx: int) -> tuple[list[tuple[str, str | None]], bool]:
+    """Texts a segment feeds to something that runs them, with the shell kind (None: the current shell), and
+    whether the segment's own heredocs are among them.
+
+    Own stdin (heredocs, `<<<`) is code unless every reader in the pipeline is a data command or an interpreter.
+    A bare string or here-string piped on is code for any code reader; `echo`/`printf` arguments only for a known
+    executor (shell, `iex`, `source`), so `echo "$msg" | gh ...` stays data."""
     seg = segments[idx]
     end = idx
     while end + 1 < len(segments) and segments[end + 1].piped:
         end += 1
-    downstream: str | None = None
-    for later in segments[idx + 1 : end + 1]:
-        head, _ = _command_head(later.words)
-        downstream = downstream or (_shell_kind(later.words[head]) if head is not None else None)
-    own = next(
-        (k for k in map(_shell_kind, seg.words) if k), None
-    )  # any word: `sudo -u root bash <<EOF`
-    kind = own or downstream
-    if not kind:
-        return [], None
-    scripts = [h.body for h in seg.heredocs] + seg.here_strings
-    if downstream and seg.words:  # `echo "pkill x" | sh`: the arguments become the script
+    readers = [_reader(s.words) for s in segments[idx : end + 1]]
+    own_kind = next((k for cls, k in readers if cls == "code" and k), None)
+    scripts: list[tuple[str, str | None]] = []
+    own_code = any(cls == "code" for cls, _ in readers)
+    if own_code:
+        scripts += [(h.body, own_kind) for h in seg.heredocs] + [
+            (t, own_kind) for t in seg.here_strings
+        ]
+    downstream = readers[1:]
+    executor = next((k for cls, k in downstream if cls == "code" and k), None)
+    literal = _is_literal_statement(seg.words) and any(c == "code" for c, _ in downstream)
+    if seg.words and (executor or literal):
         head, _ = _command_head(seg.words)
-        scripts += [
+        text = [
             " ".join(seg.words[0 if head is None else head + 1 :]),
             *(str(w) for w in seg.words if w.quoted),
         ]
-    return scripts, kind
+        scripts += [(t, executor) for t in text]
+    return scripts, own_code
+
+
+EMBEDDED_SCRIPT = re.compile(
+    r"(?:\[scriptblock\]\s*::\s*create|\.\s*invokescript)\s*\(\s*"
+    r"(?:@'\r?\n(?P<h1>.*?)\r?\n'@|@\"\r?\n(?P<h2>.*?)\r?\n\"@|'(?P<s1>(?:[^']|'')*)'|\"(?P<s2>(?:[^\"`]|`.)*)\")",
+    re.I | re.S,
+)
+
+
+def _embedded_scripts(text: str) -> list[str]:
+    """PowerShell text handed to a script-block factory: `[scriptblock]::Create('...')`, `.InvokeScript('...')`."""
+    return [next(g for g in m.groups() if g is not None) for m in EMBEDDED_SCRIPT.finditer(text)]
 
 
 def _classify(text: str, shell: str, depth: int, executed: bool = False) -> str | None:
     if depth > MAX_DEPTH:
+        # Too deep to inspect: fail closed when a guarded verb appears anywhere in it.
+        if LOOSE_VERB.search(text):
+            return "nesting too deep to inspect a command that mentions a process-stopping verb"
         return None
     parsed = _parse(text, shell, executed)
     for pattern, reason in TEXT_PATTERNS:
         if pattern.search(parsed.masked):
             return reason
+    if shell == "ps":
+        for script in _embedded_scripts(text):
+            embedded = _classify(script, "ps", depth + 1, True)
+            if embedded:
+                return embedded
     for idx, seg in enumerate(parsed.segments):
         seg_reason = _classify_segment(seg.words, seg.piped, shell, depth)
         if seg_reason:
             return seg_reason
-        scripts, kind = _stream_scripts(parsed.segments, idx)
-        inner = [(script, kind) for script in scripts] if kind else []
-        if not kind:  # an unquoted-delimiter heredoc expands `$(...)` and backticks even when nothing executes it
-            inner = [
+        scripts, own_code = _stream_scripts(parsed.segments, idx)
+        inner = [(script, kind or shell) for script, kind in scripts]
+        if not own_code:  # an unquoted-delimiter heredoc expands `$(...)` and backticks even when nothing executes it
+            inner += [
                 (sub, shell)
                 for h in seg.heredocs
                 if h.expand
@@ -725,7 +895,7 @@ def _classify(text: str, shell: str, depth: int, executed: bool = False) -> str 
             ]
         inner += [(sub, shell) for sub in seg.substitutions]
         for script, script_shell in inner:
-            seg_reason = _classify(script, script_shell or shell, depth + 1)
+            seg_reason = _classify(script, script_shell, depth + 1)
             if seg_reason:
                 return seg_reason
     return None
