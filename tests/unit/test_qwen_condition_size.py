@@ -570,6 +570,11 @@ def comparison_fixture(
             self.closed = True
             self.running = False
             self._admission.unload()
+            # Each real arm is its own process; end this virtual process's owned precision.
+            from image_correction import resources
+
+            resources._TF32_OWNER = None
+            resources._TF32_STARTED = False
 
         def snapshot(self) -> Any:
             from image_correction.editor_process import EditorProcessSnapshot
@@ -1076,8 +1081,9 @@ def test_default_provenance_bytes_omit_optional_geometry_and_source_hash(tmp_pat
     result = core.edit_batch((EditorWorkItem(request("runtime_default")),))[0]
     provenance = result.provenance
     assert provenance is not None
+    # Nested models (execution_precision) need their JSON form to be dumped by json.dumps.
     expected = {
-        name: getattr(provenance, name)
+        name: provenance.model_dump(mode="json")[name]
         for name in type(provenance).model_fields
         if name not in {"qwen_geometry", "source_sha256"}
     }

@@ -57,6 +57,7 @@ from typing import Any, Final
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 
 from .config import (
+    EDIT_EVIDENCE_PROJECTION_CONTEXT,
     WEELLM_EDITOR_BACKENDS,
     EditorSettings,
     LocalEditorSettings,
@@ -753,8 +754,12 @@ def validate_loopback_external_served_report(
     if _report_kind(report) not in TLS_SERVED_REPORT_KINDS:
         raise ServedReportError("test mode requires a TLS/key-aware report schema")
     try:
+        # The report records ``edit_evidence_projection()``, not a full settings dump.
         listener = validate_json_bounded(
-            LocalEditorSettings, json.dumps(report.get("listener")), max_depth=MAX_STORED_JSON_DEPTH
+            LocalEditorSettings,
+            json.dumps(report.get("listener")),
+            max_depth=MAX_STORED_JSON_DEPTH,
+            context=EDIT_EVIDENCE_PROJECTION_CONTEXT,
         )
     except (TypeError, ValueError):
         raise ServedReportError("its recorded listener settings are invalid") from None

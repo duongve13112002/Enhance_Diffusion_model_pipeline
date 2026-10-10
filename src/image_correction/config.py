@@ -1938,6 +1938,9 @@ EDIT_EVIDENCE_EXCLUDED_POLICIES: Final[frozenset[str]] = frozenset(
     {"images_generations", "flux_global_edit", "reference_generation"}
 )
 
+# Validation context for parsing a recorded ``edit_evidence_projection()`` (protocol-bound).
+EDIT_EVIDENCE_PROJECTION_CONTEXT: Final = "edit_evidence_projection"
+
 
 class LocalEditorSettings(FrozenConfigModel):
     def edit_evidence_projection(self) -> dict[str, Any]:
@@ -2107,8 +2110,20 @@ class LocalEditorSettings(FrozenConfigModel):
 
     @model_validator(mode="before")
     @classmethod
-    def require_explicit_profile(cls, value: object) -> object:
+    def require_explicit_profile(cls, value: object, info: ValidationInfo) -> object:
         if not isinstance(value, Mapping):
+            return value
+        if info.context == EDIT_EVIDENCE_PROJECTION_CONTEXT:
+            # A recorded ``edit_evidence_projection()`` carries every setting except the
+            # independent operation policies. An absent policy keeps its unset default and
+            # is never read from a projection; a present one is validated as usual.
+            missing = (
+                set(cls.model_fields).difference(value)
+                - _LOCAL_EDITOR_OPTIONAL_KEYS
+                - EDIT_EVIDENCE_EXCLUDED_POLICIES
+            )
+            if missing:
+                raise ValueError("local editor profile must declare every setting explicitly")
             return value
         missing = set(cls.model_fields).difference(value) - _LOCAL_EDITOR_OPTIONAL_KEYS
         if (
@@ -2190,9 +2205,12 @@ class LocalEditorSettings(FrozenConfigModel):
         return self.request_deadline_seconds + (self.worker_startup_timeout_seconds or 0.0)
 
     @model_validator(mode="after")
-    def validate_generation_listener(self) -> LocalEditorSettings:
+    def validate_generation_listener(self, info: ValidationInfo) -> LocalEditorSettings:
         gen = self.images_generations
         global_edit = self.flux_global_edit
+        if info.context == EDIT_EVIDENCE_PROJECTION_CONTEXT and gen is None and global_edit is None:
+            # The projection records neither policy, so their cross-checks have no subject.
+            return self
         managed_flux = (
             self.backend == "flux2_klein_native_mask" and self.deployment_mode == "managed_local"
         )

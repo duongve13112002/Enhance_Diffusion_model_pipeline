@@ -60,6 +60,7 @@ def labelled_precision_unit_ownership(
         "test_flux2_editor.py",
         "test_qwen21_editor.py",
         "test_qwen21_qualification.py",
+        "test_qwen_condition_size.py",
         "test_image_generation.py",
         "test_image_generation_fix_round.py",
         "test_flux2_multireference.py",

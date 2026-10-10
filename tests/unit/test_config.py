@@ -3,11 +3,12 @@ from __future__ import annotations
 import copy
 import subprocess
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
 import yaml
-from hypothesis import given, settings
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import image_correction.config as config_module
@@ -22,6 +23,7 @@ from image_correction.config import (
     SDXL_INPAINT_REVISION,
     ConfigurationError,
     ExecutionSettings,
+    LocalEditorSettings,
     ModelSetupSettings,
     PathSettings,
     RetrievalSettings,
@@ -2014,3 +2016,99 @@ def test_b3_acl_all_tracked_runtime_profiles_still_load(project_root: Path) -> N
         services
     )
     print(f"Runtime profile sweep: {len(checked)} checked, including registered refusal")
+
+
+def _flux_listener_projection(project_root: Path) -> dict[str, Any]:
+    resolved = load_runtime_settings("configs/flux2-klein-native-mask.example.yaml", project_root)
+    return resolved.settings.editor.local.edit_evidence_projection()
+
+
+def test_recorded_flux_listener_projection_parses_only_in_projection_context(
+    project_root: Path,
+) -> None:
+    """The recorded projection omits the operation policies and re-parses without inventing them."""
+
+    projection = _flux_listener_projection(project_root)
+    assert config_module.EDIT_EVIDENCE_EXCLUDED_POLICIES.isdisjoint(projection)
+    # Fail-closed outside the evidence context: a FLUX listener must declare its policies.
+    with pytest.raises(ValueError, match="images_generations explicitly"):
+        LocalEditorSettings.model_validate(projection)
+    parsed = LocalEditorSettings.model_validate(
+        projection, context=config_module.EDIT_EVIDENCE_PROJECTION_CONTEXT
+    )
+    assert parsed.edit_evidence_projection() == projection
+    assert parsed.images_generations is None and parsed.flux_global_edit is None
+
+
+def test_recorded_flux_listener_projection_still_requires_every_other_setting(
+    project_root: Path,
+) -> None:
+    projection = _flux_listener_projection(project_root)
+    del projection["dtype"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        LocalEditorSettings.model_validate(
+            projection, context=config_module.EDIT_EVIDENCE_PROJECTION_CONTEXT
+        )
+
+
+_PROJECTION_POLICIES = ("images_generations", "flux_global_edit", "reference_generation")
+_FLUX_POLICY_COUPLING = "managed FLUX requires explicit FLUX generation and global edit objects"
+
+
+def _flux_listener_dumps(project_root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    local = load_runtime_settings(
+        "configs/flux2-klein-native-mask.example.yaml", project_root
+    ).settings.editor.local
+    return local.edit_evidence_projection(), local.model_dump(mode="json")
+
+
+def _validate_in_projection_context(payload: dict[str, Any]) -> LocalEditorSettings:
+    return LocalEditorSettings.model_validate(
+        payload, context=config_module.EDIT_EVIDENCE_PROJECTION_CONTEXT
+    )
+
+
+@pytest.mark.parametrize("present", ["images_generations", "flux_global_edit"])
+def test_projection_context_refuses_one_present_flux_policy(
+    project_root: Path, present: str
+) -> None:
+    projection, full = _flux_listener_dumps(project_root)
+    with pytest.raises(ValueError, match=_FLUX_POLICY_COUPLING):
+        _validate_in_projection_context({**projection, present: full[present]})
+
+
+def test_projection_context_refuses_an_enabled_reference_generation_alone(
+    project_root: Path,
+) -> None:
+    projection, full = _flux_listener_dumps(project_root)
+    enabled = {**full["reference_generation"], "enabled": True}
+    with pytest.raises(ValueError, match="reference generation requires an enabled generation"):
+        _validate_in_projection_context({**projection, "reference_generation": enabled})
+
+
+@settings(
+    database=None,
+    derandomize=True,
+    deadline=None,
+    max_examples=40,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(present=st.sets(st.sampled_from(_PROJECTION_POLICIES)))
+def test_projection_context_outcome_follows_the_policy_coupling(
+    project_root: Path, present: set[str]
+) -> None:
+    """Accepted exactly when generation and global edit are both absent or both present."""
+
+    projection, full = _flux_listener_dumps(project_root)
+    payload = {**projection, **{name: full[name] for name in present}}
+    coupled = ("images_generations" in present) == ("flux_global_edit" in present)
+    if not coupled:
+        with pytest.raises(ValueError, match=_FLUX_POLICY_COUPLING):
+            _validate_in_projection_context(payload)
+        return
+    parsed = _validate_in_projection_context(payload)
+    for name in _PROJECTION_POLICIES:
+        assert (getattr(parsed, name) is not None) == (name in present)
+    if present == set(_PROJECTION_POLICIES):
+        # With every policy recorded the context changes nothing: full validation agrees.
+        assert parsed == LocalEditorSettings.model_validate(payload)
