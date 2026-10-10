@@ -734,6 +734,24 @@ _INDEX_HEAD_PHRASES = [
     "bản Hai",
     "khung Hai",
     "Henry VIII step",
+    "Size Eight",
+    "cỡ Tám",
+    "Indices Two",
+    "Schritte Zwei",
+    "Beispiele Zwei",
+    "Voorbeelden Twee",
+    "Stappen Twee",
+    "ví dụ mới Hai",
+    "ví dụ lớn Hai",
+    "lựa chọn mới Hai",
+    "kết quả tốt Ba",
+    "ví dụ lớn đẹp Hai",
+    "kết quả cuối tốt Ba",
+    "mẫu lớn đẹp Hai",
+    "Big Example Two",
+    "Final Big Example Two",
+    "Final Result Three",
+    "New Example Two",
 ]
 
 
@@ -752,6 +770,9 @@ def test_a2_f2_an_index_head_noun_keeps_the_number_refused(phrase: str) -> None:
         ("Dùng ví dụ Hai.", "ví dụ Hai"),
         ("Dùng số Ba.", "số Ba"),
         ("Dùng phương án Hai.", "phương án Hai"),
+        ("Dùng ví dụ mới Hai.", "ví dụ mới Hai"),
+        ("Dùng lựa chọn mới Hai.", "lựa chọn mới Hai"),
+        ("Shoes in Size Eight.", "Size Eight"),
     ],
 )
 def test_a2_f2_a_translated_index_form_refuses_like_the_english_one(text: str, phrase: str) -> None:
@@ -772,12 +793,12 @@ def test_a2_f2_a_name_without_an_index_head_stays_admitted(tags: str) -> None:
 def test_a2_f3_a_number_made_only_by_merged_spans_is_never_lifted() -> None:
     items: list[Item] = [
         ("entity", "Louis XI", []),
-        ("attribute", "size X", [0]),
+        ("attribute", "fit X", [0]),
         ("attribute", "I tall", [0]),
     ]
-    original, ledger = _prose("Louis XI, size XI tall.", items)
+    original, ledger = _prose("Louis XI, fit XI tall.", items)
     keyword_set = _set(original, ledger)
-    assert _statuses(keyword_set) == [("louis xi size xi tall", "query_unsupported")]
+    assert _statuses(keyword_set) == [("louis xi fit xi tall", "query_unsupported")]
     assert keyword_set.keywords[0].waived_numbers == frozenset()
     # The merged-span proof is in number_waiver itself, not only in the gate.
     entity = next(item for item in ledger.requirements if item.kind is RequirementKind.ENTITY)

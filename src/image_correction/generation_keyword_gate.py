@@ -211,6 +211,10 @@ _WEAK_NOUNS = _words(
     "copy copies layer layers tile tiles crop crops",
 )
 _WINDOW = 2
+# Safety-bound: how many words before a waived number an index head may sit. Four covers a
+# two-word head plus two modifiers ("ví dụ mới tốt Hai") and a one-word head plus two
+# modifiers ("Final Big Example Two"); a wider reach would over-block unrelated names.
+_HEAD_REACH = 4
 # Safety-bound: cardinal number words (skeleton forms) of English and the covered
 # languages; the article-like "one" forms of the other languages are left out. Only these
 # and Roman numerals may be waived by a trusted ledger sense (R-239).
@@ -366,23 +370,28 @@ _KINSHIP_FOLLOWERS: Final = tuple(
 )
 _KINSHIP_POSSESSIVE: Final = unicodedata.normalize("NFC", "của")
 # Safety-bound (R-239 veto only): nouns that number a choice, draft, step or part of a
-# series ("Index Two", "Take Two", "Step Three"), as skeleton forms (singular; plural and
-# "-ies" forms are matched by ``_index_head``). They are not image nouns of
+# series ("Index Two", "Take Two", "Step Three"), as skeleton forms (singular; regular English
+# "-s", "-es" and "-ies" plurals are matched by ``_index_head``, the irregular and foreign
+# plurals are listed). They are not image nouns of
 # ``auto_reference_safety`` and refuse nothing by themselves; the veto reads them within
-# two words of a waived number word. An open list: unlisted index nouns are residual R-10.
+# ``_HEAD_REACH`` words before, or two after, a waived number word. An open list: unlisted
+# index nouns are residual R-10.
 _INDEX_HEADS: Final = _words(
     "index variation choice alternative draft take attempt edit output result generation",
     "mockup sketch step part scene item entry tab card still plate template layout pick case",
     "number numero nummer nomor sample example option version variant render shot panel",
     "row column line slot section chapter round stage level phase type set batch group",
-    "concept design idea proposal revision iteration trial test pose scenario",
+    "concept design idea proposal revision iteration trial test pose scenario size sizes",
+    "indices schritte beispiele voorbeelden stappen",
     "ejemplo opcion variante muestra paso beispiel schritt exemple etape esempio passo",
     "opzione voorbeeld stap contoh langkah pilihan nomer",
     "so mau buoc canh luot muc loai",
 )
 # Safety-bound: the same, as accented Vietnamese words (exact) whose unaccented skeleton
 # is a common name or word ("lần" and "Lan", "kiểu" and "Kiều").
-_VIETNAMESE_INDEX_HEADS: Final = _nfc(("số", "mẫu", "kiểu", "lần", "bước", "phần", "cảnh", "lượt"))
+_VIETNAMESE_INDEX_HEADS: Final = _nfc(
+    ("số", "mẫu", "kiểu", "lần", "bước", "phần", "cảnh", "lượt", "cỡ")
+)
 # Safety-bound: two-word Vietnamese index nouns, as adjacent skeleton pairs.
 _INDEX_HEAD_PAIRS: Final = frozenset(
     {
@@ -1132,7 +1141,8 @@ def number_in_name_position(
             if (item.start + low, item.end + low) != (start, end):
                 continue
             nearby = view_words[max(0, position - _WINDOW) : position + 1 + _WINDOW]
-            if _has_index_head(nearby) or any(
+            reach = view_words[max(0, position - _HEAD_REACH) : position + 1 + _WINDOW]
+            if _has_index_head(reach) or any(
                 neighbour.skeleton in _IMAGE_NOUNS
                 or neighbour.folded in _VIETNAMESE_IMAGE
                 or _glued_image_noun(neighbour.skeleton)

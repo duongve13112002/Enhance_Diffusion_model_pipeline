@@ -244,3 +244,18 @@ No setting, schema or profile changes, so no override test applies. Every retain
 - **What was already done:** F1-F5 and the marked-Roman sibling fixed as classes with sweeps; new tests in `tests/unit/test_generation_number_sense.py` (192 pass in the file); property oracle and strategy tightened; targeted mutants.
 - **What the next agent must do:** delta re-review only (decision 112 rule 5): each finding fixed, no regression in the changed lines (`_kinship_form`, `_index_head`, `_has_index_head`, `_marked_roman`, `_shouted_roman_word`, the `number_waiver` merged loop). The PM decides whether R-10 to R-12 are accepted.
 - **What must not be repeated:** the 1314-test rerun on these bytes, the a1 probes (now tracked tests), and the explore property run on these bytes.
+
+## Attempt 3 (Developer, Sonnet 5.5, effort medium; fixes the A2 review list)
+
+| Finding | Fix | Tests |
+|---|---|---|
+| A2-1 (P2) head + modifiers | New `_HEAD_REACH = 4` (safety-bound): index heads and head pairs are read over the 4 words before the number plus the 2 after (`generation_keyword_gate.py`, `_waivable` window). Four covers a two-word head plus two modifiers (`ví dụ mới tốt Hai`) and a one-word head plus two (`Final Big Example Two`); wider would over-block unrelated names (fail-closed either way). Image-noun window stays ±2 | refusal rows `ví dụ mới Hai`, `ví dụ lớn Hai`, `lựa chọn mới Hai`, `kết quả tốt Ba`, `ví dụ lớn đẹp Hai`, `Big/Final Big Example Two`, `New Example Two`, `Final Result Three`; prose `Dùng ví dụ mới Hai.`, `Dùng lựa chọn mới Hai.`; `Toy Story Two`, `Henry VIII`, `anh Hai` still admitted |
+| A2-3 (P3) size | `size`/`sizes` added to `_INDEX_HEADS`, `cỡ` to `_VIETNAMESE_INDEX_HEADS` | `Size Eight`, `cỡ Tám`; `Shoes in Size Eight.` refused with an ENTITY binding. Test fixture `size XI` in the merged-span test renamed `fit XI` (size is now a veto word) |
+| A2-2 (P3) plurals | Listed `indices schritte beispiele voorbeelden stappen`; comment now says regular English plurals plus the listed ones; other foreign plurals stay R-10 | `Indices Two`, `Schritte Zwei`, `Beispiele Zwei`, `Voorbeelden Twee`, `Stappen Twee` |
+
+Configuration audit: no settings; `_HEAD_REACH` is safety-bound, the added words are safety-bound veto-only list entries.
+
+Checks: delta tests (`number_sense` + `keyword_gate`, `-n 2`, slot limiter) 589 passed; `ruff format --check`: "236 files already formatted"; ruff check and mypy on the changed module clean.
+Mutants (copied allowlist tree): reach 4→2 killed; remove `cỡ` killed; remove `size sizes`→`sizes` killed; remove `indices` killed; reach 4→3 **survived**: every 4-word pair-plus-two-modifier input tried is already refused or excluded by other gate rules, so reach 4 vs 3 is defence in depth with no distinguishing input found (not a test gap I could close).
+not_run: dependent suites (no change outside the veto), explore property.
+Residual: R-10 still covers unlisted index nouns (`tập`, `episode`, `season`, `volume`, `tier`) and other foreign plurals.
