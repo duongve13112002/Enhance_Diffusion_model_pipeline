@@ -520,6 +520,7 @@ def test_all_query_and_response_identity_fields_remain_bound():
         "results": (),
         "provenance": response.provenance.model_copy(update={"device": "cuda"}),
         "tf32_environment": {"TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "0", "NVIDIA_TF32_OVERRIDE": None},
+        "precision_owner": {"policy": False, "owner": "other-owner"},
     }
     assert set(changes) == set(type(response).model_fields)
     for field, value in changes.items():

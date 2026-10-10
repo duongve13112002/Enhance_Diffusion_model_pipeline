@@ -13,6 +13,7 @@ can be accepted only with a separate human count of the displayed final image. A
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import html
 import json
@@ -452,11 +453,14 @@ def proposal_sha256(proposal: PlacementProposal) -> str:
     return hashlib.sha256(_PROPOSAL_DOMAIN + encode_proposal(proposal)).hexdigest()
 
 
+@functools.cache
 def placement_implementation_sha256() -> str:
     """Bind the whole installed project package; changed code requires a new proposal.
 
     The source package is the artifact-bound scope, independent of deployment paths.
     No historical proposal or qualification is rebound when this digest changes.
+    Computed once per process: the loaded code is fixed at import, and every dispatch
+    re-reads it otherwise (a full package hash per call made one pipeline run take minutes).
     """
     package = Path(__file__).resolve().parent
     entries = {
