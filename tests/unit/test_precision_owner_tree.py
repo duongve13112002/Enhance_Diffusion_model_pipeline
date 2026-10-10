@@ -178,3 +178,5 @@ def test_precision_owner_in_tree_requires_exact_int_member(
 ) -> None:
     assert precision_owner_in_tree({"process_id": process_id}, {100, 200}) is expected
     assert precision_owner_in_tree({}, {100, 200}) is False
+    # bool is an int subclass: True must not match PID 1 (review F2).
+    assert precision_owner_in_tree({"process_id": True}, {1}) is False
