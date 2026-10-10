@@ -17,11 +17,14 @@ also be ``caller_or_vlm`` (a caller prompt wins; otherwise the role writes it), 
 sees the allocated reference images and a template of the generator's family, and the
 ledger check may be ``additive`` (R-187 and R-200 amended for generation only). Additive
 fail-closed invariant, an allowlist: a candidate is accepted only if it contains no image
-index token, its ledger is complete and trusted, every original COUNT and NEGATIVE
+index phrase, its ledger is complete and trusted, every original COUNT and NEGATIVE
 requirement is present and no other one is added, every other original requirement and
 binding is preserved, the script set is equal, and each added requirement is of an
-addable kind (it is then recorded as a non-mandatory detail). Anything else falls back to
-the plain prompt. Without these settings every behaviour above is unchanged.
+addable kind and inside the allowed scope (it is then recorded as a non-mandatory
+detail). The scope rule: when the original has any NEGATIVE or COUNT requirement no
+ENTITY may be added, and an added ATTRIBUTE, RELATION or EVENT may bind only to entities
+that no original NEGATIVE binds. Anything else falls back to the plain prompt. Without
+these settings every behaviour above is unchanged.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -80,6 +84,104 @@ _ADDABLE_KINDS: Final = frozenset(
         RequirementKind.GLOBAL,
     }
 )
+# Added kinds that bind to entities through ``depends_on`` (safety-bound scope rule).
+_BOUND_ADDITIONS: Final = frozenset(
+    {RequirementKind.ATTRIBUTE, RequirementKind.RELATION, RequirementKind.EVENT}
+)
+# Protocol-bound number vocabulary of the enhancer-only index-phrase refusal (see
+# ``enhancer_image_indexes``): English cardinals and ordinals, Vietnamese cardinals after
+# "thứ", and CJK numerals after "第".
+_EN_CARDINALS: Final = (
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+)
+_EN_ORDINALS: Final = (
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+    "sixth",
+    "seventh",
+    "eighth",
+    "ninth",
+    "tenth",
+    "eleventh",
+    "twelfth",
+)
+_VI_CARDINALS: Final = ("một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín", "mười")
+_CJK_NUMERALS: Final = "一二三四五六七八九十"
+_NUMBER_VALUES: Final[dict[str, int]] = {
+    **{word: number for number, word in enumerate(_EN_CARDINALS, start=1)},
+    **{word: number for number, word in enumerate(_EN_ORDINALS, start=1)},
+    **{word: number for number, word in enumerate(_VI_CARDINALS, start=1)},
+    **{char: number for number, char in enumerate(_CJK_NUMERALS, start=1)},
+    "两": 2,
+    "兩": 2,
+}
+
+
+def _words(*groups: Sequence[str]) -> str:
+    return "|".join(sorted({word for group in groups for word in group}, key=len, reverse=True))
+
+
+_LATIN_NOUN: Final = (
+    r"(?:images?|imgs?|pictures?|pics?|photos?|photographs?|references?|hình ảnh|hình|ảnh)"
+)
+_CJK_NOUN: Final = r"(?:图片|圖片|图|圖|照片|画像|写真|사진)"
+_INDEX_PHRASES: Final = (
+    # noun then number: "image two", "image-1", "photo 1", "ảnh 1", "reference #3"
+    re.compile(
+        rf"(?<!\w){_LATIN_NOUN}[\s\-_#:]*(?:no\.?\s*)?"
+        rf"(?P<n>\d{{1,9}}|{_words(_EN_CARDINALS, _EN_ORDINALS)})(?!\w)"
+    ),
+    # ordinal then noun: "the first image", "2nd picture"
+    re.compile(
+        rf"(?<!\w)(?P<n>{_words(_EN_ORDINALS)}|\d{{1,9}}(?=(?:st|nd|rd|th)))(?:st|nd|rd|th)?"
+        rf"[\s\-_]*{_LATIN_NOUN}(?!\w)"
+    ),
+    # Vietnamese ordinal: "ảnh thứ hai", "hình thứ 2"
+    re.compile(
+        rf"(?<!\w)(?:hình ảnh|hình|ảnh)\s+thứ\s+(?P<n>\d{{1,9}}|{_words(_VI_CARDINALS)})(?!\w)"
+    ),
+    # CJK noun then digits: "图1", "照片 2"
+    re.compile(rf"{_CJK_NOUN}\s*(?P<n>\d{{1,9}})"),
+    # CJK ordinal: "第2张图", "第三幅图片"
+    re.compile(rf"第\s*(?P<n>\d{{1,9}}|[{_CJK_NUMERALS}两兩])\s*[张張幅个個枚]?\s*{_CJK_NOUN}"),
+)
+
+
+def enhancer_image_indexes(text: str) -> tuple[int, ...]:
+    """Return the sorted distinct reference indexes ``text`` names, by either grammar.
+
+    The compiler's grammar (``prompt_image_indexes``, shared with correction and left
+    unchanged) knows the digit forms of four English nouns. A generation rewrite is also
+    refused when it phrases a reference differently: ``image two``, ``image-1``,
+    ``photo 1``, ``the first picture``, ``2nd image``, ``ảnh 1``, ``hình thứ hai``,
+    ``图1`` and ``第三张图``. Text is NFKC-normalized (so fullwidth digits count), stripped
+    of format characters and case-folded first. The wider grammar errs toward refusal:
+    a plain prompt that merely contains such a phrase falls back to the plain prompt.
+    """
+    normalized = unicodedata.normalize("NFKC", text)
+    visible = "".join(char for char in normalized if unicodedata.category(char) != "Cf").casefold()
+    indexes = set(prompt_image_indexes(text))
+    for pattern in _INDEX_PHRASES:
+        for match in pattern.finditer(visible):
+            token = match.group("n")
+            indexes.add(int(token) if token.isdigit() else _NUMBER_VALUES[token])
+    return tuple(sorted(indexes))
+
+
 # Protocol-bound request-stage labels recorded by the VLM evidence sink.
 REWRITE_STAGE = "prompt_enhancement"
 LEDGER_STAGE = "prompt_enhancement_ledger"
@@ -234,7 +336,7 @@ def _bindings(
         (
             item.kind.value,
             _value(item.text),
-            item.binding_evidence,
+            None if item.binding_evidence is None else _value(item.binding_evidence),
             tuple(
                 sorted(
                     (by_id[target].kind.value, _value(by_id[target].text))
@@ -252,14 +354,15 @@ def ledger_additive_mismatch(
     """Compare a generation rewrite's ledger with the original's, allowing added details.
 
     None means the candidate keeps every original requirement and adds at most
-    non-mandatory details of an addable kind. The first failing rule names the cause:
-    ``count_changed`` (the COUNT multiset differs: a count was dropped, changed or added),
-    ``negation_added`` (a NEGATIVE requirement not in the original), ``requirement_dropped``
-    (an original NEGATIVE or other requirement is missing), ``requirement_changed`` (one
-    is missing while the same kind has a new value), ``identity_added`` or
-    ``requirement_kind_not_addable`` (a new requirement of a kind outside the allowlist),
-    ``binding_changed`` (an original requirement lost or changed its dependency
-    structure) and ``script_changed``. Values are normalized as in ``ledger_mismatch``.
+    non-mandatory details of an addable kind inside the allowed scope. The first failing
+    rule names the cause: ``count_changed`` (the COUNT multiset differs: a count was
+    dropped, changed, duplicated or added), ``negation_added`` (a NEGATIVE requirement not
+    in the original), ``requirement_dropped`` (an original NEGATIVE or other requirement is
+    missing), ``requirement_changed`` (one is missing while the same kind has a new value),
+    ``identity_added`` or ``requirement_kind_not_addable`` (a new requirement of a kind
+    outside the allowlist), the scope causes of ``_addition_scope_refusal``,
+    ``binding_changed`` (an original requirement lost or changed its dependency structure)
+    and ``script_changed``. Values are normalized as in ``ledger_mismatch``.
     """
     untrusted = _untrusted_ledger(original, candidate)
     if untrusted is not None:
@@ -283,14 +386,62 @@ def ledger_additive_mismatch(
             return "requirement_changed"
         return "requirement_dropped"
     for kind, _text in added:
-        if RequirementKind(kind) not in _ADDABLE_KINDS:
-            if kind == RequirementKind.IDENTITY:
+        added_kind = RequirementKind(kind)
+        if added_kind not in _ADDABLE_KINDS:
+            if added_kind == RequirementKind.IDENTITY:
                 return "identity_added"
             return "requirement_kind_not_addable"
+    scope = _addition_scope_refusal(original, candidate, frozenset(added))
+    if scope is not None:
+        return scope
     if _bindings(original) - _bindings(candidate):
         return "binding_changed"
     if _scripts(original) != _scripts(candidate):
         return "script_changed"
+    return None
+
+
+def _addition_scope_refusal(
+    original: RequirementLedger,
+    candidate: RequirementLedger,
+    added: frozenset[tuple[str, str]],
+) -> str | None:
+    """Refuse additions that could contradict a negation or a count of the original.
+
+    A fail-closed allowlist (PM decision pending user review), anchored on the ledger
+    and independent of language. When the original has any NEGATIVE requirement no ENTITY
+    may be added (``entity_added_in_negation_scope``), and likewise when it has any COUNT
+    (``entity_added_beside_count``): a new entity can re-introduce what was excluded or
+    exceed what was counted. An added ATTRIBUTE, RELATION or EVENT may bind only to
+    entities (``addition_binding_not_entity``) that no original NEGATIVE binds
+    (``addition_bound_to_negated_entity``). Binding to a counted entity is allowed
+    because the COUNT multiset is already required to be equal. Every candidate copy of
+    an added ``(kind, value)`` is checked, so a duplicate cannot hide behind an original.
+    """
+    kinds = {item.kind for item in original.requirements}
+    original_by_id = {item.id: item for item in original.requirements}
+    negated_entities = {
+        (original_by_id[target].kind.value, _value(original_by_id[target].text))
+        for item in original.requirements
+        if item.kind == RequirementKind.NEGATIVE
+        for target in item.depends_on
+    }
+    candidate_by_id = {item.id: item for item in candidate.requirements}
+    for item in candidate.requirements:
+        if (item.kind.value, _value(item.text)) not in added:
+            continue
+        if item.kind == RequirementKind.ENTITY:
+            if RequirementKind.NEGATIVE in kinds:
+                return "entity_added_in_negation_scope"
+            if RequirementKind.COUNT in kinds:
+                return "entity_added_beside_count"
+        elif item.kind in _BOUND_ADDITIONS:
+            for target_id in item.depends_on:
+                target = candidate_by_id[target_id]
+                if target.kind != RequirementKind.ENTITY:
+                    return "addition_binding_not_entity"
+                if (target.kind.value, _value(target.text)) in negated_entities:
+                    return "addition_bound_to_negated_entity"
     return None
 
 
@@ -313,7 +464,7 @@ def image_index_refusal(text: str, reference_count: int, *, subject: str) -> str
     a token that names no supplied reference at all (``reference_count`` is how many
     exist); ``contains_image_index`` a token that would collide with the roster.
     """
-    indexes = prompt_image_indexes(text)
+    indexes = enhancer_image_indexes(text)
     if not indexes:
         return None
     if any(index < 1 or index > reference_count for index in indexes):
@@ -339,7 +490,7 @@ def _reference_refusal(
     if len({item.image_id for item in supplied}) != len(supplied):
         return "reference_images_duplicate"
     # The role reads each label, so a label naming an index would teach it a token.
-    if any(prompt_image_indexes(item.label) for item in sent):
+    if any(enhancer_image_indexes(item.label) for item in sent):
         return "reference_label_contains_image_index"
     return None
 
@@ -406,6 +557,11 @@ class PromptEnhancer:
     def mode(self) -> str:
         """The configured mode: the generation setting when present, else the role setting."""
         return self.settings.mode if self._generation is None else self._generation.mode
+
+    @property
+    def generation_pipeline(self) -> bool:
+        """True when built with generation settings, which ``enhance`` then requires."""
+        return self._generation is not None
 
     @property
     def _verify_caller(self) -> bool:
@@ -597,6 +753,15 @@ class PromptEnhancer:
             if prompt is not None:
                 lineage["enhancement_status"] = "accepted"
                 lineage["enhanced_prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
+            else:
+                # A fallback never keeps evidence of an accepted candidate.
+                lineage["verified"] = False
+                if generation is not None:
+                    lineage["added_details"] = []
+                    for key in ("composed_prompt_refusal", "roster_over_budget"):
+                        lineage.pop(key, None)
+                    lineage["composed_prompt_sha256"] = None
+                    lineage["composed_prompt_fits"] = None
             return EnhancementResult(prompt, dict(lineage))
 
         caller_modes = _GENERATION_CALLER_MODES if generation is not None else {"caller_supplied"}
@@ -623,15 +788,18 @@ class PromptEnhancer:
                     supplied, len(supplied_references), subject="candidate"
                 )
                 if refusal is not None:
-                    lineage["image_index_tokens"] = list(prompt_image_indexes(supplied))
+                    lineage["image_index_tokens"] = list(enhancer_image_indexes(supplied))
                     return result(refusal)
             if budget is not None:
                 reason = self._budget_refusal(budget, supplied, generator_identity, generator_limit)
                 if reason is not None:
                     return result(reason)
+            try:
                 self._record_composition(
                     lineage, compose, supplied, budget, generator_identity, generator_limit
                 )
+            except Exception as error:
+                return result(self._failure_reason(error))
             return result("caller_supplied_trusted", supplied)
         if ledger is None:
             return result("original_ledger_unavailable")
@@ -650,7 +818,7 @@ class PromptEnhancer:
                 original, len(supplied_references), subject="original_prompt"
             )
             if refusal is not None:
-                lineage["image_index_tokens"] = list(prompt_image_indexes(original))
+                lineage["image_index_tokens"] = list(enhancer_image_indexes(original))
                 return result(refusal)
             sent_references = supplied_references[: generation.max_reference_images]
             refusal = _reference_refusal(supplied_references, sent_references)
@@ -706,21 +874,29 @@ class PromptEnhancer:
         assert prompt is not None
         return prompt_budget_refusal(budget, prompt, generator_identity, generator_limit)
 
-    @staticmethod
     def _record_composition(
+        self,
         lineage: dict[str, Any],
         compose: Callable[[str], str] | None,
         candidate: str,
-        budget: GeneratorPromptBudget,
+        budget: GeneratorPromptBudget | None,
         generator_identity: dict[str, str],
         generator_limit: int,
     ) -> None:
         """Measure the composed prompt (candidate plus roster) against the generator budget.
 
-        An overflow does not reject the candidate: the caller drops the roster and the
-        references and generates from the candidate alone (``roster_over_budget``).
+        Generation only. An overflow does not reject the candidate: the caller drops the
+        roster and the references and generates from the candidate alone
+        (``roster_over_budget``). A composed prompt that cannot be measured (no composer or
+        no budget) is recorded as not fitting with ``composed_prompt_unmeasured``, so
+        ``composed_prompt_fits`` is True only for a measured fit. A composer that raises
+        propagates; the callers turn it into a plain-prompt fallback.
         """
-        if compose is None:
+        if self._generation is None:
+            return
+        if compose is None or budget is None:
+            lineage["composed_prompt_fits"] = False
+            lineage["composed_prompt_refusal"] = "composed_prompt_unmeasured"
             return
         composed = compose(candidate)
         refusal = prompt_budget_refusal(budget, composed, generator_identity, generator_limit)
@@ -791,16 +967,16 @@ class PromptEnhancer:
             # Before any ledger call: the code roster is the only source of index tokens.
             refusal = image_index_refusal(candidate, reference_count, subject="candidate")
             if refusal is not None:
-                lineage["image_index_tokens"] = list(prompt_image_indexes(candidate))
+                lineage["image_index_tokens"] = list(enhancer_image_indexes(candidate))
                 return None, refusal
         refusal = self._budget_refusal(budget, candidate, generator_identity, generator_limit)
         if refusal is not None:
             return None, refusal
         if candidate == original:
-            lineage["verified"] = True
             self._record_composition(
                 lineage, compose, candidate, budget, generator_identity, generator_limit
             )
+            lineage["verified"] = True
             return candidate, "preservation_proven"
         extracted, reason = await self._candidate_ledger(
             client,
@@ -818,7 +994,7 @@ class PromptEnhancer:
             if mismatch is not None:
                 lineage["rejection_class"] = "ledger_additive_mismatch"
                 return None, mismatch
-            lineage["added_details"] = [
+            added_details = [
                 {"kind": kind, "value": value, "mandatory": False}
                 for kind, value in ledger_added_details(ledger, extracted)
             ]
@@ -827,11 +1003,15 @@ class PromptEnhancer:
             mismatch = ledger_mismatch(ledger, extracted)
             if mismatch is not None:
                 return None, mismatch
+            added_details = []
             accepted = "ledger_equivalence_verified"
-        lineage["verified"] = True
+        # The last fallible step comes first: the lineage claims acceptance only after it.
         self._record_composition(
             lineage, compose, candidate, budget, generator_identity, generator_limit
         )
+        lineage["verified"] = True
+        if generation is not None:
+            lineage["added_details"] = added_details
         return candidate, accepted
 
     async def _candidate_ledger(

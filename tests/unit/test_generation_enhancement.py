@@ -29,13 +29,16 @@ from pydantic import ValidationError
 from image_correction.config import (
     GenerationEnhancementSettings,
     RuntimeSettings,
+    UniqueKeySafeLoader,
     resolve_runtime_settings,
 )
+from image_correction.image_generation import GenerationError
 from image_correction.prompt_enhancement import (
     LEDGER_STAGE,
     REWRITE_STAGE,
     EnhancementResult,
     PromptEnhancer,
+    enhancer_image_indexes,
     image_index_refusal,
     ledger_added_details,
     ledger_additive_mismatch,
@@ -67,8 +70,14 @@ IDS = {
     "qwen_image": "PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01",
     "gemini": "PROMPT_ENHANCER_GEN_GEMINI_V01",
 }
-COLLAR_TEXT = "a red fox, no hat, twilight, a silver collar"
-COLLAR_ITEMS = (*FOX_ITEMS, ("entity", "collar"), ("attribute", "a silver collar"))
+# The happy-path original has no negation and no count: additions beside either are
+# restricted (see ``_addition_scope_refusal``), so ORIGINAL (with "no hat") is used where
+# a negation is the point of the test.
+CLEAN = "a red fox, twilight"
+CLEAN_ITEMS = (("entity", "fox"), ("attribute", "a red fox"), ("global", "twilight"))
+COLLAR_TEXT = "a red fox, twilight, a silver collar"
+COLLAR_ITEMS = (*CLEAN_ITEMS, ("entity", "collar"), ("attribute", "a silver collar"))
+ITEMS_BY_ORIGINAL = {CLEAN: CLEAN_ITEMS, ORIGINAL: FOX_ITEMS}
 # Built from code points so the source stays free of ambiguous and invisible characters.
 CYRILLIC_I = chr(0x456)
 FULLWIDTH_TWO = chr(0xFF12)
@@ -176,7 +185,7 @@ class GenHarness:
 
     async def run(
         self,
-        original: str = ORIGINAL,
+        original: str = CLEAN,
         *,
         supplied: str | None = None,
         ledger: RequirementLedger | str | None = "default",
@@ -188,7 +197,11 @@ class GenHarness:
         return await self.enhancer.enhance(
             original,
             supplied=supplied,
-            ledger=trusted_ledger(original) if ledger == "default" else ledger,  # type: ignore[arg-type]
+            ledger=(
+                trusted_ledger(original, ITEMS_BY_ORIGINAL[original])
+                if ledger == "default"
+                else ledger  # type: ignore[arg-type]
+            ),
             budget=GeneratorTokenizerDouble() if budget == "default" else budget,
             generator_identity=GeneratorTokenizerDouble.identity,
             generator_limit=GENERATOR_LIMIT,
@@ -214,7 +227,7 @@ async def test_references_reach_the_rewrite_call_and_their_hashes_enter_the_line
     rewrite_call, ledger_call = harness.calls
     assert rewrite_call["images"] == refs[:2]  # roster order, bounded by the setting
     assert ledger_call["images"] == ()  # the candidate ledger call never carries images
-    assert rewrite_call["user_text"] == ORIGINAL
+    assert rewrite_call["user_text"] == CLEAN
     lineage = result.lineage
     assert [item["sha256"] for item in lineage["reference_images"]] == [
         item.sha256 for item in refs[:2]
@@ -324,7 +337,7 @@ async def test_a_non_mandatory_addition_is_accepted_and_labelled() -> None:
         {"kind": "attribute", "value": "a silver collar", "mandatory": False},
         {"kind": "entity", "value": "collar", "mandatory": False},
     ]
-    assert lineage["original_ledger_sha256"] == trusted_ledger(ORIGINAL).sha256
+    assert lineage["original_ledger_sha256"] == trusted_ledger(CLEAN, CLEAN_ITEMS).sha256
     assert lineage["candidate_ledger_sha256"] != lineage["original_ledger_sha256"]
     assert (lineage["calls"], lineage["verification_calls"]) == (1, 1)
     assert harness.entered == harness.closed == 1
@@ -339,9 +352,9 @@ async def test_the_additive_check_also_runs_without_any_reference() -> None:
 
 @pytest.mark.asyncio
 async def test_an_identical_rewrite_is_proven_without_a_ledger_call() -> None:
-    harness = GenHarness({REWRITE_STAGE: [rewrite(ORIGINAL)]})
+    harness = GenHarness({REWRITE_STAGE: [rewrite(CLEAN)]})
     result = await harness.run()
-    assert result.enhanced_prompt == ORIGINAL
+    assert result.enhanced_prompt == CLEAN
     assert (result.lineage["reason"], result.lineage["added_details"]) == (
         "preservation_proven",
         [],
@@ -395,11 +408,6 @@ ADDITIVE_REJECTIONS = {
         (*FOX_ITEMS, ("identity", "Tom")),
         "identity_added",
     ),
-    "foreign_script_added": (
-        f"a red fox, no hat, twilight, a s{CYRILLIC_I}lver collar",
-        (*FOX_ITEMS, ("entity", "collar"), ("attribute", f"a s{CYRILLIC_I}lver collar")),
-        "script_changed",
-    ),
 }
 
 
@@ -408,7 +416,7 @@ ADDITIVE_REJECTIONS = {
 async def test_additive_rewrites_that_break_an_original_requirement_fall_back(name: str) -> None:
     candidate, items, reason = ADDITIVE_REJECTIONS[name]
     harness = GenHarness(collar_script(candidate, items))
-    result = await harness.run()
+    result = await harness.run(ORIGINAL)
     lineage = result.lineage
     assert result.enhanced_prompt is None
     assert lineage["reason"] == reason
@@ -417,6 +425,16 @@ async def test_additive_rewrites_that_break_an_original_requirement_fall_back(na
     assert lineage["added_details"] == [] and lineage["enhanced_prompt_sha256"] is None
     assert lineage["candidate_ledger_sha256"] is not None
     assert harness.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_script_in_an_added_detail_falls_back() -> None:
+    candidate = f"a red fox, twilight, a s{CYRILLIC_I}lver collar"
+    items = (*CLEAN_ITEMS, ("entity", "collar"), ("attribute", f"a s{CYRILLIC_I}lver collar"))
+    harness = GenHarness(collar_script(candidate, items))
+    result = await harness.run()
+    assert result.enhanced_prompt is None and result.lineage["reason"] == "script_changed"
+    assert result.lineage["rejection_class"] == "ledger_additive_mismatch"
 
 
 COUNT_ORIGINAL = "three apples, a bowl"
@@ -447,14 +465,14 @@ async def test_a_dropped_changed_or_added_count_falls_back(name: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_detail_beside_an_unchanged_count_is_accepted() -> None:
-    harness = GenHarness(
-        collar_script("three apples, a bowl, a pear", (*COUNT_ITEMS, ("entity", "a pear")))
-    )
+async def test_a_detail_bound_to_an_original_entity_beside_an_unchanged_count_is_accepted() -> None:
+    candidate = "three apples, a bowl on a wooden table"
+    items = (*COUNT_ITEMS, ("relation", "a bowl on a wooden table"))
+    harness = GenHarness(collar_script(candidate, items))
     result = await harness.run(COUNT_ORIGINAL, ledger=trusted_ledger(COUNT_ORIGINAL, COUNT_ITEMS))
-    assert result.enhanced_prompt == "three apples, a bowl, a pear"
+    assert result.enhanced_prompt == candidate
     assert result.lineage["added_details"] == [
-        {"kind": "entity", "value": "a pear", "mandatory": False}
+        {"kind": "relation", "value": "a bowl on a wooden table", "mandatory": False}
     ]
 
 
@@ -468,7 +486,7 @@ async def test_the_strict_setting_in_the_generation_block_keeps_r187_exactly() -
 
 
 def test_the_strict_function_still_rejects_what_the_additive_one_accepts() -> None:
-    original = trusted_ledger(ORIGINAL)
+    original = trusted_ledger(CLEAN, CLEAN_ITEMS)
     candidate = trusted_ledger(COLLAR_TEXT, COLLAR_ITEMS)
     assert ledger_mismatch(original, candidate) == "candidate_requirements_differ"
     assert ledger_additive_mismatch(original, candidate) is None
@@ -750,7 +768,7 @@ async def test_a_verified_caller_prompt_uses_one_additive_ledger_call_and_no_rew
     dropped = GenHarness(
         {LEDGER_STAGE: [reply(FOX_ITEMS[:3])]}, mode="caller_supplied", verify_caller_supplied=True
     )
-    refused = await dropped.run(supplied="a red fox, no hat")
+    refused = await dropped.run(ORIGINAL, supplied="a red fox, no hat")
     assert refused.enhanced_prompt is None and refused.lineage["reason"] == "requirement_dropped"
 
 
@@ -760,19 +778,6 @@ async def test_a_trusted_caller_prompt_with_an_index_token_is_refused() -> None:
     result = await harness.run(supplied="a fox as in image 1", references=(attachment(1),))
     assert result.enhanced_prompt is None
     assert result.lineage["reason"] == "candidate_contains_image_index"
-
-
-@pytest.mark.asyncio
-async def test_caller_or_vlm_is_admitted_by_the_legacy_generation_client_check(
-    tmp_path: Path,
-) -> None:
-    from tests.unit.test_prompt_enhancement_modes import make_client
-
-    enhancer = GenHarness(mode="caller_or_vlm").enhancer
-    client, _sent = make_client(tmp_path, enhancer)
-    async with client:
-        assert client.enhancement_mode == "caller_or_vlm"
-        client._validate_before_admission("plain", "an enhanced one", {})  # no refusal
 
 
 # Budget on the composed prompt (ATK-ENH-PROT-02).
@@ -893,7 +898,9 @@ async def test_original_ledger_preconditions_still_fall_back_before_any_call() -
 
 
 def dev_payload() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    return yaml.load(  # type: ignore[no-any-return]
+        (ROOT / "configs/dev.yaml").read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader
+    )
 
 
 def enabled_payload(**updates: Any) -> dict[str, Any]:
@@ -959,7 +966,9 @@ def test_the_registry_names_one_template_file_per_family() -> None:
 
 @pytest.mark.parametrize("name", ["dev", "linux-h200"])
 def test_committed_profiles_declare_enhancement_off_and_keep_their_digest_inputs(name: str) -> None:
-    raw = yaml.safe_load((ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8"))
+    raw = yaml.load(
+        (ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader
+    )
     declared = raw["generation_pipeline"]["enhancement"]
     assert declared["mode"] == "off" and declared["prompt_ids"] == IDS
     settings = RuntimeSettings.model_validate(raw)
@@ -1031,24 +1040,523 @@ def test_from_resolved_takes_the_generation_mode_over_the_role_mode() -> None:
     assert legacy.mode == "off" and legacy._generation is None
 
 
+# Attempt 2: additions are checked against the original's negations and counts (F1).
+
+ROOM = "a red room, no clutter"
+ROOM_ITEMS = (
+    ("entity", "room"),
+    ("attribute", "a red room"),
+    ("entity", "clutter"),
+    ("negative", "no clutter"),
+)
+BOTH = "three apples, no pear"
+BOTH_ITEMS = (("count", "three apples"), ("entity", "apples"), ("negative", "no pear"))
+# name -> (original text, original items, candidate text, candidate items, reason)
+SCOPE_REJECTIONS: dict[str, tuple[str, Any, str, Any, str]] = {
+    # The two reviewer probes of attempt 1 (the kinds are correct; the rule admitted them).
+    "negated_entity_readded": (
+        ORIGINAL,
+        FOX_ITEMS,
+        "a red fox, no hat, twilight, a straw hat on its head",
+        (*FOX_ITEMS, ("entity", "a straw hat"), ("relation", "on its head")),
+        "entity_added_in_negation_scope",
+    ),
+    "counted_entity_extra_instance": (
+        COUNT_ORIGINAL,
+        COUNT_ITEMS,
+        "three apples, a bowl, another apple",
+        (*COUNT_ITEMS, ("entity", "another apple")),
+        "entity_added_beside_count",
+    ),
+    # Sibling forms: a count worded differently, a quantifier, a double negation.
+    "count_worded_as_entity": (
+        COUNT_ORIGINAL,
+        COUNT_ITEMS,
+        "three apples, a bowl, two more pears",
+        (*COUNT_ITEMS, ("entity", "two more pears")),
+        "entity_added_beside_count",
+    ),
+    "several_as_entity": (
+        COUNT_ORIGINAL,
+        COUNT_ITEMS,
+        "three apples, a bowl, several pears",
+        (*COUNT_ITEMS, ("entity", "several pears")),
+        "entity_added_beside_count",
+    ),
+    "several_as_count": (
+        COUNT_ORIGINAL,
+        COUNT_ITEMS,
+        "three apples, a bowl, several pears",
+        (*COUNT_ITEMS, ("count", "several pears"), ("entity", "pears")),
+        "count_changed",
+    ),
+    "pair_of_as_count": (
+        COUNT_ORIGINAL,
+        COUNT_ITEMS,
+        "three apples, a bowl, a pair of pears",
+        (*COUNT_ITEMS, ("count", "a pair of pears"), ("entity", "pears")),
+        "count_changed",
+    ),
+    "double_negation_as_negative": (
+        ROOM,
+        ROOM_ITEMS,
+        "a red room, no clutter, not lacking a rug",
+        (*ROOM_ITEMS, ("negative", "not lacking a rug")),
+        "negation_added",
+    ),
+    "entity_beside_a_negation": (
+        ROOM,
+        ROOM_ITEMS,
+        "a red room, no clutter, a rug",
+        (*ROOM_ITEMS, ("entity", "a rug")),
+        "entity_added_in_negation_scope",
+    ),
+    "negation_wins_over_count": (
+        BOTH,
+        BOTH_ITEMS,
+        "three apples, no pear, a plum",
+        (*BOTH_ITEMS, ("entity", "a plum")),
+        "entity_added_in_negation_scope",
+    ),
+}
+# Additions that stay inside the allowlist even beside a negation or a count.
+SCOPE_ACCEPTANCES: dict[str, tuple[str, Any, str, Any]] = {
+    "global_beside_negation": (
+        ORIGINAL,
+        FOX_ITEMS,
+        "a red fox, no hat, twilight, golden light",
+        (*FOX_ITEMS, ("global", "golden light")),
+    ),
+    "event_bound_to_an_original_entity": (
+        ORIGINAL,
+        FOX_ITEMS,
+        "a red fox sitting, no hat, twilight",
+        (*FOX_ITEMS, ("event", "a red fox sitting")),
+    ),
+    "relation_bound_to_a_counted_entity": (
+        COUNT_ORIGINAL,
+        COUNT_ITEMS,
+        "three apples, a bowl on a wooden table",
+        (*COUNT_ITEMS, ("relation", "a bowl on a wooden table")),
+    ),
+    # Known residual: a negation word inside an unbound ATTRIBUTE is not visible to a
+    # ledger-anchored rule. Verification still judges the original prompt only.
+    "unbound_attribute_with_a_negation_word_residual": (
+        ORIGINAL,
+        FOX_ITEMS,
+        "a red fox, no hat, twilight, without a tail",
+        (*FOX_ITEMS, ("attribute", "without a tail")),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SCOPE_REJECTIONS))
+def test_an_addition_beside_a_negation_or_a_count_is_refused_by_the_ledger(name: str) -> None:
+    original_text, original_items, text, items, reason = SCOPE_REJECTIONS[name]
+    original = trusted_ledger(original_text, original_items)
+    assert ledger_additive_mismatch(original, trusted_ledger(text, items)) == reason
+
+
+@pytest.mark.parametrize("name", sorted(SCOPE_ACCEPTANCES))
+def test_additions_inside_the_scope_allowlist_are_accepted(name: str) -> None:
+    original_text, original_items, text, items = SCOPE_ACCEPTANCES[name]
+    original = trusted_ledger(original_text, original_items)
+    candidate = trusted_ledger(text, items)
+    assert ledger_additive_mismatch(original, candidate) is None
+    assert ledger_added_details(original, candidate)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["negated_entity_readded", "counted_entity_extra_instance"])
+async def test_the_reviewer_probes_fall_back_to_the_plain_prompt(name: str) -> None:
+    original_text, original_items, text, items, reason = SCOPE_REJECTIONS[name]
+    harness = GenHarness(collar_script(text, items))
+    result = await harness.run(original_text, ledger=trusted_ledger(original_text, original_items))
+    lineage = result.lineage
+    assert result.enhanced_prompt is None
+    assert (lineage["reason"], lineage["rejection_class"]) == (reason, "ledger_additive_mismatch")
+    assert (lineage["verified"], lineage["added_details"]) == (False, [])
+    assert lineage["enhancement_status"] == "fallback"
+
+
+def rebound(ledger: RequirementLedger, text: str, target_text: str) -> RequirementLedger:
+    """Return a copy whose requirement ``text`` depends only on the one ``target_text``."""
+    by_text = {item.text: item for item in ledger.requirements}
+    return ledger.model_copy(
+        update={
+            "requirements": tuple(
+                item.model_copy(update={"depends_on": (by_text[target_text].id,)})
+                if item.text == text
+                else item
+                for item in ledger.requirements
+            )
+        }
+    )
+
+
+def test_an_addition_may_bind_only_to_entities_that_no_original_negation_binds() -> None:
+    original = trusted_ledger(ROOM, ROOM_ITEMS)
+    texts = "a red room, no clutter, tidy shelves"
+    candidate = trusted_ledger(texts, (*ROOM_ITEMS, ("attribute", "tidy shelves")))
+    assert ledger_additive_mismatch(original, candidate) is None  # unbound: inside the scope
+    on_room = rebound(candidate, "tidy shelves", "room")
+    assert ledger_additive_mismatch(original, on_room) is None
+    on_negated = rebound(candidate, "tidy shelves", "clutter")
+    assert ledger_additive_mismatch(original, on_negated) == "addition_bound_to_negated_entity"
+    on_attribute = rebound(candidate, "tidy shelves", "a red room")
+    assert ledger_additive_mismatch(original, on_attribute) == "addition_binding_not_entity"
+    # The negation really binds that entity in the original (the rule has something to find).
+    by_text = {item.text: item for item in original.requirements}
+    assert by_text["no clutter"].depends_on == (by_text["clutter"].id,)
+
+
+def test_a_duplicated_count_value_is_a_changed_count() -> None:
+    original = trusted_ledger(COUNT_ORIGINAL, COUNT_ITEMS)
+    count = next(item for item in original.requirements if item.text == "three apples")
+    twin = count.model_copy(update={"id": "req-count-twin"})
+    duplicated = original.model_copy(update={"requirements": (*original.requirements, twin)})
+    # The distinct values are equal, so only a multiset comparison sees the second count.
+    assert {item.text for item in duplicated.requirements} == {
+        item.text for item in original.requirements
+    }
+    assert ledger_additive_mismatch(original, duplicated) == "count_changed"
+    assert ledger_additive_mismatch(duplicated, original) == "count_changed"
+    assert ledger_additive_mismatch(duplicated, duplicated) is None
+
+
+ORIGINAL_SCOPES = st.sampled_from(["negative", "count"])
+
+
+@given(NAME_SETS, ORIGINAL_SCOPES, WORDS, st.lists(WORDS, min_size=1, max_size=3, unique=True))
+def test_property_no_entity_is_ever_added_beside_a_negation_or_a_count(
+    names: list[str], scope: str, subject: str, extras: list[str]
+) -> None:
+    base = ",".join(f"entity:{name}" for name in names)
+    marker = f"negative:no {subject}" if scope == "negative" else "count:3"
+    original = tags_ledger(f"{base},{marker}")
+    added = ",".join(f"entity:{word}zz" for word in extras)
+    candidate = tags_ledger(f"{base},{marker},{added}")
+    expected = (
+        "entity_added_in_negation_scope" if scope == "negative" else "entity_added_beside_count"
+    )
+    assert ledger_additive_mismatch(original, candidate) == expected
+    # The same entities are fine when the original has neither (the scope is the trigger).
+    plain = tags_ledger(base)
+    assert ledger_additive_mismatch(plain, tags_ledger(f"{base},{added}")) is None
+
+
+@given(NAME_SETS, ORIGINAL_SCOPES, WORDS, WORDS)
+def test_property_an_unbound_non_entity_addition_stays_allowed_beside_either(
+    names: list[str], scope: str, subject: str, extra: str
+) -> None:
+    base = ",".join(f"entity:{name}" for name in names)
+    marker = f"negative:no {subject}" if scope == "negative" else "count:3"
+    original = tags_ledger(f"{base},{marker}")
+    candidate = tags_ledger(f"{base},{marker},global:{extra}zz")
+    assert ledger_additive_mismatch(original, candidate) is None
+
+
+# Attempt 2: binding evidence is compared normalized, and a real change still refuses.
+
+
+def with_evidence(ledger: RequirementLedger, text: str, evidence: str) -> RequirementLedger:
+    return ledger.model_copy(
+        update={
+            "requirements": tuple(
+                item.model_copy(update={"binding_evidence": evidence})
+                if item.text == text
+                else item
+                for item in ledger.requirements
+            )
+        }
+    )
+
+
+def test_binding_evidence_drift_in_format_is_not_a_binding_change() -> None:
+    base = trusted_ledger(CLEAN, CLEAN_ITEMS)
+    original = with_evidence(base, "a red fox", "explicit_agrees")
+    drifted = with_evidence(base, "a red fox", "  Explicit_Agrees ")
+    assert ledger_additive_mismatch(original, drifted) is None
+    assert ledger_mismatch(original, drifted) is None  # a no-op on validated ledgers
+    changed = with_evidence(base, "a red fox", "explicit_no_inference")
+    assert ledger_additive_mismatch(original, changed) == "binding_changed"
+    assert ledger_mismatch(original, changed) == "candidate_binding_structure_differs"
+
+
+# Attempt 2: a composer that fails, is missing or comes last (F2, F3, F4, F7).
+
+
+def raising_composer(error: Exception) -> Any:
+    def compose(_text: str) -> str:
+        raise error
+
+    return compose
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [(ValueError("roster failed"), "invalid_output"), (RuntimeError("boom"), "enhancer_failed")],
+)
+async def test_a_failing_composer_on_the_trusted_caller_path_is_a_recorded_fallback(
+    error: Exception, reason: str
+) -> None:
+    harness = GenHarness(mode="caller_or_vlm")
+    result = await harness.run(
+        supplied=CALLER, budget=WordTokenizerDouble(), compose=raising_composer(error)
+    )
+    lineage = result.lineage
+    assert result.enhanced_prompt is None
+    assert (lineage["reason"], lineage["enhancement_status"]) == (reason, "fallback")
+    assert (lineage["verified"], lineage["enhanced_prompt_sha256"]) == (False, None)
+    assert lineage["composed_prompt_fits"] is None
+    assert harness.calls == [] and harness.entered == 0
+
+
+@pytest.mark.asyncio
+async def test_an_unmeasured_composed_prompt_is_never_recorded_as_fitting() -> None:
+    # VLM path without a composer.
+    harness = GenHarness(collar_script())
+    vlm = await harness.run()
+    assert vlm.enhanced_prompt == COLLAR_TEXT
+    assert vlm.lineage["composed_prompt_fits"] is False
+    assert vlm.lineage["composed_prompt_refusal"] == "composed_prompt_unmeasured"
+    assert vlm.lineage["composed_prompt_sha256"] is None
+    assert "roster_over_budget" not in vlm.lineage
+    # Trusted caller path: no composer, and no budget.
+    trusted = GenHarness(mode="caller_supplied")
+    for kwargs in ({"compose": None}, {"budget": None, "compose": lambda text: text}):
+        result = await trusted.run(supplied=CALLER, **kwargs)
+        assert result.enhanced_prompt == CALLER
+        assert result.lineage["composed_prompt_fits"] is False, kwargs
+        assert result.lineage["composed_prompt_refusal"] == "composed_prompt_unmeasured"
+    measured = await trusted.run(supplied=CALLER, compose=lambda text: text)
+    assert measured.lineage["composed_prompt_fits"] is True
+    assert "composed_prompt_refusal" not in measured.lineage
+
+
+@pytest.mark.asyncio
+async def test_a_failing_composer_leaves_no_accepted_looking_lineage() -> None:
+    harness = GenHarness(collar_script())
+    result = await harness.run(compose=raising_composer(ValueError("roster failed")))
+    lineage = result.lineage
+    assert result.enhanced_prompt is None and lineage["reason"] == "invalid_output"
+    assert lineage["verified"] is False and lineage["added_details"] == []
+    assert lineage["enhanced_prompt_sha256"] is None
+    assert lineage["composed_prompt_fits"] is None and lineage["composed_prompt_sha256"] is None
+    # The preservation path measures the composition before it claims verification too.
+    proven = GenHarness({REWRITE_STAGE: [rewrite(CLEAN)]})
+    result = await proven.run(compose=raising_composer(RuntimeError("boom")))
+    assert result.enhanced_prompt is None and result.lineage["verified"] is False
+    assert result.lineage["reason"] == "enhancer_failed"
+
+
+@pytest.mark.asyncio
+async def test_a_proven_unchanged_rewrite_is_measured_composed_too() -> None:
+    harness = GenHarness({REWRITE_STAGE: [rewrite(CLEAN)]})
+    result = await harness.run(compose=lambda text: f"{text} image roster")
+    assert result.lineage["reason"] == "preservation_proven"
+    assert result.lineage["composed_prompt_fits"] is True
+    assert (
+        result.lineage["composed_prompt_sha256"]
+        == hashlib.sha256(f"{CLEAN} image roster".encode()).hexdigest()
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_duplicate_check_covers_every_supplied_reference_not_only_those_sent() -> None:
+    harness = GenHarness(collar_script(), max_reference_images=1)
+    twin = attachment(1)
+    result = await harness.run(references=(twin, twin))  # the second never reaches the role
+    assert result.lineage["reason"] == "reference_images_duplicate"
+    assert harness.calls == [] and harness.entered == 0
+    fine = await harness.run(references=(attachment(1), attachment(2)))
+    assert fine.enhanced_prompt == COLLAR_TEXT and len(harness.calls[0]["images"]) == 1
+
+
+# Attempt 2: reference phrasing beyond the compiler grammar (F5).
+
+COMPILER_BLIND_PHRASES = {
+    "the first image": 1,
+    "as in the second picture": 2,
+    "the 3rd photo": 3,
+    "image two": 2,
+    "image-1": 1,
+    "image_4": 4,
+    "photo 1": 1,
+    "pic 2": 2,
+    "Reference #3": 3,
+    "photo no. 5": 5,
+    "ảnh 1": 1,
+    "hình 2": 2,
+    "hình ảnh thứ ba": 3,
+    "ảnh thứ 2": 2,
+    "图1": 1,
+    "照片 2": 2,
+    "第三张图": 3,
+    "第2张图片": 2,
+    f"image {FULLWIDTH_TWO}": 2,
+    f"ph{ZERO_WIDTH_SPACE}oto 1": 1,
+    unicodedata.normalize("NFD", "ảnh 1"): 1,
+}
+NOT_INDEX_PHRASES = [
+    "a photograph of a fox",
+    "two images of foxes",
+    "a red fox image",
+    "imagery 2",
+    "fox pics",
+    "cảnh 2 người",
+    "the first fox",
+    "a second fox",
+]
+
+
+@pytest.mark.parametrize("phrase", sorted(COMPILER_BLIND_PHRASES))
+def test_reference_phrasing_beyond_the_compiler_grammar_is_an_index(phrase: str) -> None:
+    number = COMPILER_BLIND_PHRASES[phrase]
+    assert enhancer_image_indexes(f"a red fox, {phrase}, twilight") == (number,)
+    assert image_index_refusal(f"fox {phrase}", 9, subject="candidate") == (
+        "candidate_contains_image_index"
+    )
+    assert image_index_refusal(f"fox {phrase}", 0, subject="candidate") == (
+        "candidate_image_index_unbound"
+    )
+
+
+@pytest.mark.parametrize("phrase", NOT_INDEX_PHRASES)
+def test_ordinary_prose_is_not_an_index(phrase: str) -> None:
+    assert enhancer_image_indexes(phrase) == ()
+    assert image_index_refusal(phrase, 3, subject="candidate") is None
+
+
+def test_the_shared_compiler_grammar_that_correction_uses_is_unchanged() -> None:
+    from image_correction.reference_prompt_compiler import prompt_image_indexes
+
+    for phrase in ("the first image", "image two", "photo 1", "ảnh 1", "图1", "image-1"):
+        assert prompt_image_indexes(phrase) == (), phrase
+    assert prompt_image_indexes("image 2, <image3>") == (2, 3)
+    assert enhancer_image_indexes("image 2, <image3>") == (2, 3)
+
+
+@given(
+    st.sampled_from(sorted(COMPILER_BLIND_PHRASES)),
+    WORDS,
+    st.sampled_from(["", " ", "\n"]),
+)
+def test_property_a_blind_phrase_is_refused_wherever_it_sits(
+    phrase: str, word: str, spacer: str
+) -> None:
+    text = f"a {word} fox,{spacer}{phrase}{spacer} in the snow"
+    assert enhancer_image_indexes(text) == (COMPILER_BLIND_PHRASES[phrase],)
+    assert enhancer_image_indexes(f"a {word} fox in the snow") == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "a red fox, twilight, a collar as in the second picture",
+        "a red fox, twilight, collar of ảnh 1",
+        "a red fox, twilight, 图1 collar",
+    ],
+)
+async def test_a_vlm_candidate_with_wider_phrasing_is_refused_before_any_ledger_call(
+    candidate: str,
+) -> None:
+    harness = GenHarness({REWRITE_STAGE: [rewrite(candidate)]})
+    result = await harness.run(references=(attachment(1), attachment(2)))
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] in {
+        "candidate_contains_image_index",
+        "candidate_image_index_unbound",
+    }
+    assert result.lineage["image_index_tokens"]
+    assert [call["stage"] for call in harness.calls] == [REWRITE_STAGE]
+
+
+@pytest.mark.asyncio
+async def test_wider_phrasing_in_a_trusted_prompt_a_label_or_the_original_is_refused() -> None:
+    harness = GenHarness(mode="caller_or_vlm")
+    trusted = await harness.run(supplied="a fox like the first image", references=(attachment(1),))
+    assert trusted.lineage["reason"] == "candidate_contains_image_index"
+    label = await harness.run(references=(attachment(1, "REFERENCE:photo 2"),))
+    assert label.lineage["reason"] == "reference_label_contains_image_index"
+    original = "a fox like image two"
+    ledger = trusted_ledger(original, (("entity", "fox"), ("attribute", "a fox like image two")))
+    plain = await harness.run(original, ledger=ledger)
+    assert plain.lineage["reason"] == "original_prompt_image_index_unbound"
+    assert harness.calls == [] and harness.entered == 0
+
+
+# Attempt 2: admission is never wider than execution (F8).
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["caller_or_vlm", "caller_supplied", "vlm", "off"])
+async def test_the_legacy_client_refuses_a_generation_pipeline_enhancer_at_admission(
+    tmp_path: Path, mode: str
+) -> None:
+    from tests.unit.test_prompt_enhancement_modes import make_client
+
+    client, sent = make_client(tmp_path, GenHarness(mode=mode).enhancer)
+    async with client:
+        for enhanced in (None, "an enhanced one"):
+            with pytest.raises(GenerationError) as caught:
+                await client.generate("plain", enhanced_prompt=enhanced)
+            assert caught.value.code == "enhancer_requires_generation_pipeline"
+            assert caught.value.status == 503
+    assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_the_legacy_client_still_admits_a_role_mode_enhancer(tmp_path: Path) -> None:
+    from tests.unit.test_prompt_enhancement_modes import make_client, plain_enhancer
+
+    enhancer = plain_enhancer("caller_supplied")
+    assert enhancer.generation_pipeline is False
+    client, _sent = make_client(tmp_path, enhancer)
+    async with client:
+        client._validate_before_admission("plain", "an enhanced one", {})  # no refusal
+        refusing, _ = make_client(tmp_path, plain_enhancer("vlm"))
+        async with refusing:
+            with pytest.raises(GenerationError, match="enhanced_prompt_refused_mode_vlm"):
+                refusing._validate_before_admission("plain", "an enhanced one", {})
+
+
+# Attempt 2: profile tests use the strict project loader (merge note).
+
+
+def test_the_committed_profiles_load_with_the_strict_loader_and_one_generation_block() -> None:
+    for name in ("dev", "linux-h200"):
+        text = (ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8")
+        raw = yaml.load(text, Loader=UniqueKeySafeLoader)
+        assert text.count("\ngeneration_pipeline:") == 1, name
+        assert raw["generation_pipeline"]["enhancement"]["mode"] == "off"
+    duplicated = (ROOT / "configs/dev.yaml").read_text(encoding="utf-8") + (
+        "\ngeneration_pipeline:\n  enhancement: {}\n"
+    )
+    with pytest.raises(yaml.YAMLError, match="duplicate configuration key"):
+        yaml.load(duplicated, Loader=UniqueKeySafeLoader)
+
+
 # Pre-mortem table: every ENHANCE-WIRING attack has a tracked test or a justified rejection.
 
 PREMORTEM_TABLE: dict[str, str] = {
     "ATK-ENH-UNI-01": "test_vietnamese_tone_mark_spellings_compare_equal",
     "ATK-ENH-UNI-02": "test_additive_rewrites_that_break_an_original_requirement_fall_back",
     "ATK-ENH-NEG-01": "test_property_negations_are_never_added_dropped_or_swapped",
-    "ATK-ENH-NEG-02": "test_a_dropped_changed_or_added_count_falls_back",
-    "ATK-ENH-NEG-03": "test_additive_rewrites_that_break_an_original_requirement_fall_back",
-    "ATK-ENH-ID-01": "test_a_vlm_candidate_with_an_index_token_is_refused_before_any_ledger_call",
+    "ATK-ENH-NEG-02": "test_an_addition_beside_a_negation_or_a_count_is_refused_by_the_ledger",
+    "ATK-ENH-NEG-03": "test_an_addition_beside_a_negation_or_a_count_is_refused_by_the_ledger",
+    "ATK-ENH-ID-01": "test_a_vlm_candidate_with_wider_phrasing_is_refused_before_any_ledger_call",
     "ATK-ENH-ID-02": "test_a_swapped_binding_is_refused_even_when_every_value_is_equal",
     "ATK-ENH-ID-03": "rejected: acceptance is GEN-SELECT-ACCEPT; here the lineage keeps "
     "original_ledger_sha256 and labels additions mandatory=false "
     "(test_a_non_mandatory_addition_is_accepted_and_labelled)",
     "ATK-ENH-CYC-01": "test_a_ledger_call_that_runs_out_of_window_falls_back_and_closes_the_lease",
     "ATK-ENH-CYC-02": "test_caller_or_vlm_prefers_the_caller_prompt_and_never_calls_the_role",
-    "ATK-ENH-PROT-01": "test_caller_or_vlm_prefers_the_caller_prompt_and_never_calls_the_role",
-    "ATK-ENH-PROT-02": "test_the_budget_is_measured_on_the_composed_prompt",
-    "ATK-ENH-FAIL-01": "test_a_generic_service_error_falls_back_without_raising",
+    "ATK-ENH-PROT-01": "test_the_legacy_client_refuses_a_generation_pipeline_enhancer_at_admission",
+    "ATK-ENH-PROT-02": "test_an_unmeasured_composed_prompt_is_never_recorded_as_fitting",
+    "ATK-ENH-FAIL-01": "test_a_failing_composer_on_the_trusted_caller_path_is_a_recorded_fallback",
     "ATK-ENH-FAIL-02": "test_an_unusable_candidate_ledger_never_accepts_the_candidate",
 }
 
