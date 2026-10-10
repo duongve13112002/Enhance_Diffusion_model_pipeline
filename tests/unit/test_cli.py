@@ -59,6 +59,30 @@ def test_doctor_reports_missing_venv_clearly(
     assert payload["reason"] == "configuration_or_environment"
 
 
+def test_doctor_refuses_an_interpreter_outside_the_project_venv(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    synthetic_root = project_tmp / "synthetic_mismatch_root"
+    configs_dir = synthetic_root / "configs"
+    configs_dir.mkdir(parents=True, exist_ok=True)
+    (configs_dir / "dev.yaml").write_text(
+        (project_root / "configs" / "dev.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (synthetic_root / ".venv").mkdir(parents=True, exist_ok=True)
+    other_environment = project_tmp / "other_environment"
+    other_environment.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sys, "prefix", str(other_environment))
+
+    result = main(["doctor", "--project-root", str(synthetic_root), "--config", "configs/dev.yaml"])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert result == 2
+    assert payload == {"status": "failed", "reason": "configuration_or_environment"}
+
+
 def test_service_info_is_truthfully_unconfigured(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

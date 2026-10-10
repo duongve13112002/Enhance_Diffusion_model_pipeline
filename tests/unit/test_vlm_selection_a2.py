@@ -346,6 +346,34 @@ def test_enhancer_cleanup_reserve_must_fit_the_planner_cleanup_budget(
     assert enhancer._cleanup_seconds == planner_cleanup
 
 
+@pytest.mark.parametrize(
+    ("error", "expected_reason"),
+    [
+        (
+            ConfigurationError("service credential context is invalid"),
+            "enhancer_credential_context_refused",
+        ),
+        (UnsupportedVlmSetupError("role_selection_not_configured"), "enhancer_setup_unsupported"),
+    ],
+)
+def test_enhancer_separates_a_credential_context_refusal_from_unsupported_setup(
+    monkeypatch: pytest.MonkeyPatch, error: ValueError, expected_reason: str
+) -> None:
+    """Labelled double: role_settings raises; the reason code must tell the two apart."""
+    from image_correction.prompt_enhancement import PromptEnhancer
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    raw = profile_payload()
+    raw["vlm"]["enhancement"]["mode"] = "vlm"
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+    monkeypatch.setattr("image_correction.vlm_selection.role_settings", refuse)
+    enhancer = PromptEnhancer.from_resolved(resolved)
+    assert enhancer._context is None
+    assert enhancer._setup_reason == expected_reason
+
+
 # F5: the requirement planner must use vlm.roles.planner.
 
 

@@ -579,6 +579,7 @@ class PromptEnhancer:
     ) -> PromptEnhancer:
         from contextlib import asynccontextmanager
 
+        from .config import ConfigurationError
         from .qwen_client import (
             async_managed_qwen_client_pool_from_settings,
             async_qwen_client_from_settings,
@@ -633,6 +634,9 @@ class PromptEnhancer:
             return unavailable("enhancer_planner_not_configured", configured)
         try:
             selected = role_settings(resolved, "prompt_enhancer")
+        except ConfigurationError:
+            # A tampered or stale credential context is a refusal, not an unsupported setup.
+            return unavailable("enhancer_credential_context_refused", configured)
         except ValueError:
             return unavailable("enhancer_setup_unsupported", configured)
         clients: Any = None
