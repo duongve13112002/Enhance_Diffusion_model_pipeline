@@ -12,10 +12,20 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal, Self
+from pathlib import PurePosixPath
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
+from pydantic import (
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
+from .gemini_call_ledger import GEMINI_GENERATION_CALL_SAFETY_MAXIMUM
 from .image_generation import GenerationError, GenerationModel, GenerationSettings
 from .image_generation_client import GenerationClientSettings
 
@@ -27,6 +37,38 @@ GENERATOR_ID_PATTERN = r"[a-z0-9][a-z0-9.-]{0,63}"
 PRODUCT_N_SANITY_BOUND = 64
 # Protocol-bound registry size bound (parser sanity, not a product limit).
 MAX_GENERATORS = 16
+
+
+# Protocol-bound: Google documents at most 14 input images for gemini-3.1-flash-lite-image
+# (https://ai.google.dev/gemini-api/docs/image-generation, checked 2026-10-01). The edited
+# SOURCE always takes one slot, and an optional soft guide takes another at request time
+# (editor); a generator prompt takes no slot, so all 13 extra slots can hold references.
+# Moved here from ``config`` (which re-exports them) so the registry can bound its settings.
+GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14
+GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = GEMINI_FLASH_LITE_MAX_INPUT_IMAGES - 1
+# Artifact-bound: the hosted Gemini image model the project's adapters are approved for.
+GEMINI_GENERATOR_MODEL = "gemini-3.1-flash-lite-image"
+# Protocol-bound parser sanity bound of the Gemini call budgets (not a product limit).
+GEMINI_CALL_BUDGET_SANITY_BOUND = GEMINI_GENERATION_CALL_SAFETY_MAXIMUM
+# Wire values of ``response_format.image_size`` and ``.aspect_ratio`` in google-genai 2.23.0
+# (``ImageResponseFormatImageSize``, ``ImageResponseFormatAspectRatio``).
+GeminiImageSize = Literal["512", "1K", "2K", "4K"]
+GeminiAspectRatio = Literal[
+    "1:1",
+    "2:3",
+    "3:2",
+    "3:4",
+    "4:3",
+    "4:5",
+    "5:4",
+    "9:16",
+    "16:9",
+    "21:9",
+    "1:8",
+    "8:1",
+    "1:4",
+    "4:1",
+]
 
 
 LEGACY_GENERATION_MESSAGE = (
@@ -86,6 +128,65 @@ class GeneratorSettings(GenerationModel):
         return self.client is not None and self.client.request.mode != "disabled"
 
 
+class GeminiGeneratorSettings(GenerationModel):
+    """The optional hosted Gemini text-to-image generator (R-223, Q-5).
+
+    It is a cloud generator: enabling it needs ``policy.allow_cloud`` (checked on the
+    runtime settings), every call is reserved in its own durable ledger against
+    ``max_calls_total`` and one job may use at most ``max_calls_per_job`` calls, and an
+    exhausted budget fails the job without any fallback. Retrieved references are never
+    sent unless ``cloud_references`` is ``rights_checked``, and then only those whose
+    frozen rights grant cloud transfer. Every field is explicit in a profile.
+    """
+
+    kind: Literal["gemini"]
+    enabled: StrictBool
+    model: Literal["gemini-3.1-flash-lite-image"]
+    api_key_file: StrictStr
+    image_size: GeminiImageSize
+    # ``null`` sends no aspect ratio, so the provider chooses it.
+    aspect_ratio: GeminiAspectRatio | None
+    thinking_level: Literal["minimal", "high"]
+    max_calls_per_job: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_SANITY_BOUND)
+    max_calls_total: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_SANITY_BOUND)
+    call_ledger_path: StrictStr = Field(min_length=1, max_length=512)
+    # Explicit safe retries of a rate-limited call (HTTP 429 only); 1 means no retry.
+    max_transport_attempts: StrictInt = Field(ge=1, le=3)
+    max_concurrent_requests: StrictInt = Field(ge=1, le=6)
+    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
+    max_output_pixels: StrictInt = Field(ge=1, le=268_435_456)
+    cloud_references: Literal["forbidden", "rights_checked"]
+    # With ``rights_checked``: a reference also needs a retention grant when this is true.
+    require_cloud_retention: StrictBool
+    max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
+    max_reference_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
+    max_total_reference_bytes: StrictInt = Field(ge=1, le=536_870_912)
+
+    @field_validator("api_key_file")
+    @classmethod
+    def direct_secret_child(cls, value: str) -> str:
+        parts = PurePosixPath(value.replace("\\", "/")).parts
+        if parts[:1] == (".",):
+            parts = parts[1:]
+        if len(parts) != 2 or parts[0] != ".secrets" or parts[1] in {".", ".."}:
+            raise ValueError("the Gemini generator credential must be a direct .secrets child")
+        return value
+
+    @model_validator(mode="after")
+    def budgets_and_reference_limits_fit(self) -> Self:
+        if self.max_calls_per_job > self.max_calls_total:
+            raise ValueError("gemini max_calls_per_job cannot exceed max_calls_total")
+        if self.max_total_reference_bytes < self.max_reference_image_bytes:
+            raise ValueError("gemini total reference bytes cannot be below one reference")
+        return self
+
+
+AnyGeneratorSettings = Annotated[
+    GeneratorSettings | GeminiGeneratorSettings, Field(discriminator="kind")
+]
+
+
 class GenerationPipelineSettings(GenerationModel):
     """The ``generation_pipeline`` block: switch, generator registry and product ``n``."""
 
@@ -93,7 +194,9 @@ class GenerationPipelineSettings(GenerationModel):
     # Which host class this profile is; only a ``vast`` profile may enable a vast slot.
     host_class: Literal["local", "vast"]
     default_generator: StrictStr
-    generators: dict[StrictStr, GeneratorSettings] = Field(min_length=1, max_length=MAX_GENERATORS)
+    generators: dict[StrictStr, AnyGeneratorSettings] = Field(
+        min_length=1, max_length=MAX_GENERATORS
+    )
     n: ProductCountSettings
 
     @field_validator("default_generator")
@@ -105,7 +208,9 @@ class GenerationPipelineSettings(GenerationModel):
 
     @field_validator("generators")
     @classmethod
-    def generator_ids(cls, value: dict[str, GeneratorSettings]) -> dict[str, GeneratorSettings]:
+    def generator_ids(
+        cls, value: dict[str, GeneratorSettings | GeminiGeneratorSettings]
+    ) -> dict[str, GeneratorSettings | GeminiGeneratorSettings]:
         if not all(_valid_generator_id(key) for key in value):
             raise ValueError("generation_pipeline.generators holds an invalid generator id")
         return value
@@ -118,13 +223,20 @@ class GenerationPipelineSettings(GenerationModel):
         if self.enabled and not default.enabled:
             raise ValueError("an enabled generation_pipeline requires an enabled default_generator")
         for name, generator in self.generators.items():
-            if generator.enabled and generator.host_scope == "vast" and self.host_class != "vast":
+            if (
+                isinstance(generator, GeneratorSettings)
+                and generator.enabled
+                and generator.host_scope == "vast"
+                and self.host_class != "vast"
+            ):
                 raise ValueError(
                     f"generator {name} is Vast-only and this profile is not a Vast host"
                 )
         return self
 
-    def select_generator(self, generator_id: object = None) -> tuple[str, GeneratorSettings]:
+    def select_generator(
+        self, generator_id: object = None
+    ) -> tuple[str, GeneratorSettings | GeminiGeneratorSettings]:
         """Return the requested (or default) generator; unknown or disabled is refused.
 
         There is no fallback chain: a refusal is final and never picks another generator.

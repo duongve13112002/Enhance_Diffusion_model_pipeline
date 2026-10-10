@@ -38,6 +38,9 @@ GEMINI_PLANNER_CALL_SAFETY_MAXIMUM = 12
 GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM = 25
 # Decision 106: D2 reference-influence evidence has its own six-call budget.
 GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT = 6
+# Protocol-bound parser sanity bound of the generation role's configured ceiling; the
+# ceiling itself is the user-approved ``max_calls_total`` of the Gemini generator (R-223).
+GEMINI_GENERATION_CALL_SAFETY_MAXIMUM = 1_000
 _WAL_BUSY_POLL_SECONDS = 0.01  # Bounded SQLite bootstrap polling, not a transport retry.
 
 
@@ -49,6 +52,8 @@ class GeminiCallRole(StrEnum):
     # Evaluation-only VLM diagnostic (R2 WP9); usable only when a limit is configured.
     DIAGNOSTIC = "diagnostic"
     REFERENCE_EVIDENCE = "reference_evidence"
+    # Optional cloud text-to-image generator (R3 GEN-GEMINI); refused without a limit.
+    GENERATION = "generation"
 
 
 class GeminiCallLedgerError(RuntimeError):
@@ -108,6 +113,7 @@ class GeminiCallLedger:
         busy_timeout_ms: int = 5_000,
         diagnostic_limit: int | None = None,
         reference_evidence_limit: int | None = None,
+        generation_limit: int | None = None,
         require_existing: bool = False,
         expected_instance_id: str | None = None,
     ) -> None:
@@ -151,6 +157,12 @@ class GeminiCallLedger:
                 reference_evidence_limit,
                 GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT,
                 "reference-evidence",
+            )
+        if generation_limit is not None:
+            self._limits[GeminiCallRole.GENERATION] = self._validate_limit(
+                generation_limit,
+                GEMINI_GENERATION_CALL_SAFETY_MAXIMUM,
+                "generation",
             )
         if type(allow_inactive_planner_history) is not bool:
             raise ValueError("Inactive planner history mode must be a boolean")

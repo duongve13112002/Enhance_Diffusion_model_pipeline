@@ -1,0 +1,43 @@
+# R3 GEN-GEMINI local overlay example: optional hosted Gemini text-to-image generator (R-223).
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself.
+# Copy configs/dev.yaml (8 GB) or configs/linux-h200.yaml (Vast/H200) to an untracked
+# local profile and apply these keys to it. Committed profiles register no Gemini generator.
+#
+# The generator is paid cloud work. It needs policy.allow_cloud: true, its own call ledger
+# (not the planner, diagnostic or Claude ledger), a project-local key under .secrets/ and
+# the approved call budget below. An exhausted budget fails the job; there is no fallback to
+# another generator. The generator is chosen per request or as default_generator, never
+# rerouted to.
+#
+# cloud_references (Q2, decision 227b): `forbidden` sends the prompt only and records every
+# offered reference as withheld. `rights_checked` sends only references whose frozen rights
+# grant cloud transfer (and a retention grant when require_cloud_retention is true) and
+# which outlast the call; each sent or withheld reference is hashed in the delivery lineage.
+# Retrieval itself must also run for the cloud destination before such a reference can exist.
+policy:
+  allow_cloud: true
+generation_pipeline:
+  enabled: false  # Unchanged from the committed profiles; the pipeline switch is separate.
+  generators:
+    gemini:
+      kind: gemini
+      enabled: true
+      model: gemini-3.1-flash-lite-image
+      api_key_file: ./.secrets/gemini.api-key
+      image_size: 1K  # 512, 1K, 2K or 4K (SDK values); the editor adapter exercises only 1K.
+      aspect_ratio: null  # null lets the provider choose; or e.g. "1:1", "16:9".
+      thinking_level: minimal
+      max_calls_per_job: 4  # One call per image, so this bounds n for one request.
+      max_calls_total: 20  # Durable ceiling over the life of the ledger file.
+      call_ledger_path: ./.tmp/gemini-generation-call-ledger.sqlite3
+      max_transport_attempts: 1  # 1 = no retry; 2-3 retry only an explicit HTTP 429.
+      max_concurrent_requests: 2
+      request_timeout_seconds: 180.0
+      max_candidate_bytes: 16777216
+      max_output_pixels: 4194304
+      cloud_references: forbidden
+      require_cloud_retention: true
+      max_reference_images: 4
+      max_reference_image_bytes: 16777216
+      max_total_reference_bytes: 67108864

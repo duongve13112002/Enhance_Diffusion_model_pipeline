@@ -45,7 +45,17 @@ from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
-from .generation_registry import LEGACY_GENERATION_MESSAGE
+from .generation_registry import (
+    GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
+)
+from .generation_registry import (
+    GEMINI_FLASH_LITE_MAX_INPUT_IMAGES as GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
+)
+from .generation_registry import (
+    LEGACY_GENERATION_MESSAGE,
+    GeminiGeneratorSettings,
+    GeneratorSettings,
+)
 from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
 from .image_generation import (
     GEOMETRY_MULTIPLE,
@@ -1659,13 +1669,6 @@ def minimum_worker_response_bytes(
         WORKER_RESPONSE_BYTES_PER_REQUEST
         + max_queries_per_request * WORKER_RESPONSE_BYTES_PER_QUERY
     )
-
-
-# Protocol-bound: Google documents at most 14 input images for gemini-3.1-flash-lite-image
-# (https://ai.google.dev/gemini-api/docs/image-generation, checked 2026-10-01). The edited
-# SOURCE always takes one slot, and an optional soft guide takes another at request time.
-GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14
-GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = GEMINI_FLASH_LITE_MAX_INPUT_IMAGES - 1
 
 
 # These budgets control request admission and micro-batching. A YAML profile must
@@ -6283,8 +6286,48 @@ class RuntimeSettings(FrozenConfigModel):
         return [
             generator.client
             for generator in pipeline.generators.values()
-            if generator.client is not None and generator.enabled
+            if isinstance(generator, GeneratorSettings)
+            and generator.client is not None
+            and generator.enabled
         ]
+
+    def enabled_gemini_generators(self) -> dict[str, GeminiGeneratorSettings]:
+        """Every enabled cloud Gemini generator by registry id, in registry order."""
+
+        pipeline = self.generation_pipeline
+        if pipeline is None:
+            return {}
+        return {
+            name: generator
+            for name, generator in pipeline.generators.items()
+            if isinstance(generator, GeminiGeneratorSettings) and generator.enabled
+        }
+
+    @model_validator(mode="after")
+    def validate_gemini_generator_boundary(self) -> RuntimeSettings:
+        """An enabled Gemini generator is cloud work: it needs the cloud policy and its own
+        durable call ledger, and a loopback test profile can never enable it."""
+
+        enabled = self.enabled_gemini_generators()
+        if not enabled:
+            return self
+        if not self.policy.allow_cloud:
+            raise ValueError("an enabled Gemini generator requires policy.allow_cloud")
+        if self.loopback_test_security is not None:
+            raise ValueError("a Gemini generator excludes loopback test security")
+        ledgers = [_normalized_project_path(item.call_ledger_path) for item in enabled.values()]
+        if len(set(ledgers)) != len(ledgers):
+            raise ValueError("each Gemini generator needs its own call ledger")
+        others: list[str] = []
+        if self.requirement_planner is not None:
+            others.append(self.requirement_planner.gemini_call_ledger_path)
+        if self.vlm_diagnostic is not None:
+            others.append(self.vlm_diagnostic.call_ledger_path)
+        if self.claude is not None:
+            others.append(self.claude.ledger.path)
+        if set(ledgers) & {_normalized_project_path(path) for path in others}:
+            raise ValueError("a Gemini generator needs its own call ledger")
+        return self
 
     @model_validator(mode="after")
     def validate_claude_boundary(self) -> RuntimeSettings:
@@ -7136,6 +7179,9 @@ class RuntimeSettings(FrozenConfigModel):
             )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
+        for generator in self.enabled_gemini_generators().values():
+            # The generator uses the same Gemini provider credential role.
+            owned.append((generator.api_key_file, ("provider", "gemini")))
         if self.vlm_diagnostic is not None:
             # The diagnostic uses the same Gemini provider credential role (R2 WP9).
             owned.append((self.vlm_diagnostic.api_key_file, ("provider", "gemini")))
@@ -7701,6 +7747,16 @@ def resolve_runtime_settings(
             settings.requirement_planner.gemini_call_ledger_path,
             approved_directories={".tmp", "runs"},
         )
+    if settings.generation_pipeline is not None:
+        for name, generator in settings.generation_pipeline.generators.items():
+            if isinstance(generator, GeminiGeneratorSettings):
+                # Resolved (never read) even while disabled, so a bad path fails at load.
+                credentials[f"generation_gemini_{name}"] = _resolve_direct_secret(
+                    project_paths, generator.api_key_file
+                )
+                components[f"generation_gemini_{name}_call_ledger"] = project_paths.resolve(
+                    generator.call_ledger_path, approved_directories={".tmp", "runs"}
+                )
     if settings.vlm_diagnostic is not None:
         # Resolved (never read) even while disabled, so a bad path fails at load.
         credentials["vlm_diagnostic_gemini"] = _resolve_direct_secret(
