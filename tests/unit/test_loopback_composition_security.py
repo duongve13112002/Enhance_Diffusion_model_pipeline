@@ -1569,6 +1569,8 @@ def _external_editor_binding(ca: str) -> dict[str, Any]:
         if key not in _EXTERNAL_EDITOR_FIELDS:
             binding[key] = None
     binding.update(
+        # A strict bool (R3-PREC): an external binding keeps false and the schema refuses true.
+        allow_tf32=False,
         deployment_mode="external",
         external_protocol="project_editor_v1",
         base_url=_LOOPBACK_URL,

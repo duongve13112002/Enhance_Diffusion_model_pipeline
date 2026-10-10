@@ -257,10 +257,15 @@ def role_settings(resolved: Any, stage: str) -> Any:
     from .config import (
         RuntimeSettings,
         VisionSettings,
+        project_service_secret_loader,
         resolve_runtime_settings,
         runtime_settings_profile_payload,
     )
 
+    # Test-mode composition: only the typed, revalidated context may be read below, so a
+    # duck-typed or settings-replaced one is refused before any of its fields are used.
+    if getattr(getattr(resolved, "settings", None), "loopback_test_security", None) is not None:
+        project_service_secret_loader(resolved)
     source_json = resolved.vlm_source_config_json or json.dumps(
         runtime_settings_profile_payload(resolved.settings)
     )

@@ -2042,6 +2042,11 @@ def test_qualification_child_entrypoint_preserves_linux_parent_death_and_windows
 def test_windows_venv_launcher_and_real_child_share_the_owned_job(
     project_root: Path, project_tmp: Path
 ) -> None:
+    if not (project_root / ".venv").exists():
+        pytest.skip(
+            "needs the project-root .venv interpreter; a git worktree reuses the canonical "
+            ".venv read-only and has none of its own (AGENTS.md section 4)"
+        )
     from image_correction.editor_process import _creation_flags, project_editor_python
     from image_correction.sam3_process_ownership import WindowsJob
 

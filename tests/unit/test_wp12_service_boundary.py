@@ -523,6 +523,7 @@ def test_editor_serve_wires_the_inbound_key_as_its_authorization_value(
         deployment_mode="managed_local",
         backend="sdxl_inpainting",
         service=api_namespace(key_file),
+        allow_tf32=False,
     )
     resolved = SimpleNamespace(
         managed_paths={"cache_root": root / ".cache", "temp_root": root / ".tmp"},

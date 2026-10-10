@@ -138,6 +138,18 @@ class FixtureProcess(EditorProcessAdapter):
         return process
 
 
+@pytest.fixture
+def requires_project_venv(project_root: Path) -> None:
+    """Skip a test that launches the real project interpreter when it is absent.
+
+    A git worktree reuses the canonical .venv read-only and has none of its own
+    (AGENTS.md section 4); CI and the canonical checkout always have one.
+    """
+
+    if not (project_root / ".venv").exists():
+        pytest.skip("needs the project-root .venv interpreter (absent in a git worktree)")
+
+
 def work(index: int = 1, *, deadline: float | None = None) -> EditorWorkItem:
     return EditorWorkItem(make_request(f"request-{index}"), deadline)
 
@@ -152,6 +164,7 @@ def assert_reaped(adapter: FixtureProcess) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
+@pytest.mark.usefixtures("requires_project_venv")
 def test_windows_editor_callsite_owns_venv_interpreter_and_descendant(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,6 +219,7 @@ def test_editor_windows_spawn_failure_never_falls_back_to_popen(
     assert adapter._process is None and adapter._job is None
 
 
+@pytest.mark.usefixtures("requires_project_venv")
 def test_transient_process_reaps_each_generation_and_recovers(project_root: Path) -> None:
     adapter = FixtureProcess(project_root)
     adapter.config = replace(
@@ -364,6 +378,7 @@ def test_process_rejects_batch_above_trusted_capacity_without_starting_child(
         ("hang", ServiceDeadlineError),
     ],
 )
+@pytest.mark.usefixtures("requires_project_venv")
 def test_crash_corrupt_oom_and_hang_are_reaped_then_recover(
     project_root: Path, mode: str, exception: type[BaseException]
 ) -> None:
@@ -383,6 +398,7 @@ def test_crash_corrupt_oom_and_hang_are_reaped_then_recover(
         adapter.unload()
 
 
+@pytest.mark.usefixtures("requires_project_venv")
 def test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped(
     project_root: Path,
 ) -> None:
@@ -407,6 +423,7 @@ def test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped(
         adapter.unload()
 
 
+@pytest.mark.usefixtures("requires_project_venv")
 def test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -437,6 +454,7 @@ def test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_rea
         adapter.unload()
 
 
+@pytest.mark.usefixtures("requires_project_venv")
 def test_editor_inference_budget_after_ready_is_deadline_exceeded(project_root: Path) -> None:
     adapter = FixtureProcess(project_root, "hang")
     adapter.config = replace(adapter.config, request_timeout_seconds=0.5)
@@ -453,6 +471,7 @@ def test_editor_inference_budget_after_ready_is_deadline_exceeded(project_root: 
         adapter.unload()
 
 
+@pytest.mark.usefixtures("requires_project_venv")
 def test_editor_caller_deadline_during_startup_is_deadline_exceeded(project_root: Path) -> None:
     adapter = FixtureProcess(project_root, "hang_startup")
     try:
@@ -465,6 +484,7 @@ def test_editor_caller_deadline_during_startup_is_deadline_exceeded(project_root
         adapter.unload()
 
 
+@pytest.mark.usefixtures("requires_project_venv")
 def test_editor_result_without_ready_frame_is_a_protocol_error(project_root: Path) -> None:
     adapter = FixtureProcess(project_root, "result_without_ready")
     try:
@@ -475,6 +495,7 @@ def test_editor_result_without_ready_frame_is_a_protocol_error(project_root: Pat
         adapter.unload()
 
 
+@pytest.mark.usefixtures("requires_project_venv")
 def test_editor_progress_before_ready_is_a_protocol_error(project_root: Path) -> None:
     adapter = FixtureProcess(project_root, "progress_before_ready")
     try:
@@ -485,6 +506,7 @@ def test_editor_progress_before_ready_is_a_protocol_error(project_root: Path) ->
         adapter.unload()
 
 
+@pytest.mark.usefixtures("requires_project_venv")
 def test_editor_progress_frames_drive_live_step_telemetry(project_root: Path) -> None:
     adapter = FixtureProcess(project_root, "progress")
     assert adapter.step_telemetry().phase == "idle"
@@ -504,6 +526,7 @@ def test_editor_progress_frames_drive_live_step_telemetry(project_root: Path) ->
         adapter.unload()
 
 
+@pytest.mark.usefixtures("requires_project_venv")
 def test_editor_completed_batch_records_startup_and_inference_durations(
     project_root: Path,
 ) -> None:
@@ -527,9 +550,23 @@ def test_editor_process_config_rejects_invalid_startup_budget(project_root: Path
             replace(config, startup_timeout_seconds=invalid)
 
 
+@pytest.fixture
+def synthetic_project_root(project_tmp: Path) -> Path:
+    directory_name = "Scripts" if sys.platform == "win32" else "bin"
+    executable_name = "python.exe" if sys.platform == "win32" else "python"
+    executable = project_tmp / ".venv" / directory_name / executable_name
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    executable.write_bytes(b"test-only executable marker")
+    (project_tmp / ".venv" / "pyvenv.cfg").write_text(
+        "include-system-site-packages = false\n", encoding="utf-8"
+    )
+    return project_tmp
+
+
 def test_worker_environment_is_offline_project_local_and_credential_free(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    synthetic_project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    project_root = synthetic_project_root
     monkeypatch.setenv("HF_TOKEN", "dummy-test-token")
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-test-key")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
