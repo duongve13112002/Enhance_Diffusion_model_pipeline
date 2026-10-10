@@ -992,6 +992,8 @@ correction:
 # generation_retrieval principal. Off in every committed profile (R-233); an evaluation
 # profile turns it on and names the knowledge client. k, m and the total limit are
 # provisional until the R3-E2E measurement; the threshold set is shared with correction.
+# max_keyword_characters bounds the normalized open-vocabulary keyword (1..4096);
+# keyword_scripts lists the admitted letter scripts (latin, han).
 generation_pipeline:
   enabled: false
   host_class: local
@@ -1141,6 +1143,8 @@ generation_pipeline:
     keyword_source: original
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
+    max_keyword_characters: 128
+    keyword_scripts: [latin]
     knowledge: null
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off

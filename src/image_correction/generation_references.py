@@ -9,8 +9,9 @@ recorded outcome.
 2. The image is in the editor projection of its keyword (rights and role allow it as a
    model input), its binding is accepted for that requirement and that blob, and its
    transfer phrases are image-name-free.
-3. Its keyword has a subject that resolves to exactly one safe noun (PM answer Q2); a
-   subject that does not is refused, never guessed.
+3. Its keyword has a subject that resolves to exactly one safe noun (PM answer Q2,
+   checked by the open-vocabulary ``generation_keyword_gate``); a subject that does not is
+   refused, never guessed.
 4. The route is local and the bundle outlives the job horizon (PM answer Q3: a cloud
    generator receives no references here; a rights-checked cloud mode is GEN-GEMINI).
 5. The asset fits the cap of distinct assets, with tops first.
@@ -45,9 +46,10 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.auto_reference_safety import subject_is_safe, transfer_text_is_safe
+from image_correction.auto_reference_safety import transfer_text_is_safe
 from image_correction.auto_references import editor_entries
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.generation_keyword_gate import generation_subject_is_safe
 from image_correction.knowledge_auto_bundles import (
     GENERATION_PRINCIPAL_ID,
     AutoBundleEntry,
@@ -499,7 +501,9 @@ def allocate_generation_references(
             return "dropped_binding_conflict"
         if not all(transfer_text_is_safe(text) for text in binding.allowed_transfers):
             return "dropped_unsafe_transfer_text"
-        if keyword.subject is None or not subject_is_safe(keyword.subject):
+        # The open-vocabulary subject gate (R3-VOCAB-WIDEN): no denial cue, image noun,
+        # deixis, numeral or control character, one script, the editor subject bound.
+        if keyword.subject is None or not generation_subject_is_safe(keyword.subject):
             return "dropped_subject_unresolved"
         display = " ".join(keyword.subject.split())
         subject = display.casefold()

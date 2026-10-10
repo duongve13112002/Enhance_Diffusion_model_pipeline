@@ -137,6 +137,8 @@ def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
         "keyword_source": "original",
         "enhanced_keyword_budget_calls": 0,
         "pre_check": "off",
+        "max_keyword_characters": 128,
+        "keyword_scripts": ("latin",),
         "knowledge": KNOWLEDGE,
     }
     values.update(updates)
@@ -335,8 +337,8 @@ def test_a_query_over_the_bound_is_unsupported_and_never_requested(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # ATK-RET-UNI-02: the bound is applied to the NORMALIZED query. A casefold expansion
-    # such as the capital sharp S is outside the supported vocabulary, so it fails closed;
-    # an in-vocabulary query longer than the (here lowered) bound is unsupported.
+    # such as the capital sharp S (one character, two after folding) is measured after
+    # folding; a query longer than the (here lowered) bound is unsupported.
     monkeypatch.setattr(keywords_module, "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS", 8)
     original = _keyword_set("entity:wooden chair")
     assert [item.status for item in original.keywords] == ["query_unsupported"]
@@ -351,8 +353,11 @@ def test_a_query_over_the_bound_is_unsupported_and_never_requested(
     assert [item.query for item in build_retrieval_request(optional, job_id=JOB_ID).keywords] == [
         "cat"
     ]
-    expanding = _keyword_set("entity:" + chr(0x1E9E) * 4)
-    assert expanding.keywords == () and expanding.cap_reasons == ("negation_scope_unproven",)
+    at_bound = _keyword_set("entity:" + chr(0x1E9E) * 4)
+    assert [(item.query, item.status) for item in at_bound.keywords] == [("s" * 8, "request")]
+    expanding = _keyword_set("entity:" + chr(0x1E9E) * 5)
+    assert [item.status for item in expanding.keywords] == ["query_unsupported"]
+    assert expanding.requested == () and expanding.cap_reasons == ("query_unsupported",)
 
 
 @pytest.mark.parametrize("caller", ["entity:dog", "entity:dogs", "entity:red dog"])

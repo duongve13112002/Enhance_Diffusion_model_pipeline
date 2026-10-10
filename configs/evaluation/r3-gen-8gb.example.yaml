@@ -1780,6 +1780,8 @@ generation_pipeline:
     keyword_source: original
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
+    max_keyword_characters: 128
+    keyword_scripts: [latin]
     knowledge: null
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
