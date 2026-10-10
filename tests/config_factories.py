@@ -220,6 +220,8 @@ def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
         "selection": "automatic",
         "selection_deadline_seconds": 3_600,
         "dino": None,
+        "max_identity_references_per_call": 4,
+        "max_identity_extra_calls": 1,
     }
     block.update(overrides)
     return block
@@ -285,6 +287,53 @@ def managed_segmentation_settings() -> SegmentationSettings:
             server_header_enabled=False,
         ),
     )
+
+
+def generation_deadlines_payload(**overrides: object) -> dict[str, object]:
+    """Return the explicit ``generation_pipeline.deadlines`` block of the tracked dev profile."""
+
+    block: dict[str, object] = {
+        "job_seconds": 7_200,
+        "planning_seconds": 300,
+        "retrieval_seconds": 300,
+        "enhancement_seconds": 600,
+        "generation_seconds": 3_600,
+        "verification_seconds": 1_800,
+    }
+    block.update(overrides)
+    return block
+
+
+def generation_store_payload(**overrides: object) -> dict[str, object]:
+    """Return the explicit ``generation_pipeline.store`` block (project-relative paths)."""
+
+    block: dict[str, object] = {
+        "sqlite_driver": "stdlib",
+        "sqlite_minimum_version": "3.40.0",
+        "sqlite_accepted_risk": "test-owned store; WAL-reset fix not required for unit tests",
+        "database_path": "./data/generation/jobs.sqlite3",
+        "artifact_root": "./runs/generation",
+        "busy_timeout_ms": 5_000,
+        "idempotency_ttl_seconds": 86_400,
+        "retention_seconds": 604_800,
+        "max_recovery_jobs": 1_000,
+    }
+    block.update(overrides)
+    return block
+
+
+def generation_admission_payload(**overrides: object) -> dict[str, object]:
+    """Return the explicit ``generation_pipeline.admission`` block of the tracked dev profile."""
+
+    block: dict[str, object] = {
+        "max_concurrent_jobs": 2,
+        "max_queue_jobs": 8,
+        "max_concurrent_heavy_stages": 1,
+        "generator_busy_retries": 2,
+        "generator_busy_backoff_seconds": 5.0,
+    }
+    block.update(overrides)
+    return block
 
 
 def generation_pipeline_payload(

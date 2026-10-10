@@ -482,6 +482,22 @@ def _build_parser() -> argparse.ArgumentParser:
     correction_serve.add_argument("--project-root", type=Path, default=Path.cwd())
     correction_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
 
+    generation_run = subparsers.add_parser(
+        "generation-run",
+        help="Run one generation job in this process (starts real stages; needs --confirm-live)",
+    )
+    generation_run.add_argument("--project-root", type=Path, default=Path.cwd())
+    generation_run.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    generation_run.add_argument("--prompt-file", type=Path, required=True)
+    generation_run.add_argument("--enhanced-prompt-file", type=Path, default=None)
+    generation_run.add_argument("--n", type=int, default=None)
+    generation_run.add_argument("--generator-id", default=None)
+    generation_run.add_argument("--seed", type=int, default=None)
+    generation_run.add_argument("--allow-cloud", action="store_true")
+    generation_run.add_argument("--idempotency-key", required=True)
+    generation_run.add_argument("--output-dir", type=Path, required=True)
+    generation_run.add_argument("--confirm-live", action="store_true")
+
     correction_review = subparsers.add_parser(
         "correction-review-register",
         help="Register a locally reviewed durable correction plan for one exact editor route",
@@ -1742,6 +1758,39 @@ def _correction_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _generation_run(args: argparse.Namespace) -> int:
+    from .generation_run import GenerationRunError, GenerationRunRequest, run_generation
+
+    try:
+        if not args.confirm_live:
+            raise GenerationRunError("confirm_live_required")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        code, summary = asyncio.run(
+            run_generation(
+                resolved,
+                GenerationRunRequest(
+                    prompt_file=args.prompt_file,
+                    enhanced_prompt_file=args.enhanced_prompt_file,
+                    n=args.n,
+                    generator_id=args.generator_id,
+                    seed=args.seed,
+                    allow_cloud=args.allow_cloud,
+                    idempotency_key=args.idempotency_key,
+                    output_dir=args.output_dir,
+                ),
+            )
+        )
+    except GenerationRunError as error:
+        print(json.dumps({"status": "failed", "reason": error.code}))
+        return 2
+    except (ConfigurationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "generation_run_setup"}))
+        return 2
+    print(json.dumps(summary, ensure_ascii=False))
+    return code
+
+
 def _correction_review_register(args: argparse.Namespace) -> int:
     try:
         if not args.confirm_reviewed_plan:
@@ -2296,6 +2345,8 @@ def main(
         return _embedding_live_smoke(args)
     if args.command == "correction-serve":
         return _correction_serve(args)
+    if args.command == "generation-run":
+        return _generation_run(args)
     if args.command == "correction-review-register":
         return _correction_review_register(args)
     if args.command == "correction-review-fork":

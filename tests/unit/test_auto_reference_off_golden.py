@@ -58,6 +58,11 @@ R3-GEN-SELECT-ACCEPT adds the explicit ``generation_pipeline.acceptance`` sectio
 metric report, automatic selection, 3600 s manual wait, no DINO client); the block is always
 in the digest, so only the two profiles that declare it, dev and linux-h200, change and the
 other seven are unchanged (attribution: tasks/R3_GEN_SELECT_ACCEPT_TASK.md, merge).
+R3-GEN-PIPELINE adds the explicit ``generation_pipeline.admission.max_concurrent_heavy_stages``
+and ``acceptance.max_identity_references_per_call`` / ``max_identity_extra_calls`` keys, and PM-1
+adds the licence and attribution duty fields to the frozen reference bundle records (hash scope
+of the generation bundle, not of any profile); only dev and linux-h200 declare the block, so only
+those two pins change (attribution: tasks/R3_GEN_PIPELINE_TASK.md).
 The integration merge of KNOWLEDGE-EMBED-TEXT after SELECT-ACCEPT recomputes dev and
 linux-h200 from the merged settings: both carry the INT keys and the new
 ``knowledge.index.text_projection`` block, which is in the digest; the other seven pins are
@@ -86,8 +91,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "07f18814a3a8a2937cbc90040b0cd601c0b6f76f71b49d97facb1a90c4a79563",
-    "configs/linux-h200.yaml": "7f0cb769e7fdf3c8b9c711b1dc4dd7608638d5caf7f02b093c594818db5f403a",
+    "configs/dev.yaml": "78c48b2f655695c77c57533934c147e884fa065dfb1fb86e188c1ddc7cc934b5",
+    "configs/linux-h200.yaml": "38f8748d345904339bdfd433aca71b86f8b2ecf886393f0650967c06d03c32ec",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),

@@ -1198,6 +1198,29 @@ def correction_api_limits_from_runtime(resolved: object) -> CorrectionJobsApiLim
     )
 
 
+def correction_request_authorizer(
+    limits: CorrectionJobsApiLimits, trusted_gateway_authorizer: RequestAuthorizer | None
+) -> RequestAuthorizer:
+    """The request authorizer of the configured mode; fails closed when gateway auth is absent.
+
+    Shared by every route family of the correction listener (generation uses it too), so one
+    listener never has two authentication rules.
+    """
+
+    if limits.trusted_gateway_required:
+        if trusted_gateway_authorizer is None:
+            raise ValueError("trusted gateway correction auth requires an authorizer")
+        return trusted_gateway_authorizer
+    if limits.development_actor_id is None:
+        raise ValueError("loopback correction API requires a development actor")
+    development_actor_id = limits.development_actor_id
+
+    def authorizer(_request: Request) -> str:
+        return development_actor_id
+
+    return authorizer
+
+
 def correction_jobs_app_from_runtime(
     *,
     resolved: object,
@@ -1216,18 +1239,7 @@ def correction_jobs_app_from_runtime(
     assert isinstance(resolved, ResolvedRuntimeSettings)
     correction = resolved.settings.correction
     references = None if correction is None else correction.references
-    if limits.trusted_gateway_required:
-        if trusted_gateway_authorizer is None:
-            raise ValueError("trusted gateway correction auth requires an authorizer")
-        authorizer = trusted_gateway_authorizer
-    else:
-        if limits.development_actor_id is None:
-            raise ValueError("loopback correction API requires a development actor")
-        development_actor_id = limits.development_actor_id
-
-        def authorizer(_request: Request) -> str:
-            return development_actor_id
-
+    authorizer = correction_request_authorizer(limits, trusted_gateway_authorizer)
     return create_correction_jobs_app(
         runtime=runtime,
         limits=limits,
@@ -1445,5 +1457,6 @@ __all__ = [
     "PlanReviewAuthorization",
     "correction_api_limits_from_runtime",
     "correction_jobs_app_from_runtime",
+    "correction_request_authorizer",
     "create_correction_jobs_app",
 ]

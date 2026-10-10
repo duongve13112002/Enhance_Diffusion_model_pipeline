@@ -497,6 +497,36 @@ generation_pipeline:
   n:
     default: 2
     max: 4
+  # GEN-PIPELINE (R-165, R-219): job and stage deadlines in seconds (the stage times must fit in
+  # job_seconds; a manual selection wait is outside the job, see acceptance), the durable job store
+  # (project-contained; idempotency and byte retention TTLs), concurrent admission, and how each
+  # generator family names its reference images.
+  deadlines:
+    job_seconds: 3600
+    planning_seconds: 120
+    retrieval_seconds: 120
+    enhancement_seconds: 300
+    generation_seconds: 1800
+    verification_seconds: 900
+  store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    database_path: ./data/generation/jobs.sqlite3
+    artifact_root: ./runs/generation
+    busy_timeout_ms: 5000
+    idempotency_ttl_seconds: 86400
+    retention_seconds: 604800
+    max_recovery_jobs: 1000
+  admission:
+    max_concurrent_jobs: 4
+    max_queue_jobs: 16
+    max_concurrent_heavy_stages: 4
+    generator_busy_retries: 2
+    generator_busy_backoff_seconds: 5.0
+  roster_style:
+    flux2: image_n
+    qwen_image: qwen_angle
   generators:
     qwen-image-2.1:
       kind: openai_images
@@ -593,6 +623,8 @@ generation_pipeline:
     selection: automatic  # automatic | manual (manual: deadline_default after the wait)
     selection_deadline_seconds: 3600  # manual waits this long, then the top-ranked candidate is taken
     dino: null  # null, or the DINO client block (see configs/dev.yaml for its fields)
+    max_identity_references_per_call: 4
+    max_identity_extra_calls: 1
 
 retrieval:
   backend: local_semantic_index

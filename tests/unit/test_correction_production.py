@@ -58,11 +58,12 @@ class Registry:
 def test_production_composition_requires_injected_trusted_gateway_before_setup() -> None:
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=True, gateway_actor_id=None
                 )
-            )
+            ),
         )
     )
 
@@ -245,6 +246,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     executors: list[dict[str, object]] = []
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
             correction=SimpleNamespace(
                 service=service,
                 candidate_policy=SimpleNamespace(ordered_service_ids=("sdxl",)),
@@ -395,6 +397,7 @@ def test_managed_editor_project_route_is_refused_before_any_store_opens(
     # only through Images Edit.
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=True,
@@ -679,11 +682,12 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     assert _authorization_value(SimpleNamespace(), None) is None  # type: ignore[arg-type]
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=False, trusted_gateway_required=False, gateway_actor_id=None
                 )
-            )
+            ),
         )
     )
     with pytest.raises(CorrectionProductionError, match="not enabled"):
@@ -692,6 +696,7 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     selected = SimpleNamespace(protocol="gemini_interactions", backend="gemini")
     enabled = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
@@ -821,6 +826,7 @@ def _pre_review_budget_check(
 
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            generation_pipeline=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None

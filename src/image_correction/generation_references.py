@@ -202,6 +202,14 @@ class GenerationReferenceRecord(_Model):
     allowed_transfers: tuple[str, ...]
     fusion: StrictFloat = Field(ge=0.0, le=1.0)
     raw_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
+    # GEN-PIPELINE PM-1: the frozen rights policy and its licence terms. The digest binds
+    # them, so a duty recorded for a result is the one the policy had when it was retrieved.
+    rights_policy_id: RegistryId
+    rights_version_id: RegistryId
+    rights_payload_sha256: Sha256Digest
+    license_id: str | None = Field(max_length=512)
+    rights_holder: str | None = Field(max_length=1_024)
+    attribution_duties: tuple[str, ...] = Field(max_length=32)
 
 
 class GenerationReferenceBundleBody(_Model):
@@ -637,6 +645,12 @@ def _reference_record(index: int, asset_id: str, item: _Sent) -> GenerationRefer
         allowed_transfers=tuple(sorted(binding.allowed_transfers)),
         fusion=entry.scores.fusion,
         raw_cosine=entry.scores.raw_cosine,
+        rights_policy_id=entry.rights.policy_id,
+        rights_version_id=entry.rights.version_id,
+        rights_payload_sha256=entry.rights.payload_sha256,
+        license_id=entry.rights.license_id,
+        rights_holder=entry.rights.rights_holder,
+        attribution_duties=entry.rights.attribution_duties,
     )
 
 

@@ -1,0 +1,327 @@
+"""Labelled doubles for the GEN-PIPELINE tests (no network, model, GPU or credential).
+
+``ScriptedStages`` implements the orchestrator's stage contract with scripted behaviour. It is
+NOT live inference: images are tiny synthetic PNGs, the verifier transport and the identity
+judge are scripted, and the retrieval service is the JSON double of the GEN-RETRIEVAL tests.
+Acceptance runs the real ``accept_generation_candidates`` over those scripted answers, so
+verdicts, caps and ranking are produced by the real code. Every call is recorded in
+``events`` with a monotonic timestamp so a test can inspect order and overlap.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from image_correction.config import GenerationPipelineSettings
+from image_correction.generation_acceptance import (
+    GenerationAcceptanceResult,
+    GenerationCandidate,
+    GenerationReferenceItem,
+    accept_generation_candidates,
+)
+from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
+from image_correction.generation_pipeline import (
+    GeneratedChunk,
+    GenerationPipelineService,
+    GeneratorLimits,
+    PlanOutcome,
+    PromptOutcome,
+    StageContext,
+)
+from image_correction.generation_references import GenerationReferenceRecord
+from image_correction.generation_registry import GenerationCall, plan_generation_calls
+from image_correction.generation_retrieval import (
+    EnhancedKeywordPlan,
+    GenerationRetrievalOutcome,
+    build_generation_keyword_set,
+    retrieve_generation_references,
+)
+from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.unit.auto_reference_doubles import NOW
+from tests.unit.generation_acceptance_doubles import (
+    PROMPT_TAGS,
+    ScriptedJudge,
+    ScriptedTransport,
+    png_bytes,
+    real_verifier,
+    tags_ledger,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+GENERATOR = "flux2-klein"
+# Test-owned colors: candidate i gets COLORS[i % len(COLORS)] so every candidate differs.
+COLORS = ("red", "green", "blue", "yellow", "purple", "orange")
+
+
+def pipeline_settings(**updates: Any) -> GenerationPipelineSettings:
+    """The dev profile's ``generation_pipeline`` block, switched on with one enabled
+    generator; ``updates`` replace whole sections (already validated objects or dicts)."""
+
+    raw = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    block = raw["generation_pipeline"]
+    block["enabled"] = True
+    block["generators"][GENERATOR]["client"]["request"]["mode"] = "qualification"
+    base = GenerationPipelineSettings.model_validate(block)
+    return base.model_copy(update=updates) if updates else base
+
+
+def build_store(root: Path, **limits: int) -> GenerationJobStore:
+    values = {
+        "busy_timeout_ms": 5_000,
+        "idempotency_ttl_seconds": 86_400,
+        "retention_seconds": 3_600,
+        "max_recovery_jobs": 100,
+    }
+    values.update(limits)
+    root.mkdir(parents=True, exist_ok=True)
+    return GenerationJobStore(
+        root,
+        root / "jobs.sqlite3",
+        root / "artifacts",
+        GenerationStoreLimits(**values),
+        TEST_SQLITE_POLICY,
+    )
+
+
+class ScriptedStages:
+    """Scripted stage implementation. Override behaviour through the public attributes."""
+
+    def __init__(
+        self,
+        settings: GenerationPipelineSettings,
+        *,
+        reference_limit: int = 4,
+        transport: ScriptedTransport | None = None,
+        judge: ScriptedJudge | None = None,
+        retrieval_client_factory: Callable[[], Any] | None = None,
+    ) -> None:
+        self.settings = settings
+        self.reference_limit = reference_limit
+        self.transport = transport or ScriptedTransport()
+        self.judge = judge or ScriptedJudge()
+        self.retrieval_client_factory = retrieval_client_factory
+        self.events: list[tuple[str, str, float]] = []
+        self.released: list[str] = []
+        self.closed = False
+        self.plan_text = PROMPT_TAGS
+        self.enhanced_tags: str | None = None
+        # Behaviours: a callable run at the start of a stage (to sleep, block or raise).
+        self.on_plan: Callable[[StageContext], Any] | None = None
+        self.on_prepare: Callable[[StageContext], Any] | None = None
+        self.on_generate: Callable[[StageContext, GenerationCall], Any] | None = None
+        self.on_accept: Callable[[StageContext], Any] | None = None
+        self.on_retrieve: Callable[[StageContext], Any] | None = None
+        self.prompt_override: PromptOutcome | None = None
+        self.chunk_override: Callable[[GenerationCall], GeneratedChunk] | None = None
+        self.plan_override: PlanOutcome | None = None
+        self.accept_override: Callable[..., GenerationAcceptanceResult] | None = None
+        self.calls: dict[str, list[Any]] = {}
+
+    def _log(self, name: str, context: StageContext | None = None) -> None:
+        self.events.append((name, "" if context is None else context.job_id, time.monotonic()))
+        self.calls.setdefault(name, []).append(context)
+
+    async def _behave(self, behaviour: Any, *args: Any) -> None:
+        if behaviour is None:
+            return
+        outcome = behaviour(*args)
+        if asyncio.iscoroutine(outcome):
+            await outcome
+
+    def names(self) -> list[str]:
+        return [item[0] for item in self.events]
+
+    # --- GenerationStages ------------------------------------------------------------
+
+    def limits(self, generator_id: str) -> GeneratorLimits:
+        client = self.settings.generators[generator_id].client
+        assert client is not None
+        return GeneratorLimits(
+            identity=dict(client.identity),
+            reference_limit=self.reference_limit,
+            candidate_max_pixels=client.request.max_pixels,
+            reference_max_pixels=client.request.max_pixels,
+        )
+
+    def plan_calls(self, generator_id: str, n: int, seed: int | None) -> tuple[GenerationCall, ...]:
+        client = self.settings.generators[generator_id].client
+        assert client is not None
+        return plan_generation_calls(client.request, n, seed)
+
+    async def plan(self, context: StageContext) -> PlanOutcome:
+        self._log("plan", context)
+        await self._behave(self.on_plan, context)
+        if self.plan_override is not None:
+            return self.plan_override
+        text, ledger = tags_ledger(self.plan_text)
+        assert text == context.submission.prompt
+        keyword_set = None
+        if self.settings.retrieval.mode == "auto":
+            from tests.unit.test_generation_retrieval import PLANNER, _tags
+
+            envelope, _ = _tags(text)
+            enhanced = None
+            if self.enhanced_tags is not None:
+                caller, caller_ledger = _tags(self.enhanced_tags, "caller-enhanced")
+                enhanced = EnhancedKeywordPlan("caller_enhanced", 1, caller_ledger, caller)
+            keyword_set = build_generation_keyword_set(
+                ledger,
+                original=envelope,
+                planner_settings=PLANNER,
+                settings=self.settings.retrieval,
+                enhanced=enhanced,
+            )
+        return PlanOutcome(ledger, keyword_set, "qwen", "qwen-planner")
+
+    def retrieve(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        *,
+        now: Any,
+        horizon: Any,
+        generator_max_reference_images: int,
+    ) -> GenerationRetrievalOutcome:
+        self._log("retrieve", context)
+        if self.on_retrieve is not None:
+            self.on_retrieve(context)
+        assert plan.keyword_set is not None and self.retrieval_client_factory is not None
+        return retrieve_generation_references(
+            plan.keyword_set,
+            settings=self.settings.retrieval,
+            client_factory=self.retrieval_client_factory,
+            job_id=context.job_id,
+            now=NOW,
+            horizon=NOW,
+            generator_max_reference_images=generator_max_reference_images,
+            cloud_route=False,
+            cancelled=context.cancelled,
+        )
+
+    async def prepare_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        self._log("prepare_prompt", context)
+        await self._behave(self.on_prepare, context)
+        if self.prompt_override is not None:
+            return self.prompt_override
+        roster = "".join(
+            f"\nImage {item.roster_index} shows the {item.subject}." for item in references
+        )
+        return PromptOutcome(
+            generator_prompt=context.submission.prompt + roster,
+            enhanced_prompt=None,
+            send_references=bool(references),
+            cap_reasons=(),
+            enhancer_saw=(),
+            lineage={"double": True},
+        )
+
+    async def generate_call(
+        self,
+        context: StageContext,
+        call: GenerationCall,
+        prompt: str,
+        references: Sequence[bytes],
+    ) -> GeneratedChunk:
+        self._log("generate_call", context)
+        self.calls.setdefault("generate_args", []).append((call, prompt, tuple(references)))
+        await self._behave(self.on_generate, context, call)
+        if self.chunk_override is not None:
+            return self.chunk_override(call)
+        images = tuple(png_bytes(COLORS[(call.seed + i) % len(COLORS)]) for i in range(call.n))
+        client = self.settings.generators[context.submission.generator_id].client
+        assert client is not None
+        return GeneratedChunk(
+            images=images,
+            seeds=tuple(call.seed + i for i in range(call.n)),
+            sha256s=tuple(hashlib.sha256(item).hexdigest() for item in images),
+            identity=dict(client.identity),
+        )
+
+    async def accept(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        *,
+        candidates: tuple[GenerationCandidate, ...],
+        references: tuple[GenerationReferenceItem, ...],
+        cap_reasons: tuple[str, ...],
+    ) -> GenerationAcceptanceResult:
+        self._log("accept", context)
+        self.calls.setdefault("accept_args", []).append(
+            {
+                "candidates": candidates,
+                "references": references,
+                "caps": cap_reasons,
+                "deadline": context.deadline_monotonic,
+                "ledger": plan.ledger,
+            }
+        )
+        await self._behave(self.on_accept, context)
+        if self.accept_override is not None:
+            return self.accept_override(
+                context=context,
+                plan=plan,
+                candidates=candidates,
+                references=references,
+                cap_reasons=cap_reasons,
+            )
+        acceptance = self.settings.acceptance
+        return await accept_generation_candidates(
+            job_id=context.job_id,
+            ledger=plan.ledger,
+            original_prompt=context.submission.prompt,
+            candidates=candidates,
+            references=references,
+            cap_reasons=cap_reasons,
+            settings=acceptance,
+            verifier=real_verifier(self.transport),
+            judge=self.judge,
+            dino_client=None,
+            planner_provider_id=plan.planner_provider_id,
+            planner_model_id=plan.planner_model_id,
+            max_identity_references_per_call=acceptance.max_identity_references_per_call,
+            max_identity_extra_calls=acceptance.max_identity_extra_calls,
+            deadline_monotonic=context.deadline_monotonic,
+        )
+
+    async def release(self, job_id: str) -> None:
+        self.released.append(job_id)
+        self.events.append(("release", job_id, time.monotonic()))
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def make_service(
+    root: Path,
+    stages: ScriptedStages | None = None,
+    *,
+    settings: GenerationPipelineSettings | None = None,
+    store: GenerationJobStore | None = None,
+    config_sha256: str = "c" * 64,
+    **kwargs: Any,
+) -> tuple[GenerationPipelineService, ScriptedStages, GenerationJobStore]:
+    chosen = settings or pipeline_settings()
+    scripted = stages or ScriptedStages(chosen)
+    job_store = store or build_store(root)
+    service = GenerationPipelineService(
+        settings=chosen,
+        store=job_store,
+        stages=scripted,
+        config_sha256=config_sha256,
+        **kwargs,
+    )
+    return service, scripted, job_store

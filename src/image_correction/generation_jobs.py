@@ -1,0 +1,1000 @@
+"""Durable generation job store (GEN-PIPELINE, R-165, R-219).
+
+One SQLite file holds the job heads and the artifact index; the bytes (candidates,
+reference images, frozen bundle documents) live below the artifact root, one file per
+content digest. Every state change is one compare-and-set on the stored state and version,
+and a terminal job is immutable in the database itself (a trigger refuses the update), so a
+second writer, a late completion after a cancel or a corrupt caller cannot reopen a result.
+
+Fail-closed rules (an allowlist, not a denylist):
+
+* the state column accepts only :class:`GenerationJobState` values and a new row only
+  ``accepted``; any other stored value is an integrity error and is never served;
+* the terminal set is closed (:data:`TERMINAL_STATES`); only forward edges or an edge to a
+  terminal state are legal;
+* an artifact is served only after its bytes are re-read and re-hashed against the digest
+  committed with its row, and a purged, missing or altered artifact is an error;
+* no automatic resume (PM-2): :meth:`GenerationJobStore.recover_interrupted` turns every
+  job left open by a previous process into a terminal non-pass and never re-runs a stage;
+* every path stays inside the project (resolved links and junctions included), and
+  nothing is written to the OS temporary directory.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import stat
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final
+from uuid import uuid4
+
+from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
+from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
+from image_correction.sqlite_driver import SqliteConnection, SqliteDriver, SqlitePolicy
+
+if TYPE_CHECKING:
+    from image_correction.generation_references import GenerationReferenceBundle
+
+# Protocol-bound: schema version of the store file; a different version is refused.
+SCHEMA_VERSION: Final = 1
+# Protocol-bound: bound of the structured job record (stage evidence documents).
+MAX_RECORD_BYTES: Final = 1_048_576
+# Protocol-bound: bound of one stored artifact (a candidate is bounded far below this by the
+# generator client's own ``max_candidate_bytes``).
+MAX_ARTIFACT_BYTES: Final = 268_435_456
+# Protocol-bound: the stored timestamp format (fixed width, so text order is time order).
+_TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%S.%fZ"
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_JOB_ID = re.compile(r"^gen-[0-9a-f]{24}$")
+_REASON = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+class GenerationJobState(StrEnum):
+    ACCEPTED = "accepted"
+    PLANNING = "planning"
+    RETRIEVING = "retrieving"
+    ENHANCING = "enhancing"
+    GENERATING = "generating"
+    VERIFYING = "verifying"
+    AWAITING_SELECTION = "awaiting_selection"
+    COMPLETED = "completed"
+    COMPLETED_UNVERIFIED = "completed_unverified"
+    NEEDS_REVIEW = "needs_review"
+    NOT_COMPLETED = "not_completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMED_OUT = "timed_out"
+
+
+# Non-terminal states in their only legal order (forward edges only).
+NON_TERMINAL_ORDER: Final[tuple[GenerationJobState, ...]] = (
+    GenerationJobState.ACCEPTED,
+    GenerationJobState.PLANNING,
+    GenerationJobState.RETRIEVING,
+    GenerationJobState.ENHANCING,
+    GenerationJobState.GENERATING,
+    GenerationJobState.VERIFYING,
+    GenerationJobState.AWAITING_SELECTION,
+)
+# The closed terminal set. ``not_completed`` is a known failure of the best candidate
+# (design 3.5); every other value here is on the pre-mortem allowlist. There is no
+# ``correcting`` state until GEN-CORRECT exists (no stub path).
+TERMINAL_STATES: Final[frozenset[GenerationJobState]] = frozenset(
+    {
+        GenerationJobState.COMPLETED,
+        GenerationJobState.COMPLETED_UNVERIFIED,
+        GenerationJobState.NEEDS_REVIEW,
+        GenerationJobState.NOT_COMPLETED,
+        GenerationJobState.FAILED,
+        GenerationJobState.CANCELLED,
+        GenerationJobState.TIMED_OUT,
+    }
+)
+_ORDER: Final = {state: index for index, state in enumerate(NON_TERMINAL_ORDER)}
+ARTIFACT_KINDS: Final = frozenset(
+    {"candidate", "reference", "bundle", "service_bundle", "verdicts"}
+)
+# Kinds that hold image bytes and are purged by retention; the evidence documents stay.
+PURGED_KINDS: Final = frozenset({"candidate", "reference"})
+_MEDIA_TYPES: Final = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "application/json", "application/octet-stream"}
+)
+
+
+class GenerationJobStoreError(RuntimeError):
+    """The store refused an operation (fixed ``code``, never caller text)."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class GenerationJobConflictError(GenerationJobStoreError):
+    """A compare-and-set lost, or an idempotency key was reused for another request."""
+
+
+class GenerationArtifactError(GenerationJobStoreError):
+    """An artifact is missing, purged or does not match its committed digest."""
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationStoreLimits:
+    """The validated store policy (``generation_pipeline.store``)."""
+
+    busy_timeout_ms: int
+    idempotency_ttl_seconds: int
+    retention_seconds: int
+    max_recovery_jobs: int
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.busy_timeout_ms) is not int
+            or self.busy_timeout_ms <= 0
+            or type(self.idempotency_ttl_seconds) is not int
+            or self.idempotency_ttl_seconds < 1
+            or type(self.retention_seconds) is not int
+            or self.retention_seconds < 0
+            or type(self.max_recovery_jobs) is not int
+            or self.max_recovery_jobs <= 0
+        ):
+            raise ValueError("generation store limits are invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationJob:
+    """One job head as stored; ``record`` holds the stage evidence documents."""
+
+    job_id: str
+    actor_id: str
+    state: GenerationJobState
+    version: int
+    request_sha256: str
+    config_sha256: str
+    created_at: datetime
+    updated_at: datetime
+    deadline_at: datetime
+    terminal_at: datetime | None
+    cancel_requested: bool
+    reason_code: str | None
+    record: Mapping[str, Any]
+
+    @property
+    def terminal(self) -> bool:
+        return self.state in TERMINAL_STATES
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationArtifact:
+    job_id: str
+    kind: str
+    ordinal: int
+    sha256: str
+    byte_size: int
+    media_type: str
+    relative_path: str
+    purge_at: datetime | None
+    purged_at: datetime | None
+
+
+def new_job_id() -> str:
+    """A server-generated identifier: lowercase hex only, so it is a safe file name on
+    every platform and cannot collide case-insensitively or name a reserved device."""
+
+    return "gen-" + uuid4().hex[:24]
+
+
+def legal_transition(old: GenerationJobState, new: GenerationJobState) -> bool:
+    """Forward edges between non-terminal states, or any edge to a terminal state."""
+
+    if old in TERMINAL_STATES or old == new:
+        return False
+    if new in TERMINAL_STATES:
+        return True
+    if new is GenerationJobState.AWAITING_SELECTION:
+        return old is GenerationJobState.VERIFYING
+    return _ORDER[new] > _ORDER[old]
+
+
+def _stamp(value: datetime) -> str:
+    if value.tzinfo is None or value.utcoffset() != timedelta(0):
+        raise ValueError("generation store times must be UTC")
+    return value.astimezone(UTC).strftime(_TIME_FORMAT)
+
+
+def _parse(value: str) -> datetime:
+    return datetime.strptime(value, _TIME_FORMAT).replace(tzinfo=UTC)
+
+
+def _identifier(value: object, label: str) -> str:
+    if not isinstance(value, str) or _IDENTIFIER.fullmatch(value) is None:
+        raise ValueError(f"{label} is invalid")
+    return value
+
+
+def _digest(value: object, label: str) -> str:
+    if not isinstance(value, str) or _SHA256.fullmatch(value) is None:
+        raise ValueError(f"{label} is invalid")
+    return value
+
+
+def _record_json(record: Mapping[str, Any]) -> str:
+    text = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    if len(text.encode()) > MAX_RECORD_BYTES:
+        raise GenerationJobStoreError("record_too_large")
+    return text
+
+
+_TABLES = (
+    """
+CREATE TABLE IF NOT EXISTS generation_store_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    schema_version INTEGER NOT NULL,
+    store_instance_id TEXT NOT NULL
+)""",
+    """
+CREATE TABLE IF NOT EXISTS generation_jobs (
+    job_id TEXT PRIMARY KEY,
+    actor_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    config_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deadline_at TEXT NOT NULL,
+    terminal_at TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    reason_code TEXT,
+    record_json TEXT NOT NULL
+)""",
+    """
+CREATE TABLE IF NOT EXISTS generation_idempotency (
+    key_sha256 TEXT PRIMARY KEY,
+    actor_id TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    job_id TEXT NOT NULL REFERENCES generation_jobs(job_id),
+    created_at TEXT NOT NULL
+)""",
+    """
+CREATE TABLE IF NOT EXISTS generation_artifacts (
+    job_id TEXT NOT NULL REFERENCES generation_jobs(job_id),
+    kind TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    media_type TEXT NOT NULL,
+    relative_path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    purge_at TEXT,
+    purged_at TEXT,
+    PRIMARY KEY (job_id, kind, ordinal)
+)""",
+)
+
+
+def _trigger_statements() -> tuple[str, ...]:
+    """The database-side guards: an allowlisted state, an immutable terminal row."""
+
+    states = ",".join(f"'{state.value}'" for state in GenerationJobState)
+    terminal = ",".join(f"'{state.value}'" for state in sorted(TERMINAL_STATES))
+    return (
+        "CREATE TRIGGER IF NOT EXISTS generation_jobs_insert_accepted "
+        "BEFORE INSERT ON generation_jobs WHEN NEW.state != 'accepted' OR NEW.version != 1 "
+        "BEGIN SELECT RAISE(ABORT, 'a new generation job starts accepted at version 1'); END",
+        "CREATE TRIGGER IF NOT EXISTS generation_jobs_state_allowlist "
+        "BEFORE UPDATE OF state ON generation_jobs "
+        f"WHEN NEW.state NOT IN ({states}) "
+        "BEGIN SELECT RAISE(ABORT, 'unknown generation job state'); END",
+        "CREATE TRIGGER IF NOT EXISTS generation_jobs_terminal_immutable "
+        "BEFORE UPDATE ON generation_jobs "
+        f"WHEN OLD.state IN ({terminal}) "
+        "BEGIN SELECT RAISE(ABORT, 'a terminal generation job is immutable'); END",
+        "CREATE TRIGGER IF NOT EXISTS generation_jobs_no_delete "
+        "BEFORE DELETE ON generation_jobs "
+        "BEGIN SELECT RAISE(ABORT, 'generation jobs are never deleted'); END",
+    )
+
+
+class GenerationJobStore:
+    """SQLite WAL job heads plus content-addressed artifact files, all project-contained."""
+
+    def __init__(
+        self,
+        project_root: str | Path,
+        database_path: str | Path,
+        artifact_root: str | Path,
+        limits: GenerationStoreLimits,
+        sqlite_policy: SqlitePolicy,
+    ) -> None:
+        if not isinstance(limits, GenerationStoreLimits):
+            raise TypeError("limits must be GenerationStoreLimits")
+        self._limits = limits
+        self._project_root = resolve_project_root(project_root)
+        self._sqlite = SqliteDriver(sqlite_policy)
+        try:
+            self._database_path = resolve_project_path(
+                self._project_root, database_path, approved_directories=None
+            )
+            self._artifact_root = resolve_project_path(
+                self._project_root, artifact_root, approved_directories=None
+            )
+        except ProjectPathError as error:
+            raise GenerationJobStoreError("store_path_outside_project") from error
+        if self._database_path == self._artifact_root:
+            raise GenerationJobStoreError("store_paths_must_differ")
+        self._database_path.parent.mkdir(parents=True, exist_ok=True)
+        self._artifact_root.mkdir(parents=True, exist_ok=True)
+        # Re-resolve after creation: a link made in between must still stay inside.
+        try:
+            self._database_path = resolve_project_path(
+                self._project_root, self._database_path, approved_directories=None
+            )
+            self._artifact_root = resolve_project_path(
+                self._project_root,
+                self._artifact_root,
+                approved_directories=None,
+                require_exists=True,
+            )
+        except ProjectPathError as error:
+            raise GenerationJobStoreError("store_path_outside_project") from error
+        if not self._artifact_root.is_dir():
+            raise GenerationJobStoreError("artifact_root_not_a_directory")
+        self._initialize()
+
+    @property
+    def database_path(self) -> Path:
+        return self._database_path
+
+    @property
+    def artifact_root(self) -> Path:
+        return self._artifact_root
+
+    @property
+    def limits(self) -> GenerationStoreLimits:
+        return self._limits
+
+    # --- connections -----------------------------------------------------------------
+
+    @contextmanager
+    def _connection(self) -> Iterator[SqliteConnection]:
+        try:
+            path = resolve_project_path(
+                self._project_root, self._database_path, approved_directories=None
+            )
+        except ProjectPathError as error:
+            raise GenerationJobStoreError("store_path_outside_project") from error
+        if path != self._database_path:
+            raise GenerationJobStoreError("store_path_changed")
+        connection = self._sqlite.connect(
+            path, timeout=self._limits.busy_timeout_ms / 1000.0, isolation_level=None
+        )
+        try:
+            connection.execute(f"PRAGMA busy_timeout = {self._limits.busy_timeout_ms}")
+            connection.execute("PRAGMA foreign_keys = ON")
+            yield connection
+        finally:
+            connection.close()
+
+    @contextmanager
+    def _write(self) -> Iterator[SqliteConnection]:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                yield connection
+            except BaseException:
+                with suppress(Exception):
+                    connection.execute("ROLLBACK")
+                raise
+            connection.execute("COMMIT")
+
+    def _initialize(self) -> None:
+        with self._connection() as connection:
+            mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()
+            if mode is None or str(mode[0]).lower() != "wal":
+                raise GenerationJobStoreError("wal_unavailable")
+        with self._write() as connection:
+            row = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+                ("generation_store_meta",),
+            ).fetchone()
+            if row is not None:
+                versions = [
+                    item[0]
+                    for item in connection.execute(
+                        "SELECT schema_version FROM generation_store_meta"
+                    )
+                ]
+                if versions != [SCHEMA_VERSION]:
+                    raise GenerationJobStoreError("store_schema_incompatible")
+            for statement in (*_TABLES, *_trigger_statements()):
+                connection.execute(statement)
+            connection.execute(
+                "INSERT OR IGNORE INTO generation_store_meta"
+                "(id, schema_version, store_instance_id) VALUES (1, ?, ?)",
+                (SCHEMA_VERSION, uuid4().hex),
+            )
+
+    # --- jobs ------------------------------------------------------------------------
+
+    def create_job(
+        self,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+        request_sha256: str,
+        config_sha256: str,
+        deadline_at: datetime,
+        now: datetime,
+        job_id: str | None = None,
+    ) -> tuple[GenerationJob, bool]:
+        """Create a job, or return the prior job of the same actor, key and request.
+
+        The key is scoped to the actor, so another actor's identical key makes its own job
+        and learns nothing. The same key with another request digest is a conflict; a key
+        older than ``idempotency_ttl_seconds`` is released and starts a new job.
+        """
+
+        actor = _identifier(actor_id, "actor_id")
+        key = _identifier(idempotency_key, "idempotency_key")
+        request = _digest(request_sha256, "request_sha256")
+        config = _digest(config_sha256, "config_sha256")
+        identifier = new_job_id() if job_id is None else job_id
+        if _JOB_ID.fullmatch(identifier) is None:
+            raise ValueError("job_id is invalid")
+        key_sha256 = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
+        with self._write() as connection:
+            prior = connection.execute(
+                "SELECT request_sha256, job_id, created_at FROM generation_idempotency "
+                "WHERE key_sha256 = ?",
+                (key_sha256,),
+            ).fetchone()
+            if prior is not None:
+                age = now - _parse(str(prior[2]))
+                if age < timedelta(seconds=self._limits.idempotency_ttl_seconds):
+                    if str(prior[0]) != request:
+                        raise GenerationJobConflictError("idempotency_key_reused")
+                    return self._load(connection, str(prior[1])), False
+                connection.execute(
+                    "DELETE FROM generation_idempotency WHERE key_sha256 = ?", (key_sha256,)
+                )
+            stamp = _stamp(now)
+            connection.execute(
+                "INSERT INTO generation_jobs(job_id, actor_id, state, version, request_sha256, "
+                "config_sha256, created_at, updated_at, deadline_at, record_json) "
+                "VALUES (?, ?, 'accepted', 1, ?, ?, ?, ?, ?, '{}')",
+                (identifier, actor, request, config, stamp, stamp, _stamp(deadline_at)),
+            )
+            connection.execute(
+                "INSERT INTO generation_idempotency(key_sha256, actor_id, request_sha256, "
+                "job_id, created_at) VALUES (?, ?, ?, ?, ?)",
+                (key_sha256, actor, request, identifier, stamp),
+            )
+            return self._load(connection, identifier), True
+
+    def lookup_replay(
+        self, *, actor_id: str, idempotency_key: str, request_sha256: str, now: datetime
+    ) -> GenerationJob | None:
+        """The live job of this actor, key and request, or ``None`` (read only).
+
+        The same key with another request digest is a conflict, exactly as in
+        :meth:`create_job`; an expired key replays nothing.
+        """
+
+        actor = _identifier(actor_id, "actor_id")
+        key = _identifier(idempotency_key, "idempotency_key")
+        request = _digest(request_sha256, "request_sha256")
+        key_sha256 = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
+        with self._connection() as connection:
+            prior = connection.execute(
+                "SELECT request_sha256, job_id, created_at FROM generation_idempotency "
+                "WHERE key_sha256 = ?",
+                (key_sha256,),
+            ).fetchone()
+            if prior is None:
+                return None
+            if now - _parse(str(prior[2])) >= timedelta(
+                seconds=self._limits.idempotency_ttl_seconds
+            ):
+                return None
+            if str(prior[0]) != request:
+                raise GenerationJobConflictError("idempotency_key_reused")
+            return self._load(connection, str(prior[1]))
+
+    def get_job(self, job_id: str) -> GenerationJob | None:
+        _identifier(job_id, "job_id")
+        with self._connection() as connection:
+            try:
+                return self._load(connection, job_id)
+            except KeyError:
+                return None
+
+    def count_open(self) -> int:
+        terminal = ",".join(f"'{state.value}'" for state in sorted(TERMINAL_STATES))
+        with self._connection() as connection:
+            row = connection.execute(
+                f"SELECT COUNT(*) FROM generation_jobs WHERE state NOT IN ({terminal})"
+            ).fetchone()
+        return int(row[0])
+
+    def transition(
+        self,
+        job_id: str,
+        *,
+        expected_version: int,
+        to_state: GenerationJobState,
+        record_update: Mapping[str, Any] | None = None,
+    ) -> GenerationJob:
+        """Move a non-terminal job forward by one compare-and-set (terminal: use finalize)."""
+
+        if to_state in TERMINAL_STATES:
+            raise GenerationJobStoreError("use_finalize_for_terminal_states")
+        with self._write() as connection:
+            job = self._load(connection, job_id)
+            self._require_cas(job, expected_version, to_state)
+            return self._update(connection, job, to_state, None, record_update, terminal_at=None)
+
+    def finalize(
+        self,
+        job_id: str,
+        *,
+        expected_version: int | None,
+        terminal_state: GenerationJobState,
+        reason_code: str | None,
+        record_update: Mapping[str, Any] | None,
+        now: datetime,
+    ) -> tuple[GenerationJob, bool]:
+        """Move a job to a terminal state; ``(job, applied)``.
+
+        With ``expected_version`` the update is a strict compare-and-set (a lost race
+        raises :class:`GenerationJobConflictError`). With ``None`` the job is finalized only
+        if it is still open, and ``applied`` is False when another writer already won
+        (cancel/completion races: exactly one terminal state is ever written).
+        """
+
+        if terminal_state not in TERMINAL_STATES:
+            raise GenerationJobStoreError("not_a_terminal_state")
+        if terminal_state is GenerationJobState.COMPLETED and not (
+            record_update is not None and record_update.get("pass_proof")
+        ):
+            # Defence in depth: the only pass carries the proof its single writer built.
+            raise GenerationJobStoreError("completed_requires_pass_proof")
+        if reason_code is not None and _REASON.fullmatch(reason_code) is None:
+            raise ValueError("reason_code is invalid")
+        with self._write() as connection:
+            job = self._load(connection, job_id)
+            if job.terminal:
+                if expected_version is not None:
+                    raise GenerationJobConflictError("job_already_terminal")
+                return job, False
+            if expected_version is not None:
+                self._require_cas(job, expected_version, terminal_state)
+            updated = self._update(
+                connection, job, terminal_state, reason_code, record_update, terminal_at=now
+            )
+            retention = timedelta(seconds=self._limits.retention_seconds)
+            connection.execute(
+                "UPDATE generation_artifacts SET purge_at = ? WHERE job_id = ? AND "
+                "purged_at IS NULL AND kind IN ('candidate', 'reference') AND "
+                "(purge_at IS NULL OR purge_at > ?)",
+                (_stamp(now + retention), job_id, _stamp(now + retention)),
+            )
+            return updated, True
+
+    def request_cancel(self, job_id: str) -> GenerationJob:
+        """Record a cancel request on an open job (a no-op on a terminal one)."""
+
+        with self._write() as connection:
+            job = self._load(connection, job_id)
+            if job.terminal or job.cancel_requested:
+                return job
+            connection.execute(
+                "UPDATE generation_jobs SET cancel_requested = 1, version = version + 1 "
+                "WHERE job_id = ? AND version = ?",
+                (job_id, job.version),
+            )
+            return self._load(connection, job_id)
+
+    def recover_interrupted(
+        self, *, now: datetime, config_sha256: str
+    ) -> tuple[tuple[str, GenerationJobState, str], ...]:
+        """Turn every job a previous process left open into a terminal non-pass (PM-2).
+
+        No stage is re-run and nothing is resumed: a job past its deadline is ``timed_out``,
+        one written under another configuration is ``failed`` with ``config_changed``, a
+        manual-selection wait is ``needs_review`` (its verdicts are not trustworthy after a
+        restart), and the rest are ``failed`` with ``interrupted``. Bounded pages; the backlog
+        is never refused as a whole.
+        """
+
+        _digest(config_sha256, "config_sha256")
+        terminal = ",".join(f"'{state.value}'" for state in sorted(TERMINAL_STATES))
+        recovered: list[tuple[str, GenerationJobState, str]] = []
+        while True:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    f"SELECT job_id FROM generation_jobs WHERE state NOT IN ({terminal}) "
+                    "ORDER BY created_at LIMIT ?",
+                    (self._limits.max_recovery_jobs,),
+                ).fetchall()
+            if not rows:
+                return tuple(recovered)
+            for row in rows:
+                job_id = str(row[0])
+                with self._write() as connection:
+                    job = self._load(connection, job_id)
+                    if job.terminal:
+                        continue
+                    if job.state is GenerationJobState.AWAITING_SELECTION:
+                        state, reason = GenerationJobState.NEEDS_REVIEW, "interrupted"
+                    elif job.deadline_at <= now:
+                        state, reason = GenerationJobState.TIMED_OUT, "deadline_exceeded"
+                    elif job.config_sha256 != config_sha256:
+                        state, reason = GenerationJobState.FAILED, "config_changed"
+                    else:
+                        state, reason = GenerationJobState.FAILED, "interrupted"
+                    self._update(
+                        connection, job, state, reason, {"recovered": True}, terminal_at=now
+                    )
+                    retention = timedelta(seconds=self._limits.retention_seconds)
+                    connection.execute(
+                        "UPDATE generation_artifacts SET purge_at = ? WHERE job_id = ? AND "
+                        "purged_at IS NULL AND kind IN ('candidate', 'reference')",
+                        (_stamp(now + retention), job_id),
+                    )
+                recovered.append((job_id, state, reason))
+
+    @staticmethod
+    def _require_cas(
+        job: GenerationJob, expected_version: int, to_state: GenerationJobState
+    ) -> None:
+        if job.version != expected_version:
+            raise GenerationJobConflictError("job_version_stale")
+        if not legal_transition(job.state, to_state):
+            raise GenerationJobConflictError("illegal_transition")
+
+    def _update(
+        self,
+        connection: SqliteConnection,
+        job: GenerationJob,
+        state: GenerationJobState,
+        reason_code: str | None,
+        record_update: Mapping[str, Any] | None,
+        *,
+        terminal_at: datetime | None,
+    ) -> GenerationJob:
+        record = dict(job.record)
+        if record_update:
+            record.update(record_update)
+        changed = connection.execute(
+            "UPDATE generation_jobs SET state = ?, version = version + 1, updated_at = ?, "
+            "terminal_at = ?, reason_code = COALESCE(?, reason_code), record_json = ? "
+            "WHERE job_id = ? AND version = ?",
+            (
+                state.value,
+                _stamp(terminal_at or datetime.now(UTC)),
+                None if terminal_at is None else _stamp(terminal_at),
+                reason_code,
+                _record_json(record),
+                job.job_id,
+                job.version,
+            ),
+        )
+        if changed.rowcount != 1:
+            raise GenerationJobConflictError("job_version_stale")
+        return self._load(connection, job.job_id)
+
+    def _load(self, connection: SqliteConnection, job_id: str) -> GenerationJob:
+        row = connection.execute(
+            "SELECT job_id, actor_id, state, version, request_sha256, config_sha256, "
+            "created_at, updated_at, deadline_at, terminal_at, cancel_requested, "
+            "reason_code, record_json FROM generation_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(job_id)
+        try:
+            state = GenerationJobState(str(row[2]))
+            record = json.loads(str(row[12]))
+        except ValueError as error:
+            # An unknown stored state is an integrity error and is never served.
+            raise GenerationJobStoreError("stored_job_state_unknown") from error
+        if not isinstance(record, dict):
+            raise GenerationJobStoreError("stored_job_record_invalid")
+        terminal_at = None if row[9] is None else _parse(str(row[9]))
+        if (state in TERMINAL_STATES) != (terminal_at is not None):
+            raise GenerationJobStoreError("stored_job_terminal_time_invalid")
+        return GenerationJob(
+            job_id=str(row[0]),
+            actor_id=str(row[1]),
+            state=state,
+            version=int(row[3]),
+            request_sha256=str(row[4]),
+            config_sha256=str(row[5]),
+            created_at=_parse(str(row[6])),
+            updated_at=_parse(str(row[7])),
+            deadline_at=_parse(str(row[8])),
+            terminal_at=terminal_at,
+            cancel_requested=bool(row[10]),
+            reason_code=None if row[11] is None else str(row[11]),
+            record=record,
+        )
+
+    # --- artifacts -------------------------------------------------------------------
+
+    def add_artifact(
+        self,
+        job_id: str,
+        kind: str,
+        ordinal: int,
+        data: bytes,
+        *,
+        media_type: str,
+        purge_at: datetime | None = None,
+    ) -> GenerationArtifact:
+        """Write the bytes first (temp file, fsync, no-clobber publish), then commit the row.
+
+        A crash between the two leaves an unindexed file, never an indexed missing one; an
+        existing name is verified byte for byte instead of being replaced.
+        """
+
+        _identifier(job_id, "job_id")
+        if (
+            kind not in ARTIFACT_KINDS
+            or media_type not in _MEDIA_TYPES
+            or type(ordinal) is not int
+            or ordinal < 0
+            or not isinstance(data, bytes)
+            or not 0 < len(data) <= MAX_ARTIFACT_BYTES
+        ):
+            raise ValueError("artifact arguments are invalid")
+        digest = hashlib.sha256(data).hexdigest()
+        directory = self._job_directory(job_id, create=True)
+        target = directory / f"{kind}-{digest}.bin"
+        staging = directory / f".{uuid4().hex}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(staging, flags, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        try:
+            try:
+                created = publish_no_clobber(staging, target)
+            except (NoClobberPublishUnsupportedError, OSError) as error:
+                raise GenerationArtifactError("artifact_publish_failed") from error
+            if not created and self._read_file(target, len(data)) != data:
+                raise GenerationArtifactError("artifact_name_holds_other_bytes")
+        finally:
+            with suppress(FileNotFoundError):
+                staging.unlink()
+        relative = f"{job_id}/{target.name}"
+        with self._write() as connection:
+            self._load(connection, job_id)
+            existing = connection.execute(
+                "SELECT sha256 FROM generation_artifacts WHERE job_id = ? AND kind = ? "
+                "AND ordinal = ?",
+                (job_id, kind, ordinal),
+            ).fetchone()
+            if existing is not None:
+                if str(existing[0]) != digest:
+                    raise GenerationJobConflictError("artifact_ordinal_taken")
+            else:
+                connection.execute(
+                    "INSERT INTO generation_artifacts(job_id, kind, ordinal, sha256, byte_size, "
+                    "media_type, relative_path, created_at, purge_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        job_id,
+                        kind,
+                        ordinal,
+                        digest,
+                        len(data),
+                        media_type,
+                        relative,
+                        _stamp(datetime.now(UTC)),
+                        None if purge_at is None else _stamp(purge_at),
+                    ),
+                )
+            return self._artifact(connection, job_id, kind, ordinal)
+
+    def artifacts(self, job_id: str, kind: str | None = None) -> tuple[GenerationArtifact, ...]:
+        _identifier(job_id, "job_id")
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT kind, ordinal FROM generation_artifacts WHERE job_id = ? "
+                "AND (? IS NULL OR kind = ?) ORDER BY kind, ordinal",
+                (job_id, kind, kind),
+            ).fetchall()
+            return tuple(self._artifact(connection, job_id, str(r[0]), int(r[1])) for r in rows)
+
+    def read_artifact(
+        self, job_id: str, kind: str, ordinal: int
+    ) -> tuple[bytes, GenerationArtifact]:
+        """Return the bytes after re-hashing them against the committed digest."""
+
+        _identifier(job_id, "job_id")
+        with self._connection() as connection:
+            try:
+                artifact = self._artifact(connection, job_id, kind, ordinal)
+            except KeyError:
+                raise GenerationArtifactError("artifact_unknown") from None
+        if artifact.purged_at is not None:
+            raise GenerationArtifactError("artifact_purged")
+        path = self._artifact_path(artifact)
+        try:
+            data = self._read_file(path, artifact.byte_size)
+        except FileNotFoundError:
+            raise GenerationArtifactError("artifact_missing") from None
+        if hashlib.sha256(data).hexdigest() != artifact.sha256:
+            raise GenerationArtifactError("artifact_tampered")
+        return data, artifact
+
+    def sweep_expired(self, now: datetime) -> int:
+        """Delete the bytes of every artifact whose purge time passed; rows keep the digest."""
+
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT job_id, kind, ordinal FROM generation_artifacts "
+                "WHERE purged_at IS NULL AND purge_at IS NOT NULL AND purge_at <= ?",
+                (_stamp(now),),
+            ).fetchall()
+            targets = [self._artifact(connection, str(r[0]), str(r[1]), int(r[2])) for r in rows]
+        purged = 0
+        for artifact in targets:
+            path = self._artifact_path(artifact)
+            with self._write() as connection:
+                shared = connection.execute(
+                    "SELECT COUNT(*) FROM generation_artifacts WHERE relative_path = ? "
+                    "AND purged_at IS NULL AND NOT (kind = ? AND ordinal = ?)",
+                    (artifact.relative_path, artifact.kind, artifact.ordinal),
+                ).fetchone()
+                connection.execute(
+                    "UPDATE generation_artifacts SET purged_at = ? WHERE job_id = ? "
+                    "AND kind = ? AND ordinal = ?",
+                    (_stamp(now), artifact.job_id, artifact.kind, artifact.ordinal),
+                )
+            if int(shared[0]) == 0:
+                with suppress(FileNotFoundError):
+                    path.unlink()
+            purged += 1
+        return purged
+
+    def _artifact(
+        self, connection: SqliteConnection, job_id: str, kind: str, ordinal: int
+    ) -> GenerationArtifact:
+        row = connection.execute(
+            "SELECT sha256, byte_size, media_type, relative_path, purge_at, purged_at "
+            "FROM generation_artifacts WHERE job_id = ? AND kind = ? AND ordinal = ?",
+            (job_id, kind, ordinal),
+        ).fetchone()
+        if row is None:
+            raise KeyError((job_id, kind, ordinal))
+        return GenerationArtifact(
+            job_id=job_id,
+            kind=kind,
+            ordinal=ordinal,
+            sha256=str(row[0]),
+            byte_size=int(row[1]),
+            media_type=str(row[2]),
+            relative_path=str(row[3]),
+            purge_at=None if row[4] is None else _parse(str(row[4])),
+            purged_at=None if row[5] is None else _parse(str(row[5])),
+        )
+
+    def _job_directory(self, job_id: str, *, create: bool) -> Path:
+        directory = self._artifact_root / job_id
+        if create:
+            directory.mkdir(parents=True, exist_ok=True)
+        try:
+            resolved = resolve_project_path(
+                self._artifact_root, directory, approved_directories=None
+            )
+        except ProjectPathError as error:
+            raise GenerationArtifactError("artifact_path_outside_root") from error
+        if resolved != directory:
+            raise GenerationArtifactError("artifact_path_outside_root")
+        return directory
+
+    def _artifact_path(self, artifact: GenerationArtifact) -> Path:
+        directory = self._job_directory(artifact.job_id, create=False)
+        path = directory / Path(artifact.relative_path).name
+        if path.parent != directory:
+            raise GenerationArtifactError("artifact_path_outside_root")
+        return path
+
+    @staticmethod
+    def _read_file(path: Path, expected_size: int) -> bytes:
+        status = path.lstat()
+        if not stat.S_ISREG(status.st_mode) or status.st_size != expected_size:
+            raise GenerationArtifactError("artifact_tampered")
+        with path.open("rb") as handle:
+            data = handle.read(expected_size + 1)
+        if len(data) != expected_size:
+            raise GenerationArtifactError("artifact_tampered")
+        return data
+
+
+def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationReferenceBundle:
+    """Reload a job's frozen reference bundle and re-verify it (N2).
+
+    The bundle digest is unkeyed, so a consistently rewritten document would parse. Three
+    independent bindings must hold: the artifact bytes match the digest committed with
+    their row, the parsed bundle digest equals the one recorded in the job record when the
+    bundle was frozen, and a bundle that names a service reply matches the stored reply
+    bytes. Anything else is an integrity error, never a served result.
+    """
+
+    from image_correction.auto_reference_client import (
+        AutoReferenceClientError,
+        parse_stored_bundle,
+    )
+    from image_correction.generation_references import (
+        GenerationReferenceBundle,
+        generation_bundle_sha256,
+    )
+
+    job = store.get_job(job_id)
+    if job is None:
+        raise GenerationArtifactError("job_unknown")
+    data, _ = store.read_artifact(job_id, "bundle", 0)
+    bundle = GenerationReferenceBundle.model_validate_json(data)
+    retrieval = job.record.get("retrieval")
+    recorded = retrieval.get("bundle_sha256") if isinstance(retrieval, Mapping) else None
+    if (
+        recorded != bundle.sha256
+        or generation_bundle_sha256(bundle) != bundle.sha256
+        or bundle.job_id != job_id
+    ):
+        raise GenerationArtifactError("bundle_integrity_failed")
+    if bundle.service_bundle_sha256 is not None:
+        reply, _ = store.read_artifact(job_id, "service_bundle", 0)
+        try:
+            service = parse_stored_bundle(reply)
+        except AutoReferenceClientError:
+            raise GenerationArtifactError("service_bundle_integrity_failed") from None
+        if (
+            service.bundle_sha256 != bundle.service_bundle_sha256
+            or service.bundle_id != bundle.service_bundle_id
+            or service.job_id != bundle.job_id
+        ):
+            raise GenerationArtifactError("service_bundle_integrity_failed")
+    for reference in bundle.references:
+        # The reference bytes were written under their blob digest; a swapped file fails.
+        if reference.blob_id not in {item.sha256 for item in store.artifacts(job_id, "reference")}:
+            raise GenerationArtifactError("reference_artifact_missing")
+    return bundle
+
+
+__all__ = [
+    "ARTIFACT_KINDS",
+    "MAX_ARTIFACT_BYTES",
+    "MAX_RECORD_BYTES",
+    "NON_TERMINAL_ORDER",
+    "PURGED_KINDS",
+    "SCHEMA_VERSION",
+    "TERMINAL_STATES",
+    "GenerationArtifact",
+    "GenerationArtifactError",
+    "GenerationJob",
+    "GenerationJobConflictError",
+    "GenerationJobState",
+    "GenerationJobStore",
+    "GenerationJobStoreError",
+    "GenerationStoreLimits",
+    "legal_transition",
+    "new_job_id",
+    "read_verified_bundle",
+]

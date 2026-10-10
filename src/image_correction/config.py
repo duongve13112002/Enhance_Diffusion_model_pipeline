@@ -5661,6 +5661,9 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     selection: Literal["automatic", "manual"]
     selection_deadline_seconds: StrictInt = Field(ge=1, le=604_800)
     dino: GenerationDinoClientSettings | None
+    # GEN-PIPELINE: bound the references and extra calls of one identity judgement.
+    max_identity_references_per_call: StrictInt = Field(ge=1, le=64)
+    max_identity_extra_calls: StrictInt = Field(ge=0, le=8)
 
     @model_validator(mode="before")
     @classmethod
@@ -5817,7 +5820,11 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 # Sections a standalone profile may declare but need not; absence keeps the feature off.
 STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
-    {"correction": frozenset({"placement_planning", "placement_semantic_guard", "claude"})}
+    {
+        "correction": frozenset(
+            {"placement_planning", "placement_semantic_guard", "claude", "generation_pipeline"}
+        )
+    }
 )
 
 
@@ -6203,14 +6210,129 @@ class GenerationEnhancementSettings(FrozenConfigModel):
         return self
 
 
+class GenerationDeadlineSettings(FrozenConfigModel):
+    """Wall-clock bounds of one generation job (GEN-PIPELINE, R-165, R-219).
+
+    ``job_seconds`` bounds the whole job from the first stage to the terminal state; each
+    stage seconds value bounds one stage, and a stage call is bounded by the smaller of its
+    stage time and what remains of the job. The stage times must fit inside the job time.
+    The wait of a manual selection is outside the job (``acceptance.selection_deadline_
+    seconds`` bounds it) and holds no resource.
+    """
+
+    job_seconds: StrictInt = Field(ge=1, le=86_400)
+    planning_seconds: StrictInt = Field(ge=1, le=86_400)
+    retrieval_seconds: StrictInt = Field(ge=1, le=86_400)
+    enhancement_seconds: StrictInt = Field(ge=1, le=86_400)
+    generation_seconds: StrictInt = Field(ge=1, le=86_400)
+    verification_seconds: StrictInt = Field(ge=1, le=86_400)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation deadlines must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def stages_fit_in_job(self) -> Self:
+        stages = (
+            self.planning_seconds
+            + self.retrieval_seconds
+            + self.enhancement_seconds
+            + self.generation_seconds
+            + self.verification_seconds
+        )
+        if stages > self.job_seconds:
+            raise ValueError(
+                "generation stage deadlines cannot exceed generation_pipeline job_seconds"
+            )
+        return self
+
+
+class GenerationStoreSettings(SqliteSettings):
+    """Durable generation job store (GEN-PIPELINE, PM-4).
+
+    ``database_path`` and ``artifact_root`` stay inside the project (contained after
+    resolving links). ``idempotency_ttl_seconds`` is how long a key replays its job;
+    ``retention_seconds`` is how long a terminal job keeps its candidate and reference
+    bytes before they are purged (0 purges at the terminal state). Reference bytes are
+    also purged at their frozen bundle's expiry, whichever comes first.
+    """
+
+    database_path: str
+    artifact_root: str
+    busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    idempotency_ttl_seconds: StrictInt = Field(ge=1, le=31_536_000)
+    retention_seconds: StrictInt = Field(ge=0, le=31_536_000)
+    max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation store must declare every setting explicitly")
+        return value
+
+
+class GenerationAdmissionSettings(FrozenConfigModel):
+    """Concurrent admission of generation jobs and the busy-generator retry bound.
+
+    Jobs overlap up to ``max_concurrent_jobs`` (at least two, so independent work is not
+    serialized by policy); GPU stages still serialize behind the host lease. Above
+    ``max_concurrent_jobs + max_queue_jobs`` a new job is refused with a 429.
+    ``max_concurrent_heavy_stages`` bounds how many jobs run a model stage (planner, enhancer,
+    generator, verifier) at once: 1 keeps one heavy model resident on the 8 GB profile. A generator
+    that answers ``overloaded`` is retried ``generator_busy_retries`` times inside the
+    stage deadline, then the job fails; it is never sent to another generator.
+    """
+
+    max_concurrent_jobs: StrictInt = Field(ge=2, le=64)
+    max_queue_jobs: StrictInt = Field(ge=0, le=4_096)
+    max_concurrent_heavy_stages: StrictInt = Field(ge=1, le=64)
+    generator_busy_retries: StrictInt = Field(ge=0, le=10)
+    generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, le=60.0, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation admission must declare every setting explicitly")
+        return value
+
+
+class GenerationRosterStyleSettings(FrozenConfigModel):
+    """How each generator family's prompt names its reference images (N078 3.2 item 5).
+
+    The code compiles the roster (image 1..N); a family accepts only the tag conventions
+    its model documents: FLUX.2 ``image N`` or a captioned ``IMAGE N OF T``, Qwen-Image-2.1
+    ``<imageN>`` or ``Picture N`` (N058).
+    """
+
+    flux2: Literal["image_n", "caption"]
+    qwen_image: Literal["qwen_angle", "picture_n"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation roster style must declare every family explicitly")
+        return value
+
+
 class GenerationPipelineSettings(GeneratorRegistrySettings):
     """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
     product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
-    GEN-SELECT-ACCEPT owns ``acceptance`` (GEN_PIPELINE_TASK_SPLIT)."""
+    GEN-SELECT-ACCEPT owns ``acceptance``; GEN-PIPELINE owns ``deadlines``, ``store``,
+    ``admission`` and ``roster_style`` (GEN_PIPELINE_TASK_SPLIT)."""
 
     retrieval: GenerationRetrievalSettings
     enhancement: GenerationEnhancementSettings
     acceptance: GenerationAcceptanceSettings
+    deadlines: GenerationDeadlineSettings
+    store: GenerationStoreSettings
+    admission: GenerationAdmissionSettings
+    roster_style: GenerationRosterStyleSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -6691,7 +6813,27 @@ class RuntimeSettings(FrozenConfigModel):
         if self.requirement_planner is not None and self.vision is None:
             raise ValueError("configured Qwen planner requires an explicit vision profile")
         self._validate_generation_enhancement()
+        self._validate_generation_pipeline_enabled()
         return self
+
+    def _validate_generation_pipeline_enabled(self) -> None:
+        """An enabled pipeline needs the planner, a Qwen verifier and a hosting profile.
+
+        Generation verifies with ``VisualVerifier.verify_generation_live``, whose provenance
+        is a Qwen observation, so ``verification.provider_id`` must be ``qwen``; a Claude
+        verifier is refused here instead of failing at the first job. A standalone profile
+        other than the correction service cannot host the pipeline.
+        """
+
+        pipeline = self.generation_pipeline
+        if pipeline is None or not pipeline.enabled:
+            return
+        if self.requirement_planner is None:
+            raise ValueError("an enabled generation_pipeline requires the requirement_planner")
+        if self.verification.provider_id != "qwen":
+            raise ValueError("an enabled generation_pipeline requires the qwen verifier")
+        if self.service_profile not in (None, "correction"):
+            raise ValueError("generation_pipeline can only be hosted by the correction service")
 
     def _validate_generation_enhancement(self) -> None:
         pipeline = self.generation_pipeline
@@ -7727,6 +7869,20 @@ def resolve_runtime_settings(
                 approved_directories={"runs"},
             ),
         )
+    if settings.generation_pipeline is not None:
+        generation_store = settings.generation_pipeline.store
+        components.update(
+            generation_database=project_paths.resolve(
+                generation_store.database_path,
+                approved_directories={"data", "runs"},
+            ),
+            generation_artifact_root=project_paths.resolve(
+                generation_store.artifact_root,
+                approved_directories={"runs"},
+            ),
+        )
+        if components["generation_database"] == components["generation_artifact_root"]:
+            raise ConfigurationError("the generation database and artifact root must differ")
     segmentation = settings.segmentation
     optional_model_paths = {
         "segmentation_snapshot": (

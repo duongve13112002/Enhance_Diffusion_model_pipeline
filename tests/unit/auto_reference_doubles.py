@@ -118,6 +118,9 @@ class Ref:
     height: int = 4
     # Served bytes may deliberately differ from the declared geometry (integrity tests).
     data: bytes | None = None
+    # GEN-PIPELINE: licence terms the frozen rights policy carries (PM-1).
+    license_id: str | None = None
+    attribution_duties: tuple[str, ...] = ()
 
 
 def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidence]:
@@ -136,6 +139,8 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
         },
         cloud_retention_allowed=None,
         expires_at=ref.expires_at,
+        license_id=ref.license_id,
+        attribution_duties=ref.attribution_duties,
     )
     asset = ReferenceAsset(
         asset_id=f"asset-{ref.record_id}",

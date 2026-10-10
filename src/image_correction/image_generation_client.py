@@ -219,10 +219,14 @@ class AsyncImageGenerationClient:
         *,
         generator_id: str | None = None,
         managed_clients: Any = None,
+        with_enhancer: bool = True,
     ) -> AsyncImageGenerationClient:
         """Build the client of one registered generator (the profile default when unnamed).
 
         An unknown or disabled id is refused and never rerouted to another generator.
+        ``with_enhancer`` False builds the plain transport the generation pipeline uses: it
+        enhances the prompt itself, once per job, so a second embedded enhancer would
+        enhance twice (and the embedded one refuses a generation-pipeline enhancer).
         """
 
         from .config import (
@@ -252,7 +256,7 @@ class AsyncImageGenerationClient:
             forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
         )
         client = cls(settings, resolved.project_paths.root, credential, ca_bundle=ca)
-        if resolved.settings.vlm is not None:
+        if with_enhancer and resolved.settings.vlm is not None:
             from .prompt_enhancement import PromptEnhancer
 
             client._enhancer = PromptEnhancer.from_resolved(
