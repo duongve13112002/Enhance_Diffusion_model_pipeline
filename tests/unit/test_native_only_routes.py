@@ -203,6 +203,14 @@ def _resolved(settings_value: RuntimeSettings) -> ResolvedRuntimeSettings:
     return replace(_base_resolved(), settings=settings_value)
 
 
+@functools.cache
+def _qwen_first_resolved() -> ResolvedRuntimeSettings:
+    """Dev profile pinned to the Qwen-first order these tests assume (dev is FLUX-first, R-164)."""
+    payload = _payload()
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = (QWEN, FLUX, SDXL)
+    return _resolved(_validated(payload))
+
+
 def _callbacks(order: tuple[str, ...]) -> dict[str, CandidateRouteCallbacks]:
     return {
         service_id: CandidateRouteCallbacks(
@@ -282,11 +290,12 @@ def test_dev_chain_mixes_strategies_in_the_configured_order() -> None:
     correction = resolved.settings.correction
     assert correction is not None
     order = correction.candidate_policy.ordered_service_ids
-    assert order == (QWEN, FLUX, SDXL)
+    # R-164 (decision 202e): dev tries FLUX.2 Klein first.
+    assert order == (FLUX, QWEN, SDXL)
     routes = candidate_routes_from_runtime(resolved, _callbacks(order))
     assert [(item.service_id, item.preservation_strategy) for item in routes] == [
-        (QWEN, PreservationStrategyName.NATIVE_ONLY),
         (FLUX, PreservationStrategyName.NATIVE_ONLY),
+        (QWEN, PreservationStrategyName.NATIVE_ONLY),
         (SDXL, PreservationStrategyName.DETERMINISTIC_COMPOSITE),
     ]
 
@@ -886,7 +895,7 @@ def test_route_capability_carries_the_advertised_pixel_exact_fact() -> None:
         service_id: replace(item, supports_pixel_exact=service_id == FLUX)
         for service_id, item in _callbacks(order).items()
     }
-    routes = candidate_routes_from_runtime(_base_resolved(), callbacks)
+    routes = candidate_routes_from_runtime(_qwen_first_resolved(), callbacks)
     assert [item.supports_pixel_exact for item in routes] == [False, True, False]
     with pytest.raises(TypeError, match="pixel-exact capability"):
         replace(routes[0], supports_pixel_exact=1)  # type: ignore[arg-type]
@@ -1336,7 +1345,7 @@ def test_operator_authorizes_only_the_first_eligible_route(
         return _Capability(False)
 
     monkeypatch.setattr(operator_module, "_load_route_capabilities", capability)
-    resolved = _base_resolved()
+    resolved = _qwen_first_resolved()
     composition = SimpleNamespace(runtime=SimpleNamespace(store=job_store(project_tmp)))
 
     def check(service: str, *, mode: str, global_edit: bool = False, start: int = 0) -> None:
@@ -1406,13 +1415,17 @@ def test_operator_route_window_for_a_placement_child_is_the_first_route_only(
     monkeypatch.setattr(
         operator_module, "_load_route_capabilities", lambda _resolved, _sid: _Capability(False)
     )
-    assert operator_module._route_window(_base_resolved(), placement=False) == (QWEN, FLUX, SDXL)
-    assert operator_module._route_window(_base_resolved(), placement=True) == (QWEN,)
+    assert operator_module._route_window(_qwen_first_resolved(), placement=False) == (
+        QWEN,
+        FLUX,
+        SDXL,
+    )
+    assert operator_module._route_window(_qwen_first_resolved(), placement=True) == (QWEN,)
     # A route beyond the placement window is never authorized, whatever its eligibility.
     with pytest.raises(OperatorReviewError, match="no configured route can serve"):
         operator_module._require_first_eligible_route(
             SimpleNamespace(runtime=SimpleNamespace(store=None)),  # type: ignore[arg-type]
-            _base_resolved(),
+            _qwen_first_resolved(),
             job=None,
             service_id=SDXL,
             candidate_index=0,

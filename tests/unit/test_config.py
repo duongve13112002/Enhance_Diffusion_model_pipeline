@@ -1707,6 +1707,30 @@ def test_correction_request_timeout_is_explicit_and_bounded() -> None:
         RuntimeSettings.model_validate(payload)
 
 
+def test_dev_route_order_is_flux_first_and_a_qwen_first_override_loads() -> None:
+    """R-164 (decision 202e): FLUX.2 Klein first on dev; the order stays configurable."""
+    payload = _profile_payload("configs/dev.yaml")
+    assert tuple(payload["correction"]["candidate_policy"]["ordered_service_ids"]) == (
+        "flux2-klein-images-edit",
+        "qwen-image-images-edit",
+        "sdxl-images-edit",
+    )
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = (
+        "qwen-image-images-edit",
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    )
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.correction is not None
+    assert settings.correction.candidate_policy.ordered_service_ids[0] == "qwen-image-images-edit"
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = (
+        "qwen-image-images-edit",
+        "qwen-image-images-edit",
+    )
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
 @pytest.mark.parametrize("seconds", [4800.0, 86400.0, 86400.1])
 def test_correction_job_timeout_matches_api_ceiling(seconds: float) -> None:
     payload = _profile_payload("configs/dev.yaml")

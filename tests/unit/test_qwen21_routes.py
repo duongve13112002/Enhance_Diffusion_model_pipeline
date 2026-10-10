@@ -36,14 +36,17 @@ def _dev_payload(project_root: Path) -> dict[str, Any]:
     )
 
 
-def test_dev_profile_defines_qwen_first_in_the_production_order(project_root: Path) -> None:
+def test_dev_profile_defines_flux_first_then_qwen_in_the_production_order(
+    project_root: Path,
+) -> None:
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     settings = resolved.settings
     local = settings.editor.local_services["qwen-image"]
     route = settings.editor.services["qwen-image"]
     assert settings.correction is not None
     ordered = settings.correction.candidate_policy.ordered_service_ids
-    assert ordered == ("qwen-image-images-edit", "flux2-klein-images-edit", "sdxl-images-edit")
+    # R-164 (decision 202e): FLUX.2 Klein first on the 8 GB dev profile.
+    assert ordered == ("flux2-klein-images-edit", "qwen-image-images-edit", "sdxl-images-edit")
     assert route.enabled and route.production_eligible and not route.evaluation_only
     assert "qwen-image-images-edit" in settings.correction.technical_verification
     assert settings.execution.max_edit_rounds == len(ordered)
@@ -693,9 +696,10 @@ def test_dev_three_route_deadline_floor_boundaries(
     project_root: Path, field: str, seconds: float, error: str | None
 ) -> None:
     payload = _dev_payload(project_root)
+    # R-164 (decision 202e): dev is FLUX-first; the three-route floors are unchanged by the order.
     assert payload["correction"]["candidate_policy"]["ordered_service_ids"] == (
-        "qwen-image-images-edit",
         "flux2-klein-images-edit",
+        "qwen-image-images-edit",
         "sdxl-images-edit",
     )
     service = payload["correction"]["service"]

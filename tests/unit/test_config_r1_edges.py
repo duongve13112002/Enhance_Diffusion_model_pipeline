@@ -458,8 +458,8 @@ def test_edit_round_budget_must_cover_every_explicit_editor_candidate() -> None:
     payload = _profile_payload("configs/dev.yaml")
     # Three ordered routes require three rounds; acceptance may end the job sooner.
     assert list(payload["correction"]["candidate_policy"]["ordered_service_ids"]) == [
-        "qwen-image-images-edit",
         "flux2-klein-images-edit",
+        "qwen-image-images-edit",
         "sdxl-images-edit",
     ]
     assert payload["execution"]["max_edit_rounds"] == 3
