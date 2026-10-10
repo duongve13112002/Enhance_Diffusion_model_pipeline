@@ -29,6 +29,7 @@ from image_correction.correction_production import (
 )
 from image_correction.correction_runtime import CorrectionRuntimeError
 from image_correction.paths import ProjectPaths
+from image_correction.qwen_prompt_contract import QWEN_PROMPT_ALGORITHM_REVISION
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -738,7 +739,12 @@ def test_qwen_budget_programming_error_propagates_but_input_errors_refuse(failur
     def check(*_args, **_kwargs):
         raise error
 
-    counter = SimpleNamespace(contract=SimpleNamespace(condition_resolution=512), check=check)
+    counter = SimpleNamespace(
+        contract=SimpleNamespace(
+            condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+        ),
+        check=check,
+    )
     route = _QwenRouteBudget(counter, 16384, None, 32, 0, "qwen_angle")
     size = ImageSize(width=256, height=256)
     if failure == "programming":
@@ -759,7 +765,9 @@ def test_qwen_budget_measures_a_reference_free_plan_without_reference_evidence()
     plan = validate(payload)
     checked: list[dict[str, object]] = []
     counter = SimpleNamespace(
-        contract=SimpleNamespace(condition_resolution=512),
+        contract=SimpleNamespace(
+            condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+        ),
         check=lambda _prompt, **kwargs: checked.append(kwargs),
     )
     route = _QwenRouteBudget(counter, 16384, None, 32, 0, "qwen_angle")
@@ -795,7 +803,9 @@ def _pre_review_budget_check(
 
     # Typed test double: construction must never load a tokenizer/model/provider.
     counter = QwenPromptCounter.__new__(QwenPromptCounter)
-    counter.contract = SimpleNamespace(condition_resolution=512)
+    counter.contract = SimpleNamespace(
+        condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+    )
     monkeypatch.setattr(counter, "check", counter_check)
     if family == "flux":
         from prompt_token_fakes import fake_counter
@@ -1019,7 +1029,9 @@ def test_compiler_refusal_surfaces_before_review_and_authorization(
         )
     else:
         counter = QwenPromptCounter.__new__(QwenPromptCounter)
-        counter.contract = SimpleNamespace(condition_resolution=512)
+        counter.contract = SimpleNamespace(
+            condition_resolution=512, algorithm_revision=QWEN_PROMPT_ALGORITHM_REVISION
+        )
         monkeypatch.setattr(counter, "check", forbidden)
         composition.qwen_budget_routes["selected"] = production._QwenRouteBudget(
             counter, 16384, None, 32, 0, "qwen_angle"

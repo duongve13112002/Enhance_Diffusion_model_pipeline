@@ -35,7 +35,7 @@ from image_correction.generation_pipeline_runtime import (
     Utf8UpperBoundBudget,
 )
 from image_correction.generation_planning import GenerationPlanningError
-from image_correction.generation_registry import GenerationCall
+from image_correction.generation_registry import GeminiGeneratorSettings, GenerationCall
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.prompt_enhancement import EnhancementResult
 from image_correction.requirement_ledger import (
@@ -48,6 +48,7 @@ from image_correction.requirement_planner import (
     PlannerProviderError,
     PlannerSourceImageMissingError,
 )
+from tests.config_factories import gemini_generator_payload
 from tests.unit.generation_acceptance_doubles import (
     PROMPT_TAGS,
     ScriptedJudge,
@@ -175,6 +176,17 @@ def ledger_with_planner() -> Any:
 
 
 # --- facts -------------------------------------------------------------------------------
+
+
+def test_a_gemini_registry_entry_is_unavailable_to_the_pipeline_stages() -> None:
+    # INT-GENPIPE-FIX: config load refuses it; the stage guard is the second wall.
+    gemini = GeminiGeneratorSettings.model_validate(gemini_generator_payload())
+    base = enabled_references(pipeline_settings())
+    generators = {**base.generators, "gemini": gemini}
+    built, _, _ = stages(settings=base.model_copy(update={"generators": generators}))
+    with pytest.raises(StageFailureError) as refused:
+        built.limits("gemini")
+    assert refused.value.code == "generator_unavailable"
 
 
 def test_limits_come_from_the_generator_settings_not_from_a_default() -> None:

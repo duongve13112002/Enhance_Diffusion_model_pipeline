@@ -60,7 +60,11 @@ from image_correction.generation_references import (
     compile_generation_roster,
     prompt_conflicts_with_roster,
 )
-from image_correction.generation_registry import GenerationCall, plan_generation_calls
+from image_correction.generation_registry import (
+    GenerationCall,
+    GeneratorSettings,
+    plan_generation_calls,
+)
 from image_correction.generation_retrieval import (
     EnhancedKeywordPlan,
     GenerationRetrievalOutcome,
@@ -196,7 +200,8 @@ class ProductionGenerationStages:
 
     def _binding(self, generator_id: str) -> _Binding:
         generator = self._settings.generators[generator_id]
-        client = generator.client
+        # Only an ``openai_images`` generator has a client; a Gemini entry is refused at load.
+        client = generator.client if isinstance(generator, GeneratorSettings) else None
         if client is None:
             raise StageFailureError("generator_unavailable")
         request = client.request
@@ -550,7 +555,10 @@ def build_production_stages(
         text = AsyncImageGenerationClient.from_resolved(
             resolved, generator_id=generator_id, with_enhancer=False
         )
-        client = pipeline.generators[generator_id].client
+        generator = pipeline.generators[generator_id]
+        if not isinstance(generator, GeneratorSettings):
+            raise StageFailureError("generator_unavailable")
+        client = generator.client
         block = None if client is None else client.reference_generation
         reference = (
             ReferenceGenerationClient.from_resolved(resolved, generator_id=generator_id)

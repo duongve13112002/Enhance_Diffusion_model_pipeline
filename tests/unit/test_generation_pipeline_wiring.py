@@ -24,8 +24,10 @@ from image_correction.config import (
 )
 from image_correction.correction_production import (
     CorrectionProductionError,
-    _mount_generation_pipeline,
+    ProductionAppContext,
+    apply_production_app_extensions,
 )
+from image_correction.generation_entry import install
 from image_correction.generation_jobs_api import ROUTE_PREFIX
 from image_correction.generation_pipeline import StageFailureError
 from image_correction.generation_pipeline_runtime import generation_service_from_runtime
@@ -101,12 +103,15 @@ def test_the_store_opens_at_the_profile_paths_with_the_profile_limits(
 def mounted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     resolved = kwargs.pop("resolved", None) or load_runtime_settings("configs/dev.yaml", ROOT)
-    _mount_generation_pipeline(
-        app,
-        resolved,
-        "runtime",  # type: ignore[arg-type]
-        config_sha256=SHA,
-        trusted_gateway_authorizer=kwargs.pop("authorizer", None),
+    install()
+    apply_production_app_extensions(
+        ProductionAppContext(
+            app=app,
+            resolved=resolved,
+            requirement_runtime="runtime",  # type: ignore[arg-type]
+            config_sha256=SHA,
+            trusted_gateway_authorizer=kwargs.pop("authorizer", None),
+        )
     )
     return app
 
@@ -164,5 +169,47 @@ def test_a_stage_composition_failure_is_a_production_setup_error(
         mounted(tmp_path, monkeypatch, resolved=enabled_resolved(tmp_path))
 
 
-def test_the_production_module_imports_the_mount_point() -> None:
-    assert production_module.mount_generation_routes is not None
+def test_an_enabled_pipeline_without_the_installed_entry_is_a_setup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The qualified evidence scopes cannot import the pipeline, so the mount is an installed
+    # extension; its absence must fail closed instead of dropping the routes.
+    monkeypatch.setattr(production_module, "_APP_EXTENSIONS", {})
+    context = ProductionAppContext(
+        app=FastAPI(),
+        resolved=enabled_resolved(tmp_path),
+        requirement_runtime="runtime",  # type: ignore[arg-type]
+        config_sha256=SHA,
+        trusted_gateway_authorizer=None,
+    )
+    with pytest.raises(CorrectionProductionError, match="generation_entry_not_loaded"):
+        apply_production_app_extensions(context)
+    disabled = ProductionAppContext(
+        app=FastAPI(),
+        resolved=load_runtime_settings("configs/dev.yaml", ROOT),
+        requirement_runtime="runtime",  # type: ignore[arg-type]
+        config_sha256=SHA,
+        trusted_gateway_authorizer=None,
+    )
+    apply_production_app_extensions(disabled)  # A disabled pipeline needs no extension.
+
+
+def test_the_production_and_cli_modules_do_not_import_the_pipeline() -> None:
+    import ast
+
+    source = Path(production_module.__file__).parent
+    for name in ("correction_production.py", "cli.py"):
+        tree = ast.parse((source / name).read_text(encoding="utf-8"))
+        imported = {
+            (node.module or "") if isinstance(node, ast.ImportFrom) else alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in (node.names if isinstance(node, ast.Import) else [None])
+        }
+        assert not [
+            item
+            for item in imported
+            if "generation_pipeline" in item
+            or "generation_run" in item
+            or "generation_jobs" in item
+        ], name

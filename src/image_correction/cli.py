@@ -7,7 +7,7 @@ import asyncio
 import json
 import platform
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1760,37 +1760,24 @@ def _correction_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _generation_run(args: argparse.Namespace) -> int:
-    from .generation_run import GenerationRunError, GenerationRunRequest, run_generation
+# Protocol-bound extension commands. ``generation-run`` is implemented by ``generation_entry``,
+# which registers it, so the qualified evidence scopes (which contain this module) do not import
+# the generation pipeline (an import would change the implementation hashes of qualified routes).
+_COMMAND_EXTENSIONS: dict[str, Callable[[argparse.Namespace], int]] = {}
 
-    try:
-        if not args.confirm_live:
-            raise GenerationRunError("confirm_live_required")
-        resolved = load_runtime_settings(args.config, args.project_root)
-        _require_project_environment(resolved)
-        code, summary = asyncio.run(
-            run_generation(
-                resolved,
-                GenerationRunRequest(
-                    prompt_file=args.prompt_file,
-                    enhanced_prompt_file=args.enhanced_prompt_file,
-                    n=args.n,
-                    generator_id=args.generator_id,
-                    seed=args.seed,
-                    allow_cloud=args.allow_cloud,
-                    idempotency_key=args.idempotency_key,
-                    output_dir=args.output_dir,
-                ),
-            )
-        )
-    except GenerationRunError as error:
-        print(json.dumps({"status": "failed", "reason": error.code}))
+
+def register_command_extension(command: str, handler: Callable[[argparse.Namespace], int]) -> None:
+    """Register (or replace) the handler of an extension subcommand."""
+
+    _COMMAND_EXTENSIONS[command] = handler
+
+
+def _generation_run(args: argparse.Namespace) -> int:
+    handler = _COMMAND_EXTENSIONS.get("generation-run")
+    if handler is None:
+        print(json.dumps({"status": "failed", "reason": "generation_entry_not_loaded"}))
         return 2
-    except (ConfigurationError, OSError, ValueError):
-        print(json.dumps({"status": "failed", "reason": "generation_run_setup"}))
-        return 2
-    print(json.dumps(summary, ensure_ascii=False))
-    return code
+    return handler(args)
 
 
 def _correction_review_register(args: argparse.Namespace) -> int:

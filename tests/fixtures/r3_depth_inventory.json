@@ -969,6 +969,46 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "generation_jobs.py",
+    "function": "_load",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(str(row[12]), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Job record column of the generation store: written only by _record_json, which refuses a record above MAX_RECORD_BYTES (1048576); read back with the stored depth ceiling MAX_STORED_JSON_DEPTH, and a ValueError maps to stored_job_state_unknown."
+  },
+  {
+    "file": "generation_jobs.py",
+    "function": "read_verified_bundle",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(GenerationReferenceBundle, data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Frozen reference bundle artifact: bytes re-hashed against the committed digest and bounded by MAX_ARTIFACT_BYTES (268435456) in the store before parsing; parsed with the stored depth ceiling MAX_STORED_JSON_DEPTH, then the digest, job id and service-reply bindings are re-verified."
+  },
+  {
+    "file": "generation_jobs_api.py",
+    "function": "_json_body",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(bytes(body), parse_constant=reject_constant, object_pairs_hook=unique, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Job-submission wire body: accumulated under the caller's limit (multipart.max_metadata_bytes) before parsing; request depth ceiling MAX_REQUEST_JSON_DEPTH (32), duplicate keys and non-finite constants refused."
+  },
+  {
+    "file": "generation_pipeline.py",
+    "function": "_restored_verdict",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored verdict record of a manual-selection wait: bytes re-hashed against verdict_record_sha256 in the job record and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a ValueError is a fail-closed non-pass."
+  },
+  {
     "file": "host_service_set.py",
     "function": "load_host_service_set",
     "parser": "yaml.safe_load",

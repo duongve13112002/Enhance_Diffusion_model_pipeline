@@ -1977,8 +1977,10 @@ def test_profile_without_the_block_still_loads_and_the_block_is_optional_key() -
 
 
 def test_unknown_profile_failure_is_unchanged() -> None:
+    # The SGLang example profile became loadable when R3-GEN-PIPELINE edited it (34 lines), so
+    # an absent profile now stands for the unknown-profile refusal.
     with pytest.raises(ConfigurationError):
-        load_runtime_settings("configs/external-sglang-qwen-image-2-1.example.yaml", ROOT)
+        load_runtime_settings("configs/no-such-profile.yaml", ROOT)
 
 
 def test_example_profiles_declare_the_client_block() -> None:

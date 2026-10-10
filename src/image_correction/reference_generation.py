@@ -586,6 +586,7 @@ class ReferenceGenerationClient:
             outbound_ca_forbidden_secret_root,
             project_service_secret_loader,
         )
+        from .generation_registry import GeneratorSettings
         from .outbound_tls import resolve_ca_bundle
         from .qwen_client import ProjectSecretCredentialProvider
 
@@ -595,6 +596,8 @@ class ReferenceGenerationClient:
         ):
             raise GenerationError("generation_not_configured", 503)
         _, generator = resolved.settings.generation_pipeline.select_generator(generator_id)
+        if not isinstance(generator, GeneratorSettings):
+            raise GenerationError("generator_kind_unsupported", 503)
         settings = generator.client
         assert settings is not None  # An enabled generator always defines its client.
         loader = project_service_secret_loader(resolved)

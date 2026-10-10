@@ -66,6 +66,7 @@ from image_correction.gemini_generator import (
 )
 from image_correction.generation_registry import (
     GEMINI_CALL_BUDGET_SANITY_BOUND,
+    GEMINI_PIPELINE_UNSUPPORTED,
     GeminiGeneratorSettings,
 )
 from image_correction.image_generation import GenerationError
@@ -330,6 +331,37 @@ def test_an_enabled_pipeline_cannot_default_to_a_disabled_gemini_entry() -> None
         RuntimeSettings.model_validate(raw)
 
 
+def test_an_enabled_pipeline_refuses_an_enabled_gemini_generator_until_it_is_wired() -> None:
+    # INT-GENPIPE-FIX: the job pipeline drives only openai_images generators.
+    raw = overlaid()
+    raw["generation_pipeline"].update(enabled=True, default_generator="gemini")
+    with pytest.raises(ValidationError, match=GEMINI_PIPELINE_UNSUPPORTED) as refused:
+        RuntimeSettings.model_validate(raw)
+    assert "R3-GEN-GEMINI-PIPELINE-WIRING" in str(refused.value)
+    # A disabled pipeline keeps the enabled entry valid (the overlay example's state).
+    raw["generation_pipeline"]["enabled"] = False
+    assert RuntimeSettings.model_validate(raw).enabled_gemini_generators()
+
+
+def test_the_reference_generation_client_refuses_a_gemini_entry() -> None:
+    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.reference_generation import ReferenceGenerationClient
+
+    pipeline = RuntimeSettings.model_validate(overlaid()).generation_pipeline
+    assert pipeline is not None and pipeline.generators["gemini"].enabled
+    # Labelled double: a resolved settings holder that skips the load-time refusal.
+    resolved = ResolvedRuntimeSettings(
+        settings=SimpleNamespace(generation_pipeline=pipeline),  # type: ignore[arg-type]
+        project_paths=None,  # type: ignore[arg-type]
+        managed_paths={},
+        credential_paths={},
+        component_paths={},
+    )
+    with pytest.raises(GenerationError) as refused:
+        ReferenceGenerationClient.from_resolved(resolved, generator_id="gemini")
+    assert refused.value.code == "generator_kind_unsupported"
+
+
 # Fakes ---------------------------------------------------------------------------------
 
 
@@ -499,6 +531,9 @@ def rights(
         expires_at=expires_at,
         granted_actions=granted,
         cloud_retention_allowed=retention,
+        license_id=None,
+        rights_holder=None,
+        attribution_duties=(),
     )
 
 

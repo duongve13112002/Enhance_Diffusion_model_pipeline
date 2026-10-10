@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver, SqlitePolicy
@@ -766,7 +767,7 @@ class GenerationJobStore:
             raise KeyError(job_id)
         try:
             state = GenerationJobState(str(row[2]))
-            record = json.loads(str(row[12]))
+            record = loads_bounded(str(row[12]), max_depth=MAX_STORED_JSON_DEPTH)
         except ValueError as error:
             # An unknown stored state is an integrity error and is never served.
             raise GenerationJobStoreError("stored_job_state_unknown") from error
@@ -1013,7 +1014,7 @@ def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationRe
     if job is None:
         raise GenerationArtifactError("job_unknown")
     data, _ = store.read_artifact(job_id, "bundle", 0)
-    bundle = GenerationReferenceBundle.model_validate_json(data)
+    bundle = validate_json_bounded(GenerationReferenceBundle, data, max_depth=MAX_STORED_JSON_DEPTH)
     retrieval = job.record.get("retrieval")
     recorded = retrieval.get("bundle_sha256") if isinstance(retrieval, Mapping) else None
     if (

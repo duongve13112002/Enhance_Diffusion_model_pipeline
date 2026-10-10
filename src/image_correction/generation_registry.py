@@ -37,6 +37,10 @@ GENERATOR_ID_PATTERN = r"[a-z0-9][a-z0-9.-]{0,63}"
 PRODUCT_N_SANITY_BOUND = 64
 # Protocol-bound registry size bound (parser sanity, not a product limit).
 MAX_GENERATORS = 16
+# Protocol-bound refusal code: the job pipeline drives only ``openai_images`` generators. The
+# Gemini adapter needs a cloud-destination retrieval, per-job call reservation and a Gemini
+# prompt-enhancement family first (follow-up task R3-GEN-GEMINI-PIPELINE-WIRING).
+GEMINI_PIPELINE_UNSUPPORTED = "generation_pipeline_gemini_unsupported"
 
 
 # Protocol-bound: Google documents at most 14 input images for gemini-3.1-flash-lite-image
@@ -231,6 +235,16 @@ class GenerationPipelineSettings(GenerationModel):
             ):
                 raise ValueError(
                     f"generator {name} is Vast-only and this profile is not a Vast host"
+                )
+            if (
+                self.enabled
+                and isinstance(generator, GeminiGeneratorSettings)
+                and generator.enabled
+            ):
+                raise ValueError(
+                    f"{GEMINI_PIPELINE_UNSUPPORTED}: generator {name} is an enabled Gemini "
+                    "generator and the job pipeline cannot drive it yet "
+                    "(follow-up R3-GEN-GEMINI-PIPELINE-WIRING); disable it or the pipeline"
                 )
         return self
 

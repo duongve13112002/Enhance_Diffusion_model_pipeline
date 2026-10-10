@@ -93,6 +93,7 @@ from image_correction.generation_retrieval import GenerationKeywordSet, Generati
 from image_correction.image_generation import GenerationError
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.images_edit_endpoint import build_image_payload
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.prompts import PromptRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
@@ -2128,7 +2129,7 @@ def _restored_verdict(
     """
 
     try:
-        document = json.loads(raw)
+        document = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
     except ValueError:
         return None
     if not isinstance(document, dict) or set(document) != _VERDICT_RECORD_KEYS:

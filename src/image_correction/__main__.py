@@ -1,5 +1,5 @@
 """Module execution entrypoint."""
 
-from .cli import main
+from .generation_entry import main
 
 raise SystemExit(main())

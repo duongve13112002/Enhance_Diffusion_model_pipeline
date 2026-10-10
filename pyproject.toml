@@ -12,7 +12,7 @@ authors = [{ name = "Project contributors" }]
 dynamic = ["dependencies"]
 
 [project.scripts]
-image-correction = "image_correction.cli:main"
+image-correction = "image_correction.generation_entry:main"
 
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }

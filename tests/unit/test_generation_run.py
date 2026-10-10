@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 import image_correction.cli as cli_module
+import image_correction.generation_entry as entry_module
 import image_correction.generation_run as run_module
 from image_correction.config import ConfigurationError
 from image_correction.generation_run import (
@@ -235,10 +236,22 @@ def argv(tmp_path: Path, *extra: str) -> list[str]:
 def test_the_command_needs_the_explicit_live_confirmation(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert cli_module.main(argv(tmp_path)) == 2
+    assert entry_module.main(argv(tmp_path)) == 2
     assert json.loads(capsys.readouterr().out) == {
         "status": "failed",
         "reason": "confirm_live_required",
+    }
+
+
+def test_the_command_without_the_installed_entry_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``cli.main`` alone (no ``generation_entry.install``) must not pretend to run a job.
+    monkeypatch.setattr(cli_module, "_COMMAND_EXTENSIONS", {})
+    assert cli_module.main(argv(tmp_path, "--confirm-live")) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "failed",
+        "reason": "generation_entry_not_loaded",
     }
 
 
@@ -248,8 +261,8 @@ def test_setup_errors_print_a_fixed_reason_not_the_exception(
     def boom(*_args: Any, **_kwargs: Any) -> Any:
         raise ConfigurationError("/secret/path/inside.yaml is broken")
 
-    monkeypatch.setattr(cli_module, "load_runtime_settings", boom)
-    assert cli_module.main(argv(tmp_path, "--confirm-live")) == 2
+    monkeypatch.setattr(entry_module, "load_runtime_settings", boom)
+    assert entry_module.main(argv(tmp_path, "--confirm-live")) == 2
     out = capsys.readouterr().out
     assert json.loads(out) == {"status": "failed", "reason": "generation_run_setup"}
     assert "secret" not in out
@@ -261,8 +274,8 @@ def test_the_summary_is_printed_as_utf8_json_and_the_exit_code_is_returned(
     async def fake(_resolved: Any, _request: Any) -> tuple[int, dict[str, Any]]:
         return 1, {"status": "not_completed", "note": "ảnh"}
 
-    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_a, **_k: object())
-    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _r: None)
+    monkeypatch.setattr(entry_module, "load_runtime_settings", lambda *_a, **_k: object())
+    monkeypatch.setattr(entry_module, "_require_project_environment", lambda _r: None)
     monkeypatch.setattr(run_module, "run_generation", fake)
-    assert cli_module.main(argv(tmp_path, "--confirm-live", "--n", "3", "--seed", "7")) == 1
+    assert entry_module.main(argv(tmp_path, "--confirm-live", "--n", "3", "--seed", "7")) == 1
     assert json.loads(capsys.readouterr().out)["note"] == "ảnh"

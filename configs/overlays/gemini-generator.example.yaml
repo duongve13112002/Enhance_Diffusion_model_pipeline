@@ -27,7 +27,10 @@
 policy:
   allow_cloud: true
 generation_pipeline:
-  enabled: false  # Unchanged from the committed profiles; the pipeline switch is separate.
+  # Unchanged from the committed profiles. An enabled pipeline with an enabled Gemini entry is
+  # refused at load (generation_pipeline_gemini_unsupported): the job pipeline cannot drive the
+  # Gemini adapter yet (follow-up R3-GEN-GEMINI-PIPELINE-WIRING).
+  enabled: false
   generators:
     gemini:
       kind: gemini
