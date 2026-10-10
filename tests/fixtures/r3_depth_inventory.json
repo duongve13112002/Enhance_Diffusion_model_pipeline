@@ -1849,7 +1849,7 @@
   },
   {
     "file": "reviewed_authorizations.py",
-    "function": "_stored_review_binding",
+    "function": "_stored_review_binding_uncached",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(stored_bytes, parse_constant=lambda _: (_ for _ in ()).throw(ValueError('non-finite review bundle value')), object_pairs_hook=unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
