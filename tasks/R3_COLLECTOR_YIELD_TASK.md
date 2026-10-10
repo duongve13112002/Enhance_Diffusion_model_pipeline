@@ -475,3 +475,7 @@ Requirements: R-114, R-203, R-209, R-234 (decision 228); decision 230 keeps `max
 
 - The reserve is shared with review records written by `review_references.py` (full cap); 10 MB covers both.
 - A quarantine within a few KB of the cap cannot fit even the compact report: the run then refuses after storage (unchanged hazard, much narrower).
+
+### a5 P3 fix (review F-1)
+
+`main()` printed `rejections 0` and empty `rejection_reasons` for a compacted report because it counted the emptied `rejections` list. New `rejection_summary()` returns the report's own `rejection_reasons` when `report_compacted`, else counts the list; `main()` uses it. Test: `test_compact_report_when_the_evidence_exceeds_the_reserve` (extended).

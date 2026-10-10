@@ -151,6 +151,10 @@ def test_compact_report_when_the_evidence_exceeds_the_reserve(tmp_path: Path) ->
     assert saved["report_compacted"] is True and saved["status"] == "incomplete"
     assert saved["rejections"] == [] and sum(saved["rejection_reasons"].values()) == 8
     assert report["total_images"] == 1
+    # The printed totals come from the report's own counts, not the emptied list.
+    assert c.rejection_summary(report) == (8, saved["rejection_reasons"])
+    rows = [{"reason": "b"}, {"reason": "a"}, {"reason": "b"}]
+    assert c.rejection_summary({"rejections": rows}) == (3, {"a": 1, "b": 2})
 
 
 def test_stale_report_is_removed_when_the_run_dies_after_starting(tmp_path: Path) -> None:

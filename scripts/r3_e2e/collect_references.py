@@ -3071,6 +3071,17 @@ def collect(
     return report
 
 
+def rejection_summary(report: dict[str, Any]) -> tuple[int, dict[str, int]]:
+    """Rejection total and per-reason counts; a compacted report keeps its own counts."""
+    if report.get("report_compacted"):
+        counts = dict(report["rejection_reasons"])
+        return sum(counts.values()), counts
+    counts = {}
+    for rejection in report["rejections"]:
+        counts[rejection["reason"]] = counts.get(rejection["reason"], 0) + 1
+    return len(report["rejections"]), dict(sorted(counts.items()))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", required=True)
@@ -3149,9 +3160,7 @@ def main() -> int:
             report_path=args.report_file,
         )
         # The full report, with every rejection's evidence, is on disk; print the totals.
-        reasons: dict[str, int] = {}
-        for rejection in report["rejections"]:
-            reasons[rejection["reason"]] = reasons.get(rejection["reason"], 0) + 1
+        rejection_total, reasons = rejection_summary(report)
         print(
             json.dumps(
                 {
@@ -3159,8 +3168,8 @@ def main() -> int:
                     "status": report["status"],
                     "total_images": report["total_images"],
                     "concepts": report["concepts"],
-                    "rejections": len(report["rejections"]),
-                    "rejection_reasons": dict(sorted(reasons.items())),
+                    "rejections": rejection_total,
+                    "rejection_reasons": reasons,
                     "source_stops": report["source_stops"],
                 },
                 indent=2,
