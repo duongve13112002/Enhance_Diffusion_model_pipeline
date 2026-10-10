@@ -96,7 +96,8 @@ def test_the_store_opens_at_the_profile_paths_with_the_profile_limits(
         limits.retention_seconds,
         limits.max_recovery_jobs,
         limits.interruption_policy,
-    ) == (1234, 77, 11, 9, "fail")
+        limits.max_resumes_per_job,
+    ) == (1234, 77, 11, 9, "fail", 2)
     assert not any(item for item in tmp_path.parent.glob("gen-x*"))
 
 

@@ -79,6 +79,7 @@ def build_store(root: Path, **limits: int | str) -> GenerationJobStore:
         "retention_seconds": 3_600,
         "max_recovery_jobs": 100,
         "interruption_policy": "fail",
+        "max_resumes_per_job": 2,
     }
     values.update(limits)
     root.mkdir(parents=True, exist_ok=True)
@@ -110,6 +111,8 @@ class ScriptedStages:
         self.retrieval_client_factory = retrieval_client_factory
         self.events: list[tuple[str, str, float]] = []
         self.released: list[str] = []
+        # Labelled double: the jobs a restart resumed (the production hook exempts Claude calls).
+        self.resumed: list[str] = []
         self.closed = False
         self.plan_text = PROMPT_TAGS
         self.enhanced_tags: str | None = None
@@ -320,6 +323,10 @@ class ScriptedStages:
             max_identity_extra_calls=acceptance.max_identity_extra_calls,
             deadline_monotonic=context.deadline_monotonic,
         )
+
+    async def resume_job(self, job_id: str) -> None:
+        self.resumed.append(job_id)
+        self.events.append(("resume", job_id, time.monotonic()))
 
     async def release(self, job_id: str) -> None:
         self.released.append(job_id)

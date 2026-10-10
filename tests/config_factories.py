@@ -320,6 +320,7 @@ def generation_store_payload(**overrides: object) -> dict[str, object]:
         "retention_seconds": 604_800,
         "max_recovery_jobs": 1_000,
         "interruption_policy": "fail",
+        "max_resumes_per_job": 2,
     }
     block.update(overrides)
     return block

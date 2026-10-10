@@ -14,9 +14,13 @@ Fail-closed rules (an allowlist, not a denylist):
   terminal state are legal;
 * an artifact is served only after its bytes are re-read and re-hashed against the digest
   committed with its row, and a purged, missing or altered artifact is an error;
-* no automatic resume (PM-2): :meth:`GenerationJobStore.recover_interrupted` turns every
-  job a previous process left running into a terminal non-pass and never re-runs a stage; a
-  job that only waited for a manual selection stays open and the service restores its wait
+* interruption policy (decisions 245, 246): under ``fail``,
+  :meth:`GenerationJobStore.recover_interrupted` turns every job a previous process left
+  running into a terminal non-pass and never re-runs a stage; under ``resume`` it still ends
+  a job in ``correcting`` (``correction_interrupted``), past its deadline or written under
+  another configuration, and leaves the rest open for :meth:`GenerationJobStore.claim_resume`,
+  one compare-and-set claim per restart that counts against ``max_resumes_per_job``; a job
+  that only waited for a manual selection stays open and the service restores its wait
   (decisions 245 and 247);
 * every path stays inside the project (resolved links and junctions included), and
   nothing is written to the OS temporary directory.
@@ -53,6 +57,9 @@ MAX_RECORD_BYTES: Final = 1_048_576
 # Protocol-bound: bound of one stored artifact (a candidate is bounded far below this by the
 # generator client's own ``max_candidate_bytes``).
 MAX_ARTIFACT_BYTES: Final = 268_435_456
+# Safety-bound: upper bound of ``max_resumes_per_job`` (the value is a setting). A crash loop spends
+# at most (1 + bound) x the per-job Claude cap before the job ends (PM ruling, decision 246 b).
+MAX_RESUMES_BOUND: Final = 10
 # Protocol-bound: the stored timestamp format (fixed width, so text order is time order).
 _TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%S.%fZ"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -109,14 +116,37 @@ TERMINAL_STATES: Final[frozenset[GenerationJobState]] = frozenset(
     }
 )
 _ORDER: Final = {state: index for index, state in enumerate(NON_TERMINAL_ORDER)}
-# Protocol-bound: the interruption policies of decision 245; only ``fail`` is implemented.
+# Protocol-bound: the interruption policies of decision 245.
 INTERRUPTION_POLICIES: Final = frozenset({"fail", "resume"})
-IMPLEMENTED_INTERRUPTION_POLICIES: Final = frozenset({"fail"})
-ARTIFACT_KINDS: Final = frozenset(
-    {"candidate", "reference", "bundle", "service_bundle", "verdicts"}
+# Safety-bound allowlist (decision 253): the only stages a restart may continue. ``correcting``
+# is never in it (a correction is never continued) and ``awaiting_selection`` holds no work.
+RESUMABLE_STATES: Final[frozenset[GenerationJobState]] = frozenset(
+    {
+        GenerationJobState.ACCEPTED,
+        GenerationJobState.PLANNING,
+        GenerationJobState.RETRIEVING,
+        GenerationJobState.ENHANCING,
+        GenerationJobState.GENERATING,
+        GenerationJobState.VERIFYING,
+    }
 )
-# Kinds that hold image bytes and are purged by retention; the evidence documents stay.
-PURGED_KINDS: Final = frozenset({"candidate", "reference"})
+# ``request``, ``plan`` and ``prompt`` are the JSON inputs a resume re-reads; they hold prompt
+# text, so retention purges them with the image bytes.
+ARTIFACT_KINDS: Final = frozenset(
+    {
+        "candidate",
+        "reference",
+        "bundle",
+        "service_bundle",
+        "verdicts",
+        "request",
+        "plan",
+        "prompt",
+    }
+)
+# Kinds that hold image bytes or prompt text and are purged by retention; the evidence
+# documents stay.
+PURGED_KINDS: Final = frozenset({"candidate", "reference", "request", "plan", "prompt"})
 _MEDIA_TYPES: Final = frozenset(
     {"image/png", "image/jpeg", "image/webp", "application/json", "application/octet-stream"}
 )
@@ -147,6 +177,9 @@ class GenerationStoreLimits:
     retention_seconds: int
     max_recovery_jobs: int
     interruption_policy: str
+    # How many restarts one job may be resumed by (decision 246 d); the next one ends it
+    # ``failed`` with ``max_resumes_exceeded``. 0 is valid: every interruption then fails.
+    max_resumes_per_job: int
 
     def __post_init__(self) -> None:
         if (
@@ -159,10 +192,19 @@ class GenerationStoreLimits:
             or type(self.max_recovery_jobs) is not int
             or self.max_recovery_jobs <= 0
             or self.interruption_policy not in INTERRUPTION_POLICIES
+            or type(self.max_resumes_per_job) is not int
+            or not 0 <= self.max_resumes_per_job <= MAX_RESUMES_BOUND
         ):
             raise ValueError("generation store limits are invalid")
-        if self.interruption_policy not in IMPLEMENTED_INTERRUPTION_POLICIES:
-            raise GenerationJobStoreError("resume_unsupported_until_gen_resume")
+
+
+@dataclass(frozen=True, slots=True)
+class ResumeClaim:
+    """The outcome of :meth:`GenerationJobStore.claim_resume`: the claimed job (its record now
+    counts this resume), or the terminal state the claim itself had to write."""
+
+    job: GenerationJob
+    terminal: tuple[GenerationJobState, str] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +241,13 @@ class GenerationArtifact:
     relative_path: str
     purge_at: datetime | None
     purged_at: datetime | None
+
+
+def _resume_count(record: Mapping[str, Any]) -> int:
+    """The resumes a record already counts; a malformed value counts as exhausted."""
+
+    value = record.get("resumes", 0)
+    return value if type(value) is int and value >= 0 else MAX_RESUMES_BOUND + 1
 
 
 def new_job_id() -> str:
@@ -635,18 +684,18 @@ class GenerationJobStore:
     ) -> tuple[tuple[str, GenerationJobState, str], ...]:
         """Apply ``interruption_policy`` to every job a previous process left running.
 
-        Policy ``fail`` (decision 245, the only implemented one): no stage is re-run and
-        nothing is resumed. A job past its deadline is ``timed_out``, one written under
-        another configuration is ``failed`` with ``config_changed`` and the rest are
-        ``failed`` with ``interrupted``. A job in ``awaiting_selection`` has no running
-        work, so it is left open: the service restores its wait (see
-        :meth:`waiting_selection_jobs`). Bounded pages; the backlog is never refused as a
-        whole, and one unwritable record never stops the others.
+        Policy ``fail`` (decision 245): no stage is re-run and nothing is resumed. A job in
+        ``correcting`` is ``failed`` with ``correction_interrupted`` (decision 253, under
+        either policy), one past its deadline is ``timed_out``, one written under another
+        configuration is ``failed`` with ``config_changed`` and the rest are ``failed`` with
+        ``interrupted``. Policy ``resume`` ends the same first three and leaves the rest
+        open: :meth:`resumable_jobs` lists them and :meth:`claim_resume` takes one. A job in
+        ``awaiting_selection`` has no running work, so it is left open: the service restores
+        its wait (see :meth:`waiting_selection_jobs`). Bounded pages; the backlog is never
+        refused as a whole, and one unwritable record never stops the others.
         """
 
         _digest(config_sha256, "config_sha256")
-        if self._limits.interruption_policy not in IMPLEMENTED_INTERRUPTION_POLICIES:
-            raise GenerationJobStoreError("resume_unsupported_until_gen_resume")
         terminal = ",".join(f"'{state.value}'" for state in sorted(TERMINAL_STATES))
         waiting = f"'{GenerationJobState.AWAITING_SELECTION.value}'"
         recovered: list[tuple[str, GenerationJobState, str]] = []
@@ -668,7 +717,9 @@ class GenerationJobStore:
                     # Left open and reported by the next start; the rest still recover.
                     skipped.add(job_id)
                     continue
-                if outcome is not None:
+                if outcome is None:
+                    skipped.add(job_id)  # left open for a resume claim: not listed again here
+                else:
                     recovered.append(outcome)
 
     def _recover_one(
@@ -682,10 +733,10 @@ class GenerationJobStore:
                         return None
                     update: dict[str, Any] = {"recovered": True}
                     if job.state is GenerationJobState.CORRECTING:
-                        # The interrupt policy is ``fail`` (decisions 245, 246): the job ends
-                        # ``failed``, never ``needs_review`` (the product is automatic). The
-                        # selected candidate, its generation verdict and the digests stay in
-                        # the record and are returned; no stage is re-run (resume: GEN-RESUME).
+                        # Under either policy (decisions 245, 246, 253) the job ends ``failed``,
+                        # never ``needs_review`` (the product is automatic). The selected
+                        # candidate, its generation verdict and the digests stay in the record
+                        # and are returned; a correction is never continued.
                         state, reason = GenerationJobState.FAILED, "correction_interrupted"
                         previous = job.record.get("correction")
                         update["correction"] = {
@@ -699,6 +750,8 @@ class GenerationJobStore:
                         state, reason = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
                         state, reason = GenerationJobState.FAILED, "config_changed"
+                    elif self._limits.interruption_policy == "resume":
+                        return None
                     else:
                         state, reason = GenerationJobState.FAILED, "interrupted"
                     update["failure"] = reason
@@ -729,15 +782,113 @@ class GenerationJobStore:
             ).fetchall()
             return tuple(self._load(connection, str(row[0])) for row in rows)
 
+    def resumable_jobs(self, *, exclude: frozenset[str] = frozenset()) -> tuple[GenerationJob, ...]:
+        """Open jobs in a :data:`RESUMABLE_STATES` stage, oldest first, at most
+        ``max_recovery_jobs`` of them, skipping ``exclude`` (the caller's tried ids)."""
+
+        states = ",".join(f"'{state.value}'" for state in sorted(RESUMABLE_STATES))
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"SELECT job_id FROM generation_jobs WHERE state IN ({states}) "
+                "ORDER BY created_at LIMIT ?",
+                (self._limits.max_recovery_jobs + len(exclude),),
+            ).fetchall()
+            ids = [str(row[0]) for row in rows if str(row[0]) not in exclude]
+            return tuple(
+                self._load(connection, item) for item in ids[: self._limits.max_recovery_jobs]
+            )
+
+    def claim_resume(
+        self, job_id: str, *, expected_version: int, now: datetime, config_sha256: str
+    ) -> ResumeClaim:
+        """Take one open job for a resume by a single compare-and-set (decision 246).
+
+        ``expected_version`` is the version the caller listed, so of two concurrent restarts
+        exactly one wins and the other gets ``job_version_stale``. The claim itself ends the
+        job when the resume must not run: a requested cancel is ``cancelled``, a passed
+        deadline ``timed_out``, another configuration ``failed`` / ``config_changed`` and an
+        exhausted ``max_resumes_per_job`` ``failed`` / ``max_resumes_exceeded``. Otherwise
+        the record counts the resume (``resumes``, the fence of every later write of the run).
+        """
+
+        _digest(config_sha256, "config_sha256")
+        for replace in (False, True):
+            try:
+                with self._write() as connection:
+                    job = self._load(connection, job_id)
+                    if job.terminal:
+                        raise GenerationJobConflictError("job_already_terminal")
+                    if job.version != expected_version:
+                        raise GenerationJobConflictError("job_version_stale")
+                    if job.state not in RESUMABLE_STATES:
+                        raise GenerationJobConflictError("job_not_resumable")
+                    resumes = _resume_count(job.record)
+                    refusal: tuple[GenerationJobState, str] | None
+                    if job.cancel_requested:
+                        refusal = GenerationJobState.CANCELLED, "cancelled_by_caller"
+                    elif job.deadline_at <= now:
+                        refusal = GenerationJobState.TIMED_OUT, "deadline_exceeded"
+                    elif job.config_sha256 != config_sha256:
+                        refusal = GenerationJobState.FAILED, "config_changed"
+                    elif resumes >= self._limits.max_resumes_per_job:
+                        refusal = GenerationJobState.FAILED, "max_resumes_exceeded"
+                    else:
+                        refusal = None
+                    if refusal is not None:
+                        state, reason = refusal
+                        updated = self._update(
+                            connection,
+                            job,
+                            state,
+                            reason,
+                            {"failure": reason, "recovered": True},
+                            terminal_at=now,
+                            replace_record=replace,
+                        )
+                        self._schedule_purge(connection, job_id, now, only_open=False)
+                        return ResumeClaim(updated, refusal)
+                    claimed = self._update(
+                        connection,
+                        job,
+                        job.state,
+                        None,
+                        {"resumes": resumes + 1, "resumed_from": job.state.value},
+                        terminal_at=None,
+                    )
+                    return ResumeClaim(claimed, None)
+            except GenerationJobStoreError as error:
+                if error.code != "record_too_large" or replace:
+                    raise
+        raise GenerationJobStoreError("record_too_large")
+
+    def merge_record(
+        self, job_id: str, *, expected_resumes: int, record_update: Mapping[str, Any]
+    ) -> GenerationJob:
+        """Merge evidence into an open job's record without a state change (durable progress).
+
+        ``expected_resumes`` fences the writer: a run that a later resume superseded is
+        refused with ``job_superseded`` and can never overwrite the resumed run's record.
+        """
+
+        with self._write() as connection:
+            job = self._load(connection, job_id)
+            if job.terminal:
+                raise GenerationJobConflictError("job_already_terminal")
+            if _resume_count(job.record) != expected_resumes:
+                raise GenerationJobConflictError("job_superseded")
+            return self._update(connection, job, job.state, None, record_update, terminal_at=None)
+
     def _schedule_purge(
         self, connection: SqliteConnection, job_id: str, now: datetime, *, only_open: bool
     ) -> None:
-        """Set the purge time of a terminal job's image bytes to ``now + retention``."""
+        """Set the purge time of a terminal job's image bytes and prompt text to
+        ``now + retention``."""
 
         stamp = _stamp(now + timedelta(seconds=self._limits.retention_seconds))
+        kinds = ", ".join(f"'{kind}'" for kind in sorted(PURGED_KINDS))
         connection.execute(
             "UPDATE generation_artifacts SET purge_at = ? WHERE job_id = ? AND "
-            "purged_at IS NULL AND kind IN ('candidate', 'reference')"
+            f"purged_at IS NULL AND kind IN ({kinds})"
             + (" AND (purge_at IS NULL OR purge_at > ?)" if only_open else ""),
             (stamp, job_id, stamp) if only_open else (stamp, job_id),
         )
@@ -1073,8 +1224,10 @@ __all__ = [
     "ARTIFACT_KINDS",
     "MAX_ARTIFACT_BYTES",
     "MAX_RECORD_BYTES",
+    "MAX_RESUMES_BOUND",
     "NON_TERMINAL_ORDER",
     "PURGED_KINDS",
+    "RESUMABLE_STATES",
     "SCHEMA_VERSION",
     "TERMINAL_STATES",
     "GenerationArtifact",
@@ -1085,6 +1238,7 @@ __all__ = [
     "GenerationJobStore",
     "GenerationJobStoreError",
     "GenerationStoreLimits",
+    "ResumeClaim",
     "legal_transition",
     "new_job_id",
     "read_verified_bundle",

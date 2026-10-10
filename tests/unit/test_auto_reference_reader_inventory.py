@@ -133,6 +133,7 @@ PRODUCER_EXPECTED = Counter(
         # Name collision, not a reader: the generation pipeline's own ``_resolve``
         # method (submission -> ResolvedSubmission) shares the producer's name.
         ("generation_pipeline.py", "submit", "_resolve"): 1,
+        ("generation_pipeline.py", "_restore_submission", "_resolve"): 1,
     }
 )
 RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}

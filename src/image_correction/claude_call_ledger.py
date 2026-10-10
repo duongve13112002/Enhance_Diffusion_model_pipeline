@@ -130,6 +130,10 @@ class ClaudeCallLedger:
                 if row is None or row[0] != self._budget_hash():
                     raise ClaudeLedgerError()
             self._migrate(connection)
+            # Additive, idempotent, no schema-version change: call ids of in-flight calls a
+            # resumed generation job is not charged for (decision 246 (b)).
+            connection.execute("""CREATE TABLE IF NOT EXISTS claude_escalation_resumed (
+                call_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, exempted_at REAL NOT NULL)""")
         self._file_identity = self._identity(self._path)
 
     @staticmethod
@@ -327,9 +331,12 @@ class ClaudeCallLedger:
             self._check_rows(connection)
             spend = ",".join("?" for _ in _SPEND_STATES)
             held = ",".join("?" for _ in _ERROR_HELD_STATES)
+            # A call a crash left in flight and a resumed job then exempted is not charged to
+            # the per-job cap; the rolling-day count below still holds it (decision 246 (b)).
             job_spent = connection.execute(
                 "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
-                f"AND job_id=? AND state IN ({spend})",
+                f"AND job_id=? AND state IN ({spend}) "
+                "AND call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
                 (job_id, *_SPEND_STATES),
             ).fetchone()[0]
             # A row stamped in the future (clock stepped back) stays inside the window.
@@ -469,20 +476,48 @@ class ClaudeCallLedger:
         since = self._now() - CLAUDE_ESCALATION_DAY_SECONDS
         with self._transaction() as connection:
             rows = connection.execute(
-                "SELECT state, job_id, reserved_at FROM claude_call_reservations "
-                "WHERE purpose='escalation'"
+                "SELECT state, job_id, reserved_at, call_id IN "
+                "(SELECT call_id FROM claude_escalation_resumed) "
+                "FROM claude_call_reservations WHERE purpose='escalation'"
             ).fetchall()
-        recent = [state for state, _, at in rows if at is None or at > since]
+        recent = [state for state, _, at, _ in rows if at is None or at > since]
         return {
             "successful_24h": sum(state == "succeeded" for state in recent),
             "consumed_or_held_24h": sum(state in _SPEND_STATES for state in recent),
             "api_errors_24h": sum(state == "api_error" for state in recent),
             "no_response_24h": sum(state == "no_response" for state in recent),
-            "in_flight": sum(state in {"reserved", "dispatch_started"} for state, _, _ in rows),
+            "in_flight": sum(state in {"reserved", "dispatch_started"} for state, _, _, _ in rows),
             "job_consumed_or_held": sum(
-                state in _SPEND_STATES and owner == job_id for state, owner, _ in rows
+                state in _SPEND_STATES and owner == job_id and not exempt
+                for state, owner, _, exempt in rows
             ),
         }
+
+    def exempt_interrupted_escalation_calls(self, job_id: str) -> int:
+        """Exempt the calls a crash left in flight for ``job_id`` from its per-job cap.
+
+        Only ``reserved`` and ``dispatch_started`` escalation rows are exempt: their process
+        is gone, so they will never settle. The exemption is per call id and idempotent. The
+        rolling-day count, the API-error hold and the row state are untouched, so the day cap
+        still counts them (decision 246 (b)). Returns the number newly exempted.
+        """
+
+        if not isinstance(job_id, str) or not _IDENTIFIER.fullmatch(job_id):
+            raise ClaudeLedgerError()
+        now = self._now()
+        with self._transaction() as connection:
+            rows = connection.execute(
+                "SELECT call_id FROM claude_call_reservations WHERE purpose='escalation' "
+                "AND job_id=? AND state IN ('reserved','dispatch_started') "
+                "AND call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
+                (job_id,),
+            ).fetchall()
+            for (call_id,) in rows:
+                connection.execute(
+                    "INSERT OR IGNORE INTO claude_escalation_resumed VALUES (?, ?, ?)",
+                    (call_id, job_id, now),
+                )
+            return len(rows)
 
     def route_escalation_job(self, job_id: str, window: ClaudeEscalationWindow) -> bool:
         """Return whether trigger (b) routes this job to Claude; persists the decision.
@@ -586,6 +621,9 @@ class ClaudeCallLedger:
         return await run_non_abandonable_thread(
             self.reserve_escalation, call_id, request_sha256, role, job_id, budget
         )
+
+    async def aexempt_interrupted_escalation_calls(self, job_id: str) -> int:
+        return await run_non_abandonable_thread(self.exempt_interrupted_escalation_calls, job_id)
 
     async def aroute_escalation_job(self, job_id: str, window: ClaudeEscalationWindow) -> bool:
         return await run_non_abandonable_thread(self.route_escalation_job, job_id, window)
