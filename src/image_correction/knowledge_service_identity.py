@@ -1,11 +1,12 @@
-"""Scoped service principal of the knowledge listener (R3-A2).
+"""Scoped service principals of the knowledge listener (R3-A2, GEN-RETRIEVAL).
 
-The knowledge listener serves two principals:
+The knowledge listener serves the curator and up to two scoped principals:
 
 * the curator, through the existing trusted-gateway key or the development loopback
   identity (unchanged);
-* the correction service principal ``correction_retrieval``, authenticated by its own
-  inbound key and authorized only for the automatic reference-bundle routes.
+* the service principals ``correction_retrieval`` and ``generation_retrieval``, each
+  authenticated by its own inbound key (one middleware layer per principal) and
+  authorized only for the automatic reference-bundle routes.
 
 This middleware runs before the curator key check. A request whose single
 ``Authorization`` header equals the service key reaches the application only when its

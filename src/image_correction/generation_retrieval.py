@@ -31,13 +31,16 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
 
-from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_client import (
     AutoReferenceClientError,
     AutoReferenceKnowledgeClient,
     RetrievedBundle,
 )
-from image_correction.auto_reference_keywords import KeywordCandidate, extract_reference_keywords
+from image_correction.auto_reference_keywords import (
+    KeywordCandidate,
+    KeywordExtraction,
+    extract_reference_keywords,
+)
 from image_correction.config import GenerationRetrievalSettings, RequirementPlannerSettings
 from image_correction.generation_planning import (
     GenerationPlanningError,
@@ -45,6 +48,7 @@ from image_correction.generation_planning import (
     plan_generation_prompt,
 )
 from image_correction.generation_references import (
+    LEDGER_UNTRUSTED,
     EnhancedKeywordsSource,
     GenerationBundleMaterial,
     GenerationExcludedRecord,
@@ -134,6 +138,8 @@ class GenerationKeywordSet:
     @property
     def cap_reasons(self) -> tuple[str, ...]:
         reasons: set[str] = set()
+        if self.failure == LEDGER_UNTRUSTED:
+            reasons.add(LEDGER_UNTRUSTED)
         if self.failure == "negation_scope_unproven" or any(
             item.source == "original" and item.reason == "negation_scope_unproven"
             for item in self.excluded
@@ -251,7 +257,8 @@ def build_generation_keyword_set(
 
     ``settings.keyword_source`` decides whether ``enhanced`` may be used; passing a plan
     when the source is ``original`` is a caller error, never silently ignored. At most
-    ``settings.max_keywords`` keywords are requested, original ones first.
+    ``settings.max_keywords`` keywords are requested, original ones first. A ledger that
+    is not COMPLETE and TRUSTED yields no keyword and the cap reason ``ledger_untrusted``.
     """
 
     if ledger.original_prompt_sha256 != original.sha256:
@@ -268,6 +275,19 @@ def build_generation_keyword_set(
         )
     ):
         raise GenerationReferenceError("enhanced ledger is not bound to the caller prompt")
+    if not is_trusted_generation_ledger(ledger):
+        # N078 section 5: an incomplete or review-needing ledger retrieves nothing and caps.
+        return GenerationKeywordSet(
+            keywords=(),
+            excluded=(),
+            failure=LEDGER_UNTRUSTED,
+            ledger_sha256=ledger.sha256,
+            keyword_source=settings.keyword_source,
+            enhanced_keywords_source="none",
+            enhanced_planner_calls=0 if enhanced is None else enhanced.calls,
+            original_prompt_sha256=original.sha256,
+            enhanced_prompt_sha256=None,
+        )
     k = settings.max_keywords
     base = extract_reference_keywords(
         ledger, None, original=original, planner_settings=planner_settings, max_keywords=k
@@ -293,71 +313,35 @@ def build_generation_keyword_set(
         plan = enhanced if enhanced is not None else EnhancedKeywordPlan("none", 0)
         calls = plan.calls
         used_source = plan.source
-        negated = _negated_entity_texts(ledger, original, planner_settings)
+        negated = _negated_texts(ledger, original, planner_settings)
         if negated is None:
             # The negative scope was proven by the extraction above; losing it here is
             # fail-closed: no keyword of the caller prompt is admitted.
             used_source = "caller_enhanced_untrusted"
         elif plan.ledger is not None and plan.envelope is not None:
             enhanced_sha = plan.envelope.sha256
-            extra = extract_reference_keywords(
-                plan.ledger,
-                None,
-                original=plan.envelope,
-                planner_settings=planner_settings,
-                max_keywords=k,
-            )
-            if extra.failure is not None:
-                # The caller prompt's own negative scope cannot be proven: admit nothing.
-                used_source = "caller_enhanced_untrusted"
-            taken = {item.query for item in keywords}
-            used = sum(item.status == "request" for item in keywords)
-            for item in extra.excluded:
-                excluded.append(
-                    GenerationExcludedRecord(
-                        source="caller_enhanced",
-                        ledger_requirement_id=item.requirement_id,
-                        reason=item.reason,
-                    )
-                )
-            for candidate in extra.candidates:
-                if _overlaps_negated(candidate.query, negated):
-                    # ATK-RET-NEG-01: an object the ORIGINAL prompt negates never returns
-                    # through the caller's prompt.
-                    excluded.append(
-                        GenerationExcludedRecord(
-                            source="caller_enhanced",
-                            ledger_requirement_id=candidate.requirement_id,
-                            reason=NEGATED_IN_ORIGINAL,
-                        )
-                    )
-                    continue
-                if candidate.query in taken:
-                    excluded.append(
-                        GenerationExcludedRecord(
-                            source="caller_enhanced",
-                            ledger_requirement_id=candidate.requirement_id,
-                            reason="duplicate_of_original",
-                        )
-                    )
-                    continue
-                taken.add(candidate.query)
-                keyword = _candidate_keyword(
-                    candidate,
+            # A hand-built plan is checked like a planned one (F4 sibling): an untrusted
+            # caller ledger yields no extra, as does an unproven caller negative scope.
+            extra = (
+                extract_reference_keywords(
                     plan.ledger,
-                    keyword_id=f"G{len(keywords) + 1}",
-                    source="caller_enhanced",
+                    None,
+                    original=plan.envelope,
+                    planner_settings=planner_settings,
+                    max_keywords=k,
                 )
-                if keyword.status == "request":
-                    if used >= k:
-                        keyword = _with_status(keyword, "keyword_limit_exceeded")
-                    else:
-                        used += 1
-                keywords.append(keyword)
-            if any(
-                item.source == "caller_enhanced" and item.status == "request" for item in keywords
-            ):
-                ledger_sha = combined_ledger_sha256(ledger.sha256, plan.ledger.sha256)
+                if is_trusted_generation_ledger(plan.ledger)
+                else None
+            )
+            if extra is None or extra.failure is not None:
+                used_source = "caller_enhanced_untrusted"
+            else:
+                _admit_caller_keywords(plan.ledger, extra, negated, keywords, excluded, k)
+                if any(
+                    item.source == "caller_enhanced" and item.status == "request"
+                    for item in keywords
+                ):
+                    ledger_sha = combined_ledger_sha256(ledger.sha256, plan.ledger.sha256)
     ids = [item.requirement_id for item in keywords]
     if len(set(ids)) != len(ids):
         raise GenerationReferenceError("keyword requirement ids collide")
@@ -374,14 +358,73 @@ def build_generation_keyword_set(
     )
 
 
-def _negated_entity_texts(
+def _admit_caller_keywords(
+    plan_ledger: RequirementLedger,
+    extra: KeywordExtraction,
+    negated: tuple[frozenset[str], tuple[str, ...]],
+    keywords: list[GenerationKeyword],
+    excluded: list[GenerationExcludedRecord],
+    k: int,
+) -> None:
+    """Append the caller prompt's keywords after the original ones (in place)."""
+
+    taken = {item.query for item in keywords}
+    used = sum(item.status == "request" for item in keywords)
+    for item in extra.excluded:
+        excluded.append(
+            GenerationExcludedRecord(
+                source="caller_enhanced",
+                ledger_requirement_id=item.requirement_id,
+                reason=item.reason,
+            )
+        )
+    for candidate in extra.candidates:
+        if _overlaps_negated(candidate.query, negated):
+            # ATK-RET-NEG-01: an object the ORIGINAL prompt negates never returns
+            # through the caller's prompt.
+            excluded.append(
+                GenerationExcludedRecord(
+                    source="caller_enhanced",
+                    ledger_requirement_id=candidate.requirement_id,
+                    reason=NEGATED_IN_ORIGINAL,
+                )
+            )
+            continue
+        if candidate.query in taken:
+            excluded.append(
+                GenerationExcludedRecord(
+                    source="caller_enhanced",
+                    ledger_requirement_id=candidate.requirement_id,
+                    reason="duplicate_of_original",
+                )
+            )
+            continue
+        taken.add(candidate.query)
+        keyword = _candidate_keyword(
+            candidate,
+            plan_ledger,
+            keyword_id=f"G{len(keywords) + 1}",
+            source="caller_enhanced",
+        )
+        if keyword.status == "request":
+            if used >= k:
+                keyword = _with_status(keyword, "keyword_limit_exceeded")
+            else:
+                used += 1
+        keywords.append(keyword)
+
+
+def _negated_texts(
     ledger: RequirementLedger,
     original: PromptEnvelope,
     planner_settings: RequirementPlannerSettings,
 ) -> tuple[frozenset[str], tuple[str, ...]] | None:
-    """Folded words and folded texts of the ORIGINAL ledger's negated ENTITY requirements.
+    """Folded words and folded texts of every requirement in the ORIGINAL negative scope.
 
-    ``None`` when the negative scope cannot be proven (the caller admits no extra then).
+    The scope holds NEGATIVE requirements, the ones they depend on and every requirement
+    sharing their segment; all kinds count, so a bare ``negative:dog`` is as binding as an
+    entity the prompt denies (over-excluding an optional extra is allowed). ``None`` when
+    the negative scope cannot be proven (the caller admits no extra then).
     """
 
     try:
@@ -389,10 +432,7 @@ def _negated_entity_texts(
     except ReviewedLedgerError:
         return None
     texts = tuple(
-        folded
-        for item in ledger.requirements
-        if item.kind is RequirementKind.ENTITY and item.id in scope
-        if (folded := _fold(item.text))
+        folded for item in ledger.requirements if item.id in scope if (folded := _fold(item.text))
     )
     words = frozenset(word for text in texts for word in _words(text))
     return words, texts
@@ -643,6 +683,7 @@ __all__ = [
     "CLIENT_PRINCIPAL_INVALID",
     "CLIENT_SETUP_FAILED",
     "ENHANCED_REQUIREMENT_PREFIX",
+    "LEDGER_UNTRUSTED",
     "NEGATED_IN_ORIGINAL",
     "RETRIEVAL_FAILED",
     "EnhancedKeywordPlan",

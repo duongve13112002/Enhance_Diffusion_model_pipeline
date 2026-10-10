@@ -186,3 +186,89 @@ Computed with `.tmp/scopes.py` against the declared manifests used by `tests/uni
 - **What was already done:** everything in the Completion report above: principals map and one identity layer per principal, generation settings and client block, allocator, keyword set, bundle, retrieval, roster, 15 profile migrations, 8 digest pins, 179 new tests, 12 mutants, lint and mypy clean.
 - **What the next agent must do:** (1) review with the pre-mortem table as the checklist; (2) PM decisions: cloud references as a recorded cap reason, budget range 0..2, h200 budget 0, no `cloud_send_allowed` flag; (3) PM patches ignored `configs/evaluation/*.local.yaml` from `service_principal` to `principals`; (4) PM decides requalification for the five hash scopes; (5) plan a reviewed task to widen the keyword vocabulary, or generation retrieval will mostly return capped text-only jobs; (6) docs, `implementation-notes.md` and `tasks/LESSONS_LEARNED.md` once at acceptance.
 - **What must not be repeated:** do not run two pytest jobs with the same `--basetemp` (they delete each other's files); do not rerun the heavy auto-reference suites for this delta; do not edit `allocate_references`; do not widen the shared vocabulary here; the three base failures and the load-sensitive authority test are not caused by this change.
+
+## Attempt 2 (fixes for the a1 reviews)
+
+Brief: `.tmp/codex-prompts/r3-gen-retrieval-a2-sonnet.md`. Inputs: `tasks/R3_GEN_RETRIEVAL_A1_REVIEW_CLAUDE.md` (F1-F6) and `..._GEMINI.md` (F-01, F-02). Developer: Claude Code, Sonnet 5.5, effort high. Nothing committed (the PM commits). No documentation, notes or PM-owned files edited.
+
+### Fixes (each as a class, with the sibling sweep)
+
+| Finding | Class | Fix | Sibling sweep |
+| --- | --- | --- | --- |
+| F1 (P2) negation leak | Negation: the overlap test read one requirement kind | `generation_retrieval._negated_texts` takes the text of every requirement in the reviewed negative scope, of every kind (was ENTITY only) | bare `negative:x` and NEGATIVE with a dependency (now caught); `entity:no x` and zero-count ENTITY (still caught); other kinds that share a tainted segment (now over-excluded, allowed for optional extras); the caller prompt's own negative scope stays on the shared extractor (`extra.failure`) |
+| F2 (P2) key ownership per listener | Identity and binding: credential role keyed by listener | `RuntimeSettings._knowledge_client_role` returns `("outbound", *listener, principal_id)` for a client of a separate service and the inbound principal role for its own listener; both clients use it (`config.py`, `validate_outbound_service_key_files`) | embedding, retrieval, VLM, SAM, editor bindings are unchanged; a combined profile keeps its own-listener role; case variants of the key path are normalized by the existing check |
+| F3 (P2) bundle bindings | Evidence binding: per-field checks only | `GenerationReferenceBundleBody._validate_bindings`: reference requirement ids equal its keywords'; allocation requirement equals its keyword's; `retrieval_failure` needs `text_only` and `retrieval_unavailable`; each reference keyword has a `sent` allocation for that asset and blob; every `sent` allocation has a reference; a reference keyword resolved `matched`; no keyword twice in a reference | the last three are siblings the review did not list |
+| F4 (P2) untrusted original ledger | Fail-closed boundary: trust checked for the optional ledger only | `build_generation_keyword_set` returns no keyword, failure and cap reason `ledger_untrusted` (new protocol-bound name in `CAP_REASONS`) when `is_trusted_generation_ledger` is false; retrieval then makes no service call and freezes a text-only, capped bundle | a hand-built `EnhancedKeywordPlan` with an untrusted caller ledger now admits no extra (`caller_enhanced_untrusted`); the planner path already checked trust |
+| Gemini F-01 (P3) | Structure | an extractor failure of the caller prompt skips the admission helper (`_admit_caller_keywords` is a separate function) | behaviour is identical (candidates were empty); tested |
+| Opus F6 (P3) | Stale wording | docstrings of `knowledge_service_identity.py` and `knowledge_auto_bundles.py`; off-golden note; config test renamed `test_every_tracked_knowledge_profile_declares_correction_and_stays_keyless_while_off` | notes and docs (N067 `service_principal`) left for the PM |
+| Gemini F-02 (P3) | Heuristic boundary | not fixed: recorded as a residual (lexical overlap does not catch synonyms such as oven for microwave) | none |
+| Opus F5 (P3) evidence | Scope list | recomputed below | every `implementation_*` definition swept |
+
+### Hash scopes: full before/after list
+
+Method: `git archive` of `432b11b` (base), `2fd87ee` (a1) and the a2 worktree into scratch; one script imported each digest function from each tree and printed it. Swept definitions: `editor_smoke`, `flux2_smoke`, `editor_concurrency_smoke`, `flux2_service_concurrency_smoke`, `gemini_reference_smoke`, `embedding_live_smoke`, `gemini_smoke`, `images_edit_served_evidence` (micro-batch and capacity-one files), `images_edit_qualification`, `images_edit_capacity_one_qualification` (same file tuple as capacity-one), `image_generation`, `flux2_private_http`, `qwen21_qualification` (base, service, HTTP), `reviewed_placement`, and `wp8_evaluation.implementation_closure` (whole package).
+
+| Scope | Base `432b11b` | a1 `2fd87ee` | a2 (this tree) | Status vs base |
+| --- | --- | --- | --- | --- |
+| capacity-one | 985d44af7c32 | 2b6099b41b1d | 1d844a04aa07 | STALE |
+| embedding-live-smoke | 38054611d9b1 | 9819235e1b08 | 927c4b7e31ee | STALE |
+| flux-http | 60b5f97bfa0a | 477b9fe6587a | 5d0a3837ed61 | STALE |
+| gemini-reference | 50c9750502d2 | 1c812ac48482 | 3a54cd06be18 | STALE |
+| gemini-smoke | fb5f334c90a3 | faf6b1e75193 | 02842754644d | STALE |
+| image-generation | 8ea35896cb07 | 3ad672c7f5de | 4cbb65c10c38 | STALE |
+| images-edit-qualification = served micro-batch | d3e1ad22e43f | 65f46753dd77 | 89a116032257 | STALE |
+| placement (whole package) | 3691ea296991 | 26cdafbec2f1 | f43ed1576b6d | STALE |
+| qwen21-http | ef6473e10556 | 65abeb4a2445 | d6c960e56f8d | STALE |
+| wp8 closure (whole package) | b08924051ec1 | 53d770044a0e | 16186cc35f73 | STALE |
+| editor-smoke, editor-concurrency-service, flux2-smoke, flux2-concurrency-service, qwen21-base, qwen21-service | unchanged | unchanged | unchanged | unchanged |
+
+So the stale list is ten digests (eight file-list scopes plus placement and wp8 as whole-package closures; the a1 list of five scopes plus placement missed embedding-live-smoke, gemini-smoke, image-generation and wp8). Every stale digest also changed between a1 and a2, so no a1 digest of these scopes stays valid. New modules are not exempt for the whole-package closures (placement, wp8). Requalification is a PM decision; no live evidence was regenerated.
+
+### Configuration impact and audit (a2)
+
+No new setting. Changed behaviour only:
+
+| Operational value or behavior | Configuration path | Validation | Example or profile | Override or failure test | Literal class |
+| --- | --- | --- | --- | --- | --- |
+| Credential role of the correction and generation knowledge clients | `correction.references.knowledge.api_key_file`, `generation_pipeline.retrieval.knowledge.api_key_file` | role includes the principal; a shared file is refused for any listener | tracked profiles keep both clients off (`null`) | `test_two_clients_of_one_separate_service_cannot_share_a_key_file_either_way` (4 cases), `test_the_shared_client_key_check_survives_a_case_variant`, `test_a_client_key_stays_distinct_from_another_service_binding_on_the_same_listener`, `test_the_generation_client_cannot_send_the_correction_principal_key`; key VALUE equality is checked at service start by `test_composition_refuses_a_generation_key_equal_to_another_principal` (values are read only by project Python at run time) | configurable |
+| Cap reason and failure `ledger_untrusted` | none (derived from the ledger status) | member of `CAP_REASONS`; bundle refuses unknown reasons | not a setting | `test_an_untrusted_original_ledger_retrieves_nothing_and_is_capped` (6 cases), `test_every_cap_reason_is_an_allowlisted_protocol_name` | protocol-bound |
+| Bundle cross-field rules | none (stored-bundle validation) | `_validate_bindings` | not a setting | `test_a_tampered_stored_bundle_is_refused_on_stamping_and_on_reload` (10 cases), `test_a_consistent_references_body_is_accepted_and_failure_with_its_cap_too` | protocol-bound |
+| Negative-scope overlap | none (heuristic, `_MIN_PLURAL_WORD`, `_ARTICLES` unchanged) | all kinds in scope | not a setting | `test_a_negative_kind_requirement_blocks_the_same_object_from_the_caller_prompt` (12 cases), `test_no_requirement_kind_of_a_denial_lets_the_object_return_through_the_caller_prompt` (Hypothesis) | safety-bound |
+
+Pins that change: none. No profile, example or configuration digest changed (the off-golden pins pass unmodified); the only profile-visible effect is that an invalid profile (two clients sharing a key file) is now refused.
+
+### Mutants (copied allowlist tree `src tests prompts configs contracts scripts tasks`, focused tests, slot limiter, `-n 2`)
+
+| Mutant | Target | Focused tests | Result |
+| --- | --- | --- | --- |
+| MA1 | negative scope back to ENTITY only | F1 rows and property | killed (2 failed) |
+| MA2 | client role drops the principal | F2 rows | killed (2 failed) |
+| MA3 | reference requirement binding unchecked | tampered-bundle rows | killed |
+| MA4 | allocation requirement binding unchecked | tampered-bundle rows | killed |
+| MA5 | failure needs no cap | tampered-bundle rows | killed |
+| MA6 | reference without sent allocation accepted | tampered-bundle rows | killed |
+| MA7 | untrusted ledger still retrieves | F4 rows | killed |
+| MA8 | untrusted ledger records no cap reason | F4 rows | killed |
+| MA9 | hand-built untrusted caller ledger admitted | sibling row | killed |
+
+Not mutated: the F-01 early-return structure (behaviourally equivalent by design), docstrings, the `sent != carried` and keyword-twice rules (covered by tampered rows, not individually mutated).
+
+### Checks (unit and mock_contract, CPU only)
+
+| Check | Result |
+| --- | --- |
+| Delta: `test_generation_references`, `_retrieval`, `_retrieval_config`, `_retrieval_service`, `test_auto_reference_off_golden`, `test_auto_reference_config`, `test_knowledge_auto_bundle_inputs`, `test_knowledge_auto_bundle_service`, `test_evidence_hash_scopes` (slot limiter, `-n 2`, `ANTHROPIC_*` removed) | 543 passed, 1 skipped (symlinks unavailable on this host) |
+| `test_vlm_diagnostic_config`, `test_vlm_selection_a2`, `test_wp12_service_profiles`, `test_automatic_mode` (key-sharing message users) | 194 passed, 1 failed: `test_enabled_block_requires_the_vision_profile` (pre-existing at base, stale test, see a1) |
+| `ruff format --check src tests scripts` | `641 files already formatted` |
+| `ruff check src tests scripts` | `All checks passed!` |
+| `mypy src` and `mypy --platform linux src` | `Success: no issues found in 231 source files` (both) |
+| Import origin | `image_correction` imported from the worktree `src` (checked in every probe) |
+| `not_run` | full suite and heavy auto-reference suites (CI owns them); `--hypothesis-profile=explore` hunt; live, GPU, cloud and network work; replay of a1 mutants M1-M12 (targets unchanged except the ones re-mutated here) |
+
+### Handoff (a2)
+
+- **Current status:** REVIEWING (attempt 2 complete, uncommitted in the worktree).
+- **What was already done:** F1-F4, the P3 items (Gemini F-01, Opus F6 wording in source and tests), the stale hash-scope list (above), tracked tests and 9 killed mutants.
+- **What the next agent must do:** (1) delta review only: each of F1-F4 fixed, no regression in the changed lines (`generation_retrieval.py`, `generation_references.py`, `config.py`, three docstrings, four test files); (2) PM: `docs/note/N067` still says `service_principal`; correct the hash-scope list from a1 to the table above and decide requalification of the ten stale digests; patch the ignored `configs/evaluation/*.local.yaml`; record Gemini F-02 (synonym overlap) as a residual; (3) docs, `implementation-notes.md` and `tasks/LESSONS_LEARNED.md` once at acceptance.
+- **What must not be repeated:** do not recompute the hash scopes before the source is final (any later `src` edit changes the digests above); do not rerun the heavy auto-reference suites; the failing `test_enabled_block_requires_the_vision_profile` and the other two base failures are not caused by this change.
+- **Lessons learned:** (1) Symptom: a negation guard read one requirement kind. Root cause: the guard was written for the shape of the first test row (ENTITY). Prevention: a negation or scope guard takes all kinds of the scope and gets a Hypothesis row per kind. (2) Symptom: credential-role ownership keyed by listener let two principals share a file. Root cause: the principal was not part of the role key. Prevention: every credential role names its principal. (3) Symptom: the stale-scope list in a handoff missed four scopes. Root cause: scopes were recalled by import closure instead of enumerated. Prevention: sweep every `*implementation*` definition and diff digests between two archived trees.

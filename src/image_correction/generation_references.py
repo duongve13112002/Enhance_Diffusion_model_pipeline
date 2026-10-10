@@ -99,10 +99,13 @@ _CAP_REASON_BY_OUTCOME: Final[Mapping[str, str]] = MappingProxyType(
         "dropped_not_editor_input": "reference_not_usable",
     }
 )
+# Protocol-bound: failure and cap reason of an original ledger that is not COMPLETE + TRUSTED.
+LEDGER_UNTRUSTED: Final = "ledger_untrusted"
 # Protocol-bound allowlist of every cap reason a generation bundle can carry.
 CAP_REASONS: Final = frozenset(
     {
         *_CAP_REASON_BY_OUTCOME.values(),
+        LEDGER_UNTRUSTED,
         "retrieval_unavailable",
         "negation_scope_unproven",
         "query_unsupported",
@@ -251,6 +254,7 @@ class GenerationReferenceBundleBody(_Model):
             item.keyword_id not in known for item in self.allocations
         ):
             raise ValueError("reference or allocation names an unknown keyword")
+        self._validate_bindings()
         if self.enhanced_keywords_source != "none" and (
             self.keyword_source != "original_plus_caller_enhanced"
         ):
@@ -272,6 +276,46 @@ class GenerationReferenceBundleBody(_Model):
         ):
             raise ValueError("an enhanced keyword needs enhanced keyword lineage")
         return self
+
+    def _validate_bindings(self) -> None:
+        """Keyword-to-requirement binding and failure-to-cap rules (F3, R-229).
+
+        A stored or replayed bundle is untrusted input: its references and allocations
+        must name the requirement of their keyword, every sent reference needs a ``sent``
+        allocation for each of its keywords, and an unavailable retrieval carries its cap.
+        """
+
+        requirement_of = {item.keyword_id: item.requirement_id for item in self.keywords}
+        resolution_of = {item.keyword_id: item.resolution for item in self.keywords}
+        for allocation in self.allocations:
+            if allocation.requirement_id != requirement_of[allocation.keyword_id]:
+                raise ValueError("allocation requirement differs from its keyword")
+        sent = {
+            (item.keyword_id, item.reference_asset_id, item.blob_id)
+            for item in self.allocations
+            if item.outcome == "sent"
+        }
+        carried: set[tuple[str, str, str]] = set()
+        for reference in self.references:
+            if reference.requirement_ids != tuple(
+                requirement_of[keyword_id] for keyword_id in reference.keyword_ids
+            ):
+                raise ValueError("reference requirements differ from its keywords")
+            if len(set(reference.keyword_ids)) != len(reference.keyword_ids):
+                raise ValueError("reference names a keyword twice")
+            for keyword_id in reference.keyword_ids:
+                if resolution_of[keyword_id] != "matched":
+                    raise ValueError("reference names a keyword that did not match")
+                key = (keyword_id, reference.reference_asset_id, reference.blob_id)
+                if key not in sent:
+                    raise ValueError("reference has no sent allocation")
+                carried.add(key)
+        if sent != carried:
+            raise ValueError("sent allocation has no reference")
+        if self.retrieval_failure is not None and (
+            self.status != "text_only" or "retrieval_unavailable" not in self.cap_reasons
+        ):
+            raise ValueError("an unavailable retrieval must be text-only and capped")
 
 
 class GenerationReferenceBundle(GenerationReferenceBundleBody):

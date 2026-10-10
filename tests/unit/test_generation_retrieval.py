@@ -59,6 +59,7 @@ from image_correction.config import (
 )
 from image_correction.generation_planning import GenerationPlanningError
 from image_correction.generation_references import (
+    LEDGER_UNTRUSTED,
     GenerationKeyword,
     GenerationReferenceError,
 )
@@ -81,6 +82,8 @@ from image_correction.generation_retrieval import (
 from image_correction.knowledge_auto_bundles import AutoBundleRequest
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    LedgerStatus,
     PlannerAttemptOutcome,
     RequirementLedger,
     build_structured_requirement_ledger,
@@ -372,6 +375,113 @@ def test_zero_count_entities_yield_no_keyword_from_either_prompt() -> None:
     assert {item.reason for item in keyword_set.excluded} >= {"negated", NEGATED_IN_ORIGINAL}
 
 
+@pytest.mark.parametrize(
+    "original",
+    [
+        "entity:table, negative:dog",
+        "negative:dog, entity:table",
+        "entity:table, negative:dogs",
+        "entity:table, scene:park, negative:dog",
+    ],
+)
+@pytest.mark.parametrize("caller", ["entity:dog", "entity:dogs", "entity:red dog"])
+def test_a_negative_kind_requirement_blocks_the_same_object_from_the_caller_prompt(
+    original: str, caller: str
+) -> None:
+    # F1: the negative scope holds requirements of every kind, not only ENTITY ones.
+    keyword_set = _keyword_set(original, enhanced_tags=f"entity:table, {caller}, entity:bird")
+    assert _queries(keyword_set) == ["table", "bird"]
+    assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in {
+        (item.source, item.reason) for item in keyword_set.excluded
+    }
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"coverage_verdict": CoverageVerdict.NEEDS_REVIEW},
+        {"status": LedgerStatus.NEEDS_REVIEW},
+        {"status": LedgerStatus.NEEDS_REVIEW, "coverage_verdict": CoverageVerdict.NEEDS_REVIEW},
+    ],
+)
+@pytest.mark.parametrize("with_caller_prompt", [False, True])
+def test_an_untrusted_original_ledger_retrieves_nothing_and_is_capped(
+    update: dict[str, Any], with_caller_prompt: bool
+) -> None:
+    # F4 (N078 section 5): a ledger that is not COMPLETE and TRUSTED gets no retrieval.
+    original, ledger = _tags("entity:cat, entity:hat")
+    plan = None
+    chosen = retrieval_settings()
+    if with_caller_prompt:
+        envelope, enhanced_ledger = _tags("entity:cup", "caller-enhanced")
+        plan = EnhancedKeywordPlan("caller_enhanced", 1, enhanced_ledger, envelope)
+        chosen = retrieval_settings(**ENHANCED_OPTION)
+    keyword_set = build_generation_keyword_set(
+        ledger.model_copy(update=update),
+        original=original,
+        planner_settings=PLANNER,
+        settings=chosen,
+        enhanced=plan,
+    )
+    assert keyword_set.keywords == () and keyword_set.requested == ()
+    assert keyword_set.failure == LEDGER_UNTRUSTED
+    assert keyword_set.cap_reasons == (LEDGER_UNTRUSTED,)
+    assert keyword_set.enhanced_keywords_source == "none"
+    assert keyword_set.enhanced_prompt_sha256 is None
+    calls: list[str] = []
+
+    def factory() -> Any:
+        calls.append("client")
+        raise AssertionError("an untrusted ledger must not reach the knowledge service")
+
+    outcome = _retrieve(keyword_set, factory, config=chosen)
+    assert calls == []
+    assert outcome.bundle.status == "text_only" and outcome.bundle.references == ()
+    assert outcome.bundle.cap_reasons == (LEDGER_UNTRUSTED,)
+    assert outcome.bundle.retrieval_failure is None and outcome.images == {}
+
+
+def test_a_trusted_ledger_is_not_capped_by_the_trust_check() -> None:
+    keyword_set = _keyword_set("entity:cat, entity:hat")
+    assert keyword_set.failure is None and LEDGER_UNTRUSTED not in keyword_set.cap_reasons
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"coverage_verdict": CoverageVerdict.NEEDS_REVIEW},
+        {"status": LedgerStatus.NEEDS_REVIEW},
+    ],
+)
+def test_a_hand_built_plan_with_an_untrusted_caller_ledger_admits_nothing(
+    update: dict[str, Any],
+) -> None:
+    original, ledger = _tags("entity:cat")
+    envelope, enhanced_ledger = _tags("entity:cup", "caller-enhanced")
+    plan = EnhancedKeywordPlan(
+        "caller_enhanced", 1, enhanced_ledger.model_copy(update=update), envelope
+    )
+    keyword_set = build_generation_keyword_set(
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        settings=retrieval_settings(**ENHANCED_OPTION),
+        enhanced=plan,
+    )
+    assert _queries(keyword_set) == ["cat"]
+    assert keyword_set.enhanced_keywords_source == "caller_enhanced_untrusted"
+    assert keyword_set.cap_reasons == () and keyword_set.ledger_sha256 == ledger.sha256
+
+
+def test_an_unproven_caller_scope_admits_nothing_and_never_caps() -> None:
+    # Gemini F-01: the caller prompt's own failure returns before any candidate is read.
+    keyword_set = _keyword_set("entity:cat", enhanced_tags="entity:cup, entity:lacking hat")
+    assert _queries(keyword_set) == ["cat"]
+    assert keyword_set.enhanced_keywords_source == "caller_enhanced_untrusted"
+    assert keyword_set.excluded == () and keyword_set.cap_reasons == ()
+    assert keyword_set.ledger_sha256 == _tags("entity:cat")[1].sha256
+
+
 def test_an_unproven_original_scope_yields_no_keyword_and_ignores_the_caller_prompt() -> None:
     keyword_set = _keyword_set(
         "entity:cat, entity:lacking hat", enhanced_tags="entity:cat, entity:cup"
@@ -407,6 +517,29 @@ def test_an_unbound_ledger_or_plan_is_refused() -> None:
 
 
 _NOUNS = ("cat", "dog", "hat", "cup", "bird", "horse", "table", "chair", "coat", "tree")
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    st.sampled_from([item for item in _NOUNS if item != "bird"]),
+    st.sampled_from(["negative:{n}", "entity:no {n}"]),
+    st.sampled_from(["", ", scene:park", ", attribute:red"]),
+    st.sampled_from(["{n}", "red {n}"]),
+)
+def test_no_requirement_kind_of_a_denial_lets_the_object_return_through_the_caller_prompt(
+    denied: str, form: str, bystander: str, caller_form: str
+) -> None:
+    other = next(item for item in _NOUNS if item not in (denied, "bird"))
+    keyword_set = _keyword_set(
+        f"entity:{other}, {form.format(n=denied)}{bystander}",
+        enhanced_tags=f"entity:{caller_form.format(n=denied)}, entity:bird",
+    )
+    assert _queries(keyword_set, source="caller_enhanced") == ["bird"]
+    assert _queries(keyword_set, source="original") == [other]
+    assert (
+        "caller_enhanced",
+        NEGATED_IN_ORIGINAL,
+    ) in {(item.source, item.reason) for item in keyword_set.excluded}
 
 
 @settings(max_examples=40, deadline=None)

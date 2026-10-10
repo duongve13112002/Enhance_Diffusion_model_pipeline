@@ -6762,17 +6762,15 @@ class RuntimeSettings(FrozenConfigModel):
             if client is not None:
                 # R3-A3: the client sends the scoped principal's key. In a combined
                 # profile that targets its own knowledge listener this is that same
-                # credential role; otherwise it is an ordinary outbound binding.
+                # credential role; otherwise it is an outbound binding that still names
+                # its principal, so two principals never share a key file through one
+                # (or two) separate knowledge listeners (GEN-RETRIEVAL F2).
                 owned.append(
                     (
                         client.api_key_file,
-                        (
-                            "inbound",
-                            "knowledge-service-principal",
-                            KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0],
-                        )
-                        if self._targets_own_knowledge_listener(client.base_url)
-                        else ("outbound", *_outbound_listener(client.base_url)),
+                        self._knowledge_client_role(
+                            client.base_url, KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0]
+                        ),
                     )
                 )
         pipeline = self.generation_pipeline
@@ -6782,9 +6780,9 @@ class RuntimeSettings(FrozenConfigModel):
             owned.append(
                 (
                     generation_client.api_key_file,
-                    ("inbound", "knowledge-service-principal", KNOWLEDGE_SERVICE_PRINCIPAL_IDS[1])
-                    if self._targets_own_knowledge_listener(generation_client.base_url)
-                    else ("outbound", *_outbound_listener(generation_client.base_url)),
+                    self._knowledge_client_role(
+                        generation_client.base_url, KNOWLEDGE_SERVICE_PRINCIPAL_IDS[1]
+                    ),
                 )
             )
         if self.editor.gemini is not None:
@@ -6805,6 +6803,13 @@ class RuntimeSettings(FrozenConfigModel):
                     "listeners or credential roles"
                 )
         return self
+
+    def _knowledge_client_role(self, base_url: str, principal_id: str) -> tuple[object, ...]:
+        """Credential role of the key a knowledge client sends for ``principal_id``."""
+
+        if self._targets_own_knowledge_listener(base_url):
+            return ("inbound", "knowledge-service-principal", principal_id)
+        return ("outbound", *_outbound_listener(base_url), principal_id)
 
     def _targets_own_knowledge_listener(self, base_url: str) -> bool:
         """Whether ``base_url`` names this profile's own knowledge listener (combined profile)."""

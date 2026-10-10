@@ -23,6 +23,7 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
+from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import KNOWLEDGE, retrieval_settings
 
 ALL_SCOPES = ["auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:read"]
@@ -346,7 +347,7 @@ def _payload(profile: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("profile", PROFILES_WITH_KNOWLEDGE)
-def test_every_tracked_knowledge_profile_declares_both_principals_keyless_and_off(
+def test_every_tracked_knowledge_profile_declares_correction_and_stays_keyless_while_off(
     profile: str,
 ) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
@@ -435,6 +436,79 @@ def test_a_combined_profile_refuses_limits_above_the_service_bounds() -> None:
     too_deep["generation_pipeline"]["retrieval"]["total_reference_limit"] = bound + 4
     with pytest.raises(ValidationError, match="exceed the knowledge auto-bundle limits"):
         RuntimeSettings.model_validate(too_deep)
+
+
+def _two_clients_payload(
+    *, url: str, correction_key: str, generation_key: str, remote: bool
+) -> dict[str, Any]:
+    """Correction and generation clients that both target a knowledge service of their own."""
+
+    payload = _payload("configs/dev.yaml")
+    shared: dict[str, Any] = {"base_url": url, "allow_remote_endpoint": remote}
+    payload["correction"]["references"] = _references(
+        knowledge=_client(**shared, api_key_file=correction_key)
+    )
+    payload["generation_pipeline"] = {
+        "retrieval": retrieval_settings(max_keywords=4, per_keyword_max_references=1).model_dump(
+            mode="python"
+        )
+        | {"knowledge": dict(KNOWLEDGE, **shared, api_key_file=generation_key)}
+    }
+    return payload
+
+
+_SEPARATE_LISTENERS = [
+    pytest.param("http://127.0.0.1:8195", False, id="separate-loopback-listener"),
+    pytest.param("https://knowledge.example.org:8443", True, id="remote-listener"),
+]
+
+
+@pytest.mark.parametrize(("url", "remote"), _SEPARATE_LISTENERS)
+@pytest.mark.parametrize(
+    "shared", [".secrets/correction-retrieval.key", ".secrets/generation-retrieval.key"]
+)
+def test_two_clients_of_one_separate_service_cannot_share_a_key_file_either_way(
+    url: str, remote: bool, shared: str
+) -> None:
+    # F2: each client owns its principal's credential role whatever the listener, so a key
+    # file shared by the correction and the generation client is refused in both directions
+    # (the shared file is the correction principal's, then the generation principal's).
+    payload = _two_clients_payload(
+        url=url, correction_key=shared, generation_key=shared, remote=remote
+    )
+    with pytest.raises(ValidationError, match="must not be shared"):
+        RuntimeSettings.model_validate(payload)
+    payload["generation_pipeline"]["retrieval"]["knowledge"]["api_key_file"] = (
+        ".secrets/generation-key-other.key"
+        if shared.endswith("correction-retrieval.key")
+        else ".secrets/correction-key-other.key"
+    )
+    # Distinct files for distinct principals are accepted.
+    assert RuntimeSettings.model_validate(payload).generation_pipeline is not None
+
+
+@pytest.mark.parametrize(("url", "remote"), _SEPARATE_LISTENERS)
+def test_the_shared_client_key_check_survives_a_case_variant(url: str, remote: bool) -> None:
+    payload = _two_clients_payload(
+        url=url,
+        correction_key=".secrets/shared.key",
+        generation_key=".secrets/SHARED.key",
+        remote=remote,
+    )
+    with pytest.raises(ValidationError, match="must not be shared"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_a_client_key_stays_distinct_from_another_service_binding_on_the_same_listener() -> None:
+    # The outbound role names the principal, so a correction client cannot reuse the key of
+    # the generation client even when both address the same host and port.
+    payload = _two_clients_payload(
+        url="http://127.0.0.1:8195",
+        correction_key=".secrets/correction-retrieval.key",
+        generation_key=".secrets/generation-retrieval.key",
+        remote=False,
+    )
+    assert RuntimeSettings.model_validate(payload).correction is not None
 
 
 def test_the_generation_client_cannot_send_the_correction_principal_key() -> None:

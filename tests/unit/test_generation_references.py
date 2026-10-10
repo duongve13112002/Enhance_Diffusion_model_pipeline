@@ -24,6 +24,8 @@ Every bundle is built by the real R3-A2 freezing code over labelled in-memory re
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import timedelta
 from typing import Any
 
@@ -39,7 +41,9 @@ from image_correction.generation_references import (
     CAP_REASONS,
     ROSTER_STYLES,
     GenerationBundleMaterial,
+    GenerationKeywordRecord,
     GenerationReferenceBundle,
+    GenerationReferenceBundleBody,
     GenerationReferenceError,
     allocate_generation_references,
     build_generation_bundle,
@@ -47,6 +51,7 @@ from image_correction.generation_references import (
     generation_bundle_sha256,
     prompt_conflicts_with_roster,
 )
+from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.references import BindingDecision
 from tests.unit.auto_reference_doubles import NOW, Ref, capabilities_double, plan_double
 from tests.unit.generation_retrieval_doubles import (
@@ -625,8 +630,156 @@ def test_the_bundle_refuses_inconsistent_fields(changes: dict[str, Any]) -> None
         build_generation_bundle(_body(**changes))
 
 
+def _references_body() -> dict[str, Any]:
+    """A consistent body with six sent references of four matched keywords (real allocator)."""
+
+    specs, built = _four_keywords()
+    allocation = allocate(material_for(built, keywords_for(specs)))
+    keywords = tuple(
+        GenerationKeywordRecord(
+            keyword_id=f"G{index}",
+            requirement_id=requirement_id,
+            ledger_requirement_id=requirement_id,
+            source="original",
+            mandatory=True,
+            query=query,
+            status="request",
+            resolution="matched",
+            subject=query,
+            stated_attributes=(),
+            facets=(),
+        )
+        for index, (requirement_id, query, _) in enumerate(specs, start=1)
+    )
+    return _body(
+        status="references",
+        keywords=keywords,
+        references=allocation.references,
+        allocations=allocation.allocations,
+        cap=allocation.cap,
+        cap_reasons=allocation.cap_reasons,
+    )
+
+
+def _swap_reference_requirement(body: dict[str, Any]) -> None:
+    first = body["references"][0]
+    body["references"] = (
+        first.model_copy(update={"requirement_ids": ("req-2",)}),
+        *body["references"][1:],
+    )
+
+
+def _swap_reference_keyword(body: dict[str, Any]) -> None:
+    first = body["references"][0]
+    body["references"] = (
+        first.model_copy(update={"keyword_ids": ("G2",)}),
+        *body["references"][1:],
+    )
+
+
+def _swap_allocation_requirement(body: dict[str, Any]) -> None:
+    first = body["allocations"][0]
+    body["allocations"] = (
+        first.model_copy(update={"requirement_id": "req-2"}),
+        *body["allocations"][1:],
+    )
+
+
+def _drop_sent_allocation(body: dict[str, Any]) -> None:
+    sent = next(item for item in body["allocations"] if item.outcome == "sent")
+    body["allocations"] = tuple(item for item in body["allocations"] if item is not sent)
+
+
+def _demote_sent_allocation(body: dict[str, Any]) -> None:
+    sent = next(item for item in body["allocations"] if item.outcome == "sent")
+    body["allocations"] = tuple(
+        item.model_copy(update={"outcome": "dropped_by_cap"}) if item is sent else item
+        for item in body["allocations"]
+    )
+
+
+def _sent_allocation_without_reference(body: dict[str, Any]) -> None:
+    body["references"] = tuple(
+        item.model_copy(update={"roster_index": index})
+        for index, item in enumerate(body["references"][:-1], start=1)
+    )
+
+
+def _failure_without_cap(body: dict[str, Any]) -> None:
+    body.update(status="text_only", references=(), allocations=(), retrieval_failure="boom")
+    body.update(cap_reasons=())
+
+
+def _failure_with_references(body: dict[str, Any]) -> None:
+    body.update(retrieval_failure="boom", cap_reasons=("retrieval_unavailable",))
+
+
+def _reference_of_an_unmatched_keyword(body: dict[str, Any]) -> None:
+    body["keywords"] = tuple(
+        item.model_copy(update={"resolution": "no_match_above_threshold"})
+        if item.keyword_id == "G1"
+        else item
+        for item in body["keywords"]
+    )
+
+
+def _reference_names_a_keyword_twice(body: dict[str, Any]) -> None:
+    first = body["references"][0]
+    body["references"] = (
+        first.model_copy(
+            update={
+                "keyword_ids": (*first.keyword_ids, *first.keyword_ids),
+                "requirement_ids": (*first.requirement_ids, *first.requirement_ids),
+            }
+        ),
+        *body["references"][1:],
+    )
+
+
+_TAMPERED_BUNDLES = [
+    pytest.param(_swap_reference_requirement, "reference requirements differ", id="req-of-ref"),
+    pytest.param(_swap_reference_keyword, "reference requirements differ", id="kw-of-ref"),
+    pytest.param(_swap_allocation_requirement, "allocation requirement differs", id="req-of-alloc"),
+    pytest.param(_drop_sent_allocation, "no sent allocation", id="no-allocation"),
+    pytest.param(_demote_sent_allocation, "no sent allocation", id="unsent-allocation"),
+    pytest.param(_sent_allocation_without_reference, "has no reference", id="orphan-allocation"),
+    pytest.param(_failure_without_cap, "text-only and capped", id="failure-without-cap"),
+    pytest.param(_failure_with_references, "text-only and capped", id="failure-with-references"),
+    pytest.param(_reference_of_an_unmatched_keyword, "did not match", id="unmatched-keyword"),
+    pytest.param(_reference_names_a_keyword_twice, "keyword twice", id="duplicate-keyword"),
+]
+
+
+def test_a_consistent_references_body_is_accepted_and_failure_with_its_cap_too() -> None:
+    bundle = build_generation_bundle(_references_body())
+    assert bundle.status == "references" and len(bundle.references) == 6
+    unavailable = build_generation_bundle(
+        _body(retrieval_failure="boom", cap_reasons=("retrieval_unavailable",))
+    )
+    assert unavailable.status == "text_only" and unavailable.references == ()
+
+
+@pytest.mark.parametrize(("tamper", "message"), _TAMPERED_BUNDLES)
+def test_a_tampered_stored_bundle_is_refused_on_stamping_and_on_reload(
+    tamper: Any, message: str
+) -> None:
+    valid = build_generation_bundle(_references_body())
+    body = {name: getattr(valid, name) for name in GenerationReferenceBundleBody.model_fields}
+    tamper(body)
+    with pytest.raises(ValidationError, match=message):
+        build_generation_bundle(body)
+    # Reload route: a stored JSON document whose digest was recomputed over the tampered
+    # content must still be refused by the same cross-field rules, not only by the digest.
+    probe = GenerationReferenceBundleBody.model_construct(**body)
+    stored = probe.model_dump(mode="json")
+    stored["sha256"] = hashlib.sha256(canonical_json_bytes(stored)).hexdigest()
+    with pytest.raises(ValidationError, match=message):
+        GenerationReferenceBundle.model_validate_json(json.dumps(stored))
+
+
 def test_every_cap_reason_is_an_allowlisted_protocol_name() -> None:
     assert {
+        "ledger_untrusted",
         "reference_binding_conflict",
         "reference_transfer_unsafe",
         "reference_subject_unresolved",

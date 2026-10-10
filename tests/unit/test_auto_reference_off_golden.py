@@ -29,8 +29,9 @@ The merge of R3-NATIVE-ONLY (R1 FLUX routes outside_support_mode: report) into t
 integration branch recomputes all nine pins from the merged settings with this procedure
 (attribution: tasks/R3_NATIVE_ONLY_TASK.md, integration merge).
 R3-GEN-RETRIEVAL replaces knowledge.auto_bundle.service_principal with the explicit
-principals map (correction_retrieval plus a disabled generation_retrieval entry) in
-the eight profiles that carry a knowledge block; those eight pins change and
+principals map in the eight pinned profiles that carry a knowledge block (every one
+declares correction_retrieval; only dev.yaml and linux-h200.yaml also add a disabled
+generation_retrieval entry); those eight pins change and
 configs/services/correction.example.yaml is unchanged (attribution:
 tasks/R3_GEN_RETRIEVAL_TASK.md).
 """

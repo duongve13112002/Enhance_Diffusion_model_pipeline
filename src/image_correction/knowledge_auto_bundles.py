@@ -1,4 +1,7 @@
-"""Automatic multi-keyword reference bundles for the scoped correction principal (R3-A2).
+"""Automatic multi-keyword reference bundles for the scoped service principals (R3-A2).
+
+A bundle is owned by exactly one principal, ``correction_retrieval`` or
+``generation_retrieval`` (GEN-RETRIEVAL); a principal never reads another's bundle.
 
 The knowledge service resolves every requested ENTITY keyword against one pinned
 retrieval snapshot and freezes the result as one self-hashed bundle:
