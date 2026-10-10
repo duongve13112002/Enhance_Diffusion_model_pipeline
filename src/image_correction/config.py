@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, ClassVar, Literal, Self, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -158,6 +158,10 @@ KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
 KNOWLEDGE_AUTO_BUNDLE_SCOPES = frozenset(
     {"auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:read"}
 )
+# Protocol-bound allowlist (GEN-RETRIEVAL): the only automatic-bundle principal ids. The
+# knowledge service stores each bundle under its creator's id and serves it only to that
+# id, so a new consumer needs a new id here, a key of its own and a client that sends it.
+KNOWLEDGE_SERVICE_PRINCIPAL_IDS = ("correction_retrieval", "generation_retrieval")
 # Protocol-bound (R3-A2): raster formats the blob route can structurally decode-check.
 KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 # Protocol-bound (R3-A2): the bundle contract caps one normalized keyword at this many
@@ -4601,7 +4605,9 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
     max_keywords: StrictInt = Field(ge=1, le=256)
     max_age_seconds: StrictInt = Field(ge=1, le=31_536_000)
     min_rights_validity_seconds: StrictInt = Field(ge=0, le=31_536_000)
-    service_principal: KnowledgeServicePrincipalSettings
+    # One scoped identity per consumer (GEN-RETRIEVAL): a bundle is owned by the
+    # principal that created it and is served to that principal only.
+    principals: dict[str, KnowledgeServicePrincipalSettings]
     blobs: KnowledgeAutoBundleBlobSettings
 
     @model_validator(mode="before")
@@ -4609,18 +4615,43 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
+        if "service_principal" in value:
+            raise ValueError(
+                "knowledge.auto_bundle.service_principal was replaced by "
+                "knowledge.auto_bundle.principals.correction_retrieval"
+            )
         if set(cls.model_fields) - set(value):
             raise ValueError("knowledge auto-bundle profile must declare every setting explicitly")
+        return value
+
+    @field_validator("principals")
+    @classmethod
+    def validate_principal_ids(
+        cls, value: dict[str, KnowledgeServicePrincipalSettings]
+    ) -> dict[str, KnowledgeServicePrincipalSettings]:
+        # Fail-closed allowlist: only a known id may hold a key, and correction always exists.
+        if set(value).difference(KNOWLEDGE_SERVICE_PRINCIPAL_IDS):
+            raise ValueError("knowledge auto-bundle principal id is not a protocol principal")
+        if KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0] not in value:
+            raise ValueError("knowledge auto-bundle principals must declare correction_retrieval")
         return value
 
     @model_validator(mode="after")
     def validate_switch(self) -> KnowledgeAutoBundleSettings:
         if not math.isfinite(self.min_dense_cosine):
             raise ValueError("knowledge auto-bundle min_dense_cosine must be finite")
-        if self.enabled and self.service_principal.api_key_file is None:
+        keys = [item.api_key_file for item in self.principals.values()]
+        if self.enabled and any(key is None for key in keys):
             raise ValueError("an enabled knowledge auto-bundle route requires a service key file")
-        if not self.enabled and self.service_principal.api_key_file is not None:
+        if not self.enabled and any(key is not None for key in keys):
             raise ValueError("a disabled knowledge auto-bundle route cannot claim a service key")
+        normalized = [
+            PurePosixPath(str(key).replace("\\", "/").removeprefix("./")).as_posix().casefold()
+            for key in keys
+            if key is not None
+        ]
+        if len(normalized) != len(set(normalized)):
+            raise ValueError("knowledge auto-bundle principals cannot share one key file")
         return self
 
 
@@ -5283,6 +5314,9 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
     ``total_deadline_seconds`` bounds the whole retrieval including blob downloads.
     """
 
+    # Names the consumer in error messages; the generation client subclasses this model.
+    _label: ClassVar[str] = "correction knowledge client"
+
     base_url: str = Field(min_length=1, max_length=2_048)
     allow_remote_endpoint: StrictBool
     api_key_file: str = Field(min_length=1, max_length=4_096)
@@ -5306,34 +5340,33 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
         if not isinstance(value, Mapping):
             return value
         if set(cls.model_fields) - set(value):
-            raise ValueError("correction knowledge client must declare every setting explicitly")
+            raise ValueError(f"{cls._label} must declare every setting explicitly")
         return value
 
     @field_validator("api_key_file")
     @classmethod
     def require_secret_child(cls, value: str) -> str:
-        _require_direct_secret_child(value, "correction knowledge client API key file")
+        _require_direct_secret_child(value, f"{cls._label} API key file")
         return value
 
     @field_validator("allowed_media_types")
     @classmethod
     def validate_media_types(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) != len(set(value)):
-            raise ValueError("correction knowledge client media types must be unique")
+            raise ValueError(f"{cls._label} media types must be unique")
         if set(value).difference(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES):
-            raise ValueError("correction knowledge client media type has no raster check")
+            raise ValueError(f"{cls._label} media type has no raster check")
         return value
 
     @model_validator(mode="after")
-    def validate_client(self) -> CorrectionReferenceKnowledgeSettings:
+    def validate_client(self) -> Self:
+        label = self._label
         normalized = validate_knowledge_client_url(
             self.base_url, allow_remote_endpoint=self.allow_remote_endpoint
         )
         if normalized != self.base_url:
-            raise ValueError("correction knowledge client base_url must be in canonical form")
-        validate_ca_bundle_setting(
-            self.tls_ca_bundle_file, base_url=self.base_url, label="correction knowledge client"
-        )
+            raise ValueError(f"{label} base_url must be in canonical form")
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label=label)
         values = (
             self.connect_timeout_seconds,
             self.read_timeout_seconds,
@@ -5341,11 +5374,11 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
             self.retry_backoff_seconds,
         )
         if any(not math.isfinite(value) for value in values):
-            raise ValueError("correction knowledge client timeouts must be finite")
+            raise ValueError(f"{label} timeouts must be finite")
         if self.total_deadline_seconds <= self.retry_backoff_seconds * (self.max_attempts - 1):
-            raise ValueError("correction knowledge client deadline cannot cover its retries")
+            raise ValueError(f"{label} deadline cannot cover its retries")
         if self.max_total_blob_bytes < self.max_blob_bytes:
-            raise ValueError("correction knowledge client total blob budget is below one blob")
+            raise ValueError(f"{label} total blob budget is below one blob")
         return self
 
 
@@ -5441,6 +5474,93 @@ def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
     """Omit an absent or ``off`` reference block from dumps (configuration digest)."""
 
     return value is None or (value.mode == "off" and not value.multipass.enabled)
+
+
+class GenerationRetrievalKnowledgeSettings(CorrectionReferenceKnowledgeSettings):
+    """Outbound client of the knowledge-v1 automatic-bundle routes for generation.
+
+    Same bounds and transport rules as the correction client, authenticated as the
+    ``generation_retrieval`` principal whose key is a different direct ``.secrets`` child.
+    A bundle created with this key is invisible to the correction key and the reverse.
+    """
+
+    _label: ClassVar[str] = "generation knowledge client"
+
+
+class GenerationRetrievalSettings(FrozenConfigModel):
+    """Automatic reference retrieval for generation (GEN-RETRIEVAL, R-219, R-225, R-227).
+
+    ``off`` makes no knowledge call; the block is then omitted from configuration dumps
+    (``_omit_off_generation_pipeline``), so every existing profile digest outside the
+    principal rename stays the same. ``auto`` retrieves one frozen bundle per job.
+
+    ``max_keywords`` (k) bounds the keywords sent; ``per_keyword_max_references`` (m) bounds
+    the images one keyword may keep; ``total_reference_limit`` bounds all images sent (the
+    generator's own limit is applied by the orchestrator). Over the cap the lowest scoring
+    keywords are dropped, never the last image of a kept keyword.
+
+    ``keyword_source`` ``original`` reads keywords only from the ledger of the original
+    prompt. ``original_plus_caller_enhanced`` appends keywords of a caller-supplied
+    enhanced prompt after every original keyword; it needs ``enhanced_keyword_budget_calls``
+    (planner invocations allowed for that prompt, one retry included), while ``original``
+    requires zero so no setting is silently ignored. ``pre_check`` is recorded in the
+    frozen bundle for the orchestrator, which owns the audit it selects.
+    """
+
+    mode: Literal["off", "auto"]
+    max_keywords: StrictInt = Field(ge=1, le=256)
+    per_keyword_max_references: StrictInt = Field(ge=1, le=16)
+    total_reference_limit: StrictInt = Field(ge=1, le=64)
+    keyword_source: Literal["original", "original_plus_caller_enhanced"]
+    enhanced_keyword_budget_calls: StrictInt = Field(ge=0, le=2)
+    pre_check: Literal["off", "reference_audit_text"]
+    knowledge: GenerationRetrievalKnowledgeSettings | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation retrieval must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_retrieval(self) -> Self:
+        if self.per_keyword_max_references > self.total_reference_limit:
+            raise ValueError("generation retrieval per-keyword limit exceeds the total limit")
+        enhanced = self.keyword_source == "original_plus_caller_enhanced"
+        if enhanced and self.enhanced_keyword_budget_calls < 1:
+            raise ValueError("enhanced keywords need at least one planner call in the budget")
+        if not enhanced and self.enhanced_keyword_budget_calls != 0:
+            raise ValueError("keyword_source original requires a zero enhanced keyword budget")
+        if self.mode == "off":
+            if self.knowledge is not None:
+                raise ValueError("generation retrieval mode off cannot claim a knowledge client")
+        elif self.knowledge is None:
+            raise ValueError("generation retrieval mode auto requires the knowledge client block")
+        return self
+
+
+class GenerationPipelineSettings(FrozenConfigModel):
+    """Generation pipeline sections; GEN-RETRIEVAL owns ``retrieval`` only."""
+
+    retrieval: GenerationRetrievalSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation pipeline must declare every section explicitly")
+        return value
+
+
+def _omit_off_generation_pipeline(value: GenerationPipelineSettings | None) -> bool:
+    """Omit an absent or retrieval-off section from dumps (configuration digest)."""
+
+    return value is None or value.retrieval.mode == "off"
 
 
 class CorrectionSettings(FrozenConfigModel):
@@ -5930,6 +6050,11 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda v: v is None
     )
     requirement_planner: RequirementPlannerSettings | None = None
+    # GEN-RETRIEVAL: absent or retrieval-off sections are omitted from dumps, which keeps
+    # the settings hash of a profile that does not retrieve unchanged.
+    generation_pipeline: GenerationPipelineSettings | None = Field(
+        default=None, exclude_if=_omit_off_generation_pipeline
+    )
     claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
@@ -6702,13 +6827,14 @@ class RuntimeSettings(FrozenConfigModel):
                     ("inbound", "embedding"),
                 )
             )
-            # R3-A2: the scoped auto-bundle principal's key is its own credential role.
-            owned.append(
-                (
-                    self.knowledge.auto_bundle.service_principal.api_key_file,
-                    ("inbound", "knowledge-service-principal"),
+            # R3-A2: each scoped auto-bundle principal's key is its own credential role.
+            for principal_id, principal in self.knowledge.auto_bundle.principals.items():
+                owned.append(
+                    (
+                        principal.api_key_file,
+                        ("inbound", "knowledge-service-principal", principal_id),
+                    )
                 )
-            )
         if self.correction is not None:
             owned.append((self.correction.service.inbound_api_key_file, ("inbound", "correction")))
             references = self.correction.references
@@ -6716,21 +6842,29 @@ class RuntimeSettings(FrozenConfigModel):
             if client is not None:
                 # R3-A3: the client sends the scoped principal's key. In a combined
                 # profile that targets its own knowledge listener this is that same
-                # credential role; otherwise it is an ordinary outbound binding.
-                listener = _outbound_listener(client.base_url)
-                own_api = self.knowledge.api if self.knowledge is not None else None
-                same_listener = own_api is not None and (
-                    listener[1].strip("[]").casefold(),
-                    listener[2],
-                ) == (own_api.bind_host.casefold(), own_api.port)
+                # credential role; otherwise it is an outbound binding that still names
+                # its principal, so two principals never share a key file through one
+                # (or two) separate knowledge listeners (GEN-RETRIEVAL F2).
                 owned.append(
                     (
                         client.api_key_file,
-                        ("inbound", "knowledge-service-principal")
-                        if same_listener
-                        else ("outbound", *listener),
+                        self._knowledge_client_role(
+                            client.base_url, KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0]
+                        ),
                     )
                 )
+        pipeline = self.generation_pipeline
+        generation_client = None if pipeline is None else pipeline.retrieval.knowledge
+        if generation_client is not None:
+            # GEN-RETRIEVAL: the generation client sends the generation principal's key.
+            owned.append(
+                (
+                    generation_client.api_key_file,
+                    self._knowledge_client_role(
+                        generation_client.base_url, KNOWLEDGE_SERVICE_PRINCIPAL_IDS[1]
+                    ),
+                )
+            )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
         if self.vlm_diagnostic is not None:
@@ -6748,6 +6882,58 @@ class RuntimeSettings(FrozenConfigModel):
                     "a key file must not be shared by bindings to different service "
                     "listeners or credential roles"
                 )
+        return self
+
+    def _knowledge_client_role(self, base_url: str, principal_id: str) -> tuple[object, ...]:
+        """Credential role of the key a knowledge client sends for ``principal_id``."""
+
+        if self._targets_own_knowledge_listener(base_url):
+            return ("inbound", "knowledge-service-principal", principal_id)
+        return ("outbound", *_outbound_listener(base_url), principal_id)
+
+    def _targets_own_knowledge_listener(self, base_url: str) -> bool:
+        """Whether ``base_url`` names this profile's own knowledge listener (combined profile)."""
+
+        if self.knowledge is None:
+            return False
+        listener = _outbound_listener(base_url)
+        own_api = self.knowledge.api
+        return (listener[1].strip("[]").casefold(), listener[2]) == (
+            own_api.bind_host.casefold(),
+            own_api.port,
+        )
+
+    @model_validator(mode="after")
+    def validate_generation_retrieval(self) -> RuntimeSettings:
+        """A combined profile's generation retrieval must fit its own knowledge service.
+
+        When the generation client targets the knowledge listener of the same profile, the
+        service must serve the generation principal with a key, and k and m must fit the
+        service bounds. A remote service is checked by the service itself at run time.
+        """
+
+        pipeline = self.generation_pipeline
+        client = None if pipeline is None else pipeline.retrieval.knowledge
+        if (
+            pipeline is None
+            or client is None
+            or not self._targets_own_knowledge_listener(client.base_url)
+        ):
+            return self
+        assert self.knowledge is not None
+        auto = self.knowledge.auto_bundle
+        principal = auto.principals.get(KNOWLEDGE_SERVICE_PRINCIPAL_IDS[1])
+        if not auto.enabled or principal is None or principal.api_key_file is None:
+            raise ValueError(
+                "generation retrieval targets this profile's knowledge service, which needs an "
+                "enabled auto-bundle route with a generation_retrieval principal key"
+            )
+        retrieval = pipeline.retrieval
+        if (
+            retrieval.max_keywords > auto.max_keywords
+            or retrieval.per_keyword_max_references > auto.per_keyword_max_references
+        ):
+            raise ValueError("generation retrieval limits exceed the knowledge auto-bundle limits")
         return self
 
     @model_validator(mode="after")

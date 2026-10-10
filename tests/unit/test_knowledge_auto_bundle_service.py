@@ -123,7 +123,9 @@ def _dev_payload(project_root: Path) -> dict[str, Any]:
         max_keywords=4,
         max_age_seconds=600,
         min_rights_validity_seconds=60,
-        service_principal={"api_key_file": SERVICE_KEY_FILE, "scopes": list(ALL_SCOPES)},
+        principals={
+            "correction_retrieval": {"api_key_file": SERVICE_KEY_FILE, "scopes": list(ALL_SCOPES)}
+        },
         blobs={"max_blob_bytes": 4_096, "allowed_media_types": ["image/png"]},
     )
     return payload
@@ -658,7 +660,7 @@ async def test_auto_route_is_disabled_by_default_and_keeps_the_layout(
 ) -> None:
     disabled = {
         "enabled": False,
-        "service_principal": {"api_key_file": None, "scopes": list(ALL_SCOPES)},
+        "principals": {"correction_retrieval": {"api_key_file": None, "scopes": list(ALL_SCOPES)}},
     }
     async with _service(project_root, project_tmp, auto=disabled, activate=False) as env:
         service = env.service
@@ -1502,7 +1504,7 @@ def test_index_query_bound_above_the_contract_cap_is_refused_t4(project_root: Pa
     with pytest.raises(ValueError, match="auto-bundle contract cap"):
         RuntimeSettings.model_validate(payload)
     payload["knowledge"]["auto_bundle"]["enabled"] = False
-    payload["knowledge"]["auto_bundle"]["service_principal"]["api_key_file"] = None
+    payload["knowledge"]["auto_bundle"]["principals"]["correction_retrieval"]["api_key_file"] = None
     # A disabled route keeps the wider index bound valid for curator retrieval.
     assert RuntimeSettings.model_validate(payload).knowledge.index.max_query_characters == 4_097
 
@@ -1917,7 +1919,7 @@ def _composition_payload(
     if not auto_enabled:
         knowledge["auto_bundle"].update(
             enabled=False,
-            service_principal={"api_key_file": None, "scopes": list(ALL_SCOPES)},
+            principals={"correction_retrieval": {"api_key_file": None, "scopes": list(ALL_SCOPES)}},
         )
     elif service_key is not None:
         _write_key(root, "knowledge-service.key", service_key)

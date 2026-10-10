@@ -3,8 +3,10 @@
 The client speaks only the versioned HTTP contract of R3-A2 (ATK-PRO-06: no shared
 filesystem path exists in this module):
 
-* ``POST /knowledge-v1/auto-bundles`` with the ``correction_retrieval`` Bearer key
-  returns the frozen bundle; the same (job, ledger, destination) request is idempotent
+* ``POST /knowledge-v1/auto-bundles`` with the client's principal Bearer key
+  (``correction_retrieval`` by default, ``generation_retrieval`` for GEN-RETRIEVAL; the
+  principal is bound into the request digest and must own the bundle) returns the
+  frozen bundle; the same (job, ledger, destination) request is idempotent
   on the server (decision D2), so a retry after a lost reply returns the stored bundle;
 * ``GET /knowledge-v1/auto-bundles/{bundle_id}/blobs/{blob_id}`` returns one member blob
   with its ``X-Content-SHA256``.
@@ -52,6 +54,7 @@ from pydantic import ValidationError
 
 from image_correction.config import (
     KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS,
+    KNOWLEDGE_SERVICE_PRINCIPAL_IDS,
     CorrectionReferenceKnowledgeSettings,
 )
 from image_correction.image_headers import read_encoded_image_header
@@ -116,11 +119,17 @@ class AutoReferenceKnowledgeClient:
         transport: httpx.BaseTransport | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        principal_id: str = SERVICE_PRINCIPAL_ID,
     ) -> None:
         if not isinstance(settings, CorrectionReferenceKnowledgeSettings):
             raise TypeError("knowledge client settings are invalid")
         if type(authorization) is not bytes or not authorization.startswith(b"Bearer "):
             raise ValueError("knowledge client authorization must be a Bearer value")
+        # Fail-closed allowlist: the principal is bound into the request digest and every
+        # received bundle must name it as owner, so an unknown id cannot be used.
+        if principal_id not in KNOWLEDGE_SERVICE_PRINCIPAL_IDS:
+            raise ValueError("knowledge client principal is not a protocol principal")
+        self._principal_id = principal_id
         self._settings = settings
         self._authorization = authorization
         self._ca_bundle = ca_bundle
@@ -130,6 +139,12 @@ class AutoReferenceKnowledgeClient:
 
     def __repr__(self) -> str:
         return "AutoReferenceKnowledgeClient(base_url=<configured>, authorization=<redacted>)"
+
+    @property
+    def principal_id(self) -> str:
+        """The principal this client authenticates as and binds into every request."""
+
+        return self._principal_id
 
     def retrieve(
         self,
@@ -153,7 +168,7 @@ class AutoReferenceKnowledgeClient:
         expected_request_sha256 = hashlib.sha256(
             canonical_json_bytes(
                 {
-                    "principal_id": SERVICE_PRINCIPAL_ID,
+                    "principal_id": self._principal_id,
                     "request_version": request.request_version,
                     "job_id": request.job_id,
                     "ledger_sha256": request.ledger_sha256,
@@ -212,6 +227,7 @@ class AutoReferenceKnowledgeClient:
             _verify_binding(
                 bundle,
                 request,
+                principal_id=self._principal_id,
                 expected_request_sha256=expected_request_sha256,
                 requested={
                     item.requirement_id: (item.query_text, item.facets) for item in keywords
@@ -531,12 +547,13 @@ def _verify_binding(
     bundle: AutoReferenceBundle,
     request: AutoBundleRequest,
     *,
+    principal_id: str = SERVICE_PRINCIPAL_ID,
     expected_request_sha256: str,
     requested: Mapping[str, tuple[str, tuple[tuple[str, str], ...]]],
     now: datetime,
 ) -> None:
     if (
-        bundle.owner_principal != SERVICE_PRINCIPAL_ID
+        bundle.owner_principal != principal_id
         or bundle.job_id != request.job_id
         or bundle.ledger_sha256 != request.ledger_sha256
         or bundle.destination != request.destination

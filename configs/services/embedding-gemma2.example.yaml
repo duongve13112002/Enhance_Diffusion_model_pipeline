@@ -238,12 +238,13 @@ knowledge:
     max_keywords: 8
     max_age_seconds: 3600
     min_rights_validity_seconds: 3600
-    service_principal:
-      api_key_file: null
-      scopes:
-        - auto_bundles:create
-        - auto_bundles:read
-        - auto_bundles:blobs:read
+    principals:
+      correction_retrieval:
+        api_key_file: null
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
     blobs:
       max_blob_bytes: 16777216
       allowed_media_types:

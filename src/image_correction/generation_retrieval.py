@@ -1,0 +1,699 @@
+"""Generation keyword set and retrieval under the generation principal (GEN-RETRIEVAL).
+
+User flow (R-219, R-225): take the prompt's keywords, ask the knowledge database for the
+top m images of each of the top k keywords, give the images to the generator with the
+prompt, and when nothing is found still generate.
+
+Keywords come from the ledger of the ORIGINAL prompt by default. The option
+``original_plus_caller_enhanced`` adds keywords of a CALLER-supplied enhanced prompt after
+every original keyword, within ``enhanced_keyword_budget_calls`` planner invocations; a
+prompt written by a VLM never creates a keyword (circular), and without a caller prompt
+the lineage records ``enhanced_keywords_source: none`` (PM answer Q1).
+
+Failure semantics (R-229, N078 section 5): no keyword or no match above the threshold is
+text-only and NOT capped; an unavailable retrieval (setup, transport, authentication,
+binding, expiry) is text-only and capped with ``retrieval_unavailable``. Over the cap the
+lowest keywords are dropped by score (not capped). Nothing is sent to a cloud generator.
+
+Fail-closed invariant (an allowlist): references enter the frozen bundle only from a
+bundle that (a) the generation-principal client retrieved, (b) names that principal as
+owner and (c) passes every test of ``generation_references``; any other path yields
+text-only evidence with its reason, never a partial or guessed reference.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime
+from types import MappingProxyType
+
+from image_correction.auto_reference_client import (
+    AutoReferenceClientError,
+    AutoReferenceKnowledgeClient,
+    RetrievedBundle,
+)
+from image_correction.auto_reference_keywords import (
+    KeywordCandidate,
+    KeywordExtraction,
+    extract_reference_keywords,
+)
+from image_correction.config import GenerationRetrievalSettings, RequirementPlannerSettings
+from image_correction.generation_planning import (
+    GenerationPlanningError,
+    is_trusted_generation_ledger,
+    plan_generation_prompt,
+)
+from image_correction.generation_references import (
+    LEDGER_UNTRUSTED,
+    EnhancedKeywordsSource,
+    GenerationBundleMaterial,
+    GenerationExcludedRecord,
+    GenerationKeyword,
+    GenerationKeywordRecord,
+    GenerationKeywordSource,
+    GenerationReferenceBundle,
+    GenerationReferenceError,
+    KeywordStatus,
+    Resolution,
+    allocate_generation_references,
+    build_generation_bundle,
+)
+from image_correction.knowledge_auto_bundles import (
+    GENERATION_PRINCIPAL_ID,
+    AutoBundleFacet,
+    AutoBundleKeyword,
+    AutoBundleRequest,
+)
+from image_correction.knowledge_contracts import canonical_json_bytes
+from image_correction.production_prompt_formats import build_verified_prompt_envelope
+from image_correction.prompts import PromptEnvelope, PromptRole
+from image_correction.reference_prompt_compiler import reference_subject
+from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_planner import (
+    PlannerBusyError,
+    PlannerProviderError,
+    RequirementPlannerService,
+)
+from image_correction.reviewed_ledger import ReviewedLedgerError, reviewed_negative_scope
+
+# Protocol-bound: namespace of an enhanced-prompt requirement id inside one bundle request,
+# so the two ledgers' ids (both start at R1) can never collide in one request.
+ENHANCED_REQUIREMENT_PREFIX = "enhanced:"
+_REGISTRY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+# Protocol-bound: RegistryId length bound of the bundle request and the planner request id.
+_MAX_ID_CHARACTERS = 128
+# Protocol-bound: suffix of the planner request id of the enhanced prompt (distinct call).
+_ENHANCED_REQUEST_SUFFIX = "-enhanced"
+_LEDGERS_BINDING = "generation-keyword-ledgers-v1"
+# Protocol-bound: exclusion reason of a caller-enhanced keyword that names an object the
+# original prompt negates.
+NEGATED_IN_ORIGINAL = "negated_in_original"
+# Safety-bound heuristic: words kept apart from the plural strip, and articles ignored.
+_MIN_PLURAL_WORD = 3
+_ARTICLES = frozenset({"a", "an", "the"})
+_WORD = re.compile(r"\w+")
+# Protocol-bound code of a client whose principal is not the generation principal.
+CLIENT_PRINCIPAL_INVALID = "client_principal_invalid"
+CLIENT_SETUP_FAILED = "client_setup_failed"
+RETRIEVAL_FAILED = "retrieval_failed"
+BUNDLE_INVALID = "bundle_invalid"
+
+
+class GenerationRetrievalDisabledError(RuntimeError):
+    """Retrieval was requested while ``generation_pipeline.retrieval.mode`` is ``off``."""
+
+
+@dataclass(frozen=True, slots=True)
+class EnhancedKeywordPlan:
+    """The planner result for a caller-enhanced prompt (never a VLM-written prompt)."""
+
+    source: EnhancedKeywordsSource
+    calls: int
+    ledger: RequirementLedger | None = None
+    envelope: PromptEnvelope | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationKeywordSet:
+    """Ranked keywords of one generation job: original first, enhanced after."""
+
+    keywords: tuple[GenerationKeyword, ...]
+    excluded: tuple[GenerationExcludedRecord, ...]
+    failure: str | None
+    ledger_sha256: str
+    keyword_source: str
+    enhanced_keywords_source: EnhancedKeywordsSource
+    enhanced_planner_calls: int
+    original_prompt_sha256: str
+    enhanced_prompt_sha256: str | None
+
+    @property
+    def requested(self) -> tuple[GenerationKeyword, ...]:
+        return tuple(item for item in self.keywords if item.status == "request")
+
+    @property
+    def cap_reasons(self) -> tuple[str, ...]:
+        reasons: set[str] = set()
+        if self.failure == LEDGER_UNTRUSTED:
+            reasons.add(LEDGER_UNTRUSTED)
+        if self.failure == "negation_scope_unproven" or any(
+            item.source == "original" and item.reason == "negation_scope_unproven"
+            for item in self.excluded
+        ):
+            reasons.add("negation_scope_unproven")
+        if any(
+            item.source == "original" and item.status == "query_unsupported"
+            for item in self.keywords
+        ):
+            reasons.add("query_unsupported")
+        return tuple(sorted(reasons))
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationRetrievalOutcome:
+    """The frozen bundle, the bytes of the images it sends and the exact service reply."""
+
+    bundle: GenerationReferenceBundle
+    images: Mapping[str, bytes]
+    service_bundle_bytes: bytes | None
+
+
+def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
+    """The ORIGINAL-role envelope ``plan_generation_prompt`` binds its ledger to."""
+
+    return build_verified_prompt_envelope(
+        request_id=request_id, role=PromptRole.ORIGINAL, raw_content=prompt, evidence=None
+    )
+
+
+async def plan_caller_enhanced_keywords(
+    service: RequirementPlannerService,
+    *,
+    request_id: str,
+    caller_enhanced_prompt: str,
+    allow_cloud: bool,
+    budget_calls: int,
+) -> EnhancedKeywordPlan:
+    """Plan a caller-supplied enhanced prompt within ``budget_calls`` planner invocations.
+
+    A busy or failing provider is retried while the budget lasts; a ledger that is not
+    bound to the prompt or is not trusted yields no keyword (optional extras never cap).
+    """
+
+    if type(budget_calls) is not int or budget_calls < 0:
+        raise ValueError("budget_calls must be a non-negative integer")
+    if not isinstance(caller_enhanced_prompt, str):
+        raise TypeError("caller_enhanced_prompt must be a string")
+    enhanced_id = request_id + _ENHANCED_REQUEST_SUFFIX
+    if len(enhanced_id) > _MAX_ID_CHARACTERS:
+        raise ValueError("request_id is too long for the enhanced planner request id")
+    calls = 0
+    while calls < budget_calls:
+        calls += 1
+        try:
+            ledger = await plan_generation_prompt(
+                service,
+                request_id=enhanced_id,
+                original_prompt=caller_enhanced_prompt,
+                allow_cloud=allow_cloud,
+            )
+        except (PlannerBusyError, PlannerProviderError):
+            continue
+        except GenerationPlanningError:
+            return EnhancedKeywordPlan("caller_enhanced_unavailable", calls)
+        if not is_trusted_generation_ledger(ledger):
+            return EnhancedKeywordPlan("caller_enhanced_untrusted", calls)
+        envelope = original_prompt_envelope(enhanced_id, caller_enhanced_prompt)
+        return EnhancedKeywordPlan("caller_enhanced", calls, ledger, envelope)
+    return EnhancedKeywordPlan("caller_enhanced_unavailable", calls)
+
+
+def _subject(ledger: RequirementLedger, requirement_id: str) -> str | None:
+    return reference_subject(ledger.requirements, (requirement_id,))
+
+
+def _candidate_keyword(
+    candidate: KeywordCandidate,
+    ledger: RequirementLedger,
+    *,
+    keyword_id: str,
+    source: GenerationKeywordSource,
+) -> GenerationKeyword:
+    if source == "original":
+        requirement_id = candidate.requirement_id
+    else:
+        requirement_id = ENHANCED_REQUIREMENT_PREFIX + candidate.requirement_id
+        if (
+            len(requirement_id) > _MAX_ID_CHARACTERS
+            or _REGISTRY_ID.fullmatch(requirement_id) is None
+        ):
+            raise GenerationReferenceError("enhanced requirement id is not a registry id")
+    return GenerationKeyword(
+        keyword_id=keyword_id,
+        requirement_id=requirement_id,
+        ledger_requirement_id=candidate.requirement_id,
+        source=source,
+        query=candidate.query,
+        status=candidate.status,
+        subject=_subject(ledger, candidate.requirement_id),
+        stated_attributes=candidate.stated_attributes,
+        facets=candidate.facets,
+    )
+
+
+def build_generation_keyword_set(
+    ledger: RequirementLedger,
+    *,
+    original: PromptEnvelope,
+    planner_settings: RequirementPlannerSettings,
+    settings: GenerationRetrievalSettings,
+    enhanced: EnhancedKeywordPlan | None = None,
+) -> GenerationKeywordSet:
+    """Return the ranked keywords of a TRUSTED original ledger (and optional extras).
+
+    ``settings.keyword_source`` decides whether ``enhanced`` may be used; passing a plan
+    when the source is ``original`` is a caller error, never silently ignored. At most
+    ``settings.max_keywords`` keywords are requested, original ones first. A ledger that
+    is not COMPLETE and TRUSTED yields no keyword and the cap reason ``ledger_untrusted``.
+    """
+
+    if ledger.original_prompt_sha256 != original.sha256:
+        raise GenerationReferenceError("ledger is not bound to the original prompt")
+    if settings.keyword_source == "original" and enhanced is not None:
+        raise ValueError("keyword_source original does not accept an enhanced keyword plan")
+    if (
+        enhanced is not None
+        and enhanced.ledger is not None
+        and (
+            enhanced.envelope is None
+            or enhanced.ledger.original_prompt_sha256 != enhanced.envelope.sha256
+            or enhanced.source != "caller_enhanced"
+        )
+    ):
+        raise GenerationReferenceError("enhanced ledger is not bound to the caller prompt")
+    if not is_trusted_generation_ledger(ledger):
+        # N078 section 5: an incomplete or review-needing ledger retrieves nothing and caps.
+        return GenerationKeywordSet(
+            keywords=(),
+            excluded=(),
+            failure=LEDGER_UNTRUSTED,
+            ledger_sha256=ledger.sha256,
+            keyword_source=settings.keyword_source,
+            enhanced_keywords_source="none",
+            enhanced_planner_calls=0 if enhanced is None else enhanced.calls,
+            original_prompt_sha256=original.sha256,
+            enhanced_prompt_sha256=None,
+        )
+    k = settings.max_keywords
+    base = extract_reference_keywords(
+        ledger, None, original=original, planner_settings=planner_settings, max_keywords=k
+    )
+    keywords: list[GenerationKeyword] = []
+    excluded: list[GenerationExcludedRecord] = [
+        GenerationExcludedRecord(
+            source="original", ledger_requirement_id=item.requirement_id, reason=item.reason
+        )
+        for item in base.excluded
+    ]
+    for candidate in base.candidates:
+        keywords.append(
+            _candidate_keyword(
+                candidate, ledger, keyword_id=f"G{len(keywords) + 1}", source="original"
+            )
+        )
+    used_source: EnhancedKeywordsSource = "none"
+    calls = 0
+    enhanced_sha: str | None = None
+    ledger_sha = ledger.sha256
+    if base.failure is None and settings.keyword_source == "original_plus_caller_enhanced":
+        plan = enhanced if enhanced is not None else EnhancedKeywordPlan("none", 0)
+        calls = plan.calls
+        used_source = plan.source
+        negated = _negated_texts(ledger, original, planner_settings)
+        if negated is None:
+            # The negative scope was proven by the extraction above; losing it here is
+            # fail-closed: no keyword of the caller prompt is admitted.
+            used_source = "caller_enhanced_untrusted"
+        elif plan.ledger is not None and plan.envelope is not None:
+            enhanced_sha = plan.envelope.sha256
+            # A hand-built plan is checked like a planned one (F4 sibling): an untrusted
+            # caller ledger yields no extra, as does an unproven caller negative scope.
+            extra = (
+                extract_reference_keywords(
+                    plan.ledger,
+                    None,
+                    original=plan.envelope,
+                    planner_settings=planner_settings,
+                    max_keywords=k,
+                )
+                if is_trusted_generation_ledger(plan.ledger)
+                else None
+            )
+            if extra is None or extra.failure is not None:
+                used_source = "caller_enhanced_untrusted"
+            else:
+                _admit_caller_keywords(plan.ledger, extra, negated, keywords, excluded, k)
+                if any(
+                    item.source == "caller_enhanced" and item.status == "request"
+                    for item in keywords
+                ):
+                    ledger_sha = combined_ledger_sha256(ledger.sha256, plan.ledger.sha256)
+    ids = [item.requirement_id for item in keywords]
+    if len(set(ids)) != len(ids):
+        raise GenerationReferenceError("keyword requirement ids collide")
+    return GenerationKeywordSet(
+        keywords=tuple(keywords),
+        excluded=tuple(excluded),
+        failure=base.failure,
+        ledger_sha256=ledger_sha,
+        keyword_source=settings.keyword_source,
+        enhanced_keywords_source=used_source,
+        enhanced_planner_calls=calls,
+        original_prompt_sha256=original.sha256,
+        enhanced_prompt_sha256=enhanced_sha,
+    )
+
+
+def _admit_caller_keywords(
+    plan_ledger: RequirementLedger,
+    extra: KeywordExtraction,
+    negated: tuple[frozenset[str], tuple[str, ...]],
+    keywords: list[GenerationKeyword],
+    excluded: list[GenerationExcludedRecord],
+    k: int,
+) -> None:
+    """Append the caller prompt's keywords after the original ones (in place)."""
+
+    taken = {item.query for item in keywords}
+    used = sum(item.status == "request" for item in keywords)
+    for item in extra.excluded:
+        excluded.append(
+            GenerationExcludedRecord(
+                source="caller_enhanced",
+                ledger_requirement_id=item.requirement_id,
+                reason=item.reason,
+            )
+        )
+    for candidate in extra.candidates:
+        if _overlaps_negated(candidate.query, negated):
+            # ATK-RET-NEG-01: an object the ORIGINAL prompt negates never returns
+            # through the caller's prompt.
+            excluded.append(
+                GenerationExcludedRecord(
+                    source="caller_enhanced",
+                    ledger_requirement_id=candidate.requirement_id,
+                    reason=NEGATED_IN_ORIGINAL,
+                )
+            )
+            continue
+        if candidate.query in taken:
+            excluded.append(
+                GenerationExcludedRecord(
+                    source="caller_enhanced",
+                    ledger_requirement_id=candidate.requirement_id,
+                    reason="duplicate_of_original",
+                )
+            )
+            continue
+        taken.add(candidate.query)
+        keyword = _candidate_keyword(
+            candidate,
+            plan_ledger,
+            keyword_id=f"G{len(keywords) + 1}",
+            source="caller_enhanced",
+        )
+        if keyword.status == "request":
+            if used >= k:
+                keyword = _with_status(keyword, "keyword_limit_exceeded")
+            else:
+                used += 1
+        keywords.append(keyword)
+
+
+def _negated_texts(
+    ledger: RequirementLedger,
+    original: PromptEnvelope,
+    planner_settings: RequirementPlannerSettings,
+) -> tuple[frozenset[str], tuple[str, ...]] | None:
+    """Folded words and folded texts of every requirement in the ORIGINAL negative scope.
+
+    The scope holds NEGATIVE requirements, the ones they depend on and every requirement
+    sharing their segment; all kinds count, so a bare ``negative:dog`` is as binding as an
+    entity the prompt denies (over-excluding an optional extra is allowed). ``None`` when
+    the negative scope cannot be proven (the caller admits no extra then).
+    """
+
+    try:
+        scope = reviewed_negative_scope(ledger, original=original, settings=planner_settings)
+    except ReviewedLedgerError:
+        return None
+    texts = tuple(
+        folded for item in ledger.requirements if item.id in scope if (folded := _fold(item.text))
+    )
+    words = frozenset(word for text in texts for word in _words(text))
+    return words, texts
+
+
+def _fold(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def _words(folded: str) -> frozenset[str]:
+    """Content words of a folded text; plural -s is stripped, articles are ignored."""
+
+    return frozenset(
+        word[:-1] if len(word) > _MIN_PLURAL_WORD and word.endswith("s") else word
+        for word in _WORD.findall(folded)
+        if word not in _ARTICLES
+    )
+
+
+def _overlaps_negated(query: str, negated: tuple[frozenset[str], tuple[str, ...]]) -> bool:
+    """Fail-closed overlap test (optional extras may be over-excluded, never admitted)."""
+
+    words, texts = negated
+    folded = _fold(query)
+    return bool(_words(folded) & words) or any(text in folded or folded in text for text in texts)
+
+
+def _with_status(keyword: GenerationKeyword, status: KeywordStatus) -> GenerationKeyword:
+    return replace(keyword, status=status)
+
+
+def combined_ledger_sha256(original_sha256: str, enhanced_sha256: str) -> str:
+    """The ledger digest a request binds when it carries keywords of both ledgers."""
+
+    return hashlib.sha256(
+        canonical_json_bytes(
+            {
+                "schema": _LEDGERS_BINDING,
+                "original": original_sha256,
+                "caller_enhanced": enhanced_sha256,
+            }
+        )
+    ).hexdigest()
+
+
+def build_retrieval_request(keyword_set: GenerationKeywordSet, *, job_id: str) -> AutoBundleRequest:
+    """The knowledge request for the request-status keywords (local destination only)."""
+
+    requested = keyword_set.requested
+    if not requested:
+        raise GenerationReferenceError("no keyword to retrieve")
+    return AutoBundleRequest(
+        request_version="auto-bundle-request-v1",
+        job_id=job_id,
+        ledger_sha256=keyword_set.ledger_sha256,
+        destination="local",
+        keywords=tuple(
+            AutoBundleKeyword(
+                requirement_id=item.requirement_id,
+                requirement_kind="entity",
+                polarity="positive",
+                query=item.query,
+                facets=tuple(
+                    AutoBundleFacet(name=name, value=value) for name, value in item.facets
+                ),
+            )
+            for item in requested
+        ),
+    )
+
+
+def retrieve_generation_references(
+    keyword_set: GenerationKeywordSet,
+    *,
+    settings: GenerationRetrievalSettings,
+    client_factory: Callable[[], AutoReferenceKnowledgeClient],
+    job_id: str,
+    now: datetime,
+    horizon: datetime,
+    generator_max_reference_images: int,
+    cloud_route: bool,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> GenerationRetrievalOutcome:
+    """Retrieve, allocate and freeze the references of one generation job."""
+
+    if settings.mode != "auto":
+        raise GenerationRetrievalDisabledError("generation retrieval mode is off")
+    if keyword_set.keyword_source != settings.keyword_source:
+        raise ValueError("keyword set was built with another keyword source")
+    requested = keyword_set.requested
+    if len(requested) > settings.max_keywords:
+        raise ValueError("keyword set exceeds the configured keyword limit")
+    if not requested:
+        return _text_only(keyword_set, settings, job_id, failure=None, resolution="not_retrieved")
+    request = build_retrieval_request(keyword_set, job_id=job_id)
+    try:
+        client = client_factory()
+    except Exception:
+        return _text_only(keyword_set, settings, job_id, failure=CLIENT_SETUP_FAILED)
+    if getattr(client, "principal_id", None) != GENERATION_PRINCIPAL_ID:
+        return _text_only(keyword_set, settings, job_id, failure=CLIENT_PRINCIPAL_INVALID)
+    try:
+        retrieved: RetrievedBundle = client.retrieve(request, now=now, cancelled=cancelled)
+    except AutoReferenceClientError as error:
+        return _text_only(keyword_set, settings, job_id, failure=error.code)
+    except Exception:
+        return _text_only(keyword_set, settings, job_id, failure=RETRIEVAL_FAILED)
+    try:
+        material = GenerationBundleMaterial(
+            bundle=retrieved.bundle, blobs=retrieved.blobs, keywords=requested
+        )
+        allocation = allocate_generation_references(
+            material,
+            total_reference_limit=settings.total_reference_limit,
+            generator_max_reference_images=generator_max_reference_images,
+            per_keyword_max_references=settings.per_keyword_max_references,
+            cloud_route=cloud_route,
+            horizon=horizon,
+        )
+    except GenerationReferenceError:
+        return _text_only(keyword_set, settings, job_id, failure=BUNDLE_INVALID)
+    service = retrieved.bundle
+    resolutions: dict[str, Resolution] = dict(allocation.resolutions)
+    bundle = build_generation_bundle(
+        _body(
+            keyword_set,
+            settings,
+            job_id,
+            resolutions=resolutions,
+            service_bundle_id=service.bundle_id,
+            service_bundle_sha256=service.bundle_sha256,
+            request_sha256=service.request_sha256,
+            threshold_set_digest=service.threshold_set_digest,
+            expires_at=service.expires_at,
+            failure=None,
+            cap=allocation.cap,
+            references=allocation.references,
+            allocations=allocation.allocations,
+            cap_reasons=allocation.cap_reasons,
+        )
+    )
+    images = MappingProxyType(
+        {item.blob_id: retrieved.blobs[item.blob_id] for item in bundle.references}
+    )
+    return GenerationRetrievalOutcome(bundle, images, retrieved.bundle_bytes)
+
+
+def _text_only(
+    keyword_set: GenerationKeywordSet,
+    settings: GenerationRetrievalSettings,
+    job_id: str,
+    *,
+    failure: str | None,
+    resolution: Resolution = "retrieval_unavailable",
+) -> GenerationRetrievalOutcome:
+    """Text-only evidence: unavailable (``failure`` set, capped) or no keyword (not capped)."""
+
+    resolutions: dict[str, Resolution] = {
+        item.keyword_id: (resolution if item.status == "request" else "not_retrieved")
+        for item in keyword_set.keywords
+    }
+    bundle = build_generation_bundle(
+        _body(
+            keyword_set,
+            settings,
+            job_id,
+            resolutions=resolutions,
+            service_bundle_id=None,
+            service_bundle_sha256=None,
+            request_sha256=None,
+            threshold_set_digest=None,
+            expires_at=None,
+            failure=failure,
+            cap=None,
+            references=(),
+            allocations=(),
+            cap_reasons=(),
+        )
+    )
+    return GenerationRetrievalOutcome(bundle, MappingProxyType({}), None)
+
+
+def _body(
+    keyword_set: GenerationKeywordSet,
+    settings: GenerationRetrievalSettings,
+    job_id: str,
+    *,
+    resolutions: Mapping[str, Resolution],
+    service_bundle_id: str | None,
+    service_bundle_sha256: str | None,
+    request_sha256: str | None,
+    threshold_set_digest: str | None,
+    expires_at: datetime | None,
+    failure: str | None,
+    cap: int | None,
+    references: object,
+    allocations: object,
+    cap_reasons: tuple[str, ...],
+) -> dict[str, object]:
+    reasons = set(keyword_set.cap_reasons) | set(cap_reasons)
+    if failure is not None:
+        reasons.add("retrieval_unavailable")
+    return {
+        "schema_version": "generation-reference-bundle-v1",
+        "status": "references" if references else "text_only",
+        "job_id": job_id,
+        "principal_id": GENERATION_PRINCIPAL_ID,
+        "destination": "local",
+        "keyword_source": keyword_set.keyword_source,
+        "enhanced_keywords_source": keyword_set.enhanced_keywords_source,
+        "enhanced_planner_calls": keyword_set.enhanced_planner_calls,
+        "pre_check": settings.pre_check,
+        "original_prompt_sha256": keyword_set.original_prompt_sha256,
+        "enhanced_prompt_sha256": keyword_set.enhanced_prompt_sha256,
+        "ledger_sha256": keyword_set.ledger_sha256,
+        "service_bundle_id": service_bundle_id,
+        "service_bundle_sha256": service_bundle_sha256,
+        "request_sha256": request_sha256,
+        "threshold_set_digest": threshold_set_digest,
+        "expires_at": expires_at,
+        "retrieval_failure": failure,
+        "cap": cap,
+        "keywords": tuple(
+            GenerationKeywordRecord(
+                keyword_id=item.keyword_id,
+                requirement_id=item.requirement_id,
+                ledger_requirement_id=item.ledger_requirement_id,
+                source=item.source,
+                mandatory=item.mandatory,
+                query=item.query,
+                status=item.status,
+                resolution=resolutions.get(item.keyword_id, "not_retrieved"),
+                subject=item.subject,
+                stated_attributes=item.stated_attributes,
+                facets=item.facets,
+            )
+            for item in keyword_set.keywords
+        ),
+        "excluded": keyword_set.excluded,
+        "references": references,
+        "allocations": allocations,
+        "cap_reasons": tuple(sorted(reasons)),
+    }
+
+
+__all__ = [
+    "BUNDLE_INVALID",
+    "CLIENT_PRINCIPAL_INVALID",
+    "CLIENT_SETUP_FAILED",
+    "ENHANCED_REQUIREMENT_PREFIX",
+    "LEDGER_UNTRUSTED",
+    "NEGATED_IN_ORIGINAL",
+    "RETRIEVAL_FAILED",
+    "EnhancedKeywordPlan",
+    "GenerationKeywordSet",
+    "GenerationRetrievalDisabledError",
+    "GenerationRetrievalOutcome",
+    "build_generation_keyword_set",
+    "build_retrieval_request",
+    "combined_ledger_sha256",
+    "original_prompt_envelope",
+    "plan_caller_enhanced_keywords",
+    "retrieve_generation_references",
+]

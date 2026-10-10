@@ -38,6 +38,7 @@ from image_correction.json_depth import (
     validate_json_bounded,
 )
 from image_correction.knowledge_auto_bundles import (
+    GENERATION_PRINCIPAL_ID,
     SERVICE_PRINCIPAL_ID,
     AutoBundleBlob,
     AutoBundleError,
@@ -1658,23 +1659,32 @@ def create_knowledge_app(
     return app
 
 
+# Protocol-bound allowlist of the principals the automatic-bundle routes can serve.
+_SERVICE_PRINCIPAL_IDS = frozenset({SERVICE_PRINCIPAL_ID, GENERATION_PRINCIPAL_ID})
+
+
 def _require_service_scope(request: Request, required: str) -> str:
-    """Accept only the marked service principal holding the route's scope."""
+    """Accept only a marked, known service principal holding the route's scope.
+
+    Fail-closed allowlist: the returned id is one of the protocol principals, and the
+    service layer scopes every bundle read and blob read to exactly that id.
+    """
 
     state = request.scope.get("state", {})
     principal = state.get(SERVICE_PRINCIPAL_STATE_KEY)
     scopes = state.get(SERVICE_SCOPES_STATE_KEY)
     if (
-        principal != SERVICE_PRINCIPAL_ID
+        principal not in _SERVICE_PRINCIPAL_IDS
         or not isinstance(scopes, frozenset)
         or required not in scopes
     ):
         raise KnowledgeApiError(
             403,
             "service_identity_required",
-            "This route requires the scoped correction service principal.",
+            "This route requires a scoped retrieval service principal.",
         )
-    return SERVICE_PRINCIPAL_ID
+    assert isinstance(principal, str)
+    return principal
 
 
 def _canonical_bundle_response(bundle: AutoReferenceBundle) -> Response:

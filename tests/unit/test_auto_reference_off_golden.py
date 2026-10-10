@@ -34,6 +34,14 @@ or external ``generation`` client; only dev, linux-h200, r1-c06 and r1-private c
 only those four pins change (attribution: tasks/R3_GEN_WIRE_TASK.md).
 GEN-WIRE a2 (decision 229) adds the required ``max_total_pixels`` key to those same blocks;
 the four pins change again and nothing else does (attribution: tasks/R3_GEN_WIRE_TASK.md, a2).
+R3-GEN-RETRIEVAL (merged after GEN-WIRE) replaces knowledge.auto_bundle.service_principal
+with the explicit principals map in the eight pinned profiles that carry a knowledge block
+(every one declares correction_retrieval; only dev.yaml and linux-h200.yaml also add a disabled
+generation_retrieval entry); those eight pins change and
+configs/services/correction.example.yaml is unchanged (attribution:
+tasks/R3_GEN_RETRIEVAL_TASK.md).
+The integration merge of GEN-RETRIEVAL after GEN-WIRE recomputes the four pins both changed
+(dev, linux-h200, r1-c06, r1-private) from the merged settings (attribution: integration merge).
 """
 
 from __future__ import annotations
@@ -50,28 +58,28 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "1fec157d1a10fe8baef876d74001aea194473732a38c184313b6706a763c00c0",
-    "configs/linux-h200.yaml": "2146b41b29e7541c5093aaf881c20b9fccc6ee5b4d2c95a81c6ade5d9deb151e",
+    "configs/dev.yaml": "db5164cfea4c3289605d0319754212a56cfddff7d4605472ba4579677645e497",
+    "configs/linux-h200.yaml": "3b2ef733071ce7c0d854946bcd68a154dcd23aaa1a103b427cbd03130673518b",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "520afb3b110138d308c0cf06384c1c77711e355a77ddd0c6dac949111895341c"
+        "27cb417d8e317254ea303da2d0777fd70071c5b1c7b964c7ab6306c5ad463f63"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "3a2b114425c00812009775f1689d85e0bbe1f3cbc84efbdfc37d9a37531a41f2"
+        "967abb5a0e96c8df39c1c2fbbd9f0ed5f268234192eb8379782b036735ad3549"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "f96a890a2b8ff14b0e2998e8d6cdcdc757e008e19bf4c40dc5635089482d637c"
+        "a4865341efe5e548dc85c756539f34614bb855a49b86d481d434dfbc1e62f0ca"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "7c3bab9432b35c8ee5fa1ffcdb1129049e1889ce6da6b14ac81d7a5a9d793048"
+        "c64782f5c0f7d2b97927ca0be4f0bece911593825ce90ea8a02bd8620f825147"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "effffec28b8b90cb045c0bbc926ff13c46b43c6e080423d868367297ea5a6b60"
+        "6d4942029e814a601295ceb15353c34eeb49a4cc31900848af13385c3feee59d"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "6fd3f7fe958c1a4162c666e96a0059256be167c75323b0d76143ab7a5b3acf66"
+        "5363c4466dcbd99e5bf51aed4eefd7be6a243743660205245447891f14da270c"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

@@ -435,7 +435,8 @@ def _with_enabled_auto_bundle(block: dict[str, Any]) -> dict[str, Any]:
     auto = payload["knowledge"]["auto_bundle"]
     auto["enabled"] = True
     # A path string only: no key file is read while validating.
-    auto["service_principal"]["api_key_file"] = ".secrets/knowledge-auto-bundle.key"
+    for principal_id, principal in auto["principals"].items():
+        principal["api_key_file"] = f".secrets/knowledge-{principal_id}.key"
     auto["blobs"]["allowed_media_types"] = ("image/png", "image/jpeg")
     return payload
 

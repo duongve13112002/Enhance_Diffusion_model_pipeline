@@ -43,7 +43,16 @@ def _payload(project_root: Path) -> dict[str, Any]:
 def _enabled(payload: dict[str, Any]) -> dict[str, Any]:
     payload["knowledge"]["auto_bundle"].update(
         enabled=True,
-        service_principal={"api_key_file": ".secrets/knowledge-service.key", "scopes": ALL_SCOPES},
+        principals={
+            "correction_retrieval": {
+                "api_key_file": ".secrets/knowledge-service.key",
+                "scopes": ALL_SCOPES,
+            },
+            "generation_retrieval": {
+                "api_key_file": ".secrets/knowledge-generation.key",
+                "scopes": ALL_SCOPES,
+            },
+        },
     )
     return payload
 
@@ -61,7 +70,10 @@ def test_every_knowledge_profile_declares_the_route_disabled(project_root: Path)
         auto = knowledge.get("auto_bundle")
         assert isinstance(auto, dict), path
         assert auto["enabled"] is False, path
-        assert auto["service_principal"]["api_key_file"] is None, path
+        assert "service_principal" not in auto, path
+        assert set(auto["principals"]) <= {"correction_retrieval", "generation_retrieval"}, path
+        assert "correction_retrieval" in auto["principals"], path
+        assert all(item["api_key_file"] is None for item in auto["principals"].values()), path
         assert set(auto) == {
             "enabled",
             "min_dense_cosine",
@@ -69,7 +81,7 @@ def test_every_knowledge_profile_declares_the_route_disabled(project_root: Path)
             "max_keywords",
             "max_age_seconds",
             "min_rights_validity_seconds",
-            "service_principal",
+            "principals",
             "blobs",
         }, path
         declared += 1
@@ -90,8 +102,10 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
         3600,
         3600,
     )
-    assert auto.service_principal.api_key_file is None
-    assert auto.service_principal.scopes == tuple(ALL_SCOPES)
+    assert set(auto.principals) == {"correction_retrieval", "generation_retrieval"}
+    for principal in auto.principals.values():
+        assert principal.api_key_file is None
+        assert principal.scopes == tuple(ALL_SCOPES)
     assert auto.blobs.max_blob_bytes == 16_777_216
     assert auto.blobs.allowed_media_types == ("image/png", "image/jpeg", "image/webp")
     payload = _enabled(_payload(project_root))
@@ -103,7 +117,9 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
         min_rights_validity_seconds=0,
         blobs={"max_blob_bytes": 1, "allowed_media_types": ["image/webp"]},
     )
-    payload["knowledge"]["auto_bundle"]["service_principal"]["scopes"] = ["auto_bundles:read"]
+    payload["knowledge"]["auto_bundle"]["principals"]["correction_retrieval"]["scopes"] = [
+        "auto_bundles:read"
+    ]
     overridden = RuntimeSettings.model_validate(payload).knowledge
     assert overridden is not None
     auto = overridden.auto_bundle
@@ -117,8 +133,10 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
         1,
         0,
     )
-    assert auto.service_principal.api_key_file == ".secrets/knowledge-service.key"
-    assert auto.service_principal.scopes == ("auto_bundles:read",)
+    correction = auto.principals["correction_retrieval"]
+    assert correction.api_key_file == ".secrets/knowledge-service.key"
+    assert correction.scopes == ("auto_bundles:read",)
+    assert auto.principals["generation_retrieval"].scopes == tuple(ALL_SCOPES)
     assert (auto.blobs.max_blob_bytes, auto.blobs.allowed_media_types) == (1, ("image/webp",))
 
 
@@ -132,9 +150,9 @@ def _auto_set(**values: object) -> Mutation:
     return mutate
 
 
-def _principal_set(**values: object) -> Mutation:
+def _principal_set(principal_id: str = "correction_retrieval", **values: object) -> Mutation:
     def mutate(payload: dict[str, Any]) -> None:
-        payload["knowledge"]["auto_bundle"]["service_principal"].update(values)
+        payload["knowledge"]["auto_bundle"]["principals"][principal_id].update(values)
 
     return mutate
 
