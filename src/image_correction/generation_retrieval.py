@@ -452,13 +452,15 @@ def _fold(text: str) -> str:
 
 
 def _views(text: str) -> tuple[str, ...]:
-    """The case-folded text and the gate's skeleton of it (marks, look-alikes, letter runs).
+    """The case-folded text, the gate's skeleton of it and that skeleton without spaces.
 
-    Both sides of the overlap test use both views, so "pinata" meets "piñata", "dög" meets
-    "dog" and "d-o-g" meets "dog" in either direction, while CJK text keeps its own view.
+    Both sides of the overlap test use every view, so "pinata" meets "piñata", "dög" meets
+    "dog" and "d-o-g" or "do g" meets "dog" in either direction, while CJK text keeps its
+    own view. The space-free view is a joined form read in addition to the split words.
     """
 
-    return tuple(view for view in (_fold(text), skeleton_text(text)) if view)
+    skeleton = skeleton_text(text)
+    return tuple(view for view in (_fold(text), skeleton, skeleton.replace(" ", "")) if view)
 
 
 def _words(folded: str) -> frozenset[str]:

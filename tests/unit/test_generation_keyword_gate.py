@@ -371,7 +371,22 @@ def _cue_variants(draw: st.DrawFn) -> str:
         ).replace("đ", "d")
     if draw(st.booleans()):
         cue = cue.upper()
-    form = draw(st.sampled_from(["plain", "nfd", "fullwidth", "joiner", "confusable", "mark"]))
+    form = draw(
+        st.sampled_from(["plain", "nfd", "fullwidth", "joiner", "confusable", "mark", "ending"])
+    )
+    if form == "ending":
+        # An apostrophe ending glued to the cue ("nothing's", "no'dog"); a3, review A1.
+        apostrophe = draw(
+            st.sampled_from(
+                [
+                    "'",
+                    "\N{RIGHT SINGLE QUOTATION MARK}",
+                    "\N{MODIFIER LETTER APOSTROPHE}",
+                    "\N{FULLWIDTH APOSTROPHE}",
+                ]
+            )
+        )
+        cue += apostrophe + draw(st.sampled_from(["s", "re", "ll", "d", "dog"]))
     if form == "nfd":
         cue = unicodedata.normalize("NFD", cue)
     elif form == "fullwidth" and cue.isascii():
@@ -483,6 +498,8 @@ def test_plain_words_left_out_because_of_a_real_collision_stay_admitted() -> Non
         ("左边的狗", DEIXIS, BOTH),
         ("上面的狗", DEIXIS, BOTH),
         ("第二只狗", NUMERAL, BOTH),
+        # a3 (review A3): "几" has no numeric value, so only the ordinal marker refuses.
+        ("第几只狗", NUMERAL, BOTH),
     ],
 )
 def test_numbering_and_pointing_words_are_refused(
@@ -490,6 +507,80 @@ def test_numbering_and_pointing_words_are_refused(
 ) -> None:
     assert refusal(text, gate) == expected, text
     assert generation_subject_refusal(text) is not None, text
+
+
+def test_the_ordinal_row_has_no_other_numeral() -> None:
+    assert unicodedata.numeric("几", None) is None
+
+
+# a3 (review A1): word segmentation is an allowlist. Apostrophes, their look-alikes and
+# modifier letters split words on both sides, so every refusal list reads "other" in
+# "other's"; the joined form ("don't") is read in addition.
+
+_APOSTROPHE_FORMS = (
+    "'",
+    "\N{RIGHT SINGLE QUOTATION MARK}",
+    "\N{MODIFIER LETTER APOSTROPHE}",
+    "\N{FULLWIDTH APOSTROPHE}",
+    "\N{MODIFIER LETTER TURNED COMMA}",
+    "\N{MODIFIER LETTER VERTICAL LINE}",
+)
+
+
+@pytest.mark.parametrize("apostrophe", _APOSTROPHE_FORMS)
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("that{a}s dog", DEIXIS),
+        ("the other{a}s dog", DEIXIS),
+        ("another{a}s hat", DEIXIS),
+        ("top{a}s hat", DEIXIS),
+        ("this{a}ll do", DEIXIS),
+        ("the second{a}s hat", NUMERAL),
+        ("two{a}s hat", NUMERAL),
+        ("Henry VIII{a}s crown", NUMERAL),
+        ("abbildung{a}re", IMAGE_REFERENCE),
+    ],
+)
+def test_an_apostrophe_ending_never_hides_a_reference_word(
+    template: str, expected: str, apostrophe: str
+) -> None:
+    text = template.format(a=apostrophe)
+    # The prompt span carries the form; the normalized query itself is clean.
+    assert keyword_refusal((text,), "hat", LATIN) == expected, text
+    assert refusal(text) is not None, text
+    assert generation_subject_refusal(text) is not None, text
+    if apostrophe in "'\N{RIGHT SINGLE QUOTATION MARK}":
+        assert refusal(text) == expected, text
+        assert generation_subject_refusal(text) == expected, text
+
+
+@pytest.mark.parametrize("apostrophe", _APOSTROPHE_FORMS)
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("no{a}dog", NEGATION_CUE),
+        ("without{a}s hat", NEGATION_CUE),
+        ("never{a}d", NEGATION_CUE),
+        ("ko{a}s", NEGATION_CUE),
+        ("don{a}t dog", NEGATION_CUE),
+        ("isn{a}t", NEGATION_CUE),
+        ("nothing{a}s", ZERO_QUANTITY),
+        ("nobody{a}s", ZERO_QUANTITY),
+    ],
+)
+def test_an_apostrophe_never_hides_a_denial_cue(
+    template: str, expected: str, apostrophe: str
+) -> None:
+    text = template.format(a=apostrophe)
+    assert denial_refusal(text) == expected, text
+    assert denial_cue_spans(f"A room, {text}."), text
+    assert keyword_refusal((text,), "hat", LATIN) == expected, text
+
+
+@pytest.mark.parametrize("text", ["O'Neill", "O\N{RIGHT SINGLE QUOTATION MARK}Neill", "cat's toy"])
+def test_an_apostrophe_between_admitted_words_stays_admitted(text: str) -> None:
+    assert refusal(text) is None, text
 
 
 @pytest.mark.parametrize("text", ["vì sao", "Liverpool", "mixed salad", "con mèo"])
@@ -569,20 +660,29 @@ def _old_refuses(text: str) -> bool:
     )
 
 
+_ENDINGS = ("", *(a + e for a in _APOSTROPHE_FORMS[:4] for e in ("s", "re", "ll", "d")))
+
+
 @given(
     st.lists(
-        st.one_of(
-            st.sampled_from(_OLD_WORDS), st.sampled_from(_OLD_CHARACTERS), st.sampled_from(_PLAIN)
+        st.tuples(
+            st.one_of(
+                st.sampled_from(_OLD_WORDS),
+                st.sampled_from(_OLD_CHARACTERS),
+                st.sampled_from(_PLAIN),
+            ),
+            st.sampled_from(_ENDINGS),
         ),
         min_size=1,
         max_size=4,
     ),
-    st.sampled_from([" ", "-", ""]),
+    st.sampled_from([" ", "-", "", "'", "\N{RIGHT SINGLE QUOTATION MARK}"]),
 )
 def test_the_gate_refuses_everything_the_correction_denylists_refuse_property(
-    words: list[str], separator: str
+    words: list[tuple[str, str]], separator: str
 ) -> None:
-    text = separator.join(words)
+    # Each word may carry an apostrophe ending in the four apostrophe forms (a3, A1).
+    text = separator.join(word + ending for word, ending in words)
     if not _old_refuses(text):
         return
     assert generation_subject_refusal(text) is not None, text

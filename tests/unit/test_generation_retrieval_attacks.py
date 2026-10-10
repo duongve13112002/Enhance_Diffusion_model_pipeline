@@ -413,6 +413,25 @@ def test_v2_numbering_and_relative_keywords_never_reach_the_roster() -> None:
     assert not any(generation_subject_is_safe(text) for text in texts)
 
 
+@pytest.mark.parametrize("apostrophe", ["'", "\N{RIGHT SINGLE QUOTATION MARK}"])
+def test_a3_apostrophe_forms_of_reference_words_never_reach_the_roster(apostrophe: str) -> None:
+    # a2 review A1: these reached "Image 1 shows the other's dog." in a2.
+    texts = [
+        text.format(a=apostrophe)
+        for text in (
+            "the other{a}s dog",
+            "that{a}s dog",
+            "the second{a}s hat",
+            "another{a}s hat",
+            "Henry VIII{a}s crown",
+        )
+    ]
+    keyword_set = _keyword_set(", ".join(f"entity:{text}" for text in [*texts, "lamp"]))
+    statuses = [item.status for item in keyword_set.keywords]
+    assert statuses == ["query_unsupported"] * len(texts) + ["request"]
+    assert not any(generation_subject_is_safe(text) for text in texts)
+
+
 def test_attack_idn_04_cross_requirement_binding_swap_refused() -> None:
     # The GEN-RETRIEVAL F3 rows refuse a reference bound to another keyword's requirement.
     test = references_tests.test_the_bundle_refuses_inconsistent_fields
@@ -747,7 +766,7 @@ def _marked(text: str) -> str:
         )
     ),
     st.sampled_from(
-        ("{n}", "red {n}", "{n}s", "{N}", "{p}", "red {p}", "{m}", "{M}", "{d}", "{nfd}")
+        ("{n}", "red {n}", "{n}s", "{N}", "{p}", "red {p}", "{m}", "{M}", "{d}", "{nfd}", "{s}")
     ),
 )
 def test_a_denied_tags_object_never_returns_through_the_caller_property(
@@ -764,13 +783,17 @@ def test_a_denied_tags_object_never_returns_through_the_caller_property(
         M=_marked(_plain(noun)).upper(),
         d="-".join(_plain(noun)),
         nfd=unicodedata.normalize("NFD", noun),
+        s=f"{noun[:2]} {noun[2:]}",
     )
     keyword_set = _keyword_set(
         f"entity:lamp, {form.format(n=noun)}", enhanced_tags=f"entity:{caller}, entity:bench"
     )
-    # Compared on the gate's skeleton: no spelling of the denied object comes back.
+    # Compared on the gate's skeleton without spaces: no spelling of the denied object,
+    # split or not, comes back.
     stem = skeleton_text(noun)
-    assert all(stem not in skeleton_text(query) for query in _queries(keyword_set)), caller
+    assert all(
+        stem not in skeleton_text(query).replace(" ", "") for query in _queries(keyword_set)
+    ), caller
     assert "bench" in _queries(keyword_set, source="caller_enhanced")
 
 
@@ -790,6 +813,10 @@ def test_a_denied_tags_object_never_returns_through_the_caller_property(
         ("dog", "DÖG"),
         ("dog", "d-o-g"),
         ("dog", unicodedata.normalize("NFD", "dóg")),
+        # a3 (review A2): a split into short pieces meets the space-free view.
+        ("dog", "do g"),
+        ("dog", "d og"),
+        ("kitten", "ki tte n"),
     ],
 )
 def test_v1_an_accent_variant_of_a_denied_object_is_excluded(denied: str, caller: str) -> None:

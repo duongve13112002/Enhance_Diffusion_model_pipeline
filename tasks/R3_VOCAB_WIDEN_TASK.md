@@ -297,3 +297,110 @@ None. No setting, schema, profile or example changed. Every new literal is a saf
 - **GPU, live planner and knowledge-service tests:** this is a CPU-only task. Coverage uses the labelled double.
 - **Mutants on unchanged lines:** decision 110.
 - **PM questions Q1-Q3:** the conservative choices are unchanged.
+
+## Attempt a3 (fixes the a2 delta review `tasks/R3_VOCAB_WIDEN_A2_REVIEW_CLAUDE.md`)
+
+This is a narrow redesign under a stated invariant (decision 130, review round 2).
+
+Changed files:
+- `src/image_correction/generation_keyword_gate.py`
+- `src/image_correction/generation_retrieval.py`
+- `tests/unit/test_generation_keyword_gate.py`
+- `tests/unit/test_generation_retrieval_attacks.py`
+
+Unchanged: `generation_keywords.py`, `config.py`, the profiles and `auto_reference_safety.py`.
+
+### Invariant
+
+**Word segmentation in the gate is an allowlist.**
+- After NFKC, case folding, accent folding and look-alike folding, a word is a maximal run of letters, including their combining marks.
+- Every other character splits a word:
+  - ASCII and typographic apostrophes, and their NFKC forms (U+FF07);
+  - modifier letters that NFKC does not turn into a letter (U+02BC, U+02BB, U+02C8, ...);
+  - hyphens, dots, digits, and invisible and format characters.
+- Digit runs are split from letters, as in `skeleton_tokens`. Every non-zero numeral refuses as NUMERAL and every zero numeral as ZERO_QUANTITY, so this is stricter than "letters and digits" and drops no refusal.
+- Every refusal list reads these split words, on the caller side and the denied side alike. Both sides go through `_views`, which feeds `denial_cue_spans`, `denial_refusal` and `_reference_refusal`. The lists covered are negation cues, zero words, numbering, ordinals, Roman numerals, image and figure words, and position words.
+- **Joined forms are read in addition, never instead.** `_views` yields the split view first, then three joined views:
+  - apostrophes joined: `don't`;
+  - invisible characters skipped: `n<ZWNJ>o`;
+  - both joined. This is the a2 tokenization, except that NFKC apostrophe forms (U+FF07) and the four added apostrophe characters now join as `'`.
+
+  So the union of refusals is a superset of a2.
+
+### Fix table
+
+| ID | Fix | Tests |
+| --- | --- | --- |
+| A1 (P2) | **Code:**<br>• `_tokens(join_apostrophes, skip_ignorables)` defaults to the allowlist split.<br>• `_character_class(joined=)` splits at modifier letters outside the joined view.<br>• `_is_apostrophe` also reads the NFKC form, so U+FF07 joins in the joined view.<br>• `_APOSTROPHES` adds U+02BB, U+02BD, U+055A and U+2035.<br>• `_views` yields 4 views, and `_reference_refusal` now reads all of them (it read only the joined view before).<br><br>**Result:** `other's`, `that's`, `second's`, `another's`, `VIII's`, `other’s`, `abbildung're`, `no'dog`, `nothing's`, `nobody's` and `ko's` all refuse. | `test_an_apostrophe_ending_never_hides_a_reference_word` (9 forms × 6 apostrophes: ASCII, U+2019, U+02BC, U+FF07, U+02BB, U+02C8). It checks the exact code on the prompt-span path, plus the public keyword and subject paths.<br>`test_an_apostrophe_never_hides_a_denial_cue` (8 × 6).<br>`test_an_apostrophe_between_admitted_words_stays_admitted` (O'Neill, cat's toy).<br>`test_a3_apostrophe_forms_of_reference_words_never_reach_the_roster` (end to end through `_keyword_set`).<br>**Parity property:** every word may carry an apostrophe ending (`s`/`re`/`ll`/`d` in the four forms), and the separators add `'` and `’`.<br>**Cue property:** new form `ending` (`nothing's`, `no'dog`). |
+| A2 (P3) | Decided by the invariant: retrieval `_views` adds the caller's and the denial's skeleton without spaces, as a joined form in addition to the split words. `do g`, `d og` and `ki tte n` now meet `dog`/`kitten`; any split into pieces of any length is covered, not only short pieces. | Three rows in `test_v1_an_accent_variant_of_a_denied_object_is_excluded`. The caller property gains the form `{s}` (split after two letters) and asserts on the space-free skeleton. |
+| A3 (P3) | Row `第几只狗` → NUMERAL. `几` has no numeric value (guard test `test_the_ordinal_row_has_no_other_numeral`). | `test_numbering_and_pointing_words_are_refused` |
+
+### Sibling sweep (bug class: a separator inside a word hides a listed word)
+
+- **Separators:**
+  - ASCII `'`, U+2019, U+2018, U+201B, backtick, U+00B4, U+2032, U+2035, U+02B9, U+02BC, U+02BB, U+02BD, U+055A and U+FF07: split, plus joined;
+  - other modifier letters (U+02C8): split, plus joined as before;
+  - hyphen, dot, slash and digits: already split in a2;
+  - invisible characters: split and skipped, both views as before.
+- **Endings:** `s`, `re`, `ll`, `d`, `ve`, `t`, and a glued noun (`no'dog`).
+- **Lists:** cue words, zero words, cue stems and privative suffixes, contractions (joined view), deixis, number words, Roman numerals, image nouns (plain and glued), weak-noun window, and the Vietnamese lists. Probe: all rows refuse with the expected code on the span path.
+- **Bigram cues** (`other than`) still match on adjacent words of any view. A word with an apostrophe ending between them (`other's than`) is not a bigram. This is not an English cue form; recorded, no change.
+- **Admitted controls:** `O'Neill`, `O’Neill` and `cat's toy` stay admitted.
+- **Retrieval side:** `skeleton_text` already splits at every non-letter (`skeleton_tokens`); the space-free view closes A2.
+
+### Over-block residuals (review R1-R6; recorded, no change)
+
+| Residual | Status |
+| --- | --- |
+| R1: capped prompts 29 → 41 of 60 (count phrases, each, top, other, following, figs) | Parity with the old `subject_is_safe`; relaxing it changes product semantics (user decision). |
+| R2: Henry VIII, size XL, Li, Formula One, first aid, top hat, one dog | Whole-token number, Roman and deixis words; fail-closed. |
+| R3: Vietnamese `ba`, `năm`, `hai`, `thứ`, `sau`, `phải`; `cạnh tranh` | **PM decision pending user review.** The current refusal is kept. |
+| R4: `上海` and other CJK position characters anywhere in a run | No CJK word segmentation; `han` is off in the committed profiles. |
+| R5: 126 Latin letters without an ASCII fold refuse as `negation_cue` | Kept until a reviewed fold table exists. |
+| R6: `drop`/`drops`/`skip` as cues (water drops, drop earrings) | Recorded in the gate comment. |
+
+**New over-blocks from a3:**
+- `one's`, `it'll` and the like now refuse; `it's` already did.
+- The space-free caller view can drop an optional caller keyword whose cross-word spelling contains a denied word: `fire dog` against a denied `red`.
+
+**Coverage double rerun** (`.tmp/vocab/coverage-after-a3.json`): identical to a2, row for row (41 capped, 169 usable keywords, 11/12 `needs_reference`, 27/35 PM queries).
+
+### Mutants (changed lines only; copied allowlist tree, focused tests, `-n 2`, `-X faulthandler`; `.tmp/vocab-a3/mutants.py`)
+
+| Mutant | Result |
+| --- | --- |
+| MB1 allowlist split views dropped (joined views only) | killed, 94 failed |
+| MB2 reference lists read the last joined view only | killed, 57 |
+| MB3 modifier letters no longer split | killed, 15 |
+| MB4 NFKC apostrophe forms not recognized | killed, 2 (`don＇t`, `isn＇t`) |
+| MB5 space-free caller view dropped | killed, 4 |
+| MB6 replay of reviewer m2 (CJK ordinal check deleted) | killed, 1 (`第几只狗`) |
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Delta suite (same 12 files), `-n 2` | 1074 passed, 1 skipped (symlinks unavailable on this host) |
+| Hypothesis `--hypothesis-profile=explore -k property` (gate and attack files) | 5 passed |
+| Gate file after `ruff format` and a docstring-only edit | 376 passed |
+| `ruff format --check` (4 changed files) | `4 files already formatted` |
+| `ruff check` | `All checks passed!` |
+| `mypy` (configured `src/image_correction`) | `Success: no issues found in 234 source files` |
+
+### Configuration audit delta
+
+None. No setting, schema, profile or example changed. The new literals are safety-bound: the four added `_APOSTROPHES` entries, the view tuple in `_views` and the space-free view.
+
+### Hash scopes (a2 `d83d559` vs. a3)
+
+- **Changed (content only):** `reviewed_placement` and `wp8.implementation_closure`.
+- **Unchanged:** the other 16.
+- **Pins:** `git grep -F` for both a2 digests finds no tracked pin.
+
+### not_run
+
+- **Full suite, Windows/Ubuntu CI:** held for the R3 batch merge.
+- **GPU, live planner and knowledge-service tests:** this is a CPU-only task. Coverage uses the labelled double.
+- **mypy after the docstring-only edit:** it ran before that edit.
+- **Mutants on unchanged lines:** decision 110.
+- **Gemini delta review:** pending; it covers a2 and a3 together.

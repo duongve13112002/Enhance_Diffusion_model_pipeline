@@ -11,6 +11,10 @@ roster subject):
 1. Denial: after NFKC, case folding, confusable folding and diacritic folding, no token
    is a negation, exclusion or zero-quantity cue of the closed lists below, matched on
    whole tokens (``bright`` never matches ``right``), and no numeral has the value zero.
+   Word segmentation is an allowlist: a word is a maximal run of letters, and every other
+   character (apostrophes and their look-alikes, modifier letters, hyphens, dots, digits,
+   invisible characters) splits it. Every list of rules 1 and 3 reads these split words;
+   the joined forms (``don't``, ``n<ZWNJ>o``) are read in addition, never instead.
 2. Structure: no control, format, private-use, unassigned or default-ignorable
    character; the normalized text is stable under NFKC, non-empty and within the
    configured length; its letters belong to exactly one admitted script family and to
@@ -278,8 +282,12 @@ _APOSTROPHES = frozenset(
     "\N{RIGHT SINGLE QUOTATION MARK}"
     "\N{SINGLE HIGH-REVERSED-9 QUOTATION MARK}"
     "\N{MODIFIER LETTER APOSTROPHE}"
+    "\N{MODIFIER LETTER TURNED COMMA}"
+    "\N{MODIFIER LETTER REVERSED COMMA}"
     "\N{MODIFIER LETTER PRIME}"
+    "\N{ARMENIAN APOSTROPHE}"
     "\N{PRIME}"
+    "\N{REVERSED PRIME}"
     "\N{ACUTE ACCENT}"
 )
 _CONTRACTION = re.compile(r"[a-z]+n't")
@@ -340,31 +348,46 @@ def _is_cjk(character: str) -> bool:
     return _CJK_RANGE[0] <= ord(character) <= _CJK_RANGE[1]
 
 
-def _character_class(character: str) -> str:
-    """Class of one raw character by the form NFKC shows: letter, cjk, apostrophe or other."""
+def _is_apostrophe(character: str) -> bool:
+    return character in _APOSTROPHES or _shown(character) in _APOSTROPHES
 
-    if character in _APOSTROPHES:
+
+def _character_class(character: str, *, joined: bool) -> str:
+    """Class of one raw character by the form NFKC shows: letter, cjk, apostrophe or other.
+
+    A modifier letter that NFKC does not turn into a letter (U+02BB, U+02C8) is a word break
+    unless ``joined`` keeps it inside the word, as the joined view does.
+    """
+
+    if _is_apostrophe(character):
         return "apostrophe"
     shown = _shown(character)
     if shown and all(_is_cjk(item) for item in shown):
         return "cjk"
+    if not joined and shown and all(unicodedata.category(item) == "Lm" for item in shown):
+        return "other"
     if any(unicodedata.category(item)[0] in {"L", "M"} for item in shown):
         return "letter"
     return "other"
 
 
 def _fold(text: str) -> str:
-    folded = unicodedata.normalize("NFKC", "".join("'" if c in _APOSTROPHES else c for c in text))
+    folded = unicodedata.normalize("NFKC", "".join("'" if _is_apostrophe(c) else c for c in text))
     return unicodedata.normalize("NFC", folded.casefold())
 
 
-def _tokens(text: str, *, ignorable_splits: bool = False) -> list[_Token]:
+def _tokens(
+    text: str, *, join_apostrophes: bool = False, skip_ignorables: bool = False
+) -> list[_Token]:
     """Word and CJK runs with offsets into ``text``.
 
-    An invisible default-ignorable character is either skipped (``n<ZWNJ>o`` reads as
-    ``no``) or, with ``ignorable_splits``, a word break (``red<ZWSP>without``); the denial
-    scan reads both views. Blank-looking symbols always break words. An apostrophe joins
-    letters (``don't``).
+    By default this is the allowlist split: a word is a maximal run of letters (with their
+    marks) and every other character breaks it, including apostrophes, modifier letters
+    used as apostrophes, hyphens, dots, digits and invisible characters, so ``other's``
+    reads as ``other`` and ``s``. The joined views are read in addition, never instead:
+    ``join_apostrophes`` keeps apostrophes and modifier letters inside a word (``don't``),
+    ``skip_ignorables`` drops an invisible default-ignorable character (``n<ZWNJ>o`` reads
+    as ``no``). Blank-looking symbols always break words.
     """
 
     tokens: list[_Token] = []
@@ -388,12 +411,12 @@ def _tokens(text: str, *, ignorable_splits: bool = False) -> list[_Token]:
             close()
             continue
         if is_default_ignorable(character):
-            if ignorable_splits:
+            if not skip_ignorables:
                 close()
             continue
-        current = _character_class(character)
+        current = _character_class(character, joined=join_apostrophes)
         if current == "apostrophe":
-            if kind == "letter":
+            if join_apostrophes and kind == "letter":
                 kept.append("'")
                 end = position + 1
                 continue
@@ -410,8 +433,13 @@ def _tokens(text: str, *, ignorable_splits: bool = False) -> list[_Token]:
     return tokens
 
 
-def _views(text: str) -> tuple[list[_Token], list[_Token]]:
-    return _tokens(text), _tokens(text, ignorable_splits=True)
+def _views(text: str) -> tuple[list[_Token], ...]:
+    """The allowlist split first, then every joined view; each refusal list reads them all."""
+
+    return tuple(
+        _tokens(text, join_apostrophes=join, skip_ignorables=skip)
+        for join, skip in ((False, False), (True, False), (False, True), (True, True))
+    )
 
 
 def _skeleton(folded: str) -> str:
@@ -660,14 +688,14 @@ def _joined_reference(words: Sequence[_Token]) -> str | None:
 def _reference_refusal(text: str) -> str | None:
     if any(character in _INDEX_MARKERS for character in text):
         return IMAGE_REFERENCE
-    tokens = _tokens(text)
-    for token in tokens:
-        found = _cjk_reference(token.folded) if token.kind == "cjk" else _word_reference(token)
-        if found is not None:
-            return found
-    joined = _joined_reference([token for token in tokens if token.kind == "word"])
-    if joined is not None:
-        return joined
+    for tokens in _views(text):
+        for token in tokens:
+            found = _cjk_reference(token.folded) if token.kind == "cjk" else _word_reference(token)
+            if found is not None:
+                return found
+        joined = _joined_reference([token for token in tokens if token.kind == "word"])
+        if joined is not None:
+            return joined
     # Any other numeral (digits in every script, circled and fullwidth forms) can index an
     # image; "dog 2" and "dog two" refuse alike.
     if any(unicodedata.numeric(character, None) is not None for character in text):
