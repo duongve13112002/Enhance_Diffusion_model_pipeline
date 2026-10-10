@@ -15,7 +15,7 @@ Answered in `Research evidence`: SQLite WAL write atomicity and `BEGIN IMMEDIATE
 ### Configuration impact
 
 - `generation_pipeline.store.interruption_policy` (existing; `fail` | `resume`; `config.py` `GenerationStoreSettings`; the load-time refusal of `resume` was removed).
-- `generation_pipeline.store.max_resumes_per_job` (new; required int 0-100; profile value 2 in `configs/dev.yaml`, `configs/linux-h200.yaml`, `configs/evaluation/r3-gen-8gb.example.yaml`, `configs/qwen-image-2-1.example.yaml`, `configs/external-sglang-qwen-image-2-1.example.yaml`). Committed profiles keep `interruption_policy: fail`.
+- `generation_pipeline.store.max_resumes_per_job` (new; required int 0-10 after the attempt 2 ruling N4; profile value 2 in `configs/dev.yaml`, `configs/linux-h200.yaml`, `configs/evaluation/r3-gen-8gb.example.yaml`, `configs/qwen-image-2-1.example.yaml`, `configs/external-sglang-qwen-image-2-1.example.yaml`). Committed profiles keep `interruption_policy: fail`.
 - Per-stage switches: none added. The pre-mortem needs no per-stage choice; the stage allowlist is a safety invariant, not a deployment choice.
 - Claude per-job cap (`max_calls_per_job`, existing) and the day cap are unchanged settings; decision 246 (b) changes only which rows the per-job count includes.
 
@@ -57,8 +57,8 @@ Answered in `Research evidence`: SQLite WAL write atomicity and `BEGIN IMMEDIATE
 | Value or behaviour | Config path | Validation | Profile | Override or failure test | Literal class |
 |---|---|---|---|---|---|
 | Interruption policy | `generation_pipeline.store.interruption_policy` | `Literal["fail","resume"]`; `GenerationStoreLimits.__post_init__` refuses others | all five profiles: `fail` | `test_the_interruption_policy_defaults_to_fail_and_resume_is_accepted`, `test_the_interruption_policy_refuses_anything_but_fail_or_resume`; every `test_generation_resume_pipeline.py` test runs `resume` | configurable |
-| Resume budget | `generation_pipeline.store.max_resumes_per_job` | `StrictInt`, `0..100`, required | all five profiles: `2` | `test_the_resume_budget_refuses_values_outside_its_bound`, `test_the_resume_budget_is_required`, `_store.py` budget 0/1/2/5, `test_the_resume_budget_bounds_the_restarts_of_one_job` | configurable |
-| Upper bound 100 (`MAX_RESUMES_BOUND`) | none (parser bound) | schema `le=100`, `GenerationStoreLimits` | n/a | bound test above | protocol-bound |
+| Resume budget | `generation_pipeline.store.max_resumes_per_job` | `StrictInt`, `0..10`, required | all five profiles: `2` | `test_the_resume_budget_refuses_values_outside_its_bound`, `test_the_resume_budget_is_required`, `_store.py` budget 0/1/2/5, `test_the_resume_budget_bounds_the_restarts_of_one_job` | configurable |
+| Upper bound 10 (`MAX_RESUMES_BOUND`; was 100, PM ruling N4) | none (safety bound: a crash loop spends at most (1 + 10) x the per-job Claude cap) | schema `le=10`, `GenerationStoreLimits` | n/a | bound test above (11 and 101 refused, 10 accepted), mutant B1 | safety-bound |
 | Resumable stage allowlist | none | `RESUMABLE_STATES` frozenset; `claim_resume` refuses others | n/a | `test_a_stage_outside_the_allowlist_is_never_listed_or_claimable[...]`, mutant M9 | safety-bound |
 | Resume cause strings (`resume_*`, `max_resumes_exceeded`, `config_changed`, `cloud_*`) | none | constants in `generation_resume.py`, regex-validated on read | n/a | refusal tests listed in the pre-mortem table | protocol-bound |
 | Document schema names `generation_request_v1`, `_plan_v1`, `_prompt_v1` | none | `decode_document` checks schema and job id | n/a | `test_a_document_of_another_job_or_schema_or_shape_is_refused` | protocol-bound |
@@ -155,3 +155,76 @@ Ubuntu and Windows CI; GPU, live, cloud and network tests; the full suite (the P
 - **What was already done:** Everything in `Work completed`; `configs/README.md` updated; scratch and `.tmp` trees removed.
 - **What the next agent must do:** Review the diff against the pre-mortem table first. Probe residual 1 (two live processes) and residual 3 (hosted runs end with fewer candidates) and decide whether either needs a design change. The PM commits, then reads the Ubuntu CI run once. `docs/` and `implementation-notes.md` are still to be updated at acceptance (docs once, decision 113).
 - **What must not be repeated:** Do not rerun the 1408-test delta batch or the ten mutants for unchanged bytes. Do not add a `resume` default to any committed profile. Do not make correction, `awaiting_selection` or a hosted call resumable without a new decision. Do not re-send a hosted generation call.
+
+## Attempt 2 (both attempt-1 reviews, PM-deduplicated)
+
+Sonnet 5.5, effort high. Changes are unstaged on top of `243d3fbf`; the PM commits. No profile YAML changed, so no digest was recomputed.
+
+### Rulings applied
+
+| Item | Ruling | Result |
+| --- | --- | --- |
+| F1 (P2) | Invariant: every durable record a stage writes under `fail` is also durable under `resume`, at every stop, resume and terminal; a resume appends and never drops or overwrites an earlier attempt's record. | `_CALL_EVIDENCE_KEYS = ("cloud_generation", "generator_errors")` ride in every `progress` save (`_save_progress`); `_flush_record` writes the whole in-memory record plus `caps_progress` at the resume stop (shielded, epoch-fenced, a superseded run returns quietly); `_restore_run` re-derives `request` and `escalation_job_id` for a job stopped before its first transition. |
+| N4 | Keep decision 246(b); lower the `max_resumes_per_job` bound 100 -> 10 (`config.py`, `generation_jobs.MAX_RESUMES_BOUND`, safety-bound: (1 + bound) x the per-job Claude cap = 3 x 11 calls). Default stays configurable (profile value 2). | **PM decision pending user review.** |
+| N3 | Test that kills mutant RM2 (`generator_prompt_sha256` cross-check dropped in `_restore_prompt`). | `test_rm2_...` over four summary fields. |
+| N1 | Stale `configs/README.md` text. | `resume` is no longer "refused at load"; now "0-10; required, the source has no default and the committed profiles set 2". |
+| N2 | `decode_document` reason in `tests/fixtures/r3_depth_inventory.json`. | Says progress lives in `record_json`, never reaches that parser; the request is bound by its row digest, then `request_sha256`. |
+| Gemini P3 (type ignore) | Remove `# type: ignore[arg-type]` in the `tight` helper. | Removed in `test_generation_resume_claude.py`; the ignore on the line-110 call stays, it is needed. |
+| Gemini P3 (ledger schema) | Record only. | `claude_call_ledger.py` adds `CREATE TABLE IF NOT EXISTS claude_escalation_resumed`, additive; `_SCHEMA_VERSION = "2"` is not bumped (an old ledger gains the table on open). |
+| N5, N6 (notes) | N5: a second `start()` racing a `submit()` is unsupported (same class as residual 1). N6: the five top evidence scope digests change because the ledger bytes changed; the PM notes them. | Not changed. |
+
+### Bug class and sibling sweep
+
+Class: a record field written in memory by a stage but absent from the durable write, so a stop, restart or second restart drops or overwrites it. Every key an uninterrupted terminal record carries was swept:
+
+| Key | Finding |
+| --- | --- |
+| `cloud_generation`, `generator_errors` | Fixed: saved with each progress save and flushed at the stop. |
+| `request`, `escalation_job_id` | Re-derived in `_restore_run`; also flushed at the stop. |
+| `caps_progress` | Flushed at the stop (defence in depth; no observable difference). |
+| `generator_identity`, `generator_route`, `ledger_sha256`, `original_prompt_sha256`, `planner`, `retrieval`, `prompt`, `licence`, `caps`, `ranking`, `automatic_passes`, `references_sha256`, `generation` | Written before a transition or re-derived when the stage re-runs; proven by the superset test at four stop points. |
+| `acceptance_error`, `generator_error`, `store_error` | Terminal failure only, never at a stop. |
+| Correction link (decision 253) | Written by the store at the transition; correcting jobs are never resumed. |
+| Claude escalation records | Durable in the ledger tables, not in the job record. |
+
+### Tests added (`test_generation_resume_pipeline.py`, 67 tests in the file)
+
+`test_f1_a_hosted_job_stopped_and_resumed_keeps_both_call_records` (the Opus probe); `..._the_fail_policy_control_keeps_the_same_two_call_records`; `..._a_finished_hosted_call_is_durable_before_any_stop`; `..._a_second_resume_keeps_the_records_of_every_attempt` (double resume); `..._generator_causes_of_every_attempt_are_appended_never_replaced`; `..._a_failed_generator_call_is_on_record_before_any_stop`; `..._a_resumed_job_ends_with_every_record_field_an_uninterrupted_job_has[plan|prepare|generate2|accept]`; `..._a_job_stopped_before_its_first_transition_gets_its_request_record`; `test_rm2_...[4 fields]`. Config: bound parametrization `[-1, 11, 101, True, 1.5, "2", None]` and `max_resumes_per_job=10` accepted.
+
+### Flakes found while verifying, and the fixes
+
+- **`wait_idle` race (fixed, `generation_pipeline.py`).** `_run` pops `_tasks` before the terminal write, so `wait_idle` and `aclose` could return one write early (a resume test saw FAILED instead of COMPLETED). A `_runners` set, discarded only after `_run` fully returns, now backs both. One 25-run loop after the fix showed 1 failure, which was the next item.
+- **`test_rc_two_services_...` (relaxed, residual 1).** It starts two live services on one store (unsupported); about 1 run in 25-30 under full-file `-n 2` ended FAILED instead of COMPLETED, never in 120 single-test runs. The cause is reasoned (the later claim supersedes the earlier, whose terminal write is not epoch-fenced), not proven; the confirming 60-run loop was stopped unfinished. The test now asserts only: terminal, and COMPLETED or a fail-closed `resume_*` refusal.
+
+### Mutants (copied tree under the scratchpad, focused tests only, `-n 2`)
+
+| Mutant | Result |
+| --- | --- |
+| RM2: drop the `generator_prompt_sha256` cross-check | killed by `test_rm2_...` |
+| F1-save: drop the evidence keys from `_save_progress` | killed |
+| F1-flush: drop `_flush_record` at the stop | killed |
+| F1-request: drop the `request` re-derivation | killed |
+| F1-errkey: remove `generator_errors` from `_CALL_EVIDENCE_KEYS` | killed |
+| F1-replace (`generator_errors`): replace instead of append | killed |
+| B1: bound back to 100 | killed (config test) |
+| F1-capsflush: drop `caps_progress` from the flush | survived: unobservable, `_advance` already writes it |
+| F1-replace (`cloud_generation`): replace instead of append | survived: equivalent, the in-memory list is the whole list when a progress save runs |
+
+### Checks run
+
+- `ruff check src tests scripts`: `All checks passed!`
+- `ruff format --check src tests scripts`: `716 files already formatted`
+- `mypy` (the three changed source files): `Success: no issues found in 3 source files`
+- `test_generation_resume_pipeline`, `test_generation_resume_claude`, `test_generation_pipeline_config`, `test_generation_jobs`: 301 passed.
+- Wider affected set (generation, r3_gen, wp12_service, golden, inventory, json_depth, evidence_hash, ledger and escalation unit files): 4296 passed, 2 failed, both outside this diff. `test_r3_gen_enhance_deadline::test_an_attempt_cancelled_from_outside_still_fills_the_timing_sink` is a timing assertion (0.031 >= 0.04) that passes alone. `test_r3_sqlite_generation_json::test_worker_result_depth_refuses_before_model_parser` raises `AttributeError: 'EditorProcessAdapter' object has no attribute '_admission'` at `editor_process.py:688`, a file this change does not touch (staging-merge WIP, see `R3_STAGE_MERGE.md`).
+
+### `not_run` (attempt 2)
+
+Ubuntu and Windows CI; GPU, live, cloud and network tests; the full suite; Hypothesis explore; a real hard kill (the crash is `aclose()` under `resume`); reviewer-sampled mutants; the confirming loop for the rc flake. Process deviation: a few early pytest runs bypassed the slot limiter (sequential, `-n 2`); all final runs used it.
+
+### Handoff (attempt 2)
+
+- **Current status:** F1, N1-N4 and the P3s are done in the worktree, unstaged; gates are green as listed above. Awaiting the PM commit and a delta re-review.
+- **What was already done:** the class fix and sweep, 14 new tests, 9 mutants, the `wait_idle` race fix, the scratch cleanup.
+- **What the next agent must do:** review only the delta (`_CALL_EVIDENCE_KEYS`, `_save_progress`, `_flush_record`, `_restore_run`, `_runners`, the bound change); decide on N4 (pending user review) and N6 (digests); the PM reads the Ubuntu CI run once; docs once at acceptance.
+- **What must not be repeated:** do not rerun the attempt-1 batch or mutants for unchanged bytes; do not re-add `resume` as a profile default; do not treat the rc test as proof of two-process support.

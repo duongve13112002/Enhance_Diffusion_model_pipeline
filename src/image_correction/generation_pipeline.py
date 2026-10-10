@@ -195,6 +195,8 @@ VERDICT_RECORD_SCHEMA: Final = "generation_verdict_record_v1"
 _ITEM_CANDIDATE: Final = "candidate_bytes"
 # Protocol-bound: bound of the cap reasons a resumed job restores (the store caps a record).
 _MAX_STORED_CAPS: Final = 128
+# Protocol-bound: record fields that carry charged-call and generator-cause evidence between writes.
+_CALL_EVIDENCE_KEYS: Final = ("cloud_generation", "generator_errors")
 
 
 class GenerationPipelineError(RuntimeError):
@@ -1132,6 +1134,9 @@ class GenerationPipelineService:
         self._heavy = _PriorityGate(settings.admission.max_concurrent_heavy_stages)
         self._admit_lock = asyncio.Lock()
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # Every runner task until it has returned: a task leaves ``_tasks`` when its stage work
+        # ends, before its terminal write, so idling and closing wait on this set instead.
+        self._runners: set[asyncio.Task[None]] = set()
         self._runs: dict[str, _Run] = {}
         self._pending: dict[str, _Pending] = {}
         # Jobs inside ``_conclude`` (any path); the event is set when it has unwound.
@@ -1258,7 +1263,7 @@ class GenerationPipelineService:
         for wait in list(self._restored.values()):
             if wait.timer is not None:
                 wait.timer.cancel()
-        await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        await asyncio.gather(*list(self._runners), return_exceptions=True)
         # The conclusions that no runner task owns (a manual choice, the selection timer).
         await asyncio.gather(
             *(event.wait() for event in list(self._concluding.values())), return_exceptions=True
@@ -1269,11 +1274,17 @@ class GenerationPipelineService:
             await self._corrector.aclose()
         await self._stages.aclose()
 
+    def _start_runner(self, run: _Run, point: _ResumePoint | None = None) -> None:
+        task = asyncio.create_task(self._run(run, point))
+        self._tasks[run.job_id] = task
+        self._runners.add(task)
+        task.add_done_callback(self._runners.discard)
+
     async def wait_idle(self) -> None:
         """Wait until no runner task is active (tests and graceful shutdown)."""
 
-        while self._tasks:
-            await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+        while self._runners:
+            await asyncio.gather(*list(self._runners), return_exceptions=True)
 
     # --- admission -------------------------------------------------------------------
 
@@ -1401,7 +1412,7 @@ class GenerationPipelineService:
             run.record["request"] = resolved.record_document()
             run.record["escalation_job_id"] = job.job_id
             self._runs[job.job_id] = run
-            self._tasks[job.job_id] = asyncio.create_task(self._run(run))
+            self._start_runner(run)
         return job, created
 
     # --- queries ---------------------------------------------------------------------
@@ -1684,7 +1695,33 @@ class GenerationPipelineService:
                 raise StageFailureError("generator_output_invalid")
             entries.append(ProgressCandidate(item.index, item.seed, item.sha256))
         document = progress_document(entries, failed_seeds, last_failure, run.cloud_calls)
-        await self._merge(run, {"progress": document})
+        update: dict[str, Any] = {"progress": document}
+        # The charged-call records and the generator causes live only in ``run.record`` until
+        # a terminal write; under ``resume`` a restart can end the run first, so every progress
+        # save carries them (GEN-GEMINI-WIRING: a call that may have been charged stays on record).
+        for key in _CALL_EVIDENCE_KEYS:
+            if key in run.record:
+                update[key] = run.record[key]
+        await self._merge(run, update)
+
+    async def _flush_record(self, run: _Run) -> None:
+        """Make everything the stopped run holds durable, under its fence (policy ``resume``).
+
+        A graceful stop writes no terminal record, so without this the open job would carry
+        only what the last transition or progress save wrote. Best effort: a store error here
+        costs only the in-memory delta (the dispatch marker in ``progress`` stays the durable
+        proof of a hosted call), and a superseded run writes nothing.
+        """
+
+        update = {**run.record, "caps_progress": sorted(run.caps)}
+        try:
+            await asyncio.shield(self._merge(run, update))
+        except _SupersededError:
+            return
+        except GenerationJobStoreError as error:
+            logger.error(
+                "generation job %s stop record not stored: %s", run.job_id, type(error).__name__
+            )
 
     async def _resume_open_jobs(self) -> list[tuple[str, GenerationJobState, str]]:
         """Resume every open job in a resumable stage (policy ``resume``); returns the jobs
@@ -1753,6 +1790,11 @@ class GenerationPipelineService:
         if epoch < 1 or job.state not in RESUMABLE_STATES:
             raise ResumeRefusedError(STATE_NOT_RESUMABLE)
         submission = await self._restore_submission(job)
+        # Set by ``submit`` in memory only and persisted by the first transition: a job that
+        # stopped before it would otherwise end without them. Both are functions of the
+        # request that just re-verified against the row digest.
+        record.setdefault("request", submission.record_document())
+        record.setdefault("escalation_job_id", job.job_id)
         stages = self._stages
         try:
             limits = stages.limits(submission.generator_id)
@@ -1787,7 +1829,7 @@ class GenerationPipelineService:
             await self._finalize_incident(run, failure=None, cancelled=True)
             return
         self._runs[job.job_id] = run
-        self._tasks[job.job_id] = asyncio.create_task(self._run(run, point))
+        self._start_runner(run, point)
 
     async def _restore_submission(self, job: GenerationJob) -> ResolvedSubmission:
         try:
@@ -2140,7 +2182,10 @@ class GenerationPipelineService:
             and run.job_id not in self._concluding
         ):
             # Policy ``resume``: a graceful stop leaves the job open exactly like a crash, so
-            # the next start resumes it (a correction in flight is ended by its own path).
+            # the next start resumes it (a correction in flight is ended by its own path). The
+            # evidence this run holds is made durable first, as the ``fail`` path does at its
+            # terminal write.
+            await self._flush_record(run)
             return
         if self._pending.get(run.job_id) is None:
             await self._finalize_incident(

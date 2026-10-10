@@ -159,9 +159,10 @@ def test_the_interruption_policy_defaults_to_fail_and_resume_is_accepted() -> No
     resumed = store(interruption_policy="resume", max_resumes_per_job=5)
     assert (resumed.interruption_policy, resumed.max_resumes_per_job) == ("resume", 5)
     assert store(max_resumes_per_job=0).max_resumes_per_job == 0
+    assert store(max_resumes_per_job=10).max_resumes_per_job == 10
 
 
-@pytest.mark.parametrize("value", [-1, 101, True, 1.5, "2", None])
+@pytest.mark.parametrize("value", [-1, 11, 101, True, 1.5, "2", None])
 def test_the_resume_budget_refuses_values_outside_its_bound(value: object) -> None:
     with pytest.raises(ValidationError, match="max_resumes_per_job"):
         store(max_resumes_per_job=value)

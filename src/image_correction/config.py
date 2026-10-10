@@ -6311,8 +6311,8 @@ class GenerationStoreSettings(SqliteSettings):
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
     interruption_policy: Literal["fail", "resume"]
     # Restarts one job may be resumed by (decision 246 d); the next one ends it failed. The
-    # upper bound is a parser sanity bound (``generation_jobs.MAX_RESUMES_BOUND``).
-    max_resumes_per_job: StrictInt = Field(ge=0, le=100)
+    # upper bound is the safety bound ``generation_jobs.MAX_RESUMES_BOUND``.
+    max_resumes_per_job: StrictInt = Field(ge=0, le=10)
 
     @model_validator(mode="before")
     @classmethod

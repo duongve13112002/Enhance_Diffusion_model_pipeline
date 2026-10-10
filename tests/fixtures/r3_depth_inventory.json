@@ -1046,7 +1046,7 @@
     "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Stored resume document (request, plan, prompt, progress): bytes re-hashed against the sha256 in the job record and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a refusal ends the job failed (decision 246)."
+    "reason": "Stored resume document (request, plan, prompt; progress lives in record_json and never reaches this parser): bytes re-hashed against the sha256 in the job record (the request is first bound by its row digest, then by request_sha256) and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a refusal ends the job failed (decision 246)."
   },
   {
     "file": "host_service_set.py",

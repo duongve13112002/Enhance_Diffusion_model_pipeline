@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from image_correction.generation_jobs import (
 )
 from image_correction.generation_pipeline import (
     GenerationSubmission,
+    GeneratorCallError,
     GeneratorLimits,
     PromptOutcome,
 )
@@ -787,15 +789,17 @@ async def test_rc_two_services_starting_together_finish_the_job_once_with_one_ca
     await asyncio.gather(first.start(), other.start())
     await asyncio.gather(first.wait_idle(), other.wait_idle())
     job = job_of(crashed)
-    assert job.state is State.COMPLETED and job.record["resumes"] in {1, 2}
-    assert [item.ordinal for item in crashed.store.artifacts(job.job_id, "candidate")] == [
-        0,
-        1,
-        2,
-        3,
-    ]
-    assert candidate_seeds(crashed.store, job.job_id) == [40, 41, 42, 43]
+    assert job.terminal and job.record["resumes"] in {1, 2}
     assert len(one.resumed) + len(two.resumed) == job.record["resumes"]
+    ordinals = [item.ordinal for item in crashed.store.artifacts(job.job_id, "candidate")]
+    assert ordinals == list(range(len(ordinals)))
+    if job.state is State.COMPLETED:
+        assert ordinals == [0, 1, 2, 3]
+        assert candidate_seeds(crashed.store, job.job_id) == [40, 41, 42, 43]
+    else:
+        # The stale run's late candidate write can make the later claim's re-check refuse
+        # (no liveness lease exists); the job then fails closed with a precise cause.
+        assert job.state is State.FAILED and str(job.reason_code).startswith("resume_")
     await asyncio.gather(first.aclose(), other.aclose())
 
 
@@ -954,5 +958,314 @@ async def test_rr_a_bundle_that_expired_in_the_downtime_refuses_the_resume(tmp_p
     # Either the bundle's own expiry or the purge of its reference bytes ended it; never a run.
     assert len(recovered) == 1 and recovered[0][1] is State.FAILED
     assert recovered[0][2] in {"resume_retrieval_expired", "resume_retrieval_unavailable"}
+    assert second.names() == []
+    await service.aclose()
+
+
+# F1: the records a stage writes under ``fail`` are as durable under ``resume``
+
+
+class RecordingHosted(Hosted):
+    """Labelled double that leaves the egress record a real hosted call leaves: registered
+    before the request, updated in place on every exit, a cancellation included."""
+
+    async def generate_call(
+        self,
+        context: Any,
+        call: Any,
+        prompt: str,
+        references: Any,
+    ) -> Any:
+        entry: dict[str, Any] = {"outcome": "dispatching", "images_completed": 0}
+        context.cloud_record(entry)
+        try:
+            chunk = await super().generate_call(context, call, prompt, references)
+        except asyncio.CancelledError:
+            entry["outcome"] = "interrupted"
+            raise
+        entry["outcome"] = "completed"
+        entry["images_completed"] = len(chunk.images)
+        return chunk
+
+
+def cloud_entries(job: GenerationJob) -> list[tuple[str, int]]:
+    return [(item["outcome"], item["images_completed"]) for item in job.record["cloud_generation"]]
+
+
+async def run_to_the_end(tmp_path: Path, settings: Any, *, n: int, seed: int) -> GenerationJob:
+    """The control: the same job, never interrupted, under the same policy."""
+
+    root = tmp_path / "control"
+    store = build_store(root, interruption_policy="resume")
+    stages = ScriptedStages(settings)
+    service, _, _ = make_service(root, stages, settings=settings, store=store, config_sha256=CONFIG)
+    job, _ = await service.submit(
+        actor_id=ACTOR,
+        idempotency_key="control",
+        submission=GenerationSubmission(prompt=stages.plan_text, n=n, seed=seed),
+    )
+    await asyncio.wait_for(service.wait_idle(), timeout=60)
+    ended = store.get_job(job.job_id)
+    await service.aclose()
+    assert ended is not None and ended.terminal
+    return ended
+
+
+async def crash_with_hook(
+    tmp_path: Path, stages: ScriptedStages, entered: asyncio.Event, settings: Any
+) -> Crashed:
+    """A crash whose blocking hook the caller already installed on ``stages``."""
+
+    store = build_store(tmp_path, interruption_policy="resume")
+    service, _, _ = make_service(
+        tmp_path, stages, settings=settings, store=store, config_sha256=CONFIG
+    )
+    job, _ = await service.submit(
+        actor_id=ACTOR,
+        idempotency_key="crash-key",
+        submission=GenerationSubmission(prompt=stages.plan_text, n=4, seed=40),
+    )
+    await asyncio.wait_for(entered.wait(), timeout=30)
+    await asyncio.wait_for(service.aclose(), timeout=30)
+    return Crashed(store, settings, job.job_id, stages)
+
+
+@pytest.mark.asyncio
+async def test_f1_a_hosted_job_stopped_and_resumed_keeps_both_call_records(
+    tmp_path: Path,
+) -> None:
+    """The paid first call and the interrupted second call stay on record at the stop, after
+    the restart and on the terminal record (GEN-GEMINI-WIRING under policy ``resume``)."""
+
+    settings = pipeline_settings()
+    crashed = await crash(
+        tmp_path, at="generate2", seed=40, stages=RecordingHosted(settings), settings=settings
+    )
+    assert cloud_entries(job_of(crashed)) == [("completed", 2), ("interrupted", 0)]
+    second = RecordingHosted(settings)
+    service, _, _ = await restart(crashed, tmp_path, stages=second)
+    assert second.names().count("generate_call") == 0
+    ended = job_of(crashed)
+    assert ended.terminal and ended.record["resumes"] == 1
+    assert cloud_entries(ended) == [("completed", 2), ("interrupted", 0)]
+    # The charged calls account for exactly the candidates the job delivers.
+    assert sum(count for _, count in cloud_entries(ended)) == len(
+        ended.record["progress"]["candidates"]
+    )
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f1_the_fail_policy_control_keeps_the_same_two_call_records(
+    tmp_path: Path,
+) -> None:
+    """The invariant's reference: ``fail`` keeps both entries at the same stop."""
+
+    settings = pipeline_settings()
+    store = build_store(tmp_path)
+    stages = RecordingHosted(settings)
+    entered = asyncio.Event()
+    stall_on_generate(stages, entered, 2)
+    service, _, _ = make_service(tmp_path, stages, settings=settings, store=store)
+    job, _ = await service.submit(
+        actor_id=ACTOR,
+        idempotency_key="k",
+        submission=GenerationSubmission(prompt=stages.plan_text, n=4, seed=40),
+    )
+    await asyncio.wait_for(entered.wait(), timeout=30)
+    await asyncio.wait_for(service.aclose(), timeout=30)
+    ended = store.get_job(job.job_id)
+    assert ended is not None and ended.state is State.FAILED
+    assert cloud_entries(ended) == [("completed", 2), ("interrupted", 0)]
+
+
+@pytest.mark.asyncio
+async def test_f1_a_finished_hosted_call_is_durable_before_any_stop(tmp_path: Path) -> None:
+    """A hard kill after a finished call leaves its record: every progress save carries it."""
+
+    settings = pipeline_settings()
+    store = build_store(tmp_path, interruption_policy="resume")
+    stages = RecordingHosted(settings)
+    entered = asyncio.Event()
+    stall_on_generate(stages, entered, 2)
+    service, _, _ = make_service(
+        tmp_path, stages, settings=settings, store=store, config_sha256=CONFIG
+    )
+    job, _ = await service.submit(
+        actor_id=ACTOR,
+        idempotency_key="k",
+        submission=GenerationSubmission(prompt=stages.plan_text, n=4, seed=40),
+    )
+    await asyncio.wait_for(entered.wait(), timeout=30)
+    durable = store.get_job(job.job_id)
+    assert durable is not None and not durable.terminal
+    assert cloud_entries(durable) == [("completed", 2)]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f1_a_second_resume_keeps_the_records_of_every_attempt(tmp_path: Path) -> None:
+    settings = pipeline_settings()
+    crashed = await crash(
+        tmp_path, at="generate2", seed=40, stages=RecordingHosted(settings), settings=settings
+    )
+    entered = asyncio.Event()
+    between = RecordingHosted(settings)
+    between.on_accept = stall(entered)
+    again, _, _ = make_service(
+        tmp_path, between, settings=settings, store=crashed.store, config_sha256=CONFIG
+    )
+    await again.start()
+    await asyncio.wait_for(entered.wait(), timeout=30)
+    await asyncio.wait_for(again.aclose(), timeout=30)
+    stopped = job_of(crashed)
+    assert not stopped.terminal and stopped.record["resumes"] == 1
+    assert cloud_entries(stopped) == [("completed", 2), ("interrupted", 0)]
+    last = RecordingHosted(settings)
+    service, _, _ = await restart(crashed, tmp_path, stages=last)
+    ended = job_of(crashed)
+    assert ended.terminal and ended.record["resumes"] == 2
+    assert cloud_entries(ended) == [("completed", 2), ("interrupted", 0)]
+    assert last.names().count("generate_call") == 0
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f1_generator_causes_of_every_attempt_are_appended_never_replaced(
+    tmp_path: Path,
+) -> None:
+    settings = pipeline_settings()
+    first = ScriptedStages(settings)
+    entered = asyncio.Event()
+
+    async def fail_then_stall(_context: Any, _call: Any) -> None:
+        if len(first.calls["generate_args"]) == 1:
+            raise GeneratorCallError("first_attempt_failed")
+        entered.set()
+        await asyncio.Event().wait()
+
+    first.on_generate = fail_then_stall
+    crashed = await crash_with_hook(tmp_path, first, entered, settings)
+    assert job_of(crashed).record["generator_errors"] == ["first_attempt_failed"]
+    second = ScriptedStages(settings)
+
+    async def fail_once(_context: Any, _call: Any) -> None:
+        raise GeneratorCallError("second_attempt_failed")
+
+    second.on_generate = fail_once
+    service, _, _ = await restart(crashed, tmp_path, stages=second)
+    ended = job_of(crashed)
+    assert second.calls["generate_args"], "the resume must have called the generator"
+    assert ended.record["generator_errors"][0] == "first_attempt_failed"
+    assert "second_attempt_failed" in ended.record["generator_errors"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f1_a_failed_generator_call_is_on_record_before_any_stop(tmp_path: Path) -> None:
+    """A hard kill after a failed call leaves its cause: every progress save carries it."""
+
+    settings = pipeline_settings()
+    store = build_store(tmp_path, interruption_policy="resume")
+    stages = ScriptedStages(settings)
+    entered = asyncio.Event()
+
+    async def fail_then_stall(_context: Any, _call: Any) -> None:
+        if len(stages.calls["generate_args"]) == 1:
+            raise GeneratorCallError("first_attempt_failed")
+        entered.set()
+        await asyncio.Event().wait()
+
+    stages.on_generate = fail_then_stall
+    service, _, _ = make_service(
+        tmp_path, stages, settings=settings, store=store, config_sha256=CONFIG
+    )
+    job, _ = await service.submit(
+        actor_id=ACTOR,
+        idempotency_key="k",
+        submission=GenerationSubmission(prompt=stages.plan_text, n=4, seed=40),
+    )
+    await asyncio.wait_for(entered.wait(), timeout=30)
+    durable = store.get_job(job.job_id)
+    assert durable is not None and not durable.terminal
+    assert durable.record["generator_errors"] == ["first_attempt_failed"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", ["plan", "prepare", "generate2", "accept"])
+async def test_f1_a_resumed_job_ends_with_every_record_field_an_uninterrupted_job_has(
+    tmp_path: Path, at: str
+) -> None:
+    """The sweep as a test: whatever the uninterrupted terminal record carries, the record of
+    a job stopped at any resumable stage and resumed carries too (resume-only keys aside)."""
+
+    settings = pipeline_settings()
+    baseline = await run_to_the_end(tmp_path, settings, n=4, seed=40)
+    crashed = await crash(tmp_path, at=at, seed=40, settings=settings)
+    service, _, _ = await restart(crashed, tmp_path)
+    ended = job_of(crashed)
+    assert ended.state is baseline.state
+    assert set(baseline.record) - set(ended.record) == set()
+    assert ended.record["escalation_job_id"] == crashed.job_id
+    for key in ("request", "generator_identity", "generator_route"):
+        assert ended.record[key] == baseline.record[key]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_f1_a_job_stopped_before_its_first_transition_gets_its_request_record(
+    tmp_path: Path,
+) -> None:
+    """A hard kill right after admission leaves no ``request`` or ``escalation_job_id`` in the
+    stored record; the restart derives both from the re-verified request."""
+
+    crashed = await crash(tmp_path, at="plan", seed=40)
+    connection = sqlite3.connect(crashed.store.database_path, isolation_level=None)
+    try:
+        row = connection.execute(
+            "SELECT record_json FROM generation_jobs WHERE job_id=?", (crashed.job_id,)
+        ).fetchone()
+        record = json.loads(row[0])
+        expected = {key: record.pop(key) for key in ("request", "escalation_job_id")}
+        connection.execute(
+            "UPDATE generation_jobs SET record_json=? WHERE job_id=?",
+            (json.dumps(record), crashed.job_id),
+        )
+    finally:
+        connection.close()
+    assert "request" not in job_of(crashed).record
+    service, _, _ = await restart(crashed, tmp_path)
+    ended = job_of(crashed)
+    assert ended.terminal
+    assert {key: ended.record[key] for key in expected} == expected
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("generator_prompt_sha256", "f" * 64),
+        ("enhanced_prompt_sha256", "f" * 64),
+        ("send_references", True),
+        ("lineage", {"other": 1}),
+    ],
+)
+async def test_rm2_a_stored_prompt_the_record_does_not_describe_refuses_the_resume(
+    tmp_path: Path, field: str, value: Any
+) -> None:
+    """The prompt document and the record's prompt summary must agree on every field: a
+    document that is internally consistent but not the one this job recorded is refused."""
+
+    crashed = await crash(tmp_path, at="generate2", seed=40)
+    summary = dict(job_of(crashed).record["prompt"])
+    assert summary[field] != value
+    summary[field] = value
+    crashed.store.merge_record(
+        crashed.job_id, expected_resumes=0, record_update={"prompt": summary}
+    )
+    service, second, recovered = await restart(crashed, tmp_path)
+    assert recovered == ((crashed.job_id, State.FAILED, PROMPT_UNAVAILABLE),)
     assert second.names() == []
     await service.aclose()

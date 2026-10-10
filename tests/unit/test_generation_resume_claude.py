@@ -74,12 +74,12 @@ def test_the_day_cap_still_counts_an_exempted_call(tmp_path: Path) -> None:
                 f"{index:064x}",
                 "planner",
                 "job-1",
-                tight,  # type: ignore[arg-type]
+                tight,
             )
         )
     store.exempt_interrupted_escalation_calls("job-1")
     with pytest.raises(ClaudeBudgetExhaustedError):
-        store.reserve_escalation("c-new", "f" * 64, "planner", "job-1", tight)  # type: ignore[arg-type]
+        store.reserve_escalation("c-new", "f" * 64, "planner", "job-1", tight)
 
 
 def test_a_call_that_settles_after_the_exemption_does_not_double_count(tmp_path: Path) -> None:
@@ -89,7 +89,7 @@ def test_a_call_that_settles_after_the_exemption_does_not_double_count(tmp_path:
     slot = reserve(store, "late")
     store.dispatch(slot)
     store.exempt_interrupted_escalation_calls("job-1")
-    store.settle(slot, "succeeded", {"escalation_trigger": "per_request"})  # type: ignore[arg-type]
+    store.settle(slot, "succeeded", {"escalation_trigger": "per_request"})
     counts = store.escalation_counts("job-1")
     assert counts["job_consumed_or_held"] == 0 and counts["successful_24h"] == 1
 

@@ -57,8 +57,9 @@ MAX_RECORD_BYTES: Final = 1_048_576
 # Protocol-bound: bound of one stored artifact (a candidate is bounded far below this by the
 # generator client's own ``max_candidate_bytes``).
 MAX_ARTIFACT_BYTES: Final = 268_435_456
-# Protocol-bound: parser sanity bound of ``max_resumes_per_job`` (the value is a setting).
-MAX_RESUMES_BOUND: Final = 100
+# Safety-bound: upper bound of ``max_resumes_per_job`` (the value is a setting). A crash loop spends
+# at most (1 + bound) x the per-job Claude cap before the job ends (PM ruling, decision 246 b).
+MAX_RESUMES_BOUND: Final = 10
 # Protocol-bound: the stored timestamp format (fixed width, so text order is time order).
 _TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%S.%fZ"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
