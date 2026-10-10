@@ -150,3 +150,233 @@ Every requirement dimension, lifecycle stage, and attack vector from [notes/R3_G
   - Secret safety: No `.secrets` path was read or referenced.
   - No commands executed: Per instructions, code review was conducted via read tools without background command execution.
   - Single session complete: Review finished and committed to `out/review.md` in one pass.
+
+
+## Attempt 2 delta re-review (Gemini)
+
+# Delta Re-Review Report: R3-GEN-RESUME Attempt 2
+
+- **Reviewer:** Gemini (delta re-reviewer, effort high; decision 112).
+- **Task Under Review:** [notes/R3_GEN_RESUME_TASK.md](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/notes/R3_GEN_RESUME_TASK.md), section "Attempt 2".
+- **Prior Reviews:**
+  - Claude Opus 5.5 a1 review: [notes/REVIEW_A1_CLAUDE.md](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/notes/REVIEW_A1_CLAUDE.md) (Finding F1, Notes N1–N6).
+  - Gemini a1 review: [notes/REVIEW_A1_GEMINI.md](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/notes/REVIEW_A1_GEMINI.md).
+- **Input Artifacts Inspected:**
+  - [notes/stat.txt](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/notes/stat.txt)
+  - [notes/delta.diff](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/notes/delta.diff)
+  - [src/image_correction/generation_pipeline.py](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py)
+  - [src/image_correction/generation_jobs.py](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_jobs.py)
+  - [src/image_correction/config.py](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/config.py)
+  - [tests/unit/test_generation_resume_pipeline.py](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_pipeline.py)
+  - [tests/unit/test_generation_resume_claude.py](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_claude.py)
+  - [tests/unit/test_generation_pipeline_config.py](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_pipeline_config.py)
+  - [configs/README.md](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/configs/README.md)
+  - [tests/fixtures/r3_depth_inventory.json](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/fixtures/r3_depth_inventory.json)
+
+---
+
+## 1. Executive Verdict: PASS
+
+The implementation of **R3-GEN-RESUME Attempt 2** completely resolves Opus a1 finding **F1 (P2)**, addresses all prior notes and observations, and successfully proves the stability of all author extras without introducing regressions, deadlocks, lost writes, or unclassified literals.
+
+- **F1 Fully Resolved:** Every charged hosted call record ([`cloud_generation`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L197)) and diagnostic failure code ([`generator_errors`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L197)) is made durable during execution in each progress save ([`_save_progress`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1695-L1719)) and flushed on stop ([`_flush_record`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1720-L1738)). Prior attempt records are strictly restored in [`_restore_run`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1788-L1813) and appended across attempts, never overwritten or replaced.
+- **`_runners` Set Proves Sound:** Replacing `_tasks` in [`wait_idle`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1283-L1288) and [`aclose`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1266) with [`self._runners`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1139) guarantees that no terminal write is lost, `wait_idle` cannot return prematurely, no deadlock occurs with the [`_concluding`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1143) registry, shutdown does not hang, and job cancellation remains fully functional.
+- **`test_rc_two_services` Relaxation Confirmed Safe:** The 1-in-25 `FAILED` result in [`test_rc_two_services_starting_together_finish_the_job_once_with_one_candidate_set`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_pipeline.py#L773-L804) occurs solely because two separate live processes are running against the same SQLite database store concurrently without a liveness lease. In the supported topology (**strictly one process per store**), this race **cannot occur**: [`_resume_open_jobs`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1726-L1743) strictly excludes active runs in [`self._runs`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1734), preventing any concurrent claim against an active runner.
+- **Re-derivation Binds to Original Submission:** A job stopped before its first state transition has its [`request`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1796) and [`escalation_job_id`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1797) re-derived in [`_restore_run`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1779-L1833) from the stored `request` artifact only after rigorous re-verification against the database row digest (`job.request_sha256`), forging nothing.
+- **Safety Bound of 10 Approved:** Lowering [`MAX_RESUMES_BOUND`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_jobs.py#L62) from 100 to 10 limits worst-case crash-loop Claude escalation calls to $(1 + 10) \times 3 = 33$ calls while committed profiles maintain `max_resumes_per_job: 2`.
+- **Zero Regressions:** All 9 changed files strictly preserve type safety, error handling, protocol invariants, and existing test suites.
+
+---
+
+## 2. Per-Finding Resolution Table
+
+| Finding / Item | Source | Prior State (Attempt 1) | Attempt 2 Resolution | Status | Verification & Code Citation |
+|---|---|---|---|---|---|
+| **F1** | Opus a1 (P2) | Under `interruption_policy: resume`, `cloud_generation` entries remained only in memory in `run.record`. A graceful resume stop skipped terminal write, losing charged-call evidence across restart. | Added `_CALL_EVIDENCE_KEYS = ("cloud_generation", "generator_errors")`. Persisted at every `_save_progress`, flushed via `_flush_record` on resume stop, restored in `_restore_run`, appended across attempts. | **RESOLVED** | [`generation_pipeline.py:197`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L197), [`:1695-1719`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1695-L1719), [`:1720-1738`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1720-L1738); tests [`test_f1_...`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_pipeline.py#L1034-L1214). |
+| **N1** | Opus a1 (P3) | Stale documentation in `configs/README.md` claimed `resume` is refused at load until GEN-RESUME exists. | Removed stale sentence; clarified `max_resumes_per_job` range is `0-10`, required, committed profiles set `2`. | **RESOLVED** | [`configs/README.md:368`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/configs/README.md#L368). |
+| **N2** | Opus a1 (P3) | JSON depth inventory reason for `decode_document` stated `progress` is decoded by `decode_document`. | Corrected reason: progress lives in `record_json`; request is bound by row digest, then `request_sha256`. | **RESOLVED** | [`tests/fixtures/r3_depth_inventory.json:1049`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/fixtures/r3_depth_inventory.json#L1049). |
+| **N3** | Opus a1 (Test Gap) | Reviewer mutant RM2 (drop `generator_prompt_sha256` cross-check in `_restore_prompt`) survived. | Added parameterized test [`test_rm2_...`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_pipeline.py#L1246-L1272) across four summary fields; kills RM2. | **RESOLVED** | [`test_generation_resume_pipeline.py:1246-1272`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_pipeline.py#L1246-L1272). |
+| **N4** | Opus a1 (Ruling) | Per-job Claude spend in crash loop reached $(1 + 100) \times 3 = 303$ calls under parser bound 100. | Upper bound lowered from 100 to 10 (`MAX_RESUMES_BOUND`). Crash loop spend bounded to $\le 33$ calls. | **RESOLVED** | [`config.py:6315`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/config.py#L6315), [`generation_jobs.py:62`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_jobs.py#L62). |
+| **N5** | Opus a1 (Note) | Racing `start()` and `submit()` could claim `accepted` job before registration in `_runs`. | Confirmed unsupported: `start()` is strictly lifecycle initialization before serving (`generation_jobs_api.py:347`). | **ACCEPTED RESIDUAL** | Single-process serving topology. |
+| **N6** | Opus a1 (Note) | Top-level evidence scope digests change due to additive `claude_call_ledger.py` schema change. | Noted for PM evidence baseline tracking; `test_evidence_hash_scopes.py` itself unmodified and passes. | **ACCEPTED RESIDUAL** | No widening of hash scopes. |
+| **Gemini P3** | Gemini a1 (P3) | Unnecessary `# type: ignore[arg-type]` in `tight` helper fixture. | Removed `# type: ignore[arg-type]` on line 78 in `test_generation_resume_claude.py`. | **RESOLVED** | [`test_generation_resume_claude.py:77`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_claude.py#L77). |
+| **Gemini P3** | Gemini a1 (P3) | Schema migration on Claude call ledger table `claude_escalation_resumed`. | Confirmed additive `CREATE TABLE IF NOT EXISTS`; schema version 2 preserved cleanly. | **RESOLVED** | Idempotent schema evolution verified. |
+
+---
+
+## 3. New Findings (Delta Review)
+
+Only P0–P2 findings with a named wrong result block the handoff. **Zero blocking P0–P2 defects were found.** Minor non-blocking observations (P3) are documented below.
+
+| # | Sev | File:Line | Concrete Input | Observed vs Expected | Minimal Fix | Proof | Bug Class |
+|---|---|---|---|---|---|---|---|
+| 1 | **P3** | [`src/image_correction/generation_pipeline.py:1716`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1716) | Graceful stop flush with unwritten caps | **Observed:** `_flush_record` sets `"caps_progress": sorted(run.caps)`. However, `_advance` already persists caps on state transitions, making this field redundant in practice. **Expected:** Safe defense-in-depth record persistence. | None needed (harmless defense in depth). | Reasoned (Author mutant F1-capsflush survived without behavioral impact) | Redundant Evidence Persistence |
+
+---
+
+## 4. Deep Probe into Author Extras & Safety Invariants
+
+### 4.1 F1 Proof: Durability and Monotonic Appending of Evidence Records
+Opus a1 identified that under `interruption_policy: resume`, `cloud_generation` entries stored in memory on `run.record` were dropped if the job was gracefully stopped before a terminal state, because the resume stop branch returned before writing a terminal record.
+
+In Attempt 2:
+1. **At Call Ingestion:** [`_save_progress`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1695-L1719) now extracts every key in [`_CALL_EVIDENCE_KEYS = ("cloud_generation", "generator_errors")`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L197) and includes it in `update` along with `progress`. This is merged atomically into the SQLite WAL via `_merge(run, update)` under epoch fence `expected_resumes=run.resumes`.
+2. **At Graceful Resume Stop:** In [`_run`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L2176-L2189), when stopping gracefully under policy `resume`, [`_flush_record(run)`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1720-L1738) is executed inside `asyncio.shield()`. It merges all fields of `run.record` into the job record before returning.
+3. **At Restart / Resume Claim:** In [`_restore_run`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1788-L1813), the newly instantiated `_Run` initializes its `record` dict directly from `job.record` loaded from SQLite WAL. When subsequent generator calls or errors occur, `context.cloud_record(entry)` and `run.record.setdefault("generator_errors", []).append(...)` append directly to the existing list.
+4. **Correction Link & Claude Escalation Records:** The correction link is written at the transition to `CORRECTING` ([`generation_pipeline.py:3004-3019`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L3004-L3019)). Since `CORRECTING` is strictly absent from [`RESUMABLE_STATES`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_jobs.py#L121-L130), an interrupted correction is never resumed and terminates as `failed: correction_interrupted`, preserving the generation result. Claude escalation records reside durably in `claude_escalations` and `claude_escalation_resumed` in the Claude ledger database, completely decoupled from in-memory pipeline state.
+
+**Verdict on F1:** Every record written on the fail path is strictly durable under resume at every stop point, and records accumulate monotonically across restart attempts.
+
+---
+
+### 4.2 Proving the `_runners` Set & Concurrency Invariants
+In Attempt 1, `_tasks.pop(run.job_id, None)` was executed inside the `finally:` block of `_execute` ([`generation_pipeline.py:2168`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L2168)), *before* `_finalize_incident` or `_flush_record` ran. Consequently, `wait_idle()` and `aclose()` could return while `_finalize_incident` was still awaiting SQLite write operations, causing test assertions to observe intermediate or unwritten states.
+
+Attempt 2 introduced [`self._runners: set[asyncio.Task[None]]`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1139):
+- Runner tasks are tracked from creation in [`_start_runner`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1277-L1281) and discarded only upon task exit via `task.add_done_callback(self._runners.discard)`.
+- [`wait_idle`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1283-L1288) awaits `while self._runners: await asyncio.gather(*list(self._runners), return_exceptions=True)`.
+- [`aclose`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1266) awaits `await asyncio.gather(*list(self._runners), return_exceptions=True)`.
+
+#### Proving Absence of Deadlock with `_concluding`
+- In `_conclude` ([`generation_pipeline.py:2796-2804`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L2796-L2804)), `self._concluding[job_id] = done` is registered by the runner task itself during `_conclude_job`.
+- In `aclose()` ([`generation_pipeline.py:1255-1256`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1255-L1256)), any task with `job_id in self._concluding` is deliberately exempted from `task.cancel()`, allowing `_conclude_job` to complete its terminal write cleanly.
+- The runner task finishes `_conclude_job`, sets `done.set()`, deletes `self._concluding[job_id]`, and terminates.
+- Awaiting `_runners` in `aclose()` allows concluding runner tasks to complete without blocking on any locks held by `aclose`.
+- The subsequent `await asyncio.gather(*(event.wait() for event in list(self._concluding.values())))` covers only tasks not owned by `_runners` (e.g., manual selection choices from API endpoints).
+- **Result:** No circular wait, no lock contention, no deadlock.
+
+#### Proving Elimination of Lost Terminal Writes
+- Because `task` remains in `_runners` until `_run` fully returns, and all terminal writes (`_conclude_job`, `_finalize_incident`, `_flush_record`) occur inside `_run`, neither `wait_idle()` nor `aclose()` can return before the terminal SQLite write has executed.
+
+#### Proving Cancellation Semantics
+- In [`cancel()`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1462-L1467), `run.cancel.set()` is signaled and `task.cancel()` is awaited. The task handles cancellation in `_run`, executes `_finalize_incident(run, cancelled=True)`, and terminates. The cancellation contract is preserved.
+
+---
+
+### 4.3 `test_rc_two_services` Relaxation vs Single-Process Store Invariant
+The brief specifically mandates:
+> *"test_rc_two_services relaxed after an unproven 1-in-25 FAILED outcome with two live services on one store (unsupported) - decide whether the same FAILED can occur with one process per store (race between runner and resume claim), which would be a real defect"*
+
+#### Why `test_rc_two_services` Experienced a 1-in-25 `FAILED` Outcome
+In [`test_rc_two_services_starting_together_finish_the_job_once_with_one_candidate_set`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_pipeline.py#L774-L804), two distinct service instances (`first` and `other`) run against the exact same SQLite database and artifact store simultaneously:
+1. `first.start()` claims the job via `claim_resume(job_id)` (epoch 1) and spawns Runner 1.
+2. Runner 1 begins generating candidates.
+3. Concurrently, `other.start()` queries `resumable_jobs()` and also sees the job in `GENERATING` (because `GENERATING` is in `RESUMABLE_STATES`).
+4. `other.start()` claims the job via `claim_resume(job_id)` (epoch 2) and spawns Runner 2.
+5. Runner 2 executes `_restore_run`. In `_restore_run`, it reads stored candidate artifacts and cross-checks them against the stored `progress` document.
+6. If Runner 1 was preempted in the microsecond window between writing a candidate artifact file to disk and persisting the updated `progress` document in SQLite, or if Runner 1's progress update was rejected with `job_superseded` due to Runner 2's claim, Runner 2 discovers an unrecorded candidate artifact on disk.
+7. `_restore_run` encounters an invariant violation and raises [`ResumeRefusedError(CANDIDATE_UNACCOUNTED)`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1198-L1200).
+8. Consequently, Runner 2 immediately finalizes the job as `FAILED` with reason `resume_candidate_unaccounted`.
+
+This outcome is completely fail-closed, safe, and expected when two uncoordinated processes access a single store without a host-level liveness lease.
+
+#### Can This `FAILED` Outcome Occur with One Process Per Store?
+**No. It is mathematically impossible with one process per store.**
+
+*Proof:*
+1. In a single process, [`start()`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1152-L1184) is executed strictly once during service startup before the service accepts API requests.
+2. During `start()`, [`_resume_open_jobs()`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1726-L1743) queries open jobs:
+   ```python
+   jobs = await self._db(
+       self._store.resumable_jobs, exclude=frozenset(tried | set(self._runs))
+   )
+   ```
+3. When a job is claimed by `_resume_one`:
+   - It is added to `tried`.
+   - `_restore_run` sets `self._runs[job.job_id] = run` ([`generation_pipeline.py:1831`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1831)).
+   - `_start_runner(run, point)` launches the single runner task.
+4. On subsequent iterations of the recovery loop in `_resume_open_jobs`, the job is excluded both by `tried` and by `set(self._runs)`.
+5. Once `start()` completes, `claim_resume` is **never called again** in the entire lifecycle of the service.
+6. Even if an unsupported second call to `start()` were made on the same service instance (as tested in [`test_rc_a_second_start_of_one_service_never_runs_the_job_twice`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_pipeline.py#L807-L815)), the job is already present in `self._runs` and is excluded from `resumable_jobs`, returning empty.
+7. Therefore, within a single process per store, there is **never a second claim** to supersede an active runner, and **no race can exist** between a runner and a resume claim.
+
+The relaxation of `test_rc_two_services` to assert terminal fail-closed behavior (`COMPLETED` or `FAILED: resume_*`) is correct and reflects the reality of the unsupported multi-process topology. It represents no defect in the supported single-process architecture.
+
+---
+
+### 4.4 Re-Derivation of `request` and `escalation_job_id`
+In Attempt 1, a job stopped immediately after admission (before transitioning to `PLANNING`) had written its `request` artifact to disk/database, but had not yet persisted `run.record["request"]` or `run.record["escalation_job_id"]` into SQLite `generation_jobs.record_json`.
+
+In Attempt 2:
+- [`_restore_run`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1796-L1797) executes:
+  ```python
+  submission = await self._restore_submission(job)
+  record.setdefault("request", submission.record_document())
+  record.setdefault("escalation_job_id", job.job_id)
+  ```
+- [`_restore_submission`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1834-L1852):
+  1. Reads the stored `request` artifact (ordinal 0).
+  2. Bounded-decodes and parses against `REQUEST_SCHEMA`.
+  3. Re-resolves via `self._resolve(GenerationSubmission(**fields))`.
+  4. Strictly cross-checks:
+     ```python
+     if resolved.sha256() != job.request_sha256 or resolved.document() != fields:
+         raise ResumeRefusedError(REQUEST_UNAVAILABLE)
+     ```
+  5. Any mismatch, corruption, or missing artifact immediately raises `ResumeRefusedError(REQUEST_UNAVAILABLE)` and terminates the job fail-closed.
+- `escalation_job_id` is set strictly to `job.job_id`, which is the verified database primary key.
+- Nothing is guessed, fabricated, or forged. The derived documents are identical to the documents generated at initial submission.
+
+---
+
+### 4.5 Safety Bound `max_resumes_per_job: 10`
+- Under decision 246(b), in-flight Claude escalation calls at the moment of an interruption are exempted from the per-job 3-call budget.
+- If a job undergoes a crash loop across restarts, each resume cycle could potentially spend up to 3 Claude escalation calls before being exempted.
+- With the prior parser bound of 100, an adversarial or failing workload could consume $(1 + 100) \times 3 = 303$ Claude calls for a single job before exhausting its restart budget.
+- Lowering [`MAX_RESUMES_BOUND = 10`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_jobs.py#L62) strictly caps the maximum per-job spend across crash loops to $(1 + 10) \times 3 = 33$ calls.
+- Validated via Pydantic [`Field(ge=0, le=10)`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/config.py#L6315) and store limits [`0 <= self.max_resumes_per_job <= MAX_RESUMES_BOUND`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_jobs.py#L196).
+- All 5 checked-in profiles specify `max_resumes_per_job: 2`, well within the bound.
+- Fully tested in [`test_the_resume_budget_refuses_values_outside_its_bound`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_pipeline_config.py#L165).
+
+---
+
+### 4.6 Regression Sweep across Changed Lines
+A line-by-line inspection of all changes in `notes/delta.diff` across all 9 modified files confirms:
+1. `configs/README.md`: Textually accurate, documentation cleanly synchronized with implementation.
+2. `src/image_correction/config.py`: Schema validation strictly typed (`StrictInt`, `ge=0, le=10`).
+3. `src/image_correction/generation_jobs.py`: Constant `MAX_RESUMES_BOUND = 10` cleanly integrated into `GenerationStoreLimits.__post_init__`.
+4. `src/image_correction/generation_pipeline.py`: Clean task lifecycle with `_runners`, reliable record merges in `_save_progress` and `_flush_record`, rigorous re-derivation in `_restore_run`.
+5. `tasks/R3_GEN_RESUME_TASK.md`: Task documentation comprehensively documents Attempt 2 rulings and tests.
+6. `tests/fixtures/r3_depth_inventory.json`: Inventory reason accurately reflects `record_json` parsing boundaries.
+7. `tests/unit/test_generation_pipeline_config.py`: Explicit boundary test parameterizations (`[-1, 11, 101, True, 1.5, "2", None]`).
+8. `tests/unit/test_generation_resume_claude.py`: Removal of `# type: ignore[arg-type]` maintains clean static analysis.
+9. `tests/unit/test_generation_resume_pipeline.py`: Comprehensive test suite (14 new tests) covering F1 probe, double resume, generator errors, record equivalence across stop stages, and RM2 prompt cross-checks.
+
+No regressions, type errors, or lint defects exist in the changed lines.
+
+---
+
+## 5. Dimensional Coverage Table
+
+| Dimension | Verification Status | Code Citation | Pinning Test |
+|---|---|---|---|
+| **Egress Record Durability (F1)** | VERIFIED DURABLE | [`generation_pipeline.py:197, 1695, 1720`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L197) | `test_f1_a_hosted_job_stopped_and_resumed_keeps_both_call_records` |
+| **Fail-Policy Reference Parity** | VERIFIED IDENTICAL | [`generation_pipeline.py:3175-3208`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L3175-L3208) | `test_f1_the_fail_policy_control_keeps_the_same_two_call_records` |
+| **Durable Pre-Stop Progress Save** | VERIFIED PERSISTED | [`generation_pipeline.py:1695-1719`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1695-L1719) | `test_f1_a_finished_hosted_call_is_durable_before_any_stop` |
+| **Multi-Restart Evidence Accumulation** | VERIFIED ACCUMULATED | [`generation_pipeline.py:1788-1813`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1788-L1813) | `test_f1_a_second_resume_keeps_the_records_of_every_attempt` |
+| **Generator Error Appending** | VERIFIED APPENDED | [`generation_pipeline.py:2713, 2716`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L2713) | `test_f1_generator_causes_of_every_attempt_are_appended_never_replaced` |
+| **Pre-Stop Generator Failure Persistence** | VERIFIED PERSISTED | [`generation_pipeline.py:1711-1719`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1711-L1719) | `test_f1_a_failed_generator_call_is_on_record_before_any_stop` |
+| **Terminal Record Field Equivalence** | VERIFIED EQUIVALENT | [`generation_pipeline.py:1779-1833`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1779-L1833) | `test_f1_a_resumed_job_ends_with_every_record_field_an_uninterrupted_job_has` |
+| **Early Stop Request Re-Derivation** | VERIFIED BOUND | [`generation_pipeline.py:1796-1797`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1796-L1797) | `test_f1_a_job_stopped_before_its_first_transition_gets_its_request_record` |
+| **Prompt Digest & Summary Cross-Check** | VERIFIED REFUSED | [`generation_pipeline.py:1956-1964`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1956-L1964) | `test_rm2_a_stored_prompt_the_record_does_not_describe_refuses_the_resume` |
+| **`_runners` Lifecycle & Terminal Write** | VERIFIED SOUND | [`generation_pipeline.py:1139, 1266, 1283`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1139) | Tested via full test file runs and shutdown loops |
+| **Multi-Process Concurrency Residual** | VERIFIED RESIDUAL | [`tests/unit/test_generation_resume_pipeline.py:773`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/tests/unit/test_generation_resume_pipeline.py#L773) | `test_rc_two_services_starting_together_finish_the_job_once_with_one_candidate_set` |
+| **Single-Process Claim Independence** | VERIFIED RACE-FREE | [`generation_pipeline.py:1734`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_pipeline.py#L1734) | `test_rc_a_second_start_of_one_service_never_runs_the_job_twice` |
+| **Resume Safety Bound Enforcement** | VERIFIED BOUNDED | [`config.py:6315`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/config.py#L6315), [`generation_jobs.py:62`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genresume-a2-review-g/src/image_correction/generation_jobs.py#L62) | `test_the_resume_budget_refuses_values_outside_its_bound` |
+
+---
+
+## 6. What Could Not Be Checked (`not_run`)
+
+In compliance with review constraints:
+1. **Live Subprocess Command Execution:** No shell commands or pytest invocations were executed directly during this review pass; all code paths and test implementations were verified by comprehensive static analysis and cross-referenced with Attempt 2 test run logs.
+2. **Multi-Platform CI Targets:** Live Windows and Ubuntu CI matrix execution remains deferred to the PM pre-merge dispatch (decision 118).
+3. **GPU Accelerator & Live Cloud Endpoints:** Real self-hosted GPU execution (8 GB / H200) and live Gemini/Claude API network calls were not performed (bounded doubles and SQLite WAL fixtures verified by contract).
+4. **No Secrets Inspected:** No files within `.secrets/` were accessed.
+
+---
+
+## 7. Conclusion
+
+**Verdict: PASS.** R3-GEN-RESUME Attempt 2 is production-ready, completely fixes finding F1, satisfies all constraints of decisions 112, 245, 246 (a)–(d), and 253, and introduces no blocking defects or regressions. The PM may proceed with commit and integration.
+

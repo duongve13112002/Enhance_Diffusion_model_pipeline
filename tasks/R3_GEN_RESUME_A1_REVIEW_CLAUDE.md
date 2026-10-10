@@ -68,3 +68,59 @@
 - The author's 1408-test delta batch, ruff, mypy, and the author mutants: unchanged bytes (decision 111).
 - Hypothesis `explore` profile: no grammar change beyond `parse_progress`/`remaining_ranges`; the derandomized oracle was read.
 - A real `taskkill` / `kill -9`; Windows/Ubuntu CI; GPU, live and cloud tests: out of scope or not authorized.
+
+## Attempt 2 delta re-review (`b3bdf560..97fb2845`)
+
+### Verdict
+
+**PASS. No P0-P2.** F1 is fixed. One new **P3 regression in the changed lines** (A2-1, reproduced) has a one-line fix that I validated. Recommended: fix it at integration, then send it to one fresh reviewer (decision 111). The `test_rc_two_services` flake has a proven cause that the supported deployment cannot reach (A2-2).
+
+### Per-finding status
+
+| Finding | Status | Evidence |
+|---|---|---|
+| F1 (P2) | **Fixed** | Read: `_save_progress` (`generation_pipeline.py:1698-1705`) adds `cloud_generation` / `generator_errors` to every progress save. `_flush_record` (`:1707-1724`) runs on the resume stop (`:2188`), shielded and epoch-fenced. The lists are appended across attempts because the resumed `run.record` starts from `dict(job.record)` and `_register_cloud_record` appends to it. Scenarios: **hosted job**: `test_f1_a_hosted_job_stopped_and_resumed_keeps_both_call_records` (my a1 probe) and `..._a_finished_hosted_call_is_durable_before_any_stop` (hard-kill equivalent). **Double resume**: `..._a_second_resume_keeps_the_records_of_every_attempt`. **Claude escalation record**: the job record holds none (`planner` holds only provider and model; verification escalation is refused while the pipeline is enabled). The ledger rows and the exemption are untouched by this diff. **Correction link**: the flush is skipped while `run.job_id in self._concluding` (`:2182`), `correcting` is never resumed, and that path is unchanged. Superset sweep at four stop points. |
+| N1, N2 | Fixed | `configs/README.md:368` and the `r3_depth_inventory.json` reason text are now accurate. |
+| N3 | Fixed | `test_rm2_...` covers four fields (the author reports RM2 killed; I did not rerun it). |
+| N4 | Applied | `le=10` (`config.py:6315`) and `MAX_RESUMES_BOUND = 10`, classed safety-bound. Tests: 10 accepted, 11 refused. **PM decision pending user review.** |
+| N5, N6 | Notes, unchanged | Accepted as residuals. |
+
+### Author's extras
+
+- **`_runners` (wait_idle, aclose): correct, but no test pins it.**
+  - **Mechanism.** `_run` pops `_tasks` in its `finally` (`:2168`) before `_flush_record` or `_finalize_incident`. `_runners` is discarded by a done-callback only once `_run` has returned (`:1277-1281`). `_start_runner` is the only `create_task(self._run…)` site, used by both submit and resume.
+  - **No deadlock.** No runner awaits a `_concluding` event (only `cancel` and `aclose` do, at `:1470` and `:1268`), and the non-runner conclusions (manual select, timers) never await a runner.
+  - **No hang.** The post-pop phase is local DB writes only (shielded release, the flush, the terminal write).
+  - **No lost terminal.** `aclose` now waits for the post-pop write, and it does not cancel that runner, because the runner has already left `_tasks`.
+  - **Cancel.** The cancel path is unchanged, but it is a sibling of the fixed race and was not fixed: `cancel()` (`:1464`, `:1473`) still looks up `_tasks`. A cancel arriving after the runner's `finally` sees no task, so it can return the pre-terminal state. This is pre-existing and P3: the reply is stale, the terminal is right.
+  - **Mutant RM4 survived.** It reverts both `_runners` uses to `_tasks`, and `test_generation_resume_pipeline.py` still gave `66 passed`. Add one test that calls `wait_idle()` while a runner is inside its terminal write (for example, a store double whose terminal write is blocked).
+- **`test_rc_two_services`: cause proven, and the supported deployment cannot reach it (A2-2).**
+- **Re-derivation of `request` and `escalation_job_id`: nothing forged.**
+  - The values come from `_restore_submission` (`:1834-1852`), which binds the stored request to the row's `request_sha256` (written at admission) and to document equality, after `claim_resume` has already refused a changed `config_sha256`. `record_document()` is the same method that `submit` uses (`:1412`).
+  - `escalation_job_id` is `job.job_id`, identical to the value `submit` writes (`:1413`).
+  - `setdefault` never replaces a stored value.
+  - The author's mutant F1-request is killed, and the test asserts equality with the original values.
+
+### New findings
+
+| # | Sev | File:line | Exact input | Observed vs expected | Minimal fix | Proof | Bug class / sibling sweep |
+|---|---|---|---|---|---|---|---|
+| A2-1 | **P3** (no false pass; a PM may raise it to P2: wrong terminal state with a false cause) | `generation_pipeline.py:1716` (`_flush_record` writes `{**run.record, "caps_progress": sorted(run.caps)}`), read back at `:1893-1896` | Probe `test_review_a2_flush_probe.py`: attempt 1's enhancement returns the fallback prompt (`cap_reasons=("enhancement_timeout",)`, decision 250b). The service stops while `_store_prompt` runs, i.e. after `run.caps.update(prompt.cap_reasons)` (`:2269`) and before `_advance(GENERATING)` (`:2294`). A restart under `resume` then runs a normal enhancement. Control: the same run with the flush disabled (a1 behaviour). | **Observed (a2):** stopped `enhancing`, `caps_progress=['enhancement_timeout']`. Final state `completed_unverified` / `candidate_unverified`, `caps=['enhancement_timeout']`, although the resumed enhancement ran once with no fallback. **Control:** `completed` / `all_automated_checks_passed`. **Expected:** the cap of an abandoned enhancement does not cap the attempt that re-ran it; the result should be `completed`. The author's note "F1-capsflush ... unobservable" is therefore wrong. | Flush only the evidence keys: `update = {key: run.record[key] for key in (*_CALL_EVIDENCE_KEYS, "request", "escalation_job_id") if key in run.record}`. Validated on the copied tree: `test_generation_resume_pipeline.py` plus the probe gave `68 passed`, and the probe then gives `completed` in both arms. | reproduced | **Class:** evidence scoped to one stage attempt is promoted to durable job-scoped evidence and restored into a re-run of the same stage. **Sweep:** `caps_progress`: reproduced. `licence` (`:2285-2286`, set only when non-empty): reasoned. A stale attempt-1 licence survives when the re-run enhancement sends no references, so the record over-reports duties. `prompt` and `resume_artifacts.prompt`: overwritten unconditionally by the re-run; safe. `retrieval`: every write is in `_retrieve`, before the ENHANCING transition; safe. `planner` and `ledger_sha256`: overwritten by the re-plan; safe. `ranking` and `automatic_passes`: set just before `_conclude` or `_await_selection`; safe. |
+| A2-2 | Residual (not reachable in the supported deployment) | `generation_pipeline.py:1771-1776` (the refusal terminal in `_resume_one` is not epoch-fenced; residual 2) | Probe `test_probe_two_services` ×120 (two services, one store, `gather(start(), start())`). Control: `test_probe_one_service` ×40 (one service per store). | **Two services:** 4/120 ended `failed` / `resume_candidate_tampered`. Every failure shows the same trace: `resumes=1`, the refusal came from one service, and the other service ran the resume (`runs=0+1`, `gen=0+1`, ordinals `[0,1,2(,3)]`). **Mechanism:** A claims (epoch 1); B claims again (epoch 2) and starts generating; A's `_restore_progress` checks its epoch-1 progress snapshot against the live listing (`:2046-2048`), sees B's new candidate ordinal and refuses; A's `_finalize` then writes FAILED with `{**claimed.record}` over B's live run. That moves `resumes` back from 2 to 1 and blames tampering when nothing was tampered. **One service:** 40/40 `completed`. In one process the claims are sequential (`_resume_open_jobs`, with `tried` and `_runs` excluded) and `start()` runs once before serving, so no second claimant exists. | Optional hardening: before the refusal `_finalize`, re-read the job and write only if `_resumes_of(job.record) == epoch`, or give the terminal write an `expected_resumes` fence. Keep the test's relaxed assertion; it matches the proven cause. | reproduced | **Class:** an unfenced terminal write by a superseded epoch (residual 2). **Sweep:** `_finalize_incident` from a superseded runner is unreachable: a superseded runner raises `_SupersededError` and returns before any write. The terminal refusals in `claim_resume` happen under the CAS. |
+
+### Commands
+
+All runs used the copied tree `.tmp/r3-gen-resume-a2-review/tree` (`src tests prompts configs contracts scripts`, plus `pyproject.toml`; no reparse points). Environment: `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH` set to the tree, `TEMP`/`TMP` under the scratch tree. The import origin was asserted as the copied `src`. Every run went through `test_slot.py` with `-n 2` at most.
+
+- Probes: `test_review_a2_probes.py` gave `80 passed` (two services ×40, one service ×40), then `80 passed` (two services ×80, instrumented). The outcome counts are taken from the probe log; the test results do not show them. `test_review_a2_flush_probe.py` gave `2 passed`, with the outcomes in its log as quoted above.
+- RM4 (revert `_runners`): `test_generation_resume_pipeline.py` gave `66 passed` (**survived**).
+- Proposed A2-1 fix (not a mutant): `test_generation_resume_pipeline.py` plus the flush probe gave `68 passed`. The source was restored, and its hash equals the worktree file's.
+- Kept: probe sources and logs under `.tmp/r3-gen-resume-a2-review-probes/`. The rest of the scratch area was removed.
+
+### not_run (attempt 2)
+
+- The author's tests on the committed bytes as a separate run: not repeated (decision 111). The 66 tests did pass inside the RM4 and fix-check runs, but those ran on modified source.
+- ruff and mypy: no suspicion.
+- Reviewer mutants 2 and 3: not needed. RM4 was the riskiest uncovered change, and the A2-1 fix check covers the flush.
+- The two failures outside this diff, `test_r3_gen_enhance_deadline::...timing_sink` and `test_r3_sqlite_generation_json::...model_parser`: not run. The delta touches neither `editor_process.py` nor the enhancement deadline code.
+- Full suite, CI, the Hypothesis `explore` profile, a real hard kill, GPU, live and cloud tests: out of scope.
