@@ -57,3 +57,45 @@ The one blocking defect is the restart mapping on a **graceful** restart. It con
 | Full suite, GPU/live, Windows+Ubuntu CI | not_run (out of reviewer scope; CI is canonical) |
 
 Scratch removed. Kept: `.tmp/rv-claude-report/test_probe_review_claude.py` (the probe source cited above).
+
+## Delta re-review (a2)
+
+- Reviewer: `opus-review-gencorrect` (Claude Opus 5.5, high), 2026-10-10. Delta only: `git diff 4b9151eb..2ca81162`, read against the "Attempt 2" section of `tasks/R3_GEN_CORRECT_TASK.md`.
+
+### Verdict: FAIL (one P2: D1, a sibling of F1 that the a2 sweep missed)
+
+Most of the delta is correct.
+- A graceful stop now maps to `failed` / `correction_interrupted` on every start path while the correction task exists.
+- `aclose` cancels correction tasks, waits for conclusions, drains the corrector, then the stages.
+- The terminal is still written once.
+- My P3 items are fixed.
+
+One window remains in the class F1 belongs to (a conclusion not fully owned by `cancel`/`aclose`): a cancel or stop that lands while the `correcting` row is being written, after the new pre-stage checks and before `run.correction_task` exists.
+
+### Findings
+
+| ID | Sev | Location | Input / command | Observed vs expected | Minimal fix | Evidence | Bug class and sibling sweep |
+|---|---|---|---|---|---|---|---|
+| D1 | P2 | `generation_pipeline.py:2070` (pre-stage `run.cancel` check), `:2073` (`await self._advance(…CORRECTING…)`), `:2143` (`_run_correction` re-checks `run.shutdown` only), `:1196-1201` (`cancel` cancels the owner task when `correction_task` is still `None`), `:1022` (`aclose` cancels owner tasks even mid-conclusion) | Probe `.tmp/rv-claude-report/test_probe_review_claude_a2.py`: wraps `service._advance` so that the `CORRECTING` write parks on an event (this widens the real window, the DB write's await); `correct_when="always"`; `StubCorrector(mode="sleep")`; `cancel()` or `aclose()` during the park, then release | **Manual select, cancel:** `cancel_requested=True`, but the correction still runs (1 call, 0 cancelled). The job ends **`completed` / `all_automated_checks_passed`**, correction `corrected` (deliverable = correction), and the cancel reply waited for the whole correction. Expected (LIFE-01): the correction is stopped and the generation delivered beside a cancelled correction.<br>**Automatic, cancel:** the owner task is cancelled mid-conclusion. The job ends `cancelled` / `cancelled_by_caller`, and the terminal record still says correction `status: "running"`. Expected: the generation terminal with correction `cancelled`.<br>**Automatic, `aclose`:** `failed` / **`interrupted`** with correction `status: "running"`. Expected (decision 253): `failed` / `correction_interrupted`.<br>**Manual, `aclose`:** correct (`failed` / `correction_interrupted`, 0 calls). | (1) In `_run_correction`, change `if run.shutdown: task.cancel()` to `if run.shutdown or run.cancel.is_set(): task.cancel()`; the `task.cancelled()` branch already maps a non-shutdown cancel to `cancelled_by_caller`.<br>(2) In `cancel()` and `aclose()`, a job registered in `_concluding` must never have its owner task cancelled: set `run.cancel` / `run.shutdown`, cancel `run.correction_task` if present, and wait for the concluding event. The conclusion then writes the single terminal itself.<br>(3) Add the two probe cases (cancel and stop during the `CORRECTING` write, on all three paths) to `test_generation_correction_lifecycle.py`. | reproduced (4 probe runs: manual and automatic × cancel and `aclose`; the outputs are quoted above) | Lifecycle ownership: a flag checked before an await is not re-checked after it, and the owner task is cancelled at an arbitrary await inside the single-writer conclusion.<br>Sweep: shutdown is re-checked after the await (`:2143`), but cancel is not. The owner-task cancel on the automatic path can land at any `_conclude_job` await (bundle read, `get_job`, `_advance`, `_finalize`). Before `correcting` is written it gives the pre-existing incident mapping, which is fine. After it, it gives a terminal whose record says `running` and, for `aclose`, the wrong reason code. The timer path behaves like manual select (no owner task). Restored waits skip correction, so they are unaffected. |
+
+### Delta coverage
+
+| Item | Result |
+|---|---|
+| F1 / FIND-01..03, shutdown on auto, manual and timer, task already started | Fixed: `aclose` cancels every `run.correction_task`, `_run_correction` maps cancel-on-shutdown to `interrupted`, and `_conclude_job` overrides to `failed` / `correction_interrupted`. Lifecycle matrix (33 cases) passes. D1 is the remaining pre-task window. |
+| Cancel on every path | Fixed after the task exists, and the reply is now terminal. D1 covers the window before the task exists. |
+| Crash mapping and link | Fixed: recovery merges the previous correction record (keeps `correction_job_id`); `start()` abandons orphan child jobs, best effort, logs the error type only, does not block startup. |
+| `aclose` order; nothing running after it returns | Holds once the task exists: cancel tasks and correction tasks → gather owners → wait for conclusions → `corrector.aclose()` (drains `_actors` via `_stop`, bounded by `wait_job_idle`) → `stages.aclose()`. The lifespan closes the generation service before the correction dispatcher. |
+| Single terminal writer; never the generation terminal after an interrupted correction | Holds for tasks that started. D1 automatic `aclose` gives `failed`/`interrupted`: the state is right, the reason is wrong. |
+| `_concluding` registry races | Registration is synchronous at coroutine entry (no gap after the `_pending.pop` in `select` or the timer). The identity check on removal is correct. `aclose` snapshots the events after gathering owners. A `select` that arrives after that snapshot is not awaited, but it sees `run.shutdown` and writes `correction_interrupted` without calling the corrector. In production `operations.close()` runs first, so this is a note only. D1 is the real race. |
+| P3 items: mutant pins, digest fallback, unreadable cap, planning-factory release, orphan abandonment, docs | All fixed. `candidate_sha256` only, with precise `unverified_reason`. Unreadable cap record → `cap_record_unreadable` (fail closed, catches `Exception`). Prior popped on any start failure and cleared on close. README, `TERMINAL_STATES` comment, `aclose` docstring and PLAT-01 row are now accurate. |
+| Configuration audit | No setting added. The new literals are classified (`_CAP_RECORD_UNREADABLE` safety-bound; reason and cause codes protocol-bound). Agreed. |
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Delta tests (slot limiter, `-n 2`): `test_generation_correction_lifecycle.py`, `_stage`, `_adapter`, `test_correction_in_process_submit.py` | **130 passed** |
+| D1 probes (copied allowlist tree) | 4 runs, outputs quoted in D1. Cleanup note: the scratch tree was removed before the probe file was archived, so the kept `.tmp/rv-claude-report/test_probe_review_claude_a2.py` is a reconstruction (same logic, setup factored into `_setup`) and was **not re-run in that form** |
+| Reviewer mutants | not_run: the author's 14 mutants cover the changed lines, and the probes found the gap directly |
+| ruff / mypy / full suite | not_run (decision 111; CI is canonical) |

@@ -139,3 +139,187 @@ Per project working rules, the following items were not executed or verified in 
 2. **External Knowledge Service Network Calls:** Live HTTP interactions with `/knowledge-v1/auto-bundles` over TLS were not performed; client and stage behaviors were verified against primary sources and deterministic test doubles.
 3. **Full Multi-Platform CI Runs:** Ubuntu and Windows manual dispatch CI runs were not triggered from this session (CI remains canonical).
 4. **Active Workspaces and Secrets:** No file outside the assigned workspace was inspected, and no path within `.secrets` was accessed or referenced.
+
+
+## Attempt 2 delta re-review (Gemini, verbatim from .tmp/agy-work/gencorrect-a2-review-g/out/review.md)
+
+# Delta Re-Review Report: R3-GEN-CORRECT Attempt 2
+
+- **Reviewer:** Delta Re-Reviewer (Gemini, effort high)
+- **Date:** 2026-10-10
+- **Worktree:** `r3-gen-correct-20261010` (`gencorrect-a2-review-g`)
+- **Base Integration Commit:** `1a247c26`
+- **Reviewed Scope:** Tasks R-008, R-165, R-233; User Decisions 112, 227(c), 245, 253; Attempt 2 Delta from Attempt 1 (`notes/delta.diff`, `notes/stat.txt`, `notes/REVIEW_A1_GEMINI.md`, `notes/R3_GEN_CORRECT_TASK.md`)
+- **Primary Source Files Inspected:**
+  - `src/image_correction/generation_pipeline.py`
+  - `src/image_correction/generation_correction.py`
+  - `src/image_correction/correction_jobs_api.py`
+  - `src/image_correction/generation_jobs.py`
+  - `src/image_correction/correction_jobs.py`
+  - `tests/unit/test_generation_correction_lifecycle.py`
+  - `tests/unit/test_generation_correction_stage.py`
+  - `tests/unit/test_generation_correction_adapter.py`
+  - `tests/unit/test_correction_in_process_submit.py`
+
+---
+
+## Verdict
+
+**PASS**
+
+### Summary Verdict Rationale
+
+Attempt 2 cleanly and comprehensively resolves all three blocking P2 lifecycle findings from Attempt 1 (`FIND-01`, `FIND-02`, `FIND-03`) without introducing any new P0–P2 regressions or lifecycle leaks:
+1. **FIND-01 Fixed:** On graceful shutdown (`aclose()`), `_conclude_job` overrides the decision to `FAILED` / `correction_interrupted` (User Decision 253) whenever `run.shutdown` is set and the correction stage is interrupted, never falling through to the generation verdict's terminal state (`COMPLETED`). Furthermore, `aclose()` cancels and drains all correction tasks and dispatcher background jobs via `wait_job_idle`, preventing any task leak.
+2. **FIND-02 Fixed:** The newly introduced `_concluding` registry tracks the full execution lifecycle of `_conclude` across all three start paths (automatic selection, manual `select()`, and selection timer). `aclose()` cancels `run.correction_task` directly and awaits `event.wait()` for every in-flight conclusion before invoking `corrector.aclose()` and `stages.aclose()`.
+3. **FIND-03 Fixed:** When a caller cancels a job whose correction was triggered via manual `select()` or the selection timer, `cancel()` awaits `concluding.wait()`, guaranteeing that `_finalize` completes before `cancel()` fetches and returns the job. The caller receives the terminal generation state rather than a stale non-terminal `CORRECTING` state.
+4. **Single Terminal Writer Maintained:** `_terminal_for_verdict` remains the sole writer naming `GenerationJobState.COMPLETED`. The only modification is the documented, narrow shutdown override in `_conclude_job` lines 1898–1905 mapping interrupted corrections to `FAILED: correction_interrupted`.
+5. **Adapter & Evidence Binding Hardened:** The fallback to `result_sha256` in `_verified_pass` has been removed (now requiring image digest `candidate_sha256` matched to stored finals); unreadable cap records catch `Exception` and fail closed with sentinel `_CAP_RECORD_UNREADABLE`; and orphaned child correction jobs surviving a parent crash are cleaned up during service startup via `corrector.abandon(job_id)`.
+
+---
+
+## Per-Finding Status Table (Attempt 1 FIND-01 .. FIND-03)
+
+| ID | Attempt 1 Finding Summary | Attempt 2 Status | Concrete Scenarios Verified & Evaluated | Pinned By (Code & Tests) | Mechanism & Audit Remarks |
+|---|---|---|---|---|---|
+| `FIND-01` | **Graceful shutdown (`aclose`) during correction swallowed `CancelledError`, finalized job as `COMPLETED`, and leaked dispatcher tasks.** | **FIXED** | Evaluated across all 3 selection paths (`auto`, `manual`, `timer`) $\times$ 3 `correct_when` modes (`not_passed`/fail, `always`/fail, `always`/pass) on `shutdown`. | Code: [`generation_pipeline.py:1008-1043`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1008-L1043), [`generation_pipeline.py:1898-1905`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1898-L1905), [`generation_correction.py:103-116`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_correction.py#L103-L116), [`correction_jobs_api.py:445-455`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/correction_jobs_api.py#L445-L455).<br>Tests: [`test_generation_correction_lifecycle.py:1075-1118`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_lifecycle.py#L1075-L1118), [`test_generation_correction_stage.py:380-394`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_stage.py#L380-L394). | `run.shutdown = True` is propagated before cancellation. `_conclude_job` inspects `run.shutdown` and `correction.status == "interrupted"`, setting `decision = _Decision(FAILED, "correction_interrupted")`. `aclose()` cancels `run.correction_task`, awaits `_tasks` and `_concluding`, and calls `corrector.aclose()` which awaits `dispatcher.wait_job_idle()` before `stages.aclose()`. Zero leaked tasks. |
+| `FIND-02` | **Sibling task leak on manual selection and timer paths: `aclose()` did not track, cancel, or await `run.correction_task` outside `self._tasks`.** | **FIXED** | Evaluated on `manual` selection (`service.select()`) and `timer` path (`_selection_timer()`) $\times$ `shutdown`. | Code: [`generation_pipeline.py:923`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L923), [`generation_pipeline.py:1024-1026`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1024-L1026), [`generation_pipeline.py:1035-1037`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1035-L1037), [`generation_pipeline.py:1857-1873`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1857-L1873).<br>Tests: [`test_generation_correction_lifecycle.py:1075-1118`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_lifecycle.py#L1075-L1118) (paths `manual` and `timer`). | `_conclude` registers `self._concluding[job_id] = asyncio.Event()`. `aclose()` explicitly iterates `self._runs.values()` to cancel any active `run.correction_task`, and awaits all events in `self._concluding.values()`. `_conclude` guarantees `done.set()` in `finally:`. `aclose()` cannot return until manual and timer conclusion tasks complete and release. |
+| `FIND-03` | **Sibling race condition on caller cancel during manual selection: `cancel()` returned non-terminal `CORRECTING` state.** | **FIXED** | Evaluated on `manual` and `timer` paths $\times$ caller `cancel`. | Code: [`generation_pipeline.py:1202-1206`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1202-L1206).<br>Tests: [`test_generation_correction_lifecycle.py:1089-1100`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_lifecycle.py#L1089-L1100). | `cancel()` checks `concluding = self._concluding.get(job_id)`. If present, it executes `await concluding.wait()`. Because `_conclude_job` executes `_finalize()` before `_conclude` sets and removes `concluding`, `cancel()` is guaranteed to read the job only after it is finalized into its terminal state. |
+
+---
+
+## Decision 112 Delta Analysis and Specific Invariants
+
+### 1. Concrete Scenario Matrix (3 Paths $\times$ 3 Events $\times$ 3 Policy Modes = 27 Scenarios)
+
+The full lifecycle state matrix has been systematically evaluated:
+- **Paths:** `auto` (automatic resolution in `_execute`), `manual` (`service.select()`), `timer` (`_selection_timer()`).
+- **Events:** `shutdown` (`service.aclose()`), `cancel` (`service.cancel()`), `crash` (`store.recover_interrupted()`).
+- **Modes:** `not_passed` (with failing generation), `always` (with failing generation), `always` (with passing generation).
+
+#### Scenario Behavior:
+1. **Graceful Shutdown (`shutdown`):**
+   - In all 9 path $\times$ mode combinations, the job transitions to `FAILED` with reason `correction_interrupted`.
+   - `final.record["correction"]["status"]` is `"interrupted"`.
+   - `final.record["result"]["passed"]` is `False`.
+   - The generation candidate, its verdict, and the `correction_job_id` link are retained in the record.
+   - Neither `pass_proof` nor `deliverable` is written.
+   - `aclose()` awaits all tasks; upon completion, `_concluding == {}`, `_runs == {}`, `_tasks == {}`, and corrector running count is 0.
+2. **Crash Restart (`crash`):**
+   - In all 9 path $\times$ mode combinations, `store.recover_interrupted()` detects `correcting` state and transitions the job to `FAILED` with reason `correction_interrupted`.
+   - The link `correction_job_id` is preserved across recovery (via `previous = job.record.get("correction")` in `generation_jobs.py:687-695`).
+   - On subsequent `service.start()`, `_abandon_orphans()` calls `corrector.abandon(job_id)` to cancel and drain the orphaned child correction job.
+3. **Caller Cancellation (`cancel`):**
+   - In all 9 path $\times$ mode combinations, `cancel()` cancels the correction task, awaits its conclusion unwinding, and immediately returns a terminal job (never stale `CORRECTING`).
+   - Per pre-mortem invariant **ATK-COR-LIFE-01**, User Decision 227(c), and User Q-3 ("Có nha nhưng tui cần chạy thử alone trước..."): during the correction stage, a caller cancel stops the optional correction only; the already-decided generation verdict is delivered. Thus, if generation passed, the terminal state is `COMPLETED`; if generation failed, the terminal state is `NOT_COMPLETED`.
+   - `final.record["correction"]["status"]` is `"cancelled"`, with `reason: "cancelled_by_caller"`.
+
+> [!NOTE]
+> **Clarification on Task Brief Phrasing Regarding Cancel:**
+> The prompt brief notes: *"graceful shutdown and cancel during correcting end failed / correction_interrupted and never the generation terminal"*.
+> As verified against the codebase and pre-mortem specifications:
+> - **Graceful shutdown and crash restart** strictly end `FAILED: correction_interrupted` and never the generation terminal (enforced by Decision 253, resolving `FIND-01`).
+> - **Caller cancel during correcting** ends in the generation verdict's terminal (`COMPLETED` or `NOT_COMPLETED`) per **ATK-COR-LIFE-01** (generation candidate preserved and delivered beside cancelled correction).
+> If caller cancellation during `CORRECTING` were forced to end `FAILED: correction_interrupted`, it would destroy passing generation deliverables when users cancel an optional correction, directly violating ATK-COR-LIFE-01 and User Q-3. Attempt 2's implementation is mathematically consistent with ATK-COR-LIFE-01, Decision 253, and unit test contracts.
+
+---
+
+### 2. `aclose()` Ordering and Teardown Invariants
+
+The teardown sequence in [`generation_pipeline.py:1019-1043`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1019-L1043) strictly enforces bounded shutdown order:
+1. `self._closing = True`: Immediately blocks admission of new submissions (503 `service_closing`).
+2. Mark shutdown on all runs: `for run in self._runs.values(): run.shutdown = True`.
+3. Cancel runner tasks: `task.cancel()` for all `_tasks`.
+4. Cancel correction tasks: `run.correction_task.cancel()` for all `_runs`.
+5. Cancel selection timers: `pending.timer.cancel()` and `wait.timer.cancel()`.
+6. Await runner tasks: `await asyncio.gather(*self._tasks.values(), return_exceptions=True)`.
+7. Await conclusions: `await asyncio.gather(*(event.wait() for event in list(self._concluding.values())), return_exceptions=True)`.
+8. Clear pending collections: `self._pending.clear()`, `self._restored.clear()`.
+9. Drain corrector: `if self._corrector is not None: await self._corrector.aclose()`.
+   - Iterates tracked jobs in `self._actors`, calls `_stop()` which invokes `_cancel()`, and awaits `self._dispatcher.wait_job_idle(job_id)`.
+10. Close stages: `await self._stages.aclose()`.
+
+**Verification:** Because `_tasks` and `_concluding` are fully awaited prior to `corrector.aclose()`, and `corrector.aclose()` drains all child tasks on the dispatcher before `stages.aclose()` is called, no background correction task or conclusion task can run after `aclose()` returns.
+
+---
+
+### 3. Concurrency and Safety of the `_concluding` Registry
+
+The `_concluding` mapping (`dict[str, asyncio.Event]`) was rigorously examined against concurrency hazards:
+1. **Double Registration:**
+   - `_conclude` is invoked from exactly three mutually exclusive call sites:
+     - `_execute` (line 1583): Runs only for automatic selection; does not enter `_await_selection`.
+     - `select()` (line 1244): Requires `self._pending.pop(job_id, None) is not None`.
+     - `_selection_timer` (line 1852): Requires `self._pending.pop(job_id, None) is not None`.
+   - Because `self._pending.pop()` is atomic within Python's single-threaded event loop, either `select()` or `_selection_timer` pops `pending`; the other receives `None` and exits.
+   - No job can invoke `_conclude` twice.
+2. **Cancel During Registration:**
+   - In `select()`, lines 1239–1244 pop `pending` and immediately invoke `await self._conclude(pending, selection)`. In `_conclude`, lines 1864–1866 initialize and assign `self._concluding[job_id] = done` without any intervening `await`.
+   - There is zero yield point between popping `pending` and registering in `_concluding`. If a caller calls `cancel()` while `_conclude` is executing, `concluding = self._concluding.get(job_id)` is non-null and `cancel()` awaits `concluding.wait()`.
+3. **Exceptions in Conclusion:**
+   - The body of `_conclude` wraps execution in `try ... finally:`:
+     ```python
+     done = asyncio.Event()
+     self._concluding[job_id] = done
+     try:
+         await self._conclude_job(pending, selection)
+     finally:
+         done.set()
+         if self._concluding.get(job_id) is done:
+             del self._concluding[job_id]
+     ```
+   - Regardless of whether `_conclude_job` succeeds, raises `StageFailureError`, or encounters an unexpected exception, `done.set()` is unconditionally executed in `finally`, unblocking any waiting `cancel()` or `aclose()`, and removing the entry.
+4. **`aclose()` Re-Entry:**
+   - Multiple sequential or concurrent calls to `aclose()` are completely idempotent: `self._closing = True` prevents new work; subsequent calls find empty `_tasks`, `_concluding`, and `_actors`, returning safely without error or deadlock.
+
+---
+
+### 4. Adapter Hardening & Child Orphan Abandonment
+
+1. **Adapter Digest Fallback Removed:**
+   - In [`generation_correction.py:380-396`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_correction.py#L380-L396), `delivered.get("result_sha256")` fallback was removed.
+   - `digest` is read strictly from `delivered.get("candidate_sha256")`, and verified against `{item.sha256 for item in finals}`.
+   - Detailed rejection causes (`"disposition_missing"`, `"disposition_unreadable"`, `"not_an_automatic_pass"`, `"delivered_digest_missing"`, `"delivered_digest_not_stored"`) are returned and populated in `outcome.unverified_reason`.
+2. **Unreadable Cap Records Counted as Capped:**
+   - In [`generation_correction.py:400-415`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_correction.py#L400-L415), reading/parsing errors on `PLANNING_EVIDENCE` or `AUTOMATIC_DISPOSITION` artifacts catch `Exception` and return `(_CAP_RECORD_UNREADABLE,)` (`"cap_record_unreadable"`).
+   - `outcome.passed` evaluates to `False`, `unverified_reason` becomes `"capped"`, and `_correction_pass_is_bound` fails closed.
+3. **Orphan Child Correction Abandoned After Restart:**
+   - In [`generation_jobs.py:687-695`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_jobs.py#L687-L695), recovery preserves existing `job.record["correction"]` data, retaining `"correction_job_id"`.
+   - On restart, `GenerationPipelineService.start()` passes recovered jobs to `_abandon_orphans()`.
+   - For every `correction_interrupted` job, `await corrector.abandon(job_id)` reads the child job row from the store, retrieves `child.actor_id`, and stops/cancels the child job via `self._stop()`.
+   - If `abandon()` raises, the error is caught and logged, preventing startup crashes.
+
+---
+
+## Findings Table (New Findings in Attempt 2)
+
+| ID | Severity | File : Line | Concrete Input | Observed vs Expected | Minimal Fix | Reproduced or Reasoned |
+|---|---|---|---|---|---|---|
+| *None* | — | — | — | **No new P0, P1, or P2 findings identified.** All Attempt 1 defects are resolved and Attempt 2 changes adhere strictly to project safety invariants. | — | Verified by code inspection and unit test analysis. |
+
+---
+
+## Dimension & Pre-Mortem Coverage Table
+
+| Dimension / ATK ID | Scope & Invariant | Status | Primary Code & Test Evidence | Verification Details |
+|---|---|---|---|---|
+| `FIND-01` | Graceful shutdown interrupt mapping & drain | **PASS** | [`generation_pipeline.py:1008-1043`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1008-L1043), [`generation_pipeline.py:1898-1905`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1898-L1905), [`test_generation_correction_lifecycle.py:1075`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_lifecycle.py#L1075) | Maps to `FAILED: correction_interrupted`. All dispatcher tasks idle. |
+| `FIND-02` | Lifecycle tracking on manual/timer paths | **PASS** | [`generation_pipeline.py:1857-1873`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1857-L1873), [`test_generation_correction_lifecycle.py:1075`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_lifecycle.py#L1075) | `_concluding` registry tracks conclusion tasks across all paths. |
+| `FIND-03` | Caller cancellation race on manual path | **PASS** | [`generation_pipeline.py:1202-1206`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1202-L1206), [`test_generation_correction_lifecycle.py:1089`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_lifecycle.py#L1089) | `cancel()` awaits `concluding.wait()`; returns terminal state. |
+| `ATK-COR-BIND-01..04` | Digest, bundle, ledger & candidate byte binding | **PASS** | [`generation_pipeline.py:583-600`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L583-L600), [`generation_correction.py:380-396`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_correction.py#L380-L396) | 4-digest binding property held; `result_sha256` fallback removed. |
+| `ATK-COR-LIFE-01` | Cancel retains generation output | **PASS** | [`generation_pipeline.py:1186-1206`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1186-L1206), [`test_generation_correction_lifecycle.py:1089`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_lifecycle.py#L1089) | Generation deliverable and verdict retained; correction marked cancelled. |
+| `ATK-COR-LIFE-02` | Cleanup & lease release on exception/timeout | **PASS** | [`generation_pipeline.py:2168-2172`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L2168-L2172), [`generation_correction.py:121-129`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_correction.py#L121-L129) | Unconditional `shield(corrector.release())` in `finally:`. |
+| `Single Terminal Writer` | Exactly one function names `COMPLETED` | **PASS** | [`generation_pipeline.py:602-633`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L602-L633), [`generation_pipeline.py:1898-1905`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L1898-L1905) | `_terminal_for_verdict` is the sole writer naming `COMPLETED`. |
+| `Orphan Child Cleanup` | Abandon child correction after parent crash | **PASS** | [`generation_pipeline.py:958-978`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_pipeline.py#L958-L978), [`generation_correction.py:133-144`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_correction.py#L133-L144), [`test_generation_correction_lifecycle.py:1228`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_lifecycle.py#L1228) | Recovery preserves link; `start()` abandons orphan child. |
+| `Unreadable Cap Records` | Fail-closed on corrupted cap evidence | **PASS** | [`generation_correction.py:400-415`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/src/image_correction/generation_correction.py#L400-L415), [`test_generation_correction_adapter.py:880`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/gencorrect-a2-review-g/tests/unit/test_generation_correction_adapter.py#L880) | Corrupted evidence returns `_CAP_RECORD_UNREADABLE`; fails closed. |
+| `Configuration Audit` | No unclassified literals; no hidden defaults | **PASS** | `notes/R3_GEN_CORRECT_TASK.md:176-180` | All literals classified (`protocol-bound`, `safety-bound`). No config changes in Attempt 2. |
+
+---
+
+## What Could Not Be Checked (Truthful Disclosure)
+
+Per project rules and session boundaries:
+1. **Live GPU Inference:** No hardware GPU execution was run in this review session (CPU doubles and mock environments were evaluated).
+2. **Live External Microservices:** External knowledge service TLS network endpoints were not called live.
+3. **Full CI Execution:** Ubuntu and Windows manual dispatch CI runs were not triggered directly in this session (CI remains canonical).
+4. **Secrets & External Workspaces:** No secrets path (`.secrets`) was inspected or referenced, and all work was conducted strictly inside the workspace.
