@@ -233,7 +233,9 @@ def _reviewed_plan(
         "requirements": [
             {
                 "id": "q1",
-                "kind": "attribute" if reference_subject is None else "entity",
+                "kind": ("global" if kind == "global" else "attribute")
+                if reference_subject is None
+                else "entity",
                 "text": "Fix the target item." if reference_subject is None else reference_subject,
                 "source": {
                     "kind": "user_prompt",
@@ -417,6 +419,13 @@ class SamExecutor:
 
 def _sam_provenance() -> SamProvenance:
     return SamProvenance(
+        tf32={
+            "requested_allow_tf32": False,
+            "cuda_matmul_allow_tf32": False,
+            "cudnn_allow_tf32": False,
+            "cuda_matmul_fp32_tf32": False,
+            "cpu_mkldnn_untouched": True,
+        },
         model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
         transformers_version="5.17.0",
         device="cpu",
@@ -1297,6 +1306,7 @@ def test_composer_runs_assembly_editor_and_both_gates_with_exact_route() -> None
         capabilities=capability,
         editor=adapt_contract_editor(editor),
         technical_profile=TechnicalVerificationProfile(
+            outside_support_mode="gate",
             max_candidate_bytes=1024 * 1024,
             max_image_pixels=64,
             preservation=NATIVE_ONLY_PRESERVATION,

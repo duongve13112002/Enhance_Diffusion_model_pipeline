@@ -43,7 +43,6 @@ from .visual_verifier import (
     VisualVerificationRequest,
     VisualVerifier,
     VisualVerifierCall,
-    VisualVerifierSettings,
     import_reviewed_luna_replay,
 )
 
@@ -642,23 +641,18 @@ async def _disabled_transport(_: VisualVerifierCall) -> object:
 
 
 def _replay_verifier(resolved: object) -> VisualVerifier:
+    from .visual_composition import visual_verifier_settings_from_runtime
+
     settings = getattr(resolved, "settings", None)
-    vision = getattr(settings, "vision", None)
     paths = getattr(resolved, "project_paths", None)
     root = getattr(paths, "root", None)
-    verification_settings = getattr(settings, "verification", None)
-    if vision is None or verification_settings is None or not isinstance(root, Path):
+    if settings is None or not isinstance(root, Path):
         raise R1ManifestError("visual replay runtime settings are invalid")
     try:
-        verifier_settings = VisualVerifierSettings(
-            independence_scope=verification_settings.independence_scope,
-            verifier_model_id=vision.model_alias,
-            # Reviewed replays are bound to the V06 prompt hash by contract.
-            protocol="full_payload_v06",
-            timeout_seconds=vision.request_timeout_seconds,
-            max_response_bytes=vision.max_response_bytes,
-            max_image_bytes=vision.max_image_bytes,
-            max_total_image_bytes=vision.max_total_image_bytes,
+        # Provider, model, timeout and scope come from ``verification.*``. Reviewed replays
+        # are bound to the V06 prompt hash by contract, so only the protocol is fixed here.
+        verifier_settings = visual_verifier_settings_from_runtime(
+            settings, protocol="full_payload_v06"
         )
         return VisualVerifier(root, verifier_settings, _disabled_transport)
     except (AttributeError, TypeError, ValueError) as error:

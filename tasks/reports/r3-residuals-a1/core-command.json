@@ -1,0 +1,42 @@
+{
+  "argv": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/unit/test_claude_call_ledger.py",
+    "tests/unit/test_claude_config.py",
+    "tests/unit/test_claude_client.py",
+    "tests/unit/test_claude_roles.py",
+    "tests/unit/test_claude_fix_round.py",
+    "tests/unit/test_claude_followup.py",
+    "tests/unit/test_reviewed_authorizations.py",
+    "tests/unit/test_a3_synthesized_placement.py",
+    "tests/unit/test_residual_yaml.py",
+    "tests/unit/test_json_depth.py",
+    "tests/unit/test_json_inventory_indirection.py",
+    "tests/unit/test_sqlite_driver.py",
+    "-n",
+    "0",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "-o",
+    "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-cache",
+    "--basetemp",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-core"
+  ],
+  "cwd": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration",
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\src\\image_correction\\__init__.py",
+  "environment": {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp",
+    "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp"
+  },
+  "exit_code": 1
+}

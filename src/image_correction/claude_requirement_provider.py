@@ -21,6 +21,7 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
+    require_prompt_source_image,
 )
 from image_correction.secrets import SecretLoadError
 
@@ -56,8 +57,8 @@ class ClaudeRequirementPlannerProvider:
         if not invocation.allow_cloud or attempt is not permitted:
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
         images: tuple[ClaudeImage, ...] = ()
-        if prompt.include_source_image:
-            source = invocation.source_image
+        source = require_prompt_source_image(invocation, prompt)
+        if source is not None:
             images = (
                 ClaudeImage(
                     "SOURCE",

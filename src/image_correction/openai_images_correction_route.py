@@ -57,6 +57,7 @@ from image_correction.qwen_prompt_tokens import (
     prompt_sizing_plan,
 )
 from image_correction.reference_downscale import ReferenceCap
+from image_correction.reference_pass_execution import run_reference_passes
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
@@ -356,8 +357,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             cloud_editor=self._cloud_editor,
             evaluated_at=datetime.now(UTC),
         )
-        claude = self._resolved.settings.claude
-        cloud_verifier = claude is not None and claude.enabled and claude.roles.verification.enabled
+        cloud_verifier = self._resolved.settings.verification.provider_id == "claude-api"
         if cloud_verifier and not assets.request.policy.allow_cloud:
             raise OpenAIImagesCorrectionRouteError("Request policy forbids cloud verification")
         if (
@@ -431,6 +431,14 @@ class OpenAIImagesCorrectionRouteExecutor:
                 allow_cloud=authorization.support_request.policy.allow_cloud,
             )
             owned.own_cleanup(visual.close)
+            pass_source: bytes | None = None
+
+            def select_pass_source(source: bytes, deadline: float) -> None:
+                nonlocal pass_source, context
+                pass_source = source
+                context = replace(
+                    context, deadline_monotonic=deadline, support_deadline_monotonic=deadline
+                )
 
             def cancelled() -> bool:
                 return owned.cancelled.is_set() or context.cancel_requested()
@@ -455,7 +463,9 @@ class OpenAIImagesCorrectionRouteExecutor:
                     if cancelled():
                         return _cancelled_result(request)
                     reviewed_source = self._revalidate(authorization, source_sha256=source_sha256)
-                    self._check_sent_source(request, reviewed_source)
+                    self._check_sent_source(
+                        request, reviewed_source if pass_source is None else pass_source
+                    )
                     bounded = min(
                         self._config.request_timeout_seconds,
                         context.deadline_monotonic - time.monotonic(),
@@ -565,6 +575,20 @@ class OpenAIImagesCorrectionRouteExecutor:
             )
             if support.sam_timeout_seconds <= 0:
                 raise OpenAIImagesCorrectionRouteError("Images Edit support deadline expired")
+            multipass = run_reference_passes(
+                composer=composer,
+                registry=self._registry,
+                authorization=authorization,
+                resolved=self._resolved,
+                support=support,
+                service_id=self._service_id,
+                visual=visual,
+                deadline_monotonic=context.deadline_monotonic,
+                cancelled=cancelled,
+                select_transport_source=select_pass_source,
+            )
+            if multipass is not None:
+                return multipass
             # R3-A3: allocate the job's frozen automatic bundle to this route attempt;
             # the identity when references are off.
             support, auto_references = prepare_auto_reference_support(

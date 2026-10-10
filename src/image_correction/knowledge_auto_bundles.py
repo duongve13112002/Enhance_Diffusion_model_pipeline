@@ -1,4 +1,7 @@
-"""Automatic multi-keyword reference bundles for the scoped correction principal (R3-A2).
+"""Automatic multi-keyword reference bundles for the scoped service principals (R3-A2).
+
+A bundle is owned by exactly one principal, ``correction_retrieval`` or
+``generation_retrieval`` (GEN-RETRIEVAL); a principal never reads another's bundle.
 
 The knowledge service resolves every requested ENTITY keyword against one pinned
 retrieval snapshot and freezes the result as one self-hashed bundle:
@@ -100,6 +103,8 @@ FACET_POLICY: Literal["stated-must-match-unstated-unconstrained-v1"] = (
 # are fetched, so a candidate the clamp discards is never read (decision D7).
 MULTIPLICITY_POLICY: Literal["same-identity-or-top1-v2"] = "same-identity-or-top1-v2"
 SERVICE_PRINCIPAL_ID = "correction_retrieval"
+# GEN-RETRIEVAL: the generation consumer; both ids equal ``KNOWLEDGE_SERVICE_PRINCIPAL_IDS``.
+GENERATION_PRINCIPAL_ID = "generation_retrieval"
 AUTO_BUNDLE_ID_PREFIX = "autobundle-"
 AUTO_BUNDLE_ID_PATTERN = r"^autobundle-[0-9a-f]{24}$"
 BLOB_ID_PATTERN = r"^[0-9a-f]{64}$"
@@ -267,7 +272,7 @@ class AutoThresholdSet(_AutoModel):
 
 
 def threshold_set_digest(threshold_set: AutoThresholdSet) -> str:
-    """Hash a revalidated v2 set including all ten embedding-run identity fields."""
+    """Hash a revalidated v2 set including every explicit embedding-run identity field."""
 
     validated = AutoThresholdSet.model_validate(threshold_set.model_dump(mode="python"))
     return hashlib.sha256(canonical_json_bytes(validated.model_dump(mode="python"))).hexdigest()
@@ -1215,6 +1220,7 @@ __all__ = [
     "AUTO_THRESHOLD_SET_VERSION",
     "BLOB_ID_PATTERN",
     "FACET_POLICY",
+    "GENERATION_PRINCIPAL_ID",
     "MULTIPLICITY_POLICY",
     "QUERY_NORMALIZATION",
     "QUERY_UNICODE_VERSION",

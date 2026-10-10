@@ -1,0 +1,42 @@
+E501 Line too long (101 > 100)
+   --> src\image_correction\config.py:314:101
+    |
+312 |         depth = getattr(self, "_config_depth", 0) + int(container)
+313 |         if depth > MAX_CONFIG_DEPTH:
+314 |             raise yaml.constructor.ConstructorError(None, None, "configuration depth exceeded", None)
+    |                                                                                                     ^
+315 |         self._config_depth = depth
+316 |         try:
+    |
+
+E501 Line too long (105 > 100)
+  --> tasks\reports\r3-residuals-a1\evidence.py:66:101
+   |
+64 |     "pre_PREC_first_byte_mismatch": 4906, "fields": rows,
+65 |     "old_sha256": hashlib.sha256(old).hexdigest(), "new_sha256": hashlib.sha256(new).hexdigest(),
+66 |     "cause": "29305d0 canonicalized test planner IDs in test_support_assembly._reviewed; merged f9b2441",
+   |                                                                                                     ^^^^^
+67 |     "fields_added": ["support_request.expected_sam_provenance.tf32 (PREC c5c0fd6)"],
+68 | })
+   |
+
+E501 Line too long (102 > 100)
+   --> tests\unit\test_claude_call_ledger.py:232:101
+    |
+232 | def test_unavailable_selected_driver_refuses_before_ledger_files(tmp_path: Path, monkeypatch) -> None:
+    |                                                                                                     ^^
+233 |     import image_correction.sqlite_driver as module
+    |
+
+E501 Line too long (103 > 100)
+   --> tests\unit\test_reviewed_authorizations.py:243:101
+    |
+241 |     ).read_bytes().removesuffix(b"\n")
+242 |     raw = json.loads(payload)
+243 |     assert raw["support_request"]["reviewed_plan"]["provenance"]["planner_provider_id"] == "qwen-local"
+    |                                                                                                     ^^^
+244 |     assert raw["visual_context"]["planner_provider_id"] == "qwen-local"
+245 |     # The retained historical record also predates required SAM TF32 provenance.
+    |
+
+Found 7 errors (3 fixed, 4 remaining).

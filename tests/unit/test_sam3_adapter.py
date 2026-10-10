@@ -25,6 +25,7 @@ from image_correction.sam3_adapter import (
     _vision_device,
 )
 from image_correction.sam3_contracts import SamQuery, SamRequest, SamWorkItem
+from tests.support.precision import configured_cudnn
 
 
 def image_bytes(width: int = 6, height: int = 4) -> bytes:
@@ -147,6 +148,7 @@ def adapter(
 ) -> Sam3Adapter:
     return Sam3Adapter(
         Sam3AdapterConfig(
+            allow_tf32=False,
             snapshot_path=snapshot,
             device="cpu",
             dtype="float32",
@@ -181,6 +183,7 @@ def test_runtime_loader_uses_verified_local_safetensors_arguments(project_tmp: P
             return LoadedModel()
 
     config = Sam3AdapterConfig(
+        allow_tf32=False,
         snapshot_path=project_tmp,
         device="cpu",
         dtype="float32",
@@ -232,6 +235,10 @@ def test_text_box_combined_batch_preserves_integer_dtypes_and_source_size(
     )
 
     response = runtime.process_batch((item,))[0]
+    assert response.tf32_environment == {
+        "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": None,
+        "NVIDIA_TF32_OVERRIDE": None,
+    }
 
     assert model.vision_calls == 1
     assert len(model.forward_calls) == 1
@@ -453,6 +460,7 @@ def test_missing_snapshot_fails_before_runtime_import(project_tmp: Path) -> None
 
     runtime = Sam3Adapter(
         Sam3AdapterConfig(
+            allow_tf32=False,
             snapshot_path=project_tmp / "missing",
             device="cpu",
             dtype="float32",
@@ -485,6 +493,7 @@ def test_adapter_config_rejects_unsupported_runtime_contracts(
     project_tmp: Path, override: dict[str, object]
 ) -> None:
     values: dict[str, object] = {
+        "allow_tf32": False,
         "snapshot_path": project_tmp,
         "device": "cpu",
         "dtype": "float32",
@@ -564,3 +573,10 @@ def test_adapter_classifies_runtime_memory_failures_without_model_details(
         runtime.process_batch((work_item(SamQuery(query_id="q1", text="cup")),))
     assert captured.value.code == expected_code
     assert "allocation failed" not in str(captured.value)
+
+
+@pytest.fixture(autouse=True)
+def explicit_cudnn_test_baseline():
+    """Test-only legacy baseline; pristine production refusal has separate coverage."""
+    with configured_cudnn(torch, False):
+        yield

@@ -186,6 +186,7 @@ async def test_claude_verifier_uses_existing_strict_full_payload_validator(tmp_p
     verifier = VisualVerifier(
         ROOT,
         VisualVerifierSettings(
+            timeout_seconds=90.0,
             independence_scope="model",
             verifier_provider_id="claude-api",
             verifier_model_id="claude-haiku-5-5",
@@ -385,6 +386,7 @@ async def test_public_verifier_exif_acceptance_and_precise_refusal(
     verifier = VisualVerifier(
         ROOT,
         VisualVerifierSettings(
+            timeout_seconds=90.0,
             independence_scope="trust_all",
             verifier_provider_id="claude-api",
             verifier_model_id="claude-haiku-5-5",
@@ -486,6 +488,8 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     raw["correction"] = None
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
+    # The planner is Claude; the verifier stays the Qwen self-check (selection qwen).
+    raw["claude"]["roles"]["verification"]["enabled"] = False
     raw["claude"]["roles"]["planner_primary"]["enabled"] = position == "primary"
     raw["claude"]["roles"]["planner_fallback"]["enabled"] = position == "fallback"
     loader = DummySecretLoader()

@@ -1021,41 +1021,42 @@ def test_linux_procfs_identity_scan_is_bounded_and_rejects_malformed_entries(
 ) -> None:
     import image_correction.sam3_process_ownership as ownership
 
-    real_scandir = os.scandir
-    monkeypatch.setattr(ownership.os, "scandir", lambda _path: real_scandir(project_tmp))
-    numeric = project_tmp / "100"
-    numeric.mkdir()
-    (project_tmp / "nonnumeric").mkdir()
-    stat_file = numeric / "stat"
+    with monkeypatch.context() as scoped:
+        real_scandir = os.scandir
+        scoped.setattr(ownership.os, "scandir", lambda _path: real_scandir(project_tmp))
+        numeric = project_tmp / "100"
+        numeric.mkdir()
+        (project_tmp / "nonnumeric").mkdir()
+        stat_file = numeric / "stat"
 
-    def stat_record(*, start: int = 123, malformed: bool = False) -> bytes:
-        if malformed:
-            return b"not a procfs stat record"
-        fields = [b"0"] * 20
-        fields[0] = b"S"
-        fields[1] = b"1"
-        fields[2] = b"100"
-        fields[3] = b"100"
-        fields[19] = str(start).encode()
-        return b"100 (test server with spaces) " + b" ".join(fields) + b"\n"
+        def stat_record(*, start: int = 123, malformed: bool = False) -> bytes:
+            if malformed:
+                return b"not a procfs stat record"
+            fields = [b"0"] * 20
+            fields[0] = b"S"
+            fields[1] = b"1"
+            fields[2] = b"100"
+            fields[3] = b"100"
+            fields[19] = str(start).encode()
+            return b"100 (test server with spaces) " + b" ".join(fields) + b"\n"
 
-    stat_file.write_bytes(stat_record())
-    assert ownership.LinuxDescendantTracker._scan()[100] == (1, "S", 123)
-    stat_file.write_bytes(stat_record(malformed=True))
-    with pytest.raises(ownership.ProcessOwnershipError, match="malformed"):
-        ownership.LinuxDescendantTracker._scan()
-    stat_file.write_bytes(b"x" * 4_097)
-    with pytest.raises(ownership.ProcessOwnershipError, match="exceeded its bound"):
-        ownership.LinuxDescendantTracker._scan()
-    stat_file.unlink()
-    assert ownership.LinuxDescendantTracker._scan() == {}
-    monkeypatch.setattr(
-        ownership.os,
-        "scandir",
-        lambda _path: (_ for _ in ()).throw(PermissionError("test-owned restricted procfs")),
-    )
-    with pytest.raises(ownership.ProcessOwnershipError, match="unavailable"):
-        ownership.LinuxDescendantTracker._scan()
+        stat_file.write_bytes(stat_record())
+        assert ownership.LinuxDescendantTracker._scan()[100] == (1, "S", 123)
+        stat_file.write_bytes(stat_record(malformed=True))
+        with pytest.raises(ownership.ProcessOwnershipError, match="malformed"):
+            ownership.LinuxDescendantTracker._scan()
+        stat_file.write_bytes(b"x" * 4_097)
+        with pytest.raises(ownership.ProcessOwnershipError, match="exceeded its bound"):
+            ownership.LinuxDescendantTracker._scan()
+        stat_file.unlink()
+        assert ownership.LinuxDescendantTracker._scan() == {}
+        scoped.setattr(
+            ownership.os,
+            "scandir",
+            lambda _path: (_ for _ in ()).throw(PermissionError("test-owned restricted procfs")),
+        )
+        with pytest.raises(ownership.ProcessOwnershipError, match="unavailable"):
+            ownership.LinuxDescendantTracker._scan()
 
 
 def test_windows_cleanup_fails_closed_if_job_termination_fails(

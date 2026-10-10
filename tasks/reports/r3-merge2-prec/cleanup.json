@@ -1,0 +1,16 @@
+{
+  "bytes_reclaimed": 362665241,
+  "files_removed": 12616,
+  "directories_removed": 3832,
+  "blocked": [
+    {
+      "path": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\pytest-generation",
+      "error": "[WinError 5] Access is denied: 'D:\\\\Project_github\\\\Enhance_Diffusion_model_pipeline\\\\.tmp\\\\worktrees\\\\r3-integration\\\\.tmp\\\\r3-merge2-prec-20261009\\\\pytest-generation'"
+    },
+    {
+      "path": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\pytest-precision",
+      "error": "[WinError 5] Access is denied: 'D:\\\\Project_github\\\\Enhance_Diffusion_model_pipeline\\\\.tmp\\\\worktrees\\\\r3-integration\\\\.tmp\\\\r3-merge2-prec-20261009\\\\pytest-precision'"
+    }
+  ],
+  "task_root_exists": true
+}

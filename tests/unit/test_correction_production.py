@@ -283,6 +283,8 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
         def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
             # F4: the runtime publishes review-required placement proposals.
             assert callable(kwargs.pop("placement_publisher"))
+            # R3-AUTO-MODE: the runtime also receives the automatic authorizer (G35 otherwise).
+            assert callable(kwargs.pop("automatic_authorizer"))
             assert kwargs == {
                 "store": store,
                 "requirement_runtime": requirement_runtime,
@@ -847,7 +849,9 @@ def _pre_review_budget_check(
         "technical_profiles_from_runtime": lambda _resolved: {
             route_id: object() for route_id in route_ids
         },
-        "_load_route_capabilities": lambda *_args: SimpleNamespace(capability_id="qwen-capability"),
+        "_load_route_capabilities": lambda *_args: SimpleNamespace(
+            capability_id="qwen-capability", supports_pixel_exact=False
+        ),
         "_openai_images_route_config": lambda *_args: SimpleNamespace(
             prompt_projection=(
                 "qwen_image_indexed_v1" if family == "qwen" else "flux_reference_compact_v2"

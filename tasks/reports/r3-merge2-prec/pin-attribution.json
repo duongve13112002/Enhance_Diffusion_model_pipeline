@@ -1,0 +1,1948 @@
+[
+  {
+    "profile": "configs/dev.yaml",
+    "old_parent_pin": "89451288d8159339670b0a8cefcf21a658bb25c80731eed86ad71a191fcac489",
+    "new_candidate_pin": "0499bc54011faa82d2b3e8de928143e23cc029e9665b63953d16557babfd5f99",
+    "deltas": {
+      "parent": [
+        {
+          "path": "editor.local.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        },
+        {
+          "path": "editor.local.weights_variant",
+          "old": "<absent>",
+          "new": "fp16"
+        },
+        {
+          "path": "editor.local_services.flux2-klein.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local_services.flux2-klein.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.flux2-klein.weights_variant",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.weights_variant",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local_services.qwen-image.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image.weights_variant",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.sdxl.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local_services.sdxl.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        },
+        {
+          "path": "editor.local_services.sdxl.weights_variant",
+          "old": "<absent>",
+          "new": "fp16"
+        },
+        {
+          "path": "knowledge.embedding.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "segmentation.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        }
+      ],
+      "incoming": [
+        {
+          "path": "claude.api_key_file",
+          "old": "<absent>",
+          "new": "./.secrets/claude.api-key"
+        },
+        {
+          "path": "claude.base_url",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.capability_snapshot_path",
+          "old": "<absent>",
+          "new": "./configs/providers/claude-capabilities-20261008.json"
+        },
+        {
+          "path": "claude.capability_snapshot_sha256",
+          "old": "<absent>",
+          "new": "12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c"
+        },
+        {
+          "path": "claude.effort",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.evidence_directory",
+          "old": "<absent>",
+          "new": "./runs/claude-provider/evidence"
+        },
+        {
+          "path": "claude.inference_geo",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.ledger.busy_timeout_ms",
+          "old": "<absent>",
+          "new": 5000
+        },
+        {
+          "path": "claude.ledger.max_api_errors",
+          "old": "<absent>",
+          "new": 20
+        },
+        {
+          "path": "claude.ledger.max_successful_calls",
+          "old": "<absent>",
+          "new": 60
+        },
+        {
+          "path": "claude.ledger.path",
+          "old": "<absent>",
+          "new": "./runs/claude-provider/call-ledger.sqlite3"
+        },
+        {
+          "path": "claude.ledger.role_limits.audit",
+          "old": "<absent>",
+          "new": 60
+        },
+        {
+          "path": "claude.ledger.role_limits.planner",
+          "old": "<absent>",
+          "new": 60
+        },
+        {
+          "path": "claude.ledger.role_limits.verification",
+          "old": "<absent>",
+          "new": 60
+        },
+        {
+          "path": "claude.max_attempts_per_call",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "claude.max_images",
+          "old": "<absent>",
+          "new": 20
+        },
+        {
+          "path": "claude.max_output_tokens",
+          "old": "<absent>",
+          "new": 4096
+        },
+        {
+          "path": "claude.max_prompt_bytes",
+          "old": "<absent>",
+          "new": 294912
+        },
+        {
+          "path": "claude.max_response_bytes",
+          "old": "<absent>",
+          "new": 1048576
+        },
+        {
+          "path": "claude.max_total_image_bytes",
+          "old": "<absent>",
+          "new": 16000000
+        },
+        {
+          "path": "claude.model_id",
+          "old": "<absent>",
+          "new": "claude-haiku-5-5"
+        },
+        {
+          "path": "claude.prompt_cache",
+          "old": "<absent>",
+          "new": "off"
+        },
+        {
+          "path": "claude.prompt_cache_ttl",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.request_timeout_seconds",
+          "old": "<absent>",
+          "new": 120.0
+        },
+        {
+          "path": "claude.response_format_mode",
+          "old": "<absent>",
+          "new": "json_schema"
+        },
+        {
+          "path": "claude.roles.audit.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.roles.planner_fallback.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.roles.planner_primary.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.roles.verification.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.sampling_temperature",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.sdk_max_retries",
+          "old": "<absent>",
+          "new": 0
+        },
+        {
+          "path": "claude.thinking_budget_tokens",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.thinking_display",
+          "old": "<absent>",
+          "new": "omitted"
+        },
+        {
+          "path": "claude.thinking_mode",
+          "old": "<absent>",
+          "new": "adaptive"
+        },
+        {
+          "path": "correction.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "correction.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "correction.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.encoding.jpeg_quality",
+          "old": "<absent>",
+          "new": 95
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.encoding.jpeg_subsampling",
+          "old": "<absent>",
+          "new": 0
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.encoding.png_compress_level",
+          "old": "<absent>",
+          "new": 6
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.encoding.webp_lossless",
+          "old": "<absent>",
+          "new": true
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.encoding.webp_method",
+          "old": "<absent>",
+          "new": 4
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.encoding.webp_quality",
+          "old": "<absent>",
+          "new": 95.0
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.evidence_path",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.evidence_sha256",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.max_cfg",
+          "old": "<absent>",
+          "new": 8.0
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.max_n",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.max_pixels",
+          "old": "<absent>",
+          "new": 4194304
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.max_prompt_characters",
+          "old": "<absent>",
+          "new": 8192
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.max_prompt_tokens",
+          "old": "<absent>",
+          "new": 2048
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.max_seed",
+          "old": "<absent>",
+          "new": 2147483647
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.max_side",
+          "old": "<absent>",
+          "new": 2048
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.max_steps",
+          "old": "<absent>",
+          "new": 80
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.min_cfg",
+          "old": "<absent>",
+          "new": 1.0
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.min_side",
+          "old": "<absent>",
+          "new": 32
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.min_steps",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.mode",
+          "old": "<absent>",
+          "new": "disabled"
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.n",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.negative_prompt",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.num_inference_steps",
+          "old": "<absent>",
+          "new": 40
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.output_format",
+          "old": "<absent>",
+          "new": "png"
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.output_formats",
+          "old": "<absent>",
+          "new": [
+            "png",
+            "jpeg",
+            "webp"
+          ]
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.precision",
+          "old": "<absent>",
+          "new": "bfloat16"
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.seed",
+          "old": "<absent>",
+          "new": 42
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.size",
+          "old": "<absent>",
+          "new": "1024x1024"
+        },
+        {
+          "path": "editor.local_services.qwen-image-2048.images_generations.true_cfg_scale",
+          "old": "<absent>",
+          "new": 1.0
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.encoding.jpeg_quality",
+          "old": "<absent>",
+          "new": 95
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.encoding.jpeg_subsampling",
+          "old": "<absent>",
+          "new": 0
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.encoding.png_compress_level",
+          "old": "<absent>",
+          "new": 6
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.encoding.webp_lossless",
+          "old": "<absent>",
+          "new": true
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.encoding.webp_method",
+          "old": "<absent>",
+          "new": 4
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.encoding.webp_quality",
+          "old": "<absent>",
+          "new": 95.0
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.evidence_path",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.evidence_sha256",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.max_cfg",
+          "old": "<absent>",
+          "new": 8.0
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.max_n",
+          "old": "<absent>",
+          "new": 2
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.max_pixels",
+          "old": "<absent>",
+          "new": 1572864
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.max_prompt_characters",
+          "old": "<absent>",
+          "new": 8192
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.max_prompt_tokens",
+          "old": "<absent>",
+          "new": 2048
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.max_seed",
+          "old": "<absent>",
+          "new": 2147483647
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.max_side",
+          "old": "<absent>",
+          "new": 1536
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.max_steps",
+          "old": "<absent>",
+          "new": 80
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.min_cfg",
+          "old": "<absent>",
+          "new": 1.0
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.min_side",
+          "old": "<absent>",
+          "new": 32
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.min_steps",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.mode",
+          "old": "<absent>",
+          "new": "disabled"
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.n",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.negative_prompt",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.num_inference_steps",
+          "old": "<absent>",
+          "new": 40
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.output_format",
+          "old": "<absent>",
+          "new": "png"
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.output_formats",
+          "old": "<absent>",
+          "new": [
+            "png",
+            "jpeg",
+            "webp"
+          ]
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.precision",
+          "old": "<absent>",
+          "new": "bfloat16"
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.seed",
+          "old": "<absent>",
+          "new": 42
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.size",
+          "old": "<absent>",
+          "new": "1024x1024"
+        },
+        {
+          "path": "editor.local_services.qwen-image.images_generations.true_cfg_scale",
+          "old": "<absent>",
+          "new": 1.0
+        },
+        {
+          "path": "generation.allow_remote_endpoint",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "generation.base_url",
+          "old": "<absent>",
+          "new": "http://127.0.0.1:8102/v1"
+        },
+        {
+          "path": "generation.extension_map.negative_prompt",
+          "old": "<absent>",
+          "new": "negative_prompt"
+        },
+        {
+          "path": "generation.extension_map.num_inference_steps",
+          "old": "<absent>",
+          "new": "num_inference_steps"
+        },
+        {
+          "path": "generation.extension_map.precision",
+          "old": "<absent>",
+          "new": "precision"
+        },
+        {
+          "path": "generation.extension_map.seed",
+          "old": "<absent>",
+          "new": "seed"
+        },
+        {
+          "path": "generation.extension_map.true_cfg_scale",
+          "old": "<absent>",
+          "new": "true_cfg_scale"
+        },
+        {
+          "path": "generation.identity.model",
+          "old": "<absent>",
+          "new": "qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32"
+        },
+        {
+          "path": "generation.identity.model_revision",
+          "old": "<absent>",
+          "new": "b3179ad355be050328e483a9dfdd9e60cd62adfa"
+        },
+        {
+          "path": "generation.identity.provider_id",
+          "old": "<absent>",
+          "new": "weellm_diffusers"
+        },
+        {
+          "path": "generation.identity.runtime_revision",
+          "old": "<absent>",
+          "new": "weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60"
+        },
+        {
+          "path": "generation.max_candidate_bytes",
+          "old": "<absent>",
+          "new": 16777216
+        },
+        {
+          "path": "generation.max_concurrent_requests",
+          "old": "<absent>",
+          "new": 2
+        },
+        {
+          "path": "generation.max_response_bytes",
+          "old": "<absent>",
+          "new": 67108864
+        },
+        {
+          "path": "generation.request.encoding.jpeg_quality",
+          "old": "<absent>",
+          "new": 95
+        },
+        {
+          "path": "generation.request.encoding.jpeg_subsampling",
+          "old": "<absent>",
+          "new": 0
+        },
+        {
+          "path": "generation.request.encoding.png_compress_level",
+          "old": "<absent>",
+          "new": 6
+        },
+        {
+          "path": "generation.request.encoding.webp_lossless",
+          "old": "<absent>",
+          "new": true
+        },
+        {
+          "path": "generation.request.encoding.webp_method",
+          "old": "<absent>",
+          "new": 4
+        },
+        {
+          "path": "generation.request.encoding.webp_quality",
+          "old": "<absent>",
+          "new": 95.0
+        },
+        {
+          "path": "generation.request.evidence_path",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "generation.request.evidence_sha256",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "generation.request.max_cfg",
+          "old": "<absent>",
+          "new": 8.0
+        },
+        {
+          "path": "generation.request.max_n",
+          "old": "<absent>",
+          "new": 2
+        },
+        {
+          "path": "generation.request.max_pixels",
+          "old": "<absent>",
+          "new": 1572864
+        },
+        {
+          "path": "generation.request.max_prompt_characters",
+          "old": "<absent>",
+          "new": 8192
+        },
+        {
+          "path": "generation.request.max_prompt_tokens",
+          "old": "<absent>",
+          "new": 2048
+        },
+        {
+          "path": "generation.request.max_seed",
+          "old": "<absent>",
+          "new": 2147483647
+        },
+        {
+          "path": "generation.request.max_side",
+          "old": "<absent>",
+          "new": 1536
+        },
+        {
+          "path": "generation.request.max_steps",
+          "old": "<absent>",
+          "new": 80
+        },
+        {
+          "path": "generation.request.min_cfg",
+          "old": "<absent>",
+          "new": 1.0
+        },
+        {
+          "path": "generation.request.min_side",
+          "old": "<absent>",
+          "new": 32
+        },
+        {
+          "path": "generation.request.min_steps",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "generation.request.mode",
+          "old": "<absent>",
+          "new": "disabled"
+        },
+        {
+          "path": "generation.request.n",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "generation.request.negative_prompt",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "generation.request.num_inference_steps",
+          "old": "<absent>",
+          "new": 40
+        },
+        {
+          "path": "generation.request.output_format",
+          "old": "<absent>",
+          "new": "png"
+        },
+        {
+          "path": "generation.request.output_formats",
+          "old": "<absent>",
+          "new": [
+            "png",
+            "jpeg",
+            "webp"
+          ]
+        },
+        {
+          "path": "generation.request.precision",
+          "old": "<absent>",
+          "new": "bfloat16"
+        },
+        {
+          "path": "generation.request.seed",
+          "old": "<absent>",
+          "new": 42
+        },
+        {
+          "path": "generation.request.size",
+          "old": "<absent>",
+          "new": "1024x1024"
+        },
+        {
+          "path": "generation.request.true_cfg_scale",
+          "old": "<absent>",
+          "new": 1.0
+        },
+        {
+          "path": "generation.request_timeout_seconds",
+          "old": "<absent>",
+          "new": 1200.0
+        },
+        {
+          "path": "generation.runtime",
+          "old": "<absent>",
+          "new": "managed_weellm"
+        },
+        {
+          "path": "generation.server_fixed_fields",
+          "old": "<absent>",
+          "new": []
+        },
+        {
+          "path": "generation.service_api_key_file",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "generation.tls_ca_bundle_file",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "knowledge.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "requirement_planner.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "requirement_planner.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "requirement_planner.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "verification.independence_scope",
+          "old": "<absent>",
+          "new": "trust_all"
+        },
+        {
+          "path": "vlm_diagnostic.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "vlm_diagnostic.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "vlm_diagnostic.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        }
+      ]
+    },
+    "incoming_computed_digest": "8990187fe1306b7a37b8c970fcb777de81ed96945f68a81beca623fb2c638557"
+  },
+  {
+    "profile": "configs/linux-h200.yaml",
+    "old_parent_pin": "f4dc9f617bc572275f7d114d7e2a956d86ac3e30a0c57478f36fbaf81bf28135",
+    "new_candidate_pin": "1facabcaafa2f7c03e143a9bae91fd81bd9fe6b42b89af356abbe37ee5337f9c",
+    "deltas": {
+      "parent": [
+        {
+          "path": "editor.local.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        },
+        {
+          "path": "editor.local.weights_variant",
+          "old": "<absent>",
+          "new": "fp16"
+        },
+        {
+          "path": "knowledge.embedding.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "segmentation.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        }
+      ],
+      "incoming": [
+        {
+          "path": "claude.api_key_file",
+          "old": "<absent>",
+          "new": "./.secrets/claude.api-key"
+        },
+        {
+          "path": "claude.base_url",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.capability_snapshot_path",
+          "old": "<absent>",
+          "new": "./configs/providers/claude-capabilities-20261008.json"
+        },
+        {
+          "path": "claude.capability_snapshot_sha256",
+          "old": "<absent>",
+          "new": "12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c"
+        },
+        {
+          "path": "claude.effort",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.evidence_directory",
+          "old": "<absent>",
+          "new": "./runs/claude-provider/evidence"
+        },
+        {
+          "path": "claude.inference_geo",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.ledger.busy_timeout_ms",
+          "old": "<absent>",
+          "new": 5000
+        },
+        {
+          "path": "claude.ledger.max_api_errors",
+          "old": "<absent>",
+          "new": 20
+        },
+        {
+          "path": "claude.ledger.max_successful_calls",
+          "old": "<absent>",
+          "new": 60
+        },
+        {
+          "path": "claude.ledger.path",
+          "old": "<absent>",
+          "new": "./runs/claude-provider/call-ledger.sqlite3"
+        },
+        {
+          "path": "claude.ledger.role_limits.audit",
+          "old": "<absent>",
+          "new": 60
+        },
+        {
+          "path": "claude.ledger.role_limits.planner",
+          "old": "<absent>",
+          "new": 60
+        },
+        {
+          "path": "claude.ledger.role_limits.verification",
+          "old": "<absent>",
+          "new": 60
+        },
+        {
+          "path": "claude.max_attempts_per_call",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "claude.max_images",
+          "old": "<absent>",
+          "new": 20
+        },
+        {
+          "path": "claude.max_output_tokens",
+          "old": "<absent>",
+          "new": 4096
+        },
+        {
+          "path": "claude.max_prompt_bytes",
+          "old": "<absent>",
+          "new": 294912
+        },
+        {
+          "path": "claude.max_response_bytes",
+          "old": "<absent>",
+          "new": 1048576
+        },
+        {
+          "path": "claude.max_total_image_bytes",
+          "old": "<absent>",
+          "new": 16000000
+        },
+        {
+          "path": "claude.model_id",
+          "old": "<absent>",
+          "new": "claude-haiku-5-5"
+        },
+        {
+          "path": "claude.prompt_cache",
+          "old": "<absent>",
+          "new": "off"
+        },
+        {
+          "path": "claude.prompt_cache_ttl",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.request_timeout_seconds",
+          "old": "<absent>",
+          "new": 120.0
+        },
+        {
+          "path": "claude.response_format_mode",
+          "old": "<absent>",
+          "new": "json_schema"
+        },
+        {
+          "path": "claude.roles.audit.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.roles.planner_fallback.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.roles.planner_primary.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.roles.verification.enabled",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "claude.sampling_temperature",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.sdk_max_retries",
+          "old": "<absent>",
+          "new": 0
+        },
+        {
+          "path": "claude.thinking_budget_tokens",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "claude.thinking_display",
+          "old": "<absent>",
+          "new": "omitted"
+        },
+        {
+          "path": "claude.thinking_mode",
+          "old": "<absent>",
+          "new": "adaptive"
+        },
+        {
+          "path": "correction.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "correction.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "correction.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "generation.allow_remote_endpoint",
+          "old": "<absent>",
+          "new": true
+        },
+        {
+          "path": "generation.base_url",
+          "old": "<absent>",
+          "new": "https://qwen-image.example.invalid/v1"
+        },
+        {
+          "path": "generation.extension_map",
+          "old": "<absent>",
+          "new": {}
+        },
+        {
+          "path": "generation.identity.model",
+          "old": "<absent>",
+          "new": "Qwen/Qwen-Image-2.1"
+        },
+        {
+          "path": "generation.identity.model_revision",
+          "old": "<absent>",
+          "new": "b3179ad355be050328e483a9dfdd9e60cd62adfa"
+        },
+        {
+          "path": "generation.identity.provider_id",
+          "old": "<absent>",
+          "new": "vllm_omni"
+        },
+        {
+          "path": "generation.identity.runtime_revision",
+          "old": "<absent>",
+          "new": "unqualified-runtime-revision"
+        },
+        {
+          "path": "generation.max_candidate_bytes",
+          "old": "<absent>",
+          "new": 16777216
+        },
+        {
+          "path": "generation.max_concurrent_requests",
+          "old": "<absent>",
+          "new": 2
+        },
+        {
+          "path": "generation.max_response_bytes",
+          "old": "<absent>",
+          "new": 67108864
+        },
+        {
+          "path": "generation.request.encoding",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "generation.request.evidence_path",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "generation.request.evidence_sha256",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "generation.request.max_cfg",
+          "old": "<absent>",
+          "new": 8.0
+        },
+        {
+          "path": "generation.request.max_n",
+          "old": "<absent>",
+          "new": 2
+        },
+        {
+          "path": "generation.request.max_pixels",
+          "old": "<absent>",
+          "new": 1572864
+        },
+        {
+          "path": "generation.request.max_prompt_characters",
+          "old": "<absent>",
+          "new": 8192
+        },
+        {
+          "path": "generation.request.max_prompt_tokens",
+          "old": "<absent>",
+          "new": 2048
+        },
+        {
+          "path": "generation.request.max_seed",
+          "old": "<absent>",
+          "new": 2147483647
+        },
+        {
+          "path": "generation.request.max_side",
+          "old": "<absent>",
+          "new": 1536
+        },
+        {
+          "path": "generation.request.max_steps",
+          "old": "<absent>",
+          "new": 80
+        },
+        {
+          "path": "generation.request.min_cfg",
+          "old": "<absent>",
+          "new": 1.0
+        },
+        {
+          "path": "generation.request.min_side",
+          "old": "<absent>",
+          "new": 32
+        },
+        {
+          "path": "generation.request.min_steps",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "generation.request.mode",
+          "old": "<absent>",
+          "new": "disabled"
+        },
+        {
+          "path": "generation.request.n",
+          "old": "<absent>",
+          "new": 1
+        },
+        {
+          "path": "generation.request.negative_prompt",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "generation.request.num_inference_steps",
+          "old": "<absent>",
+          "new": 40
+        },
+        {
+          "path": "generation.request.output_format",
+          "old": "<absent>",
+          "new": "png"
+        },
+        {
+          "path": "generation.request.output_formats",
+          "old": "<absent>",
+          "new": [
+            "png",
+            "jpeg",
+            "webp"
+          ]
+        },
+        {
+          "path": "generation.request.precision",
+          "old": "<absent>",
+          "new": "bfloat16"
+        },
+        {
+          "path": "generation.request.seed",
+          "old": "<absent>",
+          "new": 42
+        },
+        {
+          "path": "generation.request.size",
+          "old": "<absent>",
+          "new": "1024x1024"
+        },
+        {
+          "path": "generation.request.true_cfg_scale",
+          "old": "<absent>",
+          "new": 1.0
+        },
+        {
+          "path": "generation.request_timeout_seconds",
+          "old": "<absent>",
+          "new": 1200.0
+        },
+        {
+          "path": "generation.runtime",
+          "old": "<absent>",
+          "new": "vllm_omni"
+        },
+        {
+          "path": "generation.server_fixed_fields",
+          "old": "<absent>",
+          "new": [
+            "precision"
+          ]
+        },
+        {
+          "path": "generation.service_api_key_file",
+          "old": "<absent>",
+          "new": ".secrets/qwen-generation.key"
+        },
+        {
+          "path": "generation.tls_ca_bundle_file",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "knowledge.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "requirement_planner.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "requirement_planner.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "requirement_planner.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "verification.independence_scope",
+          "old": "<absent>",
+          "new": "trust_all"
+        }
+      ]
+    },
+    "incoming_computed_digest": "95f9b24d356cacfec7f435f2d67a241a1f8ebeb5cdd0e9c9cb7fd21e362a3a47"
+  },
+  {
+    "profile": "configs/services/correction.example.yaml",
+    "old_parent_pin": "663bcfd9984a719a04ac241aed5ebb56a57a451fe244ca280a6b33b85e8d2152",
+    "new_candidate_pin": "0d187d9bfe26c2a6465f3b2cb24d1ecb5af6e53eeb7e0557fd100c5facdd2ed0",
+    "deltas": {
+      "parent": [
+        {
+          "path": "segmentation.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        }
+      ],
+      "incoming": [
+        {
+          "path": "correction.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "correction.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "correction.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "requirement_planner.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "requirement_planner.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "requirement_planner.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "verification.independence_scope",
+          "old": "<absent>",
+          "new": "trust_all"
+        }
+      ]
+    },
+    "incoming_computed_digest": "dc19cc2ff9b420b2c29b49e65f24e3fff5cab93c0f43db96c91dec326e5d38db"
+  },
+  {
+    "profile": "configs/external-vllm-omni-flux2-klein-9b.example.yaml",
+    "old_parent_pin": "ca7ea287046b1ce15a739f9f737834572a50175abd183fb18790aaa1edbc2d54",
+    "new_candidate_pin": "6c3708d9d6bf92ceaf2874ef39a9a71a86d6e56f67990616bc35435442618497",
+    "deltas": {
+      "parent": [
+        {
+          "path": "knowledge.embedding.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "segmentation.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        }
+      ],
+      "incoming": [
+        {
+          "path": "correction.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "correction.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "correction.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "knowledge.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "knowledge.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "requirement_planner.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "requirement_planner.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "requirement_planner.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "verification.independence_scope",
+          "old": "<absent>",
+          "new": "trust_all"
+        }
+      ]
+    },
+    "incoming_computed_digest": "b1610a0979ed5a9caf9e059c2c0face605405b3ef0756277b8444f71353951e9"
+  },
+  {
+    "profile": "configs/external-vllm-omni-flux2-klein.example.yaml",
+    "old_parent_pin": "6a0cd939e40b6cfef53d0156e093c63e6028ef244ef3c7458b0fc98266c34871",
+    "new_candidate_pin": "3e8a091833e10bb328f035c6ff4d51f412ec229be387b5c2e514523089a7c853",
+    "deltas": {
+      "parent": [
+        {
+          "path": "knowledge.embedding.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "segmentation.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        }
+      ],
+      "incoming": [
+        {
+          "path": "correction.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "correction.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "correction.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "knowledge.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "knowledge.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "requirement_planner.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "requirement_planner.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "requirement_planner.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "verification.independence_scope",
+          "old": "<absent>",
+          "new": "trust_all"
+        }
+      ]
+    },
+    "incoming_computed_digest": "c4b8d1861fd98da72f354d5b04eeff40a435235c13e4a7376f725db218f886c4"
+  },
+  {
+    "profile": "configs/r1-c06-three-route-evaluation.example.yaml",
+    "old_parent_pin": "70e19ba53bcdc819dd92ff39c5ffab76a92545916d4fd61fa0f5a41d2b531142",
+    "new_candidate_pin": "801cb931f0c817557cf438f9b2e12117401b504e06e5a36c9488ad22b21f3240",
+    "deltas": {
+      "parent": [
+        {
+          "path": "editor.local.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        },
+        {
+          "path": "editor.local.weights_variant",
+          "old": "<absent>",
+          "new": "fp16"
+        },
+        {
+          "path": "editor.local_services.flux2-klein.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local_services.flux2-klein.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.flux2-klein.weights_variant",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.sdxl.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local_services.sdxl.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        },
+        {
+          "path": "editor.local_services.sdxl.weights_variant",
+          "old": "<absent>",
+          "new": "fp16"
+        },
+        {
+          "path": "knowledge.embedding.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "segmentation.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        }
+      ],
+      "incoming": [
+        {
+          "path": "correction.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "correction.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "correction.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "knowledge.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "knowledge.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "requirement_planner.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "requirement_planner.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "requirement_planner.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "verification.independence_scope",
+          "old": "<absent>",
+          "new": "trust_all"
+        }
+      ]
+    },
+    "incoming_computed_digest": "bbd191038df5fc69e0a7a13025fce28a3748f3d8997c8515841eccf2fcd1201d"
+  },
+  {
+    "profile": "configs/r1-gemini-planner-e2e.example.yaml",
+    "old_parent_pin": "c6975402d7289bad279397a757e16e1be572158744f578b7a01ddc7a3ac34506",
+    "new_candidate_pin": "cb8998f6e35dd79c2a9249b01621ede0f0a8913012478a5e9a2788b3ca191df2",
+    "deltas": {
+      "parent": [
+        {
+          "path": "editor.local.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        },
+        {
+          "path": "editor.local.weights_variant",
+          "old": "<absent>",
+          "new": "fp16"
+        },
+        {
+          "path": "knowledge.embedding.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "segmentation.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        }
+      ],
+      "incoming": [
+        {
+          "path": "correction.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "correction.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "correction.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "knowledge.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "knowledge.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "requirement_planner.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "requirement_planner.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "requirement_planner.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "verification.independence_scope",
+          "old": "<absent>",
+          "new": "trust_all"
+        }
+      ]
+    },
+    "incoming_computed_digest": "7d71f95f2e4210bf05370a68b0cc5c0444bbb14e5a983f55ec327c74f45d2cc8"
+  },
+  {
+    "profile": "configs/r1-private-flux-evaluation.example.yaml",
+    "old_parent_pin": "3721753df54e8dc846ecd839929662258a3ae10856d5d96f62d543b499536fe5",
+    "new_candidate_pin": "4ff4f3640f15962a0335b5ac79417c6ded287117b0c75a809a07a248173d8cba",
+    "deltas": {
+      "parent": [
+        {
+          "path": "editor.local.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        },
+        {
+          "path": "editor.local.weights_variant",
+          "old": "<absent>",
+          "new": "fp16"
+        },
+        {
+          "path": "editor.local_services.flux2-klein.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local_services.flux2-klein.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.flux2-klein.weights_variant",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "editor.local_services.sdxl.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local_services.sdxl.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        },
+        {
+          "path": "editor.local_services.sdxl.weights_variant",
+          "old": "<absent>",
+          "new": "fp16"
+        },
+        {
+          "path": "knowledge.embedding.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "segmentation.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        }
+      ],
+      "incoming": [
+        {
+          "path": "correction.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "correction.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "correction.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "knowledge.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "knowledge.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "requirement_planner.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "requirement_planner.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "requirement_planner.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "verification.independence_scope",
+          "old": "<absent>",
+          "new": "trust_all"
+        }
+      ]
+    },
+    "incoming_computed_digest": "d47f25161dfdde9b2cf2476cbe2ed29f6885a8f26c080d5429a5c069509f3637"
+  },
+  {
+    "profile": "configs/r1-white-mug-e2e.example.yaml",
+    "old_parent_pin": "041492e0a3d2d720d0e7e7e3e54eabaea41ffb6dd61af278591b09290b0861e3",
+    "new_candidate_pin": "1270d5f690d94ec0cbb922dd95661bb810853090d1dacd69cec4ca289e4db1ad",
+    "deltas": {
+      "parent": [
+        {
+          "path": "editor.local.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "editor.local.artifact_manifest_sha256",
+          "old": "<absent>",
+          "new": "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+        },
+        {
+          "path": "editor.local.weights_variant",
+          "old": "<absent>",
+          "new": "fp16"
+        },
+        {
+          "path": "knowledge.embedding.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        },
+        {
+          "path": "segmentation.allow_tf32",
+          "old": "<absent>",
+          "new": false
+        }
+      ],
+      "incoming": [
+        {
+          "path": "correction.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "correction.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "correction.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "knowledge.store.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "knowledge.store.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "knowledge.store.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "requirement_planner.sqlite_accepted_risk",
+          "old": "<absent>",
+          "new": null
+        },
+        {
+          "path": "requirement_planner.sqlite_driver",
+          "old": "<absent>",
+          "new": "pysqlite3"
+        },
+        {
+          "path": "requirement_planner.sqlite_minimum_version",
+          "old": "<absent>",
+          "new": "3.51.3"
+        },
+        {
+          "path": "verification.independence_scope",
+          "old": "<absent>",
+          "new": "trust_all"
+        }
+      ]
+    },
+    "incoming_computed_digest": "ff8ffb16f0e869f3301487a0b7359ed81966bc742f1d670d15cd2c2cfe595308"
+  }
+]

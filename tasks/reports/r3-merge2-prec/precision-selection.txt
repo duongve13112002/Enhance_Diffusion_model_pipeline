@@ -1,0 +1,8 @@
+tests/unit/test_r3_precision.py
+tests/unit/test_r3_precision_a2.py
+tests/unit/test_r3_precision_a2_fix1.py
+tests/unit/test_r3_precision_a2_followup.py
+tests/unit/test_r3_precision_attacks.py
+tests/unit/test_r3_precision_fix1.py
+tests/unit/test_resources.py
+tests/unit/test_sam3_parity.py

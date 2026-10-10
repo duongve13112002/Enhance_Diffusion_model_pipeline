@@ -44,6 +44,7 @@ from image_correction.correction_jobs import (
 from image_correction.correction_pipeline import CorrectionPipelineResult
 from image_correction.editor_contracts import EditorCapabilities
 from image_correction.qwen_client import InlineImageAttachment
+from image_correction.reference_multipass import ReferencePass
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
     ReviewedExecutionAuthorization,
@@ -62,6 +63,7 @@ def prepare_auto_reference_support(
     capabilities: EditorCapabilities,
     deadline_monotonic: float,
     monotonic: Callable[[], float] = time.monotonic,
+    reference_pass: ReferencePass | None = None,
 ) -> tuple[SupportAssemblyRequest, PreparedAutoReferences | None]:
     """Return the route's support request with its allocated automatic references."""
 
@@ -104,6 +106,10 @@ def prepare_auto_reference_support(
         per_keyword_max_references=references.per_keyword_max_references,
         cloud_route=resolved.settings.editor.route_uses_cloud_boundary(service_id),
         horizon=horizon,
+        selected_edit_ids=None if reference_pass is None else frozenset(reference_pass.edit_ids),
+        selected_reference_ids=None
+        if reference_pass is None
+        else frozenset(reference_pass.reference_ids),
     )
     if (
         material.bundle is not None

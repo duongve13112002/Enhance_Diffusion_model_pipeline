@@ -177,13 +177,18 @@ _HOST_CHECK_DISTANCE = 0.08
 
 # Exact project-import closure of this entry point, independently tested.
 IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "owned_service_diagnostics.py",
     "images_edit_qualification.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "__init__.py",
     "audit_plan.py",
     "audit_service.py",
+    # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
+    "automatic_review.py",
     # R3-A3: correction-side automatic reference retrieval.
     "admitted_threads.py",
     "auto_reference_access.py",
@@ -198,6 +203,8 @@ IMPLEMENTATION_FILES = (
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
+    "reference_multipass.py",
+    "reference_pass_execution.py",
     "candidate_coordinator.py",
     "cli.py",
     "commit_identity.py",
@@ -255,6 +262,8 @@ IMPLEMENTATION_FILES = (
     "gemini_reference_smoke.py",
     "gemini_requirement_provider.py",
     "gemini_smoke.py",
+    "generation_registry.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "image_headers.py",
@@ -302,6 +311,7 @@ IMPLEMENTATION_FILES = (
     "qwen21_component_mapping.py",
     "qwen21_editor.py",
     "qwen21_qualification.py",
+    "prompt_enhancement.py",
     "qwen_client.py",
     "qwen_embedding_artifacts.py",
     "qwen_embedding_backend.py",
@@ -350,6 +360,7 @@ IMPLEMENTATION_FILES = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",
@@ -358,6 +369,7 @@ IMPLEMENTATION_FILES = (
     "vlm_identity.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    "vlm_selection.py",
     "json_depth.py",
     # R3 Claude: retain the complete project import closure.
     "claude_audit.py",

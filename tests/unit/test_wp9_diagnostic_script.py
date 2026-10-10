@@ -172,7 +172,7 @@ def test_profile_payload_enables_only_the_named_stages() -> None:
     )
     diagnostic = payload["vlm_diagnostic"]
     assert diagnostic["enabled"] is True
-    assert diagnostic["stage_providers"] == {
+    assert diagnostic["stage_routes"] == {
         "planner": "configured_vision",
         "audit": "gemini_diagnostic",
         "verification": "configured_vision",
@@ -206,7 +206,7 @@ def test_profile_command_writes_a_validated_ignored_profile(
 
     diagnostic = load_runtime_settings(relative, project).settings.vlm_diagnostic
     assert diagnostic is not None and diagnostic.enabled
-    assert diagnostic.stage_providers.gemini_stages() == ("planner", "audit")
+    assert diagnostic.stage_routes.gemini_stages() == ("planner", "audit")
     # A second profile with the same label never overwrites the first.
     assert (
         wp9.main(

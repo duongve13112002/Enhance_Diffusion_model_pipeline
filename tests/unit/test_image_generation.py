@@ -52,6 +52,7 @@ from image_correction.image_generation_client import (
     GenerationClientSettings,
 )
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
+from tests.config_factories import generator_client
 
 assert (
     Path(__import__("image_correction").__file__)
@@ -553,8 +554,12 @@ async def test_client_enhanced_round_trip_and_quality_separation(tmp_path: Path)
     async with AsyncImageGenerationClient(
         config, tmp_path, lambda: "dummy", transport=TransportBoundaryDouble()
     ) as client:
-        result = await client.generate("plain", enhanced_prompt="enhanced")
-        assert result["request"]["prompt"] == "enhanced" and not result["qualified"]
+        # R-188: without a configured caller_supplied mode the prompt is refused, not ignored.
+        with pytest.raises(GenerationError, match="enhanced_prompt_refused_mode_off"):
+            await client.generate("plain", enhanced_prompt="enhanced")
+        result = await client.generate("plain")
+        assert result["prompt_enhancement"] is None
+        assert result["request"]["prompt"] == "plain" and not result["qualified"]
         assert result["quality_acceptance"] == "not_evaluated"
     with pytest.raises(GenerationError, match="client_closed"):
         await client.generate("plain")
@@ -680,11 +685,14 @@ def test_profile_generation_is_explicit_disabled_and_no_edit_field_changes(name:
         # Existing Edit example deliberately refuses an unverified runtime prompt contract.
         with pytest.raises(ValueError, match="explicit prompt contract"):
             RuntimeSettings.model_validate(values)
-        config = GenerationClientSettings.model_validate(values["generation"])
+        config = GenerationClientSettings.model_validate(generator_client(values, "qwen-image-2.1"))
         assert config.request.mode == "disabled" and config.extension_map == {}
     else:
         config = RuntimeSettings.model_validate(values)
-        assert config.generation is not None and config.generation.request.mode == "disabled"
+        pipeline = config.generation_pipeline
+        assert pipeline is not None and pipeline.enabled is False
+        # Every committed generator is off until a live qualification.
+        assert not any(generator.enabled for generator in pipeline.generators.values())
 
 
 @pytest.mark.asyncio
@@ -793,7 +801,12 @@ def test_worker_text_branch_success_failure_and_unload(project_tmp: Path, monkey
     monkeypatch.setitem(
         sys.modules,
         "torch",
-        SimpleNamespace(set_num_threads=lambda _: None, set_num_interop_threads=lambda _: None),
+        SimpleNamespace(
+            backends=fake_torch().backends,
+            get_float32_matmul_precision=lambda: "highest",
+            set_num_threads=lambda _: None,
+            set_num_interop_threads=lambda _: None,
+        ),
     )
     request = normalize_generation({"prompt": "p"}, settings())
     wire = io.BytesIO()
@@ -837,8 +850,11 @@ async def test_sdk_json_wire_and_bounded_response(tmp_path: Path) -> None:
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
     async with client:
-        result = await client.generate("plain", enhanced_prompt="enhanced")
-        assert sent[0]["prompt"] == "enhanced" and sent[0]["num_inference_steps"] == 3
+        with pytest.raises(GenerationError, match="enhanced_prompt_refused_mode_off"):
+            await client.generate("plain", enhanced_prompt="enhanced")
+        assert sent == []  # Refused before admission: nothing reached the wire.
+        result = await client.generate("plain")
+        assert sent[0]["prompt"] == "plain" and sent[0]["num_inference_steps"] == 3
         assert result["quality_acceptance"] == "not_evaluated"
 
 
@@ -879,12 +895,29 @@ def test_generation_gpu_lease_conflict_releases_slot() -> None:
         service.close()
 
 
-@pytest.mark.parametrize("field", list(GenerationClientSettings.model_fields))
+OPTIONAL_CLIENT_FIELDS = ("reference_generation",)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [name for name in GenerationClientSettings.model_fields if name not in OPTIONAL_CLIENT_FIELDS],
+)
 def test_client_requires_every_field(field: str) -> None:
     values = client_settings().model_dump()
     values.pop(field)
     with pytest.raises(ValueError):
         GenerationClientSettings.model_validate(values)
+
+
+def test_client_optional_fields_are_exactly_the_documented_ones() -> None:
+    # R3 GEN-WIRE: the reference-generation block is optional; absent means not advertised.
+    optional = {
+        name
+        for name, info in GenerationClientSettings.model_fields.items()
+        if not info.is_required()
+    }
+    assert optional == set(OPTIONAL_CLIENT_FIELDS)
+    assert client_settings().reference_generation is None
 
 
 def test_client_nondefault_transport_overrides() -> None:
@@ -1028,20 +1061,22 @@ def test_managed_profile_listener_binding_and_policy_refusals() -> None:
 
     root = Path(__file__).resolve().parents[2]
     raw = yaml.safe_load((root / "configs/qwen-image-2-1.example.yaml").read_text())
-    raw["generation"]["request"]["mode"] = "qualification"
+    client = generator_client(raw)
+    client["request"]["mode"] = "qualification"
     parsed = RuntimeSettings.model_validate(raw)
-    assert parsed.generation.base_url == parsed.editor.local.base_url
+    (bound,) = parsed.enabled_generation_clients()
+    assert bound.base_url == parsed.editor.local.base_url
     for label in ("model", "provider_id", "model_revision", "runtime_revision"):
-        original = raw["generation"]["identity"][label]
-        raw["generation"]["identity"][label] = "wrong-identity"
+        original = client["identity"][label]
+        client["identity"][label] = "wrong-identity"
         with pytest.raises(ValueError, match="identity differs"):
             RuntimeSettings.model_validate(raw)
-        raw["generation"]["identity"][label] = original
-    raw["generation"]["base_url"] = "http://127.0.0.1:8093/v1"
+        client["identity"][label] = original
+    client["base_url"] = "http://127.0.0.1:8093/v1"
     with pytest.raises(ValueError, match="must bind"):
         RuntimeSettings.model_validate(raw)
-    raw["generation"]["base_url"] = parsed.editor.local.base_url
-    raw["generation"]["request"]["seed"] += 1
+    client["base_url"] = parsed.editor.local.base_url
+    client["request"]["seed"] += 1
     with pytest.raises(ValueError, match="must bind"):
         RuntimeSettings.model_validate(raw)
 
@@ -1052,10 +1087,15 @@ def test_active_generation_in_loopback_destination_inventory() -> None:
     root = Path(__file__).resolve().parents[2]
     raw = yaml.safe_load((root / "configs/linux-h200.yaml").read_text())
     parsed = RuntimeSettings.model_validate(raw)
-    assert parsed.generation not in _loopback_outbound_destinations(parsed)
-    raw["generation"]["request"]["mode"] = "qualification"
+    assert parsed.enabled_generation_clients() == []
+    assert not any(
+        isinstance(item, GenerationClientSettings)
+        for item in _loopback_outbound_destinations(parsed)
+    )
+    generator_client(raw)["request"]["mode"] = "qualification"
     parsed = RuntimeSettings.model_validate(raw)
-    assert parsed.generation in _loopback_outbound_destinations(parsed)
+    (enabled,) = parsed.enabled_generation_clients()
+    assert enabled in _loopback_outbound_destinations(parsed)
 
 
 @pytest.mark.parametrize(
@@ -1101,23 +1141,15 @@ def test_precision_guard_uses_configured_device(
         with _generation_precision_scope(cfg, torch):
             assert events == [("enter", 1)]
     assert events == [("enter", 1), ("exit", 1)]
-    if precision == "float32":
-        with pytest.raises(ValueError, match="dtype"):
-            replace(
-                cfg,
-                generation_settings_json=settings(
-                    mode="disabled", precision=precision
-                ).model_dump_json(),
-            )
-    else:
-        disabled = replace(
-            cfg,
-            generation_settings_json=settings(
-                mode="disabled", precision=precision
-            ).model_dump_json(),
-        )
-        with _generation_precision_scope(disabled, SimpleNamespace()):
-            pass
+    disabled = replace(
+        cfg,
+        generation_settings_json=settings(mode="disabled", precision=precision).model_dump_json(),
+    )
+    assert disabled.dtype == precision
+    with _generation_precision_scope(disabled, SimpleNamespace()):
+        pass
+    with pytest.raises(ValueError, match="dtype"):
+        replace(disabled, dtype="float16")
 
 
 @pytest.mark.asyncio
@@ -1146,7 +1178,7 @@ def test_generation_factory_uses_resolved_client_boundary(monkeypatch: Any) -> N
     )
 
     sentinel = object()
-    monkeypatch.setattr(AsyncImageGenerationClient, "from_resolved", lambda value: value)
+    monkeypatch.setattr(AsyncImageGenerationClient, "from_resolved", lambda value, **_kwargs: value)
     assert create_async_openai_images_generation_client(sentinel) is sentinel
 
 
@@ -1183,15 +1215,28 @@ async def test_smoke_artifacts_metadata_and_failure_with_labelled_client_double(
             }
 
     config = client_settings()
+    selected: list[Any] = []
+    built: list[Any] = []
+
+    def select_generator(generator_id: Any) -> Any:
+        selected.append(generator_id)
+        return "double-generator", SimpleNamespace(client=config)
+
+    def from_resolved(*args: Any, **kwargs: Any) -> Any:
+        built.append(kwargs.get("generator_id"))
+        return ClientBoundaryDouble()
+
     monkeypatch.setattr(
         module,
         "load_runtime_settings",
-        lambda *args: SimpleNamespace(settings=SimpleNamespace(generation=config)),
+        lambda *args: SimpleNamespace(
+            settings=SimpleNamespace(
+                generation_pipeline=SimpleNamespace(select_generator=select_generator)
+            )
+        ),
     )
     monkeypatch.setattr(module, "resolve_project_path", lambda *args, **kwargs: tmp_path / "owned")
-    monkeypatch.setattr(
-        module.AsyncImageGenerationClient, "from_resolved", lambda *args: ClientBoundaryDouble()
-    )
+    monkeypatch.setattr(module.AsyncImageGenerationClient, "from_resolved", from_resolved)
     result = await module.run(
         SimpleNamespace(
             project_root=root,
@@ -1199,10 +1244,13 @@ async def test_smoke_artifacts_metadata_and_failure_with_labelled_client_double(
             output="unused",
             prompt="p",
             enhanced_prompt=None,
+            generator="named-generator",
             count=3,
         )
     )
     assert result == int(fail) and closed == [True]
+    # The named generator reaches both the selection and the client factory (no default swap).
+    assert selected == ["named-generator"] and built == ["double-generator"]
     report = json.loads((tmp_path / "owned/environment-and-results.json").read_text())
     assert report["client_versions"]["openai"] == "3.13.0"
     assert len(list((tmp_path / "owned").glob("*.png"))) == (0 if fail else 3)

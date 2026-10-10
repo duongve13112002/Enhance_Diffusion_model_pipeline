@@ -49,7 +49,11 @@ test_owned_windows_acl = service.test_owned_windows_acl
 
 def _identity(**overrides: Any) -> EmbeddingRunIdentity:
     payload = qwen3_prompt_identity(
-        instruction="test-owned instruction", dtype="float32", max_length_tokens=512, dimensions=3
+        allow_tf32=False,
+        instruction="test-owned instruction",
+        dtype="float32",
+        max_length_tokens=512,
+        dimensions=3,
     ).as_dict()
     payload.update(overrides)
     return EmbeddingRunIdentity.model_validate(payload)
@@ -57,6 +61,7 @@ def _identity(**overrides: Any) -> EmbeddingRunIdentity:
 
 def _gemma(**overrides: Any) -> EmbeddingRunIdentity:
     payload = embeddinggemma2_prompt_identity(
+        allow_tf32=False,
         query_prompt="task: search result | query: ",
         document_prompt="title: none | text: ",
         dtype="bfloat16",

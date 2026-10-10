@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ from uuid import uuid4
 from image_correction.claude_settings import CLAUDE_ROLES, ClaudeLedgerSettings, ClaudeRole
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
+from image_correction.sqlite_driver import SqliteConnection, SqliteDriver
 
 ClaudeCallState = Literal[
     "reserved", "dispatch_started", "succeeded", "api_error", "ambiguous", "cancelled"
@@ -50,6 +50,7 @@ class ClaudeCallLedger:
     def __init__(self, paths: ProjectPaths, settings: ClaudeLedgerSettings) -> None:
         self._paths = paths
         self._settings = ClaudeLedgerSettings.model_validate(settings.model_dump())
+        self._sqlite = SqliteDriver(self._settings.sqlite_policy())
         self._path = paths.resolve(settings.path.replace("\\", "/"), approved_directories={"runs"})
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path = paths.resolve(self._path, approved_directories={"runs"})
@@ -95,12 +96,21 @@ class ClaudeCallLedger:
         return info.st_dev, info.st_ino
 
     def _budget_hash(self) -> str:
-        # Connection timeout is operational, not a budget reset authority.
-        value = self._settings.model_dump(exclude={"path", "busy_timeout_ms"})
+        # Connection policy is operational, not a budget reset authority. Preserve
+        # the pre-driver-selection hash so changing drivers cannot reset history.
+        value = self._settings.model_dump(
+            exclude={
+                "path",
+                "busy_timeout_ms",
+                "sqlite_driver",
+                "sqlite_minimum_version",
+                "sqlite_accepted_risk",
+            }
+        )
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self) -> Iterator[SqliteConnection]:
         try:
             resolved = self._paths.resolve(self._path, approved_directories={"runs"})
             if resolved != self._path or self._identity(self._path.parent) != self._parent_identity:
@@ -111,7 +121,7 @@ class ClaudeCallLedger:
             ):
                 raise ClaudeLedgerError()
             with closing(
-                sqlite3.connect(
+                self._sqlite.connect(
                     self._path, timeout=self._settings.busy_timeout_ms / 1000, isolation_level=None
                 )
             ) as connection:
@@ -128,7 +138,7 @@ class ClaudeCallLedger:
                 except BaseException:
                     connection.rollback()
                     raise
-        except (OSError, sqlite3.Error):
+        except (OSError, self._sqlite.Error):
             raise ClaudeLedgerError() from None
 
     def reserve(self, call_id: str, request_sha256: str, role: ClaudeRole) -> ClaudeReservation:

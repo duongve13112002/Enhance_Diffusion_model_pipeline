@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, Self, get_type
 from weakref import WeakKeyDictionary
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.vlm_selection import configured_planner_identity
 
 if TYPE_CHECKING:
     from image_correction.auto_reference_audit import JudgeReply
@@ -48,6 +49,7 @@ from image_correction.auto_reference_access import (
     dispatch_scope,
 )
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
+from image_correction.automatic_review import automatic_grant_expiry
 from image_correction.config import (
     CorrectionReferenceSettings,
     ResolvedRuntimeSettings,
@@ -80,6 +82,7 @@ from image_correction.evaluation_replay import (
     ReviewedPlanReplay,
     canonical_plan_sha256,
 )
+from image_correction.global_edits import AutomaticGlobalRegionApproval
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.immutables import deep_thaw
 from image_correction.placement_authority import (
@@ -504,6 +507,54 @@ class ReviewedExecutionRegistry:
             review_bundle_sha256=binding["sha256"],
             audit_plan_sha256=binding["audit_plan_sha256"],
             _key=_REGISTRY_RESOLUTION_KEY,
+        )
+
+    def automatic_global_region_approval(
+        self,
+        job_id: str,
+        *,
+        actor_id: str,
+        expected_bundle_sha256: str,
+        audit_context: AuditPlanValidationContext,
+    ) -> AutomaticGlobalRegionApproval:
+        """Resolve the exact stored plan; grant global IDs without granting plan admission.
+
+        AUTO-MODE calls after storing its review bundle and before registering route
+        authorization. The returned recipe never supplies protection/placement evidence.
+        """
+        from image_correction.global_edits import approved_global_regions
+
+        if not isinstance(self._resolved, ResolvedRuntimeSettings):
+            raise ReviewedAuthorizationError(
+                "global approval requires resolved deployment settings"
+            )
+        if self._config_sha256 != runtime_config_sha256(self._resolved):
+            raise ReviewedAuthorizationError("global approval deployment configuration changed")
+        self.resolve_review_bundle(
+            job_id,
+            actor_id=actor_id,
+            expected_bundle_sha256=expected_bundle_sha256,
+            audit_context=audit_context,
+        )
+        binding = self._stored_review_binding(job_id, audit_context)
+        if binding["sha256"] != expected_bundle_sha256:
+            raise ReviewedAuthorizationError("global approval review bundle changed")
+        request = binding["request"]
+        ids = approved_global_regions(
+            binding["audit_plan"],
+            request_permission=request.policy.allow_global_edit,
+            deployment_permission=self._resolved.settings.policy.allow_global_edit,
+        )
+        if not ids:
+            raise ReviewedAuthorizationError("global_edit_not_permitted: no global regions")
+        return AutomaticGlobalRegionApproval(
+            job_id=job_id,
+            plan_sha256=binding["audit_plan_sha256"],
+            config_sha256=self._config_sha256,
+            policy_sha256=binding["policy_sha256"],
+            source_image_id=binding["source_image_id"],
+            source_sha256=binding["source_sha256"],
+            approved_global_region_ids=ids,
         )
 
     def resolve_placement(
@@ -948,6 +999,27 @@ class ReviewedExecutionRegistry:
         if grant.allocation != [replace(prepared, use=None)]:
             raise AutoReferenceRevokedError("automatic reference prepared allocation differs")
 
+    def bind_auto_reference_whole_verification(
+        self, use: AutoReferenceUse, prepared_sets: tuple[PreparedAutoReferences, ...]
+    ) -> None:
+        """Admit prior pass carriers for verification under the same current authority.
+
+        Editor request validation stays exact to its allocation. No new editor inputs
+        or rights are granted; all carriers already belong to validated pass grants.
+        """
+        target = self._auto_reference_grant(use)
+        self._check_auto_reference_grant(use)
+        images: list[AutomaticReferenceImage] = []
+        for prepared in prepared_sets:
+            if prepared.use is None:
+                raise AutoReferenceRevokedError("whole verification reference authority missing")
+            self.validate_auto_reference_prepared(prepared.use, prepared)
+            source = self._auto_reference_grant(prepared.use)
+            if source.authorization != target.authorization or source.material != target.material:
+                raise AutoReferenceRevokedError("whole verification reference authority differs")
+            images.extend(item.image for item in prepared.images.values())
+        target.images.update(images)
+
     def store_auto_reference_replies(
         self,
         authorization: ReviewedExecutionAuthorization,
@@ -1144,16 +1216,21 @@ class ReviewedExecutionRegistry:
         _validate_sha256(authorization.config_sha256, "authorization config_sha256")
         if authorization.config_sha256 != self._config_sha256:
             raise ReviewedAuthorizationError("authorization config hash is stale")
-        if authorization.expires_at != destination_references.expires_at:
+        job = self._store.get_job(authorization.job_id)
+        if job is None:
+            raise ReviewedAuthorizationError("authorization job does not exist")
+        expected_expiry = destination_references.expires_at
+        if job.candidate_review_mode == "automatic":
+            # R3-AUTO-MODE (D-A1): an automatic grant is bounded by the job deadline as
+            # well as by destination rights; the stored record carries the earlier of both.
+            expected_expiry = automatic_grant_expiry(expected_expiry, job.deadline_at)
+        if authorization.expires_at != expected_expiry:
             raise ReviewedAuthorizationError("authorization destination expiry changed")
         if authorization.expires_at is not None:
             if authorization.expires_at.tzinfo is None:
                 raise ReviewedAuthorizationError("authorization expiry lacks a timezone")
             if self._now() >= authorization.expires_at:
                 raise ReviewedAuthorizationError("authorization destination rights have expired")
-        job = self._store.get_job(authorization.job_id)
-        if job is None:
-            raise ReviewedAuthorizationError("authorization job does not exist")
         if (
             job.actor_id != authorization.actor_id
             or job.request_sha256 != authorization.request_sha256
@@ -1871,8 +1948,8 @@ class ReviewedExecutionRegistry:
             reason_codes=outcome.reason_codes,
             ledger=ledger,
             attempts=attempts,
-            qwen_provider=planner.qwen_provider,
-            qwen_model=self._resolved.settings.require_vision().model_alias,
+            qwen_provider=configured_planner_identity(self._resolved)[0],
+            qwen_model=configured_planner_identity(self._resolved)[1],
         )
         computed = construct_reviewed_ledger(
             review.proposal,

@@ -34,6 +34,109 @@ settings.register_profile("ci", derandomize=True, database=None, deadline=None)
 settings.register_profile("explore", max_examples=2000, database=None, deadline=None)
 settings.load_profile("ci")
 
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """Refuse delayed traceback timers before any test protocol can arm one."""
+    # Safety boundary: delayed faulthandler timers crash Windows CPython 3.12.10.
+    # Keep synchronous -X faulthandler enabled; bound waits inside the tests.
+    if float(config.getini("faulthandler_timeout") or 0.0) > 0:
+        raise pytest.UsageError(
+            "faulthandler_timeout must be <= 0: delayed traceback timers are unsafe; "
+            "use -X faulthandler and tests' own timeouts"
+        )
+
+
+@pytest.fixture(autouse=True)
+def labelled_precision_unit_ownership(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+):
+    """Explicit owned-process simulation for old unit doubles; never fresh entrypoint probes."""
+    selected = {
+        "test_r3_precision.py",
+        "test_r3_precision_a2.py",
+        "test_r3_precision_fix1.py",
+        "test_local_editor.py",
+        "test_flux2_editor.py",
+        "test_qwen21_editor.py",
+        "test_qwen21_qualification.py",
+        "test_image_generation.py",
+        "test_image_generation_fix_round.py",
+        "test_flux2_multireference.py",
+        "test_flux2_generation.py",
+        "test_flux2_generation_a2.py",
+        "test_reference_generation.py",
+        "test_images_edit_transport.py",
+        "test_editor_safetensors.py",
+        "test_editor_smoke.py",
+        "test_sam3_adapter.py",
+        "test_qwen_embedding_backend.py",
+        "test_embedding_gemma2_backend.py",
+    }
+    if request.path.name not in selected:
+        yield
+        return
+    import sys
+
+    import image_correction.resources as resources
+
+    for name, value in {
+        "_TF32_OWNER": None,
+        "_TF32_STARTED": False,
+        "_TF32_POISONED": False,
+        "_TF32_BASELINE": None,
+        "_TF32_ACTIVE": None,
+        "_TF32_LEASES": set(),
+        "_TF32_USERS": 0,
+        "_TF32_POLICY": None,
+        "_TF32_TORCH": None,
+    }.items():
+        monkeypatch.setattr(resources, name, value)
+    original = resources.torch_tf32_scope
+    original_require = resources.require_owned_torch_precision
+
+    def owned_scope(torch: Any, policy: bool):
+        owner = resources._TF32_OWNER
+        if owner is None or (
+            owner.torch is not torch and not resources._TF32_STARTED and not resources._TF32_LEASES
+        ):
+            resources._TF32_OWNER = (
+                None  # Switch the unused labelled virtual process, not production state.
+            )
+            if isinstance(torch, SimpleNamespace) and not hasattr(
+                torch, "get_float32_matmul_precision"
+            ):
+                torch.get_float32_matmul_precision = lambda: (
+                    "highest"
+                )  # Labelled legacy-state double.
+            resources.initialize_owned_torch_precision((policy,), "cli", torch=torch)
+        return original(torch, policy)
+
+    def owned_require(torch: Any, policy: bool | None = None):
+        selected = False if policy is None else policy
+        owner = resources._TF32_OWNER
+        if owner is None or (
+            owner.torch is not torch and not resources._TF32_STARTED and not resources._TF32_LEASES
+        ):
+            resources._TF32_OWNER = None
+            if isinstance(torch, SimpleNamespace) and not hasattr(
+                torch, "get_float32_matmul_precision"
+            ):
+                torch.get_float32_matmul_precision = lambda: "highest"
+            resources.initialize_owned_torch_precision((selected,), "cli", torch=torch)
+        return original_require(torch, policy)
+
+    for module in list(sys.modules.values()):
+        if module is not None and getattr(module, "torch_tf32_scope", None) is original:
+            monkeypatch.setattr(module, "torch_tf32_scope", owned_scope)
+        if (
+            module is not None
+            and getattr(module, "require_owned_torch_precision", None) is original_require
+        ):
+            monkeypatch.setattr(module, "require_owned_torch_precision", owned_require)
+    yield
+
+
 # Modules that start real owned child processes under short lifecycle deadlines. CI runs
 # them on one worker after the parallel phase, because two xdist workers on a 2-core
 # runner made their reap and handshake deadlines expire (decision 118).

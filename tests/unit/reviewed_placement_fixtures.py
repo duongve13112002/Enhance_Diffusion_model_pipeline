@@ -249,7 +249,11 @@ def placement_fixture(
 
 
 def persist_placement_fixture(
-    tmp_path: Path, value: PlacementFixture | None = None
+    tmp_path: Path,
+    value: PlacementFixture | None = None,
+    *,
+    mode_source: str | None = None,
+    candidate_review_mode: str | None = None,
 ) -> tuple[CorrectionJobStore, PlacementFixture]:
     """Publish actual encoded proposal bytes through the public store APIs."""
     value = value or placement_fixture()
@@ -270,6 +274,11 @@ def persist_placement_fixture(
         actor_id=proposal.parent_actor_id,
         idempotency_key="placement-parent-submit",
         request_sha256=proposal.parent_request_sha256,
+        effective_preservation_mode=proposal.parent_request.policy.preservation_mode
+        if mode_source is not None
+        else None,
+        preservation_mode_source=mode_source,
+        candidate_review_mode=candidate_review_mode,
         deadline_at=proposal.deadline_at,
     )
     for state in (

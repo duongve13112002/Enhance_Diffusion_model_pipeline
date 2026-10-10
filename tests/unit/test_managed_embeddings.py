@@ -23,6 +23,7 @@ from image_correction.managed_embeddings import (
 
 def settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
     data: dict[str, object] = {
+        "allow_tf32": False,
         "provider": "managed_local",
         "model": QWEN3_EMBEDDING_MODEL,
         "revision": QWEN3_EMBEDDING_REVISION,

@@ -8,6 +8,7 @@
 # Live status: not_run (no endpoint exists); mock_contract only.
 schema_version: "0.5"
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:
@@ -45,6 +46,10 @@ segmentation:
   request_deadline_seconds: 120.0
 profile: vlm_sglang_external_example
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
 vision:
@@ -57,7 +62,6 @@ vision:
   allow_remote_endpoint: true
   service_api_key_file: ./.secrets/qwen-service.api-key
   model_alias: qwen35-2b
-  verification_protocol: observation_first_v1
   # R2 WP12-A2 decisions 31-33 (N038 Addenda A-C): SGLang v0.5.20 cannot serve the GGUF
   # and mmproj pair as a vision model, so this server must serve the pinned official
   # BF16 safetensors identity below; a GGUF identity is rejected for SGLang. With
@@ -144,7 +148,7 @@ requirement_planner:
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null
   enabled: true
-  qwen_provider: configured_vision
+  provider: qwen-requirement-planner
   max_concurrent_requests: 2
   max_queue_depth: 16
   request_timeout_seconds: 180.0
@@ -192,3 +196,39 @@ retrieval:
   max_response_bytes: null
   transport_retries: null
   backend_extension_policy: null
+
+vlm:
+  providers:
+    qwen-requirement-planner:
+      provider_id: qwen-requirement-planner
+      family: qwen3.5
+      variant: 2b
+      task: vision_chat
+      format: safetensors
+      quantization: fp8
+      model_id: qwen35-2b
+      artifact_repository: Qwen/Qwen3.5-2B
+      artifact_revision: 15852e8c16360a2fea060d615a32b45270f8a8fc
+      artifact_hashes:
+        checkpoint: aa33250c4fc64891ddfaba3a314fd9542ea371843c387178b425fbcc5ed680b1
+        tokenizer: 5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42
+      runtime: sglang
+      runtime_revision: 94602c9c2b7cbdb8efd5c52802dac6a1c180089e
+      endpoint_mode: external
+      connection: vision
+  roles:
+    planner: qwen-requirement-planner
+    prompt_enhancer: qwen-requirement-planner
+  connections: {}
+  enhancement:
+    mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off
+    verify_caller_supplied: false
+    calls_per_request: 1
+    verification_calls_per_request: 1
+    call_timeout_seconds: 30.0
+    timeout_seconds: 60.0
+    max_output_tokens: 2048
+# Explicit correction policy: semantic does not grant global permission.
+policy:
+  preservation_mode: semantic
+  allow_global_edit: false

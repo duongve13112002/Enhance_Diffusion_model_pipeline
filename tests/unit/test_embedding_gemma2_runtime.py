@@ -117,6 +117,7 @@ def text_model() -> Any:
 
 def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
     values: dict[str, object] = {
+        "allow_tf32": False,
         "provider": "managed_local",
         "family": "embeddinggemma2",
         "model": "google/embeddinggemma-2",

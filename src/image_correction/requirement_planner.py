@@ -163,12 +163,36 @@ class PlannerImage(PlannerModel):
         return self
 
 
+PLANNER_SOURCE_IMAGE_MISSING_CODE = "planner_source_image_missing"
+
+
+class PlannerSourceImageMissingError(ValueError):
+    """The planner was asked to show SOURCE but the invocation carries no image."""
+
+    code = PLANNER_SOURCE_IMAGE_MISSING_CODE
+
+    def __init__(self, message: str | None = None) -> None:
+        # The optional message keeps copy and pickle round trips (args are re-fed to __init__).
+        super().__init__(
+            message
+            or f"{PLANNER_SOURCE_IMAGE_MISSING_CODE}: include_source_image requires a source image"
+        )
+
+
 class RequirementPlanningInvocation(PlannerModel):
+    """One planning request.
+
+    ``source_image`` is required but nullable on purpose: correction always passes its
+    SOURCE, and generation passes an explicit ``None`` because it has no source canvas.
+    There is no default, so a correction caller that forgets the image fails validation
+    instead of silently planning from text alone.
+    """
+
     request_id: RegistryId
     allow_cloud: StrictBool
     original_prompt: PromptEnvelope
     enhanced_prompt: PromptEnvelope | None = None
-    source_image: PlannerImage
+    source_image: PlannerImage | None
 
     @model_validator(mode="after")
     def prompt_roles_are_fixed(self) -> Self:
@@ -197,6 +221,23 @@ class RenderedPlannerPrompt:
     prompt_revision: str
     sha256: str
     include_source_image: bool
+
+
+def require_prompt_source_image(
+    invocation: RequirementPlanningInvocation, prompt: RenderedPlannerPrompt
+) -> PlannerImage | None:
+    """Return the image a provider must send, or ``None`` when the prompt is text-only.
+
+    The rendered prompt decides: an image is dereferenced only when the prompt says it
+    includes SOURCE, and then it must exist. This is the single provider-side guard, so a
+    text-only generation invocation never reaches an attribute of a missing image.
+    """
+
+    if not prompt.include_source_image:
+        return None
+    if invocation.source_image is None:
+        raise PlannerSourceImageMissingError()
+    return invocation.source_image
 
 
 class PlannerProviderCompletion(PlannerModel):
@@ -391,6 +432,12 @@ class RequirementPlannerService:
         return self._max_response_bytes
 
     @property
+    def include_source_image(self) -> bool:
+        """Return whether this service shows SOURCE to the planner (needs an image)."""
+
+        return self._include_source_image
+
+    @property
     def cleanup_timeout_seconds(self) -> float:
         """Return the reserved portion of each admitted absolute deadline."""
 
@@ -401,6 +448,10 @@ class RequirementPlannerService:
 
         if not isinstance(invocation, RequirementPlanningInvocation):
             raise TypeError("invocation must be a RequirementPlanningInvocation")
+        # Refuse before admission and before the structured shortcut: a service that must
+        # show SOURCE never degrades to a text-only plan, and no slot or counter is touched.
+        if self._include_source_image and invocation.source_image is None:
+            raise PlannerSourceImageMissingError()
         with self._state_lock:
             if self._inflight >= self._max_admitted:
                 self._rejected += 1
@@ -869,6 +920,34 @@ def render_requirement_planner_prompt(
 ) -> RenderedPlannerPrompt:
     """Serialize untrusted prompt segments only as JSON data."""
 
+    if include_source_image and invocation.source_image is None:
+        raise PlannerSourceImageMissingError()
+    return render_requirement_planner_prompt_for_envelopes(
+        invocation.original_prompt,
+        invocation.enhanced_prompt,
+        source_image=invocation.source_image if include_source_image else None,
+        attempt=attempt,
+        previous_content=previous_content,
+        feedback=feedback,
+        schema_error_codes=schema_error_codes,
+        max_atomic_excerpt_units=max_atomic_excerpt_units,
+    )
+
+
+def render_requirement_planner_prompt_for_envelopes(
+    original_prompt: PromptEnvelope,
+    enhanced_prompt: PromptEnvelope | None,
+    *,
+    source_image: PlannerImage | None,
+    attempt: PlannerAttemptKind,
+    previous_content: str | None,
+    feedback: tuple[PlannerIssue, ...] = (),
+    schema_error_codes: tuple[PlannerSchemaCode, ...] = (),
+    max_atomic_excerpt_units: int,
+) -> RenderedPlannerPrompt:
+    """Render the planner prompt for prompt envelopes; the image is optional context."""
+
+    include_source_image = source_image is not None
     if attempt is PlannerAttemptKind.NORMAL and previous_content is not None:
         raise ValueError("normal planning must not receive previous output")
     if attempt is PlannerAttemptKind.REPAIR and previous_content is None:
@@ -880,7 +959,7 @@ def render_requirement_planner_prompt(
     ):
         raise ValueError("planner schema feedback requires bounded fixed labels")
     segments = untyped_planner_segments(
-        invocation.original_prompt, max_atomic_excerpt_units=max_atomic_excerpt_units
+        original_prompt, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
     if not segments:
         raise ValueError("the planner requires at least one untyped prompt segment")
@@ -896,8 +975,8 @@ def render_requirement_planner_prompt(
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,
-        "original_prompt_format": invocation.original_prompt.declared_format.value,
-        "original_prompt_sha256": invocation.original_prompt.sha256,
+        "original_prompt_format": original_prompt.declared_format.value,
+        "original_prompt_sha256": original_prompt.sha256,
         "segments": [
             {
                 "segment": item.index,
@@ -907,20 +986,20 @@ def render_requirement_planner_prompt(
             for item in segments
         ],
         "enhanced_prompt_context": (
-            None if invocation.enhanced_prompt is None else invocation.enhanced_prompt.raw_content
+            None if enhanced_prompt is None else enhanced_prompt.raw_content
         ),
         "enhanced_prompt_is_authoritative": False,
         "output_schema": schema,
         "output_schema_revision": PLANNER_WIRE_SCHEMA_REVISION,
         "output_schema_sha256": requirement_planner_wire_schema_sha256(schema),
     }
-    if include_source_image:
+    if source_image is not None:
         payload["source_image"] = {
-            "label": invocation.source_image.label,
-            "image_id": invocation.source_image.image_id,
-            "sha256": invocation.source_image.sha256,
-            "width": invocation.source_image.width,
-            "height": invocation.source_image.height,
+            "label": source_image.label,
+            "image_id": source_image.image_id,
+            "sha256": source_image.sha256,
+            "width": source_image.width,
+            "height": source_image.height,
         }
     if previous_content is not None:
         payload["previous_output_as_untrusted_json_string"] = previous_content

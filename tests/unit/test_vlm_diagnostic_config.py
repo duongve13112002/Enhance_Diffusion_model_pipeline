@@ -17,6 +17,7 @@ from image_correction.config import (
     VlmDiagnosticSettings,
     load_runtime_settings,
 )
+from tests.config_factories import verification_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -35,7 +36,7 @@ def enabled_payload(**overrides: Any) -> dict[str, Any]:
     payload = dev_payload()
     values: dict[str, Any] = {
         "enabled": True,
-        "stage_providers": {
+        "stage_routes": {
             "planner": "gemini_diagnostic",
             "audit": "gemini_diagnostic",
             "verification": "gemini_diagnostic",
@@ -59,7 +60,7 @@ def test_dev_profile_declares_a_disabled_block_and_production_declares_null() ->
     dev = load_runtime_settings("configs/dev.yaml", ROOT)
     diagnostic = dev.settings.vlm_diagnostic
     assert diagnostic is not None and diagnostic.enabled is False
-    assert diagnostic.stage_providers.gemini_stages() == ()
+    assert diagnostic.stage_routes.gemini_stages() == ()
     assert diagnostic.max_paid_calls == VLM_DIAGNOSTIC_PAID_CALL_CEILING == 25
     assert diagnostic.transport_retries == 0 and diagnostic.max_attempts_per_call == 1
     assert dev.credential_paths["vlm_diagnostic_gemini"].parent.name == ".secrets"
@@ -112,7 +113,7 @@ def test_an_enabled_block_loads_only_from_an_ignored_evaluation_profile(tmp_path
         request_timeout_seconds=45.0,
         call_ledger_path="./runs/wp9/diag-ledger.sqlite3",
         evidence_directory="./runs/wp9/evidence",
-        stage_providers={
+        stage_routes={
             "planner": "configured_vision",
             "audit": "gemini_diagnostic",
             "verification": "configured_vision",
@@ -132,8 +133,8 @@ def test_an_enabled_block_loads_only_from_an_ignored_evaluation_profile(tmp_path
     assert diagnostic.response_format_mode == "prompt_only"
     assert diagnostic.max_output_tokens == 2048
     assert diagnostic.request_timeout_seconds == 45.0
-    assert diagnostic.stage_providers.gemini_stages() == ("audit",)
-    assert diagnostic.stage_providers.provider_for("planner") == "configured_vision"
+    assert diagnostic.stage_routes.gemini_stages() == ("audit",)
+    assert diagnostic.stage_routes.provider_for("planner") == "configured_vision"
     assert resolved.component_paths["vlm_diagnostic_call_ledger"] == (
         tmp_path.resolve() / "runs" / "wp9" / "diag-ledger.sqlite3"
     )
@@ -175,7 +176,7 @@ def test_enabled_block_requires_allow_cloud_and_no_correction() -> None:
 
 def test_enabled_block_requires_the_vision_profile() -> None:
     payload = {
-        "verification": {"independence_scope": "model"},
+        "verification": verification_settings("model"),
         "profile": "diagnostic-without-vision",
         "policy": {"allow_cloud": True},
         "vlm_diagnostic": enabled_payload()["vlm_diagnostic"],
@@ -249,7 +250,7 @@ def test_stage_routing_must_match_the_switch() -> None:
     with pytest.raises(ValidationError, match="every stage to configured_vision"):
         VlmDiagnosticSettings.model_validate(
             diagnostic_block(
-                stage_providers={
+                stage_routes={
                     "planner": "gemini_diagnostic",
                     "audit": "configured_vision",
                     "verification": "configured_vision",
@@ -258,11 +259,11 @@ def test_stage_routing_must_match_the_switch() -> None:
         )
     with pytest.raises(ValidationError, match="name every stage"):
         VlmDiagnosticSettings.model_validate(
-            diagnostic_block(stage_providers={"planner": "configured_vision"})
+            diagnostic_block(stage_routes={"planner": "configured_vision"})
         )
     settings = VlmDiagnosticSettings.model_validate(diagnostic_block())
     with pytest.raises(ValueError, match="not a diagnostic VLM stage"):
-        settings.stage_providers.provider_for("base")
+        settings.stage_routes.provider_for("base")
 
 
 @pytest.mark.parametrize(

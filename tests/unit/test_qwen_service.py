@@ -14,8 +14,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Barrier, Event, Lock, Thread
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
+import yaml
 
 import image_correction.qwen_service as service_module
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
@@ -30,10 +32,12 @@ from image_correction.qwen_service import (
     managed_qwen_supervisor_pool,
     qwen_replica_configs,
 )
+from image_correction.vlm_selection import VlmSelectionSettings
 from tests.config_factories import (
     managed_segmentation_settings,
     managed_vision_payload,
     managed_vision_settings,
+    verification_settings,
 )
 
 
@@ -73,6 +77,15 @@ class FakeProcess:
         self.events.append("kill")
         if not self.survive_kill:
             self.return_code = -9
+
+
+def vlm_selection_payload() -> dict[str, Any]:
+    return cast(
+        dict[str, Any],
+        yaml.safe_load((Path(__file__).resolve().parents[2] / "configs/dev.yaml").read_text())[
+            "vlm"
+        ],
+    )
 
 
 def service_config(project_tmp: Path) -> QwenServerConfig:
@@ -404,9 +417,10 @@ def test_managed_factory_selects_current_windows_runtime(
     root = project_tmp / "managed-factory"
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings(
-        verification={"independence_scope": "model"},
+        verification=verification_settings("model"),
         profile="managed-factory",
         segmentation=managed_segmentation_settings(),
+        vlm=VlmSelectionSettings.model_validate(vlm_selection_payload()),
         vision=managed_vision_settings(server_failure_cooldown_seconds=2.5),
     )
     resolved = resolve_runtime_settings(settings, root)
@@ -433,9 +447,10 @@ def test_managed_factory_honors_cpu_placement(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
-            "verification": {"independence_scope": "model"},
+            "verification": verification_settings("model"),
             "profile": "managed-cpu-factory",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+            "vlm": vlm_selection_payload(),
             "vision": managed_vision_payload()
             | {
                 "placement": "cpu",
@@ -470,9 +485,10 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
-            "verification": {"independence_scope": "model"},
+            "verification": verification_settings("model"),
             "profile": "managed-replicas",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
+            "vlm": vlm_selection_payload(),
             "vision": managed_vision_payload()
             | {
                 "server_gpu_devices": ("CUDA0", "CUDA1"),
@@ -520,9 +536,10 @@ def test_managed_factory_rejects_external_and_cross_os_profiles(
 
     resolved = resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="cross-os",
             segmentation=managed_segmentation_settings(),
+            vlm=VlmSelectionSettings.model_validate(vlm_selection_payload()),
             vision=managed_vision_settings(),
         ),
         root,
@@ -568,9 +585,10 @@ def test_managed_factory_rejects_unknown_os_and_missing_components(
     root.mkdir(exist_ok=True)
     resolved = resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="invalid-host",
             segmentation=managed_segmentation_settings(),
+            vlm=VlmSelectionSettings.model_validate(vlm_selection_payload()),
             vision=managed_vision_settings(),
         ),
         root,

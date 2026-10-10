@@ -45,8 +45,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
     "configs/claude-vlm.example.yaml": None,
     "configs/dev.yaml": (
-        "qwen-image-images-edit",
         "flux2-klein-images-edit",
+        "qwen-image-images-edit",
         "sdxl-images-edit",
     ),
     "configs/linux-h200.yaml": ("sdxl-images-edit",),
@@ -121,22 +121,24 @@ def test_profile_orders_its_intended_routes_and_backends(
         assert route.backend == _EXPECTED_BACKEND[route_id], (profile_path, route_id)
 
 
-def test_dev_profile_orders_qwen_first_with_shared_preservation(project_root: Path) -> None:
-    """R3-QPREF selects the served Qwen route before FLUX and SDXL."""
+def test_dev_profile_orders_flux_first_with_mixed_preservation(project_root: Path) -> None:
+    """R-164 (decision 202e): FLUX.2 Klein, then Qwen, then SDXL (R-024: mixed)."""
 
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     settings = resolved.settings
     assert settings.correction is not None
     ordered = settings.correction.candidate_policy.ordered_service_ids
     assert ordered == (
-        "qwen-image-images-edit",
         "flux2-klein-images-edit",
+        "qwen-image-images-edit",
         "sdxl-images-edit",
     )
     assert set(ordered).issubset(settings.correction.technical_verification)
-    assert {settings.correction.preservation[route].strategy for route in ordered} == {
-        "deterministic_composite"
-    }
+    assert [settings.correction.preservation[route].strategy for route in ordered] == [
+        "native_only",
+        "native_only",
+        "deterministic_composite",
+    ]
     assert settings.execution.max_edit_rounds == 3
     assert settings.correction.service.candidate_timeout_seconds == 1400.0
     assert settings.correction.service.job_timeout_seconds == 4500.0

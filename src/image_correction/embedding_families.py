@@ -2,9 +2,8 @@
 
 Two families are approved (user decision 160): ``qwen3_embedding`` (Qwen3-Embedding-0.6B,
 the default of every shipped profile) and ``embeddinggemma2`` (``google/embeddinggemma-2``,
-text and image only). Every value in this module is ``artifact-bound`` or
-``protocol-bound``: it names an immutable model revision or a documented property of
-that revision (N060 sections 2, 3 and 8), never a deployment choice.
+text and image only). Model constants in this module are ``artifact-bound`` or
+``protocol-bound`` (N060 sections 2, 3 and 8). Execution dtype and TF32 are configurable.
 
 ``EmbeddingPromptIdentity`` is the interface the A2 threshold-set digest v2 binds (PM
 decision 162c): family, model, revision, dtype, token limit, dimensions, modalities, the
@@ -17,7 +16,15 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 from image_correction.contracts import Sha256Digest
 from image_correction.knowledge_contracts import canonical_json_bytes
@@ -253,6 +260,7 @@ class EmbeddingRunIdentity(BaseModel):
     model: str
     revision: str
     dtype: Literal["float32", "float16", "bfloat16"]
+    allow_tf32: StrictBool
     max_length_tokens: StrictInt = Field(ge=1, le=32_768)
     dimensions: StrictInt = Field(ge=1, le=1_024)
     modalities: tuple[EmbeddingModality, ...]
@@ -337,9 +345,11 @@ class EmbeddingPromptIdentity:
     prompt_template_id: str
     query_prompt_sha256: str
     document_prompt_sha256: str
+    allow_tf32: bool
 
     def as_dict(self) -> dict[str, Any]:
         return {
+            "allow_tf32": self.allow_tf32,
             "family": self.family,
             "model": self.model,
             "revision": self.revision,
@@ -359,6 +369,7 @@ def qwen3_prompt_identity(
     dtype: str,
     max_length_tokens: int,
     dimensions: int,
+    allow_tf32: bool,
 ) -> EmbeddingPromptIdentity:
     """Identity of the Qwen envelope for one configured instruction."""
 
@@ -367,6 +378,7 @@ def qwen3_prompt_identity(
         model=QWEN3_EMBEDDING_MODEL_ID,
         revision=QWEN3_EMBEDDING_REVISION_ID,
         dtype=dtype,
+        allow_tf32=allow_tf32,
         max_length_tokens=max_length_tokens,
         dimensions=dimensions,
         modalities=("text",),
@@ -384,6 +396,7 @@ def embeddinggemma2_prompt_identity(
     max_length_tokens: int,
     dimensions: int,
     modalities: tuple[str, ...],
+    allow_tf32: bool,
 ) -> EmbeddingPromptIdentity:
     """Identity of the Gemma prompts read from the verified snapshot."""
 
@@ -392,6 +405,7 @@ def embeddinggemma2_prompt_identity(
         model=EMBEDDINGGEMMA2_MODEL,
         revision=EMBEDDINGGEMMA2_REVISION,
         dtype=dtype,
+        allow_tf32=allow_tf32,
         max_length_tokens=max_length_tokens,
         dimensions=dimensions,
         modalities=modalities,

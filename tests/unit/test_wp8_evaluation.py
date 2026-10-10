@@ -195,8 +195,25 @@ def single_route(
     }
     correction = raw["correction"]
     correction["candidate_policy"] = {"mode": "single", "ordered_service_ids": [route_id]}
+    # WP8 keeps candidate review human (R3-AUTO-MODE: dev.yaml itself is automatic).
+    review = correction["review"]
+    review["mode"] = "policy_selectable"
+    review.pop("automatic_protected_evidence", None)
+    review.pop("automatic_global_pass", None)
     for field in ("technical_verification", "preservation"):
         correction[field] = {route_id: correction[field][route_id]}
+    # R-024/R-172: dev.yaml now runs the Qwen and FLUX routes native_only, but the WP8
+    # harness freezes a 0-px, 0-feather deterministic-composite baseline, so the
+    # test-owned single-route profile selects that strategy explicitly.
+    correction["preservation"][route_id] = {
+        "strategy": "deterministic_composite",
+        "inner_feather_px": 0,
+        "png_compress_level": 6,
+        "max_feather_pixel_passes": 1073741824,
+        "candidate_color_metadata": "untagged",
+        "mask_dilation_px": 0,
+        "max_resolution": None,
+    }
     if qwen:
         # The decision-131 Qwen route sends no references (decision 73: not qualified),
         # and its candidate stage covers the 1080 s Images Edit bound plus support and
@@ -1162,7 +1179,11 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
     ("mutate", "message"),
     [
         (
-            lambda raw: raw["correction"]["review"].update(mode="automatic"),
+            lambda raw: raw["correction"]["review"].update(
+                mode="automatic",
+                automatic_protected_evidence="refuse",
+                automatic_global_pass="completed_unverified_only",
+            ),
             "automatic candidate acceptance",
         ),
         (

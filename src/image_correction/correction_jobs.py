@@ -171,6 +171,7 @@ class CorrectionJobState(StrEnum):
     CANDIDATE_RUNNING = "candidate_running"
     AWAITING_CANDIDATE_REVIEW = "awaiting_candidate_review"
     COMPLETED = "completed"
+    COMPLETED_UNVERIFIED = "completed_unverified"
     NEEDS_REVIEW = "needs_review"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -180,6 +181,7 @@ class CorrectionJobState(StrEnum):
     def is_terminal(self) -> bool:
         return self in {
             CorrectionJobState.COMPLETED,
+            CorrectionJobState.COMPLETED_UNVERIFIED,
             CorrectionJobState.NEEDS_REVIEW,
             CorrectionJobState.FAILED,
             CorrectionJobState.CANCELLED,
@@ -230,6 +232,9 @@ class CorrectionArtifactKind(StrEnum):
     AUTO_REFERENCE_REPLY = "auto_reference_reply"
     # R3-A3 T11: the durable started and completed markers of an image purge.
     AUTO_REFERENCE_PURGE = "auto_reference_purge"
+    # R3-AUTO-MODE: the false-pass record of an automatic job (terminal state, pass flag,
+    # reason codes, verifier relation, candidate hash). Evidence only; it grants nothing.
+    AUTOMATIC_DISPOSITION = "automatic_disposition"
 
 
 # Safety-bound: outputs derived from revoked reference bytes cannot remain available.
@@ -300,6 +305,9 @@ class DurableCorrectionJob:
     created_at: datetime
     updated_at: datetime
     deadline_at: datetime
+    effective_preservation_mode: Literal["semantic", "pixel_exact"] | None = None
+    preservation_mode_source: Literal["request", "deployment_default"] | None = None
+    candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = None
 
     @property
     def deadline_expired(self) -> bool:
@@ -473,6 +481,7 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = 
         {
             CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
             CorrectionJobState.COMPLETED,
+            CorrectionJobState.COMPLETED_UNVERIFIED,
             CorrectionJobState.CANDIDATE_QUEUED,
             CorrectionJobState.CANCELLED,
             CorrectionJobState.NEEDS_REVIEW,
@@ -491,12 +500,32 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = 
     ),
 }
 
+# Safety-bound (R3-AUTO-MODE rule 1): an automatic job never rests in, or ends in, a
+# human-exit state. Its extra edges below let the former human exits settle directly.
+_AUTOMATIC_FORBIDDEN_TARGETS = frozenset(
+    {
+        CorrectionJobState.NEEDS_REVIEW,
+        CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+        CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+    }
+)
+_AUTOMATIC_EXTRA_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = {
+    CorrectionJobState.CANDIDATE_QUEUED: frozenset({CorrectionJobState.COMPLETED_UNVERIFIED}),
+    CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION: frozenset(
+        {CorrectionJobState.COMPLETED_UNVERIFIED}
+    ),
+    CorrectionJobState.AWAITING_CANDIDATE_REVIEW: frozenset(
+        {CorrectionJobState.COMPLETED_UNVERIFIED, CorrectionJobState.FAILED}
+    ),
+}
+
 
 class CorrectionJobStore:
     """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
 
     # Protocol-bound: quiescent migration fences binaries without B-bracket handoff.
-    _SCHEMA_VERSION = 8
+    _SCHEMA_VERSION = 9
+    _PRE_POLICY_SCHEMA_VERSION = 8
     _PRE_HANDOFF_SCHEMA_VERSION = 7
     _PRE_PLACEMENT_SCHEMA_VERSION = 6
     _PRE_TOKEN_SCHEMA_VERSION = 5
@@ -599,6 +628,9 @@ class CorrectionJobStore:
         request_sha256: str,
         deadline_at: datetime,
         reviewed_parent: tuple[str, str, CorrectionArtifactKind, str] | None = None,
+        effective_preservation_mode: str | None = None,
+        preservation_mode_source: str | None = None,
+        candidate_review_mode: str | None = None,
     ) -> tuple[DurableCorrectionJob, bool]:
         """Create a job or return the exact prior idempotent submission."""
 
@@ -606,6 +638,13 @@ class CorrectionJobStore:
         _validate_identifier(actor_id, "actor_id")
         _validate_identifier(idempotency_key, "idempotency_key")
         _validate_sha256(request_sha256, "request_sha256")
+        if (effective_preservation_mode, preservation_mode_source) != (None, None) and (
+            effective_preservation_mode not in ("semantic", "pixel_exact")
+            or preservation_mode_source not in ("request", "deployment_default")
+        ):
+            raise ValueError("effective preservation mode/source is invalid")
+        if candidate_review_mode not in (None, "automatic", "always_review", "policy_selectable"):
+            raise ValueError("candidate review mode is invalid")
         deadline = _validate_time(deadline_at, "deadline_at")
         self._require_transaction_capacity(2)
         key_sha256 = hashlib.sha256(idempotency_key.encode()).hexdigest()
@@ -666,7 +705,14 @@ class CorrectionJobStore:
                     raise CorrectionJobConflictError(
                         "idempotency key was used for another correction request"
                     )
-                return self._load_job(connection, job_id), False
+                existing = self._load_job(connection, job_id)
+                if (
+                    existing.effective_preservation_mode,
+                    existing.preservation_mode_source,
+                    existing.candidate_review_mode,
+                ) != (effective_preservation_mode, preservation_mode_source, candidate_review_mode):
+                    raise CorrectionJobConflictError("idempotent preservation choice changed")
+                return existing, False
             if connection.execute(
                 "SELECT 1 FROM correction_jobs WHERE job_id = ?", (job_id,)
             ).fetchone():
@@ -676,6 +722,9 @@ class CorrectionJobStore:
                 actor_id=actor_id,
                 request_sha256=request_sha256,
                 state=CorrectionJobState.SUBMITTED,
+                effective_preservation_mode=effective_preservation_mode,
+                preservation_mode_source=preservation_mode_source,
+                candidate_review_mode=candidate_review_mode,
                 reason_code=None,
                 candidate_index=0,
                 cancel_requested=False,
@@ -688,8 +737,9 @@ class CorrectionJobStore:
                 INSERT INTO correction_jobs
                     (job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code,
                      candidate_index, cancel_requested, version, etag, created_at,
-                     updated_at, deadline_at)
-                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)
+                     updated_at, deadline_at, effective_preservation_mode,
+                     preservation_mode_source, candidate_review_mode)
+                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -701,6 +751,9 @@ class CorrectionJobStore:
                     now.isoformat(),
                     now.isoformat(),
                     deadline.isoformat(),
+                    effective_preservation_mode,
+                    preservation_mode_source,
+                    candidate_review_mode,
                 ),
             )
             self._insert_event(
@@ -721,6 +774,60 @@ class CorrectionJobStore:
                 "SELECT 1 FROM correction_jobs WHERE job_id = ?", (job_id,)
             ).fetchone()
             return None if row is None else self._load_job(connection, job_id)
+
+    def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int) -> None:
+        """Bind once to the planning remainder; never replenish on route continuation."""
+        _validate_identifier(job_id, "job_id")
+        if type(extra_calls) is not int or extra_calls < 0:
+            raise ValueError("multipass extra-call allowance must be non-negative")
+        self._require_transaction_capacity(1)
+        with self._write_transaction() as connection:
+            self._load_job(connection, job_id)
+            row = connection.execute(
+                "SELECT initial_calls FROM correction_multipass_vlm_budgets WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is not None and row[0] != extra_calls:
+                raise CorrectionJobConflictError("multipass planning budget binding differs")
+            connection.execute(
+                "INSERT OR IGNORE INTO correction_multipass_vlm_budgets VALUES (?, ?, ?)",
+                (job_id, extra_calls, extra_calls),
+            )
+
+    def claim_multipass_vlm_call(self, job_id: str, normal_call_id: str) -> None:
+        """Atomically spend before dispatch; repeated/extra calls and failures stay spent."""
+        _validate_identifier(job_id, "job_id")
+        _validate_identifier(normal_call_id, "normal_call_id")
+        # A call either inserts its normal marker or debits the counter, never both.
+        self._require_transaction_capacity(1)
+        exhausted = False
+        with self._write_transaction() as connection:
+            self._load_job(connection, job_id)
+            row = connection.execute(
+                "SELECT remaining_calls FROM correction_multipass_vlm_budgets WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                raise CorrectionJobConflictError("multipass execution budget is unbound")
+            claimed = connection.execute(
+                "SELECT 1 FROM correction_multipass_vlm_calls WHERE job_id = ? AND call_id = ?",
+                (job_id, normal_call_id),
+            ).fetchone()
+            if claimed is None:
+                connection.execute(
+                    "INSERT INTO correction_multipass_vlm_calls VALUES (?, ?)",
+                    (job_id, normal_call_id),
+                )
+            elif row[0] <= 0:
+                exhausted = True
+            else:
+                connection.execute(
+                    "UPDATE correction_multipass_vlm_budgets "
+                    "SET remaining_calls = remaining_calls - 1 WHERE job_id = ?",
+                    (job_id,),
+                )
+        if exhausted:
+            raise TimeoutError("multipass shared VLM budget exhausted")
 
     def publish_placement_proposal(self, record: PlacementPublicationRecord) -> None:
         """Publish once per stopped parent, independently of proposal names/nonces."""
@@ -912,6 +1019,9 @@ class CorrectionJobStore:
                 job_id=publication.child_job_id,
                 actor_id=publication.parent_actor_id,
                 request_sha256=publication.child_request_sha256,
+                effective_preservation_mode=parent.effective_preservation_mode,
+                preservation_mode_source=parent.preservation_mode_source,
+                candidate_review_mode=parent.candidate_review_mode,
                 state=CorrectionJobState.SUBMITTED,
                 reason_code=None,
                 candidate_index=0,
@@ -924,8 +1034,9 @@ class CorrectionJobStore:
                 "INSERT INTO correction_jobs "
                 "(job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code, "
                 "candidate_index, cancel_requested, version, etag, created_at, "
-                "updated_at, deadline_at) "
-                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)",
+                "updated_at, deadline_at, effective_preservation_mode, "
+                "preservation_mode_source, candidate_review_mode) "
+                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     publication.child_job_id,
                     publication.parent_actor_id,
@@ -936,6 +1047,9 @@ class CorrectionJobStore:
                     now.isoformat(),
                     now.isoformat(),
                     deadline.isoformat(),
+                    parent.effective_preservation_mode,
+                    parent.preservation_mode_source,
+                    parent.candidate_review_mode,
                 ),
             )
             connection.execute(
@@ -1091,7 +1205,7 @@ class CorrectionJobStore:
         publication: PlacementPublicationRecord,
         decision: PlacementDecisionRecord,
     ) -> None:
-        """R3 invariant I3: a durable COMPLETED needs the decision-bound proof.
+        """R3 invariant I3: either durable completion state needs the decision-bound proof.
 
         The exact SOURCE attestation the accept decision binds and the child lineage are
         re-resolved read-only through this transaction's own connection (no nested
@@ -1178,7 +1292,7 @@ class CorrectionJobStore:
             CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
         }:
             raise CorrectionJobConflictError("placement dispatch is spent; fallback is forbidden")
-        if to_state is CorrectionJobState.COMPLETED:
+        if to_state in {CorrectionJobState.COMPLETED, CorrectionJobState.COMPLETED_UNVERIFIED}:
             self._require_completion_proof(connection, publication, decision)
             return
         if to_state is not CorrectionJobState.CANDIDATE_RUNNING:
@@ -1234,18 +1348,39 @@ class CorrectionJobStore:
             current = self._load_job(connection, job_id)
             if current.etag != expected_etag:
                 raise CorrectionJobConflictError("correction job ETag is stale")
-            if to_state is CorrectionJobState.COMPLETED and self._auto_reference_purge_marked(
-                connection, job_id
-            ):
+            if to_state in {
+                CorrectionJobState.COMPLETED,
+                CorrectionJobState.COMPLETED_UNVERIFIED,
+            } and self._auto_reference_purge_marked(connection, job_id):
                 # Acceptance and revocation serialize in the same write transaction.
                 to_state = CorrectionJobState.FAILED
                 reason_code = "auto_reference_authority_revoked"
-            if to_state not in _ALLOWED_TRANSITIONS.get(current.state, frozenset()):
+            automatic = current.candidate_review_mode == "automatic"
+            if automatic and to_state in _AUTOMATIC_FORBIDDEN_TARGETS:
+                raise CorrectionJobConflictError(
+                    f"an automatic job cannot enter {to_state.value}; it settles directly"
+                )
+            allowed = _ALLOWED_TRANSITIONS.get(current.state, frozenset())
+            if automatic:
+                allowed = allowed | _AUTOMATIC_EXTRA_TRANSITIONS.get(current.state, frozenset())
+            if to_state not in allowed:
                 raise CorrectionJobConflictError(
                     f"cannot transition correction job from {current.state.value} "
                     f"to {to_state.value}"
                 )
             next_index = current.candidate_index if candidate_index is None else candidate_index
+            if automatic and to_state is CorrectionJobState.COMPLETED_UNVERIFIED:
+                # Safety-bound: an unverified delivery needs a retained, reviewable candidate
+                # from a production-eligible route; otherwise the settler ends the job failed.
+                retained = connection.execute(
+                    "SELECT reviewable, production_eligible, evaluation_only "
+                    "FROM correction_candidates WHERE job_id = ? AND ordinal = ?",
+                    (job_id, next_index),
+                ).fetchone()
+                if retained is None or tuple(retained) != (1, 1, 0):
+                    raise CorrectionJobConflictError(
+                        "completed_unverified needs a retained reviewable production candidate"
+                    )
             now = datetime.now(UTC)
             self._placement_transition(connection, current, to_state, next_index, now)
             version = current.version + 1
@@ -1253,6 +1388,9 @@ class CorrectionJobStore:
                 job_id=job_id,
                 actor_id=current.actor_id,
                 request_sha256=current.request_sha256,
+                effective_preservation_mode=current.effective_preservation_mode,
+                preservation_mode_source=current.preservation_mode_source,
+                candidate_review_mode=current.candidate_review_mode,
                 state=to_state,
                 reason_code=reason_code,
                 candidate_index=next_index,
@@ -1328,6 +1466,9 @@ class CorrectionJobStore:
                 job_id=job_id,
                 actor_id=current.actor_id,
                 request_sha256=current.request_sha256,
+                effective_preservation_mode=current.effective_preservation_mode,
+                preservation_mode_source=current.preservation_mode_source,
+                candidate_review_mode=current.candidate_review_mode,
                 state=current.state,
                 reason_code=current.reason_code,
                 candidate_index=current.candidate_index,
@@ -1992,9 +2133,13 @@ class CorrectionJobStore:
                     try:
                         check()
                     except AutoReferenceRevokedError as revoked:
-                        self.record_auto_reference_revocation(
-                            job_id if consumer_job_id is None else consumer_job_id
-                        )
+                        # A child's own cancellation is resolved by its coordinator.
+                        # Interrupts still need durable refusal because they propagate
+                        # without reaching the coordinator's ordered outcome handling.
+                        if interrupt is not None or consumer_job_id in (None, job_id):
+                            self.record_auto_reference_revocation(
+                                job_id if consumer_job_id is None else consumer_job_id
+                            )
                         if interrupt is not None:
                             raise interrupt from revoked
                         raise revoked from error
@@ -2019,6 +2164,9 @@ class CorrectionJobStore:
                 job_id=job_id,
                 actor_id=current.actor_id,
                 request_sha256=current.request_sha256,
+                effective_preservation_mode=current.effective_preservation_mode,
+                preservation_mode_source=current.preservation_mode_source,
+                candidate_review_mode=current.candidate_review_mode,
                 state=state,
                 reason_code=reason,
                 candidate_index=current.candidate_index,
@@ -2751,14 +2899,61 @@ class CorrectionJobStore:
             )
         return None if not rows else _authorization_from_row(rows[0])
 
-    def recover_interrupted(self) -> tuple[DurableCorrectionJob, ...]:
-        """Fail closed after restart when provider dispatch may have occurred."""
+    def automatic_resting_jobs(
+        self, *, after_job_id: str | None = None
+    ) -> tuple[DurableCorrectionJob, ...]:
+        """One bounded batch of automatic jobs left resting at a review pause.
+
+        Cancellation-requested jobs are included: they settle as cancelled. A batch holds
+        at most ``max_recovery_jobs`` jobs, oldest first; a caller that settles a batch
+        continues after its last job (``after_job_id``) until the result is empty, so a
+        large backlog is recovered in bounded steps and never refused as a whole.
+        """
+
+        if after_job_id is not None:
+            _validate_identifier(after_job_id, "after_job_id")
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT job_id FROM correction_jobs
+                WHERE candidate_review_mode = 'automatic' AND state IN (?, ?, ?)
+                  AND (? IS NULL OR (created_at, job_id) > (
+                      SELECT created_at, job_id FROM correction_jobs WHERE job_id = ?
+                  ))
+                ORDER BY created_at, job_id LIMIT ?
+                """,
+                (
+                    CorrectionJobState.AWAITING_PLAN_REVIEW.value,
+                    CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION.value,
+                    CorrectionJobState.AWAITING_CANDIDATE_REVIEW.value,
+                    after_job_id,
+                    after_job_id,
+                    self._limits.max_recovery_jobs,
+                ),
+            ).fetchall()
+            return tuple(self._load_job(connection, str(row[0])) for row in rows)
+
+    def recover_interrupted(
+        self,
+        *,
+        automatic_settler: Callable[[DurableCorrectionJob], DurableCorrectionJob] | None = None,
+    ) -> tuple[DurableCorrectionJob, ...]:
+        """Fail closed after restart when provider dispatch may have occurred.
+
+        An automatic job never rests in ``needs_review``: ``automatic_settler`` (the
+        runtime's ranking exit) returns it as ``completed_unverified`` with its best
+        retained candidate, and without one it ends ``failed``. Neither re-dispatches.
+        """
 
         ambiguous = {
             CorrectionJobState.PLANNING,
             CorrectionJobState.CANDIDATE_RUNNING,
         }
-        recovered: list[DurableCorrectionJob] = []
+        # Automatic jobs first, in bounded batches: the whole-recovery bound below must
+        # never strand them (R-070); the remaining scan then covers the other modes.
+        recovered: list[DurableCorrectionJob] = list(
+            self._recover_automatic_ambiguous(automatic_settler)
+        )
         with self._connection() as connection:
             rows = connection.execute(
                 """
@@ -2783,12 +2978,21 @@ class CorrectionJobStore:
                 continue
             try:
                 if self.placement_for_child(job.job_id) is not None:
+                    stopped = job.cancel_requested and job.state in ambiguous
                     recovered.append(
                         self.transition(
                             job.job_id,
-                            CorrectionJobState.FAILED,
+                            (
+                                CorrectionJobState.CANCELLED
+                                if stopped
+                                else CorrectionJobState.FAILED
+                            ),
                             expected_etag=job.etag,
-                            reason_code="interrupted_placement_fork",
+                            reason_code=(
+                                "cancellation_acknowledged"
+                                if stopped
+                                else "interrupted_placement_fork"
+                            ),
                         )
                     )
                     continue
@@ -2820,6 +3024,9 @@ class CorrectionJobStore:
                     continue
                 if job.state not in ambiguous:
                     continue
+                if job.candidate_review_mode == "automatic":
+                    recovered.append(self._settle_ambiguous_automatic(job, automatic_settler))
+                    continue
                 recovered.append(
                     self.transition(
                         job.job_id,
@@ -2829,8 +3036,85 @@ class CorrectionJobStore:
                     )
                 )
             except CorrectionJobConflictError:
+                if job.candidate_review_mode == "automatic":
+                    _LOGGER.error(
+                        "automatic_recovery_conflict_unsettled",
+                        extra={"job_id": job.job_id, "state": job.state.value},
+                    )
                 continue
         return tuple(recovered)
+
+    def _settle_ambiguous_automatic(
+        self,
+        job: DurableCorrectionJob,
+        settler: Callable[[DurableCorrectionJob], DurableCorrectionJob] | None,
+    ) -> DurableCorrectionJob:
+        """Never re-dispatch: cancelled stays cancelled, anything else fails closed."""
+
+        if settler is not None:
+            return settler(job)
+        if job.cancel_requested:
+            return self.transition(
+                job.job_id,
+                CorrectionJobState.CANCELLED,
+                expected_etag=job.etag,
+                reason_code="cancellation_acknowledged",
+            )
+        return self.transition(
+            job.job_id,
+            CorrectionJobState.FAILED,
+            expected_etag=job.etag,
+            reason_code="restart_after_ambiguous_work",
+        )
+
+    def _recover_automatic_ambiguous(
+        self,
+        settler: Callable[[DurableCorrectionJob], DurableCorrectionJob] | None,
+    ) -> tuple[DurableCorrectionJob, ...]:
+        """Settle automatic jobs interrupted mid-work, one bounded batch at a time."""
+
+        settled: list[DurableCorrectionJob] = []
+        cursor: str | None = None
+        while True:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    """
+                    SELECT job_id FROM correction_jobs
+                    WHERE candidate_review_mode = 'automatic' AND state IN (?, ?)
+                      AND (? IS NULL OR (created_at, job_id) > (
+                          SELECT created_at, job_id FROM correction_jobs WHERE job_id = ?
+                      ))
+                    ORDER BY created_at, job_id LIMIT ?
+                    """,
+                    (
+                        CorrectionJobState.PLANNING.value,
+                        CorrectionJobState.CANDIDATE_RUNNING.value,
+                        cursor,
+                        cursor,
+                        self._limits.max_recovery_jobs,
+                    ),
+                ).fetchall()
+            if not rows:
+                return tuple(settled)
+            for row in rows:
+                cursor = str(row[0])
+                job = self.get_job(cursor)
+                if (
+                    job is None
+                    or job.state.is_terminal
+                    or self.placement_for_child(cursor) is not None
+                ):
+                    continue
+                try:
+                    settled.append(self._settle_ambiguous_automatic(job, settler))
+                except CorrectionJobConflictError:
+                    # A concurrent writer won every bounded re-read: the job stays in its
+                    # ambiguous state for the next recovery pass. Never skip it silently.
+                    _LOGGER.error(
+                        "automatic_recovery_conflict_unsettled",
+                        extra={"job_id": cursor, "state": job.state.value},
+                    )
+                    continue
 
     def _submitted_inputs_complete(self, job_id: str) -> bool:
         artifacts = self.artifacts_for_job(job_id)
@@ -3418,6 +3702,7 @@ class CorrectionJobStore:
             self._PRE_TOKEN_SCHEMA_VERSION,
             self._PRE_PLACEMENT_SCHEMA_VERSION,
             self._PRE_HANDOFF_SCHEMA_VERSION,
+            self._PRE_POLICY_SCHEMA_VERSION,
             self._SCHEMA_VERSION,
         )
         if len(versions) != 1 or type(versions[0]) is not int or versions[0] not in known:
@@ -3425,6 +3710,7 @@ class CorrectionJobStore:
         if versions[0] in (
             self._PRE_PLACEMENT_SCHEMA_VERSION,
             self._PRE_HANDOFF_SCHEMA_VERSION,
+            self._PRE_POLICY_SCHEMA_VERSION,
             self._SCHEMA_VERSION,
         ):
             token_table = connection.execute(
@@ -3463,7 +3749,20 @@ class CorrectionJobStore:
                     etag TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    deadline_at TEXT NOT NULL
+                    deadline_at TEXT NOT NULL,
+                    effective_preservation_mode TEXT,
+                    preservation_mode_source TEXT,
+                    candidate_review_mode TEXT
+                );
+                CREATE TABLE IF NOT EXISTS correction_multipass_vlm_budgets (
+                    job_id TEXT PRIMARY KEY REFERENCES correction_jobs(job_id),
+                    initial_calls INTEGER NOT NULL CHECK(initial_calls >= 0),
+                    remaining_calls INTEGER NOT NULL CHECK(remaining_calls >= 0)
+                );
+                CREATE TABLE IF NOT EXISTS correction_multipass_vlm_calls (
+                    job_id TEXT NOT NULL REFERENCES correction_jobs(job_id),
+                    call_id TEXT NOT NULL,
+                    PRIMARY KEY(job_id, call_id)
                 );
                 CREATE TABLE IF NOT EXISTS correction_events (
                     sequence_number INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3649,6 +3948,17 @@ class CorrectionJobStore:
                     connection.execute(
                         "ALTER TABLE correction_store_meta ADD COLUMN commit_generation INTEGER"
                     )
+                job_columns = {
+                    str(row[1]) for row in connection.execute("PRAGMA table_info(correction_jobs)")
+                }
+                # Legacy jobs remain null; never fabricate historical policy provenance.
+                for column in (
+                    "effective_preservation_mode",
+                    "preservation_mode_source",
+                    "candidate_review_mode",
+                ):
+                    if column not in job_columns:
+                        connection.execute(f"ALTER TABLE correction_jobs ADD COLUMN {column} TEXT")
                 rows = connection.execute(
                     "SELECT schema_version, store_instance_id, commit_generation "
                     "FROM correction_store_meta"
@@ -3708,6 +4018,7 @@ class CorrectionJobStore:
                     in (
                         self._PRE_PLACEMENT_SCHEMA_VERSION,
                         self._PRE_HANDOFF_SCHEMA_VERSION,
+                        self._PRE_POLICY_SCHEMA_VERSION,
                         self._SCHEMA_VERSION,
                     )
                     and isinstance(rows[0][1], str)
@@ -3725,6 +4036,7 @@ class CorrectionJobStore:
                     if rows[0][0] in (
                         self._PRE_PLACEMENT_SCHEMA_VERSION,
                         self._PRE_HANDOFF_SCHEMA_VERSION,
+                        self._PRE_POLICY_SCHEMA_VERSION,
                     ):
                         connection.execute(
                             "UPDATE correction_store_meta SET schema_version = ?",
@@ -3775,7 +4087,8 @@ class CorrectionJobStore:
         row = connection.execute(
             """
             SELECT job_id, actor_id, request_sha256, state, reason_code, candidate_index,
-                   cancel_requested, version, etag, created_at, updated_at, deadline_at
+                   cancel_requested, version, etag, created_at, updated_at, deadline_at,
+                   effective_preservation_mode, preservation_mode_source, candidate_review_mode
             FROM correction_jobs WHERE job_id = ?
             """,
             (job_id,),
@@ -3934,6 +4247,15 @@ def dispatch_auto_reference_use[**P, T](
 
 
 def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
+    mode = None if row[12] is None else str(row[12])
+    source = None if row[13] is None else str(row[13])
+    review_mode = None if row[14] is None else str(row[14])
+    if review_mode not in (None, "automatic", "always_review", "policy_selectable"):
+        raise CorrectionJobIntegrityError("stored candidate review mode is invalid")
+    if (mode, source) != (None, None) and (
+        mode not in ("semantic", "pixel_exact") or source not in ("request", "deployment_default")
+    ):
+        raise CorrectionJobIntegrityError("stored preservation mode/source is invalid")
     return DurableCorrectionJob(
         job_id=str(row[0]),
         actor_id=str(row[1]),
@@ -3947,6 +4269,11 @@ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
         created_at=datetime.fromisoformat(str(row[9])),
         updated_at=datetime.fromisoformat(str(row[10])),
         deadline_at=datetime.fromisoformat(str(row[11])),
+        effective_preservation_mode=cast(Literal["semantic", "pixel_exact"] | None, mode),
+        preservation_mode_source=cast(Literal["request", "deployment_default"] | None, source),
+        candidate_review_mode=cast(
+            Literal["automatic", "always_review", "policy_selectable"] | None, review_mode
+        ),
     )
 
 
@@ -4117,9 +4444,25 @@ def _job_etag(
     version: int,
     updated_at: datetime,
     deadline_at: datetime,
+    effective_preservation_mode: str | None = None,
+    preservation_mode_source: str | None = None,
+    candidate_review_mode: str | None = None,
 ) -> str:
     payload = json.dumps(
         {
+            **(
+                {
+                    "effective_preservation_mode": effective_preservation_mode,
+                    "preservation_mode_source": preservation_mode_source,
+                }
+                if effective_preservation_mode is not None
+                else {}
+            ),
+            **(
+                {"candidate_review_mode": candidate_review_mode}
+                if candidate_review_mode is not None
+                else {}
+            ),
             "cancel_requested": cancel_requested,
             "candidate_index": candidate_index,
             "deadline_at": deadline_at.isoformat(),

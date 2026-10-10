@@ -359,6 +359,13 @@ class RuntimeDouble:
                             {"query_id": "probe", "status": "not_detected", "candidates": []}
                         ],
                         "provenance": {
+                            "tf32": {
+                                "requested_allow_tf32": False,
+                                "cuda_matmul_allow_tf32": False,
+                                "cudnn_allow_tf32": False,
+                                "cuda_matmul_fp32_tf32": False,
+                                "cpu_mkldnn_untouched": True,
+                            },
                             "model_repository": "facebook/sam3",
                             "model_revision": "3c879f39826c281e95690f02c7821c4de09afae7",
                             "transformers_version": "5.17.0",
@@ -2669,6 +2676,13 @@ def test_sam_probe_is_accepted_by_the_real_segment_route(
     )
 
     provenance = SamProvenance(
+        tf32={
+            "requested_allow_tf32": False,
+            "cuda_matmul_allow_tf32": False,
+            "cudnn_allow_tf32": False,
+            "cuda_matmul_fp32_tf32": False,
+            "cpu_mkldnn_untouched": True,
+        },
         model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
         transformers_version="5.17.0",
         device="cpu",
@@ -3303,6 +3317,28 @@ def test_b3_holds_use_server_deadlines_and_cleanup_not_client_budgets(root: Path
     )
 
 
+@pytest.mark.parametrize("provider,expected", [("qwen", 17.0), ("claude-api", 60.0)])
+def test_b3_vlm_deadline_follows_verification_timeout_only_for_the_qwen_verifier(
+    root: Path, provider: str, expected: float
+) -> None:
+    selected = driver.LauncherSettings.model_validate_json(
+        (root / "scripts/b3-launcher.example.json").read_bytes()
+    )
+    profiles = driver.load_launcher_profiles(selected, root)
+    assert driver.server_lease_budgets(selected, profiles)["vlm"].deadline_seconds == 60.0
+    correction = profiles["correction"].settings
+    # model_copy skips validation: only the two fields under test change.
+    correction = correction.model_copy(
+        update={
+            "verification": correction.verification.model_copy(
+                update={"provider_id": provider, "timeout_seconds": 17.0}
+            )
+        }
+    )
+    profiles["correction"] = replace(profiles["correction"], settings=correction)
+    assert driver.server_lease_budgets(selected, profiles)["vlm"].deadline_seconds == expected
+
+
 @pytest.mark.parametrize(
     "holder,expected", [("vlm", None), ("sam3", 440.0), ("editor", 500.0), ("embedding", None)]
 )
@@ -3376,6 +3412,8 @@ def test_b3_single_gpu_is_unsatisfiable_and_dry_run_names_conflict(
         path = root / selected.profile_paths["vlm"]
         raw = yaml.safe_load(path.read_text())
         raw["vision"].update(startup_timeout_seconds=30.0, request_timeout_seconds=10.0)
+        # The verifier deadline may not exceed the shortened vision deadline.
+        raw["verification"]["timeout_seconds"] = 10.0
         raw["vision"]["service"]["request_timeout_seconds"] = 40.0
         path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     with pytest.raises(

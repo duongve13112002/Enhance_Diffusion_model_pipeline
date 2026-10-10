@@ -1,7 +1,8 @@
 """Operator-run generation HTTP smoke; transport evidence never implies quality acceptance.
 
 No service/model is started here. Repeat --config for individually configured runtimes.
-Profiles must explicitly select qualification/qualified mode and verified field aliases.
+Profiles must explicitly select qualification/qualified mode and verified field aliases;
+--generator names one registered generator (the profile default when omitted).
 """
 
 from __future__ import annotations
@@ -57,16 +58,23 @@ async def run(args: argparse.Namespace) -> int:
     try:
         for index, config_path in enumerate(args.config):
             resolved = load_runtime_settings(config_path, root)
-            config = resolved.settings.generation
-            if config is None:
+            pipeline = resolved.settings.generation_pipeline
+            if pipeline is None:
                 raise GenerationError("generation_not_configured", 503)
+            # Unknown or disabled generator ids are refused, never rerouted.
+            generator_id, generator = pipeline.select_generator(args.generator)
+            config = generator.client
+            assert config is not None
             entry: dict[str, Any] = {
+                "generator_id": generator_id,
                 "runtime": config.runtime,
                 "identity": config.identity,
                 "results": [],
             }
             metadata["runs"].append(entry)
-            async with AsyncImageGenerationClient.from_resolved(resolved) as client:
+            async with AsyncImageGenerationClient.from_resolved(
+                resolved, generator_id=generator_id
+            ) as client:
                 for sample in range(args.count):
                     # Inference values/bounds come from the profile or explicit CLI prompt.
                     result = await client.generate(
@@ -100,6 +108,10 @@ def main() -> int:
     parser.add_argument("--output", required=True)
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--enhanced-prompt")
+    parser.add_argument(
+        "--generator",
+        help="registered generator id (default: generation_pipeline.default_generator)",
+    )
     parser.add_argument("--count", type=int, required=True)
     return asyncio.run(run(parser.parse_args()))
 

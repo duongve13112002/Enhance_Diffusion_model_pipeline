@@ -1,0 +1,178 @@
+FF..                                                                     [100%]
+================================== FAILURES ===================================
+______ test_generation_worker_owns_precision_before_backend[False-False] ______
+
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-prec-20261009/mutant-startup/.tmp/tests/4987d39fea4a-b47b458f')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x00000291EF173EF0>
+policy = False, refuse = False
+
+    @pytest.mark.parametrize("policy", [False, True])
+    @pytest.mark.parametrize("refuse", [False, True])
+    def test_generation_worker_owns_precision_before_backend(project_tmp, monkeypatch, policy, refuse):
+        from image_correction import qwen21_editor
+    
+        torch = fake_torch()
+        torch.get_float32_matmul_precision = lambda: "highest"
+        torch.backends.cudnn.allow_tf32 = policy
+        torch.set_num_threads = lambda _: None
+        torch.set_num_interop_threads = lambda _: None
+        for name, value in {
+            "_TF32_OWNER": None,
+            "_TF32_STARTED": False,
+            "_TF32_POISONED": False,
+            "_TF32_BASELINE": None,
+            "_TF32_ACTIVE": None,
+            "_TF32_LEASES": set(),
+            "_TF32_USERS": 0,
+            "_TF32_POLICY": None,
+            "_TF32_TORCH": None,
+        }.items():
+            monkeypatch.setattr(resources, name, value)
+        monkeypatch.setitem(sys.modules, "torch", torch)
+        if refuse:
+            torch.backends.fp32_precision = "tf32"
+        observed = []
+    
+        class BackendReachedError(Exception):
+            pass
+    
+        def backend_boundary(config):
+            observed.append(resources.torch_precision_ownership(torch, policy))
+            assert observed[-1]["entrypoint"] == "editor_worker"
+            raise BackendReachedError
+    
+        monkeypatch.setattr(qwen21_editor, "Qwen21ReferenceEditBackend", backend_boundary)
+        config = SimpleNamespace(
+            backend=replace(
+                qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()),
+                allow_tf32=policy,
+            ),
+            max_batch_size=1,
+            cpu_threads=1,
+            request_timeout_seconds=1,
+        )
+        request = normalize_generation({"prompt": "p"}, settings())
+        expected = resources.TorchPrecisionError if refuse else BackendReachedError
+        with pytest.raises(expected):
+>           editor_worker._run_text_generation(
+                config, generation_batch_payload((request,), 1), 1, io.BytesIO(), 100000
+            )
+
+tests\unit\test_r3_precision_merge.py:122: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_worker.py:392: in _run_text_generation
+    backend = Qwen21ReferenceEditBackend(config.backend)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\unit\test_r3_precision_merge.py:105: in backend_boundary
+    observed.append(resources.torch_precision_ownership(torch, policy))
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = namespace(backends=namespace(fp32_precision='none', cuda=namespace(matmul=namespace(fp32_precision='none', allow_tf32=...nterop_threads=<function test_generation_worker_owns_precision_before_backend.<locals>.<lambda> at 0x00000291FF850860>)
+policy = False
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+______ test_generation_worker_owns_precision_before_backend[False-True] _______
+
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-prec-20261009/mutant-startup/.tmp/tests/f9eed0858c3e-98c537e7')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x00000291EF1ACEC0>
+policy = True, refuse = False
+
+    @pytest.mark.parametrize("policy", [False, True])
+    @pytest.mark.parametrize("refuse", [False, True])
+    def test_generation_worker_owns_precision_before_backend(project_tmp, monkeypatch, policy, refuse):
+        from image_correction import qwen21_editor
+    
+        torch = fake_torch()
+        torch.get_float32_matmul_precision = lambda: "highest"
+        torch.backends.cudnn.allow_tf32 = policy
+        torch.set_num_threads = lambda _: None
+        torch.set_num_interop_threads = lambda _: None
+        for name, value in {
+            "_TF32_OWNER": None,
+            "_TF32_STARTED": False,
+            "_TF32_POISONED": False,
+            "_TF32_BASELINE": None,
+            "_TF32_ACTIVE": None,
+            "_TF32_LEASES": set(),
+            "_TF32_USERS": 0,
+            "_TF32_POLICY": None,
+            "_TF32_TORCH": None,
+        }.items():
+            monkeypatch.setattr(resources, name, value)
+        monkeypatch.setitem(sys.modules, "torch", torch)
+        if refuse:
+            torch.backends.fp32_precision = "tf32"
+        observed = []
+    
+        class BackendReachedError(Exception):
+            pass
+    
+        def backend_boundary(config):
+            observed.append(resources.torch_precision_ownership(torch, policy))
+            assert observed[-1]["entrypoint"] == "editor_worker"
+            raise BackendReachedError
+    
+        monkeypatch.setattr(qwen21_editor, "Qwen21ReferenceEditBackend", backend_boundary)
+        config = SimpleNamespace(
+            backend=replace(
+                qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()),
+                allow_tf32=policy,
+            ),
+            max_batch_size=1,
+            cpu_threads=1,
+            request_timeout_seconds=1,
+        )
+        request = normalize_generation({"prompt": "p"}, settings())
+        expected = resources.TorchPrecisionError if refuse else BackendReachedError
+        with pytest.raises(expected):
+>           editor_worker._run_text_generation(
+                config, generation_batch_payload((request,), 1), 1, io.BytesIO(), 100000
+            )
+
+tests\unit\test_r3_precision_merge.py:122: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\image_correction\editor_worker.py:392: in _run_text_generation
+    backend = Qwen21ReferenceEditBackend(config.backend)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\unit\test_r3_precision_merge.py:105: in backend_boundary
+    observed.append(resources.torch_precision_ownership(torch, policy))
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+torch = namespace(backends=namespace(fp32_precision='none', cuda=namespace(matmul=namespace(fp32_precision='none', allow_tf32=...nterop_threads=<function test_generation_worker_owns_precision_before_backend.<locals>.<lambda> at 0x00000291FF8C1120>)
+policy = True
+
+    def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:
+        owner = _TF32_OWNER
+        if (
+            owner is None
+            or owner.process_id != os.getpid()
+            or owner.torch is not torch
+            or owner.policy is not policy
+            or _TF32_POISONED
+        ):
+>           raise TorchPrecisionError(
+                "unsupported_precision_baseline: process does not own this policy"
+            )
+E           image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: process does not own this policy
+
+src\image_correction\resources.py:474: TorchPrecisionError
+=========================== short test summary info ===========================
+FAILED tests\unit\test_r3_precision_merge.py::test_generation_worker_owns_precision_before_backend[False-False]
+FAILED tests\unit\test_r3_precision_merge.py::test_generation_worker_owns_precision_before_backend[False-True]
+2 failed, 2 passed in 5.44s

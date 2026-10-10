@@ -70,7 +70,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, get_args
 from urllib.parse import quote, unquote, urlsplit
 
 import h11
@@ -144,7 +144,9 @@ from .flux_reference_prompt import (
     FLUX_REFERENCE_PROMPT_PROJECTION,
     compile_flux_reference_instruction,
 )
+from .image_generation import GenerationSettings
 from .image_headers import EncodedImageHeader, read_encoded_image_header
+from .images_edit_endpoint import CANVAS_FIELD, IMAGES_EDIT_PATH
 from .images_edit_served_evidence import (
     LOOPBACK_SERVED_SECURITY_SCHEMA,
     MAX_REPORT_BYTES,
@@ -187,6 +189,12 @@ from .reference_downscale import (
     downscale_reference_png,
     planned_reference_size,
     require_uniform_reference_sizes,
+)
+from .reference_generation import (
+    CANVAS_NONE,
+    REFERENCE_GENERATION_CAPABILITY,
+    REFERENCE_TOTAL_PIXELS_LIMIT,
+    REFERENCE_WIRE_MAX_IMAGES,
 )
 from .reference_prompt_compiler import QWEN_IMAGE_INDEXED_V1, compile_qwen_indexed_instruction
 from .references import ReferenceRole
@@ -1244,7 +1252,27 @@ _INFO_REQUIRED_KEYS = frozenset(
         "recent_batches",
     }
 )
-_INFO_OPTIONAL_KEYS = frozenset({"server_pid", "reference_max_concurrent_requests"})
+_INFO_OPTIONAL_KEYS = frozenset(
+    {
+        "server_pid",
+        "reference_max_concurrent_requests",
+        # Present only when the listener declares the block / the FLUX global policy.
+        "reference_generation",
+        "global_edit",
+    }
+)
+# Protocol-bound: the typed ``reference_generation`` advertisement
+# (``reference_generation.reference_generation_advertisement``). The two limits are the
+# listener's configured values, bounded by the protocol maxima, never a documented model limit.
+_INFO_REFERENCE_GENERATION_SPEC: dict[str, Any] = {
+    "capability": frozenset({REFERENCE_GENERATION_CAPABILITY}),
+    "enabled": _INFO_BOOL,
+    "path": frozenset({IMAGES_EDIT_PATH}),
+    "max_reference_images": _INFO_INT,
+    "max_total_pixels": _INFO_INT,
+}
+# Derived from the one ``GenerationSettings.mode`` Literal, never copied by hand.
+_INFO_GENERATION_MODES = frozenset(get_args(GenerationSettings.model_fields["mode"].annotation))
 _INFO_STATUSES = frozenset({"configured", "closed"})
 _INFO_CAPACITY_SPEC: dict[str, Any] = {
     "max_image_bytes": _INFO_INT,
@@ -1884,6 +1912,46 @@ def _info_exact(
     return {key: _info_value(value[key], kind, f"{field_name}.{key}") for key, kind in spec.items()}
 
 
+def _project_reference_generation(value: Any) -> dict[str, Any]:
+    """Type the ``reference_generation`` advertisement; unknown keys or kinds are refused."""
+
+    field_name = "reference_generation"
+    if not isinstance(value, Mapping):
+        _refuse(field_name)
+    projected = _info_exact(
+        value,
+        _INFO_REFERENCE_GENERATION_SPEC,
+        field_name,
+        extra=frozenset({"declared_extension", "generation_mode"}),
+    )
+    if value["declared_extension"] != {CANVAS_FIELD: CANVAS_NONE}:
+        _refuse(f"{field_name}.declared_extension")
+    mode = value["generation_mode"]
+    if mode is not None:
+        mode = _info_value(mode, _INFO_GENERATION_MODES, f"{field_name}.generation_mode")
+    if not 1 <= projected["max_reference_images"] <= REFERENCE_WIRE_MAX_IMAGES:
+        _refuse(f"{field_name}.max_reference_images")
+    if not 1 <= projected["max_total_pixels"] <= REFERENCE_TOTAL_PIXELS_LIMIT:
+        _refuse(f"{field_name}.max_total_pixels")
+    projected["declared_extension"] = {CANVAS_FIELD: CANVAS_NONE}
+    projected["generation_mode"] = mode
+    return projected
+
+
+def _project_global_edit(value: Any) -> dict[str, Any] | None:
+    """Type the ``global_edit`` capability document: ``None`` or a validated capability model."""
+
+    if value is None:
+        return None
+    try:
+        capabilities = EditorCapabilities.model_validate(value)
+    except ValueError:
+        capabilities = None
+    if capabilities is None:
+        _refuse("global_edit")
+    return capabilities.model_dump(mode="json")
+
+
 def _info_gpu_ids(value: Any, field_name: str) -> list[int]:
     if not isinstance(value, list) or len(value) > _MAX_GPU_ID + 1:
         _refuse(field_name)
@@ -2064,6 +2132,12 @@ def project_service_info(info: Mapping[str, Any], *, secrets: Sequence[str] = ()
             _INFO_INT,
             "reference_max_concurrent_requests",
         )
+    if "reference_generation" in info:
+        projected["reference_generation"] = _project_reference_generation(
+            info["reference_generation"]
+        )
+    if "global_edit" in info:
+        projected["global_edit"] = _project_global_edit(info["global_edit"])
     if _carries_credential(json.dumps(projected, sort_keys=True), _credential_forms(secrets)):
         _refuse("document")
     return projected

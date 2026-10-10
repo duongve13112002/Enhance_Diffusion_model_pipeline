@@ -1,0 +1,3 @@
+# CPU DINO optional runtime profile; wheel availability on each target is not qualified.
+-r requirements-sam3-cpu-ci.txt
+torchvision==0.29.0+cpu

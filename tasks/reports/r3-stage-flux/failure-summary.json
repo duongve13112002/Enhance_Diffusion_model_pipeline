@@ -1,0 +1,481 @@
+{
+  "groups": {
+    "regular FLUX inference omitted precision capture": 9,
+    "new safetensors loader fixture omits allow_tf32": 24,
+    "other failure requiring trace review": 3,
+    "new worker/loader Torch double lacks owned precision selectors": 1,
+    "multipass helper omits explicit technical verification mode": 33
+  },
+  "failures": [
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_global_inference_independent_of_native_projection",
+      "group": "regular FLUX inference omitted precision capture",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for TorchExecutionPrecision\ntf32\n  Input should be a valid dictionary [type=dict_type]\n    For further information visit https://errors.pydantic.dev/2.13/v/dict_type"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_global_prompt_budget_before_load[False-False-False]",
+      "group": "regular FLUX inference omitted precision capture",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for TorchExecutionPrecision\ntf32\n  Input should be a valid dictionary [type=dict_type]\n    For further information visit https://errors.pydantic.dev/2.13/v/dict_type"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_global_prompt_budget_before_load[False-False-True]",
+      "group": "regular FLUX inference omitted precision capture",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for TorchExecutionPrecision\ntf32\n  Input should be a valid dictionary [type=dict_type]\n    For further information visit https://errors.pydantic.dev/2.13/v/dict_type"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_global_prompt_budget_before_load[True-False-False]",
+      "group": "regular FLUX inference omitted precision capture",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for TorchExecutionPrecision\ntf32\n  Input should be a valid dictionary [type=dict_type]\n    For further information visit https://errors.pydantic.dev/2.13/v/dict_type"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_global_prompt_budget_before_load[True-False-True]",
+      "group": "regular FLUX inference omitted precision capture",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for TorchExecutionPrecision\ntf32\n  Input should be a valid dictionary [type=dict_type]\n    For further information visit https://errors.pydantic.dev/2.13/v/dict_type"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-16.0-6-True-complete_diffusers_snapshot-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-16.0-6-True-complete_diffusers_snapshot-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-16.0-6-True-architecture_components-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-16.0-6-True-architecture_components-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-7.0-6-True-complete_diffusers_snapshot-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-7.0-6-True-complete_diffusers_snapshot-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-7.0-6-True-architecture_components-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-7.0-6-True-architecture_components-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-5.0-6-False-complete_diffusers_snapshot-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-5.0-6-False-complete_diffusers_snapshot-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-5.0-6-False-architecture_components-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cpu-5.0-6-False-architecture_components-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-16.0-6-False-complete_diffusers_snapshot-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-16.0-6-False-complete_diffusers_snapshot-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-16.0-6-False-architecture_components-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-16.0-6-False-architecture_components-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-4.0-5-False-complete_diffusers_snapshot-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-4.0-5-False-complete_diffusers_snapshot-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-4.0-5-False-architecture_components-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-4.0-5-False-architecture_components-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-16.0-5-True-complete_diffusers_snapshot-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-16.0-5-True-complete_diffusers_snapshot-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-16.0-5-True-architecture_components-flux2_klein_native_mask]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation_a2.py::test_safetensors_device_budget_before_runtime_import[cuda-16.0-5-True-architecture_components-qwen_image_2_1]",
+      "group": "new safetensors loader fixture omits allow_tf32",
+      "message": "AttributeError: 'types.SimpleNamespace' object has no attribute 'allow_tf32'"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation.py::test_global_source_and_ordered_references_have_no_mask",
+      "group": "regular FLUX inference omitted precision capture",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for TorchExecutionPrecision\ntf32\n  Input should be a valid dictionary [type=dict_type]\n    For further information visit https://errors.pydantic.dev/2.13/v/dict_type"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation.py::test_same_listener_generations_and_unmasked_edit_routes",
+      "group": "other failure requiring trace review",
+      "message": "AssertionError: {\"error\":{\"message\":\"Images Edit request failed.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request\"}}\nassert 400 == 200\n +  where 400 = <Response [400 Bad Request]>.status_code"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation.py::test_global_reference_cap_above_legacy_native_limit_through_http",
+      "group": "other failure requiring trace review",
+      "message": "AssertionError: {\"error\":{\"message\":\"Images Edit request failed.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request\"}}\nassert 400 == 200\n +  where 400 = <Response [400 Bad Request]>.status_code"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation.py::test_independent_devices_dispatch_both_operations_and_release_leases",
+      "group": "regular FLUX inference omitted precision capture",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for TorchExecutionPrecision\ntf32\n  Input should be a valid dictionary [type=dict_type]\n    For further information visit https://errors.pydantic.dev/2.13/v/dict_type"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation.py::test_worker_generation_and_result_binding_use_flux_identity",
+      "group": "new worker/loader Torch double lacks owned precision selectors",
+      "message": "image_correction.resources.TorchPrecisionError: unsupported_precision_baseline: Torch precision selectors cannot be captured exactly"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation.py::test_global_warning_override_and_pixel_budget_are_effective",
+      "group": "regular FLUX inference omitted precision capture",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for TorchExecutionPrecision\ntf32\n  Input should be a valid dictionary [type=dict_type]\n    For further information visit https://errors.pydantic.dev/2.13/v/dict_type"
+    },
+    {
+      "node": "tests/unit/test_flux2_generation.py::test_cpu_float32_selection_reaches_pipeline_device",
+      "group": "regular FLUX inference omitted precision capture",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for TorchExecutionPrecision\ntf32\n  Input should be a valid dictionary [type=dict_type]\n    For further information visit https://errors.pydantic.dev/2.13/v/dict_type"
+    },
+    {
+      "node": "tests/unit/test_editor_safetensors.py::test_comment_examples_validate",
+      "group": "other failure requiring trace review",
+      "message": "pydantic_core._pydantic_core.ValidationError: 1 validation error for LocalEditorSettings\nExplicit correction policy\n  Extra inputs are not permitted [type=extra_forbidden, input_value='semantic does not grant global permission.', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.13/v/extra_forbidden"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_execution_subsets_only_known_optional_references[True-True-multipass_mandatory_reference_limit_exceeded]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_execution_subsets_only_known_optional_references[False-False-multipass_object_reference_limit_exceeded]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_future_dependent_obligations_are_absent_from_editor_prompts[relation-The cup is beside the bowl.]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_future_dependent_obligations_are_absent_from_editor_prompts[count-Exactly two vessels.]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_future_dependent_obligations_are_absent_from_editor_prompts[negative-No duplicate bowl.]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses[current]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses[missing_counter]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses[missing_material]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_enabled_auto_two_object_chain_real_scoped_allocation[False]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_enabled_auto_two_object_chain_real_scoped_allocation[True]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_candidate_continuation_cannot_recreate_spent_extra_pool[0]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_candidate_continuation_cannot_recreate_spent_extra_pool[2]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_pass_call_identity_binding_property",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_two_object_chain_original_preservation_raw_provenance_and_whole_verification",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_original_preservation_detects_or_reconstitutes_raw_background_drift[True]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_original_preservation_detects_or_reconstitutes_raw_background_drift[False]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_unverifiable_intermediate_halts_chain",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_middle_timeout_never_returns_completed_partial_edit",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_cancellation_between_passes_stops_before_second_editor",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_intermediate_source_hash_tamper_fails_closed",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_whole_request_rechecks_quantity_and_negation[count-Exactly one cup.]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_whole_request_rechecks_quantity_and_negation[negative-No rug.]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_final_whole_request_identity_count_negation_failure_never_passes",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_full_plan_admission_refusal_stops_before_any_editor",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_native_semantic_happy_chain_and_full_regions",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_off_mode_ignores_dormant_auto_cap[0]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_off_mode_ignores_dormant_auto_cap[1]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_pass_ids_are_stable_distinct_and_real_gemini_ledger_replay_refuses",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_whole_visual_original_source_tamper_refuses",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_execution_reserves_final_verification_time",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_execution_pass_bound_refuses",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_multipass_a2.py::test_execution_subsets_only_known_optional_references[False-True-None]",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    },
+    {
+      "node": "tests/unit/test_reference_pass_execution.py::test_whole_reference_hash_tamper_fails_closed",
+      "group": "multipass helper omits explicit technical verification mode",
+      "message": "TypeError: TechnicalVerificationProfile.__init__() missing 1 required positional argument: 'outside_support_mode'"
+    }
+  ],
+  "skipped": [
+    {
+      "node": "tests/unit/test_flux2_editor.py::test_prompt_limit_boundary_matches_the_pinned_flux_tokenizer",
+      "reason": "pinned FLUX.2 Klein tokenizer files are not present locally"
+    },
+    {
+      "node": "tests/unit/test_qwen21_editor.py::test_admission_tokenizer_matches_the_pinned_autotokenizer",
+      "reason": "pinned Qwen-Image-2.1 processor files are not present locally"
+    },
+    {
+      "node": "tests/unit/test_qwen21_editor.py::test_reserved_tokens_are_every_added_token_of_the_pinned_tokenizer",
+      "reason": "pinned Qwen-Image-2.1 processor files are not present locally"
+    },
+    {
+      "node": "tests/unit/test_qwen21_editor.py::test_prompt_token_limit_boundary_matches_the_pinned_autotokenizer",
+      "reason": "pinned Qwen-Image-2.1 processor files are not present locally"
+    },
+    {
+      "node": "tests/unit/test_qwen21_editor.py::test_rope_frame_boundary_matches_the_pinned_autotokenizer",
+      "reason": "pinned Qwen-Image-2.1 processor files are not present locally"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/claude-vlm.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/external-embeddings.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/external-knowledge.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/external-qwen.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/external-sam3.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/dino-dev-8gb.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/dino-h200.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/dino.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/embedding-b3-single-gpu.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/embedding-b3.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/embedding-gemma2.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/embedding.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/knowledge.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/sam3-b3-single-gpu.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/sam3-b3.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/sam3.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/vlm-b3-single-gpu.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/vlm-b3.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/services/vlm.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/vlm-llamacpp.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/vlm-sglang.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_wp12_a2_profiles.py::test_tracked_profiles_declare_the_wp12_a2_keys[configs/vlm-vllm.example.yaml]",
+      "reason": "profile has no editor section"
+    },
+    {
+      "node": "tests/unit/test_correction_jobs.py::test_artifact_write_rejects_replaced_job_directory_link",
+      "reason": "directory links are unavailable on this test host"
+    }
+  ],
+  "not_run": [
+    {
+      "node": "tests/unit/test_qwen21_capacity_one.py::test_cli_selects_a_capacity_one_listener_by_its_local_services_key",
+      "reason": "Worktree lacks project-root .venv; user instructed not_run; no bootstrap/junction/guard bypass."
+    }
+  ]
+}

@@ -30,7 +30,7 @@ creates a keyword (decision D6).
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -104,16 +104,25 @@ class _Query:
 
 def extract_reference_keywords(
     ledger: RequirementLedger,
-    plan: AuditPlan,
+    plan: AuditPlan | None,
     *,
     original: PromptEnvelope,
     planner_settings: RequirementPlannerSettings,
     max_keywords: int,
+    removed_requirement_ids: Collection[str] = (),
 ) -> KeywordExtraction:
-    """Return the affirmative ENTITY keywords of ``ledger`` in ledger order."""
+    """Return the affirmative ENTITY keywords of ``ledger`` in ledger order.
+
+    The plan contributes only its reviewed REMOVE edits; generation has no plan and
+    passes ``None`` with the (normally empty) ``removed_requirement_ids``, which are
+    always added to the plan's removals.
+    """
 
     if type(max_keywords) is not int or max_keywords < 1:
         raise ValueError("max_keywords must be a positive integer")
+    if isinstance(removed_requirement_ids, (str, bytes)):
+        # A bare string would otherwise be read as a set of one-character identifiers.
+        raise TypeError("removed_requirement_ids must be a collection of identifiers")
     entities = [item for item in ledger.requirements if item.kind is RequirementKind.ENTITY]
     try:
         negative = reviewed_negative_scope(ledger, original=original, settings=planner_settings)
@@ -124,10 +133,10 @@ def extract_reference_keywords(
         return KeywordExtraction(candidates=(), excluded=(), failure="negation_scope_unproven")
     removed = {
         requirement_id
-        for edit in plan.edits
+        for edit in (() if plan is None else plan.edits)
         if edit.operation is EditOperationKind.REMOVE
         for requirement_id in edit.requirement_ids
-    }
+    } | set(removed_requirement_ids)
     affirmative_spans = tuple(
         (item.source.start, item.source.end)
         for item in ledger.requirements

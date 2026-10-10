@@ -1,0 +1,11 @@
+E501 Line too long (102 > 100)
+   --> scripts\claude_vlm_smoke.py:167:101
+    |
+165 |         # Exceptions can reach finally before the succeeded assignment; widen the
+166 |         # type back to the declared state union without changing its runtime value.
+167 |         if cast(ClaudeCallState, metadata_state) == "ambiguous" and metadata_client.http_200_received:
+    |                                                                                                     ^^
+168 |             metadata_state = "succeeded"
+    |
+
+Found 1 error.

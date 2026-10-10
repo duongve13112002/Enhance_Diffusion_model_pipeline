@@ -11,6 +11,45 @@ in tasks/R3_INTEGRATION_TASK.md, Merge round 2. All profile pins bind both
 accepted changes; gate fixture pins remain at their original baseline.
 SQLite-P2 adds explicit selected-driver policies. All nine combined pins are
 computed and attributed against both archived parents in the same task section.
+Semantic-default and integration pins are recomputed from the merged settings;
+field-level attribution and unchanged gate BASE values: tasks/R3_STAGE_MERGE.md.
+R3-AUTO-MODE sets correction.review.mode: automatic (with the two explicit
+automatic_* keys) in five profiles; their pins change and the other four are
+unchanged (attribution: tasks/R3_AUTO_MODE_TASK.md). Attempt 2 (decision 215, R-192)
+changes the declared protected-evidence value in the same five profiles, so those five
+pins change again; the attribution is in the same task file.
+R3-VLM-SELECT a2 recomputes all nine pins with this test's own procedure after
+the role-based VLM selection keys (vlm.providers/roles/connections/enhancement,
+canonical model id qwen35-2b) and the removal of vlm.roles.verifier; attribution
+is in tasks/R3_VLM_SELECT_TASK.md (a2). Gate fixture pins are unchanged.
+The merge of R3-AUTO-MODE into the integration branch recomputes the five automatic
+profile pins from both changes with this test's own procedure (attribution:
+tasks/R3_AUTO_MODE_TASK.md, integration merge).
+The merge of R3-NATIVE-ONLY (R1 FLUX routes outside_support_mode: report) into the
+integration branch recomputes all nine pins from the merged settings with this procedure
+(attribution: tasks/R3_NATIVE_ONLY_TASK.md, integration merge).
+R3-GEN-WIRE (decision 227c) adds a disabled ``reference_generation`` listener block to every
+FLUX/Qwen managed listener and a disabled client block to the profiles that carry a managed
+or external ``generation`` client; only dev, linux-h200, r1-c06 and r1-private carry them, so
+only those four pins change (attribution: tasks/R3_GEN_WIRE_TASK.md).
+GEN-WIRE a2 (decision 229) adds the required ``max_total_pixels`` key to those same blocks;
+the four pins change again and nothing else does (attribution: tasks/R3_GEN_WIRE_TASK.md, a2).
+R3-GEN-RETRIEVAL (merged after GEN-WIRE) replaces knowledge.auto_bundle.service_principal
+with the explicit principals map in the eight pinned profiles that carry a knowledge block
+(every one declares correction_retrieval; only dev.yaml and linux-h200.yaml also add a disabled
+generation_retrieval entry); those eight pins change and
+configs/services/correction.example.yaml is unchanged (attribution:
+tasks/R3_GEN_RETRIEVAL_TASK.md).
+The integration merge of GEN-RETRIEVAL after GEN-WIRE recomputes the four pins both changed
+(dev, linux-h200, r1-c06, r1-private) from the merged settings (attribution: integration merge).
+R3-GEN-CONFIG replaces the root ``generation`` block with ``generation_pipeline`` (generator
+registry, default generator, product ``n``) in dev and linux-h200 only: those two pins change
+and the other seven are unchanged because the field is omitted from dumps while absent
+(attribution: tasks/R3_GEN_CONFIG_TASK.md).
+The integration merge of GEN-CONFIG after GEN-RETRIEVAL and ENHANCE-WIRING unifies the
+``generation_pipeline`` block (registry plus retrieval and enhancement sections); the block
+is in the digest whenever declared, so dev and linux-h200 are recomputed from the merged
+settings (attribution: integration merge).
 """
 
 from __future__ import annotations
@@ -27,28 +66,28 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "89451288d8159339670b0a8cefcf21a658bb25c80731eed86ad71a191fcac489",
-    "configs/linux-h200.yaml": "f4dc9f617bc572275f7d114d7e2a956d86ac3e30a0c57478f36fbaf81bf28135",
+    "configs/dev.yaml": "9e99585cb8badd85b1ec3f3dd532c316e2768990132834f0958b06dc36591152",
+    "configs/linux-h200.yaml": "fb65c2453a0b8fb110add16e3d344fa0242967dd4087725549e8949c26b27b68",
     "configs/services/correction.example.yaml": (
-        "663bcfd9984a719a04ac241aed5ebb56a57a451fe244ca280a6b33b85e8d2152"
+        "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "ca7ea287046b1ce15a739f9f737834572a50175abd183fb18790aaa1edbc2d54"
+        "27cb417d8e317254ea303da2d0777fd70071c5b1c7b964c7ab6306c5ad463f63"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "6a0cd939e40b6cfef53d0156e093c63e6028ef244ef3c7458b0fc98266c34871"
+        "967abb5a0e96c8df39c1c2fbbd9f0ed5f268234192eb8379782b036735ad3549"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "70e19ba53bcdc819dd92ff39c5ffab76a92545916d4fd61fa0f5a41d2b531142"
+        "a4865341efe5e548dc85c756539f34614bb855a49b86d481d434dfbc1e62f0ca"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "c6975402d7289bad279397a757e16e1be572158744f578b7a01ddc7a3ac34506"
+        "c64782f5c0f7d2b97927ca0be4f0bece911593825ce90ea8a02bd8620f825147"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "3721753df54e8dc846ecd839929662258a3ae10856d5d96f62d543b499536fe5"
+        "6d4942029e814a601295ceb15353c34eeb49a4cc31900848af13385c3feee59d"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "041492e0a3d2d720d0e7e7e3e54eabaea41ffb6dd61af278591b09290b0861e3"
+        "5363c4466dcbd99e5bf51aed4eefd7be6a243743660205245447891f14da270c"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

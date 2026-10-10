@@ -1,5 +1,6 @@
 schema_version: "0.5"
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:
@@ -37,6 +38,10 @@ segmentation:
   request_deadline_seconds: 120.0
 profile: external_openai_images_example
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
 editor:
@@ -109,6 +114,8 @@ editor:
       resource_domain: remote-openai-images
 # Any enabled third-party Images Edit route requires cloud policy approval at load time.
 policy:
+  preservation_mode: semantic
+  allow_global_edit: false
   allow_cloud: true
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

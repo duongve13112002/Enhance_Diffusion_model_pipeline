@@ -1,0 +1,91 @@
+# PM decision pending user review: DINOv2-small, one CUDA worker.
+schema_version: '0.5'
+profile: dino_standalone_example
+verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
+  independence_scope: trust_all
+service_profile: dino
+model_setup: null
+vlm_diagnostic: null
+dino:
+  family: dinov2
+  model_variant: small
+  model: facebook/dinov2-small
+  revision: ed25f3a31f01632728cabb09d1542f84ab7b0056
+  dimensions: 384
+  modalities:
+  - image
+  snapshot_path: ./models/n4/dinov2-small-ed25f3a31f01632728cabb09d1542f84ab7b0056
+  manifest_sha256: c3f3fa054b2f5f2cd2c4ff87c94e2f43627b7dbef86926daf68f5f500c1e2f3d
+  dtype: bfloat16
+  fp16_proven_safe: false
+  fp16_evidence_path: null
+  fp16_evidence_sha256: null
+  allow_tf32: false
+  attention_implementation: sdpa
+  pooling_mode: cls
+  norm_epsilon: 1.0e-12
+  output_format: pooled
+  preprocessing_mode: processor
+  rgb_mean:
+  - 0.485
+  - 0.456
+  - 0.406
+  rgb_std:
+  - 0.229
+  - 0.224
+  - 0.225
+  device_ids:
+  - cuda:0
+  worker_count: 1
+  cpu_threads: 2
+  max_batch_size: 4
+  batch_window_seconds: 0.01
+  max_queue_depth: 16
+  max_images_per_request: 4
+  request_timeout_seconds: 120.0
+  close_timeout_seconds: 120.0
+  idle_timeout_seconds: 0.0
+  unload_when_idle: true
+  max_ram_bytes: 8589934592
+  max_staging_bytes_per_worker: 8589934592
+  max_vram_bytes_per_worker: 6442450944
+  resource_probe_timeout_seconds: 5.0
+  max_image_pixels: 16777216
+  max_patch_tokens: 4096
+  max_image_bytes: 33554432
+  allowed_image_media_types:
+  - image/png
+  - image/jpeg
+  - image/webp
+  cache_path: ./.cache/dino
+  temp_path: ./.tmp/dino
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 30.0
+    host_service_set: null
+  api:
+    bind_host: 127.0.0.1
+    port: 8092
+    allow_remote_bind: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    max_request_bytes: 67108864
+    max_response_bytes: 67108864
+    max_concurrent_requests: 4
+    cleanup_timeout_seconds: 10.0
+    server_workers: 1
+    server_backlog: 128
+    keep_alive_timeout_seconds: 5
+    server_graceful_shutdown_seconds: 120
+    access_log_enabled: false
+    proxy_headers_enabled: false
+    server_header_enabled: false

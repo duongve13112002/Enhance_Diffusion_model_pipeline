@@ -139,6 +139,7 @@ def _run_generation(
         Flux2BackendConfig,
         Flux2KleinNativeMaskBackend,
     )
+    from .flux2_image_backend import Flux2ImageBackend
     from .local_editor import (
         EditorBackendRegistry,
         EditorWorkItem,
@@ -153,13 +154,14 @@ def _run_generation(
         Qwen21BackendConfig,
         Qwen21ReferenceEditBackend,
     )
+    from .reference_generation import REFERENCE_RUN_KIND, ReferenceGenerationLimits
 
     registry = None
     frame_limit = 128 * 1024 * 1024
     request_text: tuple[str, ...] = ()
     try:
         launch = loads_bounded(launch_json, max_depth=MAX_STORED_JSON_DEPTH)
-        if set(launch) - {"qwen_diagnostic"} != {
+        if set(launch) - {"qwen_diagnostic", "reference_generation"} != {
             "project_root",
             "backend_id",
             "backend",
@@ -228,17 +230,30 @@ def _run_generation(
             kill_seconds=launch["kill_seconds"],
             cpu_threads=launch["cpu_threads"],
             max_process_rss_bytes=launch["max_process_rss_bytes"],
+            reference_generation=(
+                ReferenceGenerationLimits.from_wire(launch["reference_generation"])
+                if "reference_generation" in launch
+                else None
+            ),
         )
         frame_limit = config.max_frame_bytes
         payload = read_frame(source, frame_limit)
-        generation_request = payload.get("kind") == "run_generation"
-        if generation_request:
-            # Redact selected and negative prompts in all outer failure diagnostics.
+        kind = payload.get("kind")
+        reference_generation_request = kind == REFERENCE_RUN_KIND
+        if kind == "run_generation" or reference_generation_request:
+            # Redact selected and negative prompts in all outer failure diagnostics. A
+            # reference row nests the generation request under ``request``.
+            rows = [
+                row.get("request")
+                if reference_generation_request and isinstance(row, dict)
+                else row
+                for row in payload.get("requests", [])
+            ]
             request_text = tuple(
                 sorted(
                     {
                         text
-                        for row in payload.get("requests", [])
+                        for row in rows
                         if isinstance(row, dict)
                         for text in (row.get("prompt"), row.get("negative_prompt"))
                         if isinstance(text, str) and text
@@ -249,6 +264,8 @@ def _run_generation(
             )
             if diagnostic:
                 raise ValueError("Edit diagnostics cannot launch text generation")
+            if reference_generation_request:
+                return _run_reference_generation(config, payload, generation, wire, frame_limit)
             return _run_text_generation(config, payload, generation, wire, frame_limit)
         requests = parse_requests(
             payload,
@@ -276,6 +293,9 @@ def _run_generation(
         )
         if len(requests) > config.max_batch_size:
             raise ValueError("editor worker batch exceeds its trusted capacity")
+        from .resources import initialize_owned_torch_precision
+
+        initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
         import torch
 
         torch.set_num_threads(config.cpu_threads)
@@ -285,7 +305,8 @@ def _run_generation(
             Flux2KleinNativeMaskBackend | Qwen21ReferenceEditBackend | SdxlDiffusersBackend
         )
         if isinstance(config.backend, Flux2BackendConfig):
-            backend_instance = Flux2KleinNativeMaskBackend(config.backend)
+            backend_instance = Flux2ImageBackend(config.backend)
+            backend_instance.prepare_edit(requests)
         elif isinstance(config.backend, Qwen21BackendConfig):
             backend_instance = Qwen21ReferenceEditBackend(config.backend)
         else:
@@ -332,6 +353,7 @@ def _run_generation(
             code
             not in {
                 "setup_required",
+                "unsupported_precision_baseline",
                 "unsupported_runtime",
                 "out_of_memory",
                 "output_mode_unsupported",
@@ -369,21 +391,30 @@ def _run_text_generation(
     """Text-only work uses the same transient process owner and model loader as Edit."""
     import time
 
-    import torch
-
     from .editor_progress import step_reporting
     from .editor_worker_protocol import envelope, write_frame
+    from .flux2_editor import Flux2BackendConfig
+    from .flux2_image_backend import Flux2ImageBackend
     from .image_generation import GenerationError, GenerationWorkItem, parse_generation_requests
     from .qwen21_editor import Qwen21BackendConfig, Qwen21ReferenceEditBackend
+    from .resources import initialize_owned_torch_precision
 
-    if not isinstance(config.backend, Qwen21BackendConfig):
+    if not isinstance(config.backend, (Qwen21BackendConfig, Flux2BackendConfig)):
         raise GenerationError("unsupported_runtime", 503)
     requests = parse_generation_requests(payload, generation)
     if sum(request.n for request in requests) > config.max_batch_size:
         raise GenerationError("generation_batch_capacity", 429)
+    initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
+    import torch
+
     torch.set_num_threads(config.cpu_threads)
     torch.set_num_interop_threads(config.cpu_threads)
-    backend = Qwen21ReferenceEditBackend(config.backend)
+    backend: Qwen21ReferenceEditBackend | Flux2ImageBackend
+    if isinstance(config.backend, Flux2BackendConfig):
+        backend = Flux2ImageBackend(config.backend)
+        backend.select_regular()
+    else:
+        backend = Qwen21ReferenceEditBackend(config.backend)
     try:
         for request in requests:
             backend.validate_generation(request)
@@ -394,6 +425,76 @@ def _run_text_generation(
                 tuple(
                     GenerationWorkItem(request, time.monotonic() + config.request_timeout_seconds)
                     for request in requests
+                )
+            )
+        write_frame(
+            wire,
+            envelope(
+                generation,
+                "result",
+                generation_results=[result.model_dump(mode="json") for result in results],
+            ),
+            frame_limit,
+        )
+        return 0
+    finally:
+        backend.unload()
+
+
+def _run_reference_generation(
+    config: Any, payload: dict[str, Any], generation: int, wire: Any, frame_limit: int
+) -> int:
+    """Generate from ordered references (``canvas=none``): one request, no source or mask."""
+    import time
+
+    from .editor_progress import step_reporting
+    from .editor_worker_protocol import envelope, write_frame
+    from .flux2_editor import Flux2BackendConfig
+    from .flux2_image_backend import Flux2ImageBackend
+    from .image_generation import GenerationError
+    from .qwen21_editor import Qwen21BackendConfig, Qwen21ReferenceEditBackend
+    from .reference_generation import ReferenceGenerationWorkItem, parse_reference_requests
+    from .resources import initialize_owned_torch_precision
+
+    if not isinstance(config.backend, (Qwen21BackendConfig, Flux2BackendConfig)):
+        raise GenerationError("unsupported_runtime", 503)
+    parsed = parse_reference_requests(
+        payload,
+        generation,
+        max_image_bytes=config.max_image_bytes,
+        max_request_body_bytes=config.max_request_body_bytes,
+    )
+    if len(parsed) != 1:
+        # Pipeline conditioning is shared across a batch, so requests never share one.
+        raise GenerationError("incompatible_batch")
+    request, references = parsed[0]
+    if request.n > config.max_batch_size:
+        raise GenerationError("generation_batch_capacity", 429)
+    initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
+    import torch
+
+    torch.set_num_threads(config.cpu_threads)
+    torch.set_num_interop_threads(config.cpu_threads)
+    backend: Qwen21ReferenceEditBackend | Flux2ImageBackend
+    if isinstance(config.backend, Flux2BackendConfig):
+        backend = Flux2ImageBackend(
+            config.backend, reference_generation=config.reference_generation
+        )
+        backend.select_regular()
+    else:
+        backend = Qwen21ReferenceEditBackend(
+            config.backend, reference_generation=config.reference_generation
+        )
+    try:
+        backend.validate_reference_generation(request)
+        backend.load()
+        write_frame(wire, envelope(generation, "ready"), frame_limit)
+        with step_reporting(_progress_writer(wire, generation, frame_limit)):
+            results = backend.reference_generate_batch(
+                (
+                    ReferenceGenerationWorkItem(
+                        request, references, time.monotonic() + config.request_timeout_seconds
+                    ),
                 )
             )
         write_frame(

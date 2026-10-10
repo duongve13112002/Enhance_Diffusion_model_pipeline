@@ -1,0 +1,250 @@
+FF..                                                                     [100%]
+================================== FAILURES ===================================
+_____ test_generation_compute_scope_restores_exact_selectors[False-False] _____
+
+self = <test_r3_precision_merge.test_generation_compute_scope_restores_exact_selectors.<locals>.PipelineDouble object at 0x000002544BE353D0>
+negative_prompt = None
+kwargs = {'prompt': ['p'], 'image': None, 'true_cfg_scale': 1.0, 'height': 32, ...}
+
+    def __call__(self, *, negative_prompt, **kwargs):
+        calls.append(resources.torch_precision_ownership(torch, policy))
+>       assert torch.backends.cuda.matmul.fp32_precision == ("tf32" if policy else "ieee")
+E       AssertionError: assert 'none' == 'ieee'
+E         
+E         - ieee
+E         + none
+
+tests\unit\test_r3_precision_merge.py:51: AssertionError
+
+The above exception was the direct cause of the following exception:
+
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-prec-20261009/mutant-scope/.tmp/tests/52fe0e55680d-186f6546')
+policy = False, failed = False
+
+    @pytest.mark.parametrize("policy", [False, True])
+    @pytest.mark.parametrize("failed", [False, True])
+    def test_generation_compute_scope_restores_exact_selectors(project_tmp, policy, failed):
+        backend = Qwen21ReferenceEditBackend(
+            replace(
+                qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()),
+                allow_tf32=policy,
+            ),
+            tokenizer_loader=_tokenizer_loader,
+        )
+        torch = fake_torch()
+        torch.get_float32_matmul_precision = lambda: "highest"
+        torch.backends.cudnn.allow_tf32 = policy
+        calls = []
+    
+        class PipelineDouble:
+            def __call__(self, *, negative_prompt, **kwargs):
+                calls.append(resources.torch_precision_ownership(torch, policy))
+                assert torch.backends.cuda.matmul.fp32_precision == ("tf32" if policy else "ieee")
+                if failed:
+                    raise ValueError("labelled pipeline failure")
+                return SimpleNamespace(images=[Image.new("RGB", (kwargs["width"], kwargs["height"]))])
+    
+        backend._pipeline = PipelineDouble()
+        backend._torch = torch
+        request = normalize_generation({"prompt": "p"}, settings())
+        with configured_cudnn(torch, policy):
+            before = resources._precision_snapshot(torch)
+            if failed:
+                with pytest.raises(GenerationError, match="runtime_failed"):
+                    backend.generate_batch((GenerationWorkItem(request, time.monotonic() + 10),))
+            else:
+                assert (
+>                   len(backend.generate_batch((GenerationWorkItem(request, time.monotonic() + 10),)))
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                    == 1
+                )
+
+tests\unit\test_r3_precision_merge.py:66: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = Qwen21ReferenceEditBackend(config=Qwen21BackendConfig(project_root=WindowsPath('D:/Project_github/Enhance_Diffusion_mo...95.0,"webp_lossless":true,"webp_method":4},"evidence_path":null,"evidence_sha256":null}'), backend_id='qwen_image_2_1')
+work_items = (GenerationWorkItem(request=GenerationRequest(request_id='configuration-check', prompt='p', plain_prompt_sha256='148de...bb56eaa40fb0d8c3206243612a73bc31fac33c2b52aaf93ef83b2c910'), deadline_monotonic=2708213.921, admitted_monotonic=None),)
+
+    def generate_batch(self, work_items: Any) -> Any:
+        import base64
+    
+        from .image_generation import GenerationError, GenerationResult
+    
+        items = tuple(work_items)
+        if not items or len({item.request.compatibility_key() for item in items}) != 1:
+            raise GenerationError("incompatible_batch")
+        for item in items:
+            self.validate_generation(item.request)
+            if item.deadline_monotonic <= time.monotonic():
+                raise GenerationError("deadline_exceeded", 504)
+        requests = tuple(item.request for item in items)
+        first = requests[0]
+        prompts = [request.prompt for request in requests for _ in range(request.n)]
+        negatives = [request.negative_prompt for request in requests for _ in range(request.n)]
+        pipeline, torch = self._load()
+        if self._inference_consumed:
+            raise GenerationError("lifecycle_reuse_unsupported", 503)
+        # Pinned Qwen21 accepts these exact fields; no wrapper filters kwargs.
+        parameters = inspect.signature(pipeline.__call__).parameters
+        if "negative_prompt" not in parameters:
+            raise GenerationError("unsupported_runtime", 503)
+        generators = [
+            torch.Generator(device=self._generator_device()).manual_seed(request.seed + offset)
+            for request in requests
+            for offset in range(request.n)
+        ]
+        width, height = first.dimensions
+        self._inference_consumed = True
+        try:
+            with nullcontext():
+                output = pipeline(
+                    prompt=prompts,
+                    image=None,
+                    negative_prompt=negatives if first.negative_prompt is not None else None,
+                    true_cfg_scale=first.true_cfg_scale,
+                    height=height,
+                    width=width,
+                    num_inference_steps=first.num_inference_steps,
+                    generator=generators,
+                    num_images_per_prompt=1,
+                    output_type="pil",
+                    return_dict=True,
+                    callback_on_step_end=_finite_denoise_callback(torch),
+                    callback_on_step_end_tensor_inputs=["latents"],
+                    output_resolution=self.config.condition_resolution,
+                    use_kv_cache=self.config.use_kv_cache,
+                )
+        except LocalEditorError:
+            raise
+        except Exception as error:
+            code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
+>           raise GenerationError(code, 500) from error
+E           image_correction.image_generation.GenerationError: runtime_failed
+
+src\image_correction\qwen21_editor.py:560: GenerationError
+_____ test_generation_compute_scope_restores_exact_selectors[False-True] ______
+
+self = <test_r3_precision_merge.test_generation_compute_scope_restores_exact_selectors.<locals>.PipelineDouble object at 0x000002544C05F410>
+negative_prompt = None
+kwargs = {'prompt': ['p'], 'image': None, 'true_cfg_scale': 1.0, 'height': 32, ...}
+
+    def __call__(self, *, negative_prompt, **kwargs):
+        calls.append(resources.torch_precision_ownership(torch, policy))
+>       assert torch.backends.cuda.matmul.fp32_precision == ("tf32" if policy else "ieee")
+E       AssertionError: assert 'none' == 'tf32'
+E         
+E         - tf32
+E         + none
+
+tests\unit\test_r3_precision_merge.py:51: AssertionError
+
+The above exception was the direct cause of the following exception:
+
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-prec-20261009/mutant-scope/.tmp/tests/add57a7f7c0f-8b23a647')
+policy = True, failed = False
+
+    @pytest.mark.parametrize("policy", [False, True])
+    @pytest.mark.parametrize("failed", [False, True])
+    def test_generation_compute_scope_restores_exact_selectors(project_tmp, policy, failed):
+        backend = Qwen21ReferenceEditBackend(
+            replace(
+                qwen_config(project_tmp, generation_settings_json=settings().model_dump_json()),
+                allow_tf32=policy,
+            ),
+            tokenizer_loader=_tokenizer_loader,
+        )
+        torch = fake_torch()
+        torch.get_float32_matmul_precision = lambda: "highest"
+        torch.backends.cudnn.allow_tf32 = policy
+        calls = []
+    
+        class PipelineDouble:
+            def __call__(self, *, negative_prompt, **kwargs):
+                calls.append(resources.torch_precision_ownership(torch, policy))
+                assert torch.backends.cuda.matmul.fp32_precision == ("tf32" if policy else "ieee")
+                if failed:
+                    raise ValueError("labelled pipeline failure")
+                return SimpleNamespace(images=[Image.new("RGB", (kwargs["width"], kwargs["height"]))])
+    
+        backend._pipeline = PipelineDouble()
+        backend._torch = torch
+        request = normalize_generation({"prompt": "p"}, settings())
+        with configured_cudnn(torch, policy):
+            before = resources._precision_snapshot(torch)
+            if failed:
+                with pytest.raises(GenerationError, match="runtime_failed"):
+                    backend.generate_batch((GenerationWorkItem(request, time.monotonic() + 10),))
+            else:
+                assert (
+>                   len(backend.generate_batch((GenerationWorkItem(request, time.monotonic() + 10),)))
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                    == 1
+                )
+
+tests\unit\test_r3_precision_merge.py:66: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = Qwen21ReferenceEditBackend(config=Qwen21BackendConfig(project_root=WindowsPath('D:/Project_github/Enhance_Diffusion_mo...95.0,"webp_lossless":true,"webp_method":4},"evidence_path":null,"evidence_sha256":null}'), backend_id='qwen_image_2_1')
+work_items = (GenerationWorkItem(request=GenerationRequest(request_id='configuration-check', prompt='p', plain_prompt_sha256='148de...bb56eaa40fb0d8c3206243612a73bc31fac33c2b52aaf93ef83b2c910'), deadline_monotonic=2708214.125, admitted_monotonic=None),)
+
+    def generate_batch(self, work_items: Any) -> Any:
+        import base64
+    
+        from .image_generation import GenerationError, GenerationResult
+    
+        items = tuple(work_items)
+        if not items or len({item.request.compatibility_key() for item in items}) != 1:
+            raise GenerationError("incompatible_batch")
+        for item in items:
+            self.validate_generation(item.request)
+            if item.deadline_monotonic <= time.monotonic():
+                raise GenerationError("deadline_exceeded", 504)
+        requests = tuple(item.request for item in items)
+        first = requests[0]
+        prompts = [request.prompt for request in requests for _ in range(request.n)]
+        negatives = [request.negative_prompt for request in requests for _ in range(request.n)]
+        pipeline, torch = self._load()
+        if self._inference_consumed:
+            raise GenerationError("lifecycle_reuse_unsupported", 503)
+        # Pinned Qwen21 accepts these exact fields; no wrapper filters kwargs.
+        parameters = inspect.signature(pipeline.__call__).parameters
+        if "negative_prompt" not in parameters:
+            raise GenerationError("unsupported_runtime", 503)
+        generators = [
+            torch.Generator(device=self._generator_device()).manual_seed(request.seed + offset)
+            for request in requests
+            for offset in range(request.n)
+        ]
+        width, height = first.dimensions
+        self._inference_consumed = True
+        try:
+            with nullcontext():
+                output = pipeline(
+                    prompt=prompts,
+                    image=None,
+                    negative_prompt=negatives if first.negative_prompt is not None else None,
+                    true_cfg_scale=first.true_cfg_scale,
+                    height=height,
+                    width=width,
+                    num_inference_steps=first.num_inference_steps,
+                    generator=generators,
+                    num_images_per_prompt=1,
+                    output_type="pil",
+                    return_dict=True,
+                    callback_on_step_end=_finite_denoise_callback(torch),
+                    callback_on_step_end_tensor_inputs=["latents"],
+                    output_resolution=self.config.condition_resolution,
+                    use_kv_cache=self.config.use_kv_cache,
+                )
+        except LocalEditorError:
+            raise
+        except Exception as error:
+            code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
+>           raise GenerationError(code, 500) from error
+E           image_correction.image_generation.GenerationError: runtime_failed
+
+src\image_correction\qwen21_editor.py:560: GenerationError
+=========================== short test summary info ===========================
+FAILED tests\unit\test_r3_precision_merge.py::test_generation_compute_scope_restores_exact_selectors[False-False]
+FAILED tests\unit\test_r3_precision_merge.py::test_generation_compute_scope_restores_exact_selectors[False-True]
+2 failed, 2 passed in 5.46s

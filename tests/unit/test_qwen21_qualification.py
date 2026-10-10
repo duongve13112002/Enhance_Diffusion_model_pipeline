@@ -50,6 +50,16 @@ from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
 
+
+@pytest.fixture(autouse=True)
+def shared_torch_precision_double(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All mocked workers in a process share the same Torch backend globals."""
+    runtime = fake_torch()
+    monkeypatch.setattr(
+        __import__(__name__, fromlist=["fake_torch"]), "fake_torch", lambda: runtime
+    )
+
+
 GIB = 1 << 30
 QWEN_IDENTITY = gguf_package_identity("qwen_image_2_1")
 
@@ -95,7 +105,7 @@ class FakeAdapter:
         self.generation = 0
         self.closed = False
 
-    def _backend(self) -> Qwen21ReferenceEditBackend:
+    def _backend(self, torch: Any = None) -> Qwen21ReferenceEditBackend:
         # The double admits the largest size the 8 GB profile tries (decision 28);
         # the profile's own ceiling is enforced by _normalize_source.
         config = qwen_config(
@@ -109,7 +119,10 @@ class FakeAdapter:
         )
         return Qwen21ReferenceEditBackend(
             config,
-            pipeline_loader=lambda _config: (QwenPipeline(), fake_torch()),
+            pipeline_loader=lambda _config: (
+                QwenPipeline(),
+                torch if torch is not None else fake_torch(),
+            ),
             tokenizer_loader=_tokenizer_loader,
         )
 
@@ -130,11 +143,17 @@ class FakeAdapter:
         return self._backend().position_budget(request)
 
     def edit_batch(self, items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
-        backend = self._backend()
-        for item in items:
-            backend.compatibility_key(item.request)
-        self.generation += 1
-        return backend.edit_batch(items)
+        from tests.support.precision import configured_cudnn
+
+        torch = fake_torch()
+        torch.get_float32_matmul_precision = lambda: "highest"
+        # Labelled virtual compute-child ownership; parent startup remains real.
+        with configured_cudnn(torch, False):
+            backend = self._backend(torch)
+            for item in items:
+                backend.compatibility_key(item.request)
+            self.generation += 1
+            return backend.edit_batch(items)
 
     def close(self) -> None:
         self.closed = True
@@ -339,7 +358,9 @@ class FakeService:
                         outcome="completed",
                     )
                 )
-        result = self.adapter.edit_batch((EditorWorkItem(request),))[0]
+        # Virtual compute children share the fixture's process-wide ownership registry.
+        with self.lock:
+            result = self.adapter.edit_batch((EditorWorkItem(request),))[0]
         time.sleep(0.01)
         return result
 
@@ -1136,12 +1157,15 @@ def test_failure_record_is_redacted_and_written_once(project_tmp: Path) -> None:
 class ReferenceAdapter(FakeAdapter):
     """Test double whose real backend admits exactly one ordered reference."""
 
-    def _backend(self) -> Qwen21ReferenceEditBackend:
-        base = super()._backend()
+    def _backend(self, torch: Any = None) -> Qwen21ReferenceEditBackend:
+        base = super()._backend(torch)
         config = replace(with_references(base.config), max_total_reference_pixels=1_048_576)
         return Qwen21ReferenceEditBackend(
             config,
-            pipeline_loader=lambda _config: (QwenPipeline(), fake_torch()),
+            pipeline_loader=lambda _config: (
+                QwenPipeline(),
+                torch if torch is not None else fake_torch(),
+            ),
             tokenizer_loader=_tokenizer_loader,
         )
 
@@ -1185,8 +1209,8 @@ def test_base_runner_exercises_the_profile_reference_limit(
 class TwoReferenceAdapter(FakeAdapter):
     """Test double whose real backend admits the dev profile's two references."""
 
-    def _backend(self) -> Qwen21ReferenceEditBackend:
-        base = super()._backend()
+    def _backend(self, torch: Any = None) -> Qwen21ReferenceEditBackend:
+        base = super()._backend(torch)
         config = replace(
             with_references(base.config),
             reference_hard_limit=2,
@@ -1195,7 +1219,10 @@ class TwoReferenceAdapter(FakeAdapter):
         )
         return Qwen21ReferenceEditBackend(
             config,
-            pipeline_loader=lambda _config: (QwenPipeline(), fake_torch()),
+            pipeline_loader=lambda _config: (
+                QwenPipeline(),
+                torch if torch is not None else fake_torch(),
+            ),
             tokenizer_loader=_tokenizer_loader,
         )
 

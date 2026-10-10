@@ -68,7 +68,11 @@ from image_correction.correction_runtime import (
 from image_correction.editor_contracts import ReferenceSupport
 from image_correction.evaluation_replay import PlannerEvidenceSource
 from image_correction.paths import ProjectPaths
-from image_correction.qwen_client import LocalImageAttachment, QwenClient
+from image_correction.qwen_client import (
+    LocalImageAttachment,
+    QwenClient,
+    qwen_client_config_from_settings,
+)
 from image_correction.reference_bundles import (
     BundleStatus,
     FrozenReferenceBundle,
@@ -97,11 +101,19 @@ from image_correction.support_assembly import (
     policy_sha256,
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
-from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 
 ROUTE = "sdxl-images-edit"
+# The wire alias (transport only) and the descriptor id (recorded planner identity, D-V1).
 QWEN_ALIAS = "qwen-operator-test"
+QWEN_MODEL_ID = "qwen35-2b"
 SAM = SamProvenance(
+    tf32={
+        "requested_allow_tf32": False,
+        "cuda_matmul_allow_tf32": False,
+        "cudnn_allow_tf32": False,
+        "cuda_matmul_fp32_tf32": False,
+        "cpu_mkldnn_untouched": True,
+    },
     model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
     transformers_version="5.17.0",
     device="cuda",
@@ -153,7 +165,7 @@ def _qwen_auditor(root: Path, invocation: Any, calls: list[str]) -> QwenAuditSer
     def client_context() -> QwenClient:
         return QwenClient(
             project_root=root,
-            config=QwenClientConfig(base_url="http://127.0.0.1:8080/v1", expected_model=QWEN_ALIAS),
+            config=qwen_client_config_from_settings(_resolved(root), stage="audit"),
             transport=CountingTransport(),
         )
 
@@ -320,7 +332,7 @@ def _packet(h: _Harness, name: str, **overrides: Any) -> ReviewedForkPacketFile:
         "capability_id": "capability-1",
         "plan_source": ReviewedPlanSource.QWEN_LIVE_PARENT,
         "planner_provider_id": "qwen-requirement-planner",
-        "planner_model_id": QWEN_ALIAS,
+        "planner_model_id": "qwen35-2b",
         "reviewer_id": "reviewer-1",
         "reviewed_at": datetime.now(UTC),
         "reviewed_plan": h.plan_payload,
@@ -547,7 +559,7 @@ async def test_reviewed_forks_bind_route_and_reference_variants(
         provenance_n = stored_n.support_request.reviewed_plan.provenance
         provenance_w = stored_w.support_request.reviewed_plan.provenance
         assert provenance_n.evidence_source is PlannerEvidenceSource.QWEN_LIVE
-        assert provenance_n.planner_model_id == QWEN_ALIAS
+        assert provenance_n.planner_model_id == "qwen35-2b"
         assert provenance_w.evidence_source is PlannerEvidenceSource.REVIEWER_CORRECTED
         assert (provenance_w.planner_provider_id, provenance_w.planner_model_id) == (
             "human-review",
@@ -853,7 +865,7 @@ async def test_simulation_fork_requires_a_failed_trusted_qwen_parent(
         lineage = decode_lineage(store.read_artifact(planning[0].artifact_id))
         assert lineage.parent.state == "needs_review"
         assert lineage.parent.qwen_receipt is None
-        assert lineage.parent.qwen_model_id == QWEN_ALIAS
+        assert lineage.parent.qwen_model_id == "qwen35-2b"
         assert "audit_execution_failed" in lineage.parent.failure_codes
         # The failed Qwen evidence stays with the parent, unchanged.
         assert cast(Any, store.get_job(h.parent_id)).etag == parent.etag

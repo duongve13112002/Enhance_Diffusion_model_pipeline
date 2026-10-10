@@ -590,6 +590,7 @@ def validate_placement_child_lineage(
 def validate_proposal_configuration(proposal: PlacementProposal, resolved: object) -> None:
     from image_correction.config import ResolvedRuntimeSettings
     from image_correction.reviewed_authorizations import runtime_config_sha256
+    from image_correction.vlm_selection import configured_planner_identity
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
         raise ValueError("placement requires current resolved settings")
@@ -606,7 +607,7 @@ def validate_proposal_configuration(proposal: PlacementProposal, resolved: objec
         or _configured_sam_provenance(settings.segmentation) != proposal.expected_sam_provenance
         or settings.requirement_planner is None
         or proposal.planner_provider_id != QWEN_PLANNER_PROVIDER_ID
-        or settings.require_vision().model_alias != proposal.planner_model_id
+        or configured_planner_identity(resolved)[1] != proposal.planner_model_id
         or correction.candidate_policy.ordered_service_ids[0] != proposal.service_id
         or proposal.implementation_sha256 != placement_implementation_sha256()
         or proposal.prompt_revision != PLACEMENT_REVISION
@@ -929,11 +930,14 @@ def _configured_sam_provenance(segmentation: Any) -> SamProvenance | None:
     ):
         return None
     # Artifact-bound: same pinned SAM contract identity used by sam3_service.
+    from .resources import configured_tf32
+
     return SamProvenance(
         model_revision=segmentation.artifact_revision,
         transformers_version="5.17.0",
         device=segmentation.device,
         dtype=segmentation.dtype,
+        tf32=configured_tf32(segmentation.allow_tf32),
     )
 
 

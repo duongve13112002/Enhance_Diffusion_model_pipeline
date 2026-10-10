@@ -15,7 +15,16 @@ from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.paths import resolve_project_root
 
 PROMPT_REVISION = "V06"
+# Artifact-bound registry of the generation prompt enhancers (R-226). Each generator
+# family has its own versioned template; a configured ID must be listed here, so a new
+# version is added to the tuple together with its file and never inferred from a name.
+GENERATION_ENHANCER_PROMPT_IDS: Mapping[str, tuple[str, ...]] = {
+    "flux2": ("PROMPT_ENHANCER_GEN_FLUX2_V01",),
+    "qwen_image": ("PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01",),
+    "gemini": ("PROMPT_ENHANCER_GEN_GEMINI_V01",),
+}
 _VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
+_PROMPT_VERSION_SUFFIX = re.compile(r"_(V\d{2})$")
 _FENCE_PATTERN = re.compile(r"```text\r?\n(.*?)\r?\n```", re.DOTALL)
 _IMAGE_LABEL_PATTERN = re.compile(
     r"^(?:SOURCE|CANDIDATE|REFERENCE:[A-Za-z0-9][A-Za-z0-9._:-]*|"
@@ -126,6 +135,22 @@ class VlmPromptRenderer:
         "base": ("VLM_BASE_V06", Path("prompts/vlm/base.md"), 1),
         "audit_plan": ("AUDIT_PLAN_V06", Path("prompts/vlm/audit-plan.md"), 2),
         "schema_repair": ("SCHEMA_REPAIR_V06", Path("prompts/vlm/schema-repair.md"), 1),
+        "prompt_enhancer": ("PROMPT_ENHANCER_V06", Path("prompts/vlm/prompt-enhancer.md"), 1),
+        "prompt_enhancer_flux2": (
+            "PROMPT_ENHANCER_GEN_FLUX2_V01",
+            Path("prompts/vlm/prompt-enhancer-flux2.md"),
+            1,
+        ),
+        "prompt_enhancer_qwen_image": (
+            "PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01",
+            Path("prompts/vlm/prompt-enhancer-qwen-image.md"),
+            1,
+        ),
+        "prompt_enhancer_gemini": (
+            "PROMPT_ENHANCER_GEN_GEMINI_V01",
+            Path("prompts/vlm/prompt-enhancer-gemini.md"),
+            1,
+        ),
     }
 
     def __init__(self, project_root: str | Path, *, budget: PromptBudget | None = None) -> None:
@@ -222,6 +247,25 @@ class VlmPromptRenderer:
             templates=(base.provenance, repair.provenance),
         )
 
+    def prompt_enhancer_system(self) -> tuple[str, PromptTemplateProvenance]:
+        """Return the approved enhancer system prompt with its revision and file hash."""
+
+        template = self._templates["prompt_enhancer"]
+        return template.blocks[0], template.provenance
+
+    def generation_enhancer_system(self, prompt_id: str) -> tuple[str, PromptTemplateProvenance]:
+        """Return a generation enhancer system prompt chosen by its registered ID (R-226)."""
+
+        if prompt_id not in {
+            item for ids in GENERATION_ENHANCER_PROMPT_IDS.values() for item in ids
+        }:
+            raise VlmPromptError("generation enhancer prompt ID is not approved")
+        for name, (approved_id, _path, _blocks) in self._APPROVED_FILES.items():
+            if approved_id == prompt_id:
+                template = self._templates[name]
+                return template.blocks[0], template.provenance
+        raise VlmPromptError("generation enhancer prompt ID has no approved template")
+
     def _load_approved(self, name: str) -> _LoadedTemplate:
         try:
             prompt_id, relative_path, expected_blocks = self._APPROVED_FILES[name]
@@ -241,10 +285,12 @@ class VlmPromptRenderer:
         blocks = tuple(block.replace("\r\n", "\n") for block in _FENCE_PATTERN.findall(text))
         if len(blocks) != expected_blocks:
             raise VlmPromptError("approved prompt template has an unexpected structure")
+        # The V06 suite shares one revision; a later template carries its own version suffix.
+        suffix = _PROMPT_VERSION_SUFFIX.search(prompt_id)
         return _LoadedTemplate(
             provenance=PromptTemplateProvenance(
                 prompt_id=prompt_id,
-                revision=PROMPT_REVISION,
+                revision=PROMPT_REVISION if suffix is None else suffix.group(1),
                 sha256=hashlib.sha256(raw).hexdigest(),
             ),
             blocks=blocks,

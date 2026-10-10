@@ -152,8 +152,11 @@ _GPU_LEASE_CONFIG_KEYS: Final = ("mode", "lease_timeout_seconds", "slot_gpu_ids"
 # other CLI commands, services and routes); ``tests/unit/test_evidence_hash_scopes.py``
 # checks that the list equals that closure.
 MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "images_edit_qualification.py",
     "images_edit_served_evidence.py",
     "images_edit_endpoint.py",
@@ -215,6 +218,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "flux2_private_http.py",
     "flux2_service_concurrency_smoke.py",
     "flux2_smoke.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "model_artifacts.py",
@@ -227,6 +231,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "qwen21_component_mapping.py",
     "qwen21_editor.py",
     "qwen21_qualification.py",
+    "prompt_enhancement.py",
     "qwen_client.py",
     "qwen_smoke.py",
     "r1_cli_manifests.py",
@@ -244,6 +249,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
     "audit_service.py",
+    # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
+    "automatic_review.py",
     # R3-A3: correction-side automatic reference retrieval.
     "admitted_threads.py",
     "auto_reference_access.py",
@@ -258,6 +265,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
+    "reference_multipass.py",
+    "reference_pass_execution.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
@@ -297,12 +306,14 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",
     "vlm_evidence.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    "vlm_selection.py",
     # B2f: withdrawn definitions-only exclusions and their import closure.
     "correction_review_operator.py",
     "embedding_live_smoke.py",
@@ -316,6 +327,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "gemini_editor.py",
     "gemini_reference_smoke.py",
     "gemini_smoke.py",
+    "generation_registry.py",
     "knowledge_api.py",
     "knowledge_auto_bundles.py",
     "knowledge_contracts.py",
@@ -799,6 +811,8 @@ def validate_served_report(
         # Accept legacy full snapshots without letting their generation state bind Edit.
         recorded_listener = dict(recorded_listener)
         recorded_listener.pop("images_generations", None)
+        # R3 GEN-WIRE: the reference-generation listener block is generation state too.
+        recorded_listener.pop("reference_generation", None)
     if test_mode:
         recorded_listener = _without_security_paths(recorded_listener)
         current_listener = _without_security_paths(current_listener)

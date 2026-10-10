@@ -41,6 +41,7 @@ from .flux2_editor import (
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
 )
+from .flux2_image_backend import Flux2ImageBackend
 from .image_generation import (
     GenerationError,
     GenerationRequest,
@@ -70,6 +71,12 @@ from .qwen21_editor import (
     Qwen21PositionBudget,
     Qwen21ReferenceEditBackend,
 )
+from .reference_generation import (
+    ReferenceGenerationLimits,
+    ReferenceGenerationRequest,
+    ReferenceGenerationWorkItem,
+    reference_batch_payload,
+)
 from .resource_envelope import validate_managed_cuda_environment
 from .sam3_process_ownership import (
     ProcessOwnershipError,
@@ -96,12 +103,20 @@ class EditorProcessConfig:
     kill_seconds: float
     cpu_threads: int
     max_process_rss_bytes: int | None = None
+    # R3 GEN-WIRE: limits of the ``canvas=none`` capability; ``None`` leaves it disabled in
+    # the admission backend and the child. Outside the backend configuration on purpose.
+    reference_generation: ReferenceGenerationLimits | None = None
 
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
         object.__setattr__(self, "project_root", root)
         if self.backend.project_root != root:
             raise ValueError("editor backend and process roots differ")
+        if self.reference_generation is not None and (
+            not isinstance(self.reference_generation, ReferenceGenerationLimits)
+            or isinstance(self.backend, SdxlBackendConfig)
+        ):
+            raise ValueError("editor reference generation limits are invalid")
         validate_limit(self.max_frame_bytes)
         for integer_value in (
             self.max_image_bytes,
@@ -326,7 +341,10 @@ def project_editor_python(root: Path) -> Path:
     values = {key.strip(): value.strip() for key, value in values.items()}
     executable = directory / executable_name
     if values.get("include-system-site-packages") != "false" or not executable.is_file():
-        raise LocalEditorError("setup_required", "Local editor requires the project .venv.")
+        raise LocalEditorError(
+            "setup_required",
+            "Local editor requires the project .venv.",
+        )
     return executable
 
 
@@ -427,10 +445,14 @@ class EditorProcessAdapter:
         )
         if isinstance(config.backend, Flux2BackendConfig):
             self.backend_id = FLUX2_BACKEND_ID
-            self._admission = Flux2KleinNativeMaskBackend(config.backend)
+            self._admission = Flux2ImageBackend(
+                config.backend, reference_generation=config.reference_generation
+            )
         elif isinstance(config.backend, Qwen21BackendConfig):
             self.backend_id = QWEN21_BACKEND_ID
-            self._admission = Qwen21ReferenceEditBackend(config.backend)
+            self._admission = Qwen21ReferenceEditBackend(
+                config.backend, reference_generation=config.reference_generation
+            )
         else:
             self.backend_id = "sdxl_inpaint"
             self._admission = SdxlDiffusersBackend(config.backend)
@@ -596,7 +618,7 @@ class EditorProcessAdapter:
     def generate_batch(
         self, work_items: Sequence[GenerationWorkItem]
     ) -> tuple[GenerationResult, ...]:
-        if not isinstance(self._admission, Qwen21ReferenceEditBackend):
+        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
             raise GenerationError("unsupported_runtime", 503)
         results = self._execute_batch(cast(Sequence[EditorWorkItem], work_items))
         if any(not isinstance(result, GenerationResult) for result in results):
@@ -604,11 +626,30 @@ class EditorProcessAdapter:
         return cast(tuple[GenerationResult, ...], results)
 
     def validate_generation(self, request: GenerationRequest) -> None:
-        if not isinstance(self._admission, Qwen21ReferenceEditBackend):
+        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
             raise GenerationError("unsupported_runtime", 503)
         self._admission.validate_generation(request)
 
-    def _request_payload(self, requests: Any, generation: int) -> dict[str, Any]:
+    def reference_generate_batch(
+        self, work_items: Sequence[ReferenceGenerationWorkItem]
+    ) -> tuple[GenerationResult, ...]:
+        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
+            raise GenerationError("unsupported_runtime", 503)
+        results = self._execute_batch(cast(Sequence[EditorWorkItem], work_items))
+        if any(not isinstance(result, GenerationResult) for result in results):
+            raise GenerationError("invalid_output", 502)
+        return cast(tuple[GenerationResult, ...], results)
+
+    def validate_reference_generation(self, request: ReferenceGenerationRequest) -> None:
+        if not isinstance(self._admission, (Qwen21ReferenceEditBackend, Flux2ImageBackend)):
+            raise GenerationError("unsupported_runtime", 503)
+        self._admission.validate_reference_generation(request)
+
+    def _request_payload(self, items: Sequence[Any], generation: int) -> dict[str, Any]:
+        # The reference work item is tested first: its request is also a GenerationRequest.
+        if items and isinstance(items[0], ReferenceGenerationWorkItem):
+            return reference_batch_payload(items, generation)
+        requests = tuple(item.request for item in items)
         if requests and isinstance(requests[0], GenerationRequest):
             return generation_batch_payload(requests, generation)
         return batch_payload(requests, generation)
@@ -623,6 +664,10 @@ class EditorProcessAdapter:
         self, payload: dict[str, Any], requests: Sequence[EditRequest]
     ) -> tuple[Any, ...]:
         if requests and isinstance(requests[0], GenerationRequest):
+            if any(isinstance(item, ReferenceGenerationRequest) for item in requests) and (
+                len(requests) != 1
+            ):
+                raise GenerationError("incompatible_batch")
             check_envelope(payload, self._generation, "result", {"generation_results"})
             raw = payload["generation_results"]
             if not isinstance(raw, list) or len(raw) != len(requests):
@@ -640,6 +685,8 @@ class EditorProcessAdapter:
                 "model_revision": QWEN21_REVISION,
                 "runtime_revision": QWEN21_RUNTIME_REVISION,
             }
+            if isinstance(self._admission, Flux2ImageBackend):
+                identity = self._admission.generation_identity()
             generated = tuple(
                 validate_json_bounded(
                     GenerationResult, json.dumps(value), max_depth=MAX_STORED_JSON_DEPTH
@@ -647,6 +694,13 @@ class EditorProcessAdapter:
                 for value in raw
             )
             for request, result in zip(requests, generated, strict=True):
+                generation_request = cast(GenerationRequest, request)
+                if isinstance(
+                    self._admission, Flux2ImageBackend
+                ) and result.effective_seeds != tuple(
+                    generation_request.seed + i for i in range(generation_request.n)
+                ):
+                    raise GenerationError("generation_binding_mismatch", 502)
                 result.validate_for(
                     cast(GenerationRequest, request),
                     identity=identity,
@@ -712,9 +766,7 @@ class EditorProcessAdapter:
             def exchange() -> None:
                 try:
                     frame = encode_frame(
-                        self._request_payload(
-                            tuple(item.request for item in items), self._generation
-                        ),
+                        self._request_payload(items, self._generation),
                         self.config.max_frame_bytes,
                     )
                     assert process.stdin is not None and process.stdout is not None
@@ -813,6 +865,7 @@ class EditorProcessAdapter:
                         not in {
                             "out_of_memory",
                             "setup_required",
+                            "unsupported_precision_baseline",
                             "runtime_failed",
                             "deadline_exceeded",
                             "unsupported_runtime",
@@ -882,6 +935,9 @@ class EditorProcessAdapter:
             "cpu_threads": self.config.cpu_threads,
             "max_process_rss_bytes": self.config.max_process_rss_bytes,
         }
+        if self.config.reference_generation is not None:
+            # Absent from every launch of a listener without the capability.
+            launch["reference_generation"] = self.config.reference_generation.to_wire()
         return [
             str(project_editor_python(self.config.project_root)),
             "-m",
@@ -995,6 +1051,22 @@ class EditorProcessAdapter:
         identities = [item.request.request_id for item in items]
         if len(identities) != len(set(identities)):
             raise EditorWorkerProtocolError("editor worker request identities are duplicated")
+        if any(isinstance(item, ReferenceGenerationWorkItem) for item in items):
+            # Pipeline conditioning is shared across a batch: exactly one reference request.
+            if len(items) != 1 or not isinstance(items[0], ReferenceGenerationWorkItem):
+                raise GenerationError("incompatible_batch")
+            reference_item = items[0]
+            if reference_item.request.n > self.config.max_batch_size:
+                raise GenerationError("generation_batch_capacity", 429)
+            self.validate_reference_generation(reference_item.request)
+            if (
+                any(len(p.data) > self.config.max_image_bytes for p in reference_item.references)
+                or sum(len(p.data) for p in reference_item.references)
+                > self.config.max_request_body_bytes
+            ):
+                raise GenerationError("request_too_large", 413)
+            encode_frame(reference_batch_payload(items, 1), self.config.max_frame_bytes)
+            return
         if isinstance(items[0], GenerationWorkItem):
             generated = cast(tuple[GenerationWorkItem, ...], items)
             if (
@@ -1026,7 +1098,7 @@ class EditorProcessAdapter:
             images = [request.source.data, *references]
             if request.native_mask is not None:
                 images.append(request.native_mask.image.data)
-            elif self.backend_id != QWEN21_BACKEND_ID:
+            elif self.backend_id not in {QWEN21_BACKEND_ID, FLUX2_BACKEND_ID}:
                 raise LocalEditorError("unsupported", "Editor worker requires a native mask.")
             total += sum(len(data) for data in images)
             if any(len(data) > self.config.max_image_bytes for data in images):

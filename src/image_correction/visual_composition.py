@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -24,7 +25,7 @@ from pydantic import (
 from image_correction.admitted_threads import OperationGroup, run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.auto_reference_audit import inline_judgement
-from image_correction.config import ResolvedRuntimeSettings
+from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import (
     EditorReferenceBinding,
@@ -33,6 +34,7 @@ from image_correction.editor_contracts import (
     EditRequest,
     ImagePayload,
     ImageRole,
+    RegionBinding,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.qwen_client import (
@@ -312,6 +314,13 @@ class QwenVisualVerifierTransport:
         )
         try:
             with self._client_context() as client:
+                timeout = (
+                    None
+                    if call.deadline_monotonic is None
+                    else call.deadline_monotonic - time.monotonic()
+                )
+                if timeout is not None and timeout <= 0:
+                    raise TimeoutError("Qwen visual deadline expired before dispatch")
                 raw = client.request_inline_completion(
                     system_text=call.system_text,
                     user_text=call.user_text,
@@ -319,6 +328,7 @@ class QwenVisualVerifierTransport:
                     owner_run_id=call.request_id,
                     stage="verify",
                     response_schema=call.response_schema,
+                    **({"timeout_seconds": timeout} if timeout is not None else {}),
                 )
         except QwenClientError as error:
             for response in error.raw_responses:
@@ -339,6 +349,7 @@ class QwenVisualVerifierTransport:
         images: Sequence[InlineImageAttachment],
         owner_run_id: str,
         response_schema: Mapping[str, Any],
+        deadline_monotonic: float | None = None,
     ) -> tuple[str, str]:
         """One R3-A3 identity judgement through this route's selected Qwen client.
 
@@ -361,6 +372,7 @@ class QwenVisualVerifierTransport:
                 images=images,
                 owner_run_id=owner_run_id,
                 response_schema=response_schema,
+                deadline_monotonic=deadline_monotonic,
             )
 
     def _record(self, call: VisualVerifierCall, response: OwnedRawResponse) -> None:
@@ -400,6 +412,7 @@ class VisualProviderTransport(Protocol):
         images: Sequence[InlineImageAttachment],
         owner_run_id: str,
         response_schema: Mapping[str, Any],
+        deadline_monotonic: float | None = None,
     ) -> tuple[str, str]: ...
 
 
@@ -434,6 +447,11 @@ class PipelineVisualVerifier:
         technical: TechnicalVerificationReport,
         *,
         final_candidate: ImagePayload | None = None,
+        pending_requirement_ids: frozenset[str] = frozenset(),
+        verification_suffix: str = "",
+        verification_reference_inputs: tuple[EditorReferenceBinding, ...] | None = None,
+        verification_region_inputs: tuple[RegionBinding, ...] | None = None,
+        deadline_monotonic: float | None = None,
     ) -> VerificationReport:
         verification_request = build_visual_verification_request(
             self._context,
@@ -445,10 +463,56 @@ class PipelineVisualVerifier:
             final_candidate=final_candidate,
             allow_cloud=self._allow_cloud,
         )
+        updates: dict[str, Any] = {}
+        if pending_requirement_ids:
+            updates["requirements"] = tuple(
+                item.model_copy(update={"applicable": False})
+                if item.requirement_id in pending_requirement_ids
+                else item
+                for item in verification_request.requirements
+            )
+        if verification_suffix:
+            updates["request_id"] = f"{verification_request.request_id}.{verification_suffix}"
+        if verification_reference_inputs is not None:
+            updates["references"] = tuple(
+                VerificationReference(
+                    reference_id=item.reference_id,
+                    image=item.image,
+                    role_description=_reference_role(item),
+                    requirement_ids=item.requirement_ids,
+                    preservation_ids=(),
+                )
+                for item in verification_reference_inputs
+            )
+        if verification_region_inputs is not None:
+            updates["region_scope_summary"] = {
+                region.region_id: {
+                    "support_kind": region.support_kind.value,
+                    "description": region.description,
+                    "requirement_ids": list(region.requirement_ids),
+                    "edit_ids": list(region.edit_ids),
+                }
+                for region in verification_region_inputs
+            }
+        if updates:
+            fields = {
+                name: getattr(verification_request, name)
+                for name in VisualVerificationRequest.model_fields
+            }
+            verification_request = VisualVerificationRequest(**(fields | updates))
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(self._verifier.verify_live(verification_request))
+            return asyncio.run(
+                self._verifier.verify_live(
+                    verification_request,
+                    **(
+                        {"deadline_monotonic": deadline_monotonic}
+                        if deadline_monotonic is not None
+                        else {}
+                    ),
+                )
+            )
         raise VisualCompositionError(
             "visual_sync_event_loop_active",
             "Synchronous visual verification must run in the pipeline worker thread.",
@@ -462,6 +526,7 @@ class PipelineVisualVerifier:
         images: Sequence[InlineImageAttachment],
         owner_run_id: str,
         response_schema: Mapping[str, Any],
+        deadline_monotonic: float | None = None,
     ) -> tuple[str, str]:
         """Delegate an R3-A3 identity judgement to the verification transport."""
 
@@ -471,6 +536,9 @@ class PipelineVisualVerifier:
             images=images,
             owner_run_id=owner_run_id,
             response_schema=response_schema,
+            **(
+                {"deadline_monotonic": deadline_monotonic} if deadline_monotonic is not None else {}
+            ),
         )
 
     def close(self) -> None:
@@ -612,6 +680,54 @@ def build_visual_verification_request(
     )
 
 
+def visual_verifier_settings_from_runtime(
+    settings: RuntimeSettings,
+    *,
+    protocol: Literal["observation_first_v1", "full_payload_v06"] | None = None,
+) -> VisualVerifierSettings:
+    """Build the verifier settings from ``verification.*`` and the selected provider's budgets.
+
+    Provider, model, protocol and timeout come only from the verification selection; the
+    provider section supplies byte and image budgets. ``protocol`` is for a caller bound to
+    one prompt contract (reviewed V06 replay); it never changes provider or model.
+    """
+
+    selection = settings.verification
+    selected_protocol = selection.protocol if protocol is None else protocol
+    if selection.provider_id == "claude-api":
+        claude = settings.claude
+        if claude is None or not claude.enabled or not claude.roles.verification.enabled:
+            raise ValueError("Claude verification is not enabled by the runtime profile")
+        from image_correction.claude_runtime import verified_claude_runtime_revision
+
+        return VisualVerifierSettings(
+            independence_scope=selection.independence_scope,
+            verifier_provider_id="claude-api",
+            verifier_model_id=selection.model_id,
+            verifier_runtime_revision=verified_claude_runtime_revision(),
+            protocol=selected_protocol,
+            timeout_seconds=selection.timeout_seconds,
+            max_response_bytes=claude.max_response_bytes,
+            max_prompt_bytes=claude.max_prompt_bytes,
+            max_image_bytes=claude.max_total_image_bytes,
+            max_total_image_bytes=claude.max_total_image_bytes,
+            max_images=claude.max_images,
+        )
+    if selection.provider_id == "qwen":
+        vision = settings.require_vision()
+        return VisualVerifierSettings(
+            independence_scope=selection.independence_scope,
+            verifier_provider_id="qwen",
+            verifier_model_id=selection.model_id,
+            protocol=selected_protocol,
+            timeout_seconds=selection.timeout_seconds,
+            max_response_bytes=vision.max_response_bytes,
+            max_image_bytes=vision.max_image_bytes,
+            max_total_image_bytes=vision.max_total_image_bytes,
+        )
+    raise ValueError("verification provider is not allowlisted")
+
+
 def visual_pipeline_verifier_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
@@ -622,40 +738,24 @@ def visual_pipeline_verifier_from_settings(
     evidence_store: VisualEvidenceStore | None = None,
     allow_cloud: bool = False,
 ) -> PipelineVisualVerifier:
-    """Compose managed or external Qwen without opening a second planning boundary."""
+    """Compose the one verifier named by ``verification.provider_id``.
 
-    claude_settings = getattr(resolved.settings, "claude", None)
-    if (
-        claude_settings is not None
-        and claude_settings.enabled
-        and claude_settings.roles.verification.enabled
-    ):
+    Allowlist dispatch: ``claude-api`` or ``qwen``, nothing else. There is no implicit
+    selection from the Claude role flags and no fallback to the other provider on any error.
+    """
+
+    provider_id = resolved.settings.verification.provider_id
+    if provider_id == "claude-api":
         from image_correction.claude_runtime import claude_stage_client_from_settings
         from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
 
         if allow_cloud is not True:
             raise ValueError("Request policy forbids cloud verification")
-        vision = resolved.settings.require_vision()
+        cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
         cloud_transport = ClaudeVisualVerifierTransport(
             claude_stage_client_from_settings(resolved), evidence_store, allow_cloud=allow_cloud
         )
-        verifier = VisualVerifier(
-            resolved.project_paths.root,
-            VisualVerifierSettings(
-                independence_scope=resolved.settings.verification.independence_scope,
-                verifier_provider_id="claude-api",
-                verifier_model_id=claude_settings.model_id,
-                verifier_runtime_revision="anthropic-1.12.1",
-                protocol=vision.verification_protocol,
-                timeout_seconds=claude_settings.request_timeout_seconds,
-                max_response_bytes=claude_settings.max_response_bytes,
-                max_prompt_bytes=claude_settings.max_prompt_bytes,
-                max_image_bytes=claude_settings.max_total_image_bytes,
-                max_total_image_bytes=claude_settings.max_total_image_bytes,
-                max_images=claude_settings.max_images,
-            ),
-            cloud_transport,
-        )
+        verifier = VisualVerifier(resolved.project_paths.root, cloud_settings, cloud_transport)
         return PipelineVisualVerifier(
             context=context,
             reviewed_plan=reviewed_plan,
@@ -664,12 +764,15 @@ def visual_pipeline_verifier_from_settings(
             transport=cloud_transport,
             allow_cloud=allow_cloud,
         )
+    if provider_id != "qwen":
+        raise ValueError("verification provider is not allowlisted")
+    qwen_settings = visual_verifier_settings_from_runtime(resolved.settings)
     vision = resolved.settings.require_vision()
     owned_clients: ManagedQwenClientPool | None = None
     if vision.deployment_mode == "managed_local":
         clients = managed_clients
         if clients is None:
-            clients = managed_qwen_client_pool_from_settings(resolved)
+            clients = managed_qwen_client_pool_from_settings(resolved, stage="verification")
             owned_clients = clients
         client_context: ClientContextFactory = clients.lease_factory("verification")
     else:
@@ -681,23 +784,11 @@ def visual_pipeline_verifier_from_settings(
 
     transport = QwenVisualVerifierTransport(
         client_context=client_context,
-        expected_model_id=vision.model_alias,
+        expected_model_id=qwen_settings.verifier_model_id,
         evidence_store=evidence_store,
         owned_clients=owned_clients,
     )
-    verifier = VisualVerifier(
-        resolved.project_paths.root,
-        VisualVerifierSettings(
-            independence_scope=resolved.settings.verification.independence_scope,
-            verifier_model_id=vision.model_alias,
-            protocol=vision.verification_protocol,
-            timeout_seconds=vision.request_timeout_seconds,
-            max_response_bytes=vision.max_response_bytes,
-            max_image_bytes=vision.max_image_bytes,
-            max_total_image_bytes=vision.max_total_image_bytes,
-        ),
-        transport,
-    )
+    verifier = VisualVerifier(resolved.project_paths.root, qwen_settings, transport)
     return PipelineVisualVerifier(
         context=context,
         reviewed_plan=reviewed_plan,

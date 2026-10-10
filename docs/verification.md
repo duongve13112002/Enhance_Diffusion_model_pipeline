@@ -6,7 +6,7 @@ Check decodability, canonical geometry, color/alpha handling, suspicious reused 
 
 `technical_verifier.py` implements these checks against the raw candidate. It validates descriptor bytes and headers, canvas policy, source reuse, native-support bounds, reference transmission evidence and exact request/result identities. It calculates changed-pixel diagnostics without modifying either image and yields pass, fail, review or not-applicable evidence per check.
 
-Do not silently align, resize or recolor the candidate to improve a metric. A transformed diagnostic may exist as a separately labeled research measure, not as a replacement for the raw one. Compression or small photometric changes do not automatically establish semantic corruption; calibrate thresholds per preset. For global edits, outside-support metrics are not applicable.
+Do not silently align, resize or recolor the candidate to improve a metric. A transformed diagnostic may exist as a separately labeled research measure, not as a replacement for the raw one. Compression or small photometric changes do not automatically establish semantic corruption; calibrate thresholds per preset. For global edits, outside-support metrics are not applicable. Each route explicitly selects `outside_support_mode`: `off` disables outside-support diagnostics; `report` records them without a ratio-based rejection; uncalibrated deployment `gate` is refused. Composite final verification retains zero decoded-pixel outside mismatch independently of this mode. See [semantic-default scope](note/R3-semantic-default.md).
 
 ## Visual verification
 
@@ -14,9 +14,11 @@ The verifier receives frozen requirements, SOURCE, CANDIDATE, applicable referen
 
 `visual_composition.py` constructs one ordered SOURCE/CANDIDATE/reference request using immutable reviewed-plan bindings. Requirements frozen as `not_applicable` remain explicitly non-applicable in the visual verification request; all other frozen requirements remain applicable. The production path calls the configured Qwen endpoint and retains bounded raw evidence; a Luna artifact can enter only through an explicitly reviewed, frozen, hash-bound evaluation replay and never appears as a deployable provider. The synchronous pipeline adapter executes async transport outside the API event-loop worker without writing temporary images.
 
-A valid play activity need not match the reference's exact game or pose. An unreadable symbol remains unverifiable. Semantic identity preservation is different from pixel equality; pixel measurements belong to application code. Reusing the planner's VLM does not produce an independent judge.
+A valid play activity need not match the reference's exact game or pose. An unreadable symbol remains unverifiable. Semantic identity preservation is different from pixel equality; pixel measurements belong to application code. Reusing the planner's VLM does not produce an independent judge. The visual verifier is exactly the provider named by `verification.provider_id` (`qwen` self-check or `claude-api` Haiku), with no fallback to the other at run time; the Qwen self-check is kept only while the one-sided 95% Clopper-Pearson upper bound of the false-pass rate is at most 5% (zero false passes need at least 59 automatic passes), otherwise the committed profile is edited to `claude-api` (decision 198, [configs/README.md](../configs/README.md)).
 
 The C01-C14 Sprint 4 evaluation demonstrates why schema and semantic coverage are separate: Qwen returned nine structurally valid plans and Luna produced fourteen context-valid plans. The trusted hidden ledger accepted only Luna C08 in v3 and only C09 after one answer-key-blind v4 self-review; no Luna edit route passed, and C08 regressed. Further repair stopped instead of tuning against hidden answers. Other cases remain `needs_review` and cannot invoke an editor.
+
+Global automatic acceptance additionally requires exhaustive source/candidate object inventories, unchanged per-object counts, protected identity and layout, checked by the configured verifier in the same call. Missing/incomplete/unverifiable evidence is never a pass; the final decision records its structural reason and image bindings. See [structural contract and qualification limits](note/R3-semantic-default.md#structural-auto-pass-g-03-r-058r-027-decision-153b).
 
 ## Status definitions
 
@@ -25,6 +27,7 @@ The C01-C14 Sprint 4 evaluation demonstrates why schema and semantic coverage ar
 | `unchanged` | Applicable requirements have sufficient evidence of satisfaction; no editor call. |
 | `plan_ready` / `mask_ready` | Requested review boundary reached; no claim of a completed edit. |
 | `passed_automated_checks` | All required checks pass the current rubric with adequate coverage; not absolute correctness. |
+| `completed_unverified` | Global candidate retained; structural evidence cannot establish unchanged structure. Automatic jobs terminate with this non-pass status and a precise reason. |
 | `needs_review` | Missing information, ambiguity, uncertainty, approval or preservation evidence. |
 | `unsupported` | Required operation/capability is unavailable under current policy/backend. |
 | `not_completed` | Candidate exists but required outcomes remain unmet or the allowed budget ended. |

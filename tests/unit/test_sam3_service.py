@@ -30,7 +30,7 @@ from image_correction.sam3_service import (
     Sam3ServiceConfig,
     sam3_service_from_settings,
 )
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import managed_segmentation_settings, verification_settings
 
 
 def work_item(index: int) -> SamWorkItem:
@@ -63,6 +63,13 @@ def response(item: SamWorkItem) -> SamResponse:
             ),
         ),
         provenance=SamProvenance(
+            tf32={
+                "requested_allow_tf32": False,
+                "cuda_matmul_allow_tf32": False,
+                "cudnn_allow_tf32": False,
+                "cuda_matmul_fp32_tf32": False,
+                "cpu_mkldnn_untouched": True,
+            },
             model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
             transformers_version="5.17.0",
             device="cpu",
@@ -366,7 +373,7 @@ def test_service_factory_rejects_missing_verified_snapshot_before_process_creati
     project_root.mkdir(exist_ok=True)
     resolved = resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="missing-sam3",
             segmentation=managed_segmentation_settings(),
         ),

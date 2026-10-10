@@ -1,0 +1,56 @@
+[
+  {
+    "label": "startup",
+    "args": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-s",
+      "-B",
+      "-X",
+      "faulthandler",
+      "-m",
+      "pytest",
+      "-q",
+      "-n",
+      "0",
+      "-p",
+      "no:cacheprovider",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-prec-20261009/mutant-startup/src",
+      "--basetemp=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\pytest-mutant-startup",
+      "--junitxml=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tasks\\reports\\r3-merge2-prec\\mutant-startup.xml",
+      "tests/unit/test_r3_precision_merge.py::test_generation_worker_owns_precision_before_backend"
+    ],
+    "source": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\mutant-startup\\src",
+    "changed_file": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\mutant-startup\\src\\image_correction\\editor_worker.py",
+    "sha256": "0838a2f25103f4842bbd8ba9f565750a8b73e1bd14ea5530cc875e1f6118b0ca",
+    "exit_code": 1,
+    "seconds": 7.015999999828637
+  },
+  {
+    "label": "scope",
+    "args": [
+      "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+      "-s",
+      "-B",
+      "-X",
+      "faulthandler",
+      "-m",
+      "pytest",
+      "-q",
+      "-n",
+      "0",
+      "-p",
+      "no:cacheprovider",
+      "-o",
+      "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-merge2-prec-20261009/mutant-scope/src",
+      "--basetemp=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\pytest-mutant-scope",
+      "--junitxml=D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\tasks\\reports\\r3-merge2-prec\\mutant-scope.xml",
+      "tests/unit/test_r3_precision_merge.py::test_generation_compute_scope_restores_exact_selectors"
+    ],
+    "source": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\mutant-scope\\src",
+    "changed_file": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\.tmp\\r3-merge2-prec-20261009\\mutant-scope\\src\\image_correction\\qwen21_editor.py",
+    "sha256": "e32d2fb9e19dca6f34367726175c36fade88bcaee1db47dfff6f31452ae64586",
+    "exit_code": 1,
+    "seconds": 7.030999999959022
+  }
+]

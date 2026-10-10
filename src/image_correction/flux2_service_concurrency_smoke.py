@@ -219,6 +219,9 @@ def run_flux2_service_concurrency_qualification(
         or local.max_gpu_workers != 1
     ):
         raise Flux2ServiceConcurrencyError("FLUX service settings cannot form one microbatch")
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((local.allow_tf32,), "flux2_qualification")
     editor_resource_envelope_from_settings(
         resolved,
         resource_inventory_probe=resource_inventory_probe,
@@ -688,8 +691,11 @@ def _service_config_sha256(resolved: object) -> str:
 
 # Artifact-bound: every module whose bytes the service concurrency evidence binds.
 SERVICE_IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "flux2_service_concurrency_smoke.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -707,6 +713,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_safetensors.py",
     "editor_package_identity.py",
     "json_depth.py",
+    "resources.py",
 )
 
 

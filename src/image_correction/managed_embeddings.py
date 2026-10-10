@@ -27,6 +27,7 @@ from image_correction.gpu_lease import (
     LeasedBackendFactory,
 )
 from image_correction.openai_embeddings import MAX_EMBEDDING_DIMENSIONS, EmbeddingBatchResult
+from image_correction.resources import validate_inprocess_embedding_precision
 
 QWEN3_EMBEDDING_MODEL: Literal["Qwen/Qwen3-Embedding-0.6B"] = "Qwen/Qwen3-Embedding-0.6B"
 QWEN3_EMBEDDING_REVISION: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"] = (
@@ -82,6 +83,7 @@ class ManagedEmbeddingSettings(BaseModel):
     allowed_image_media_types: tuple[str, ...] = ()
     device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
     dtype: Literal["float32", "float16", "bfloat16"]
+    allow_tf32: StrictBool
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"]
     max_length_tokens: StrictInt = Field(ge=1, le=32_768)
     worker_count: StrictInt = Field(ge=1, le=64)
@@ -104,6 +106,7 @@ class ManagedEmbeddingSettings(BaseModel):
     unload_when_idle: StrictBool
 
     def model_post_init(self, __context: object) -> None:
+        validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
         root = self.project_root.resolve()
         if not root.is_dir():
             raise ValueError("project_root must identify an existing directory")
@@ -198,6 +201,7 @@ class ManagedEmbeddingBackendResult:
 
     vectors: tuple[tuple[float, ...], ...]
     token_counts: tuple[int, ...]
+    execution_precision: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +237,7 @@ class ManagedEmbeddingService:
     ) -> None:
         if not isinstance(settings, ManagedEmbeddingSettings):
             raise TypeError("settings must be ManagedEmbeddingSettings")
+        validate_inprocess_embedding_precision(settings.allow_tf32, settings.worker_count)
         if not callable(backend_factory):
             raise TypeError("backend_factory must be callable")
         self._settings = settings

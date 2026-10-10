@@ -15,7 +15,7 @@ import io
 import re
 import struct
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal, Self
@@ -215,6 +215,66 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
         CompositeCode.RESOLUTION_MASK_LOST.value,
     }
 )
+
+
+# SUPPORT-stage refusal codes that route facts alone decide before any editor call (R-025,
+# R-182): the coordinator skips such a route, the operator never authorizes it and the
+# ``_may_advance`` backstop admits the same codes only for a result without editor output.
+PIXEL_EXACT_UNSUPPORTED = "pixel_exact_unsupported"
+# Protocol-bound terminal reason of a chain no configured route can serve.
+CANDIDATE_ROUTE_UNSUPPORTED = "candidate_route_unsupported"
+ROUTE_ELIGIBILITY_REFUSALS = frozenset({PIXEL_EXACT_UNSUPPORTED})
+
+
+def route_ineligibility(
+    *,
+    strategy: PreservationStrategyName,
+    supports_pixel_exact: bool,
+    preservation_mode: str | None,
+    global_edit: bool,
+) -> str | None:
+    """Return the refusal code that makes a route unable to serve a job, else ``None``.
+
+    Allowlist invariant: a route is eligible only if its own strategy and advertised
+    capability can satisfy the job's effective preservation mode and edit scope. Under
+    ``pixel_exact`` that means a certified native backend, or a composite route on a
+    local edit (a composite cannot make a global edit exact). ``None`` for the mode means
+    the fact is unknown, which this function cannot decide (the backstop then applies).
+    """
+
+    if preservation_mode is None or preservation_mode == "semantic":
+        return None
+    if preservation_mode != "pixel_exact":
+        raise ValueError("preservation mode is invalid")
+    if supports_pixel_exact:
+        return None
+    if strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE and not global_edit:
+        return None
+    return PIXEL_EXACT_UNSUPPORTED
+
+
+def first_eligible_route_index(
+    routes: Sequence[tuple[PreservationStrategyName, bool]],
+    *,
+    start: int,
+    preservation_mode: str | None,
+    global_edit: bool,
+) -> int | None:
+    """Index of the first eligible route at or after ``start`` (coordinator and operator)."""
+
+    for index in range(start, len(routes)):
+        strategy, supports_pixel_exact = routes[index]
+        if (
+            route_ineligibility(
+                strategy=strategy,
+                supports_pixel_exact=supports_pixel_exact,
+                preservation_mode=preservation_mode,
+                global_edit=global_edit,
+            )
+            is None
+        ):
+            return index
+    return None
 
 
 class CompositeRefusalError(ValueError):
@@ -1225,6 +1285,7 @@ def verify_composite_outcome(
 
 
 __all__ = [
+    "CANDIDATE_ROUTE_UNSUPPORTED",
     "COMPOSITE_PRECALL_REFUSALS",
     "COMPOSITE_PROVENANCE_SCHEMA",
     "MAX_INNER_FEATHER_PX",

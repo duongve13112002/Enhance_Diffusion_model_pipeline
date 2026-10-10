@@ -1,5 +1,6 @@
 schema_version: "0.5"
 segmentation:
+  allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   gpu_sharing:
@@ -37,6 +38,10 @@ segmentation:
   request_deadline_seconds: 120.0
 profile: external_openai_embeddings_example
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
 retrieval:
@@ -66,3 +71,8 @@ vlm_diagnostic: null
 # C2: added-object placement is not configured here; null routes every object a
 # requirement adds to review (placement_not_configured).
 placement_planning: null
+
+# Explicit correction policy: semantic does not grant global permission.
+policy:
+  preservation_mode: semantic
+  allow_global_edit: false

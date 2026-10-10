@@ -18,6 +18,7 @@ from image_correction.claude_capabilities import (
 )
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.config_factories import verification_settings
 from tests.unit.claude_fixtures import ROOT, client, paths, profile, settings
 
 # Every leaf setting is inventoried. Protocol fixed values have refusal-only
@@ -44,6 +45,9 @@ OVERRIDES: dict[str, tuple[Any, Any]] = {
     "capability_snapshot_sha256": ("b" * 64, "bad"),
     "evidence_directory": ("./runs/claude-test-evidence", "./.tmp/evidence"),
     "ledger.path": ("./runs/other/ledger.sqlite3", "./.tmp/ledger.sqlite3"),
+    "ledger.sqlite_driver": ("stdlib", "unselected"),
+    "ledger.sqlite_minimum_version": ("3.50.7", "3.51"),
+    "ledger.sqlite_accepted_risk": ("CPU test accepts old SQLite", " "),
     "ledger.busy_timeout_ms": (1200, 0),
     "ledger.max_successful_calls": (40, 61),
     "ledger.max_api_errors": (12, 21),
@@ -155,6 +159,14 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
     assert leaves(profile()) == covered
 
 
+@pytest.mark.parametrize("key", ["sqlite_driver", "sqlite_minimum_version", "sqlite_accepted_risk"])
+def test_claude_ledger_missing_driver_policy_refuses(key: str) -> None:
+    raw = profile()
+    del raw["ledger"][key]
+    with pytest.raises(ValidationError, match="declare every setting"):
+        ClaudeSettings.model_validate(raw)
+
+
 @pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"])
 def test_committed_snapshot_model_coverage(tmp_path: Path, model: str) -> None:
     model_info = load_capabilities(paths(tmp_path), settings(model_id=model))
@@ -257,6 +269,13 @@ def test_cloud_role_security_and_exclusive_fallbacks() -> None:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
+    # The enabled verification role is only valid with the matching claude-api selection.
+    raw["verification"] = verification_settings(
+        "trust_all",
+        provider_id="claude-api",
+        model_id=raw["claude"]["model_id"],
+        timeout_seconds=raw["claude"]["request_timeout_seconds"],
+    )
     raw["policy"]["allow_cloud"] = False
     with pytest.raises(ValidationError, match="allow_cloud"):
         RuntimeSettings.model_validate(raw)
@@ -315,7 +334,7 @@ def test_every_committed_runtime_profile_declares_verifier_trust() -> None:
     for path in (ROOT / "configs").rglob("*.yaml"):
         raw = yaml.safe_load(path.read_text())
         if isinstance(raw, dict) and raw.get("schema_version") == "0.5" and "profile" in raw:
-            assert raw["verification"] == {"independence_scope": "trust_all"}, path
+            assert raw["verification"] == verification_settings("trust_all"), path
 
 
 def test_fable_documented_fact_is_bound_but_incomplete_model_refuses(tmp_path: Path) -> None:

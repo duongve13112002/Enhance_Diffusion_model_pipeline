@@ -27,10 +27,25 @@ from image_correction.editor_safetensors import (
     SAFETENSORS_PROVIDER_ID,
     SAFETENSORS_RUNTIME_REVISION,
 )
+from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientConfig as RuntimeQwenClientConfig
 from image_correction.vlm_evidence import EvidenceWriteFailurePolicy, VlmCompletionEvidenceSink
 from image_correction.vlm_runtime import VlmRequestParameters
+
+
+def verification_settings(scope: str = "model", **overrides: object) -> dict[str, object]:
+    """Return an explicit test-owned ``verification`` block: the Qwen self-check."""
+
+    block: dict[str, object] = {
+        "provider_id": "qwen",
+        "model_id": APPROVED_QWEN_MODEL_ID,
+        "protocol": "observation_first_v1",
+        "timeout_seconds": 120.0,
+        "independence_scope": scope,
+    }
+    block.update(overrides)
+    return block
 
 
 def vlm_evidence_sink(
@@ -217,6 +232,7 @@ def managed_segmentation_settings() -> SegmentationSettings:
     """Build the formerly implicit SAM service profile for bounded unit tests."""
 
     return SegmentationSettings(
+        allow_tf32=False,
         worker_startup_timeout_seconds=180.0,
         tls_ca_bundle_file=None,
         gpu_sharing=host_lease_sharing(),
@@ -236,3 +252,38 @@ def managed_segmentation_settings() -> SegmentationSettings:
             server_header_enabled=False,
         ),
     )
+
+
+def generation_pipeline_payload(
+    client: dict[str, object] | None,
+    *,
+    generator_id: str = "qwen-image-2.1",
+    default: int = 2,
+    maximum: int = 4,
+    enabled: bool = False,
+    host_class: str = "local",
+    host_scope: str = "any",
+) -> dict[str, object]:
+    """A raw ``generation_pipeline`` block holding one registered generator."""
+
+    return {
+        "enabled": enabled,
+        "host_class": host_class,
+        "default_generator": generator_id,
+        "n": {"default": default, "max": maximum},
+        "generators": {
+            generator_id: {"kind": "openai_images", "host_scope": host_scope, "client": client}
+        },
+    }
+
+
+def generator_client(
+    raw: dict[str, object], generator_id: str = "qwen-image-2.1"
+) -> dict[str, object]:
+    """The raw client block of one generator in a loaded profile mapping."""
+
+    pipeline = raw["generation_pipeline"]
+    assert isinstance(pipeline, dict)
+    client = pipeline["generators"][generator_id]["client"]
+    assert isinstance(client, dict)
+    return client

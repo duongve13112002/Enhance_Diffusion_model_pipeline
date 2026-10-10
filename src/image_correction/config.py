@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import math
 import re
@@ -10,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, ClassVar, Literal, Self, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -22,6 +23,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    StrictStr,
     StringConstraints,
     ValidationInfo,
     field_validator,
@@ -41,8 +43,16 @@ from .deterministic_composite import (
 from .embedding_families import approved_identity as approved_embedding_identity
 from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
+from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
-from .image_generation import GenerationSettings
+from .generation_registry import LEGACY_GENERATION_MESSAGE
+from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
+from .image_generation import (
+    GEOMETRY_MULTIPLE,
+    FluxGenerationSettings,
+    GenerationSettings,
+    strict_generation_json,
+)
 from .image_generation_client import GenerationClientSettings
 from .knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
@@ -51,18 +61,20 @@ from .knowledge_contracts import (
     MAX_REGION_LINKS,
     MAX_REGIONS_PER_ASSET,
 )
+from .model_artifacts import APPROVED_QWEN_MODEL_ID
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
     OutboundTlsError,
     validate_ca_bundle_location,
     validate_ca_bundle_setting,
 )
-from .paths import ProjectPathError, ProjectPaths
+from .paths import APPROVED_PROJECT_DIRECTORIES, ProjectPathError, ProjectPaths
 from .qwen_prompt_contract import (
     QwenPromptContract,
     require_supported_condition_transport,
     require_supported_qwen_prompt_mapping,
 )
+from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_MAX_IMAGES
 from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
@@ -78,6 +90,7 @@ from .vlm_identity import (
     WEIGHT_FORMAT_BITS,
     expected_server_quantization_arguments,
 )
+from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 from .vlm_runtime import (
     MAX_SEED,
     MAX_TOP_K,
@@ -88,8 +101,12 @@ from .vlm_runtime import (
     runtime_adapter,
     validate_stop_sequences,
 )
+from .vlm_selection import LEGACY_VERIFIER_ROLE_MESSAGE, VlmSelectionSettings
 
 MAX_CONFIG_BYTES = 262_144
+# Safety-bound: cap YAML container nesting, including paths through aliases,
+# before recursive composition/construction; JSON guards do not protect YAML.
+MAX_CONFIG_DEPTH = 64
 # Safety-bound maximum for configured correction execution deadlines. Keep the
 # existing profile ceiling and share it with the API; defaults remain profile-owned.
 MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
@@ -144,6 +161,10 @@ KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
 KNOWLEDGE_AUTO_BUNDLE_SCOPES = frozenset(
     {"auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:read"}
 )
+# Protocol-bound allowlist (GEN-RETRIEVAL): the only automatic-bundle principal ids. The
+# knowledge service stores each bundle under its creator's id and serves it only to that
+# id, so a new consumer needs a new id here, a key of its own and a client that sends it.
+KNOWLEDGE_SERVICE_PRINCIPAL_IDS = ("correction_retrieval", "generation_retrieval")
 # Protocol-bound (R3-A2): raster formats the blob route can structurally decode-check.
 KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 # Protocol-bound (R3-A2): the bundle contract caps one normalized keyword at this many
@@ -174,7 +195,7 @@ SDXL_INPAINT_MODEL_SNAPSHOT_PATH = (
     "./models/editors/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e"
 )
 SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256 = (
-    "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
+    "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
 )
 # Safety-bound parser limit on an SDXL negative prompt before tokenization (R3-A1).
 # Both pinned CLIP tokenizers accept 77 tokens; the worker counts the real tokens
@@ -257,6 +278,10 @@ QWEN21_ROPE_POSITION_LIMIT = 8_192
 # Artifact-bound: the Qwen-Image-2.1 model card documents up to ten input images,
 # which include the SOURCE image, so at most nine ordered references.
 QWEN21_MAX_REFERENCE_IMAGES = 9
+# ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and the wire bounds of the reference
+# list are defined in ``reference_generation`` and imported above (``config`` imports that
+# module's clients, so the constants cannot live here without a cycle). The FLUX.2 Klein
+# reference limit has no source constant: it is the listener setting (decision 229).
 # Artifact-bound WeeLLM Git commit: upstream main HEAD committed 2026-10-01, selected by
 # R3 user decision 158 (N031 decision-158 addendum); it replaces the R2 pin de0fa799329d.
 WEELLM_REVISION = "f9330d1edf9c93424ba156b278245f153abd6cf7"
@@ -299,6 +324,103 @@ SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS = 600.0
 # Bound for one editor startup plus inference budget; the external editor client and
 # the process adapters accept at most 3600 seconds (protocol-bound).
 EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
+
+
+class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
+    """Reject duplicates before schema validation, including mappings used by aliases."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        container = isinstance(self.peek_event(), (yaml.MappingStartEvent, yaml.SequenceStartEvent))
+        depth = getattr(self, "_config_depth", 0) + int(container)
+        if depth > MAX_CONFIG_DEPTH:
+            raise yaml.constructor.ConstructorError(
+                None, None, "configuration depth exceeded", None
+            )
+        self._config_depth = depth
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._config_depth = depth - int(container)
+
+    def get_single_node(self) -> Any:
+        root = super().get_single_node()
+        if root is None:
+            return root
+        # Aliases can form a deeper graph than their physical nesting (or a cycle).
+        # Memoized postorder visits each node once, before any constructor runs.
+        depths: dict[int, int] = {}
+        active: set[int] = set()
+        stack = [(root, False)]
+        while stack:
+            node, leaving = stack.pop()
+            identity = id(node)
+            if identity in depths:
+                continue
+            children = (
+                [child for pair in node.value for child in pair]
+                if node.id == "mapping"
+                else node.value
+                if node.id == "sequence"
+                else []
+            )
+            if leaving:
+                depth = int(node.id in {"mapping", "sequence"}) + max(
+                    (depths[id(child)] for child in children), default=0
+                )
+                if depth > MAX_CONFIG_DEPTH:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "configuration depth exceeded", node.start_mark
+                    )
+                depths[identity] = depth
+                active.remove(identity)
+            else:
+                if identity in active:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "recursive configuration alias", node.start_mark
+                    )
+                active.add(identity)
+                stack.append((node, True))
+                stack.extend((child, False) for child in children)
+        return root
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+        # Inspect physical keys before merge flattening, then inspect expanded keys too.
+        keys = [
+            self.construct_object(key, deep=deep)
+            for key, _ in node.value
+            if key.tag != "tag:yaml.org,2002:merge"
+        ]
+        try:
+            unique = set(keys)
+        except TypeError as error:
+            raise yaml.constructor.ConstructorError(
+                None, None, "unhashable configuration key", node.start_mark
+            ) from error
+        if len(keys) != len(unique):
+            raise yaml.constructor.ConstructorError(
+                None, None, "duplicate configuration key", node.start_mark
+            )
+        self.flatten_mapping(node)
+        # Preserve established YAML merge overrides for unrelated settings. Precision
+        # selections must have one source even when inherited through a merge.
+        precision_keys = {
+            "dtype",
+            "allow_tf32",
+            "weights_variant",
+            "artifact_manifest_path",
+            "artifact_manifest_sha256",
+        }
+        keys = [
+            self.construct_object(key, deep=deep)
+            for key, _ in node.value
+            if key.tag == "tag:yaml.org,2002:str" and key.value in precision_keys
+        ]
+        if len(keys) != len(set(keys)):
+            raise yaml.constructor.ConstructorError(
+                None, None, "duplicate or conflicting configuration key", node.start_mark
+            )
+        result: dict[Any, Any] = super().construct_mapping(node, deep=deep)
+        return result
 
 
 class ConfigurationError(ValueError):
@@ -795,9 +917,8 @@ class VisionSettings(FrozenConfigModel):
     service_api_key_file: str | None = None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
     tls_ca_bundle_file: str | None
-    model_alias: str = "qwen35-2b"
-    # Candidate verification protocol: app-assembled observations or the V06 payload.
-    verification_protocol: Literal["observation_first_v1", "full_payload_v06"]
+    # Artifact-bound default: the approved Qwen VLM's wire alias is its application id.
+    model_alias: str = APPROVED_QWEN_MODEL_ID
     # Weight identity per runtime (R2 WP12-A2 decisions 31-33; ``vlm_identity.py``):
     # llama.cpp serves the 2-bit GGUF; vLLM and SGLang serve the pinned BF16 safetensors
     # identity, optionally with online FP8 (``weight_quantization``) on that server.
@@ -881,6 +1002,10 @@ class VisionSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
+        if "verification_protocol" in value:
+            raise ValueError(
+                "vision.verification_protocol moved to verification.protocol; remove it"
+            )
         if set(cls.model_fields).difference(value, _OPTIONAL_VISION_KEYS):
             raise ValueError("vision profile must declare every setting explicitly")
         return value
@@ -962,7 +1087,9 @@ class VisionSettings(FrozenConfigModel):
         """Return the effective request settings for one stage (overrides over base)."""
 
         override: VisionStageOverrides | None = (
-            None if stage == "base" else getattr(self.stage_overrides, stage)
+            None
+            if stage == "base"
+            else getattr(self.stage_overrides, "planner" if stage == "prompt_enhancer" else stage)
         )
 
         def pick[T](name: str, base: T) -> T:
@@ -1283,6 +1410,7 @@ class SegmentationSettings(FrozenConfigModel):
     offline_only_startup: Literal[True] = True
     device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = "bfloat16"
+    allow_tf32: StrictBool
     attention_backend: Literal["sdpa", "eager"] | None = "sdpa"
     instance_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
     mask_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
@@ -1495,6 +1623,8 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("external segmentation cannot claim local artifacts")
             if any(value is not None for value in local_execution):
                 raise ValueError("external segmentation cannot claim local execution settings")
+            if self.allow_tf32:
+                raise ValueError("external segmentation cannot select local allow_tf32")
             if self.service is not None:
                 raise ValueError("external segmentation cannot claim a managed service runner")
             if self.gpu_sharing is not None:
@@ -1700,6 +1830,37 @@ class ManagedImagesEditSettings(FrozenConfigModel):
         return self
 
 
+class ReferenceGenerationListenerSettings(FrozenConfigModel):
+    """The ``reference_generation`` capability of one managed Images Edit listener.
+
+    A request that declares ``canvas=none`` on ``POST /v1/images/edits`` is generation
+    conditioned on 1..``max_reference_images`` ordered references and no source (R3
+    GEN-WIRE, N078 section 2). ``enabled`` is the only switch; the committed profiles
+    keep it ``false``. ``max_reference_images`` is the listener's reference limit for
+    every backend (decision 229, R-235): the committed FLUX.2 Klein profiles keep four,
+    which is what the BFL Klein guide documents; a larger value is the operator's choice
+    and is advertised and reported as configured. ``max_total_pixels`` bounds the summed
+    pixels of the whole ordered list (the 8 GB budget; Klein area-caps each image at
+    1024 x 1024 and Qwen resizes each to ``condition_resolution``). Per-image pixel and
+    byte bounds reuse the listener's ``max_image_pixels`` and ``max_image_bytes``, the
+    body bound reuses ``max_request_body_bytes`` and the output bounds reuse
+    ``images_generations``. Enabling also needs ``worker_max_frame_bytes`` large enough
+    for Base64 reference bytes (checked by ``LocalEditorSettings``), so a profile must
+    raise it first.
+    """
+
+    enabled: StrictBool
+    max_reference_images: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
+    max_total_pixels: StrictInt = Field(ge=1, le=REFERENCE_TOTAL_PIXELS_LIMIT)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("reference generation settings must declare every setting")
+        return value
+
+
 # Keys added by WP12-A2 whose omission keeps the pre-A2 behavior (no served Images Edit
 # endpoint), so the ignored local evaluation profiles keep loading. Tracked profiles
 # declare them (``tests/unit/test_wp12_a2_profiles.py``). ``concurrency_mode`` (R2
@@ -1709,6 +1870,7 @@ _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
         "safetensors_package",
         "images_edit",
         "images_generations",
+        "reference_generation",
         "concurrency_mode",
         "flux_prompt_contract",
         "flux_prompt_projections",
@@ -1765,8 +1927,11 @@ class SafetensorsEditorPackageSettings(FrozenConfigModel):
 
 class LocalEditorSettings(FrozenConfigModel):
     def edit_evidence_projection(self) -> dict[str, Any]:
-        """Bind every shared/Edit setting, excluding the independent generation policy."""
-        return self.model_dump(mode="json", exclude={"images_generations"})
+        """Bind shared/native Edit settings, excluding independent operation policies."""
+        return self.model_dump(
+            mode="json",
+            exclude={"images_generations", "flux_global_edit", "reference_generation"},
+        )
 
     # Omission retains the existing GGUF route. New layouts have no implicit choices.
     safetensors_package: SafetensorsEditorPackageSettings | None = None
@@ -1795,21 +1960,15 @@ class LocalEditorSettings(FrozenConfigModel):
         ]
         | None
     ) = None
-    model_family: Literal["flux2", "qwen_image"] | None = None
-    model_variant: Literal["flux2_klein_4b_distilled", "qwen_image_2_1"] | None = None
-    model_task: Literal["native_mask_edit", "reference_edit"] | None = None
+    # Selection identities are separate from the verified package support check below.
+    model_family: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    model_variant: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    model_task: StrictStr | None = Field(default=None, min_length=1, max_length=128)
     model_package_layout: (
         Literal["architecture_components", "complete_diffusers_snapshot"] | None
     ) = None
-    model_primary_format: Literal["gguf", "safetensors"] | None = None
-    model_quantization_profile: (
-        Literal[
-            "transformer-q4-k-m-text-encoder-q5-k-m",
-            "transformer-q4-k-m-text-encoder-int8-convrot-vae-f32",
-            "bfloat16",
-        ]
-        | None
-    ) = None
+    model_primary_format: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    model_quantization_profile: StrictStr | None = Field(default=None, min_length=1, max_length=128)
     model_source_key_convention: (
         Literal["bfl_flux2", "diffusers_qwen21_comfy_qwen3vl", "diffusers", "comfyui"] | None
     ) = None
@@ -1841,6 +2000,9 @@ class LocalEditorSettings(FrozenConfigModel):
     mask_white_means_edit: Literal[True] = True
     device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = None
+    allow_tf32: StrictBool = False
+    weights_variant: Literal["fp16", "none"] | None = None
+    artifact_manifest_sha256: str | None = None
     source_min_side: StrictInt | None = Field(default=64, ge=8, le=8_192)
     source_max_side: StrictInt | None = Field(default=1_536, ge=8, le=EDITOR_SOURCE_MAX_SIDE_LIMIT)
     source_max_pixels: StrictInt | None = Field(
@@ -1913,10 +2075,20 @@ class LocalEditorSettings(FrozenConfigModel):
     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
     service: ManagedServiceApiSettings | None = None
     # R2 WP12-A2: the served ``POST /v1/images/edits`` endpoint; null serves none.
-    images_generations: GenerationSettings | None = Field(
+    images_generations: GenerationSettings | FluxGenerationSettings | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    # Explicit on FLUX listeners; absent on older unrelated backend profiles.
+    flux_global_edit: FluxGlobalEditSettings | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
     images_edit: ManagedImagesEditSettings | None = None
+    # R3 GEN-WIRE: reference-conditioned generation without a canvas on the Images Edit
+    # endpoint. Optional key (``_LOCAL_EDITOR_OPTIONAL_KEYS``); absent means unavailable.
+    # Outside ``edit_evidence_projection`` so edit evidence bytes do not change.
+    reference_generation: ReferenceGenerationListenerSettings | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     # R2 WP12-B2b decision 56: ``capacity_one`` serves one request at a time with no
     # micro-batching and no concurrency evidence; a concurrent request is refused with
     # 429 ``overloaded``. Optional key (``_LOCAL_EDITOR_OPTIONAL_KEYS``).
@@ -1928,6 +2100,13 @@ class LocalEditorSettings(FrozenConfigModel):
         if not isinstance(value, Mapping):
             return value
         missing = set(cls.model_fields).difference(value) - _LOCAL_EDITOR_OPTIONAL_KEYS
+        if (
+            value.get("backend") != "flux2_klein_native_mask"
+            or value.get("deployment_mode") != "managed_local"
+        ):
+            missing.discard("flux_global_edit")
+        elif "images_generations" not in value:
+            raise ValueError("FLUX listener must declare images_generations explicitly")
         if missing:
             raise ValueError("local editor profile must declare every setting explicitly")
         return value
@@ -2002,26 +2181,102 @@ class LocalEditorSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_generation_listener(self) -> LocalEditorSettings:
         gen = self.images_generations
+        global_edit = self.flux_global_edit
+        managed_flux = (
+            self.backend == "flux2_klein_native_mask" and self.deployment_mode == "managed_local"
+        )
+        if managed_flux and (not isinstance(gen, FluxGenerationSettings) or global_edit is None):
+            raise ValueError(
+                "managed FLUX requires explicit FLUX generation and global edit objects"
+            )
+        if not managed_flux and (
+            global_edit is not None or isinstance(gen, FluxGenerationSettings)
+        ):
+            raise ValueError("global Klein route requires a managed FLUX listener")
+        if (
+            global_edit is not None
+            and global_edit.mode != "disabled"
+            and (self.deployment_mode != "managed_local" or self.images_edit is None)
+        ):
+            raise ValueError("global edit requires the managed Images Edit listener")
         if gen is not None and gen.mode != "disabled":
-            if self.safetensors_package is not None:
+            if self.safetensors_package is not None and self.backend != "flux2_klein_native_mask":
                 raise ValueError(
                     "generation package format is unsupported for this managed runtime"
                 )
             if (
                 self.deployment_mode != "managed_local"
-                or self.backend != "qwen_image_2_1"
+                or self.backend not in WEELLM_EDITOR_BACKENDS
                 or self.images_edit is None
             ):
-                raise ValueError("generation requires one managed Qwen image listener with Edit")
+                raise ValueError("generation requires one managed image listener with Edit")
             if gen.encoding is None:
                 raise ValueError("managed generation requires explicit encoder settings")
             if gen.precision != self.dtype or gen.max_n > (self.max_batch_size or 0):
                 raise ValueError("generation precision or batch envelope differs from shared model")
             assert self.source_max_side is not None and self.source_max_pixels is not None
-            if gen.max_side > self.source_max_side or gen.max_pixels > self.source_max_pixels:
+            if (
+                gen.max_side > self.source_max_side
+                or gen.max_pixels > self.source_max_pixels
+                or gen.min_side < (self.source_min_side or 0)
+                or gen.max_prompt_characters > self.max_prompt_characters
+            ):
                 raise ValueError("generation geometry exceeds shared worker envelope")
-            if self.qwen_image is None or gen.max_prompt_tokens > self.qwen_image.max_prompt_tokens:
-                raise ValueError("generation tokens exceed shared tokenizer envelope")
+            if self.backend == "qwen_image_2_1":
+                if (
+                    self.qwen_image is None
+                    or gen.max_prompt_tokens > self.qwen_image.max_prompt_tokens
+                    or gen.geometry_divisor() != GEOMETRY_MULTIPLE
+                    or gen.guidance_policy() != "true_cfg"
+                ):
+                    raise ValueError("generation tokens or policy differ from Qwen runtime")
+            elif (
+                self.flux_prompt_contract is None
+                or gen.max_prompt_tokens > self.flux_prompt_contract.max_tokens
+                or gen.geometry_divisor() != self.source_size_multiple
+                or gen.guidance_policy() != "distilled"
+                or gen.min_cfg != 1.0
+                or gen.max_cfg != 1.0
+                or gen.negative_prompt is not None
+            ):
+                raise ValueError("generation policy differs from distilled Klein runtime")
+        return self
+
+    @model_validator(mode="after")
+    def validate_reference_generation_listener(self) -> LocalEditorSettings:
+        """Refuse an enabled reference-generation listener the runtime cannot honour."""
+
+        block = self.reference_generation
+        if block is None or not block.enabled:
+            return self
+        gen = self.images_generations
+        edit = self.images_edit
+        if (
+            self.deployment_mode != "managed_local"
+            or self.backend not in WEELLM_EDITOR_BACKENDS
+            or edit is None
+        ):
+            raise ValueError("reference generation requires a managed FLUX or Qwen Edit listener")
+        if "seed" not in edit.extension_fields:
+            raise ValueError("reference generation requires the seed extension field")
+        if gen is None or gen.mode == "disabled":
+            # The generation policy owns steps, guidance, output formats and size bounds.
+            raise ValueError("reference generation requires an enabled generation policy")
+        if self.concurrency_mode != "micro_batch":
+            raise ValueError("reference generation requires the micro-batch listener")
+        if self.backend == "qwen_image_2_1" and (
+            self.qwen_image is None or self.qwen_image.condition_size_policy != "runtime_default"
+        ):
+            raise ValueError("reference generation requires the runtime_default size policy")
+        if self.max_batch_size is None or self.worker_max_frame_bytes is None:
+            raise ValueError("reference generation requires batch and frame bounds")
+        from image_correction.editor_worker_protocol import minimum_reference_request_frame_bytes
+
+        if self.worker_max_frame_bytes < minimum_reference_request_frame_bytes(
+            max_request_body_bytes=self.max_request_body_bytes,
+            max_batch_size=self.max_batch_size,
+        ):
+            raise ValueError("editor worker frame cannot contain a reference generation request")
         return self
 
     def _validate_qwen_image_binding(
@@ -2379,14 +2634,17 @@ class LocalEditorSettings(FrozenConfigModel):
                 self.guidance_scale is None or self.strength is None
             ):
                 raise ValueError("managed local editor requires guidance and strength settings")
+            if self.backend != "sdxl_inpainting" and (
+                self.weights_variant is not None or self.artifact_manifest_sha256 is not None
+            ):
+                raise ValueError("SDXL variant and manifest digest belong only to SDXL")
             if self.backend == "sdxl_inpainting":
                 if (
-                    local_artifacts[:3]
-                    != (
-                        SDXL_INPAINT_REPOSITORY,
-                        SDXL_INPAINT_REVISION,
-                        SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
-                    )
+                    local_artifacts[:2] != (SDXL_INPAINT_REPOSITORY, SDXL_INPAINT_REVISION)
+                    or self.artifact_manifest_path is None
+                    or self.weights_variant is None
+                    or self.artifact_manifest_sha256 is None
+                    or not re.fullmatch(r"[0-9a-f]{64}", self.artifact_manifest_sha256)
                     or self.model_snapshot_path is None
                     or any(value is not None for value in flux_artifacts)
                     or any(value is not None for value in package_identity)
@@ -2436,7 +2694,10 @@ class LocalEditorSettings(FrozenConfigModel):
                 or self.text_encoder_gguf_path is None
                 or self.weellm_revision != WEELLM_REVISION
             ):
-                raise ValueError("FLUX editor requires the approved GGUF artifact bundle")
+                raise ValueError(
+                    "FLUX editor requires the approved GGUF artifact bundle; "
+                    "selected package or variant is unsupported by the managed loader"
+                )
             if self.backend in WEELLM_EDITOR_BACKENDS:
                 if any(value is None for value in flux_execution):
                     raise ValueError("WeeLLM editor requires WeeLLM execution settings")
@@ -2455,10 +2716,7 @@ class LocalEditorSettings(FrozenConfigModel):
                 ):
                     raise ValueError("FLUX editor paths must identify the pinned GGUF filenames")
             assert self.source_max_pixels is not None
-            if (
-                self.backend in {"flux2_klein_native_mask", "qwen_image_2_1"}
-                and self.enable_model_cpu_offload
-            ):
+            if self.backend in WEELLM_EDITOR_BACKENDS and self.enable_model_cpu_offload:
                 # R2 WP12-A2 decision 34 (PM decision pending user review): the pinned
                 # WeeLLM 0.1.0 builds every FLUX.2 and Qwen-Image component as a streamer
                 # with meta-parameter placeholders and already streams weights from RAM
@@ -2471,28 +2729,29 @@ class LocalEditorSettings(FrozenConfigModel):
                     "on WeeLLM-streamed components; bound memory with weellm_vram_budget_gb "
                     "and weellm_ram_budget_gb"
                 )
+            flux_regular_float32 = self.dtype == "float32" and (
+                (self.images_generations is not None and self.images_generations.mode != "disabled")
+                or (self.flux_global_edit is not None and self.flux_global_edit.mode != "disabled")
+            )
             if self.backend == "flux2_klein_native_mask" and (
-                self.device != "cuda"
-                or self.dtype != "bfloat16"
-                or self.gpu_count == 0
+                (self.device != "cuda" and not (self.device == "cpu" and flux_regular_float32))
+                or self.dtype not in {"bfloat16", "float32"}
+                or (self.device == "cuda" and self.gpu_count == 0)
                 or self.source_size_multiple != 16
             ):
-                raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
+                raise ValueError(
+                    "FLUX compute dtype requires CUDA and bfloat16 or float32; "
+                    "float16 is not source-qualified; geometry/offload must match its profile"
+                )
             if self.backend == "qwen_image_2_1" and (
                 self.device != "cuda"
-                or (
-                    self.dtype != "bfloat16"
-                    and not (
-                        self.images_generations is not None
-                        and self.images_generations.mode != "disabled"
-                        and self.dtype == "float32"
-                    )
-                )
+                or self.dtype not in {"bfloat16", "float32"}
                 or self.gpu_count == 0
                 or self.source_size_multiple != 32
             ):
                 raise ValueError(
-                    "Qwen-Image-2.1 editor dtype, geometry, or offload policy is unsupported"
+                    "Qwen-Image-2.1 compute dtype requires CUDA and bfloat16 or float32; "
+                    "float16 is not source-qualified; geometry/offload must match its profile"
                 )
             if any(value is None for value in local_execution):
                 raise ValueError("managed local editor requires local execution settings")
@@ -2586,6 +2845,12 @@ class LocalEditorSettings(FrozenConfigModel):
                 )
             ):
                 raise ValueError("external editor cannot claim local artifacts or execution")
+            if (
+                self.allow_tf32
+                or self.weights_variant is not None
+                or self.artifact_manifest_sha256 is not None
+            ):
+                raise ValueError("external editor cannot select local precision policy")
         for revision in (
             self.artifact_revision,
             self.transformer_artifact_revision,
@@ -3545,7 +3810,7 @@ class RequirementPlannerSettings(SqliteSettings):
     """Qwen-first requirement planning admission and fallback policy."""
 
     enabled: Literal[True] = True
-    qwen_provider: Literal["configured_vision"] = "configured_vision"
+    provider: str = Field(min_length=1, max_length=256)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=64)
     max_queue_depth: StrictInt = Field(default=16, ge=0, le=1_024)
     request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
@@ -3567,6 +3832,10 @@ class RequirementPlannerSettings(SqliteSettings):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "qwen_provider" in value:
+            raise ValueError(
+                "legacy qwen_provider is refused; migrate to provider and vlm.roles.planner"
+            )
         if not isinstance(value, Mapping):
             return value
         missing = set(cls.model_fields).difference(value)
@@ -3649,11 +3918,13 @@ class VlmDiagnosticSettings(SqliteSettings):
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     evidence_directory: str = Field(min_length=1, max_length=512)
-    stage_providers: VlmDiagnosticStageProviders
+    stage_routes: VlmDiagnosticStageProviders
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "stage_providers" in value:
+            raise ValueError("legacy stage_providers is refused; migrate to stage_routes")
         if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("VLM diagnostic profile must declare every setting explicitly")
         return value
@@ -3680,7 +3951,7 @@ class VlmDiagnosticSettings(SqliteSettings):
 
     @model_validator(mode="after")
     def stage_routing_matches_switch(self) -> VlmDiagnosticSettings:
-        routed = self.stage_providers.gemini_stages()
+        routed = self.stage_routes.gemini_stages()
         if self.enabled and not routed:
             raise ValueError("an enabled VLM diagnostic must route at least one stage to Gemini")
         if not self.enabled and routed:
@@ -3760,6 +4031,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     allow_download: StrictBool | None
     device_ids: tuple[str, ...] | None
     dtype: Literal["float32", "float16", "bfloat16"] | None
+    allow_tf32: StrictBool = False
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
     max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
     worker_count: StrictInt | None = Field(default=None, ge=1, le=64)
@@ -3821,6 +4093,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_provider(self) -> KnowledgeEmbeddingSettings:
+        if self.provider != "managed_local" and self.allow_tf32:
+            raise ValueError("only managed embedding selects local allow_tf32")
         managed = (
             self.revision,
             self.snapshot_path,
@@ -3879,6 +4153,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
                 raise ValueError("managed embedding must be offline and unload when idle")
             assert self.device_ids is not None
             assert self.worker_count is not None
+            from .resources import validate_inprocess_embedding_precision
+
+            validate_inprocess_embedding_precision(self.allow_tf32, self.worker_count)
             if len(self.device_ids) != len(set(self.device_ids)):
                 raise ValueError("managed embedding device IDs must be unique")
             if self.worker_count != len(self.device_ids):
@@ -4060,6 +4337,100 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
         return self
 
 
+class DinoApiSettings(FrozenConfigModel):
+    """Standalone DINO listener; shared TLS and receiver-key policy."""
+
+    bind_host: str = Field(min_length=1, max_length=253)
+    port: StrictInt = Field(ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings
+    max_request_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    server_workers: Literal[1]
+    server_backlog: StrictInt = Field(ge=16, le=65_535)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
+    access_log_enabled: StrictBool
+    proxy_headers_enabled: StrictBool
+    server_header_enabled: StrictBool
+
+    @field_validator("server_workers", mode="before")
+    @classmethod
+    def strict_worker_process(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError("DINO requires exactly one integer server process")
+        return value
+
+    @model_validator(mode="after")
+    def validate_boundary(self) -> DinoApiSettings:
+        validate_service_listener(
+            label="DINO API",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
+        if not math.isfinite(self.cleanup_timeout_seconds):
+            raise ValueError("DINO cleanup timeout must be finite")
+        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
+            raise ValueError("DINO shutdown must cover cleanup")
+        return self
+
+
+class DinoSettings(FrozenConfigModel):
+    """Structural DINO profile DTO; semantic validation belongs to its owned loader."""
+
+    family: Literal["dinov2", "dinov3"]
+    model_variant: Literal[
+        "small", "base", "large", "giant", "vits16", "vits16plus", "vitb16", "vitl16"
+    ]
+    model: str
+    revision: str
+    dimensions: StrictInt = Field(ge=1, le=1536)
+    modalities: tuple[Literal["image"], ...]
+    snapshot_path: str = Field(min_length=1, max_length=512)
+    manifest_sha256: str
+    dtype: Literal["float32", "bfloat16", "float16"]
+    fp16_proven_safe: StrictBool
+    fp16_evidence_path: str | None
+    fp16_evidence_sha256: str | None
+    allow_tf32: StrictBool
+    attention_implementation: Literal["eager", "sdpa", "flash_attention_2", "flex_attention"]
+    pooling_mode: Literal["cls", "mean"]
+    norm_epsilon: StrictFloat = Field(gt=0.0, le=0.01)
+    output_format: Literal["pooled", "patch_tokens"]
+    preprocessing_mode: Literal["processor", "native"]
+    rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
+    rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
+    device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    worker_count: StrictInt = Field(ge=1, le=64)
+    cpu_threads: StrictInt = Field(ge=1, le=128)
+    max_batch_size: StrictInt = Field(ge=1, le=64)
+    batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
+    max_queue_depth: StrictInt = Field(ge=2, le=4096)
+    max_images_per_request: StrictInt = Field(ge=1, le=64)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3600.0)
+    idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=0.0)
+    unload_when_idle: StrictBool
+    max_ram_bytes: StrictInt = Field(ge=1)
+    max_staging_bytes_per_worker: StrictInt = Field(ge=1)
+    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
+    max_patch_tokens: StrictInt = Field(ge=1, le=65_536)
+    max_image_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
+    cache_path: str = Field(min_length=1, max_length=512)
+    temp_path: str = Field(min_length=1, max_length=512)
+    gpu_sharing: GpuSharingSettings | None
+    api: DinoApiSettings
+
+
 class KnowledgeCurationLimits(FrozenConfigModel):
     max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
@@ -4237,7 +4608,9 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
     max_keywords: StrictInt = Field(ge=1, le=256)
     max_age_seconds: StrictInt = Field(ge=1, le=31_536_000)
     min_rights_validity_seconds: StrictInt = Field(ge=0, le=31_536_000)
-    service_principal: KnowledgeServicePrincipalSettings
+    # One scoped identity per consumer (GEN-RETRIEVAL): a bundle is owned by the
+    # principal that created it and is served to that principal only.
+    principals: dict[str, KnowledgeServicePrincipalSettings]
     blobs: KnowledgeAutoBundleBlobSettings
 
     @model_validator(mode="before")
@@ -4245,18 +4618,43 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
+        if "service_principal" in value:
+            raise ValueError(
+                "knowledge.auto_bundle.service_principal was replaced by "
+                "knowledge.auto_bundle.principals.correction_retrieval"
+            )
         if set(cls.model_fields) - set(value):
             raise ValueError("knowledge auto-bundle profile must declare every setting explicitly")
+        return value
+
+    @field_validator("principals")
+    @classmethod
+    def validate_principal_ids(
+        cls, value: dict[str, KnowledgeServicePrincipalSettings]
+    ) -> dict[str, KnowledgeServicePrincipalSettings]:
+        # Fail-closed allowlist: only a known id may hold a key, and correction always exists.
+        if set(value).difference(KNOWLEDGE_SERVICE_PRINCIPAL_IDS):
+            raise ValueError("knowledge auto-bundle principal id is not a protocol principal")
+        if KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0] not in value:
+            raise ValueError("knowledge auto-bundle principals must declare correction_retrieval")
         return value
 
     @model_validator(mode="after")
     def validate_switch(self) -> KnowledgeAutoBundleSettings:
         if not math.isfinite(self.min_dense_cosine):
             raise ValueError("knowledge auto-bundle min_dense_cosine must be finite")
-        if self.enabled and self.service_principal.api_key_file is None:
+        keys = [item.api_key_file for item in self.principals.values()]
+        if self.enabled and any(key is None for key in keys):
             raise ValueError("an enabled knowledge auto-bundle route requires a service key file")
-        if not self.enabled and self.service_principal.api_key_file is not None:
+        if not self.enabled and any(key is not None for key in keys):
             raise ValueError("a disabled knowledge auto-bundle route cannot claim a service key")
+        normalized = [
+            PurePosixPath(str(key).replace("\\", "/").removeprefix("./")).as_posix().casefold()
+            for key in keys
+            if key is not None
+        ]
+        if len(normalized) != len(set(normalized)):
+            raise ValueError("knowledge auto-bundle principals cannot share one key file")
         return self
 
 
@@ -4470,10 +4868,19 @@ class PolicySettings(FrozenConfigModel):
     allow_layout_change: StrictBool = False
     allow_global_edit: StrictBool = False
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
-    preservation_mode: Literal["pixel_exact", "semantic"] = "pixel_exact"
+    preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
     require_same_size: StrictBool = True
     reference_asset_paste: Literal[False] = False
     generated_region_reinsert: Literal[False] = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_preservation_permissions(cls, value: object) -> object:
+        if isinstance(value, dict):
+            for key in ("preservation_mode", "allow_global_edit"):
+                if key not in value:
+                    raise ValueError(f"policy.{key} is required explicitly")
+        return value
 
     @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
     @classmethod
@@ -4649,6 +5056,32 @@ class CorrectionReviewSettings(FrozenConfigModel):
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
     # selection to the chosen editor. Shipped correction profiles declare it.
     placement_editor_seed: StrictInt | None = Field(default=None, ge=0, le=MAX_SEED)
+    # R3-AUTO-MODE: both keys exist only in automatic mode and must then be explicit.
+    # ``refuse`` keeps the runtime from attesting protected-evidence completeness for a
+    # plan (PM rule 2); ``deployment_attests_no_masks`` is the deployment owner's own
+    # declaration that no protected masks exist, equal to what a reviewer attests today.
+    automatic_protected_evidence: Literal["refuse", "deployment_attests_no_masks"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # ``structure_verified`` lets a global edit auto-pass only when the structural check
+    # passes with a trusted verifier; ``completed_unverified_only`` never auto-passes it
+    # (PM rule 5: no calibrated structural metric set is qualified yet).
+    automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
+
+    @model_validator(mode="after")
+    def validate_automatic_keys(self) -> CorrectionReviewSettings:
+        automatic_keys = (self.automatic_protected_evidence, self.automatic_global_pass)
+        if self.mode == "automatic":
+            if any(value is None for value in automatic_keys):
+                raise ValueError(
+                    "automatic review requires automatic_protected_evidence and "
+                    "automatic_global_pass"
+                )
+        elif any(value is not None for value in automatic_keys):
+            raise ValueError("automatic_* review settings require review mode automatic")
+        return self
 
 
 class CorrectionCandidatePolicySettings(FrozenConfigModel):
@@ -4678,6 +5111,7 @@ MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
 class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
     max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
     max_image_pixels: StrictInt = Field(ge=1, le=MAX_TECHNICAL_IMAGE_PIXELS)
+    outside_support_mode: Literal["off", "report", "gate"]
     max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     max_protected_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
@@ -4686,6 +5120,11 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
+        if self.outside_support_mode == "gate":
+            raise ValueError(
+                "outside_support_mode: gate requires calibration; "
+                "no calibrated profile is available"
+            )
         if not math.isfinite(
             self.max_outside_support_change_ratio + self.max_protected_change_ratio
         ):
@@ -4878,6 +5317,9 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
     ``total_deadline_seconds`` bounds the whole retrieval including blob downloads.
     """
 
+    # Names the consumer in error messages; the generation client subclasses this model.
+    _label: ClassVar[str] = "correction knowledge client"
+
     base_url: str = Field(min_length=1, max_length=2_048)
     allow_remote_endpoint: StrictBool
     api_key_file: str = Field(min_length=1, max_length=4_096)
@@ -4901,34 +5343,33 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
         if not isinstance(value, Mapping):
             return value
         if set(cls.model_fields) - set(value):
-            raise ValueError("correction knowledge client must declare every setting explicitly")
+            raise ValueError(f"{cls._label} must declare every setting explicitly")
         return value
 
     @field_validator("api_key_file")
     @classmethod
     def require_secret_child(cls, value: str) -> str:
-        _require_direct_secret_child(value, "correction knowledge client API key file")
+        _require_direct_secret_child(value, f"{cls._label} API key file")
         return value
 
     @field_validator("allowed_media_types")
     @classmethod
     def validate_media_types(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) != len(set(value)):
-            raise ValueError("correction knowledge client media types must be unique")
+            raise ValueError(f"{cls._label} media types must be unique")
         if set(value).difference(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES):
-            raise ValueError("correction knowledge client media type has no raster check")
+            raise ValueError(f"{cls._label} media type has no raster check")
         return value
 
     @model_validator(mode="after")
-    def validate_client(self) -> CorrectionReferenceKnowledgeSettings:
+    def validate_client(self) -> Self:
+        label = self._label
         normalized = validate_knowledge_client_url(
             self.base_url, allow_remote_endpoint=self.allow_remote_endpoint
         )
         if normalized != self.base_url:
-            raise ValueError("correction knowledge client base_url must be in canonical form")
-        validate_ca_bundle_setting(
-            self.tls_ca_bundle_file, base_url=self.base_url, label="correction knowledge client"
-        )
+            raise ValueError(f"{label} base_url must be in canonical form")
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label=label)
         values = (
             self.connect_timeout_seconds,
             self.read_timeout_seconds,
@@ -4936,12 +5377,22 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
             self.retry_backoff_seconds,
         )
         if any(not math.isfinite(value) for value in values):
-            raise ValueError("correction knowledge client timeouts must be finite")
+            raise ValueError(f"{label} timeouts must be finite")
         if self.total_deadline_seconds <= self.retry_backoff_seconds * (self.max_attempts - 1):
-            raise ValueError("correction knowledge client deadline cannot cover its retries")
+            raise ValueError(f"{label} deadline cannot cover its retries")
         if self.max_total_blob_bytes < self.max_blob_bytes:
-            raise ValueError("correction knowledge client total blob budget is below one blob")
+            raise ValueError(f"{label} total blob budget is below one blob")
         return self
+
+
+class CorrectionReferenceMultipassSettings(FrozenConfigModel):
+    """Required object-pass policy, with no operational source defaults."""
+
+    enabled: StrictBool
+    # Protocol-bound inventory bound, matching the maximum reference inventory.
+    max_passes: StrictInt = Field(ge=1, le=64)
+    object_overflow_policy: Literal["refuse", "subset_non_mandatory"]
+    pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
 
 
 class CorrectionReferenceSettings(FrozenConfigModel):
@@ -4992,6 +5443,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
         gt=0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS, allow_inf_nan=False
     )
     knowledge: CorrectionReferenceKnowledgeSettings | None
+    multipass: CorrectionReferenceMultipassSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -5024,7 +5476,73 @@ class CorrectionReferenceSettings(FrozenConfigModel):
 def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
     """Omit an absent or ``off`` reference block from dumps (configuration digest)."""
 
-    return value is None or value.mode == "off"
+    return value is None or (value.mode == "off" and not value.multipass.enabled)
+
+
+class GenerationRetrievalKnowledgeSettings(CorrectionReferenceKnowledgeSettings):
+    """Outbound client of the knowledge-v1 automatic-bundle routes for generation.
+
+    Same bounds and transport rules as the correction client, authenticated as the
+    ``generation_retrieval`` principal whose key is a different direct ``.secrets`` child.
+    A bundle created with this key is invisible to the correction key and the reverse.
+    """
+
+    _label: ClassVar[str] = "generation knowledge client"
+
+
+class GenerationRetrievalSettings(FrozenConfigModel):
+    """Automatic reference retrieval for generation (GEN-RETRIEVAL, R-219, R-225, R-227).
+
+    ``off`` makes no knowledge call. The whole ``generation_pipeline`` block, including this
+    section, is part of the configuration digest whenever a profile declares it (the
+    generator registry is material). ``auto`` retrieves one frozen bundle per job.
+
+    ``max_keywords`` (k) bounds the keywords sent; ``per_keyword_max_references`` (m) bounds
+    the images one keyword may keep; ``total_reference_limit`` bounds all images sent (the
+    generator's own limit is applied by the orchestrator). Over the cap the lowest scoring
+    keywords are dropped, never the last image of a kept keyword.
+
+    ``keyword_source`` ``original`` reads keywords only from the ledger of the original
+    prompt. ``original_plus_caller_enhanced`` appends keywords of a caller-supplied
+    enhanced prompt after every original keyword; it needs ``enhanced_keyword_budget_calls``
+    (planner invocations allowed for that prompt, one retry included), while ``original``
+    requires zero so no setting is silently ignored. ``pre_check`` is recorded in the
+    frozen bundle for the orchestrator, which owns the audit it selects.
+    """
+
+    mode: Literal["off", "auto"]
+    max_keywords: StrictInt = Field(ge=1, le=256)
+    per_keyword_max_references: StrictInt = Field(ge=1, le=16)
+    total_reference_limit: StrictInt = Field(ge=1, le=64)
+    keyword_source: Literal["original", "original_plus_caller_enhanced"]
+    enhanced_keyword_budget_calls: StrictInt = Field(ge=0, le=2)
+    pre_check: Literal["off", "reference_audit_text"]
+    knowledge: GenerationRetrievalKnowledgeSettings | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation retrieval must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_retrieval(self) -> Self:
+        if self.per_keyword_max_references > self.total_reference_limit:
+            raise ValueError("generation retrieval per-keyword limit exceeds the total limit")
+        enhanced = self.keyword_source == "original_plus_caller_enhanced"
+        if enhanced and self.enhanced_keyword_budget_calls < 1:
+            raise ValueError("enhanced keywords need at least one planner call in the budget")
+        if not enhanced and self.enhanced_keyword_budget_calls != 0:
+            raise ValueError("keyword_source original requires a zero enhanced keyword budget")
+        if self.mode == "off":
+            if self.knowledge is not None:
+                raise ValueError("generation retrieval mode off cannot claim a knowledge client")
+        elif self.knowledge is None:
+            raise ValueError("generation retrieval mode auto requires the knowledge client block")
+        return self
 
 
 class CorrectionSettings(FrozenConfigModel):
@@ -5041,6 +5559,22 @@ class CorrectionSettings(FrozenConfigModel):
     references: CorrectionReferenceSettings | None = Field(
         default=None, exclude_if=_omit_off_references
     )
+
+    @model_validator(mode="after")
+    def validate_multipass_deadlines(self) -> CorrectionSettings:
+        if self.references is not None and self.references.multipass.enabled:
+            multipass = self.references.multipass
+            # Reserve one pass-sized final verification window and owned cleanup.
+            required = (
+                self.service.support_timeout_seconds
+                + 2 * multipass.max_passes * multipass.pass_timeout_seconds
+                + self.service.cleanup_timeout_seconds
+            )
+            if required > self.service.candidate_timeout_seconds:
+                raise ValueError(
+                    "multipass passes and final verification cannot fit candidate deadline"
+                )
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -5082,18 +5616,20 @@ class CorrectionSettings(FrozenConfigModel):
                     "composite (inner_feather_px + 2 * mask_dilation_px) times "
                     "max_image_pixels exceeds max_feather_pixel_passes"
                 )
-        ordered = self.candidate_policy.ordered_service_ids
-        strategies = {
-            self.preservation[item].strategy for item in ordered if item in self.preservation
-        }
-        # User decision 114: one strategy per ordered policy, so advancing to
-        # the next route can never silently change how a job's final image is produced.
-        if len(strategies) > 1:
-            raise ValueError("ordered correction routes must share one preservation strategy")
+        # R-025 (decisions 156 and 203a) replaced the decision-114 refusal: an ordered
+        # chain may mix strategies. Admission is an allowlist decided per route, never
+        # per chain: the Literal strategy type, the per-route strategy rules above and
+        # the exact-route-set check admit a route on its own entry (a chain order never
+        # makes an entry valid or invalid), and RuntimeSettings requires every ordered
+        # route to have an entry. The runtime binds each candidate's own strategy and
+        # hashes (candidate_coordinator.py), so advancing to the next route changes
+        # how the final image is produced only visibly, by that route's strategy.
         return self
 
 
-ServiceProfileKind = Literal["sam3", "editor", "vlm", "knowledge", "embedding", "correction"]
+ServiceProfileKind = Literal[
+    "sam3", "editor", "vlm", "knowledge", "embedding", "correction", "dino"
+]
 SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "sam3",
     "editor",
@@ -5101,6 +5637,7 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
     "knowledge",
     "embedding",
     "correction",
+    "dino",
 )
 # Top-level keys every standalone profile may declare: identity plus common paths and
 # model-setup policy. The project has no separate logging section.
@@ -5126,6 +5663,7 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         "vlm": frozenset({"vision"}),
         "knowledge": frozenset({"knowledge"}),
         "embedding": frozenset({"knowledge"}),
+        "dino": frozenset({"dino"}),
         "correction": frozenset(
             {
                 "correction",
@@ -5228,10 +5766,14 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     """Inventory every cross-service outbound binding in a test profile."""
 
     destinations: list[object] = []
-    if settings.generation is not None and settings.generation.request.mode != "disabled":
-        destinations.append(settings.generation)
+    destinations.extend(settings.enabled_generation_clients())
     if settings.vision is not None and settings.vision.deployment_mode == "external":
         destinations.append(settings.vision)
+    if settings.vlm is not None:
+        for item in settings.vlm.connections.values():
+            connection = VisionSettings.model_validate(item)
+            if connection.deployment_mode == "external":
+                destinations.append(connection)
     if settings.segmentation is not None and settings.segmentation.deployment_mode == "external":
         destinations.append(settings.segmentation)
     for local in (settings.editor.local, *settings.editor.local_services.values()):
@@ -5450,7 +5992,95 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
 
 
 class VerificationSettings(FrozenConfigModel):
+    """The one configured visual verifier (decisions 190b, 191, 196, 198).
+
+    Fail-closed allowlist invariant: the verifier is exactly the provider named here,
+    and ``RuntimeSettings.validate_verification_selection`` accepts only a (provider,
+    model, cloud policy, Claude role) combination that agrees. Nothing is inherited from
+    ``vision.*`` or ``claude.*`` and no provider falls back to the other at run time;
+    moving from Qwen to Claude Haiku is a committed edit of this block.
+    """
+
+    # Protocol-bound allowlist: ``qwen`` is the Qwen self-check, ``claude-api`` Haiku.
+    provider_id: Literal["qwen", "claude-api"]
+    # Provider-specific model identity, never a wire alias; cross-checked at load. The
+    # {2,63} length bound is protocol-bound (the lowercase identity grammar of the registry).
+    model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
+    protocol: Literal["observation_first_v1", "full_payload_v06"]
+    # Outer wall-clock bound of one verifier call; same bound as ``VisualVerifierSettings``.
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0, allow_inf_nan=False)
     independence_scope: Literal["trust_all", "model", "provider"]
+
+
+class GenerationEnhancementSettings(FrozenConfigModel):
+    """Optional prompt enhancement of the generation pipeline (R-006, R-184, R-226, R-231).
+
+    The mode is chosen here and never by a request. ``off`` enhances nothing and refuses a
+    caller prompt; ``caller_supplied`` uses only the caller's prompt; ``vlm`` lets the
+    configured enhancer role write it from the original prompt and the references; and
+    ``caller_or_vlm`` prefers the caller's prompt and otherwise behaves as ``vlm``.
+    ``ledger_check`` ``additive`` admits non-mandatory details and is valid only here, in
+    the generation block; ``strict`` keeps R-187 exactly. The call budgets and deadlines
+    of the enhancer role stay in ``vlm.enhancement``.
+    """
+
+    mode: Literal["off", "caller_supplied", "vlm", "caller_or_vlm"]
+    # Verify a caller prompt with one ledger call (needs a mode that admits one).
+    verify_caller_supplied: StrictBool
+    ledger_check: Literal["strict", "additive"]
+    # One approved template ID per generator family (``GENERATION_ENHANCER_PROMPT_IDS``).
+    prompt_ids: dict[str, StrictStr]
+    # How many allocated references the enhancer role sees; 0 shows it none. The upper
+    # bound is a parser sanity bound; the context fit is checked against the role.
+    max_reference_images: StrictInt = Field(ge=0, le=32)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation enhancement must declare every setting explicitly")
+        if type(value["mode"]) is not str:
+            raise ValueError(
+                "generation_pipeline.enhancement.mode must be a string (quote off in YAML; "
+                "an unquoted off is the boolean false)"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def validate_enhancement(self) -> GenerationEnhancementSettings:
+        if set(self.prompt_ids) != set(GENERATION_ENHANCER_PROMPT_IDS):
+            raise ValueError("generation enhancement prompt_ids must name every generator family")
+        for family, prompt_id in self.prompt_ids.items():
+            if prompt_id not in GENERATION_ENHANCER_PROMPT_IDS[family]:
+                raise ValueError(
+                    f"generation enhancement prompt ID for {family} is not an approved template"
+                )
+        if self.verify_caller_supplied and self.mode not in {"caller_supplied", "caller_or_vlm"}:
+            raise ValueError(
+                "generation enhancement verify_caller_supplied needs a mode that admits a "
+                "caller prompt"
+            )
+        return self
+
+
+class GenerationPipelineSettings(GeneratorRegistrySettings):
+    """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
+    product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``
+    (GEN_PIPELINE_TASK_SPLIT)."""
+
+    retrieval: GenerationRetrievalSettings
+    enhancement: GenerationEnhancementSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation pipeline must declare every section explicitly")
+        return value
 
 
 class RuntimeSettings(FrozenConfigModel):
@@ -5464,10 +6094,15 @@ class RuntimeSettings(FrozenConfigModel):
     # Null when the profile acquires no model artifact (bootstrap commands refuse it).
     model_setup: ModelSetupSettings | None = None
     vision: VisionSettings | None = None
+    vlm: VlmSelectionSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     verification: VerificationSettings
     segmentation: SegmentationSettings | None = None
     editor: EditorSettings = EditorSettings()
-    generation: GenerationClientSettings | None = Field(
+    # R3 GEN-CONFIG: the generator registry, default generator and product ``n`` replace the
+    # old root ``generation`` block (refused with a migration message). Absent means no
+    # generation pipeline; omitted from dumps while absent so undeclared profile hashes
+    # stay put.
+    generation_pipeline: GenerationPipelineSettings | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
     requirement_planner: RequirementPlannerSettings | None = None
@@ -5484,13 +6119,33 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     knowledge: KnowledgeSettings | None = None
+    dino: DinoSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     retrieval: RetrievalSettings = RetrievalSettings()
-    policy: PolicySettings = PolicySettings()
+    policy: PolicySettings = PolicySettings(preservation_mode="semantic", allow_global_edit=False)
     execution: ExecutionSettings = ExecutionSettings()
     correction: CorrectionSettings | None = None
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_legacy_generation_block(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "generation" in value:
+            raise ValueError(LEGACY_GENERATION_MESSAGE)
+        return value
+
+    def enabled_generation_clients(self) -> list[GenerationClientSettings]:
+        """Every registered generator that is enabled, in registry order."""
+
+        pipeline = self.generation_pipeline
+        if pipeline is None:
+            return []
+        return [
+            generator.client
+            for generator in pipeline.generators.values()
+            if generator.client is not None and generator.enabled
+        ]
 
     @model_validator(mode="after")
     def validate_claude_boundary(self) -> RuntimeSettings:
@@ -5529,37 +6184,110 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
-    def validate_managed_generation_binding(self) -> RuntimeSettings:
-        client = self.generation
-        if (
-            client is None
-            or client.runtime != "managed_weellm"
-            or client.request.mode == "disabled"
-        ):
+    def validate_verification_selection(self) -> RuntimeSettings:
+        """Refuse a verifier selection whose provider, model, policy or role disagree."""
+
+        selection = self.verification
+        claude = self.claude
+        claude_role = claude is not None and claude.roles.verification.enabled
+        if selection.provider_id == "qwen":
+            if selection.model_id != APPROVED_QWEN_MODEL_ID:
+                raise ValueError(
+                    "verification.provider_id qwen requires verification.model_id "
+                    f"{APPROVED_QWEN_MODEL_ID}"
+                )
+            if claude_role:
+                raise ValueError(
+                    "verification.provider_id qwen refuses claude.roles.verification.enabled; "
+                    "select claude-api to switch the verifier"
+                )
+            vision = self.vision
+            if vision is not None:
+                # The verification stage reuses the primary vision connection, so its
+                # deadline may not exceed the connection's own gateway deadline.
+                if selection.timeout_seconds > vision.request_timeout_seconds:
+                    raise ValueError(
+                        "verification.timeout_seconds cannot exceed vision.request_timeout_seconds"
+                    )
+                # The wire alias only names the transport model; it must resolve to the
+                # verifier's canonical identity through the descriptors bound to this connection.
+                if vision.model_alias != selection.model_id:
+                    bound = (
+                        []
+                        if self.vlm is None
+                        else [
+                            descriptor.model_id
+                            for descriptor in self.vlm.providers.values()
+                            if descriptor.connection == "vision"
+                        ]
+                    )
+                    if not bound or any(model != selection.model_id for model in bound):
+                        raise ValueError(
+                            "vision.model_alias differs from verification.model_id and does not "
+                            "resolve to it through the vlm descriptors of the vision connection"
+                        )
             return self
+        if not self.policy.allow_cloud:
+            raise ValueError("verification.provider_id claude-api requires policy.allow_cloud")
+        if claude is None or not claude.enabled or not claude_role:
+            raise ValueError(
+                "verification.provider_id claude-api requires claude.enabled and "
+                "claude.roles.verification.enabled"
+            )
+        if selection.model_id != claude.model_id:
+            raise ValueError("verification.model_id must equal claude.model_id for claude-api")
+        # The outer verifier deadline may not cut the Claude client's own deadline short.
+        if selection.timeout_seconds < claude.request_timeout_seconds:
+            raise ValueError(
+                "verification.timeout_seconds cannot be below claude.request_timeout_seconds"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_managed_generation_binding(self) -> RuntimeSettings:
+        # Every enabled registered generator is bound on its own; a disabled slot is skipped.
+        for client in self.enabled_generation_clients():
+            if client.runtime == "managed_weellm":
+                self._validate_managed_generation_client(client)
+        return self
+
+    def _validate_managed_generation_client(self, client: GenerationClientSettings) -> None:
         from .qwen21_editor import (
             QWEN21_MODEL_ID,
             QWEN21_PROVIDER_ID,
             QWEN21_RUNTIME_REVISION,
         )
 
-        if client.identity != {
-            "model": QWEN21_MODEL_ID,
-            "provider_id": QWEN21_PROVIDER_ID,
-            "model_revision": QWEN21_REVISION,
-            "runtime_revision": QWEN21_RUNTIME_REVISION,
-        }:
-            raise ValueError("managed generation identity differs from the shared model")
         listeners = [
             local
             for local in (self.editor.local, *self.editor.local_services.values())
             if local is not None
-            and local.backend == "qwen_image_2_1"
+            and local.backend in WEELLM_EDITOR_BACKENDS
             and local.deployment_mode == "managed_local"
             and local.images_generations is not None
         ]
         if self.editor.local is not None and not listeners:
-            raise ValueError("managed generation requires a managed Qwen editor listener")
+            raise ValueError("managed generation requires a managed Qwen or FLUX image listener")
+        if not listeners:
+            from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
+
+            expected_identity = (
+                {
+                    "model": FLUX2_MODEL_ID,
+                    "provider_id": FLUX2_PROVIDER_ID,
+                    "model_revision": FLUX2_KLEIN_REVISION,
+                    "runtime_revision": FLUX2_RUNTIME_REVISION,
+                }
+                if isinstance(client.request, FluxGenerationSettings)
+                else {
+                    "model": QWEN21_MODEL_ID,
+                    "provider_id": QWEN21_PROVIDER_ID,
+                    "model_revision": QWEN21_REVISION,
+                    "runtime_revision": QWEN21_RUNTIME_REVISION,
+                }
+            )
+            if client.identity != expected_identity:
+                raise ValueError("managed generation identity differs from the selected policy")
         if listeners:
             matches = [local for local in listeners if local.base_url == client.base_url]
             if not matches:
@@ -5568,13 +6296,47 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             # Profiles may name the primary listener again under local_services.
             for listener in matches:
+                from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
+
+                expected_identity = (
+                    {
+                        "model": FLUX2_MODEL_ID,
+                        "provider_id": FLUX2_PROVIDER_ID,
+                        "model_revision": FLUX2_KLEIN_REVISION,
+                        "runtime_revision": FLUX2_RUNTIME_REVISION,
+                    }
+                    if listener.backend == "flux2_klein_native_mask"
+                    else {
+                        "model": QWEN21_MODEL_ID,
+                        "provider_id": QWEN21_PROVIDER_ID,
+                        "model_revision": QWEN21_REVISION,
+                        "runtime_revision": QWEN21_RUNTIME_REVISION,
+                    }
+                )
+                if (
+                    listener.backend == "flux2_klein_native_mask"
+                    and listener.safetensors_package is not None
+                ):
+                    from .editor_safetensors import (
+                        SAFETENSORS_PROVIDER_ID,
+                        SAFETENSORS_RUNTIME_REVISION,
+                        package_model_id,
+                    )
+
+                    expected_identity = {
+                        "model": package_model_id(listener.backend, listener.safetensors_package),
+                        "provider_id": SAFETENSORS_PROVIDER_ID,
+                        "model_revision": FLUX2_KLEIN_REVISION,
+                        "runtime_revision": SAFETENSORS_RUNTIME_REVISION,
+                    }
+                if client.identity != expected_identity:
+                    raise ValueError("managed generation identity differs from the shared model")
                 listener_policy = listener.images_generations
                 assert listener_policy is not None
                 if listener_policy.policy_digest() != client.request.policy_digest():
                     raise ValueError(
                         "managed generation client must bind one listener and its exact policy"
                     )
-        return self
 
     @model_validator(mode="after")
     def validate_loopback_test_security(self) -> RuntimeSettings:
@@ -5619,6 +6381,8 @@ class RuntimeSettings(FrozenConfigModel):
                 listeners.append(self.knowledge.embedding_service)
         if self.correction is not None:
             listeners.append(self.correction.service)
+        if self.dino is not None:
+            listeners.append(self.dino.api)
         for listener in listeners:
             if not getattr(listener, "enabled", True):
                 continue
@@ -5699,12 +6463,14 @@ class RuntimeSettings(FrozenConfigModel):
         if not isinstance(kind, str) or kind not in STANDALONE_SECTIONS:
             return value
         sections = STANDALONE_SECTIONS[kind]
+        allowed_selection = frozenset({"vlm"}) if "vision" in sections else frozenset()
         # A section counts as declared unless it is null or exactly its unset default,
         # so a dumped standalone profile validates again without carrying other roles.
         unrelated = {
             key
             for key in set(value).difference(
                 STANDALONE_COMMON_SECTIONS
+                | allowed_selection
                 | sections
                 | STANDALONE_OPTIONAL_SECTIONS.get(kind, frozenset())
             )
@@ -5752,14 +6518,79 @@ class RuntimeSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def require_configured_qwen_profile(self) -> RuntimeSettings:
+        if self.vision is not None and self.vlm is None:
+            raise ValueError("vision requires explicit vlm role descriptors; migrate the profile")
+        if self.vlm is not None:
+            if self.vision is None:
+                raise ValueError("VLM selection requires an explicit vision profile")
+            for connection in self.vlm.connections.values():
+                VisionSettings.model_validate(connection)
+            enhancement = self.vlm.enhancement
+            if (
+                enhancement.mode == "vlm" or enhancement.verify_caller_supplied
+            ) and self.requirement_planner is None:
+                raise ValueError(
+                    "vlm.enhancement ledger verification requires the requirement_planner profile"
+                )
+            if (
+                self.requirement_planner is not None
+                and self.requirement_planner.provider != self.vlm.roles.planner
+            ):
+                raise ValueError("requirement planner provider must match vlm.roles.planner")
         if self.requirement_planner is not None and self.vision is None:
             raise ValueError("configured Qwen planner requires an explicit vision profile")
+        self._validate_generation_enhancement()
         return self
+
+    def _validate_generation_enhancement(self) -> None:
+        pipeline = self.generation_pipeline
+        if pipeline is None or pipeline.enhancement.mode == "off":
+            return
+        enhancement = pipeline.enhancement
+        selection = self.vlm
+        if selection is None or self.vision is None:
+            raise ValueError("generation_pipeline.enhancement requires the vlm selection")
+        # Every mode but caller_supplied without verification runs the ledger check.
+        if (
+            enhancement.mode in {"vlm", "caller_or_vlm"} or enhancement.verify_caller_supplied
+        ) and self.requirement_planner is None:
+            raise ValueError(
+                "generation_pipeline.enhancement ledger verification requires the "
+                "requirement_planner profile"
+            )
+        if enhancement.max_reference_images == 0:
+            return
+        connection = selection.descriptor("prompt_enhancer").connection
+        vision = (
+            self.vision
+            if connection == "vision"
+            else VisionSettings.model_validate(selection.connections[connection])
+        )
+        if (
+            vision.context_size is None
+            or vision.server_parallel_slots is None
+            or vision.image_max_tokens is None
+        ):
+            return
+        # Each reference costs up to ``image_max_tokens`` of the slot's context, beside the
+        # rewrite budget and the prompt itself.
+        needed = (
+            enhancement.max_reference_images * vision.image_max_tokens
+            + selection.enhancement.max_output_tokens
+        )
+        if needed >= vision.context_size // vision.server_parallel_slots:
+            raise ValueError(
+                "generation_pipeline.enhancement.max_reference_images does not fit the "
+                "enhancer role's per-slot context"
+            )
 
     @model_validator(mode="after")
     def validate_standalone_roles(self) -> RuntimeSettings:
         kind = self.service_profile
-        if kind == "sam3":
+        if kind == "dino":
+            if self.dino is None:
+                raise ValueError("DINO service requires its explicit settings")
+        elif kind == "sam3":
             if self.require_segmentation().deployment_mode != "managed_local":
                 raise ValueError("a SAM 3 service profile must own a managed segmentation")
         elif kind == "editor":
@@ -6053,6 +6884,18 @@ class RuntimeSettings(FrozenConfigModel):
         bindings: list[tuple[str | None, str | None]] = []
         if self.vision is not None:
             bindings.append((self.vision.base_url, self.vision.service_api_key_file))
+        connections = (
+            {
+                name: VisionSettings.model_validate(item)
+                for name, item in self.vlm.connections.items()
+            }
+            if self.vlm is not None
+            else {}
+        )
+        bindings.extend(
+            (connection.base_url, connection.service_api_key_file)
+            for connection in connections.values()
+        )
         if self.segmentation is not None:
             bindings.append((self.segmentation.base_url, self.segmentation.service_api_key_file))
         locals_ = [self.editor.local, *self.editor.local_services.values()]
@@ -6085,6 +6928,9 @@ class RuntimeSettings(FrozenConfigModel):
                 owned.append((service.inbound_api_key_file, ("inbound", kind, service.service_id)))
         if self.vision is not None and self.vision.service is not None:
             owned.append((self.vision.service.inbound_api_key_file, ("inbound", "vlm")))
+        for name, connection in connections.items():
+            if connection.service is not None:
+                owned.append((connection.service.inbound_api_key_file, ("inbound", "vlm", name)))
         if self.knowledge is not None:
             owned.append((self.knowledge.api.inbound_api_key_file, ("inbound", "knowledge")))
             owned.append(
@@ -6093,13 +6939,14 @@ class RuntimeSettings(FrozenConfigModel):
                     ("inbound", "embedding"),
                 )
             )
-            # R3-A2: the scoped auto-bundle principal's key is its own credential role.
-            owned.append(
-                (
-                    self.knowledge.auto_bundle.service_principal.api_key_file,
-                    ("inbound", "knowledge-service-principal"),
+            # R3-A2: each scoped auto-bundle principal's key is its own credential role.
+            for principal_id, principal in self.knowledge.auto_bundle.principals.items():
+                owned.append(
+                    (
+                        principal.api_key_file,
+                        ("inbound", "knowledge-service-principal", principal_id),
+                    )
                 )
-            )
         if self.correction is not None:
             owned.append((self.correction.service.inbound_api_key_file, ("inbound", "correction")))
             references = self.correction.references
@@ -6107,21 +6954,29 @@ class RuntimeSettings(FrozenConfigModel):
             if client is not None:
                 # R3-A3: the client sends the scoped principal's key. In a combined
                 # profile that targets its own knowledge listener this is that same
-                # credential role; otherwise it is an ordinary outbound binding.
-                listener = _outbound_listener(client.base_url)
-                own_api = self.knowledge.api if self.knowledge is not None else None
-                same_listener = own_api is not None and (
-                    listener[1].strip("[]").casefold(),
-                    listener[2],
-                ) == (own_api.bind_host.casefold(), own_api.port)
+                # credential role; otherwise it is an outbound binding that still names
+                # its principal, so two principals never share a key file through one
+                # (or two) separate knowledge listeners (GEN-RETRIEVAL F2).
                 owned.append(
                     (
                         client.api_key_file,
-                        ("inbound", "knowledge-service-principal")
-                        if same_listener
-                        else ("outbound", *listener),
+                        self._knowledge_client_role(
+                            client.base_url, KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0]
+                        ),
                     )
                 )
+        pipeline = self.generation_pipeline
+        generation_client = None if pipeline is None else pipeline.retrieval.knowledge
+        if generation_client is not None:
+            # GEN-RETRIEVAL: the generation client sends the generation principal's key.
+            owned.append(
+                (
+                    generation_client.api_key_file,
+                    self._knowledge_client_role(
+                        generation_client.base_url, KNOWLEDGE_SERVICE_PRINCIPAL_IDS[1]
+                    ),
+                )
+            )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
         if self.vlm_diagnostic is not None:
@@ -6139,6 +6994,58 @@ class RuntimeSettings(FrozenConfigModel):
                     "a key file must not be shared by bindings to different service "
                     "listeners or credential roles"
                 )
+        return self
+
+    def _knowledge_client_role(self, base_url: str, principal_id: str) -> tuple[object, ...]:
+        """Credential role of the key a knowledge client sends for ``principal_id``."""
+
+        if self._targets_own_knowledge_listener(base_url):
+            return ("inbound", "knowledge-service-principal", principal_id)
+        return ("outbound", *_outbound_listener(base_url), principal_id)
+
+    def _targets_own_knowledge_listener(self, base_url: str) -> bool:
+        """Whether ``base_url`` names this profile's own knowledge listener (combined profile)."""
+
+        if self.knowledge is None:
+            return False
+        listener = _outbound_listener(base_url)
+        own_api = self.knowledge.api
+        return (listener[1].strip("[]").casefold(), listener[2]) == (
+            own_api.bind_host.casefold(),
+            own_api.port,
+        )
+
+    @model_validator(mode="after")
+    def validate_generation_retrieval(self) -> RuntimeSettings:
+        """A combined profile's generation retrieval must fit its own knowledge service.
+
+        When the generation client targets the knowledge listener of the same profile, the
+        service must serve the generation principal with a key, and k and m must fit the
+        service bounds. A remote service is checked by the service itself at run time.
+        """
+
+        pipeline = self.generation_pipeline
+        client = None if pipeline is None else pipeline.retrieval.knowledge
+        if (
+            pipeline is None
+            or client is None
+            or not self._targets_own_knowledge_listener(client.base_url)
+        ):
+            return self
+        assert self.knowledge is not None
+        auto = self.knowledge.auto_bundle
+        principal = auto.principals.get(KNOWLEDGE_SERVICE_PRINCIPAL_IDS[1])
+        if not auto.enabled or principal is None or principal.api_key_file is None:
+            raise ValueError(
+                "generation retrieval targets this profile's knowledge service, which needs an "
+                "enabled auto-bundle route with a generation_retrieval principal key"
+            )
+        retrieval = pipeline.retrieval
+        if (
+            retrieval.max_keywords > auto.max_keywords
+            or retrieval.per_keyword_max_references > auto.per_keyword_max_references
+        ):
+            raise ValueError("generation retrieval limits exceed the knowledge auto-bundle limits")
         return self
 
     @model_validator(mode="after")
@@ -6311,6 +7218,7 @@ class ResolvedRuntimeSettings:
     # host service sets name their members by it (R2 WP12-A1).
     config_path: Path | None = None
     service_credential_root: Path | None = None
+    vlm_source_config_json: str | None = None
 
 
 def placement_host_contact_fraction(settings: RuntimeSettings) -> float | None:
@@ -6340,6 +7248,11 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
     payload = settings.model_dump(mode="json")
     if settings.correction is not None:
         payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
+        references = settings.correction.references
+        if references is not None and not references.multipass.enabled:
+            block = payload["correction"].get("references")
+            if block is not None:
+                block.pop("multipass", None)
     return payload
 
 
@@ -6463,6 +7376,41 @@ def _resolve_direct_secret(project_paths: ProjectPaths, configured_path: str) ->
     return project_paths.resolve(relative, approved_directories={".secrets"})
 
 
+def _require_enhancement_generation_support(
+    settings: RuntimeSettings, project_paths: ProjectPaths
+) -> None:
+    """Refuse an enhancement mode that a managed WeeLLM listener is not qualified for."""
+
+    selection = settings.vlm
+    if selection is None or selection.enhancement.mode == "off":
+        return
+    message = (
+        f"vlm.enhancement.mode {selection.enhancement.mode} requires the managed WeeLLM "
+        "generation qualification evidence to list enhanced_prompt"
+    )
+    # Each enabled managed generator carries its own qualification evidence.
+    for generation in settings.enabled_generation_clients():
+        if generation.runtime != "managed_weellm":
+            continue
+        request = generation.request
+        if request.mode != "qualified" or request.evidence_path is None:
+            raise ConfigurationError(message)
+        try:
+            path = project_paths.resolve(
+                request.evidence_path, approved_directories={"runs"}, require_exists=True
+            )
+            with path.open("rb") as handle:
+                data = handle.read((1 << 20) + 1)
+            if len(data) > 1 << 20 or hashlib.sha256(data).hexdigest() != request.evidence_sha256:
+                raise ValueError
+            report = strict_generation_json(data)
+            fields = report["supported_fields"]
+        except (OSError, ProjectPathError, ValueError, KeyError, TypeError):
+            raise ConfigurationError(message) from None
+        if not isinstance(fields, list) or "enhanced_prompt" not in fields:
+            raise ConfigurationError(message)
+
+
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
@@ -6470,6 +7418,38 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    _require_enhancement_generation_support(settings, project_paths)
+    if settings.vlm is not None:
+
+        def resolve_connection_paths(value: object) -> None:
+            if isinstance(value, dict):
+                for name, item in value.items():
+                    if isinstance(item, str) and name.endswith(("_path", "_file", "_directory")):
+                        project_paths.resolve(
+                            item, approved_directories=APPROVED_PROJECT_DIRECTORIES | {"configs"}
+                        )
+                    elif isinstance(item, dict):
+                        resolve_connection_paths(item)
+
+        for connection in settings.vlm.connections.values():
+            resolve_connection_paths(
+                VisionSettings.model_validate(connection).model_dump(mode="json")
+            )
+    if settings.dino is not None:
+        # Resolve links/junctions as part of configuration loading, before any worker.
+        for name, directories in (
+            ("snapshot_path", {"models"}),
+            ("cache_path", {".cache"}),
+            ("temp_path", {".tmp"}),
+            ("fp16_evidence_path", {"runs"}),
+        ):
+            value = getattr(settings.dino, name)
+            if value is not None:
+                path = project_paths.resolve(value, approved_directories=directories)
+                if name == "snapshot_path" and not path.is_relative_to(
+                    project_paths.root / "models" / "n4"
+                ):
+                    raise ConfigurationError("DINO snapshot must resolve inside models/n4")
     # Reparse durable field values: model_construct and model_copy(update=...) bypass
     # Pydantic validators and cannot grant the temporary credential mode.
     if settings.loopback_test_security is not None:
@@ -6843,11 +7823,58 @@ def load_runtime_settings(
             encoded = handle.read(MAX_CONFIG_BYTES + 1)
         if len(encoded) > MAX_CONFIG_BYTES:
             raise ConfigurationError("configuration exceeds the size limit")
-        raw = yaml.safe_load(encoded.decode("utf-8"))
+        raw = yaml.load(encoded.decode("utf-8"), Loader=UniqueKeySafeLoader)
     except (OSError, ProjectPathError, UnicodeError, yaml.YAMLError) as error:
         raise ConfigurationError("configuration could not be loaded") from error
     if not isinstance(raw, dict):
         raise ConfigurationError("configuration root must be a mapping")
+    for section, old, new in (
+        ("requirement_planner", "qwen_provider", "provider and vlm.roles.planner"),
+        ("vlm_diagnostic", "stage_providers", "stage_routes"),
+    ):
+        if isinstance(raw.get(section), dict) and old in raw[section]:
+            raise ConfigurationError(f"legacy {section}.{old} is refused; migrate to {new}")
+    if "generation" in raw:
+        raise ConfigurationError(LEGACY_GENERATION_MESSAGE)
+    vlm_raw = raw.get("vlm")
+    if isinstance(vlm_raw, dict):
+        roles_raw = vlm_raw.get("roles")
+        if isinstance(roles_raw, dict) and "verifier" in roles_raw:
+            raise ConfigurationError(LEGACY_VERIFIER_ROLE_MESSAGE)
+        enhancement_raw = vlm_raw.get("enhancement")
+        if isinstance(enhancement_raw, dict) and "enabled" in enhancement_raw:
+            raise ConfigurationError(
+                "legacy vlm.enhancement.enabled is refused; migrate to mode "
+                "(off, caller_supplied or vlm)"
+            )
+    if isinstance(raw.get("vision"), dict) and "vlm" not in raw:
+        raise ConfigurationError(
+            "vision requires explicit vlm role descriptors; migrate the profile"
+        )
+    # Correction permissions and preservation may never be selected by omission.
+    if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
+        policy_profile = raw.get("policy")
+        for key in ("preservation_mode", "allow_global_edit"):
+            if not isinstance(policy_profile, dict) or key not in policy_profile:
+                raise ConfigurationError(
+                    f"policy.{key} is required explicitly in every policy profile"
+                )
+    correction_profile = raw.get("correction")
+    if isinstance(correction_profile, dict):
+        technical = correction_profile.get("technical_verification")
+        if isinstance(technical, dict):
+            for route, profile in technical.items():
+                for key in ("outside_support_mode", "max_outside_support_change_ratio"):
+                    if not isinstance(profile, dict) or key not in profile:
+                        raise ConfigurationError(
+                            f"correction.technical_verification.{route}.{key} "
+                            "is required explicitly"
+                        )
+                if profile["outside_support_mode"] == "gate":
+                    raise ConfigurationError(
+                        f"correction.technical_verification.{route}.outside_support_mode: "
+                        "gate requires calibration; no calibrated profile is available"
+                    )
     # R2 WP12-A1: every YAML profile states whether it is a full single-host profile
     # (null) or one standalone service, and a full profile states its SAM 3 binding.
     # Omission would otherwise silently select the full-profile composition.
@@ -6900,7 +7927,7 @@ def load_runtime_settings(
     if (
         isinstance(planner_profile, dict)
         and planner_profile.get("enabled") is True
-        and planner_profile.get("qwen_provider") == "configured_vision"
+        and planner_profile.get("provider") is not None
         and not isinstance(vision_profile, dict)
     ):
         raise ConfigurationError(

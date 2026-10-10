@@ -1,0 +1,76 @@
+[
+  {
+    "name": "M1",
+    "file": "src/image_correction/claude_settings.py",
+    "tests": [
+      "tests/unit/test_claude_call_ledger.py::test_selected_driver_owns_connections_and_errors"
+    ],
+    "exit_code": 1,
+    "result": "killed"
+  },
+  {
+    "name": "M2",
+    "file": "src/image_correction/claude_call_ledger.py",
+    "tests": [
+      "tests/unit/test_claude_call_ledger.py::test_driver_switch_preserves_pre_selection_budget_hash_and_history"
+    ],
+    "exit_code": 1,
+    "result": "killed"
+  },
+  {
+    "name": "M3",
+    "file": "src/image_correction/correction_jobs.py",
+    "tests": [
+      "tests/unit/test_a3_synthesized_placement.py::test_user_cancel_during_child_editor_call_is_acknowledged"
+    ],
+    "exit_code": 1,
+    "result": "killed"
+  },
+  {
+    "name": "MX2",
+    "file": "src/image_correction/correction_jobs.py",
+    "tests": [
+      "tests/unit/test_a3_synthesized_placement.py::test_child_use_holds_parent_lease_against_job_ended_drain"
+    ],
+    "exit_code": 1,
+    "result": "killed"
+  },
+  {
+    "name": "M5",
+    "file": "src/image_correction/verification_contracts.py",
+    "tests": [
+      "tests/unit/test_reviewed_authorizations.py::test_recorded_qwen_local_authorization_is_refused_without_remapping"
+    ],
+    "exit_code": 1,
+    "result": "killed"
+  },
+  {
+    "name": "M6",
+    "file": "src/image_correction/config.py",
+    "tests": [
+      "tests/unit/test_residual_yaml.py::test_config_byte_cap_precedes_decoder_and_loader"
+    ],
+    "exit_code": 1,
+    "result": "killed"
+  },
+  {
+    "name": "M7",
+    "file": "src/image_correction/config.py",
+    "tests": [
+      "tests/unit/test_residual_yaml.py::test_yaml_container_depth_boundary_property",
+      "tests/unit/test_residual_yaml.py::test_alias_graph_depth_counts_aliased_containers"
+    ],
+    "exit_code": 1,
+    "result": "killed"
+  },
+  {
+    "name": "M8",
+    "file": "src/image_correction/config.py",
+    "tests": [
+      "tests/unit/test_residual_yaml.py::test_config_constructor_allowlist_is_exactly_safe_loader",
+      "tests/unit/test_residual_yaml.py::test_config_loader_refuses_arbitrary_object_tags"
+    ],
+    "exit_code": 1,
+    "result": "killed"
+  }
+]

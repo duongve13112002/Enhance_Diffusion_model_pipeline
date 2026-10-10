@@ -1,0 +1,28 @@
+{
+  "argv": [
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe",
+    "-s",
+    "-B",
+    "-m",
+    "ruff",
+    "check",
+    "tests/unit/test_reviewed_authorizations.py",
+    "--no-cache"
+  ],
+  "cwd": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage",
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-stage\\src\\image_correction\\__init__.py",
+  "environment": {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/src",
+    "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-merge-disposition/temp",
+    "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-merge-disposition/temp",
+    "HYPOTHESIS_STORAGE_DIRECTORY": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-merge-disposition/hypothesis",
+    "RUFF_CACHE_DIR": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-stage/.tmp/r3-stage-merge-disposition/ruff-cache"
+  },
+  "environment_adjustment": "ANTHROPIC_* names removed from child environment without reading or printing values; global environment unchanged",
+  "pid": 23844,
+  "exit_code": 0,
+  "descendants_remaining": 0,
+  "seconds": 0.26
+}

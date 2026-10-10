@@ -34,6 +34,7 @@ from image_correction.local_editor import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.support.precision import labelled_owner_marker
 
 
 def _resource_probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
@@ -253,6 +254,7 @@ class FakeRunner:
                     )
                 )
         child = QualificationChildEvidence(
+            precision_owner=labelled_owner_marker(self.plan.backend.allow_tf32, "editor_smoke"),
             runtime=_runtime(),
             cases=tuple(cases),
             calls=tuple(calls),
@@ -304,7 +306,9 @@ def _successful_run(
     resolved, snapshot = _resolved(project_tmp)
     source = project_tmp / "runs" / "source-fixture.png"
     _png(source, color=(10, 20, 30))
-    monkeypatch.setattr(smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
     monkeypatch.setattr(smoke_module, "load_sdxl_editor_capabilities", lambda *_a, **_k: object())
     result = run_sdxl_editor_live_smoke(
         resolved,
@@ -344,7 +348,9 @@ def test_only_same_runtime_report_mints_bound_capabilities(
     original_loader = load_sdxl_editor_capabilities
     resolved, output, identity = _successful_run(project_tmp, monkeypatch)
     snapshot = project_tmp / "models" / "editors" / "snapshot"
-    monkeypatch.setattr(smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
 
     capabilities = original_loader(
         resolved,
@@ -363,6 +369,25 @@ def test_only_same_runtime_report_mints_bound_capabilities(
     )
 
 
+def test_qualification_owner_cannot_substitute_configured_policy(project_tmp, monkeypatch):
+    original_loader = load_sdxl_editor_capabilities
+    resolved, output, _identity = _successful_run(project_tmp, monkeypatch)
+    snapshot = project_tmp / "models/editors/snapshot"
+    monkeypatch.setattr(
+        smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
+    path = output / "sdxl-editor-qualification.json"
+    payload = json.loads(path.read_bytes())
+    payload["precision_owner"]["policy"] = True
+    path.write_text(json.dumps(payload))
+    with pytest.raises(EditorLiveSmokeError, match="ownership differs"):
+        original_loader(
+            resolved,
+            path,
+            runtime_identity_provider=lambda _config: pytest.fail("Runtime probed before binding"),
+        )
+
+
 def test_capability_loader_decodes_hash_verified_bytes_without_path_reopen(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -370,7 +395,9 @@ def test_capability_loader_decodes_hash_verified_bytes_without_path_reopen(
     original_loader = load_sdxl_editor_capabilities
     resolved, output, identity = _successful_run(project_tmp, monkeypatch)
     snapshot = project_tmp / "models" / "editors" / "snapshot"
-    monkeypatch.setattr(smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
     monkeypatch.setattr(
         smoke_module,
         "_open_image",
@@ -412,7 +439,9 @@ def test_missing_report_never_mints_capabilities(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     resolved, snapshot = _resolved(project_tmp)
-    monkeypatch.setattr(smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
 
     with pytest.raises(EditorLiveSmokeError):
         load_sdxl_editor_capabilities(
@@ -441,6 +470,7 @@ def test_child_evidence_is_serialized_before_cache_cleanup_failure(
     report = json.loads((output / "sdxl-editor-qualification.json").read_bytes())
     evidence = QualificationChildEvidence.model_validate(
         {
+            "precision_owner": report["precision_owner"],
             "runtime": report["runtime"],
             "cases": report["cases"],
             "calls": report["calls"],
@@ -486,7 +516,9 @@ def test_stale_partial_or_changed_evidence_never_mints_capabilities(
     else:
         (output / "mask-partial.png").write_bytes(b"changed")
     snapshot = project_tmp / "models" / "editors" / "snapshot"
-    monkeypatch.setattr(smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
 
     with pytest.raises(EditorLiveSmokeError):
         original_loader(
@@ -503,7 +535,9 @@ def test_failure_timeout_and_cancel_close_runner_without_capability(
     resolved, snapshot = _resolved(project_tmp)
     source = project_tmp / "runs" / "source-fixture.png"
     _png(source, color=(10, 20, 30))
-    monkeypatch.setattr(smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
     minted: list[object] = []
     monkeypatch.setattr(
         smoke_module, "load_sdxl_editor_capabilities", lambda *_a, **_k: minted.append(object())
@@ -532,7 +566,9 @@ def test_resource_non_return_rejects_success_report(
     resolved, snapshot = _resolved(project_tmp)
     source = project_tmp / "runs" / "source-fixture.png"
     _png(source, color=(10, 20, 30))
-    monkeypatch.setattr(smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
     FakeRunner.resources_returned = False
     output = project_tmp / "runs" / "resource-failure"
 
@@ -548,9 +584,17 @@ def test_resource_non_return_rejects_success_report(
     assert not (output / "sdxl-editor-qualification.json").exists()
 
 
-def test_capability_free_raw_core_makes_one_native_list_call(project_tmp: Path) -> None:
+def test_capability_free_raw_core_makes_one_native_list_call(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     snapshot = project_tmp / "models" / "snapshot"
     snapshot.mkdir(parents=True)
+    from image_correction import editor_artifacts
+
+    monkeypatch.setattr(
+        editor_artifacts, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
+
     calls: list[dict[str, object]] = []
 
     class Generator:
@@ -572,13 +616,24 @@ def test_capability_free_raw_core_makes_one_native_list_call(project_tmp: Path) 
             assert isinstance(images, (list, tuple))
             return SimpleNamespace(images=list(images))
 
+    from tests.support.precision import precision_backends
+
     torch = SimpleNamespace(
+        backends=precision_backends(),
         float32=object(),
         Generator=Generator,
         cuda=SimpleNamespace(empty_cache=lambda: None, OutOfMemoryError=RuntimeError),
     )
     backend = SdxlDiffusersBackend(
         SdxlBackendConfig(
+            allow_tf32=False,
+            weights_variant="fp16",
+            artifact_manifest_path=(
+                "./configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json"
+            ),
+            artifact_manifest_sha256=(
+                "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+            ),
             project_root=project_tmp,
             snapshot_path=snapshot,
             device="cpu",

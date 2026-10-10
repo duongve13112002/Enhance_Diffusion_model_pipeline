@@ -17,13 +17,19 @@ from typing import Any, Literal
 from .model_artifacts import APPROVED_LLAMA_CPP_RELEASE_TAG, APPROVED_LLAMA_CPP_REVISION
 
 VlmRuntime = Literal["llama_cpp", "vllm", "sglang"]
-VlmStageRole = Literal["base", "planner", "audit", "verification"]
+VlmStageRole = Literal["base", "planner", "audit", "verification", "prompt_enhancer"]
 ReasoningTokenSource = Literal[
     "runtime_usage", "not_reported_by_runtime", "runtime_usage_inconsistent"
 ]
 
 VLM_RUNTIMES: tuple[VlmRuntime, ...] = ("llama_cpp", "vllm", "sglang")
-VLM_STAGE_ROLES: tuple[VlmStageRole, ...] = ("base", "planner", "audit", "verification")
+VLM_STAGE_ROLES: tuple[VlmStageRole, ...] = (
+    "base",
+    "planner",
+    "audit",
+    "verification",
+    "prompt_enhancer",
+)
 
 # Artifact-bound: the only runtime versions whose chat-completions protocol N030 pinned.
 # A different release or revision may rename or drop fields, so it is refused instead

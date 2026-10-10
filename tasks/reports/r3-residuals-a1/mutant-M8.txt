@@ -1,0 +1,145 @@
+FFFFF.                                                                   [100%]
+================================== FAILURES ===================================
+__________ test_config_constructor_allowlist_is_exactly_safe_loader ___________
+
+    def test_config_constructor_allowlist_is_exactly_safe_loader() -> None:
+>       assert UniqueKeySafeLoader.yaml_constructors == yaml.SafeLoader.yaml_constructors
+E       AssertionError: assert {'tag:yaml.or...7EAFD80>, ...} == {'tag:yaml.or...7EAFD80>, ...}
+E         
+E         Omitting 13 identical items, use -vv to show
+E         Left contains 12 more items:
+E         {'tag:yaml.org,2002:python/bool': <function SafeConstructor.construct_yaml_bool at 0x0000023FA7EAFC40>,
+E          'tag:yaml.org,2002:python/bytes': <function FullConstructor.construct_python_bytes at 0x0000023FA7EC87C0>,
+E          'tag:yaml.org,2002:python/complex': <function FullConstructor.construct_python_complex at 0x0000023FA7EC8900>,
+E          'tag:yaml.org,2002:python/dict': <function SafeConstructor.construct_yaml_map at 0x0000023FA7EC82C0>,...
+E         
+E         ...Full output truncated (9 lines hidden), use '-vv' to show
+
+tests\unit\test_residual_yaml.py:40: AssertionError
+_ test_config_loader_refuses_arbitrary_object_tags[!!python/object:builtins.dict {}] _
+
+tag = '!!python/object:builtins.dict {}'
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-mutant-M8/test_config_loader_refuses_arb0')
+
+    @pytest.mark.parametrize(
+        "tag",
+        [
+            "!!python/object:builtins.dict {}",
+            "!!python/object/new:builtins.dict []",
+            "!!python/object/apply:builtins.dict []",
+            "!!python/name:builtins.dict ''",
+            "!unknown {}",
+        ],
+    )
+    def test_config_loader_refuses_arbitrary_object_tags(tag: str, tmp_path: Path) -> None:
+        path = tmp_path / "configs/unsafe.yaml"
+        path.parent.mkdir()
+        path.write_bytes(tag.encode())
+        with pytest.raises(ConfigurationError) as caught:
+            load_runtime_settings(path, tmp_path)
+>       assert isinstance(caught.value.__cause__, yaml.constructor.ConstructorError)
+E       AssertionError: assert False
+E        +  where False = isinstance(None, <class 'yaml.constructor.ConstructorError'>)
+E        +    where None = ConfigurationError('configuration must declare service_profile explicitly').__cause__
+E        +      where ConfigurationError('configuration must declare service_profile explicitly') = <ExceptionInfo ConfigurationError('configuration must declare service_profile explicitly') tblen=2>.value
+E        +    and   <class 'yaml.constructor.ConstructorError'> = <module 'yaml.constructor' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\yaml\\constructor.py'>.ConstructorError
+E        +      where <module 'yaml.constructor' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\yaml\\constructor.py'> = yaml.constructor
+
+tests\unit\test_residual_yaml.py:36: AssertionError
+_ test_config_loader_refuses_arbitrary_object_tags[!!python/object/new:builtins.dict []] _
+
+tag = '!!python/object/new:builtins.dict []'
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-mutant-M8/test_config_loader_refuses_arb1')
+
+    @pytest.mark.parametrize(
+        "tag",
+        [
+            "!!python/object:builtins.dict {}",
+            "!!python/object/new:builtins.dict []",
+            "!!python/object/apply:builtins.dict []",
+            "!!python/name:builtins.dict ''",
+            "!unknown {}",
+        ],
+    )
+    def test_config_loader_refuses_arbitrary_object_tags(tag: str, tmp_path: Path) -> None:
+        path = tmp_path / "configs/unsafe.yaml"
+        path.parent.mkdir()
+        path.write_bytes(tag.encode())
+        with pytest.raises(ConfigurationError) as caught:
+            load_runtime_settings(path, tmp_path)
+>       assert isinstance(caught.value.__cause__, yaml.constructor.ConstructorError)
+E       AssertionError: assert False
+E        +  where False = isinstance(None, <class 'yaml.constructor.ConstructorError'>)
+E        +    where None = ConfigurationError('configuration must declare service_profile explicitly').__cause__
+E        +      where ConfigurationError('configuration must declare service_profile explicitly') = <ExceptionInfo ConfigurationError('configuration must declare service_profile explicitly') tblen=2>.value
+E        +    and   <class 'yaml.constructor.ConstructorError'> = <module 'yaml.constructor' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\yaml\\constructor.py'>.ConstructorError
+E        +      where <module 'yaml.constructor' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\yaml\\constructor.py'> = yaml.constructor
+
+tests\unit\test_residual_yaml.py:36: AssertionError
+_ test_config_loader_refuses_arbitrary_object_tags[!!python/object/apply:builtins.dict []] _
+
+tag = '!!python/object/apply:builtins.dict []'
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-mutant-M8/test_config_loader_refuses_arb2')
+
+    @pytest.mark.parametrize(
+        "tag",
+        [
+            "!!python/object:builtins.dict {}",
+            "!!python/object/new:builtins.dict []",
+            "!!python/object/apply:builtins.dict []",
+            "!!python/name:builtins.dict ''",
+            "!unknown {}",
+        ],
+    )
+    def test_config_loader_refuses_arbitrary_object_tags(tag: str, tmp_path: Path) -> None:
+        path = tmp_path / "configs/unsafe.yaml"
+        path.parent.mkdir()
+        path.write_bytes(tag.encode())
+        with pytest.raises(ConfigurationError) as caught:
+            load_runtime_settings(path, tmp_path)
+>       assert isinstance(caught.value.__cause__, yaml.constructor.ConstructorError)
+E       AssertionError: assert False
+E        +  where False = isinstance(None, <class 'yaml.constructor.ConstructorError'>)
+E        +    where None = ConfigurationError('configuration must declare service_profile explicitly').__cause__
+E        +      where ConfigurationError('configuration must declare service_profile explicitly') = <ExceptionInfo ConfigurationError('configuration must declare service_profile explicitly') tblen=2>.value
+E        +    and   <class 'yaml.constructor.ConstructorError'> = <module 'yaml.constructor' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\yaml\\constructor.py'>.ConstructorError
+E        +      where <module 'yaml.constructor' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\yaml\\constructor.py'> = yaml.constructor
+
+tests\unit\test_residual_yaml.py:36: AssertionError
+_ test_config_loader_refuses_arbitrary_object_tags[!!python/name:builtins.dict ''] _
+
+tag = "!!python/name:builtins.dict ''"
+tmp_path = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-mutant-M8/test_config_loader_refuses_arb3')
+
+    @pytest.mark.parametrize(
+        "tag",
+        [
+            "!!python/object:builtins.dict {}",
+            "!!python/object/new:builtins.dict []",
+            "!!python/object/apply:builtins.dict []",
+            "!!python/name:builtins.dict ''",
+            "!unknown {}",
+        ],
+    )
+    def test_config_loader_refuses_arbitrary_object_tags(tag: str, tmp_path: Path) -> None:
+        path = tmp_path / "configs/unsafe.yaml"
+        path.parent.mkdir()
+        path.write_bytes(tag.encode())
+        with pytest.raises(ConfigurationError) as caught:
+            load_runtime_settings(path, tmp_path)
+>       assert isinstance(caught.value.__cause__, yaml.constructor.ConstructorError)
+E       AssertionError: assert False
+E        +  where False = isinstance(None, <class 'yaml.constructor.ConstructorError'>)
+E        +    where None = ConfigurationError('configuration root must be a mapping').__cause__
+E        +      where ConfigurationError('configuration root must be a mapping') = <ExceptionInfo ConfigurationError('configuration root must be a mapping') tblen=2>.value
+E        +    and   <class 'yaml.constructor.ConstructorError'> = <module 'yaml.constructor' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\yaml\\constructor.py'>.ConstructorError
+E        +      where <module 'yaml.constructor' from 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Lib\\site-packages\\yaml\\constructor.py'> = yaml.constructor
+
+tests\unit\test_residual_yaml.py:36: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/unit/test_residual_yaml.py::test_config_constructor_allowlist_is_exactly_safe_loader
+FAILED tests/unit/test_residual_yaml.py::test_config_loader_refuses_arbitrary_object_tags[!!python/object:builtins.dict {}]
+FAILED tests/unit/test_residual_yaml.py::test_config_loader_refuses_arbitrary_object_tags[!!python/object/new:builtins.dict []]
+FAILED tests/unit/test_residual_yaml.py::test_config_loader_refuses_arbitrary_object_tags[!!python/object/apply:builtins.dict []]
+FAILED tests/unit/test_residual_yaml.py::test_config_loader_refuses_arbitrary_object_tags[!!python/name:builtins.dict '']
+5 failed, 1 passed in 0.75s

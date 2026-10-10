@@ -153,10 +153,13 @@ _REFERENCE_TRANSPOSES = (
     ("rotate", "ROTATE_180"),
 )
 IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "owned_service_diagnostics.py",
     "images_edit_qualification.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "flux2_private_http.py",
     "cli.py",
     "config.py",
@@ -179,6 +182,7 @@ IMPLEMENTATION_FILES = (
     "local_editor.py",
     "image_headers.py",
     "qwen_smoke.py",
+    "prompt_enhancement.py",
     "qwen_client.py",
     "resources.py",
     "resource_envelope.py",
@@ -222,6 +226,7 @@ IMPLEMENTATION_FILES = (
     # R2 P4a (D3): the package identity every managed report records.
     "editor_package_identity.py",
     "editor_smoke.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "images_edit_served_evidence.py",
@@ -246,6 +251,8 @@ IMPLEMENTATION_FILES = (
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
     "audit_service.py",
+    # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
+    "automatic_review.py",
     # R3-A3: correction-side automatic reference retrieval.
     "admitted_threads.py",
     "auto_reference_access.py",
@@ -260,6 +267,8 @@ IMPLEMENTATION_FILES = (
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
+    "reference_multipass.py",
+    "reference_pass_execution.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
@@ -299,12 +308,14 @@ IMPLEMENTATION_FILES = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",
     "vlm_evidence.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    "vlm_selection.py",
     # B2f: withdrawn definitions-only exclusions and their import closure.
     "correction_review_operator.py",
     "embedding_live_smoke.py",
@@ -318,6 +329,7 @@ IMPLEMENTATION_FILES = (
     "gemini_editor.py",
     "gemini_reference_smoke.py",
     "gemini_smoke.py",
+    "generation_registry.py",
     "knowledge_api.py",
     "knowledge_auto_bundles.py",
     "knowledge_contracts.py",

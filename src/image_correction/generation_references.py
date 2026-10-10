@@ -1,0 +1,741 @@
+"""Generation reference allocation, roster and frozen bundle (GEN-RETRIEVAL, N078 3.2).
+
+Fail-closed invariant (an allowlist, not a denylist): a retrieved image reaches the
+generator only when every test below passes, and every other image gets exactly one
+recorded outcome.
+
+1. The bundle is owned by the ``generation_retrieval`` principal, its keyword set equals
+   the requested keywords and its blobs equal its members (``GenerationBundleMaterial``).
+2. The image is in the editor projection of its keyword (rights and role allow it as a
+   model input), its binding is accepted for that requirement and that blob, and its
+   transfer phrases are image-name-free.
+3. Its keyword has a subject that resolves to exactly one safe noun (PM answer Q2); a
+   subject that does not is refused, never guessed.
+4. The route is local and the bundle outlives the job horizon (PM answer Q3: a cloud
+   generator receives no references here; a rights-checked cloud mode is GEN-GEMINI).
+5. The asset fits the cap of distinct assets, with tops first.
+
+Allocation order equals the correction allocator (``auto_references.allocate_references``)
+for original keywords: one top per keyword by (-fusion, -raw cosine, record id,
+requirement id), then extras up to ``per_keyword_max_references`` of the same identity.
+Keywords of the caller-enhanced prompt form a later tier, so they never displace an
+original keyword. Over the cap the lowest tops are dropped (``dropped_by_cap``), which is
+not a verification gap; losing a mandatory top for any other reason is recorded as a cap
+reason. Roster indexes are 1..N in send order; the compiler here is the only source of
+image-index tokens, and a prompt that already names one drops every reference.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from types import MappingProxyType
+from typing import Final, Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    model_validator,
+)
+
+from image_correction.auto_reference_safety import subject_is_safe, transfer_text_is_safe
+from image_correction.auto_references import editor_entries
+from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.knowledge_auto_bundles import (
+    GENERATION_PRINCIPAL_ID,
+    AutoBundleEntry,
+    AutoProjectionEntry,
+    AutoReferenceBundle,
+    blob_ids_of,
+)
+from image_correction.knowledge_contracts import canonical_json_bytes
+from image_correction.reference_prompt_compiler import prompt_image_indexes
+from image_correction.references import BindingDecision
+
+GENERATION_BUNDLE_VERSION: Final = "generation-reference-bundle-v1"
+GenerationKeywordSource = Literal["original", "caller_enhanced"]
+EnhancedKeywordsSource = Literal[
+    "none", "caller_enhanced", "caller_enhanced_untrusted", "caller_enhanced_unavailable"
+]
+KeywordStatus = Literal["request", "query_unsupported", "keyword_limit_exceeded"]
+Resolution = Literal[
+    "matched", "no_match_above_threshold", "not_retrieved", "retrieval_unavailable"
+]
+AllocationOutcome = Literal[
+    "sent",
+    "dropped_by_cap",
+    "dropped_generator_reference_limit",
+    "dropped_by_keyword_limit",
+    "dropped_binding_conflict",
+    "dropped_unsafe_transfer_text",
+    "dropped_subject_unresolved",
+    "dropped_rights_expiring",
+    "dropped_cloud_destination",
+    "dropped_not_editor_input",
+]
+RosterStyle = Literal["qwen_angle", "picture_n", "image_n", "caption"]
+ROSTER_STYLES: Final = frozenset({"qwen_angle", "picture_n", "image_n", "caption"})
+# Protocol-bound: tier of a keyword source in the allocation order (original first).
+_TIER: Final[Mapping[str, int]] = MappingProxyType({"original": 0, "caller_enhanced": 1})
+# Protocol-bound: outcome that, for a mandatory keyword's top, becomes a recorded cap
+# reason. ``dropped_by_cap`` (the configured total limit) is deliberately absent: the
+# user decided that over the cap keeps at least one image per keyword by score and the
+# job still passes ("Như bước sửa"); ``dropped_by_keyword_limit`` only concerns extras.
+_CAP_REASON_BY_OUTCOME: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "dropped_generator_reference_limit": "generator_reference_limit",
+        "dropped_binding_conflict": "reference_binding_conflict",
+        "dropped_unsafe_transfer_text": "reference_transfer_unsafe",
+        "dropped_subject_unresolved": "reference_subject_unresolved",
+        "dropped_rights_expiring": "reference_rights_expiring",
+        "dropped_cloud_destination": "cloud_references_forbidden",
+        "dropped_not_editor_input": "reference_not_usable",
+    }
+)
+# Protocol-bound: failure and cap reason of an original ledger that is not COMPLETE + TRUSTED.
+LEDGER_UNTRUSTED: Final = "ledger_untrusted"
+# Protocol-bound allowlist of every cap reason a generation bundle can carry.
+CAP_REASONS: Final = frozenset(
+    {
+        *_CAP_REASON_BY_OUTCOME.values(),
+        LEDGER_UNTRUSTED,
+        "retrieval_unavailable",
+        "negation_scope_unproven",
+        "query_unsupported",
+    }
+)
+_ARTICLES: Final = frozenset({"a", "an", "the"})
+
+
+class GenerationReferenceError(ValueError):
+    """Generation reference material or an allocation request is inconsistent."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationKeyword:
+    """One affirmative ENTITY keyword of a generation job, in rank order.
+
+    ``requirement_id`` is the id sent to the knowledge service (unique across both
+    ledgers); ``ledger_requirement_id`` is the id inside the ledger that owns it.
+    ``subject`` is the truthful noun for the roster (None when it cannot be resolved).
+    """
+
+    keyword_id: str
+    requirement_id: str
+    ledger_requirement_id: str
+    source: GenerationKeywordSource
+    query: str
+    status: KeywordStatus
+    subject: str | None
+    stated_attributes: tuple[str, ...] = ()
+    facets: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def mandatory(self) -> bool:
+        return self.source == "original"
+
+
+class GenerationKeywordRecord(_Model):
+    keyword_id: str = Field(min_length=1, max_length=64)
+    requirement_id: RegistryId
+    ledger_requirement_id: RegistryId
+    source: GenerationKeywordSource
+    mandatory: StrictBool
+    query: str = Field(min_length=1, max_length=4_096)
+    status: KeywordStatus
+    resolution: Resolution
+    subject: str | None
+    stated_attributes: tuple[str, ...]
+    facets: tuple[tuple[str, str], ...]
+
+
+class GenerationExcludedRecord(_Model):
+    source: GenerationKeywordSource
+    ledger_requirement_id: RegistryId
+    reason: str = Field(min_length=1, max_length=64)
+
+
+class GenerationAllocationRecord(_Model):
+    keyword_id: str
+    requirement_id: RegistryId
+    record_id: str = Field(min_length=1, max_length=256)
+    reference_asset_id: RegistryId
+    blob_id: Sha256Digest
+    rank: StrictInt = Field(ge=1)
+    fusion: StrictFloat = Field(ge=0.0, le=1.0)
+    raw_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
+    outcome: AllocationOutcome
+
+
+class GenerationReferenceRecord(_Model):
+    """One image sent to the generator; ``roster_index`` is its 1-based position."""
+
+    roster_index: StrictInt = Field(ge=1)
+    reference_asset_id: RegistryId
+    reference_version_id: RegistryId
+    blob_id: Sha256Digest
+    media_type: Literal["image/jpeg", "image/png", "image/webp"]
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
+    byte_size: StrictInt = Field(ge=1)
+    record_id: str = Field(min_length=1, max_length=256)
+    keyword_ids: tuple[str, ...] = Field(min_length=1)
+    requirement_ids: tuple[RegistryId, ...] = Field(min_length=1)
+    subject: str = Field(min_length=1, max_length=256)
+    reference_role: str
+    binding_strength: str
+    allowed_transfers: tuple[str, ...]
+    fusion: StrictFloat = Field(ge=0.0, le=1.0)
+    raw_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
+
+
+class GenerationReferenceBundleBody(_Model):
+    """Every bound field of a generation bundle; the digest covers exactly this content.
+
+    The destination is always ``local``: no field here authorizes a cloud transfer.
+    """
+
+    schema_version: Literal["generation-reference-bundle-v1"]
+    status: Literal["references", "text_only"]
+    job_id: RegistryId
+    principal_id: Literal["generation_retrieval"]
+    destination: Literal["local"]
+    keyword_source: Literal["original", "original_plus_caller_enhanced"]
+    enhanced_keywords_source: EnhancedKeywordsSource
+    enhanced_planner_calls: StrictInt = Field(ge=0)
+    pre_check: Literal["off", "reference_audit_text"]
+    original_prompt_sha256: Sha256Digest
+    enhanced_prompt_sha256: Sha256Digest | None
+    ledger_sha256: Sha256Digest
+    service_bundle_id: str | None
+    service_bundle_sha256: Sha256Digest | None
+    request_sha256: Sha256Digest | None
+    threshold_set_digest: Sha256Digest | None
+    expires_at: datetime | None
+    retrieval_failure: str | None
+    cap: StrictInt | None = Field(ge=0)
+    keywords: tuple[GenerationKeywordRecord, ...]
+    excluded: tuple[GenerationExcludedRecord, ...]
+    references: tuple[GenerationReferenceRecord, ...]
+    allocations: tuple[GenerationAllocationRecord, ...]
+    cap_reasons: tuple[str, ...]
+
+    @model_validator(mode="after")
+    def validate_body(self) -> Self:
+        if (self.status == "references") != bool(self.references):
+            raise ValueError("bundle status and references disagree")
+        if tuple(item.roster_index for item in self.references) != tuple(
+            range(1, len(self.references) + 1)
+        ):
+            raise ValueError("roster indexes must be 1..N in send order")
+        if self.cap_reasons != tuple(sorted(set(self.cap_reasons))) or not set(
+            self.cap_reasons
+        ) <= set(CAP_REASONS):
+            raise ValueError("cap reasons must be sorted, unique and known")
+        keyword_ids = [item.keyword_id for item in self.keywords]
+        requirement_ids = [item.requirement_id for item in self.keywords]
+        if len(set(keyword_ids)) != len(keyword_ids) or len(set(requirement_ids)) != len(
+            requirement_ids
+        ):
+            raise ValueError("keyword and requirement ids must be unique")
+        known = set(keyword_ids)
+        if any(not set(item.keyword_ids) <= known for item in self.references) or any(
+            item.keyword_id not in known for item in self.allocations
+        ):
+            raise ValueError("reference or allocation names an unknown keyword")
+        self._validate_bindings()
+        if self.enhanced_keywords_source != "none" and (
+            self.keyword_source != "original_plus_caller_enhanced"
+        ):
+            raise ValueError("enhanced keyword lineage needs the caller-enhanced option")
+        if (
+            self.enhanced_keywords_source == "caller_enhanced"
+            and self.enhanced_prompt_sha256 is None
+        ):
+            raise ValueError("enhanced keywords need the caller prompt digest")
+        if self.enhanced_keywords_source == "none" and self.enhanced_prompt_sha256 is not None:
+            raise ValueError("a caller prompt digest needs enhanced keyword lineage")
+        if self.keyword_source == "original" and (
+            self.enhanced_keywords_source != "none" or self.enhanced_planner_calls != 0
+        ):
+            raise ValueError("keyword_source original cannot carry enhanced keyword lineage")
+        if (
+            any(item.source == "caller_enhanced" for item in self.keywords)
+            and self.enhanced_keywords_source != "caller_enhanced"
+        ):
+            raise ValueError("an enhanced keyword needs enhanced keyword lineage")
+        return self
+
+    def _validate_bindings(self) -> None:
+        """Keyword-to-requirement binding and failure-to-cap rules (F3, R-229).
+
+        A stored or replayed bundle is untrusted input: its references and allocations
+        must name the requirement of their keyword, every sent reference needs a ``sent``
+        allocation for each of its keywords, and an unavailable retrieval carries its cap.
+        """
+
+        requirement_of = {item.keyword_id: item.requirement_id for item in self.keywords}
+        resolution_of = {item.keyword_id: item.resolution for item in self.keywords}
+        for allocation in self.allocations:
+            if allocation.requirement_id != requirement_of[allocation.keyword_id]:
+                raise ValueError("allocation requirement differs from its keyword")
+        sent = {
+            (item.keyword_id, item.reference_asset_id, item.blob_id)
+            for item in self.allocations
+            if item.outcome == "sent"
+        }
+        carried: set[tuple[str, str, str]] = set()
+        for reference in self.references:
+            if reference.requirement_ids != tuple(
+                requirement_of[keyword_id] for keyword_id in reference.keyword_ids
+            ):
+                raise ValueError("reference requirements differ from its keywords")
+            if len(set(reference.keyword_ids)) != len(reference.keyword_ids):
+                raise ValueError("reference names a keyword twice")
+            for keyword_id in reference.keyword_ids:
+                if resolution_of[keyword_id] != "matched":
+                    raise ValueError("reference names a keyword that did not match")
+                key = (keyword_id, reference.reference_asset_id, reference.blob_id)
+                if key not in sent:
+                    raise ValueError("reference has no sent allocation")
+                carried.add(key)
+        if sent != carried:
+            raise ValueError("sent allocation has no reference")
+        if self.retrieval_failure is not None and (
+            self.status != "text_only" or "retrieval_unavailable" not in self.cap_reasons
+        ):
+            raise ValueError("an unavailable retrieval must be text-only and capped")
+
+
+class GenerationReferenceBundle(GenerationReferenceBundleBody):
+    """The frozen result of generation retrieval, reused by generation and correction.
+
+    Correction consumes this object and never retrieves again (design 3.7).
+    """
+
+    sha256: Sha256Digest
+
+    @model_validator(mode="after")
+    def validate_digest(self) -> Self:
+        body = self.model_dump(mode="json", exclude={"sha256"})
+        if self.sha256 != _body_sha256(body):
+            raise ValueError("generation bundle digest does not match its content")
+        return self
+
+
+def _body_sha256(body: Mapping[str, object]) -> str:
+    return hashlib.sha256(canonical_json_bytes(dict(body))).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationBundleMaterial:
+    """A retrieved service bundle, its blobs and the keywords that were requested."""
+
+    bundle: AutoReferenceBundle
+    blobs: Mapping[str, bytes]
+    keywords: tuple[GenerationKeyword, ...]
+
+    def __post_init__(self) -> None:
+        bundle = self.bundle
+        if bundle.owner_principal != GENERATION_PRINCIPAL_ID:
+            raise GenerationReferenceError("bundle is not owned by the generation principal")
+        if bundle.destination != "local":
+            raise GenerationReferenceError("generation retrieval only accepts a local bundle")
+        requested = [item.requirement_id for item in self.keywords]
+        if any(item.status != "request" for item in self.keywords) or len(set(requested)) != len(
+            requested
+        ):
+            raise GenerationReferenceError("only distinct request-status keywords are retrieved")
+        if sorted(requested) != sorted(item.requirement_id for item in bundle.keywords):
+            raise GenerationReferenceError("bundle keywords differ from the requested keywords")
+        for item in bundle.keywords:
+            keyword = next(k for k in self.keywords if k.requirement_id == item.requirement_id)
+            if item.query_text != keyword.query:
+                raise GenerationReferenceError("bundle keyword text differs from the request")
+        members = blob_ids_of(bundle)
+        if set(self.blobs) != members:
+            raise GenerationReferenceError("stored blobs differ from the bundle members")
+        sizes = {
+            entry.blob.blob_id: entry.blob.byte_size
+            for keyword in bundle.keywords
+            for entry in keyword.entries
+        }
+        for blob_id, data in self.blobs.items():
+            if (
+                type(data) is not bytes
+                or hashlib.sha256(data).hexdigest() != blob_id
+                or len(data) != sizes[blob_id]
+            ):
+                raise GenerationReferenceError("stored blob digest differs")
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationAllocation:
+    references: tuple[GenerationReferenceRecord, ...]
+    allocations: tuple[GenerationAllocationRecord, ...]
+    cap: int
+    cap_reasons: tuple[str, ...]
+    resolutions: Mapping[str, Resolution]
+
+
+@dataclass(slots=True)
+class _Sent:
+    entry: AutoBundleEntry
+    projection: AutoProjectionEntry
+    identity: tuple[object, ...]
+    subject: str
+    display: str
+    keyword_ids: list[str]
+    requirement_ids: list[str]
+
+
+def allocate_generation_references(
+    material: GenerationBundleMaterial,
+    *,
+    total_reference_limit: int,
+    generator_max_reference_images: int,
+    per_keyword_max_references: int,
+    cloud_route: bool,
+    horizon: datetime,
+) -> GenerationAllocation:
+    """Allocate the frozen bundle to one generator (design 3.2 change 4)."""
+
+    for name, value, minimum in (
+        ("total_reference_limit", total_reference_limit, 1),
+        ("generator_max_reference_images", generator_max_reference_images, 0),
+        ("per_keyword_max_references", per_keyword_max_references, 1),
+    ):
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"{name} must be an integer of at least {minimum}")
+    if type(cloud_route) is not bool:
+        raise TypeError("cloud_route must be a boolean")
+    if horizon.tzinfo is None or horizon.utcoffset() is None:
+        raise ValueError("horizon must be timezone-aware")
+    bundle = material.bundle
+    cap = min(total_reference_limit, generator_max_reference_images)
+    # The binding limit names the reason: a generator limit below the configured total
+    # is a capability shortfall (capped), the configured total is a policy choice (not).
+    limit_reason: AllocationOutcome = (
+        "dropped_generator_reference_limit"
+        if generator_max_reference_images < total_reference_limit
+        else "dropped_by_cap"
+    )
+    resolutions: dict[str, Resolution] = {}
+    by_requirement = {item.requirement_id: item for item in bundle.keywords}
+    matched: list[GenerationKeyword] = []
+    for keyword in material.keywords:
+        resolution = by_requirement[keyword.requirement_id]
+        if resolution.status == "matched":
+            matched.append(keyword)
+            resolutions[keyword.keyword_id] = "matched"
+        else:
+            resolutions[keyword.keyword_id] = "no_match_above_threshold"
+
+    whole_set_drop: AllocationOutcome | None = None
+    if cloud_route:
+        # D4/Q3: no blob of a local bundle reaches a cloud generator.
+        whole_set_drop = "dropped_cloud_destination"
+    elif bundle.expires_at <= horizon:
+        whole_set_drop = "dropped_rights_expiring"
+    elif cap == 0:
+        whole_set_drop = limit_reason
+
+    records: dict[tuple[str, str], GenerationAllocationRecord] = {}
+    sent: dict[str, _Sent] = {}
+    keyword_usable: dict[str, tuple[tuple[AutoBundleEntry, AutoProjectionEntry], ...]] = {}
+    top_outcome: dict[str, AllocationOutcome] = {}
+
+    def order(item: tuple[GenerationKeyword, AutoBundleEntry]) -> tuple[object, ...]:
+        keyword, entry = item
+        return (
+            _TIER[keyword.source],
+            -entry.scores.fusion,
+            -entry.scores.raw_cosine,
+            entry.record_id,
+            keyword.requirement_id,
+        )
+
+    def record(
+        keyword: GenerationKeyword, entry: AutoBundleEntry, result: AllocationOutcome
+    ) -> None:
+        records[(keyword.keyword_id, entry.record_id)] = GenerationAllocationRecord(
+            keyword_id=keyword.keyword_id,
+            requirement_id=keyword.requirement_id,
+            record_id=entry.record_id,
+            reference_asset_id=entry.binding.reference_asset_id,
+            blob_id=entry.blob.blob_id,
+            rank=entry.rank,
+            fusion=entry.scores.fusion,
+            raw_cosine=entry.scores.raw_cosine,
+            outcome=result,
+        )
+
+    def try_send(
+        keyword: GenerationKeyword, entry: AutoBundleEntry, projection: AutoProjectionEntry
+    ) -> AllocationOutcome:
+        if whole_set_drop is not None:
+            return whole_set_drop
+        rights_expiry = entry.rights.expires_at
+        # A validated service bundle never outlives an entry's rights; kept fail-closed.
+        if rights_expiry is not None and rights_expiry <= horizon:
+            return "dropped_rights_expiring"
+        binding = entry.binding
+        if (
+            binding.decision is not BindingDecision.ACCEPTED
+            or binding.requirement_id != keyword.requirement_id
+            or binding.reference_sha256 != entry.blob.blob_id
+        ):
+            return "dropped_binding_conflict"
+        if not all(transfer_text_is_safe(text) for text in binding.allowed_transfers):
+            return "dropped_unsafe_transfer_text"
+        if keyword.subject is None or not subject_is_safe(keyword.subject):
+            return "dropped_subject_unresolved"
+        display = " ".join(keyword.subject.split())
+        subject = display.casefold()
+        identity = (
+            binding.reference_version_id,
+            binding.reference_sha256,
+            binding.reference_role,
+            binding.binding_strength,
+            binding.allowed_transfers,
+            binding.prohibited_transfers,
+        )
+        prior = sent.get(binding.reference_asset_id)
+        if prior is not None:
+            if prior.identity != identity or prior.subject != subject:
+                return "dropped_binding_conflict"
+            if keyword.keyword_id not in prior.keyword_ids:
+                prior.keyword_ids.append(keyword.keyword_id)
+                prior.requirement_ids.append(keyword.requirement_id)
+            return "sent"
+        if len(sent) >= cap:
+            return limit_reason
+        sent[binding.reference_asset_id] = _Sent(
+            entry=entry,
+            projection=projection,
+            identity=identity,
+            subject=subject,
+            display=display,
+            keyword_ids=[keyword.keyword_id],
+            requirement_ids=[keyword.requirement_id],
+        )
+        return "sent"
+
+    for keyword in matched:
+        resolution = by_requirement[keyword.requirement_id]
+        usable = editor_entries(bundle, keyword.requirement_id)
+        keyword_usable[keyword.keyword_id] = usable
+        projected = {entry.record_id for entry, _ in usable}
+        for entry in resolution.entries:
+            if entry.record_id not in projected:
+                record(keyword, entry, "dropped_not_editor_input")
+        if not usable:
+            top_outcome[keyword.keyword_id] = "dropped_not_editor_input"
+
+    with_entries = [keyword for keyword in matched if keyword_usable[keyword.keyword_id]]
+    tops = sorted(
+        ((keyword, keyword_usable[keyword.keyword_id][0][0]) for keyword in with_entries),
+        key=order,
+    )
+    for keyword, entry in tops:
+        projection = keyword_usable[keyword.keyword_id][0][1]
+        result = try_send(keyword, entry, projection)
+        top_outcome[keyword.keyword_id] = result
+        record(keyword, entry, result)
+    top_entries = {
+        keyword.keyword_id: keyword_usable[keyword.keyword_id][0][0] for keyword in with_entries
+    }
+    extras = sorted(
+        (
+            (keyword, entry)
+            for keyword in with_entries
+            for entry, _ in keyword_usable[keyword.keyword_id][1:]
+        ),
+        key=order,
+    )
+    projections = {
+        (keyword.keyword_id, entry.record_id): projection
+        for keyword in with_entries
+        for entry, projection in keyword_usable[keyword.keyword_id]
+    }
+    extra_counts: dict[str, int] = {}
+    for keyword, entry in extras:
+        keyword_id = keyword.keyword_id
+        if top_outcome[keyword_id] != "sent":
+            # An extra is never sent without its keyword's top; it carries the top's reason.
+            record(keyword, entry, top_outcome[keyword_id])
+            continue
+        if extra_counts.get(keyword_id, 0) + 1 >= per_keyword_max_references:
+            record(keyword, entry, "dropped_by_keyword_limit")
+            continue
+        if entry.identity_key != top_entries[keyword_id].identity_key:
+            # ATK-NEG-04: more than one image per keyword only for the same identity.
+            record(keyword, entry, "dropped_binding_conflict")
+            continue
+        result = try_send(keyword, entry, projections[(keyword_id, entry.record_id)])
+        if result == "sent":
+            extra_counts[keyword_id] = extra_counts.get(keyword_id, 0) + 1
+        record(keyword, entry, result)
+
+    cap_reasons: set[str] = set()
+    for keyword in matched:
+        outcome = top_outcome.get(keyword.keyword_id)
+        reason = _CAP_REASON_BY_OUTCOME.get(outcome or "")
+        if keyword.mandatory and reason is not None:
+            cap_reasons.add(reason)
+    references = tuple(
+        _reference_record(index, asset_id, item)
+        for index, (asset_id, item) in enumerate(sent.items(), start=1)
+    )
+    return GenerationAllocation(
+        references=references,
+        allocations=tuple(records.values()),
+        cap=cap,
+        cap_reasons=tuple(sorted(cap_reasons)),
+        resolutions=MappingProxyType(resolutions),
+    )
+
+
+def _reference_record(index: int, asset_id: str, item: _Sent) -> GenerationReferenceRecord:
+    entry = item.entry
+    binding = entry.binding
+    return GenerationReferenceRecord(
+        roster_index=index,
+        reference_asset_id=asset_id,
+        reference_version_id=binding.reference_version_id,
+        blob_id=entry.blob.blob_id,
+        media_type=entry.blob.media_type,
+        width=entry.blob.width,
+        height=entry.blob.height,
+        byte_size=entry.blob.byte_size,
+        record_id=entry.record_id,
+        keyword_ids=tuple(item.keyword_ids),
+        requirement_ids=tuple(item.requirement_ids),
+        subject=item.display,
+        reference_role=binding.reference_role.value,
+        binding_strength=binding.binding_strength.value,
+        allowed_transfers=tuple(sorted(binding.allowed_transfers)),
+        fusion=entry.scores.fusion,
+        raw_cosine=entry.scores.raw_cosine,
+    )
+
+
+def build_generation_bundle(body: Mapping[str, object]) -> GenerationReferenceBundle:
+    """Validate ``body`` and stamp its digest (the only way a bundle gets its sha256)."""
+
+    validated = GenerationReferenceBundleBody.model_validate(dict(body))
+    digest = _body_sha256(validated.model_dump(mode="json"))
+    return GenerationReferenceBundle.model_validate(
+        {**validated.model_dump(mode="python"), "sha256": digest}
+    )
+
+
+def generation_bundle_sha256(bundle: GenerationReferenceBundle) -> str:
+    """Recompute the digest of every bound field (all but ``sha256`` itself)."""
+
+    return _body_sha256(bundle.model_dump(mode="json", exclude={"sha256"}))
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationRoster:
+    """The compiled roster text and the image indexes it names."""
+
+    text: str
+    indexes: tuple[int, ...]
+
+
+def prompt_conflicts_with_roster(prompt: str) -> bool:
+    """True when ``prompt`` already names an image index (``prompt_image_index_conflict``)."""
+
+    return bool(prompt_image_indexes(prompt))
+
+
+def compile_generation_roster(
+    references: Sequence[GenerationReferenceRecord], *, style: RosterStyle
+) -> GenerationRoster:
+    """Name each sent image by its position (1..N, no canvas offset), one line each.
+
+    Qwen: ``<imageN>`` or ``Picture N`` (N058); FLUX.2: ``image N``; ``caption``:
+    ``IMAGE N OF T`` for a captioned multi-image prompt. The compiler never invents a
+    noun: each line names the subject the ledger bound, and a subject that is not a safe
+    noun was refused at allocation. The indexes the text names must equal 1..N.
+    """
+
+    if style not in ROSTER_STYLES:
+        raise ValueError("unknown roster style")
+    total = len(references)
+    if tuple(item.roster_index for item in references) != tuple(range(1, total + 1)):
+        raise GenerationReferenceError("roster indexes must be 1..N in send order")
+    lines: list[str] = []
+    for item in references:
+        name = _subject_noun(item.subject)
+        if style == "caption":
+            lines.append(f"IMAGE {item.roster_index} OF {total}: reference for the {name}.")
+        else:
+            lines.append(f"{_tag(style, item.roster_index)} shows the {name}.")
+    text = "\n".join(lines)
+    indexes = tuple(sorted(set(_roster_indexes(text))))
+    if indexes != tuple(range(1, total + 1)):
+        raise GenerationReferenceError("compiled roster names indexes outside 1..N")
+    return GenerationRoster(text=text, indexes=indexes)
+
+
+def _roster_indexes(text: str) -> tuple[int, ...]:
+    # Every index the compiler emits lies within one line, so each line is scanned alone.
+    return tuple(index for line in text.split("\n") for index in prompt_image_indexes(line))
+
+
+def _tag(style: str, index: int) -> str:
+    if style == "qwen_angle":
+        return f"<image{index}>"
+    if style == "picture_n":
+        return f"Picture {index}"
+    return f"Image {index}"
+
+
+def _subject_noun(subject: str) -> str:
+    collapsed = " ".join(unicodedata.normalize("NFC", subject).split())
+    head, separator, rest = collapsed.partition(" ")
+    if separator and rest and head.casefold() in _ARTICLES:
+        return rest
+    return collapsed
+
+
+__all__ = [
+    "CAP_REASONS",
+    "GENERATION_BUNDLE_VERSION",
+    "ROSTER_STYLES",
+    "AllocationOutcome",
+    "EnhancedKeywordsSource",
+    "GenerationAllocation",
+    "GenerationAllocationRecord",
+    "GenerationBundleMaterial",
+    "GenerationExcludedRecord",
+    "GenerationKeyword",
+    "GenerationKeywordRecord",
+    "GenerationKeywordSource",
+    "GenerationReferenceBundle",
+    "GenerationReferenceBundleBody",
+    "GenerationReferenceError",
+    "GenerationReferenceRecord",
+    "GenerationRoster",
+    "KeywordStatus",
+    "Resolution",
+    "RosterStyle",
+    "allocate_generation_references",
+    "build_generation_bundle",
+    "compile_generation_roster",
+    "generation_bundle_sha256",
+    "prompt_conflicts_with_roster",
+]

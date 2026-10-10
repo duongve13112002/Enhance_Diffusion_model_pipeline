@@ -221,6 +221,7 @@ _HTTP_WRONG_ID = "qwen-http-wrong"
 BASE_IMPLEMENTATION_FILES = (
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -241,10 +242,15 @@ BASE_IMPLEMENTATION_FILES = (
     "local_editor.py",
     "runtime_pins.py",
     "json_depth.py",
+    "resources.py",
+    "editor_contracts.py",
 )
 SERVICE_IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -261,12 +267,16 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_safetensors.py",
     "editor_package_identity.py",
     "json_depth.py",
+    "resources.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
+    "flux2_image_backend.py",
+    "flux2_operations.py",
     "owned_service_diagnostics.py",
     "images_edit_qualification.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -326,6 +336,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "flux2_smoke.py",
     "flux_prompt_tokens.py",
     "flux_reference_prompt.py",
+    "global_edits.py",
     "gpu_lease.py",
     "host_service_set.py",
     "images_edit_served_evidence.py",
@@ -335,6 +346,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "private_flux_evaluation.py",
     "qwen21_capacity_one.py",
     "qwen21_component_mapping.py",
+    "prompt_enhancement.py",
     "qwen_client.py",
     "qwen_smoke.py",
     "r1_cli_manifests.py",
@@ -352,6 +364,8 @@ HTTP_IMPLEMENTATION_FILES = (
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
     "audit_service.py",
+    # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
+    "automatic_review.py",
     # R3-A3: correction-side automatic reference retrieval.
     "admitted_threads.py",
     "auto_reference_access.py",
@@ -366,6 +380,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",
+    "reference_multipass.py",
+    "reference_pass_execution.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",
@@ -376,6 +392,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "gemini_call_ledger.py",
     "gemini_flash_lite_planner.py",
     "gemini_requirement_provider.py",
+    "generation_registry.py",
     "immutables.py",
     "observation_audit.py",
     "observation_verify.py",
@@ -405,12 +422,14 @@ HTTP_IMPLEMENTATION_FILES = (
     "support_assembly.py",
     "support_preview.py",
     "technical_verifier.py",
+    "structural_verification.py",
     "verification_contracts.py",
     "visual_composition.py",
     "visual_verifier.py",
     "vlm_evidence.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    "vlm_selection.py",
     # B2f: withdrawn definitions-only exclusions and their import closure.
     "correction_review_operator.py",
     "embedding_live_smoke.py",
@@ -1077,6 +1096,9 @@ def run_qwen21_live_qualification(
 ) -> Qwen21QualificationReport:
     """Run the base GPU qualification through the production transient-child adapter."""
 
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
     with qualification_environment(resolved):
         return _run_live_qualification(
             resolved,
@@ -1101,6 +1123,9 @@ def run_qwen21_service_concurrency_qualification(
 ) -> Qwen21ServiceReport:
     """Exercise two overlapping same-source requests through a fresh qualification service."""
 
+    from .resources import initialize_owned_torch_precision
+
+    initialize_owned_torch_precision((_qwen_local(resolved).allow_tf32,), "qwen21_qualification")
     with qualification_environment(resolved):
         return _run_service_qualification(
             resolved,
@@ -1124,6 +1149,12 @@ def run_qwen21_http_qualification(
 ) -> Qwen21HttpReport:
     """Serve the route from an owned child and exercise it through real multipart callers."""
 
+    from .resources import initialize_owned_torch_precision
+
+    local = resolved.settings.editor.local_for_route(route_id)
+    if local is None:
+        raise Qwen21QualificationError("Qwen qualification route is not configured")
+    initialize_owned_torch_precision((local.allow_tf32,), "qwen21_qualification")
     with qualification_environment(resolved, route_id):
         return _run_http_qualification(
             resolved,
@@ -2478,7 +2509,9 @@ def _backend_config(
         bundle = (
             qwen21_bundle_from_settings(paths, local)
             if local.safetensors_package is None
-            else preflight_safetensors_package(root, local.safetensors_package, "qwen_image_2_1")
+            else preflight_safetensors_package(
+                root, local.safetensors_package, "qwen_image_2_1", cast(str, local.dtype)
+            )
         )
         return qwen21_backend_config_from_settings(
             root,
@@ -2548,6 +2581,9 @@ def _base_config_sha256(backend: Qwen21BackendConfig, process: EditorProcessConf
         payload[name] = getattr(backend, name).relative_to(backend.project_root).as_posix()
     process_payload = asdict(process)
     process_payload.pop("backend")
+    # The reference-generation limits are their own capability (R3 GEN-WIRE), not Edit
+    # policy; strict pop so a renamed field cannot silently re-enter the Edit digest.
+    process_payload.pop("reference_generation")
     process_payload["project_root"] = "."
     return _json_sha256({"backend": payload, "process": process_payload})
 

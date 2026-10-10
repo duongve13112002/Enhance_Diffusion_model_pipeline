@@ -1,0 +1,46 @@
+import json
+from pathlib import Path
+import subprocess
+
+import yaml
+
+ROOT = Path.cwd()
+REPORTS = ROOT / '.tmp/r3-stage-flux-merge/reports'
+data = json.loads((REPORTS / 'digest-attribution.json').read_text())
+text = '\n### Multipass digest and policy projection check\n\nEvery validated runtime identity at `587beac` equals its semantic predecessor `5b69fbe`; both parent loaders were executed against isolated source/config exports with import origins asserted. Multipass adds explicit disabled profile policy, but inert references remain excluded from runtime identity. No multipass profile pin or BASE digest drift.\n\n### FLUX2-GEN digest attribution\n\nAll nine pins recomputed from merged validated settings. Both parent *computed* identities and declared pins are preserved in [digest-attribution.json](reports/r3-stage-flux/digest-attribution.json); incoming declared golden constants did not track its operation-profile additions, so computed identities are reported distinctly. Only dev/H200/c06/private-FLUX pins change relative to staged multipass. Other five pins are unchanged. No historical evidence edited.\n\n| Profile | Semantic = multipass computed old | FLUX parent computed old | Merged new | Changed leaves relative to multipass / reason |\n|---|---|---|---|---|\n'
+for row in data:
+    assert row['digests']['semantic'] == row['digests']['multipass']
+    groups = {}
+    for key in row['multipass_to_merged']:
+        group = key.split('.flux_global_edit.')[0] + '.flux_global_edit' if '.flux_global_edit.' in key else key.split('.images_generations.')[0] + '.images_generations' if '.images_generations.' in key else key
+        groups.setdefault(group, []).append(key)
+    reason = ', '.join(f'`{key}` ({len(leaves)} exact leaves)' if len(leaves) > 1 else f'`{key}` → `{json.dumps(row["multipass_to_merged"][leaves[0]]["new"])}`' for key, leaves in groups.items()) or 'No identity leaf changed.'
+    text += f'| `{row["profile"]}` | `{row["digests"]["multipass"]}` | `{row["digests"]["flux"]}` | `{row["digests"]["merged"]}` | {reason} |\n'
+text += '\nThe full field-level old/new table includes the four independent-operation blocks and the newly appended H200 FLUX listener closure. Its three precision leaves (`allow_tf32=false`, `weights_variant=null`, `artifact_manifest_sha256=null`) explicitly propagate existing integration FLUX precision/SDXL-only-field values (`config.py` LocalEditorSettings defaults and validators); initial profile loading refused their omission. No new precision choice or default introduced.\n'
+with (ROOT / 'tasks/R3_STAGE_MERGE.md').open('a', encoding='utf-8', newline='\n') as f:
+    f.write(text)
+
+def flatten(value, prefix=''):
+    if isinstance(value, dict) and value:
+        return {k: v for key, child in value.items() for k, v in flatten(child, f'{prefix}.{key}' if prefix else key).items()}
+    if isinstance(value, list) and value:
+        return {k: v for i, child in enumerate(value) for k, v in flatten(child, f'{prefix}[{i}]').items()}
+    return {prefix: value}
+
+names = json.loads((REPORTS / 'overlap-files.json').read_text())['flux_vs_integration']
+result = []
+for name in names:
+    if not name.endswith('.yaml'):
+        continue
+    base = flatten(yaml.safe_load(subprocess.check_output(['git', '--no-optional-locks', 'show', f'1173d30:{name}'])))
+    merged = flatten(yaml.safe_load((ROOT / name).read_text()))
+    row = {'profile': name}
+    for label, commit in [('integration', 'HEAD'), ('flux', 'MERGE_HEAD')]:
+        parent = flatten(yaml.safe_load(subprocess.check_output(['git', '--no-optional-locks', 'show', f'{commit}:{name}'])))
+        changed = {key: value for key, value in parent.items() if base.get(key, '<absent>') != value}
+        lost = {key: {'old': value, 'merged': merged.get(key, '<absent>')} for key, value in changed.items() if merged.get(key, '<absent>') != value}
+        assert not lost, (name, label, lost)
+        row[label] = changed
+    result.append(row)
+(REPORTS / 'profile-preservation.json').write_text(json.dumps(result, indent=2) + '\n')
+print(f'{len(result)} FLUX-overlap YAML profiles retain all changed parent leaves.')

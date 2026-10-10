@@ -1,0 +1,48 @@
+F.F                                                                      [100%]
+================================== FAILURES ===================================
+_________________ test_yaml_container_depth_boundary_property _________________
+
+    @given(st.integers(min_value=1, max_value=MAX_CONFIG_DEPTH + 2))
+>   def test_yaml_container_depth_boundary_property(depth: int) -> None:
+                   ^^^
+
+tests\unit\test_residual_yaml.py:46: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+depth = 65
+
+    @given(st.integers(min_value=1, max_value=MAX_CONFIG_DEPTH + 2))
+    def test_yaml_container_depth_boundary_property(depth: int) -> None:
+        raw = "[" * depth + "0" + "]" * depth
+        if depth > MAX_CONFIG_DEPTH:
+>           with pytest.raises(yaml.YAMLError, match="depth exceeded"):
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           Failed: DID NOT RAISE YAMLError
+E           Failing test case: test_yaml_container_depth_boundary_property(
+E               depth=65,
+E           )
+E           Explanation:
+E               These lines were always and only run by failing test cases:
+E                   D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-integration\.tmp\r3-residuals-a1\mutant-tree\tests\unit\test_residual_yaml.py:49
+
+tests\unit\test_residual_yaml.py:49: Failed
+____________ test_alias_graph_depth_counts_aliased_containers[64] _____________
+
+depth = 64
+
+    @pytest.mark.parametrize("depth", [MAX_CONFIG_DEPTH - 1, MAX_CONFIG_DEPTH])
+    def test_alias_graph_depth_counts_aliased_containers(depth: int) -> None:
+        # Physical YAML nesting is only two. The root mapping adds one graph level.
+        raw = "a0: &a0 [0]\n" + "".join(
+            f"a{index}: &a{index} [*a{index - 1}]\n" for index in range(1, depth)
+        )
+        if depth == MAX_CONFIG_DEPTH:
+>           with pytest.raises(yaml.YAMLError, match="depth exceeded"):
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           Failed: DID NOT RAISE YAMLError
+
+tests\unit\test_residual_yaml.py:75: Failed
+=========================== short test summary info ===========================
+FAILED tests/unit/test_residual_yaml.py::test_yaml_container_depth_boundary_property
+FAILED tests/unit/test_residual_yaml.py::test_alias_graph_depth_counts_aliased_containers[64]
+2 failed, 1 passed in 1.35s

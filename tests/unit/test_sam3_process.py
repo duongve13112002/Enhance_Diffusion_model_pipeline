@@ -71,6 +71,7 @@ class FixtureAdapter(Sam3ProcessAdapter):
             Sam3ProcessConfig(
                 project_root=root,
                 adapter=Sam3AdapterConfig(
+                    allow_tf32=False,
                     snapshot_path=root / "models/sam3",
                     device="cpu",
                     dtype="float32",

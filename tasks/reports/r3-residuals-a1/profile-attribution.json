@@ -1,0 +1,65 @@
+[
+  {
+    "profile": "configs/dev.yaml",
+    "path": "claude.ledger.sqlite_accepted_risk",
+    "old": "absent",
+    "new": null,
+    "authority": "decision 198d / R-095"
+  },
+  {
+    "profile": "configs/dev.yaml",
+    "path": "claude.ledger.sqlite_driver",
+    "old": "absent",
+    "new": "pysqlite3",
+    "authority": "decision 198d / R-095"
+  },
+  {
+    "profile": "configs/dev.yaml",
+    "path": "claude.ledger.sqlite_minimum_version",
+    "old": "absent",
+    "new": "3.51.3",
+    "authority": "decision 198d / R-095"
+  },
+  {
+    "profile": "configs/linux-h200.yaml",
+    "path": "claude.ledger.sqlite_accepted_risk",
+    "old": "absent",
+    "new": null,
+    "authority": "decision 198d / R-095"
+  },
+  {
+    "profile": "configs/linux-h200.yaml",
+    "path": "claude.ledger.sqlite_driver",
+    "old": "absent",
+    "new": "pysqlite3",
+    "authority": "decision 198d / R-095"
+  },
+  {
+    "profile": "configs/linux-h200.yaml",
+    "path": "claude.ledger.sqlite_minimum_version",
+    "old": "absent",
+    "new": "3.51.3",
+    "authority": "decision 198d / R-095"
+  },
+  {
+    "profile": "configs/claude-vlm.example.yaml",
+    "path": "claude.ledger.sqlite_accepted_risk",
+    "old": "absent",
+    "new": null,
+    "authority": "decision 198d / R-095"
+  },
+  {
+    "profile": "configs/claude-vlm.example.yaml",
+    "path": "claude.ledger.sqlite_driver",
+    "old": "absent",
+    "new": "pysqlite3",
+    "authority": "decision 198d / R-095"
+  },
+  {
+    "profile": "configs/claude-vlm.example.yaml",
+    "path": "claude.ledger.sqlite_minimum_version",
+    "old": "absent",
+    "new": "3.51.3",
+    "authority": "decision 198d / R-095"
+  }
+]

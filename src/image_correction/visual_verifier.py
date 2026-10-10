@@ -6,8 +6,9 @@ import asyncio
 import hashlib
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
@@ -33,12 +34,14 @@ from image_correction.claude_capabilities import (
     ClaudeSpatialEvidenceError,
     refuse_noncanonical_spatial_exif,
 )
+from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.observation_verify import (
     OBSERVATION_VERIFY_REVISION,
+    STRUCTURAL_VERIFY_REVISION,
     VERIFY_SYSTEM_TEXT,
     ObservationVerifyError,
     assemble_verification_payload,
@@ -47,6 +50,7 @@ from image_correction.observation_verify import (
 )
 from image_correction.paths import resolve_project_root
 from image_correction.qwen_client import parse_single_json_object
+from image_correction.structural_verification import STRUCTURAL_SYSTEM_TEXT
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
@@ -202,6 +206,13 @@ class VisualVerificationRequest(VerificationModel):
                 raise ValueError("reference names an unknown preservation goal")
         return self
 
+    @property
+    def requires_global_structure(self) -> bool:
+        return any(
+            isinstance(scope, Mapping) and scope.get("support_kind") == "global"
+            for scope in self.region_scope_summary.values()
+        )
+
     def validation_context(self) -> VerificationValidationContext:
         """Return exact application-owned ID coverage for output validation."""
 
@@ -225,15 +236,20 @@ class VisualVerificationRequest(VerificationModel):
 
 
 class VisualVerifierSettings(VerificationModel):
-    """Finite Qwen live-call and prompt/image budgets."""
+    """Finite live-call and prompt/image budgets of the one configured verifier.
+
+    Provider, model, protocol and timeout come from ``verification.*`` (no source
+    defaults, so a missing value fails instead of silently selecting Qwen).
+    """
 
     independence_scope: VerificationIndependenceScope
-    verifier_provider_id: Literal["qwen", "claude-api"] = "qwen"
-    verifier_runtime_revision: Literal["anthropic-1.12.1"] | None = None
+    verifier_provider_id: Literal["qwen", "claude-api"]
+    # Artifact-bound: set exactly for claude-api, to the SDK-verified pinned revision.
+    verifier_runtime_revision: RegistryId | None = None
     verifier_model_id: RegistryId
     # Live-call protocol: app-assembled observations, or the model-authored V06 payload.
     protocol: Literal["observation_first_v1", "full_payload_v06"]
-    timeout_seconds: StrictFloat = Field(default=90.0, gt=0.0, le=3_600.0)
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
     max_prompt_bytes: StrictInt = Field(default=294_912, ge=1, le=1_048_576)
     max_image_bytes: StrictInt = Field(default=32 * 1024 * 1024, ge=1, le=134_217_728)
@@ -248,6 +264,14 @@ class VisualVerifierSettings(VerificationModel):
     def validate_image_budgets(self) -> Self:
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("total image budget cannot be smaller than the per-image budget")
+        return self
+
+    @model_validator(mode="after")
+    def validate_provider_revision(self) -> Self:
+        # Allowlist: the pinned SDK revision binds claude-api evidence and only that.
+        expected = CLAUDE_RUNTIME_REVISION if self.verifier_provider_id == "claude-api" else None
+        if self.verifier_runtime_revision != expected:
+            raise ValueError("verifier runtime revision does not match the verifier provider")
         return self
 
 
@@ -327,8 +351,9 @@ class VisualVerifierCall:
     image_manifest_sha256: str
     images: tuple[VisualImageAttachment, ...]
     response_schema: Mapping[str, JsonValue]
-    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02"] = "V06"
+    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"] = "V06"
     allow_cloud: bool = False
+    deadline_monotonic: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "response_schema", deep_freeze(self.response_schema))
@@ -390,7 +415,9 @@ class VisualVerifier:
         self._verify_system = verify_blocks[0]
         self._verify_user = verify_blocks[1]
 
-    async def verify_live(self, request: VisualVerificationRequest) -> VerificationReport:
+    async def verify_live(
+        self, request: VisualVerificationRequest, *, deadline_monotonic: float | None = None
+    ) -> VerificationReport:
         """Run one bounded configured-provider call with no automatic retry."""
 
         if self._settings.verifier_provider_id == "claude-api":
@@ -423,10 +450,16 @@ class VisualVerifier:
         call = (
             self.build_observation_call(request) if observation_first else self.build_call(request)
         )
+        timeout = self._settings.timeout_seconds
+        if deadline_monotonic is not None:
+            timeout = min(timeout, deadline_monotonic - time.monotonic())
+            if timeout <= 0:
+                raise VisualVerifierError("visual_verifier_timeout", "Visual deadline expired.")
+            call = replace(call, deadline_monotonic=deadline_monotonic)
         try:
             raw = await asyncio.wait_for(
                 self._transport(call),
-                timeout=self._settings.timeout_seconds,
+                timeout=timeout,
             )
         except asyncio.CancelledError:
             raise
@@ -468,9 +501,7 @@ class VisualVerifier:
                 planner_provider_id=request.planner_provider_id,
                 planner_model_id=request.planner_model_id,
                 evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
-                prompt_revision=(
-                    OBSERVATION_VERIFY_REVISION if observation_first else _PROMPT_REVISION
-                ),
+                prompt_revision=call.prompt_revision,
                 prompt_sha256=call.prompt_sha256,
                 source_sha256=request.source.descriptor.sha256,
                 candidate_sha256=request.candidate.descriptor.sha256,
@@ -515,7 +546,11 @@ class VisualVerifier:
         )
         preservation = tuple(item.text for item in request.preservation_goals)
         try:
-            response_schema = verification_schema(requirements, preservation)
+            response_schema = verification_schema(
+                requirements,
+                preservation,
+                require_global_structure=request.requires_global_structure,
+            )
             user_text = render_verification_user_text(
                 original_prompt=request.original_prompt,
                 requirements=requirements,
@@ -523,6 +558,7 @@ class VisualVerifier:
                 change_scope=deep_thaw(request.region_scope_summary),
                 image_manifest=manifest,
                 schema=response_schema,
+                require_global_structure=request.requires_global_structure,
             )
         except (ObservationVerifyError, TypeError, ValueError) as error:
             raise VisualVerifierError(
@@ -530,6 +566,8 @@ class VisualVerifier:
                 "Visual verification data is not finite canonical JSON.",
             ) from error
         system_text = VERIFY_SYSTEM_TEXT
+        if request.requires_global_structure:
+            system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
@@ -542,7 +580,11 @@ class VisualVerifier:
         return VisualVerifierCall(
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
-            prompt_revision=OBSERVATION_VERIFY_REVISION,
+            prompt_revision=(
+                STRUCTURAL_VERIFY_REVISION
+                if request.requires_global_structure
+                else OBSERVATION_VERIFY_REVISION
+            ),
             evidence_source="claude_live"
             if self._settings.verifier_provider_id == "claude-api"
             else "qwen_live",
@@ -571,6 +613,10 @@ class VisualVerifier:
             [item.model_dump(mode="json") for item in request.preservation_goals]
         )
         response_schema = VerificationPayload.model_json_schema(mode="validation")
+        if not request.requires_global_structure:
+            response_schema["properties"].pop("structural_comparison")
+            for name in ("StructuralComparison", "StructuralObjectCount"):
+                response_schema.get("$defs", {}).pop(name, None)
         user_text = _render(
             self._verify_user,
             {
@@ -584,6 +630,8 @@ class VisualVerifier:
             },
         )
         system_text = f"{self._base_text[0]}\n\n{self._verify_system}"
+        if request.requires_global_structure:
+            system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
@@ -711,6 +759,7 @@ def _validate_observation_output(
                 (item.preservation_id, item.text, item.mandatory)
                 for item in request.preservation_goals
             ),
+            require_global_structure=request.requires_global_structure,
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:

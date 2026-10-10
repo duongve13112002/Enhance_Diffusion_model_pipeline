@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -26,7 +27,6 @@ from image_correction.knowledge_api import (
     TrustedGatewayAuthorizer,
     create_knowledge_app,
 )
-from image_correction.knowledge_auto_bundles import SERVICE_PRINCIPAL_ID
 from image_correction.knowledge_production import (
     ConcreteKnowledgeProductionService,
     ExternalEmbeddingClientFactory,
@@ -137,19 +137,22 @@ def compose_curator_service(
             tls=api.tls,
             credential_context=resolved,
         )
-        service_security = (
-            load_inbound_security(
-                resolved.project_paths,
-                inbound_api_key_file=auto.service_principal.api_key_file,
-                tls=api.tls,
-                credential_context=resolved,
-            )
+        service_securities = (
+            {
+                principal_id: load_inbound_security(
+                    resolved.project_paths,
+                    inbound_api_key_file=principal.api_key_file,
+                    tls=api.tls,
+                    credential_context=resolved,
+                )
+                for principal_id, principal in auto.principals.items()
+            }
             if auto.enabled
-            else None
+            else {}
         )
     except ServiceBoundaryError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from None
-    service_authorization = _service_authorization(security, service_security)
+    service_authorizations = _service_authorizations(security, service_securities)
     if authorizer is None and api.gateway_actor_id is not None:
         # The inbound key middleware sets this actor only after a constant-time match.
         authorizer = GatewayKeyActorAuthorizer(api.gateway_actor_id)
@@ -237,15 +240,16 @@ def compose_curator_service(
     )
     curator_app = wrap_inbound_app(app, security, bearer=True, actor_id=api.gateway_actor_id)
     served_app = curator_app
-    if service_authorization is not None:
-        # The identity check runs first: the service key reaches only its allowlisted
-        # routes (never the curator key check), and every other request is unchanged.
+    for principal_id, service_authorization in service_authorizations.items():
+        # One identity layer per principal. Each layer checks its own key first, so a
+        # key reaches only its principal's allowlisted routes (never the curator key
+        # check) and every other request falls through to the next layer unchanged.
         served_app = KnowledgeServiceIdentityMiddleware(
             service_app=wrap_inbound_app(app, security, bearer=False),
-            curator_app=curator_app,
+            curator_app=served_app,
             expected_authorization=service_authorization,
-            principal_id=SERVICE_PRINCIPAL_ID,
-            scopes=auto.service_principal.scopes,
+            principal_id=principal_id,
+            scopes=auto.principals[principal_id].scopes,
         )
     return CuratorServiceComposition(
         app=served_app,
@@ -256,27 +260,38 @@ def compose_curator_service(
     )
 
 
-def _service_authorization(
+def _service_authorizations(
     security: InboundSecurity,
-    service_security: InboundSecurity | None,
-) -> bytes | None:
-    """Return the service principal's header value; it must differ from the curator's."""
+    service_securities: Mapping[str, InboundSecurity],
+) -> dict[str, bytes]:
+    """Return each principal's header value; every value is distinct from every other.
 
-    if service_security is None:
-        return None
+    A key equal to the curator's or to another principal's would let one caller act as
+    that identity, because the first matching identity layer wins; it is refused here
+    by value, not only by file name.
+    """
+
     try:
-        service = service_security.bearer_authorization()
         curator = security.bearer_authorization()
+        values = {
+            principal_id: service_security.bearer_authorization()
+            for principal_id, service_security in service_securities.items()
+        }
     except ServiceBoundaryError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from None
-    if service is None:
-        raise KnowledgeRuntimeConfigurationError("automatic bundles require a service key")
-    if curator is not None and hmac.compare_digest(service, curator):
-        # One shared key would let the service principal act as the curator.
-        raise KnowledgeRuntimeConfigurationError(
-            "the service principal key must differ from the curator key"
-        )
-    return service
+    result: dict[str, bytes] = {}
+    for principal_id, service in values.items():
+        if service is None:
+            raise KnowledgeRuntimeConfigurationError("automatic bundles require a service key")
+        if curator is not None and hmac.compare_digest(service, curator):
+            # One shared key would let the service principal act as the curator.
+            raise KnowledgeRuntimeConfigurationError(
+                "the service principal key must differ from the curator key"
+            )
+        if any(hmac.compare_digest(service, other) for other in result.values()):
+            raise KnowledgeRuntimeConfigurationError("service principals must not share one key")
+        result[principal_id] = service
+    return result
 
 
 def serve_curator_service(
@@ -296,6 +311,21 @@ def serve_curator_service(
             validate_host_service_set(resolved, "embedding")
         except HostServiceSetError as error:
             raise KnowledgeRuntimeConfigurationError(str(error)) from error
+    from .resources import initialize_owned_torch_precision, validate_inprocess_embedding_precision
+
+    runtime = assemble_knowledge_runtime_settings(resolved)
+    if (
+        runtime.managed_embedding is not None
+        and runtime.api.enable_index
+        and runtime.api.enable_retrieval
+        and runtime.api.enable_bundles
+    ):
+        validate_inprocess_embedding_precision(
+            runtime.managed_embedding.allow_tf32, runtime.managed_embedding.worker_count
+        )
+        initialize_owned_torch_precision(
+            (runtime.managed_embedding.allow_tf32,), "knowledge_server"
+        )
     composition = compose_curator_service(resolved, authorizer=authorizer)
     api = composition.api_settings
     run_listener(

@@ -7,6 +7,10 @@
 schema_version: '0.5'
 profile: knowledge_service_example
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: knowledge
 loopback_test_security: null
@@ -77,6 +81,7 @@ knowledge:
     allow_download: null
     device_ids: null
     dtype: null
+    allow_tf32: false
     attention_implementation: null
     max_length_tokens: null
     worker_count: null
@@ -201,12 +206,21 @@ knowledge:
     max_keywords: 8
     max_age_seconds: 3600
     min_rights_validity_seconds: 3600
-    service_principal:
-      api_key_file: null
-      scopes:
-        - auto_bundles:create
-        - auto_bundles:read
-        - auto_bundles:blobs:read
+    principals:
+      correction_retrieval:
+        api_key_file: null
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+      # GEN-RETRIEVAL: the generation consumer has its own key and bundles;
+      # a correction key can never read its bundles and the reverse.
+      generation_retrieval:
+        api_key_file: null
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
     blobs:
       max_blob_bytes: 16777216
       allowed_media_types:

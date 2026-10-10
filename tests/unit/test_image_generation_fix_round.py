@@ -42,6 +42,7 @@ from image_correction.image_generation import (
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
 from image_correction.qwen21_qualification import _base_config_sha256
+from tests.config_factories import generator_client
 
 ROOT = Path(__file__).resolve().parents[2]
 assert Path(__import__("image_correction").__file__).resolve().is_relative_to(ROOT / "src")
@@ -151,12 +152,23 @@ def test_disabled_generation_cannot_relax_edit_precision(project_tmp: Path) -> N
         "qwen-image"
     ]
     local["dtype"] = "float32"
+    assert LocalEditorSettings.model_validate(local).dtype == "float32"
+    assert (
+        qwen_config(
+            project_tmp,
+            dtype="float32",
+            generation_settings_json=settings(mode="disabled").model_dump_json(),
+        ).dtype
+        == "float32"
+    )
+    # PREC explicitly qualifies the F32 source path; generation cannot admit F16.
+    local["dtype"] = "float16"
     with pytest.raises(ValueError, match="dtype"):
         LocalEditorSettings.model_validate(local)
     with pytest.raises(ValueError):
         qwen_config(
             project_tmp,
-            dtype="float32",
+            dtype="float16",
             generation_settings_json=settings(mode="disabled").model_dump_json(),
         )
 
@@ -191,11 +203,22 @@ async def test_smoke_distinct_seed_groups_httpx2_and_arbitrary_failure_marker(
     monkeypatch.setattr(
         module,
         "load_runtime_settings",
-        lambda *args: SimpleNamespace(settings=SimpleNamespace(generation=config)),
+        lambda *args: SimpleNamespace(
+            settings=SimpleNamespace(
+                generation_pipeline=SimpleNamespace(
+                    select_generator=lambda generator_id: (
+                        "double-generator",
+                        SimpleNamespace(client=config),
+                    )
+                )
+            )
+        ),
     )
     monkeypatch.setattr(module, "resolve_project_path", lambda *args, **kwargs: tmp_path / "owned")
     monkeypatch.setattr(
-        module.AsyncImageGenerationClient, "from_resolved", lambda *args: ClientBoundaryDouble()
+        module.AsyncImageGenerationClient,
+        "from_resolved",
+        lambda *args, **kwargs: ClientBoundaryDouble(),
     )
     status = await module.run(
         SimpleNamespace(
@@ -204,6 +227,7 @@ async def test_smoke_distinct_seed_groups_httpx2_and_arbitrary_failure_marker(
             output="unused",
             prompt="p",
             enhanced_prompt=None,
+            generator=None,
             count=3,
         )
     )
@@ -742,8 +766,8 @@ async def test_double_cancel_cannot_leak_active_count_while_condition_is_held(
 def test_managed_client_refuses_incompatible_local_listener() -> None:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
     example = yaml.safe_load((ROOT / "configs/qwen-image-2-1.example.yaml").read_text())
-    raw["generation"] = example["generation"]
-    raw["generation"]["request"]["mode"] = "qualification"
+    raw["generation_pipeline"] = example["generation_pipeline"]
+    generator_client(raw)["request"]["mode"] = "qualification"
     raw["editor"]["local_services"] = {}
     assert raw["editor"]["local"]["backend"] != "qwen_image_2_1"
     with pytest.raises(ValueError, match="requires a managed Qwen"):
@@ -785,6 +809,8 @@ def test_worker_generation_failure_redacts_positive_and_negative_prompts(
     backend = qwen_config(project_tmp, generation_settings_json=policy.model_dump_json())
     config = process_config(backend)
     launch = asdict(config)
+    # The adapter omits the key for a listener without the capability (never ``null``).
+    assert launch.pop("reference_generation") is None
     launch["backend_id"] = "qwen_image_2_1"
     launch["qwen_diagnostic"] = diagnostic
     # Labelled environment/loader boundary doubles; no child, torch import or model load.

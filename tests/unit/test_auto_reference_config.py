@@ -64,6 +64,12 @@ def _references(**updates: Any) -> dict[str, Any]:
         "retention_sweep_interval_seconds": 1.0,
         "expiry_safety_margin_seconds": 1.0,
         "use_lease_ttl_seconds": 300.0,
+        "multipass": {
+            "enabled": False,
+            "max_passes": 2,
+            "object_overflow_policy": "refuse",
+            "pass_timeout_seconds": 60.0,
+        },
         "knowledge": _client(),
     }
     block.update(updates)
@@ -429,7 +435,8 @@ def _with_enabled_auto_bundle(block: dict[str, Any]) -> dict[str, Any]:
     auto = payload["knowledge"]["auto_bundle"]
     auto["enabled"] = True
     # A path string only: no key file is read while validating.
-    auto["service_principal"]["api_key_file"] = ".secrets/knowledge-auto-bundle.key"
+    for principal_id, principal in auto["principals"].items():
+        principal["api_key_file"] = f".secrets/knowledge-{principal_id}.key"
     auto["blobs"]["allowed_media_types"] = ("image/png", "image/jpeg")
     return payload
 

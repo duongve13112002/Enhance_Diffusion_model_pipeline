@@ -222,6 +222,7 @@ class _ManagedEmbeddingRuntime:
             qwen3_prompt_identity(
                 instruction=settings.instruction,
                 dtype=settings.dtype,
+                allow_tf32=settings.allow_tf32,
                 max_length_tokens=settings.max_length_tokens,
                 dimensions=settings.dimensions,
             ).as_dict()
@@ -1764,6 +1765,7 @@ class ConcreteKnowledgeProductionService:
                 qwen3_prompt_identity(
                     instruction=managed.instruction,
                     dtype=managed.dtype,
+                    allow_tf32=managed.allow_tf32,
                     max_length_tokens=managed.max_length_tokens,
                     dimensions=managed.dimensions,
                 ).as_dict()

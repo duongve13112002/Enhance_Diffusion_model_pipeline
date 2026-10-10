@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -124,14 +125,21 @@ def queue_candidate(
     job_id: str,
     *service_ids: str,
     capability_id: str | None = None,
-    authorization_payload: bytes | None = None,
+    authorization_payload: bytes | Callable[[str], bytes] | None = None,
+    effective_preservation_mode: str | None = None,
+    preservation_mode_source: str | None = None,
+    candidate_review_mode: str | None = None,
+    deadline_seconds: float = 120.0,
 ):
     job = store.create_job(
         job_id,
         actor_id="actor-1",
         idempotency_key=f"submit-{job_id}",
         request_sha256=hashlib.sha256(job_id.encode()).hexdigest(),
-        deadline_at=datetime.now(UTC) + timedelta(minutes=2),
+        effective_preservation_mode=effective_preservation_mode,
+        preservation_mode_source=preservation_mode_source,
+        candidate_review_mode=candidate_review_mode,
+        deadline_at=datetime.now(UTC) + timedelta(seconds=deadline_seconds),
     )[0]
     for state in (
         CorrectionJobState.QUEUED,
@@ -141,11 +149,17 @@ def queue_candidate(
     ):
         job = store.transition(job_id, state, expected_etag=job.etag)
     for service_id in service_ids or ("sdxl",):
+        # Payload bytes are content-addressed, so several routes need distinct payloads.
+        payload = (
+            authorization_payload(service_id)
+            if callable(authorization_payload)
+            else authorization_payload or _authorization_payload(service_id)
+        )
         artifact, _ = store.add_artifact(
             job_id,
             CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
             "application/json",
-            authorization_payload or _authorization_payload(service_id),
+            payload,
         )
         store.register_authorization(
             CorrectionAuthorizationRecord(
@@ -1019,7 +1033,12 @@ async def test_r3_final_count_keys_on_the_shared_content_predicate(
     )
     outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
     if not requires_count:
-        assert outcome.state is CorrectionJobState.COMPLETED
+        if payload == _authorization_payload("sdxl", "global", region_kind="global"):
+            # A minimal authorization/result double cannot establish bound structure.
+            assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+            assert outcome.reason_code == "global_structure_evidence_unbound"
+        else:
+            assert outcome.state is CorrectionJobState.COMPLETED
         return
     assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
     assert outcome.reason_code == PLACEMENT_FINAL_COUNT_REQUIRED

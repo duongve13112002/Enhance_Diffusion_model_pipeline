@@ -32,7 +32,9 @@ def test_stale_report_identity_never_reaches_runtime_probe_or_mints_capabilities
     report[field] = "0" * 64
     report_path.write_text(json.dumps(report), encoding="utf-8")
     snapshot = project_tmp / "models" / "editors" / "snapshot"
-    monkeypatch.setattr(smoke, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
 
     with pytest.raises(EditorLiveSmokeError, match=message):
         load_sdxl_editor_capabilities(
@@ -54,7 +56,9 @@ def test_replaced_source_bytes_never_back_report_source_identity(
     source_path = output / source_name
     source_path.write_bytes(source_path.read_bytes() + b"replacement")
     snapshot = project_tmp / "models" / "editors" / "snapshot"
-    monkeypatch.setattr(smoke, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
 
     with pytest.raises(EditorLiveSmokeError, match="source evidence changed"):
         load_sdxl_editor_capabilities(
@@ -89,7 +93,9 @@ def test_forged_resource_or_model_identity_evidence_never_mints_capabilities(
         report["model_revision"] = "different-revision"
     report_path.write_text(json.dumps(report), encoding="utf-8")
     snapshot = project_tmp / "models" / "editors" / "snapshot"
-    monkeypatch.setattr(smoke, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
 
     with pytest.raises(EditorLiveSmokeError, match=message):
         load_sdxl_editor_capabilities(
@@ -105,7 +111,9 @@ def test_capability_loader_rejects_a_valid_report_from_another_runtime(
 ) -> None:
     resolved, output, _identity = _successful_run(project_tmp, monkeypatch)
     snapshot = project_tmp / "models" / "editors" / "snapshot"
-    monkeypatch.setattr(smoke, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke, "verify_sdxl_inpaint_snapshot", lambda _paths, **_precision: snapshot
+    )
 
     with pytest.raises(EditorLiveSmokeError, match="different runtime"):
         load_sdxl_editor_capabilities(

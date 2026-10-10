@@ -1,4 +1,37 @@
-# Implementation Notes and Decision Log
+# Implementation Notes
+
+## R3-SEMANTIC-DEFAULT a1 (2026-10-09)
+
+Implemented decisions 187/195/198b with the spec PM corrections and the PM scope answer: reusable M6 region approval only, no automatic plan admission or independence changes. Typed GLOBAL kind/operation represent GL/scene-wide scope; local/unresolved/cyclic dependency chains count as scope bindings; global-only dependencies are allowed. See [source findings and integration contract](docs/note/R3-semantic-default.md) and [audit/checks](tasks/R3_SEMANTIC_DEFAULT_TASK.md). Historical gate/replay bytes preserved through explicit test policies/provider identity. No live/release qualification claimed. G-03/R-058/R-027 follow-up implements decision 153b: complete per-pair object counts, protected identity and layout are required for global automatic pass; missing evidence completes unverified. The same note owns the contract, research limitations and AUTO-MODE integration.
+
+- 153b continuation (2026-10-09): completed timer-free structural-gate validation; fixed the missing global_edits.py import-closure binding in all five top-level evidence scopes. Evidence, audit, mutations, limits and superseded checks live in [the task handoff](tasks/R3_SEMANTIC_DEFAULT_TASK.md#153b-continuation-completion). Historical evidence and verifier-independence policy remain unchanged.
+
+## R3-AUTO-MODE P3 follow-up a1 (2026-10-09)
+
+- Pins the NATIVE-ONLY merge resolution (`cddbb1a`) with tracked tests: the mint skips ineligible routes, an all-ineligible chain ends G34 `FAILED`, a skip after a real attempt ends G25 `completed_unverified`, the human path stays on the cursor route; F2 (`_stored_scope_facts` returns `(None, None)`) proven fail-closed (G09).
+- N5 chose a new deadline gate G37 over reusing G25 so the deadline reason and `TIMED_OUT` (no candidate) are kept; N3 settles, when the human-queue (or runnable) bound refuses startup, only the resting automatic outcomes that need no work (candidate-review rests via G26, stopped or past-deadline jobs via G36); plan-review and route-authorization rests stay untouched and are logged (`automatic_rest_deferred_startup_refused`) for the next startup, so a refused startup runs no authorizer, SAM or candidate (PM decision pending user review, conservative and reversible); N6 widens the delivery fallback to every store refusal except a stale ETag; N7 keeps `frozen_registries` for automatic jobs only.
+- No setting, profile or digest changed; the literals are classified in the [task audit](tasks/R3_AUTO_MODE_P3_TASK.md). Gate map: [N075](docs/note/N075-automatic-mode-gate-map.md). No live evidence; all tests are CPU unit tests.
+
+## Decision Log
+
+## 2026-10-09 R3-PREC A2 bounded follow-up
+
+The PM accepted the prior chain's fail-closed residuals. R1–R5 add the two missed
+qualification roots to verified ownership, repair the native-entrypoint harness,
+reject true-policy multi-worker in-process embedding before composition, and test
+poisoned-state refusal. No new setting or profile default is introduced. Native
+harness evidence uses a labelled venv-location guard double and model stops;
+unguarded integration and CUDA kernel qualification remain pending.
+[Audit/checks](tasks/R3_PREC_A2_TASK.md#bounded-follow-up-r1r5-2026-10-09),
+[behavior](docs/note/N065-explicit-model-precision.md).
+
+R3 DINO attempt 1: [task report](tasks/R3_DINO_SERVICE_TASK.md), [service note](docs/note/N065-dino-service.md). Additive standalone `dino` profile; DINOv2-small is PM-pending, no winner selected. RAM admission covers decoders before queue admission and processor scratch (H20064 GiB); global drain precedes CUDA cleanup; offline hash-verified staging prevents source replacement during load. Flash/flex, warm pools and dedicated host-set integration refuse pending qualification. The PM explicitly authorized sequential direct Codex tests after the limiter lock-directory refusal. Batch1 requires at least two effective concurrent workers; discovery reduction refuses without ignoring a configured GPU. N4 migration and labelled evaluation remain separate tasks. Fix round 1 moves DINO to independent dev/H200 profiles, restoring correction hashes; builds fp32 then casts, separates pre-allocation batch refusals and validates activation capacity. The bounded follow-up moves semantic admission to DINO-owned settings and gives diagnostics a separate entry, preserving qualified evidence scope membership. Shared config retains only the structural DTO and listener security; DINO entries require the owned loader. See the task audits/residuals before R3 integration.
+
+## R3-FLUX2-GEN implementation candidate (2026-10-09)
+
+- Implements the requested FLUX shared Generations/Edit service, regular Klein semantic/reference editing, validated request policy and shared dynamic scheduling. [Operation note](docs/note/flux2-image-operations.md); [configuration audit and CPU evidence](tasks/R3_FLUX2_GEN_TASK.md).
+- Ownership choice: reload one pipeline per transient leased batch; component sharing remains unqualified because WeeLLM mutates hooks. Global capability conservatively reports capacity one; native-mask concurrency evidence cannot qualify it.
+- No profile enables the new operations, no routing order changed, and no historical report was rebound. Installed WeeLLM differs from the approved managed pin; PM deployment/review and GPU/quality/performance qualification remain pending.
 
 Live decision log (documentation release 0.22, 2026-10-07). The detailed R1 and R2 era entries (2026-09-11 to 2026-10-05) are archived verbatim in [tasks/archive/implementation-notes_THROUGH_R2.md](tasks/archive/implementation-notes_THROUGH_R2.md); old links to its dated sections resolve there. Decision provenance by number: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md). Research notes: [docs/note/](docs/note/README.md). Per CLAUDE.md section 9, record here unspecified decisions, deviations, assumptions, tradeoffs, rejected alternatives, risks and evidence, linking notes, changed files and tests; never describe a proposal as approved or an unrun test as evidence.
 
@@ -1515,7 +1548,7 @@ The row-by-row configuration audit and the handoff are in [the task](tasks/R2_WP
 - **P3-1, stored mask.** The exact support mask (at most `MAX_MASK_IMAGE_BYTES`) is stored as a new `support_mask` artifact kind. `CompositeRecord` carries it and checks its SHA-256 against the provenance. The final report links it as `composite.support_mask_artifact_id`. The new `verify_stored_composite` re-measures a stored composite from the job's source, raw, mask and final artifacts alone.
 - **P3-2, automatic review.** User decision 114 (2026-10-02) permits `correction.review.mode: automatic` with `deterministic_composite` behind the D6 runtime gate: explicit existing measured verification, final-bound automated reports and persisted source/mask/raw/final/provenance binding. Missing or mismatched evidence pauses with `composite_evidence_unbound` only with exactly one reviewable stored candidate; persistence failures or absent/unreviewable records settle in terminal `needs_review`. This is composite-final preservation evidence, never editor preservation evidence.
 - **P3-3, empty mask.** The coordinator pauses the empty-mask no-op in `needs_review` with its own reason `candidate_support_mask_empty` instead of `candidate_outcome_not_retry_safe`. The no-op must be exactly the zero-call PREFLIGHT shape with the single code `composite_support_mask_empty`. PM decision pending user review.
-- **P3-4, mixed strategies.** User decision 114 (2026-10-02) approves the existing refusal of an `ordered_service_ids` list whose routes use different strategies, so a fallback never changes preservation semantics mid-job. A route outside the ordered list may differ. The validation is unchanged.
+- **P3-4, mixed strategies.** User decision 114 (2026-10-02) approves the existing refusal of an `ordered_service_ids` list whose routes use different strategies, so a fallback never changes preservation semantics mid-job. A route outside the ordered list may differ. The validation is unchanged. Superseded by R-025 (decisions 156 and 203a, task R3-NATIVE-ONLY): an ordered list may mix strategies and each route is validated alone.
 - **P3-5, colour metadata.**
   - The final carries the source's ICC profile and its `gAMA`, `cHRM` and `sRGB` chunks unchanged.
   - A candidate whose colour signature differs from the source's is refused with `composite_candidate_color_mismatch`. Absence counts as part of the signature, and the composite never converts colour spaces.
@@ -3000,3 +3033,32 @@ Decisions 185/186/188a: one Qwen image service gains text-only Generations besid
 - User-approved 207b/207d resolve licence/source proposals. Prompt count/file are hash-bound configuration; ADD human evidence never changes job status.
 - Openverse query source parameter unverified offline: retained exact client-side source filtering, as authorized in F-04. Live research/quality remains not_run.
 - Commands, audit, fixed findings and limitations: [Attempt 2](tasks/R3_E2E_COLLECTOR_TASK.md#attempt-2); [research note](docs/note/r3-e2e-acquisition-and-generation.md).
+## 2026-10-08 R3-PREC attempt 1 (decision 179)
+
+Candidate: explicit compute dtype, independently pinned SDXL file variant and restoring
+TF32 execution policy. BF16/F32 source support is separate from GPU qualification;
+WeeLLM hardware dtype substitution is refused. Embedding defaults stay unchanged.
+Audit, attacks, checks, stale scopes and PM handoff: [R3-PREC](tasks/R3_PREC_TASK.md);
+primary-source findings and boundaries: [N065](docs/note/N065-explicit-model-precision.md).
+
+## 2026-10-08 R3-PREC fix round 1
+
+Accepted review classes: explicit precision identity propagation; selected-device native
+BF16 admission; environment-aware TF32 evidence and exact state restoration; duplicate
+precision YAML refusal; selected SDXL artifact propagation and header-derived cast evidence.
+Canonical acquisition refuses alternate identities. CPU embedding behavior/defaults and
+VAE safety remain unchanged. Historical GGUF artifact preflight is separate from active
+compute identity. [Behavior/research](docs/note/N065-explicit-model-precision.md);
+[dispositions, audit and checks](tasks/R3_PREC_TASK.md#fix-round-1). No live qualification.
+
+## 2026-10-09 R3 integration residuals a1
+
+Decisions 198d/202j: selected-driver Claude ledger with preserved spend history; attributed authorization re-pin and legacy identity refusal; coordinator-owned child cancellation outcome with parent-bound lease; safe YAML constructor inventory and 64-container guard (the prior YAML depth residual was not a JSON guarantee). [Research, configuration audit, checks and limits](tasks/R3_INTEGRATION_TASK.md#residuals-round-a1-2026-10-09). No live qualification or Git publication.
+
+## 2026-10-09 R3-VLM-SELECT accepted (a2)
+
+Decisions 185, 186, 210b, 211, 212, 214 (R-184, R-187, R-188, R-191): VLM selectable per role through `vlm.providers`, `vlm.connections` and `vlm.roles` (planner); canonical Qwen VLM id `qwen35-2b` from the artifact manifest; `vlm.roles.verifier` removed (verifier selection belongs to R3-VERIFIER-SELECT); prompt enhancement modes `off`, `caller_supplied`, `vlm` chosen by configuration only (every committed profile `off`), with one ledger re-extraction call that must match the original ledger, else the plain prompt. Residuals (P3, [review](tasks/R3_VLM_SELECT_A2_REVIEW_CLAUDE.md)): no production caller passes `original_ledger` or `generator_prompt_budget`, so `vlm` and verified `caller_supplied` modes fail closed to the plain prompt (`original_ledger_unavailable`) until an orchestrator task wires them; placeholder `enhancer-role` identity on direct construction; candidate character limits; generation-timeout cross-check; strict raw-span ledger comparison. [Research, configuration audit and checks](tasks/R3_VLM_SELECT_TASK.md). No live qualification.
+
+## 2026-10-09 R3-VERIFIER-SELECT accepted (a2)
+
+Decisions 190b, 191, 196, 198 (R-075, R-076, R-077, R-179, R-191): the visual verifier is exactly the provider named by `verification.provider_id` (`qwen` or `claude-api`), selected only by the committed profile (no inheritance from `vision` or `claude`, no run-time fallback); a load-time cross-check refuses disagreeing provider, model, cloud policy, Claude role or deadline. Identity: the recorded verification identity and the transport identity check come from `verification.model_id`; `vision.model_alias` is only the wire name the endpoint serves and loads when it differs only if every `vlm` descriptor on the `vision` connection resolves to `verification.model_id` (R-191). Qwen deadline: `verification.timeout_seconds` may not exceed `vision.request_timeout_seconds`. Switch report (`verifier_switch.py`): verdict per automatic pass (conservative reading, PM decision pending user review: decision 202b may mean per prompt), the per-prompt rate and bound reported beside it, `cannot_judge` excluded from counts and denominators. Residuals (P3): inert required `verification` block on 18 service profiles; Qwen `max_prompt_bytes` (294912) and `max_images` (66) stay V06 protocol-bound source values; `switch_report` is not yet wired to the R3-AUTO-MODE false-pass fields; live evidence bound to the changed hash scopes needs requalification. [Research, configuration audit, checks](tasks/R3_VERIFIER_SELECT_TASK.md). No live qualification.

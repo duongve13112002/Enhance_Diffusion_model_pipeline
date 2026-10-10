@@ -30,7 +30,7 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 | # | Feature | Class | Key path(s) | Default (where) | Status | Evidence |
 |---|---|---|---|---|---|---|
 | 1.1 | Requirement planner present and enabled | required-invariant | `requirement_planner.enabled` | `Literal[True]`; block itself may be null for profiles without Qwen | main | C:3310, R:15 |
-| 1.2 | Planner provider is the configured Qwen | required-invariant | `requirement_planner.qwen_provider` | `Literal["configured_vision"]` | main | C:3311 |
+| 1.2 | Planner provider is the configured planner role | required-invariant | `requirement_planner.provider` | `str`, must equal `vlm.roles.planner` (R3-VLM-SELECT) | main | `config.py` `RequirementPlannerSettings` |
 | 1.3 | Planner admission and timeouts | mandatory-config | `requirement_planner.{max_concurrent_requests,max_queue_depth,request_timeout_seconds,cleanup_timeout_seconds,max_response_bytes}` | YAML 2 / 16 / 180 s / 25 s / 1 MiB (D:1139-1143); src defaults equal (C:3312-3316), inert | main | C:3335-3337, D:1136-1143 |
 | 1.4 | Coverage and audit protocol | mandatory-config | `requirement_planner.{include_source_image,max_atomic_excerpt_units,min_blocking_uncovered_run_units,max_uncovered_unit_fraction,audit_protocol}` | false / 4 / 1 / 0.34 / `observation_first_v1` (D:1144-1148); no src default | main | C:3318-3324, R:46 |
 | 1.5 | VLM identity: Qwen3.5-2B GGUF UD-Q2_K_XL + mmproj-F16, llama.cpp b10883 | mandatory-config | `vision.{model_alias,quantization_variant,artifact_*,gguf_*,mmproj_*,runtime_*}` | pinned in YAML (D:29-54); src defaults repeat them but `vision` must declare all keys except `weight_quantization` | main | C:850-851, C:85, D:20-54 |
@@ -38,7 +38,7 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 | 1.7 | VLM runtime | choice | `vision.runtime` llama_cpp / vllm / sglang (managed-local accepts only llama_cpp) | llama_cpp (D:23); no src default | main | C:757, R:15 |
 | 1.8 | Thinking per stage | optional-default-off | `vision.thinking`, `thinking_budget_tokens`, `stage_overrides.{planner,audit,verification}` | false / null / null (D:59-76); `thinking` has no src default (C:803) | main | D:58-76, DI:36 (decision 21) |
 | 1.9 | Structured-output mode | choice | `vision.structured_output` json_schema / json_object | json_schema (D:61); no src default | main | C:805, R:16 |
-| 1.10 | Verification protocol | choice | `vision.verification_protocol` observation_first_v1 / full_payload_v06 | observation_first_v1 (D:30); no src default | main | C:766, R:46 |
+| 1.10 | Verifier selection and protocol | choice | `verification.{provider_id,model_id,protocol,timeout_seconds,independence_scope}`: qwen / claude-api; observation_first_v1 / full_payload_v06 | qwen, qwen35-2b, observation_first_v1, 120.0, trust_all (D:3-8); no src default | main | C:5787-5805, cross-check C:5885-5936, R:46 |
 | 1.11 | Sampling and context | mandatory-config | `vision.{sampling_*,context_size,max_output_tokens,image_*_tokens,server_parallel_slots,server_gpu_layers}` | temp 0.0, top_p 0.95, top_k 40, min_p 0.05, ctx 16384, out 4096, image tokens 1024/1024, slots 2, GPU layers 25 (D:62-98); src GPU layers 99 (C:831) | main | D:61-98, C:806-831 |
 | 1.12 | VLM transport retries | required-invariant | `vision.transport_retries` | `Literal[0]` | main | C:829 |
 | 1.13 | Reasoning-text evidence | mandatory-config | `vision.reasoning_evidence.{persist_reasoning_text,output_directory,on_write_failure,retention_seconds,max_records}` | false / ./runs/vlm-evidence / fail / 604800 / 10000 (D:77-82); H uses `warn_and_continue` (H:72) | main | C:655-664, R:15 |
@@ -106,7 +106,7 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 
 | # | Feature | Class | Key path(s) | Default (where) | Status | Evidence |
 |---|---|---|---|---|---|---|
-| 4.1 | Per-route preservation strategy | choice | `correction.preservation.<route>.strategy` native_only / deterministic_composite; all ordered routes must share one | dev: composite for sdxl, flux, qwen (D:1487, 1501, 1515; I:dev.yaml:1578-1606); H: native_only (H:651); no src default | main | C:4295, R:157 |
+| 4.1 | Per-route preservation strategy | choice | `correction.preservation.<route>.strategy` native_only / deterministic_composite; ordered routes may mix (R-025) | dev: composite for sdxl, native_only for flux and qwen (R-024) (D:1487, 1501, 1515; I:dev.yaml:1578-1606); H: native_only (H:651); no src default | main | C:4295, R:157 |
 | 4.2 | Composite seam and cost bounds | mandatory-config | `inner_feather_px`, `png_compress_level`, `max_feather_pixel_passes` (null for native_only) | 0 / 6 / 1,073,741,824 (D:1488-1490) | main | C:4296-4298 |
 | 4.3 | Candidate colour declaration | mandatory-config | `candidate_color_metadata` untagged / undeclared (null for native_only) | untagged (D:1495) | main | C:4299, R:148 |
 | 4.4 | Mask dilation and downscale | optional-default-off | `mask_dilation_px`, `max_resolution` (need composite) | 0 / null (D:1498-1499); src defaults C:4300-4301 | main | C:4300-4301, DI:30-35 |

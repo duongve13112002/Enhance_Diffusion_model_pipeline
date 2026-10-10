@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from PIL import Image
@@ -203,6 +203,7 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         allow_pose_change=False,
         allow_layout_change=False,
         allow_global_edit=False,
+        preservation_mode="semantic",
         allow_approved_placement=False,
         require_same_size=True,
         config_sha256="c" * 64,
@@ -1089,7 +1090,8 @@ def test_runtime_settings_reject_invalid_operational_overrides(
     override: dict[str, object], message: str
 ) -> None:
     with pytest.raises((TypeError, ValueError), match=message):
-        replace(runtime_settings(), **override)
+        # Negative fixtures intentionally pass values outside the annotated types.
+        replace(runtime_settings(), **cast(Any, override))
 
 
 @pytest.mark.parametrize(

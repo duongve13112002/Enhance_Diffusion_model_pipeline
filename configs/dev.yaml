@@ -1,6 +1,10 @@
 schema_version: "0.5"
 profile: dev_gemini_8gb
 verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
   independence_scope: trust_all
 service_profile: null
 paths:
@@ -29,7 +33,6 @@ vision:
   allow_remote_endpoint: false
   service_api_key_file: null
   model_alias: qwen35-2b
-  verification_protocol: observation_first_v1
   required_weight_format: gguf
   required_quantization_bits: 2
   quantization_variant: UD-Q2_K_XL
@@ -124,6 +127,7 @@ segmentation:
   offline_only_startup: true
   device: cuda
   dtype: bfloat16
+  allow_tf32: false
   attention_backend: sdpa
   instance_threshold: 0.5
   mask_threshold: 0.5
@@ -511,6 +515,9 @@ editor:
     mask_white_means_edit: true
     device: cuda
     dtype: float16
+    allow_tf32: false
+    weights_variant: fp16
+    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
     source_min_side: 64
     source_max_side: 1536
     source_max_pixels: 1572864
@@ -601,6 +608,59 @@ editor:
     sdxl: *sdxl_editor
     flux2-klein:
       backend: flux2_klein_native_mask
+      flux_global_edit:
+        guidance_scale: 1.0
+        inference_steps: 4
+        reference_hard_limit: 0
+        reference_soft_limit: 0
+        reference_overflow_mode: strict
+        max_total_reference_pixels: 1
+        mode: disabled
+        evidence_path: null
+        evidence_sha256: null
+      # R3 GEN-WIRE: reference-conditioned generation (canvas=none) on
+      # /v1/images/edits; off in every committed profile (decision 227c).
+      reference_generation:
+        enabled: false
+        max_reference_images: 4
+        max_total_pixels: 67108864
+      images_generations:
+        mode: disabled
+        geometry_multiple: 16
+        guidance_mode: distilled
+        min_seed: 0
+        size: 1024x1024
+        num_inference_steps: 4
+        true_cfg_scale: 1.0
+        negative_prompt: null
+        seed: 42
+        n: 1
+        output_format: png
+        precision: bfloat16
+        min_side: 64
+        max_side: 1536
+        max_pixels: 1572864
+        min_steps: 1
+        max_steps: 100
+        min_cfg: 1.0
+        max_cfg: 1.0
+        max_seed: 2147483647
+        max_n: 2
+        max_prompt_characters: 16384
+        max_prompt_tokens: 512
+        output_formats:
+        - png
+        - jpeg
+        - webp
+        encoding:
+          png_compress_level: 6
+          jpeg_quality: 95
+          jpeg_subsampling: 0
+          webp_quality: 95.0
+          webp_lossless: true
+          webp_method: 4
+        evidence_path: null
+        evidence_sha256: null
       flux_prompt_contract:
         max_tokens: 512
         repository: black-forest-labs/FLUX.2-klein-4B
@@ -650,6 +710,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 64
       source_max_side: 1536
       source_max_pixels: 1572864
@@ -791,6 +854,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 256
       # R2 WP12-B2 (user decisions 28, 50 and 53): 1536x1024 is the largest size at which a
       # two-request batch runs without memory thrash on the 8 GB profile. 2048x2048 passed
@@ -865,6 +931,12 @@ editor:
         host_service_set: null
       # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
       # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+      # R3 GEN-WIRE: reference-conditioned generation (canvas=none) on
+      # /v1/images/edits; off in every committed profile (decision 227c).
+      reference_generation:
+        enabled: false
+        max_reference_images: 10
+        max_total_pixels: 167772160
       images_generations:
         mode: disabled
         size: 1024x1024
@@ -981,6 +1053,9 @@ editor:
       mask_white_means_edit: true
       device: cuda
       dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
       source_min_side: 256
       # R2 WP12-B2b decision 56: a separate listener that serves 2048x2048 one request
       # at a time. A batch of two thrashed at this size on the 8 GB profile (WP12-B2),
@@ -1047,6 +1122,12 @@ editor:
         host_service_set: null
       # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
       # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+      # R3 GEN-WIRE: reference-conditioned generation (canvas=none) on
+      # /v1/images/edits; off in every committed profile (decision 227c).
+      reference_generation:
+        enabled: false
+        max_reference_images: 10
+        max_total_pixels: 167772160
       images_generations:
         mode: disabled
         size: 1024x1024
@@ -1227,7 +1308,7 @@ requirement_planner:
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null
   enabled: true
-  qwen_provider: configured_vision
+  provider: qwen-requirement-planner
   max_concurrent_requests: 2
   max_queue_depth: 16
   request_timeout_seconds: 180.0
@@ -1323,7 +1404,7 @@ vlm_diagnostic:
   sampling_temperature: null
   response_format_mode: provider_json_schema
   evidence_directory: ./runs/vlm-diagnostic
-  stage_providers:
+  stage_routes:
     planner: configured_vision
     audit: configured_vision
     verification: configured_vision
@@ -1385,6 +1466,7 @@ knowledge:
     allow_download: false
     device_ids: [CUDA0]
     dtype: float16
+    allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
     worker_count: 1
@@ -1516,25 +1598,223 @@ knowledge:
     max_keywords: 8
     max_age_seconds: 3600
     min_rights_validity_seconds: 3600
-    service_principal:
-      api_key_file: null
-      scopes:
-        - auto_bundles:create
-        - auto_bundles:read
-        - auto_bundles:blobs:read
+    principals:
+      correction_retrieval:
+        api_key_file: null
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+      # GEN-RETRIEVAL: the generation consumer has its own key and bundles;
+      # a correction key can never read its bundles and the reverse.
+      generation_retrieval:
+        api_key_file: null
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
     blobs:
       max_blob_bytes: 16777216
       allowed_media_types:
         - image/png
         - image/jpeg
         - image/webp
+# R3 GEN-CONFIG: the generator registry replaces the root generation block (N078 3.4).
+# A request names one generator id or takes default_generator; an unknown or disabled id is
+# refused and never rerouted. n.default is the images per request; n.max is this machine's
+# limit (provisional until the R-216 measurement); per-call max_n inside each client stays
+# the worker batch limit that only splits a larger n into calls. Committed profiles keep the
+# pipeline and every generator off until a live qualification.
+# GEN-RETRIEVAL (R-219, R-225): automatic reference retrieval for generation under the
+# generation_retrieval principal. Off in every committed profile (R-233); an evaluation
+# profile turns it on and names the knowledge client. k, m and the total limit are
+# provisional until the R3-E2E measurement; the threshold set is shared with correction.
+# To enable: mode "auto", keyword_source original (or original_plus_caller_enhanced with
+# enhanced_keyword_budget_calls 1 or 2), and a knowledge client block with the same fields as
+# correction.references.knowledge (base_url, allow_remote_endpoint, api_key_file as a direct
+# child of .secrets/ holding the generation_retrieval key, tls_ca_bundle_file, timeouts,
+# max_attempts, retry_backoff_seconds, cancel_poll_interval_seconds, blob and bundle byte
+# limits, allowed_media_types). The knowledge service needs the generation_retrieval
+# principal key above.
+generation_pipeline:
+  enabled: false
+  host_class: local
+  default_generator: flux2-klein
+  n:
+    default: 2
+    max: 4
+  generators:
+    flux2-klein:
+      kind: openai_images
+      host_scope: any
+      client:
+        runtime: managed_weellm
+        base_url: http://127.0.0.1:8101/v1
+        allow_remote_endpoint: false
+        service_api_key_file: null
+        tls_ca_bundle_file: null
+        identity:
+          model: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
+          provider_id: weellm_diffusers
+          model_revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+          runtime_revision: weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60
+        server_fixed_fields: []  # Explicit daemon values, pending runtime qualification.
+        extension_map:
+          negative_prompt: negative_prompt
+          num_inference_steps: num_inference_steps
+          precision: precision
+          seed: seed
+          true_cfg_scale: true_cfg_scale
+        request:
+          mode: disabled
+          geometry_multiple: 16
+          guidance_mode: distilled
+          min_seed: 0
+          size: 1024x1024
+          num_inference_steps: 4
+          true_cfg_scale: 1.0
+          negative_prompt: null
+          seed: 42
+          n: 1
+          output_format: png
+          precision: bfloat16
+          min_side: 64
+          max_side: 1536
+          max_pixels: 1572864
+          min_steps: 1
+          max_steps: 100
+          min_cfg: 1.0
+          max_cfg: 1.0
+          max_seed: 2147483647
+          max_n: 2
+          max_prompt_characters: 16384
+          max_prompt_tokens: 512
+          output_formats:
+          - png
+          - jpeg
+          - webp
+          encoding:
+            png_compress_level: 6
+            jpeg_quality: 95
+            jpeg_subsampling: 0
+            webp_quality: 95.0
+            webp_lossless: true
+            webp_method: 4
+          evidence_path: null
+          evidence_sha256: null
+        request_timeout_seconds: 1200.0
+        max_concurrent_requests: 2
+        max_response_bytes: 67108864
+        max_candidate_bytes: 16777216
+        # R3 GEN-WIRE: reference-conditioned generation on the Images Edit endpoint. Off until the
+        # endpoint is qualified; the limits mirror the FLUX listener's own reference_generation.
+        reference_generation:
+          enabled: false
+          max_reference_images: 4
+          max_reference_bytes: 16777216
+          max_reference_pixels: 16777216
+          max_total_pixels: 67108864
+    qwen-image-2.1:
+      kind: openai_images
+      host_scope: any
+      client:
+        runtime: managed_weellm
+        base_url: http://127.0.0.1:8102/v1
+        allow_remote_endpoint: false
+        service_api_key_file: null
+        tls_ca_bundle_file: null
+        identity:
+          model: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+          provider_id: weellm_diffusers
+          model_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+          runtime_revision: weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60
+        server_fixed_fields: []  # Explicit daemon values, pending runtime qualification.
+        extension_map:
+          negative_prompt: negative_prompt
+          num_inference_steps: num_inference_steps
+          precision: precision
+          seed: seed
+          true_cfg_scale: true_cfg_scale
+        request:
+          mode: disabled
+          size: 1024x1024
+          num_inference_steps: 40
+          true_cfg_scale: 1.0
+          negative_prompt: null
+          seed: 42
+          n: 1
+          output_format: png
+          precision: bfloat16
+          min_side: 32
+          max_side: 1536
+          max_pixels: 1572864
+          min_steps: 1
+          max_steps: 80
+          min_cfg: 1.0
+          max_cfg: 8.0
+          max_seed: 2147483647
+          max_n: 2
+          max_prompt_characters: 8192
+          max_prompt_tokens: 2048
+          output_formats:
+          - png
+          - jpeg
+          - webp
+          encoding:
+            png_compress_level: 6
+            jpeg_quality: 95
+            jpeg_subsampling: 0
+            webp_quality: 95.0
+            webp_lossless: true
+            webp_method: 4
+          evidence_path: null
+          evidence_sha256: null
+        request_timeout_seconds: 1200.0
+        max_concurrent_requests: 2
+        max_response_bytes: 67108864
+        max_candidate_bytes: 16777216
+        # R3 GEN-WIRE: reference-conditioned generation on the Images Edit endpoint. Off until the
+        # endpoint is qualified; record that endpoint's own limit (the Qwen-Image-2.1 model card
+        # documents ten input images) before enabling.
+        reference_generation:
+          enabled: false
+          max_reference_images: 10
+          max_reference_bytes: 16777216
+          max_reference_pixels: 16777216
+          max_total_pixels: 167772160
+    # Vast-only Turbo slot (R-217): reserved without an endpoint until its artifact is
+    # pinned and qualified; only a host_class: vast profile may enable it.
+    qwen-image-2.1-turbo:
+      kind: openai_images
+      host_scope: vast
+      client: null
+  retrieval:
+    mode: "off"
+    max_keywords: 4
+    per_keyword_max_references: 1
+    total_reference_limit: 4
+    keyword_source: original
+    enhanced_keyword_budget_calls: 0
+    pre_check: "off"
+    knowledge: null
+  enhancement:
+    mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
+    verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
+    ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
+    prompt_ids:  # one approved template per generator family (prompts/vlm/)
+      flux2: PROMPT_ENHANCER_GEN_FLUX2_V01
+      qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
+      gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
+    max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
 policy:
   allow_cloud: false
   allow_pose_change: false
   allow_layout_change: false
-  allow_global_edit: false
+  allow_global_edit: true
   placement_approval: review_required
-  preservation_mode: pixel_exact
+  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
+  # Missing structural evidence completes unverified; these invariants have no threshold.
+  preservation_mode: semantic
   require_same_size: true
   reference_asset_paste: false
   generated_region_reinsert: false
@@ -1614,14 +1894,22 @@ correction:
     recovery_policy: pause_incomplete
   review:
     placement_editor_seed: null
-    mode: policy_selectable
+    # Fully automatic mode (R-070/R-071); see configs/services/correction.example.yaml.
+    mode: automatic
+    automatic_protected_evidence: deployment_attests_no_masks
+    automatic_global_pass: completed_unverified_only
   candidate_policy:
     mode: ordered
-    ordered_service_ids: [qwen-image-images-edit, flux2-klein-images-edit, sdxl-images-edit]
+    # R-164 / decision 202e: the 8 GB dev profile tries FLUX.2 Klein first.
+    ordered_service_ids: [flux2-klein-images-edit, qwen-image-images-edit, sdxl-images-edit]
   technical_verification:
     flux2-klein-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      # R-172 (decision 203a): the native_only route records its outside-support
+      # drift as a diagnostic that never changes the outcome; gate needs the 184
+      # calibration and is refused until then.
+      outside_support_mode: report
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -1630,6 +1918,7 @@ correction:
     sdxl-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      outside_support_mode: 'off'
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
@@ -1638,34 +1927,37 @@ correction:
     qwen-image-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
+      # R-172 (decision 203a): the native_only route records its outside-support
+      # drift as a diagnostic that never changes the outcome; gate needs the 184
+      # calibration and is refused until then.
+      outside_support_mode: report
       max_outside_support_change_ratio: 0.02
       max_protected_change_ratio: 0.0
       pixel_change_threshold: 0
       fixed_canvas_width: null
       fixed_canvas_height: null
   # R2 WP11: explicit per-route strategy (native_only | deterministic_composite),
-  # no default and no fallback. User decision (2026-09-25): every dev local route
-  # composites a local, masked edit through the reviewed support mask. The raw candidate
-  # is retained; the final PNG takes candidate pixels only inside the mask and source
-  # pixels elsewhere, and never claims that the editor preserved them. A global edit
-  # keeps the raw candidate with semantic preservation. inner_feather_px stays 0 (hard
-  # edge) after the PM's real-raster review (N035). max_feather_pixel_passes bounds
-  # inner_feather_px x max_image_pixels: 2^30 is about 19 s of band work at the measured
-  # 17 ns per pixel-pass, so with 67,108,864 pixels a feather above 16 fails to load.
-  # Ordered routes must share one strategy. qwen-image-images-edit is not in
-  # ordered_service_ids yet but carries its strategy for WP8 (docs/editors.md,
-  # "Deterministic composite"). R2 WP12-A2: these keys name the Images Edit routes.
+  # no default and no fallback. R-024/R-172 (decisions 153a, 154, 203a): the Qwen-Image
+  # and FLUX.2 Klein routes are native_only, so the raw editor output is the final
+  # image; their outside-support drift is recorded in technical_verification
+  # (outside_support_mode: report) until the 184 calibration and gates nothing. SDXL
+  # keeps deterministic_composite (user decision 2026-09-25): a local, masked edit
+  # keeps the raw candidate, and the final PNG takes candidate pixels only inside the
+  # mask and source pixels elsewhere, never claiming that the editor preserved them.
+  # A global edit keeps the raw candidate with semantic preservation. inner_feather_px
+  # stays 0 (hard edge) after the PM's real-raster review (N035).
+  # max_feather_pixel_passes bounds inner_feather_px x max_image_pixels: 2^30 is about
+  # 19 s of band work at the measured 17 ns per pixel-pass, so with 67,108,864 pixels a
+  # feather above 16 fails to load. Ordered routes may mix strategies (R-025, decision
+  # 156): each candidate records its own route's strategy. R2 WP12-A2: these keys name
+  # the Images Edit routes.
   preservation:
     flux2-klein-images-edit:
-      strategy: deterministic_composite
-      inner_feather_px: 0
-      png_compress_level: 6
-      max_feather_pixel_passes: 1073741824
-      # PM decision pending user review (R2 WP12-A0 P3-A): the managed editor
-      # writes candidate PNGs without colour chunks (code inspection, confirmed by
-      # the raw candidates in runs/r2-wp11-live), so a colour-tagged source is
-      # refused before the editor call.
-      candidate_color_metadata: untagged
+      strategy: native_only
+      inner_feather_px: null
+      png_compress_level: null
+      max_feather_pixel_passes: null
+      candidate_color_metadata: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -1685,15 +1977,11 @@ correction:
       mask_dilation_px: 0
       max_resolution: null
     qwen-image-images-edit:
-      strategy: deterministic_composite
-      inner_feather_px: 0
-      png_compress_level: 6
-      max_feather_pixel_passes: 1073741824
-      # PM decision pending user review (R2 WP12-A0 P3-A): the managed editor
-      # writes candidate PNGs without colour chunks (code inspection only; no
-      # Qwen-Image raw candidate was checked), so a colour-tagged source is
-      # refused before the editor call.
-      candidate_color_metadata: untagged
+      strategy: native_only
+      inner_feather_px: null
+      png_compress_level: null
+      max_feather_pixel_passes: null
+      candidate_color_metadata: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -1728,6 +2016,11 @@ correction:
     retention_sweep_interval_seconds: 1.0
     expiry_safety_margin_seconds: 1.0
     use_lease_ttl_seconds: 300.0
+    multipass:
+      enabled: false
+      max_passes: 2
+      object_overflow_policy: refuse
+      pass_timeout_seconds: 60.0
     knowledge: null
 
 # Claude production option; enable only with policy.allow_cloud and explicit roles.
@@ -1757,6 +2050,9 @@ claude:
   capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
   ledger:
     path: ./runs/claude-provider/call-ledger.sqlite3
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
     busy_timeout_ms: 5000
     max_successful_calls: 60
     max_api_errors: 20
@@ -1774,63 +2070,6 @@ claude:
     verification:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
-
-generation:
-  runtime: managed_weellm
-  base_url: http://127.0.0.1:8102/v1
-  allow_remote_endpoint: false
-  service_api_key_file: null
-  tls_ca_bundle_file: null
-  identity:
-    model: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
-    provider_id: weellm_diffusers
-    model_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
-    runtime_revision: weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60
-  server_fixed_fields: []  # Explicit daemon values, pending runtime qualification.
-  extension_map:
-    negative_prompt: negative_prompt
-    num_inference_steps: num_inference_steps
-    precision: precision
-    seed: seed
-    true_cfg_scale: true_cfg_scale
-  request:
-    mode: disabled
-    size: 1024x1024
-    num_inference_steps: 40
-    true_cfg_scale: 1.0
-    negative_prompt: null
-    seed: 42
-    n: 1
-    output_format: png
-    precision: bfloat16
-    min_side: 32
-    max_side: 1536
-    max_pixels: 1572864
-    min_steps: 1
-    max_steps: 80
-    min_cfg: 1.0
-    max_cfg: 8.0
-    max_seed: 2147483647
-    max_n: 2
-    max_prompt_characters: 8192
-    max_prompt_tokens: 2048
-    output_formats:
-    - png
-    - jpeg
-    - webp
-    encoding:
-      png_compress_level: 6
-      jpeg_quality: 95
-      jpeg_subsampling: 0
-      webp_quality: 95.0
-      webp_lossless: true
-      webp_method: 4
-    evidence_path: null
-    evidence_sha256: null
-  request_timeout_seconds: 1200.0
-  max_concurrent_requests: 2
-  max_response_bytes: 67108864
-  max_candidate_bytes: 16777216
 
 retrieval:
   backend: local_semantic_index
@@ -1854,3 +2093,35 @@ retrieval:
   max_response_bytes: null
   transport_retries: null
   backend_extension_policy: null
+
+vlm:
+  providers:
+    qwen-requirement-planner:
+      provider_id: qwen-requirement-planner
+      family: qwen3.5
+      variant: 2b
+      task: vision_chat
+      format: gguf
+      quantization: UD-Q2_K_XL
+      model_id: qwen35-2b
+      artifact_repository: unsloth/Qwen3.5-2B-GGUF
+      artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
+      artifact_hashes:
+        checkpoint: dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb
+        projector: 7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7
+      runtime: llama_cpp
+      runtime_revision: 91f6a6cf361385700bbe15981f0f39909df77498
+      endpoint_mode: managed_local
+      connection: vision
+  roles:
+    planner: qwen-requirement-planner
+    prompt_enhancer: qwen-requirement-planner
+  connections: {}
+  enhancement:
+    mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off
+    verify_caller_supplied: false
+    calls_per_request: 1
+    verification_calls_per_request: 1
+    call_timeout_seconds: 30.0
+    timeout_seconds: 60.0
+    max_output_tokens: 2048

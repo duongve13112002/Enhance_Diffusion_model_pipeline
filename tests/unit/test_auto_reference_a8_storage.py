@@ -206,9 +206,10 @@ def test_schema7_migration_preserves_instance_rows_and_token_history(tmp_path):
         store._project_root, store.database_path, store.artifact_root, store._limits
     )
     with reopened._connection() as connection:
+        # Schema 9 is current since 2bc5ad4 (R3-SEMANTIC-DEFAULT a2); 7 still migrates.
         assert connection.execute(
             "SELECT schema_version FROM correction_store_meta"
-        ).fetchone() == (8,)
+        ).fetchone() == (9,)
         assert (
             connection.execute("SELECT store_instance_id FROM correction_store_meta").fetchone()
             == instance
@@ -224,7 +225,7 @@ def test_schema7_migration_preserves_instance_rows_and_token_history(tmp_path):
         store.get_job("job-1")
 
 
-@pytest.mark.parametrize("version", [9, -1])
+@pytest.mark.parametrize("version", [10, -1])
 def test_future_or_corrupt_schema_is_refused_before_ddl(tmp_path, version):
     stored, _, _ = prepared_at(tmp_path)
     store = stored.store

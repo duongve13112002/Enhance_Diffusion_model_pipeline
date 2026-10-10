@@ -23,25 +23,27 @@ from image_correction.deterministic_composite import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-# The SGLang Qwen example refuses validation since P3 (tests/support/tracked_profiles.py).
+# R-024/R-172 (decision 203a): Qwen and FLUX.2 Klein routes are native_only and SDXL keeps
+# the composite, so dev mixes both. tests/unit/test_native_only_routes.py owns the full
+# strategy and drift-mode table. The SGLang Qwen example refuses validation since P3
+# (tests/support/tracked_profiles.py).
 COMPOSITE_PROFILES = {
-    "configs/dev.yaml": {"flux2-klein-images-edit", "sdxl-images-edit", "qwen-image-images-edit"},
-    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": None,
-    "configs/external-vllm-omni-flux2-klein.example.yaml": None,
+    "configs/dev.yaml": (
+        {"flux2-klein-images-edit", "sdxl-images-edit", "qwen-image-images-edit"},
+        {"sdxl-images-edit"},
+    ),
 }
 NATIVE_PROFILES = (
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml",
+    "configs/external-vllm-omni-flux2-klein.example.yaml",
     "configs/linux-h200.yaml",
     "configs/r1-c06-three-route-evaluation.example.yaml",
     "configs/r1-gemini-planner-e2e.example.yaml",
     "configs/r1-private-flux-evaluation.example.yaml",
     "configs/r1-white-mug-e2e.example.yaml",
 )
-# Managed routes write untagged PNGs; external runtimes are not qualified (P3-A).
-COMPOSITE_COLOR = {
-    "configs/dev.yaml": "untagged",
-    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "undeclared",
-    "configs/external-vllm-omni-flux2-klein.example.yaml": "undeclared",
-}
+# The managed SDXL route writes untagged PNGs (P3-A).
+COMPOSITE_COLOR = {"configs/dev.yaml": "untagged"}
 
 
 def _payload(path: str = "configs/dev.yaml") -> dict[str, object]:
@@ -61,16 +63,19 @@ def _resolved(settings: RuntimeSettings) -> ResolvedRuntimeSettings:
 
 
 @pytest.mark.parametrize("path", sorted(COMPOSITE_PROFILES))
-def test_composite_profiles_name_every_route_explicitly(path: str) -> None:
+def test_mixed_profiles_name_every_route_explicitly(path: str) -> None:
     resolved = load_runtime_settings(path, ROOT)
     correction = resolved.settings.correction
     assert correction is not None
     assert set(correction.preservation) == set(correction.technical_verification)
-    expected = COMPOSITE_PROFILES[path]
-    if expected is not None:
-        assert set(correction.preservation) == expected
+    all_routes, composite_routes = COMPOSITE_PROFILES[path]
+    assert set(correction.preservation) == all_routes
     profiles = technical_profiles_from_runtime(resolved)
     for route, settings in correction.preservation.items():
+        if route not in composite_routes:
+            assert settings.strategy == "native_only"
+            assert not profiles[route].preservation.is_composite
+            continue
         assert settings.strategy == "deterministic_composite"
         assert settings.inner_feather_px == 0 and settings.png_compress_level == 6
         assert settings.max_feather_pixel_passes == 1_073_741_824
@@ -101,11 +106,12 @@ def test_non_default_feather_and_compression_reach_the_route_strategy() -> None:
     settings = RuntimeSettings.model_validate(payload)
     strategy = technical_profiles_from_runtime(_resolved(settings))["sdxl-images-edit"].preservation
     assert (strategy.inner_feather_px, strategy.png_compress_level) == (8, 9)
-    # A per-route override leaves the other routes untouched.
+    # A per-route override leaves the other routes untouched (a native route has none).
     other = technical_profiles_from_runtime(_resolved(settings))[
         "flux2-klein-images-edit"
     ].preservation
-    assert (other.inner_feather_px, other.png_compress_level) == (0, 6)
+    assert not other.is_composite
+    assert (other.inner_feather_px, other.png_compress_level) == (None, None)
 
 
 NATIVE_ENTRY: dict[str, object] = {
@@ -118,7 +124,7 @@ NATIVE_ENTRY: dict[str, object] = {
 
 
 def test_candidate_color_metadata_reaches_the_route_strategy() -> None:
-    # dev declares its managed routes untagged (R2 WP12-A0 P3-A, pending review).
+    # dev declares its composite SDXL route untagged (R2 WP12-A0 P3-A, pending review).
     payload = _payload()
     settings = RuntimeSettings.model_validate(payload)
     profiles = technical_profiles_from_runtime(_resolved(settings))
@@ -133,16 +139,22 @@ def test_candidate_color_metadata_reaches_the_route_strategy() -> None:
     assert profiles["sdxl-images-edit"].preservation.candidate_color_metadata is (
         CandidateColorMetadata.UNDECLARED
     )
-    assert profiles["flux2-klein-images-edit"].preservation.candidate_color_metadata is (
-        CandidateColorMetadata.UNTAGGED
-    )
+    # A native_only route carries no colour declaration.
+    assert profiles["flux2-klein-images-edit"].preservation.candidate_color_metadata is None
+
+
+COMPOSITE_ENTRY: dict[str, object] = {
+    "strategy": "deterministic_composite",
+    "inner_feather_px": 0,
+    "png_compress_level": 6,
+    "max_feather_pixel_passes": 1_073_741_824,
+    "candidate_color_metadata": "untagged",
+}
 
 
 def test_a_route_can_be_switched_back_to_native_only_by_configuration() -> None:
     payload = _payload()
-    # Ordered routes share one strategy, so the switch covers every ordered route.
-    for route in ("sdxl-images-edit", "flux2-klein-images-edit", "qwen-image-images-edit"):
-        _preservation(payload)[route] = dict(NATIVE_ENTRY)
+    _preservation(payload)["sdxl-images-edit"] = dict(NATIVE_ENTRY)
     settings = RuntimeSettings.model_validate(payload)
     strategy = technical_profiles_from_runtime(_resolved(settings))["sdxl-images-edit"].preservation
     assert strategy.name is PreservationStrategyName.NATIVE_ONLY
@@ -151,21 +163,26 @@ def test_a_route_can_be_switched_back_to_native_only_by_configuration() -> None:
 @pytest.mark.parametrize(
     "route_id", ["qwen-image-images-edit", "flux2-klein-images-edit", "sdxl-images-edit"]
 )
-def test_ordered_routes_must_share_one_strategy(route_id: str) -> None:
+def test_ordered_routes_may_mix_preservation_strategies(route_id: str) -> None:
+    # R-025 (decisions 156 and 203a) replaced the decision-114 one-strategy chain rule:
+    # flipping any one ordered route to the other strategy is admitted on its own entry.
     payload = _payload()
-    _preservation(payload)[route_id] = dict(NATIVE_ENTRY)
-    with pytest.raises(ValueError, match="share one preservation strategy"):
-        RuntimeSettings.model_validate(payload)
-
-
-def test_unordered_route_may_use_a_different_preservation_strategy() -> None:
-    payload = _payload()
-    payload["correction"]["candidate_policy"]["ordered_service_ids"] = [
-        "flux2-klein-images-edit",
-        "sdxl-images-edit",
-    ]
-    _preservation(payload)["qwen-image-images-edit"] = dict(NATIVE_ENTRY)
-    RuntimeSettings.model_validate(payload)
+    before = {key: item["strategy"] for key, item in _preservation(payload).items()}
+    flipped = (
+        "native_only"
+        if before[route_id] == "deterministic_composite"
+        else "deterministic_composite"
+    )
+    _preservation(payload)[route_id] = dict(
+        NATIVE_ENTRY if flipped == "native_only" else COMPOSITE_ENTRY
+    )
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.correction is not None
+    after = {key: item.strategy for key, item in settings.correction.preservation.items()}
+    assert after[route_id] != before[route_id]
+    assert {key: value for key, value in after.items() if key != route_id} == {
+        key: value for key, value in before.items() if key != route_id
+    }
 
 
 def test_automatic_review_loads_for_composite_routes() -> None:

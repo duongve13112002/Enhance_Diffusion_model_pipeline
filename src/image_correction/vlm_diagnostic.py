@@ -92,6 +92,7 @@ from image_correction.requirement_planner import (
     PlannerImage,
     RequirementPlanningInvocation,
     render_requirement_planner_prompt,
+    require_prompt_source_image,
 )
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import LoadedSecret
@@ -1158,7 +1159,7 @@ class GeminiDiagnosticStageClient:
         if not isinstance(request, VlmStageRequest):
             raise TypeError("request must be a VlmStageRequest")
         case_id = _require_identifier(case_id, "case_id")
-        if self._settings.stage_providers.provider_for(request.stage_role) != "gemini_diagnostic":
+        if self._settings.stage_routes.provider_for(request.stage_role) != "gemini_diagnostic":
             raise DiagnosticRoutingError(
                 f"stage {request.stage_role} is not routed to the Gemini diagnostic"
             )
@@ -1539,9 +1540,11 @@ def planner_stage(
         include_source_image=include_source_image,
         max_atomic_excerpt_units=max_atomic_excerpt_units,
     )
-    source = invocation.source_image
+    source = require_prompt_source_image(invocation, prompt)
     images = (
-        (
+        ()
+        if source is None
+        else (
             InlineImageAttachment(
                 label=source.label,
                 image_id=source.image_id,
@@ -1552,8 +1555,6 @@ def planner_stage(
                 data=source.data,
             ),
         )
-        if prompt.include_source_image
-        else ()
     )
     request = VlmStageRequest.build(
         stage_role="planner",
@@ -1905,7 +1906,7 @@ def plan_diagnostic(
                     status, reason = "not_run", "no_verification_candidate"
                 else:
                     reason = "contingent_on_a_complete_ledger"
-            routed = settings.stage_providers.provider_for(stage) == "gemini_diagnostic"
+            routed = settings.stage_routes.provider_for(stage) == "gemini_diagnostic"
             stages.append(
                 PlannedStage(
                     case_id=case.case_id,

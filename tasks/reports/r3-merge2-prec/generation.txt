@@ -1,0 +1,84 @@
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [ 17%]
+..............................F......................................... [ 35%]
+............................................F........................... [ 52%]
+........................................................................ [ 70%]
+........................................................................ [ 88%]
+.................................................                        [100%]
+================================== FAILURES ===================================
+______ test_precision_guard_uses_configured_device[float32-False-False] _______
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/5be5dfecf05b-54413937')
+precision = 'float32', supported = False, refused = False
+
+    @pytest.mark.parametrize(
+        "precision,supported,refused",
+        [("bfloat16", True, False), ("bfloat16", False, True), ("float32", False, False)],
+    )
+    def test_precision_guard_uses_configured_device(
+        project_tmp: Path, precision: str, supported: bool, refused: bool
+    ) -> None:
+        from contextlib import contextmanager
+    
+        from image_correction.local_editor import LocalEditorError
+        from image_correction.qwen21_editor import _generation_precision_scope
+    
+        events = []
+    
+        @contextmanager
+        def device(index: int) -> Any:
+            events.append(("enter", index))
+            try:
+                yield
+            finally:
+                events.append(("exit", index))
+    
+        def check() -> bool:
+            assert events == [("enter", 1)]
+            return supported
+    
+        cfg = qwen_config(
+            project_tmp,
+            gpu_id=1,
+            dtype=precision,
+            generation_settings_json=settings(precision=precision).model_dump_json(),
+        )
+        torch = SimpleNamespace(cuda=SimpleNamespace(device=device, is_bf16_supported=check))
+        if refused:
+            with (
+                pytest.raises(LocalEditorError, match="precision is unsupported"),
+                _generation_precision_scope(cfg, torch),
+            ):
+                pytest.fail("unsupported precision entered compute")
+        else:
+            with _generation_precision_scope(cfg, torch):
+                assert events == [("enter", 1)]
+        assert events == [("enter", 1), ("exit", 1)]
+        if precision == "float32":
+>           with pytest.raises(ValueError, match="dtype"):
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           Failed: DID NOT RAISE ValueError
+
+tests\unit\test_image_generation.py:1110: Failed
+____________ test_disabled_generation_cannot_relax_edit_precision _____________
+[gw0] win32 -- Python 3.12.10 D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe
+
+project_tmp = WindowsPath('D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/tests/3a2ecfcc5da7-63e5f4c3')
+
+    def test_disabled_generation_cannot_relax_edit_precision(project_tmp: Path) -> None:
+        local = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
+            "qwen-image"
+        ]
+        local["dtype"] = "float32"
+>       with pytest.raises(ValueError, match="dtype"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE ValueError
+
+tests\unit\test_image_generation_fix_round.py:154: Failed
+=========================== short test summary info ===========================
+FAILED tests/unit/test_image_generation.py::test_precision_guard_uses_configured_device[float32-False-False]
+FAILED tests/unit/test_image_generation_fix_round.py::test_disabled_generation_cannot_relax_edit_precision
+2 failed, 407 passed in 106.94s (0:01:46)

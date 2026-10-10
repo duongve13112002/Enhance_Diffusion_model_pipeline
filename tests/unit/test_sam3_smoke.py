@@ -28,7 +28,7 @@ from image_correction.sam3_contracts import (
     SamWorkItem,
 )
 from image_correction.sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import managed_segmentation_settings, verification_settings
 
 
 def _png(color: str) -> bytes:
@@ -95,6 +95,13 @@ class _FakeService:
             image_id=item.request.image_id,
             results=(result,),
             provenance=SamProvenance(
+                tf32={
+                    "requested_allow_tf32": False,
+                    "cuda_matmul_allow_tf32": False,
+                    "cudnn_allow_tf32": False,
+                    "cuda_matmul_fp32_tf32": False,
+                    "cpu_mkldnn_untouched": True,
+                },
                 model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
                 transformers_version="5.17.0",
                 device="cpu",
@@ -143,7 +150,7 @@ def _resolved(project_tmp: Path) -> object:
     root.mkdir(exist_ok=True)
     return resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="sam3-smoke",
             segmentation=managed_segmentation_settings(),
         ),

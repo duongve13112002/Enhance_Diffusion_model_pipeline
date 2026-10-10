@@ -1,0 +1,41 @@
+{
+  "argv": [
+    "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.venv\\Scripts\\python.exe",
+    "-s",
+    "-B",
+    "-X",
+    "faulthandler",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/unit/test_auto_reference_off_golden.py",
+    "tests/unit/test_reviewed_authorization_bindings.py",
+    "tests/unit/test_config.py",
+    "tests/unit/test_r3_precision_fix1.py::test_yaml_duplicates_are_rejected_before_validation_property",
+    "tests/unit/test_r3_precision_fix1.py::test_yaml_duplicate_replay_at_actual_loader",
+    "tests/unit/test_r3_precision_fix1.py::test_all_changed_profiles_have_one_precision_source",
+    "tests/unit/test_r3_precision_fix1.py::test_precision_merge_conflict_refuses_and_unrelated_merge_override_stays",
+    "tests/unit/test_auto_reference_use_guard.py::test_a_failed_consumer_is_invalidated_by_a_revocation",
+    "tests/unit/test_auto_reference_revocation.py::test_lease_io_failure_keeps_invalidation_retryable",
+    "tests/unit/test_auto_reference_revocation.py::test_revocation_invalidates_active_use_before_purge_completion",
+    "-n",
+    "0",
+    "-o",
+    "pythonpath=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "-o",
+    "cache_dir=D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-cache",
+    "--basetemp",
+    "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/pytest-affected-focused"
+  ],
+  "cwd": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration",
+  "origin": "D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\worktrees\\r3-integration\\src\\image_correction\\__init__.py",
+  "environment": {
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/src",
+    "TEMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp",
+    "TMP": "D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-integration/.tmp/r3-residuals-a1/temp"
+  },
+  "pid": 67668,
+  "exit_code": 0
+}

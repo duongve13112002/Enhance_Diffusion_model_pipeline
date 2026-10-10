@@ -6,7 +6,7 @@ import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import cast
+from typing import Literal, cast
 
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_jobs import CorrectionJobStore
@@ -38,6 +38,7 @@ from image_correction.editor_contracts import (
     RegionSupportKind,
 )
 from image_correction.reference_downscale import ReferenceCap
+from image_correction.reference_multipass import ReferencePassExecution, retarget_pass_source
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
 from image_correction.support_assembly import (
     SamSupportExecutor,
@@ -60,6 +61,7 @@ class TechnicalVerificationProfile:
     max_image_pixels: int
     # The route's explicit ``correction.preservation`` strategy; there is no default.
     preservation: PreservationStrategy
+    outside_support_mode: Literal["off", "report", "gate"]
     max_outside_support_change_ratio: float = 0.0
     max_protected_change_ratio: float = 0.0
     pixel_change_threshold: int = 0
@@ -68,6 +70,8 @@ class TechnicalVerificationProfile:
     protected_mask_png: bytes | None = None
 
     def __post_init__(self) -> None:
+        if self.outside_support_mode not in {"off", "report", "gate"}:
+            raise ValueError("outside-support verification mode is invalid")
         if type(self.max_candidate_bytes) is not int or not 0 < self.max_candidate_bytes <= (
             512 * 1024 * 1024
         ):
@@ -133,6 +137,7 @@ class PipelineTechnicalVerifier:
         final_candidate: ImagePayload | None = None,
         composite_support_mask_png: bytes | None = None,
         raw_support_mask_png: bytes | None = None,
+        diagnostic_support_mask_png: bytes | None = None,
     ) -> TechnicalVerificationReport:
         raw = result.candidate
         if result.status is not EditorResultStatus.COMPLETED or raw is None:
@@ -155,6 +160,8 @@ class PipelineTechnicalVerifier:
         support_mask = (
             raw_support_mask_png
             if raw_support_mask_png is not None
+            else diagnostic_support_mask_png
+            if diagnostic_support_mask_png is not None
             else native_mask.image.data
             if native_mask is not None
             else self._diagnostic_support_mask_png
@@ -176,6 +183,7 @@ class PipelineTechnicalVerifier:
                 support_mask_png=support_mask,
                 protected_mask_png=self._profile.protected_mask_png,
                 global_edit=global_edit,
+                outside_support_mode=self._profile.outside_support_mode,
                 pixel_change_threshold=self._profile.pixel_change_threshold,
                 max_outside_support_change_ratio=(self._profile.max_outside_support_change_ratio),
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
@@ -213,6 +221,7 @@ class PipelineTechnicalVerifier:
                 support_mask_png=support_mask_png,
                 protected_mask_png=self._profile.protected_mask_png,
                 global_edit=False,
+                outside_support_mode="gate",
                 pixel_change_threshold=0,
                 max_outside_support_change_ratio=0.0,
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
@@ -270,6 +279,7 @@ def technical_profiles_from_runtime(
                 max_final_bytes=profile.max_candidate_bytes,
                 max_image_pixels=profile.max_image_pixels,
             ),
+            outside_support_mode=profile.outside_support_mode,
             max_outside_support_change_ratio=(profile.max_outside_support_change_ratio),
             max_protected_change_ratio=profile.max_protected_change_ratio,
             pixel_change_threshold=profile.pixel_change_threshold,
@@ -403,6 +413,7 @@ class ReviewedCorrectionComposer:
         external_cancel_requested: Callable[[], bool] | None = None,
         placement_authority: object = None,
         auto_reference_store: CorrectionJobStore | None = None,
+        reference_pass: ReferencePassExecution | None = None,
     ) -> ReviewedCorrectionBinding:
         """Assemble trusted support and return an exact pre-registered API binding."""
 
@@ -432,7 +443,9 @@ class ReviewedCorrectionComposer:
             cancel_requested=cancel_requested,
             min_host_contact_fraction=self._min_host_contact_fraction,
             placement_authority=placement_authority,
+            reference_pass=None if reference_pass is None else reference_pass.scope,
         )
+        work._reference_pass = reference_pass
         edit_request = work.edit_request
         if edit_request is None:
             pipeline = CorrectionPipeline(
@@ -482,7 +495,14 @@ class ReviewedCorrectionComposer:
         ) -> EditorResult:
             # F4 currently qualifies source-canvas box support only. Compare after
             # every pipeline transform; resizing or mask drift needs a new proposal.
-            if placement_authority is not None and request != edit_request:
+            expected_request = (
+                edit_request
+                if reference_pass is None
+                else retarget_pass_source(
+                    edit_request, reference_pass.previous_source, reference_pass
+                )
+            )
+            if placement_authority is not None and request != expected_request:
                 return EditorResult(
                     request_id=request.request_id,
                     capability_id=request.capabilities.capability_id,
@@ -516,6 +536,7 @@ class ReviewedCorrectionComposer:
             work,
             pipeline.run,
             cancel_and_cleanup,
+            whole_verifier=pipeline.verify_multipass_whole,
         )
 
 

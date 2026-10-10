@@ -13,6 +13,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     field_validator,
@@ -197,6 +198,14 @@ class SamProvenance(SamContractModel):
     transformers_version: Literal["5.17.0"]
     device: Literal["cpu", "cuda"]
     dtype: Literal["float32", "float16", "bfloat16"]
+    tf32: dict[str, StrictBool]
+
+    @model_validator(mode="after")
+    def validate_precision_flags(self) -> SamProvenance:
+        from .resources import validate_tf32_evidence
+
+        validate_tf32_evidence(self.tf32)
+        return self
 
 
 class SamResponse(SamContractModel):
@@ -207,6 +216,28 @@ class SamResponse(SamContractModel):
     image_id: str
     results: tuple[SamQueryResult, ...]
     provenance: SamProvenance
+    # Observations are response metadata, not fabricated configured provenance.
+    tf32_environment: dict[str, Literal["0", "1"] | None] | None = None
+    precision_owner: dict[str, object] | None = None
+
+    @model_validator(mode="after")
+    def validate_environment(self) -> SamResponse:
+        from .resources import validate_precision_owner, validate_tf32_environment
+
+        if self.tf32_environment is not None:
+            try:
+                validate_tf32_environment(
+                    self.provenance.tf32["requested_allow_tf32"], self.tf32_environment
+                )
+            except (RuntimeError, ValueError) as error:
+                raise ValueError("SAM TF32 environment evidence is inconsistent") from error
+        if self.precision_owner is not None:
+            validate_precision_owner(
+                self.precision_owner, self.provenance.tf32["requested_allow_tf32"]
+            )
+        elif self.tf32_environment is not None:
+            raise ValueError("Managed SAM evidence requires verified process ownership")
+        return self
 
 
 @dataclass(frozen=True, slots=True)

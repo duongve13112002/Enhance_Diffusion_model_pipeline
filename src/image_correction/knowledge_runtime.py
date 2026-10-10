@@ -167,6 +167,7 @@ def assemble_knowledge_runtime_settings(
             allowed_image_media_types=embedding.allowed_image_media_types,
             device_ids=device_ids,
             dtype=_required(embedding.dtype, "managed embedding dtype"),
+            allow_tf32=embedding.allow_tf32,
             attention_implementation=_required(
                 embedding.attention_implementation,
                 "managed embedding attention implementation",

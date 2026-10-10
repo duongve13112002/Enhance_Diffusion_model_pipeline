@@ -30,7 +30,7 @@ from image_correction.sam3_parity import (
     _require_project_venv,
     run_sam3_parity,
 )
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import managed_segmentation_settings, verification_settings
 
 WIDTH = 64
 HEIGHT = 64
@@ -41,7 +41,7 @@ def _resolved(project_tmp: Path) -> object:
     root.mkdir(exist_ok=True)
     return resolve_runtime_settings(
         RuntimeSettings(
-            verification={"independence_scope": "model"},
+            verification=verification_settings("model"),
             profile="sam3-parity",
             segmentation=managed_segmentation_settings(),
         ),
@@ -94,6 +94,13 @@ def _response(item: SamWorkItem, score: float, *, mask_change: str | None = None
         image_id=item.request.image_id,
         results=results,
         provenance=SamProvenance(
+            tf32={
+                "requested_allow_tf32": False,
+                "cuda_matmul_allow_tf32": False,
+                "cudnn_allow_tf32": False,
+                "cuda_matmul_fp32_tf32": False,
+                "cpu_mkldnn_untouched": True,
+            },
             model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
             transformers_version="5.17.0",
             device="cuda",
@@ -272,3 +279,22 @@ def test_project_venv_enforcement_requires_exact_local_prefix(project_tmp: Path)
     _require_project_venv(root, prefix=root / ".venv")
     with pytest.raises(Sam3ParityError, match=r"project \.venv"):
         _require_project_venv(root, prefix=project_tmp / "another-environment")
+
+
+def test_main_reports_precision_startup_refusal_as_error_exit(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A refused precision startup is an error (exit 2), not "parity not passed" (exit 1).
+    from image_correction import sam3_parity
+    from image_correction.resources import TorchPrecisionError
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise TorchPrecisionError("baseline differs")
+
+    monkeypatch.setattr(sam3_parity, "resolve_project_root", lambda root: project_tmp)
+    monkeypatch.setattr(sam3_parity, "_require_project_venv", lambda root: None)
+    monkeypatch.setattr(sam3_parity, "load_runtime_settings", lambda config, root: object())
+    monkeypatch.setattr(sam3_parity, "run_sam3_parity", refuse)
+    argv = ["--project-root", "x", "--config", "c", "--fixture", "f", "--output-dir", "o"]
+    assert sam3_parity.main(argv) == 2
+    assert "TorchPrecisionError" in capsys.readouterr().err

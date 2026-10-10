@@ -1,0 +1,285 @@
+{
+  "schema": "dino-catalog-v1",
+  "models": {
+    "dinov2/small": {
+      "licence_name": "Apache-2.0",
+      "licence_source": "https://huggingface.co/facebook/dinov2-small/blob/ed25f3a31f01632728cabb09d1542f84ab7b0056/LICENSE",
+      "use_scope": "Apache-2.0",
+      "manifest_sha256": "c3f3fa054b2f5f2cd2c4ff87c94e2f43627b7dbef86926daf68f5f500c1e2f3d",
+      "manifest": {
+        "archives": [],
+        "destination": "models/n4/dinov2-small-ed25f3a31f01632728cabb09d1542f84ab7b0056",
+        "files": [
+          {
+            "filename": "config.json",
+            "role": "model_config",
+            "sha256": "1809f83e3bdb1609a501a610ad4a742f4fd8ae44d72ca4aa0df52d1f2ac8628d",
+            "size_bytes": 547
+          },
+          {
+            "filename": "preprocessor_config.json",
+            "role": "processor",
+            "sha256": "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
+            "size_bytes": 436
+          },
+          {
+            "filename": "model.safetensors",
+            "role": "model",
+            "sha256": "ae1e99fcefd534ed978cdeb8326f08030c96e28b7a81ffcbc98a857c84d14be1",
+            "size_bytes": 88249960
+          }
+        ],
+        "platform": null,
+        "repository": "facebook/dinov2-small",
+        "revision": "ed25f3a31f01632728cabb09d1542f84ab7b0056",
+        "schema_version": 1,
+        "source": "hugging_face"
+      }
+    },
+    "dinov2/base": {
+      "licence_name": "Apache-2.0",
+      "licence_source": "https://huggingface.co/facebook/dinov2-base/blob/f9e44c814b77203eaa57a6bdbbd535f21ede1415/LICENSE",
+      "use_scope": "Apache-2.0",
+      "manifest_sha256": "52bf6b81958caebdd36dc801edea639f32e3a3495988bcfaeb65f2120331d99a",
+      "manifest": {
+        "archives": [],
+        "destination": "models/n4/dinov2-base",
+        "files": [
+          {
+            "filename": "config.json",
+            "role": "model_config",
+            "sha256": "f7ff4cfa73d2f70647dbf6950541ad25d73082d54c2e7e9bded160c7656b2a70",
+            "size_bytes": 548
+          },
+          {
+            "filename": "preprocessor_config.json",
+            "role": "processor",
+            "sha256": "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
+            "size_bytes": 436
+          },
+          {
+            "filename": "model.safetensors",
+            "role": "model",
+            "sha256": "d73036b56966966d07975d696bde331762f37297e2f095de8cea0040c3aa0841",
+            "size_bytes": 346345912
+          }
+        ],
+        "platform": null,
+        "repository": "facebook/dinov2-base",
+        "revision": "f9e44c814b77203eaa57a6bdbbd535f21ede1415",
+        "schema_version": 1,
+        "source": "hugging_face"
+      }
+    },
+    "dinov2/large": {
+      "licence_name": "Apache-2.0",
+      "licence_source": "https://huggingface.co/facebook/dinov2-large/blob/47b73eefe95e8d44ec3623f8890bd894b6ea2d6c/LICENSE",
+      "use_scope": "Apache-2.0",
+      "manifest_sha256": "8f4d5ce8c5f5bea324eb1092444b290cab69b3331ec739029fd2b325084155ce",
+      "manifest": {
+        "archives": [],
+        "destination": "models/n4/dinov2-large",
+        "files": [
+          {
+            "filename": "config.json",
+            "role": "model_config",
+            "sha256": "12df51c069a2dc1305e34ba71ef58bc2407ea553b75f4722a1715c1bce3bbed0",
+            "size_bytes": 549
+          },
+          {
+            "filename": "preprocessor_config.json",
+            "role": "processor",
+            "sha256": "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
+            "size_bytes": 436
+          },
+          {
+            "filename": "model.safetensors",
+            "role": "model",
+            "sha256": "399fba97a95f22c36834418bc69373364a99af3a1153da1c0fb31db567c92e23",
+            "size_bytes": 1217522888
+          }
+        ],
+        "platform": null,
+        "repository": "facebook/dinov2-large",
+        "revision": "47b73eefe95e8d44ec3623f8890bd894b6ea2d6c",
+        "schema_version": 1,
+        "source": "hugging_face"
+      }
+    },
+    "dinov2/giant": {
+      "licence_name": "Apache-2.0",
+      "licence_source": "https://huggingface.co/facebook/dinov2-giant/blob/611a9d42f2335e0f921f1e313ad3c1b7178d206d/LICENSE",
+      "use_scope": "Apache-2.0",
+      "manifest_sha256": "583762b72c1b787dd5bfd5a3297131735583e8ccb1fa6ff1a05ba3b637aacc89",
+      "manifest": {
+        "archives": [],
+        "destination": "models/n4/dinov2-giant",
+        "files": [
+          {
+            "filename": "config.json",
+            "role": "model_config",
+            "sha256": "15d2e68b709674c0eb9bb5cc8b73e57ebe9a169a425bef224f46ae10053806a2",
+            "size_bytes": 548
+          },
+          {
+            "filename": "preprocessor_config.json",
+            "role": "processor",
+            "sha256": "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
+            "size_bytes": 436
+          },
+          {
+            "filename": "model.safetensors",
+            "role": "model",
+            "sha256": "917d3c470db999d32a312f8542149be91c7cbac61ee8fb4b67ae3d82b79ce21f",
+            "size_bytes": 4546005432
+          }
+        ],
+        "platform": null,
+        "repository": "facebook/dinov2-giant",
+        "revision": "611a9d42f2335e0f921f1e313ad3c1b7178d206d",
+        "schema_version": 1,
+        "source": "hugging_face"
+      }
+    },
+    "dinov3/vits16": {
+      "licence_name": "DINOv3 License",
+      "licence_source": "https://huggingface.co/facebook/dinov3-vits16-pretrain-lvd1689m/blob/114c1379950215c8b35dfcd4e90a5c251dde0d32/LICENSE",
+      "use_scope": "internal/research",
+      "manifest_sha256": "c6eb107f32a28603d24bcc5c7b15312baaaf1e99f97835a8894d8f2e42321395",
+      "manifest": {
+        "archives": [],
+        "destination": "models/n4/dinov3-vits16",
+        "files": [
+          {
+            "filename": "config.json",
+            "role": "model_config",
+            "sha256": "9481247be9f95a134a5599402b4bfc838eecdf9a7fffbf4debd1c70ec213898b",
+            "size_bytes": 743
+          },
+          {
+            "filename": "model.safetensors",
+            "role": "model",
+            "sha256": "4610ad75edef83e75afdebf162d148dc628045ea6cbb83d67d4708c709c4f91d",
+            "size_bytes": 86406384
+          },
+          {
+            "filename": "preprocessor_config.json",
+            "role": "processor",
+            "sha256": "960c41d1f3a7778b936365769a2d90550b318a6c0a53a0296957adacfe5e0dd7",
+            "size_bytes": 585
+          }
+        ],
+        "platform": null,
+        "repository": "facebook/dinov3-vits16-pretrain-lvd1689m",
+        "revision": "114c1379950215c8b35dfcd4e90a5c251dde0d32",
+        "schema_version": 1,
+        "source": "hugging_face"
+      }
+    },
+    "dinov3/vits16plus": {
+      "licence_name": "DINOv3 License",
+      "licence_source": "https://huggingface.co/facebook/dinov3-vits16plus-pretrain-lvd1689m/blob/c93d816fc9e567563bc068f01475bec89cc634a6/LICENSE",
+      "use_scope": "internal/research",
+      "manifest_sha256": "6ca94bcf35f72bc9adfe3abb2e1a24b3e4cdcf58fbcda832c37490ccbb93d82f",
+      "manifest": {
+        "archives": [],
+        "destination": "models/n4/dinov3-vits16plus",
+        "files": [
+          {
+            "filename": "config.json",
+            "role": "model_config",
+            "sha256": "6f4ac67fea1761fe684d2a7db3139bab2d0dfdf94c05063d5992717c4c1da0ac",
+            "size_bytes": 742
+          },
+          {
+            "filename": "model.safetensors",
+            "role": "model",
+            "sha256": "208146e499dace99e4c9376ddb8a26f77d64c31c46c4dc4b86ff8bc63b0235e2",
+            "size_bytes": 114794096
+          },
+          {
+            "filename": "preprocessor_config.json",
+            "role": "processor",
+            "sha256": "960c41d1f3a7778b936365769a2d90550b318a6c0a53a0296957adacfe5e0dd7",
+            "size_bytes": 585
+          }
+        ],
+        "platform": null,
+        "repository": "facebook/dinov3-vits16plus-pretrain-lvd1689m",
+        "revision": "c93d816fc9e567563bc068f01475bec89cc634a6",
+        "schema_version": 1,
+        "source": "hugging_face"
+      }
+    },
+    "dinov3/vitb16": {
+      "licence_name": "DINOv3 License",
+      "licence_source": "https://huggingface.co/facebook/dinov3-vitb16-pretrain-lvd1689m/blob/5931719e67bbdb9737e363e781fb0c67687896bc/LICENSE",
+      "use_scope": "internal/research",
+      "manifest_sha256": "92091081f2995cd7fbd2c717130857efa08d92ae774b1ca11a43d1f972e4e60d",
+      "manifest": {
+        "archives": [],
+        "destination": "models/n4/dinov3-vitb16",
+        "files": [
+          {
+            "filename": "config.json",
+            "role": "model_config",
+            "sha256": "3c9cc418f4622fd6d5587fd142b6f3cba0ba6a69f67ced907d8b7f26118451ec",
+            "size_bytes": 744
+          },
+          {
+            "filename": "model.safetensors",
+            "role": "model",
+            "sha256": "9a21ac3df0c63839d62612dda6f454d816c25611cc7a52966ed5a5a94921dc8b",
+            "size_bytes": 342662192
+          },
+          {
+            "filename": "preprocessor_config.json",
+            "role": "processor",
+            "sha256": "960c41d1f3a7778b936365769a2d90550b318a6c0a53a0296957adacfe5e0dd7",
+            "size_bytes": 585
+          }
+        ],
+        "platform": null,
+        "repository": "facebook/dinov3-vitb16-pretrain-lvd1689m",
+        "revision": "5931719e67bbdb9737e363e781fb0c67687896bc",
+        "schema_version": 1,
+        "source": "hugging_face"
+      }
+    },
+    "dinov3/vitl16": {
+      "licence_name": "DINOv3 License",
+      "licence_source": "https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m/blob/ea8dc2863c51be0a264bab82070e3e8836b02d51/LICENSE",
+      "use_scope": "internal/research",
+      "manifest_sha256": "94f280217f4baee86fdb8b13bed4023254c7d3baa6cdfe1318f992a813272f90",
+      "manifest": {
+        "archives": [],
+        "destination": "models/n4/dinov3-vitl16",
+        "files": [
+          {
+            "filename": "config.json",
+            "role": "model_config",
+            "sha256": "135ecd23e34a70b6fbed8b083fdecb319b7e3a54e3d849258bbe4ddcf1783bb5",
+            "size_bytes": 745
+          },
+          {
+            "filename": "model.safetensors",
+            "role": "model",
+            "sha256": "dcb2e45127cccbf1601e5f42fef165eea275c8e5213197e8dcf3f48822718179",
+            "size_bytes": 1212559808
+          },
+          {
+            "filename": "preprocessor_config.json",
+            "role": "processor",
+            "sha256": "960c41d1f3a7778b936365769a2d90550b318a6c0a53a0296957adacfe5e0dd7",
+            "size_bytes": 585
+          }
+        ],
+        "platform": null,
+        "repository": "facebook/dinov3-vitl16-pretrain-lvd1689m",
+        "revision": "ea8dc2863c51be0a264bab82070e3e8836b02d51",
+        "schema_version": 1,
+        "source": "hugging_face"
+      }
+    }
+  }
+}

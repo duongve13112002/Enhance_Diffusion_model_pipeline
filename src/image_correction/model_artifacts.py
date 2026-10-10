@@ -50,6 +50,9 @@ _WINDOWS_RESERVED_NAMES = {
 }
 
 APPROVED_QWEN_REPOSITORY = "unsloth/Qwen3.5-2B-GGUF"
+# Artifact-bound application identity of the approved Qwen VLM: it is the managed wire
+# alias, the manifest destination directory and the id stored production evidence uses.
+APPROVED_QWEN_MODEL_ID = "qwen35-2b"
 APPROVED_LLAMA_CPP_REPOSITORY = "ggml-org/llama.cpp"
 APPROVED_QWEN_REVISION = "f6d5376be1edb4d416d56da11e5397a961aca8ae"
 APPROVED_LLAMA_CPP_REVISION = "91f6a6cf361385700bbe15981f0f39909df77498"
@@ -258,8 +261,14 @@ class ArtifactManifest:
     files: tuple[ArtifactFile, ...]
     archives: tuple[ArtifactArchive, ...] = ()
     platform: ArtifactPlatform | None = None
+    weights_variant: str | None = None
 
     def __post_init__(self) -> None:
+        if self.weights_variant is not None and (
+            not isinstance(self.weights_variant, str)
+            or self.weights_variant not in {"fp16", "none"}
+        ):
+            raise ArtifactManifestError("weights_variant must be fp16 or none")
         if not isinstance(self.source, ArtifactSource):
             raise ArtifactManifestError("artifact source is invalid")
         if not isinstance(self.repository, str) or not _REPOSITORY_PATTERN.fullmatch(
@@ -330,6 +339,11 @@ class ArtifactManifest:
         """Return canonical JSON-safe data without exposing local absolute paths."""
 
         return {
+            **(
+                {"weights_variant": self.weights_variant}
+                if self.weights_variant is not None
+                else {}
+            ),
             "schema_version": 1,
             "source": self.source.value,
             "repository": self.repository,
@@ -382,7 +396,7 @@ def load_artifact_manifest(
         if len(raw_bytes) > MAX_ARTIFACT_MANIFEST_BYTES:
             raise ArtifactManifestError("artifact manifest exceeds its size limit")
         raw = loads_bounded(raw_bytes, max_depth=MAX_STORED_JSON_DEPTH)
-        if not isinstance(raw, dict) or set(raw) != {
+        if not isinstance(raw, dict) or set(raw) - {"weights_variant"} != {
             "schema_version",
             "source",
             "repository",
@@ -418,6 +432,7 @@ def load_artifact_manifest(
             destination=raw["destination"],
             files=files,
             archives=archives,
+            weights_variant=raw.get("weights_variant"),
             platform=platform_value,
         )
     except ArtifactManifestError:
@@ -486,7 +501,7 @@ def approved_qwen_manifest() -> ArtifactManifest:
         source=ArtifactSource.HUGGING_FACE,
         repository=APPROVED_QWEN_REPOSITORY,
         revision=APPROVED_QWEN_REVISION,
-        destination="models/qwen35-2b",
+        destination=f"models/{APPROVED_QWEN_MODEL_ID}",
         files=(
             ArtifactFile(
                 role=ArtifactRole.MODEL,
