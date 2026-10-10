@@ -58,6 +58,13 @@ The user's words: "giờ dùng hoàn toàn claude code CIL nha"; "bạn sẽ tư
   - A reviewer is never weaker than the implementer. Haiku never reviews.
 - **Edge-case scout before every implementation:** a small worker writes a facts-only list of edge cases, callers, hash scopes and prior findings for the implementer. Haiku CLI at `low` effort does this, or Gemini. High-risk work still gets the Gemini pre-mortem.
 - **Do not delete what a cache can reuse:** keep CLI sessions, agy conversations and their workspaces until the task chain is accepted and no follow-up is expected. Continue them with `cli_worker.py send` and `gemini-launch.ps1 -Conversation <id>`.
+- **agy context and cache (measured 2026-10-10, conversation f2426b65):**
+  - `usage` in the result JSON is cumulative. The real per-turn context is Δ`input_tokens` plus Δ`cache_read_tokens` between two consecutive results; it was about 164K when the cumulative input showed 655K.
+  - Cache: a follow-up about 2 minutes later was 96% cached. One about 24 minutes later read nothing from cache.
+  - Print-mode `/compact` does not shrink the context. agy answers it with a summary, and the next turn still sent about 164K. agy 1.3.1 has no context-limit setting.
+  - Rule:
+    - Continue a conversation only within about 20 minutes and while its per-turn context is under 400K.
+    - Otherwise ask it for a short handoff summary, save the summary in the workspace, and start a new conversation from it.
 - **PM stays active within the hour:** the supervisor is always armed with `-MaxMinutes 50` or less, so the PM's own cache never lapses while long jobs run.
 - **Tools:** workers have the normal subagent tool set: file, shell, web, Monitor, NotebookEdit, ToolSearch, Skill, ReportFindings and the read-only research connectors (Context7, Hugging Face search and details, Claude Docs read). Orchestration, scheduling, cross-session, publishing and worktree tools are withheld, as are Google Drive and connector writes. The full set costs about 44K context tokens per session, cached; it was about 17K with only Read/Grep/Glob.
 
