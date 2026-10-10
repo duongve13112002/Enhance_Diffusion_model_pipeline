@@ -95,6 +95,16 @@
     "upstream": "Qwen placement validator runs parse_placement_reply before this generated JSON copy; client input has the existing request depth bound."
   },
   {
+    "file": "automatic_review.py",
+    "function": "read_ranking",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "b3_cluster_smoke.py",
     "function": "load_launcher_profiles",
     "parser": "yaml.safe_load",
@@ -167,6 +177,16 @@
   },
   {
     "file": "candidate_coordinator.py",
+    "function": "_stored_scope_facts",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(record.payload_artifact_id), object_pairs_hook=_reject_duplicate_keys, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "candidate_coordinator.py",
     "function": "_requires_global_structure",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -174,6 +194,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Stored authorization artifact read stays behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and the unique object-pairs hook rejects duplicate keys before plan inspection."
+  },
+  {
+    "file": "candidate_coordinator.py",
+    "function": "_candidate_integrity",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(record.result_artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
     "file": "candidate_coordinator.py",
@@ -405,6 +435,16 @@
   },
   {
     "file": "correction_review_operator.py",
+    "function": "register_automatic_plan",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(FrozenSupportPreview, store.read_artifact(preview_artifact_id), strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_review_operator.py",
     "function": "_load_reference_bundle",
     "parser": "validate_json_bounded",
     "ordinal": 1,
@@ -492,6 +532,26 @@
     "bounded": false,
     "class": "BOUNDED",
     "reason": "DINO 6a246ac: relative .json_depth import is the project-owned bounded decoder: metadata depth 64 / read_metadata cap 1048576; server admission depth 16 / configured max_request_bytes read bound precede decode. The static resolver records the relative spelling without claiming bounded=True; no parser or dynamic import allowance is added."
+  },
+  {
+    "file": "dino_identity_client.py",
+    "function": "_read_error_code",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "dino_identity_client.py",
+    "function": "_parse_vectors",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
     "file": "dino_server.py",
@@ -1340,7 +1400,7 @@
   },
   {
     "file": "prompt_enhancement.py",
-    "function": "preserved_prompt",
+    "function": "original_ledger_refusal",
     "parser": "validate_json_bounded",
     "ordinal": 1,
     "call": "validate_json_bounded(RequirementLedger, ledger.model_dump_json(), max_depth=MAX_STORED_JSON_DEPTH)",
@@ -1360,10 +1420,20 @@
   },
   {
     "file": "prompt_enhancement.py",
-    "function": "enhance",
+    "function": "_calls",
     "parser": "validate_json_bounded",
     "ordinal": 1,
     "call": "validate_json_bounded(EnhancementOutput, raw.content, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
+  },
+  {
+    "file": "prompt_enhancement.py",
+    "function": "_candidate_ledger",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._identity_json, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
