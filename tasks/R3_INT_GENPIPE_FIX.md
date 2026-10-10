@@ -84,3 +84,7 @@ No process left running; no `.git` write; no live or Gemini call; scratch (`.tmp
 
 - **PM:** triage Decision A and the hash question above; reinstall the package for the console-script change; assign `R3-GEN-GEMINI-PIPELINE-WIRING` and the four remaining pre-existing groups.
 - **Must not be repeated:** baseline comparisons at `9b2d54e`; the scope-closure analysis.
+
+## Acceptance (PM, 2026-10-10)
+
+Gemini review PASS (	asks/R3_INT_GENPIPE_FIX_REVIEW_GEMINI.md). Residuals (P3): FINDING-01 no public reset for the extension registries (tests use monkeypatch); FINDING-02 targeted mutants not run on the guard lines (decision 110 gap, recorded); FINDING-03 workspace lacked pyproject.toml (review tooling, diff read instead). Scope hashes: PM decision pending user review, requalify the 5 scopes in the final GPU batch.
