@@ -130,6 +130,9 @@ PRODUCER_EXPECTED = Counter(
         ("auto_reference_access.py", "_release_in_worker", "_Release"): 1,
         ("auto_reference_access.py", "prepare", "_Release"): 1,
         ("auto_reference_access.py", "prepare", "hand_off"): 1,
+        # Name collision, not a reader: the generation pipeline's own ``_resolve``
+        # method (submission -> ResolvedSubmission) shares the producer's name.
+        ("generation_pipeline.py", "submit", "_resolve"): 1,
     }
 )
 RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}

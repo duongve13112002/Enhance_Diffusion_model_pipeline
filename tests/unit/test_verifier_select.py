@@ -353,11 +353,14 @@ def _without_vlm(raw: dict[str, Any]) -> None:
     raw["placement_planning"] = None
 
 
-def test_alias_equal_to_the_canonical_id_needs_no_descriptor_match() -> None:
+def test_alias_equal_to_the_canonical_id_still_needs_the_descriptor_match() -> None:
+    # The descriptor check no longer depends on the alias (VAST-VERIFIER-ID).
     raw = dev_raw()
     assert raw["vision"]["model_alias"] == raw["verification"]["model_id"]
+    RuntimeSettings.model_validate(copy.deepcopy(raw))
     raw["vlm"]["providers"]["qwen-requirement-planner"]["model_id"] = "other-model"
-    RuntimeSettings.model_validate(raw)
+    with pytest.raises(ValueError, match=r"verification\.model_id differs"):
+        RuntimeSettings.model_validate(raw)
 
 
 def test_alias_differing_from_the_verifier_id_is_refused_without_a_resolving_descriptor() -> None:
@@ -365,7 +368,7 @@ def test_alias_differing_from_the_verifier_id_is_refused_without_a_resolving_des
     raw["vision"]["model_alias"] = "transport-a"
     RuntimeSettings.model_validate(copy.deepcopy(raw))
     raw["vlm"]["providers"]["qwen-requirement-planner"]["model_id"] = "other-model"
-    with pytest.raises(ValueError, match=r"vision\.model_alias differs"):
+    with pytest.raises(ValueError, match=r"verification\.model_id differs"):
         RuntimeSettings.model_validate(copy.deepcopy(raw))
     raw["vlm"]["providers"]["qwen-requirement-planner"]["model_id"] = APPROVED_QWEN_MODEL_ID
     raw["vlm"]["providers"]["qwen-requirement-planner"]["connection"] = "side"
