@@ -58,6 +58,7 @@ from image_correction.gemini_generator import (
 from image_correction.generation_acceptance import (
     GenerationAcceptanceResult,
     GenerationCandidate,
+    GenerationEscalation,
     GenerationReferenceItem,
     accept_generation_candidates,
 )
@@ -206,6 +207,7 @@ class ProductionGenerationStages:
         dino_factory: Callable[[], DinoIdentityClient | None],
         prompt_budgets: Callable[[str], PromptBudget],
         gemini: Callable[[str], GeminiGenerator] | None = None,
+        escalation: Callable[[], GenerationEscalation | None] | None = None,
     ) -> None:
         self._settings = settings
         self._planner_settings = planner_settings
@@ -214,6 +216,8 @@ class ProductionGenerationStages:
         self._clients_factory = clients
         self._retrieval_client_factory = retrieval_client_factory
         self._verifier = verifier
+        # Decision 248: the profile's Claude verification escalation, composed per job.
+        self._escalation_factory = escalation
         self._judge = judge
         self._dino_factory = dino_factory
         self._prompt_budget_factory = prompt_budgets
@@ -785,6 +789,11 @@ class ProductionGenerationStages:
             max_identity_extra_calls=acceptance.max_identity_extra_calls,
             allow_cloud=context.submission.allow_cloud,
             deadline_monotonic=context.deadline_monotonic,
+            escalation=(
+                self._escalation_factory()
+                if self._escalation_factory is not None and context.submission.allow_cloud is True
+                else None
+            ),
         )
 
     async def release(self, job_id: str) -> None:
@@ -825,6 +834,9 @@ def build_production_stages(
         project_service_secret_loader,
     )
     from image_correction.dino_identity_client import dino_identity_client_from_settings
+    from image_correction.generation_verification_escalation import (
+        generation_escalation_from_settings,
+    )
     from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
     from image_correction.outbound_tls import resolve_ca_bundle
     from image_correction.qwen_client import qwen_client_from_settings
@@ -921,6 +933,7 @@ def build_production_stages(
         gemini=lambda generator_id: GeminiGenerator.from_resolved(
             resolved, generator_id=generator_id
         ),
+        escalation=lambda: generation_escalation_from_settings(resolved, transport.evidence_store),
     )
 
 

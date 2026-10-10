@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
@@ -59,6 +59,7 @@ from image_correction.structural_verification import STRUCTURAL_SYSTEM_TEXT
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
+    VerificationCheckRef,
     VerificationEvidenceSource,
     VerificationIndependenceScope,
     VerificationModel,
@@ -66,6 +67,7 @@ from image_correction.verification_contracts import (
     VerificationProvenance,
     VerificationReport,
     VerificationValidationContext,
+    provider_lineage_identity,
     verification_relation,
     verification_trust,
 )
@@ -361,19 +363,69 @@ def generation_prompt_sha256(original_prompt: str) -> str:
     return hashlib.sha256(original_prompt.encode("utf-8")).hexdigest()
 
 
+class GenerationVerificationEscalation(VerificationModel):
+    """Decision 236 label on a Claude generation verification, with the decision 242 merge record.
+
+    Generation verifies every candidate locally first (decision 248), so the local verifier
+    always ran: ``error`` (no usable report, so Claude's report stands alone) or
+    ``unverifiable`` (the report is the per-check merge: the stricter verdict wins and a
+    pass-versus-fail conflict merges as failed). ``local_evidence_request_id`` is the
+    candidate's request id; Claude's evidence keeps its own id. ``local_provenance`` keeps
+    the local verifier's identity so trust needs both verifiers.
+    """
+
+    trigger: Literal["per_request", "failure_rate_window"]
+    local_outcome: Literal["error", "unverifiable"]
+    local_error_code: RegistryId | None = None
+    local_evidence_request_id: RegistryId
+    claude_evidence_request_id: RegistryId
+    local_provenance: GenerationVerificationProvenance | None = None
+    claude_filled: Annotated[tuple[VerificationCheckRef, ...], Field(max_length=512)] = ()
+    disagreements: Annotated[tuple[VerificationCheckRef, ...], Field(max_length=512)] = ()
+
+    @model_validator(mode="after")
+    def validate_local_record(self) -> Self:
+        if (self.local_error_code is not None) != (self.local_outcome == "error"):
+            raise ValueError("a local error code belongs exactly to a local error")
+        if self.claude_evidence_request_id == self.local_evidence_request_id:
+            raise ValueError("local and Claude evidence keep separate request ids")
+        merged = self.local_outcome == "unverifiable"
+        if (self.local_provenance is not None) != merged:
+            raise ValueError("exactly a merged report keeps the local verifier provenance")
+        if not merged and (self.claude_filled or self.disagreements):
+            raise ValueError("only a merged report records filled or disagreeing checks")
+        refs = [*self.claude_filled, *self.disagreements]
+        if len(refs) != len(set(refs)) or any(item.kind != "requirement" for item in refs):
+            raise ValueError("a merged check is a requirement, filled or disagreeing, once")
+        local = self.local_provenance
+        if local is not None and (
+            local.escalation is not None
+            or provider_lineage_identity(local.verifier_provider_id) == "claude"
+            or local.request_id != self.local_evidence_request_id
+        ):
+            raise ValueError("the merged local provenance must be the local verifier's own")
+        return self
+
+
 class GenerationVerificationProvenance(VerificationModel):
     """Trusted application metadata of one generation verification (no source digest).
 
     ``requirements_sha256``, ``original_prompt_sha256`` and ``references_sha256`` are
     computed from the request the verifier actually dispatched; the consumer recomputes
-    each from the ledger and references it holds.
+    each from the ledger and references it holds. A Claude report exists only as a labelled
+    escalation: ``escalation`` is set exactly for ``claude-api`` reports that were labelled,
+    and binds the local verifier's report (when it produced one) to the same inputs.
     """
 
     independence_scope: VerificationIndependenceScope
     relation: Literal["same_model", "same_provider_different_model", "different_provider"]
     request_id: RegistryId
-    verifier_provider_id: Literal["qwen"]
+    verifier_provider_id: Literal["qwen", "claude-api"]
     verifier_model_id: RegistryId
+    # Artifact-bound: set exactly for claude-api, to the SDK-verified pinned revision.
+    verifier_runtime_revision: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     planner_provider_id: RegistryId
     planner_model_id: RegistryId
     evidence_source: Literal[VerificationEvidenceSource.LIVE_SERVICE]
@@ -384,6 +436,39 @@ class GenerationVerificationProvenance(VerificationModel):
     original_prompt_sha256: Sha256Digest
     references_sha256: Sha256Digest
     candidate_sha256: Sha256Digest
+    # Omitted unless escalated, so a local report serializes unchanged.
+    escalation: GenerationVerificationEscalation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_provider_binding(self) -> Self:
+        # Allowlist: the pinned SDK revision binds claude-api evidence and only that, and a
+        # label belongs to Claude evidence and only that.
+        claude = self.verifier_provider_id == "claude-api"
+        if self.verifier_runtime_revision != (CLAUDE_RUNTIME_REVISION if claude else None):
+            raise ValueError("verifier runtime revision does not match the verifier provider")
+        if self.escalation is not None and not claude:
+            raise ValueError("only live Claude verification can carry an escalation label")
+        if (
+            self.escalation is not None
+            and self.escalation.local_evidence_request_id != self.request_id
+        ):
+            raise ValueError("an escalation label names the candidate's own request id")
+        local = None if self.escalation is None else self.escalation.local_provenance
+        if local is not None and (
+            local.candidate_sha256 != self.candidate_sha256
+            or local.ledger_sha256 != self.ledger_sha256
+            or local.requirements_sha256 != self.requirements_sha256
+            or local.original_prompt_sha256 != self.original_prompt_sha256
+            or local.references_sha256 != self.references_sha256
+            or local.request_id != self.request_id
+            or local.planner_provider_id != self.planner_provider_id
+            or local.planner_model_id != self.planner_model_id
+            or local.independence_scope != self.independence_scope
+        ):
+            raise ValueError("a merged verification binds both verifiers to the same inputs")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -409,7 +494,14 @@ class GenerationVerificationProvenance(VerificationModel):
     def is_trusted_verifier(self) -> bool:
         """The configured independence policy applied to the derived relation."""
 
+        local = None if self.escalation is None else self.escalation.local_provenance
+        # A merged report holds local verdicts too, so both verifiers must qualify.
+        if local is not None and not local.is_trusted_verifier:
+            return False
         return verification_trust(self.relation, self.independence_scope)
+
+
+GenerationVerificationEscalation.model_rebuild()
 
 
 class GenerationVerificationReport(VerificationModel):
@@ -613,31 +705,10 @@ class VisualVerifier:
         """Run one bounded configured-provider call with no automatic retry."""
 
         if self._settings.verifier_provider_id == "claude-api":
-            if request.allow_cloud is not True:
-                raise VisualVerifierError(
-                    "claude_cloud_not_allowed", "Request policy forbids cloud verification."
-                )
-            # Claude must reject before the common header reader computes oriented
-            # geometry; no spatial evidence is rotated or read through an A3 bypass.
-            try:
-                spatial_images = [request.source, request.candidate]
-                for reference in request.references:
-                    if isinstance(reference.image, AutomaticReferenceImage):
-                        raise VisualVerifierError(
-                            "claude_automatic_reference_not_qualified",
-                            "Claude automatic-reference verification is not qualified.",
-                        )
-                    spatial_images.append(reference.image)
-                for spatial in spatial_images:
-                    if len(spatial.data) > self._settings.max_image_bytes:
-                        raise ClaudeSetupError("Claude spatial image bytes exceed their bound")
-                    refuse_noncanonical_spatial_exif(spatial.data)
-            except ClaudeSpatialEvidenceError as error:
-                raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
-            except ClaudeSetupError:
-                raise VisualVerifierError(
-                    "claude_spatial_image_invalid", "Claude spatial image metadata is invalid."
-                ) from None
+            self._claude_preflight(
+                request.allow_cloud,
+                [request.source, request.candidate, *(item.image for item in request.references)],
+            )
         observation_first = self._settings.protocol == "observation_first_v1"
         call = (
             self.build_observation_call(request) if observation_first else self.build_call(request)
@@ -698,8 +769,9 @@ class VisualVerifier:
                     self._settings.verifier_model_id,
                 ),
                 request_id=request.request_id,
-                verifier_provider_id="qwen",
+                verifier_provider_id=self._settings.verifier_provider_id,
                 verifier_model_id=self._settings.verifier_model_id,
+                verifier_runtime_revision=self._settings.verifier_runtime_revision,
                 planner_provider_id=request.planner_provider_id,
                 planner_model_id=request.planner_model_id,
                 evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
@@ -723,6 +795,40 @@ class VisualVerifier:
                 candidate_sha256=request.candidate.descriptor.sha256,
             ),
         )
+
+    def _claude_preflight(
+        self, allow_cloud: bool, images: Sequence[ImagePayload | AutomaticReferenceImage]
+    ) -> None:
+        """Refuse a Claude call before any image is read for geometry or sent.
+
+        Claude must reject before the common header reader computes oriented geometry; no
+        spatial evidence is rotated or read through an A3 bypass, and a guarded automatic
+        reference is never handed to the cloud.
+        """
+
+        if allow_cloud is not True:
+            raise VisualVerifierError(
+                "claude_cloud_not_allowed", "Request policy forbids cloud verification."
+            )
+        try:
+            spatial_images: list[ImagePayload] = []
+            for image in images:
+                if isinstance(image, AutomaticReferenceImage):
+                    raise VisualVerifierError(
+                        "claude_automatic_reference_not_qualified",
+                        "Claude automatic-reference verification is not qualified.",
+                    )
+                spatial_images.append(image)
+            for spatial in spatial_images:
+                if len(spatial.data) > self._settings.max_image_bytes:
+                    raise ClaudeSetupError("Claude spatial image bytes exceed their bound")
+                refuse_noncanonical_spatial_exif(spatial.data)
+        except ClaudeSpatialEvidenceError as error:
+            raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+        except ClaudeSetupError:
+            raise VisualVerifierError(
+                "claude_spatial_image_invalid", "Claude spatial image metadata is invalid."
+            ) from None
 
     async def _dispatch(
         self, call: VisualVerifierCall, deadline_monotonic: float | None
@@ -851,10 +957,11 @@ class VisualVerifier:
     def build_generation_call(self, request: GenerationVerificationRequest) -> VisualVerifierCall:
         """Build the generation observation call: CANDIDATE and references, no SOURCE.
 
-        Allowlist: only the observation-first protocol on the local Qwen provider. The
-        full-payload V06 prompt speaks of an edit, and the Claude route is not qualified
-        for this revision, so both refuse instead of judging a generated image by an
-        edit prompt.
+        Allowlist: only the observation-first protocol, on the local Qwen provider or on the
+        labelled Claude escalation (preflighted like an edit verification: cloud policy, no
+        guarded automatic reference, canonical spatial EXIF). The full-payload V06 prompt
+        speaks of an edit, so it refuses instead of judging a generated image by an edit
+        prompt.
         """
 
         if not isinstance(request, GenerationVerificationRequest):
@@ -864,10 +971,15 @@ class VisualVerifier:
                 "generation_verification_protocol_unsupported",
                 "Generation verification requires the observation-first protocol.",
             )
-        if self._settings.verifier_provider_id != "qwen":
+        if self._settings.verifier_provider_id == "claude-api":
+            self._claude_preflight(
+                request.allow_cloud,
+                [request.candidate, *(item.image for item in request.references)],
+            )
+        elif self._settings.verifier_provider_id != "qwen":
             raise VisualVerifierError(
                 "generation_verification_provider_unsupported",
-                "Generation verification is qualified only for the local Qwen verifier.",
+                "Generation verification is qualified only for Qwen and the Claude escalation.",
             )
         images = self._check_budgets(_generation_attachments(request))
         manifest = [_manifest_value(item) for item in images]
@@ -902,7 +1014,9 @@ class VisualVerifier:
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
             prompt_revision=GEN_OBSERVATION_VERIFY_REVISION,
-            evidence_source="qwen_live",
+            evidence_source="claude_live"
+            if self._settings.verifier_provider_id == "claude-api"
+            else "qwen_live",
             model_id=self._settings.verifier_model_id,
             system_text=system_text,
             user_text=user_text,

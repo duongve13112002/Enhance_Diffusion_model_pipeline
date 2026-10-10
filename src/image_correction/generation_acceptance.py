@@ -37,7 +37,7 @@ import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Literal
+from typing import Literal, Protocol
 
 from image_correction.admitted_threads import run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
@@ -63,6 +63,7 @@ from image_correction.verification_contracts import (
     VerificationRecommendation,
 )
 from image_correction.visual_verifier import (
+    GenerationVerificationProvenance,
     GenerationVerificationReport,
     GenerationVerificationRequest,
     VerificationReference,
@@ -166,6 +167,12 @@ class GenerationCandidate:
 
 def _is_digest(value: object) -> bool:
     return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+
+
+def _unlabelled_claude(provenance: GenerationVerificationProvenance) -> bool:
+    """Claude evidence exists only as the labelled decision 236 escalation (fail closed)."""
+
+    return provenance.verifier_provider_id == "claude-api" and provenance.escalation is None
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,6 +373,7 @@ class CandidateVerdict:
                 or provenance.requirements_sha256 != self.requirements_sha256
                 or provenance.original_prompt_sha256 != self.original_prompt_sha256
                 or provenance.references_sha256 != self.references_sha256
+                or _unlabelled_claude(provenance)
             ):
                 raise GenerationAcceptanceError("verdict_binding_invalid")
             checks = report.payload.checks
@@ -829,6 +837,7 @@ def judge_candidate(
     identity_failure: str | None = None,
     cap_reasons: Collection[str] = (),
     dino: DinoMetric | None = None,
+    escalation_failure: str | None = None,
 ) -> CandidateVerdict:
     """Return the one verdict of one candidate.
 
@@ -857,8 +866,10 @@ def judge_candidate(
     Anything else is ``not_completed`` (a known failure), ``needs_review`` (evidence that
     leaves an obligation uncertain) or ``completed_unverified`` (evidence that was never
     obtained, such as an unavailable verifier, or a clean candidate under a cap). A binding
-    violation (changed bytes, a foreign or rewritten report, foreign identity evidence) raises
-    ``GenerationAcceptanceError`` instead of producing any verdict.
+    violation (changed bytes, a foreign or rewritten report, foreign identity evidence, Claude
+    evidence without its escalation label) raises ``GenerationAcceptanceError`` instead of
+    producing any verdict. ``escalation_failure`` names a Claude escalation that was blocked
+    or failed (decision 248.4); it only adds a reason, so the local verdict stays unverified.
     """
 
     if not isinstance(candidate, GenerationCandidate) or not isinstance(ledger, RequirementLedger):
@@ -913,6 +924,8 @@ def judge_candidate(
             or provenance.ledger_sha256 != ledger.sha256
         ):
             raise GenerationAcceptanceError("verification_binding_mismatch")
+        if _unlabelled_claude(provenance):
+            raise GenerationAcceptanceError("verification_claude_unlabelled")
         # The report must have judged the rows and prompt this ledger yields, as computed
         # here; a declared ledger digest alone binds nothing.
         if (
@@ -948,6 +961,8 @@ def judge_candidate(
             soft.append("verifier_recommendation_review")
         if not provenance.is_trusted_verifier:
             soft.append("visual_evidence_not_trusted")
+    if escalation_failure is not None:
+        absent.append(f"claude_escalation_{_code(escalation_failure)}")
 
     matches = 0
     if refs:
@@ -1168,6 +1183,238 @@ def verdict_measurement_flags(verdict: CandidateVerdict) -> tuple[bool, bool]:
 # --- driver ------------------------------------------------------------------------------
 
 
+class GenerationEscalation(Protocol):
+    """The decision 236 Claude escalation of a generation verification (decision 248)."""
+
+    @property
+    def per_request(self) -> bool: ...
+
+    async def window_route(
+        self, job_id: str
+    ) -> Literal["per_request", "failure_rate_window"] | None: ...
+
+    async def record_local(self, job_id: str, *, failed: bool) -> None: ...
+
+    def local_failed(
+        self, report: GenerationVerificationReport | None, error: VisualVerifierError | None
+    ) -> bool | None: ...
+
+    async def verify(
+        self,
+        request: GenerationVerificationRequest,
+        *,
+        job_id: str,
+        candidate_index: int,
+        trigger: Literal["per_request", "failure_rate_window"],
+        local_report: GenerationVerificationReport | None,
+        local_error: VisualVerifierError | None,
+        deadline_monotonic: float | None = None,
+    ) -> GenerationVerificationReport: ...
+
+
+@dataclass(slots=True)
+class _LocalResult:
+    """What the local pass learned about one candidate, before any escalation."""
+
+    candidate: GenerationCandidate
+    request: GenerationVerificationRequest | None = None
+    report: GenerationVerificationReport | None = None
+    error: VisualVerifierError | None = None
+    failure: str | None = None
+    identity: IdentityEvidence | None = None
+    identity_failure: str | None = None
+    dino: DinoMetric | None = None
+    escalation_failure: str | None = None
+
+
+async def _verify_locally(
+    local: _LocalResult,
+    *,
+    verifier: VisualVerifier,
+    deadline_monotonic: float | None,
+) -> None:
+    request = local.request
+    if request is None:
+        local.failure = "ledger_untrusted"
+        return
+    try:
+        local.report = await verifier.verify_generation_live(
+            request, deadline_monotonic=deadline_monotonic
+        )
+    except VisualVerifierError as error:
+        # The verifier maps every transport error to its own code and keeps the
+        # original as the cause; a refused release is lost authority and propagates.
+        cause = error.__cause__
+        if cause is not None and is_release_refusal(cause):
+            raise cause from None
+        local.error = error
+        local.failure = error.code
+    except Exception as error:
+        if is_release_refusal(error):
+            raise
+        local.failure = "verifier_failed"
+
+
+async def _judge_identity(
+    local: _LocalResult,
+    *,
+    job_id: str,
+    refs: tuple[GenerationReferenceItem, ...],
+    judge: JudgeCallable | None,
+    max_identity_references_per_call: int,
+    max_identity_extra_calls: int,
+    deadline_monotonic: float | None,
+) -> None:
+    """Identity stays local (decision 236): it runs on whatever report the candidate holds."""
+
+    local.identity = None
+    local.identity_failure = None
+    if local.report is None or not refs:
+        return
+    if judge is None:
+        local.identity_failure = "judge_missing"
+        return
+    try:
+        local.identity = await run_admitted_thread(
+            judge_reference_identity,
+            judge,
+            candidate=local.candidate,
+            references=refs,
+            max_references_per_call=max_identity_references_per_call,
+            max_extra_calls=max_identity_extra_calls,
+            owner_run_id=candidate_request_id(job_id, local.candidate.index),
+            remaining_seconds=_remaining(deadline_monotonic),
+        )
+    except GenerationAcceptanceError:
+        raise
+    except Exception as error:
+        if is_release_refusal(error):
+            raise
+        local.identity_failure = "judgement_failed"
+
+
+def _judge(
+    local: _LocalResult,
+    *,
+    job_id: str,
+    ledger: RequirementLedger,
+    refs: tuple[GenerationReferenceItem, ...],
+    cap_reasons: Collection[str],
+) -> CandidateVerdict:
+    return judge_candidate(
+        job_id=job_id,
+        candidate=local.candidate,
+        ledger=ledger,
+        report=local.report,
+        verification_failure=local.failure,
+        references=refs,
+        identity=local.identity,
+        identity_failure=local.identity_failure,
+        cap_reasons=cap_reasons,
+        dino=local.dino,
+        escalation_failure=local.escalation_failure,
+    )
+
+
+def _fill_can_lift(verdict: CandidateVerdict, local: _LocalResult) -> bool:
+    """Whether a Claude verification could still change this candidate towards a pass.
+
+    Claude judges requirements only. A violated requirement, a job cap or a settled
+    reference-identity shortfall keeps the candidate unpassed whatever Claude says, so a
+    paid call there would be wasted (decision 248.1: the candidate that needs it).
+    """
+
+    return not (
+        verdict.status is FinalResultStatus.NOT_COMPLETED
+        or verdict.cap_reasons
+        or local.identity_failure is not None
+        or (verdict.identity is not None and verdict.identity_matches != verdict.identity_total)
+    )
+
+
+async def _escalate(
+    escalation: GenerationEscalation,
+    locals_: dict[int, _LocalResult],
+    verdicts: Sequence[CandidateVerdict],
+    *,
+    job_id: str,
+    refs: tuple[GenerationReferenceItem, ...],
+    mode: Literal["off", "report"],
+    deadline_monotonic: float | None,
+) -> _LocalResult | None:
+    """Decision 248.1: at most one Claude call, for the top-ranked candidate that needs it.
+
+    Returns the candidate whose local result gained a Claude report, else ``None``. A
+    blocked, refused or failed escalation leaves the local verdict (unverified) and records
+    why; it is never a pass.
+    """
+
+    failed = {
+        index: escalation.local_failed(local.report, local.error)
+        for index, local in locals_.items()
+    }
+    attempted = [flag for flag in failed.values() if flag is not None]
+    if not attempted:
+        return None
+    if any(item.passed for item in verdicts):
+        # A local pass already decides the selection: no candidate needs Claude, so the job
+        # spends no call, is never routed to the window, and counts as a healthy local job.
+        await escalation.record_local(job_id, failed=False)
+        return None
+    # Only a candidate a fill could still lift needs Claude, in the local ranking order.
+    ranked = _ordered(tuple(verdicts), mode)
+    target = next(
+        (
+            locals_[item.candidate_index]
+            for item in ranked
+            if failed[item.candidate_index] is True
+            and _fill_can_lift(item, locals_[item.candidate_index])
+        ),
+        None,
+    )
+    blocked = any(isinstance(item.image, AutomaticReferenceImage) for item in refs)
+    if target is None or target.request is None or blocked:
+        # No call can follow, so the job is not routed to the window; its local result counts.
+        await escalation.record_local(job_id, failed=any(attempted))
+        if target is not None and blocked:
+            # Decision 248.4: a guarded automatic reference has no cloud release.
+            target.escalation_failure = "blocked_automatic_reference"
+        return None
+    # A window-routed job is the window's: it records no local outcome and adds no
+    # per-request call (decision 236 F3). One outcome per job, whatever the candidate count.
+    if await escalation.window_route(job_id) is not None:
+        trigger: Literal["per_request", "failure_rate_window"] = "failure_rate_window"
+    else:
+        await escalation.record_local(job_id, failed=True)
+        if not escalation.per_request:
+            return None
+        trigger = "per_request"
+    try:
+        target.report = await escalation.verify(
+            target.request,
+            job_id=job_id,
+            candidate_index=target.candidate.index,
+            trigger=trigger,
+            local_report=target.report,
+            local_error=target.error,
+            deadline_monotonic=deadline_monotonic,
+        )
+    except VisualVerifierError as error:
+        cause = error.__cause__
+        if cause is not None and is_release_refusal(cause):
+            raise cause from None
+        target.escalation_failure = f"failed_{_code(error.code)}"
+        return None
+    except Exception as error:
+        if is_release_refusal(error):
+            raise
+        target.escalation_failure = "failed_escalation_error"
+        return None
+    target.error = None
+    target.failure = None
+    return target
+
+
 async def accept_generation_candidates(
     *,
     job_id: str,
@@ -1186,6 +1433,7 @@ async def accept_generation_candidates(
     max_identity_extra_calls: int,
     allow_cloud: bool = False,
     deadline_monotonic: float | None = None,
+    escalation: GenerationEscalation | None = None,
 ) -> GenerationAcceptanceResult:
     """Verify, judge identity, measure and rank every candidate of one job.
 
@@ -1193,6 +1441,12 @@ async def accept_generation_candidates(
     8 GB profile). A verifier, judge or DINO failure belongs to that candidate: its
     verdict records the cause and is never a pass. Cancellation and lost reference
     authority propagate. The caller owns the verifier's, judge's and client's lifecycle.
+
+    Decision 248: every candidate is verified locally first. Only with ``allow_cloud`` and
+    an ``escalation`` does the top-ranked candidate whose local verification failed or left
+    a check unverifiable get one Claude verification (merged per check, the stricter
+    verdict winning); the candidate is then judged again and the job is re-ranked. Claude
+    judges requirements only: reference identity and DINO stay local.
     """
 
     if not isinstance(settings, GenerationAcceptanceSettings):
@@ -1207,12 +1461,12 @@ async def accept_generation_candidates(
     mode: Literal["off", "report"] = settings.identity_metric
     refs = tuple(references)
     trusted = is_trusted_generation_ledger(ledger) and ledger.enhanced_prompt_id is None
+    locals_: dict[int, _LocalResult] = {}
     verdicts: list[CandidateVerdict] = []
     for candidate in items:
-        report: GenerationVerificationReport | None = None
-        failure: str | None = None
+        local = _LocalResult(candidate)
         if trusted:
-            request = build_generation_verification_request(
+            local.request = build_generation_verification_request(
                 job_id=job_id,
                 candidate=candidate,
                 ledger=ledger,
@@ -1222,67 +1476,54 @@ async def accept_generation_candidates(
                 planner_model_id=planner_model_id,
                 allow_cloud=allow_cloud,
             )
-            try:
-                report = await verifier.verify_generation_live(
-                    request, deadline_monotonic=deadline_monotonic
-                )
-            except VisualVerifierError as error:
-                # The verifier maps every transport error to its own code and keeps the
-                # original as the cause; a refused release is lost authority and propagates.
-                cause = error.__cause__
-                if cause is not None and is_release_refusal(cause):
-                    raise cause from None
-                failure = error.code
-            except Exception as error:
-                if is_release_refusal(error):
-                    raise
-                failure = "verifier_failed"
-        else:
-            failure = "ledger_untrusted"
-        identity: IdentityEvidence | None = None
-        identity_failure: str | None = None
-        if report is not None and refs:
-            if judge is None:
-                identity_failure = "judge_missing"
-            else:
-                try:
-                    identity = await run_admitted_thread(
-                        judge_reference_identity,
-                        judge,
-                        candidate=candidate,
-                        references=refs,
-                        max_references_per_call=max_identity_references_per_call,
-                        max_extra_calls=max_identity_extra_calls,
-                        owner_run_id=candidate_request_id(job_id, candidate.index),
-                        remaining_seconds=_remaining(deadline_monotonic),
-                    )
-                except GenerationAcceptanceError:
-                    raise
-                except Exception as error:
-                    if is_release_refusal(error):
-                        raise
-                    identity_failure = "judgement_failed"
-        dino = await measure_dino_metric(
+        await _verify_locally(local, verifier=verifier, deadline_monotonic=deadline_monotonic)
+        await _judge_identity(
+            local,
+            job_id=job_id,
+            refs=refs,
+            judge=judge,
+            max_identity_references_per_call=max_identity_references_per_call,
+            max_identity_extra_calls=max_identity_extra_calls,
+            deadline_monotonic=deadline_monotonic,
+        )
+        local.dino = await measure_dino_metric(
             dino_client,
             mode=mode,
             candidate=candidate,
             references=refs,
             deadline_monotonic=deadline_monotonic,
         )
+        locals_[candidate.index] = local
         verdicts.append(
-            judge_candidate(
-                job_id=job_id,
-                candidate=candidate,
-                ledger=ledger,
-                report=report,
-                verification_failure=failure,
-                references=refs,
-                identity=identity,
-                identity_failure=identity_failure,
-                cap_reasons=cap_reasons,
-                dino=dino,
-            )
+            _judge(local, job_id=job_id, ledger=ledger, refs=refs, cap_reasons=cap_reasons)
         )
+    if escalation is not None and allow_cloud is True and trusted:
+        escalated = await _escalate(
+            escalation,
+            locals_,
+            verdicts,
+            job_id=job_id,
+            refs=refs,
+            mode=mode,
+            deadline_monotonic=deadline_monotonic,
+        )
+        # A blocked or failed escalation changed a reason; a Claude report changed the evidence.
+        for position, candidate in enumerate(items):
+            local = locals_[candidate.index]
+            if local is escalated and local.identity is None and local.identity_failure is None:
+                await _judge_identity(
+                    local,
+                    job_id=job_id,
+                    refs=refs,
+                    judge=judge,
+                    max_identity_references_per_call=max_identity_references_per_call,
+                    max_identity_extra_calls=max_identity_extra_calls,
+                    deadline_monotonic=deadline_monotonic,
+                )
+            if local is escalated or local.escalation_failure is not None:
+                verdicts[position] = _judge(
+                    local, job_id=job_id, ledger=ledger, refs=refs, cap_reasons=cap_reasons
+                )
     return rank_candidates(verdicts, identity_metric=mode)
 
 
@@ -1299,6 +1540,7 @@ __all__ = [
     "GenerationAcceptanceError",
     "GenerationAcceptanceResult",
     "GenerationCandidate",
+    "GenerationEscalation",
     "GenerationReferenceItem",
     "GenerationSelection",
     "IdentityEvidence",

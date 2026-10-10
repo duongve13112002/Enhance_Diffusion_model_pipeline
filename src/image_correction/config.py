@@ -6189,11 +6189,10 @@ GENERATION_RESUME_UNSUPPORTED = (
     "resume_unsupported_until_gen_resume: generation_pipeline.store.interruption_policy "
     "'resume' needs GEN-RESUME (checkpointed stage resume, decision 245); use 'fail'"
 )
-GENERATION_VERIFICATION_ESCALATION_UNSUPPORTED = (
-    "generation_verification_escalation_unsupported: claude.escalation.roles.verification "
-    "cannot be enabled with an enabled generation_pipeline: generation verification is "
-    "qualified only for the local Qwen route (GEN_OBSERVATION_VERIFY_V01), its report "
-    "provenance has no escalation label and no generation merge exists (R-236, R-240)"
+GENERATION_VERIFICATION_ESCALATION_PROTOCOL = (
+    "generation_verification_escalation_protocol: claude.escalation.roles.verification "
+    "with an enabled generation_pipeline needs verification.protocol 'observation_first_v1' "
+    "(generation verification is observation-first only, decision 248)"
 )
 
 
@@ -7030,8 +7029,9 @@ class RuntimeSettings(FrozenConfigModel):
 
         Generation verifies with ``VisualVerifier.verify_generation_live``, whose provenance
         is a Qwen observation, so ``verification.provider_id`` must be ``qwen``; a Claude
-        verifier is refused here instead of failing at the first job. A standalone profile
-        other than the correction service cannot host the pipeline.
+        verifier is refused here instead of failing at the first job. The decision 248 Claude
+        verification escalation additionally needs the observation-first protocol. A standalone
+        profile other than the correction service cannot host the pipeline.
         """
 
         pipeline = self.generation_pipeline
@@ -7043,8 +7043,12 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("an enabled generation_pipeline requires the qwen verifier")
         if self.service_profile not in (None, "correction"):
             raise ValueError("generation_pipeline can only be hosted by the correction service")
-        if self.claude is not None and self.claude.escalation.allows("verification"):
-            raise ValueError(GENERATION_VERIFICATION_ESCALATION_UNSUPPORTED)
+        if (
+            self.claude is not None
+            and self.claude.escalation.allows("verification")
+            and self.verification.protocol != "observation_first_v1"
+        ):
+            raise ValueError(GENERATION_VERIFICATION_ESCALATION_PROTOCOL)
 
     def _validate_generation_enhancement(self) -> None:
         pipeline = self.generation_pipeline

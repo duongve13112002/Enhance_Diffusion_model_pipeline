@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,8 @@ from image_correction.verification_contracts import (
 
 # Protocol-bound record schema; records hold verdicts and reasons, never image bytes.
 DISAGREEMENT_SCHEMA_VERSION = "claude-verification-disagreement-v1"
+# Decision 248.2: the dedicated generation record (no source digest).
+GENERATION_DISAGREEMENT_SCHEMA_VERSION = "claude-generation-verification-disagreement-v1"
 
 _REQUIREMENT_RANK = {
     RequirementStatus.SATISFIED: 0,
@@ -108,8 +110,16 @@ def merge_verification_payloads(
     claude: VerificationPayload,
     *,
     context: VerificationValidationContext,
+    resolve_review: bool = False,
 ) -> VerificationMerge:
-    """Merge two payloads validated against ``context`` into one validated payload."""
+    """Merge two payloads validated against ``context`` into one validated payload.
+
+    ``resolve_review`` (generation, decision 248) lifts a merged REVIEW to ACCEPT only when
+    every requirement check is SATISFIED, every preservation check PASSED and no issue or
+    uncertainty remains; a check in any other state (including NOT_APPLICABLE, which the
+    observation protocol tolerates) and any REJECT keep the stricter recommendation. Without
+    it (correction) the stricter recommendation of the two always stays.
+    """
 
     try:
         local = VerificationPayload.validate_payload(local.model_dump(mode="json"), context=context)
@@ -206,6 +216,16 @@ def merge_verification_payloads(
     recommendation = max(
         (local.recommendation, claude.recommendation), key=_RECOMMENDATION_RANK.__getitem__
     )
+    if (
+        resolve_review
+        and recommendation is VerificationRecommendation.REVIEW
+        and not uncertainties
+        and not local.new_issues
+        and not claude.new_issues
+        and all(item.status is RequirementStatus.SATISFIED for item in checks)
+        and all(item.status is PreservationStatus.PASSED for item in preservation_checks)
+    ):
+        recommendation = VerificationRecommendation.ACCEPT
     raw: dict[str, Any] = {
         "schema_version": "0.5",
         "stage": "verify",
@@ -241,6 +261,38 @@ class DisagreementBinding:
     claude_verifier: tuple[str, str]
 
 
+@dataclass(frozen=True, slots=True)
+class GenerationDisagreementBinding:
+    """What every record of one generation merge names (decision 248.2).
+
+    A generation job has no source image, so a record binds the candidate index, the
+    original ledger digest and the references digest instead of a source digest.
+    """
+
+    job_id: str
+    trigger: str
+    candidate_index: int
+    candidate_sha256: str
+    ledger_sha256: str
+    references_sha256: str
+    local_evidence_request_id: str
+    claude_evidence_request_id: str
+    local_verifier: tuple[str, str]
+    claude_verifier: tuple[str, str]
+
+
+def _verifier_side(
+    verifier: tuple[str, str], evidence_request_id: str, verdict: CheckVerdict
+) -> dict[str, str]:
+    return {
+        "verifier_provider_id": verifier[0],
+        "verifier_model_id": verifier[1],
+        "evidence_request_id": evidence_request_id,
+        "status": verdict.status,
+        "reason": verdict.reason,
+    }
+
+
 def write_disagreement_records(
     paths: ProjectPaths,
     directory: str,
@@ -254,14 +306,13 @@ def write_disagreement_records(
     under the same name refuse.
     """
 
-    if not disagreements:
-        return ()
-    target = paths.resolve(directory.replace("\\", "/"), approved_directories={"runs"})
-    target.mkdir(parents=True, exist_ok=True)
-    target = paths.resolve(target, approved_directories={"runs"})
-    written = []
-    for item in disagreements:
-        record = {
+    return _write_records(
+        paths,
+        directory,
+        binding.job_id,
+        binding.claude_evidence_request_id,
+        disagreements,
+        lambda item: {
             "schema_version": DISAGREEMENT_SCHEMA_VERSION,
             "job_id": binding.job_id,
             "trigger": binding.trigger,
@@ -269,30 +320,75 @@ def write_disagreement_records(
             "candidate_sha256": binding.candidate_sha256,
             "check": {"kind": item.check.kind, "check_id": item.check.check_id},
             "merged_status": item.merged_status,
-            "local": {
-                "verifier_provider_id": binding.local_verifier[0],
-                "verifier_model_id": binding.local_verifier[1],
-                "evidence_request_id": binding.local_evidence_request_id,
-                "status": item.local.status,
-                "reason": item.local.reason,
-            },
-            "claude": {
-                "verifier_provider_id": binding.claude_verifier[0],
-                "verifier_model_id": binding.claude_verifier[1],
-                "evidence_request_id": binding.claude_evidence_request_id,
-                "status": item.claude.status,
-                "reason": item.claude.reason,
-            },
-        }
-        content = json.dumps(record, sort_keys=True, ensure_ascii=False, indent=2).encode() + b"\n"
+            "local": _verifier_side(
+                binding.local_verifier, binding.local_evidence_request_id, item.local
+            ),
+            "claude": _verifier_side(
+                binding.claude_verifier, binding.claude_evidence_request_id, item.claude
+            ),
+        },
+    )
+
+
+def write_generation_disagreement_records(
+    paths: ProjectPaths,
+    directory: str,
+    binding: GenerationDisagreementBinding,
+    disagreements: Sequence[CheckDisagreement],
+) -> tuple[Path, ...]:
+    """Write the decision 248.2 record of each generation disagreement inside ``runs/``.
+
+    Same replay and collision rules as :func:`write_disagreement_records`, under the
+    dedicated schema and without a source digest.
+    """
+
+    return _write_records(
+        paths,
+        directory,
+        binding.job_id,
+        binding.claude_evidence_request_id,
+        disagreements,
+        lambda item: {
+            "schema_version": GENERATION_DISAGREEMENT_SCHEMA_VERSION,
+            "job_id": binding.job_id,
+            "trigger": binding.trigger,
+            "candidate_index": binding.candidate_index,
+            "candidate_sha256": binding.candidate_sha256,
+            "ledger_sha256": binding.ledger_sha256,
+            "references_sha256": binding.references_sha256,
+            "check": {"kind": item.check.kind, "check_id": item.check.check_id},
+            "merged_status": item.merged_status,
+            "local": _verifier_side(
+                binding.local_verifier, binding.local_evidence_request_id, item.local
+            ),
+            "claude": _verifier_side(
+                binding.claude_verifier, binding.claude_evidence_request_id, item.claude
+            ),
+        },
+    )
+
+
+def _write_records(
+    paths: ProjectPaths,
+    directory: str,
+    job_id: str,
+    claude_evidence_request_id: str,
+    disagreements: Sequence[CheckDisagreement],
+    build: Callable[[CheckDisagreement], dict[str, Any]],
+) -> tuple[Path, ...]:
+    if not disagreements:
+        return ()
+    target = paths.resolve(directory.replace("\\", "/"), approved_directories={"runs"})
+    target.mkdir(parents=True, exist_ok=True)
+    target = paths.resolve(target, approved_directories={"runs"})
+    written = []
+    for item in disagreements:
+        content = (
+            json.dumps(build(item), sort_keys=True, ensure_ascii=False, indent=2).encode() + b"\n"
+        )
         name = hashlib.sha256(
             json.dumps(
-                [
-                    binding.job_id,
-                    binding.claude_evidence_request_id,
-                    item.check.kind,
-                    item.check.check_id,
-                ]
+                [job_id, claude_evidence_request_id, item.check.kind, item.check.check_id]
             ).encode()
         ).hexdigest()
         path = paths.resolve(target / f"disagreement-{name}.json", approved_directories={"runs"})

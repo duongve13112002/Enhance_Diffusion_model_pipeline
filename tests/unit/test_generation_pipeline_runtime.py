@@ -673,6 +673,68 @@ async def test_dl02_acceptance_gets_the_job_deadline_and_the_configured_judge_bo
     assert settings.max_identity_references_per_call == 4
 
 
+class RecordingEscalation:
+    """Labelled double of the generation escalation: records the driver's calls only."""
+
+    per_request = True
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def local_failed(self, report: Any, error: Any) -> bool | None:
+        return False
+
+    async def window_route(self, job_id: str) -> None:
+        self.calls.append("window_route")
+
+    async def record_local(self, job_id: str, *, failed: bool) -> None:
+        self.calls.append(f"record_local:{failed}")
+
+    async def verify(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a usable local verdict must not be escalated")
+
+
+async def accept_with_escalation(allow_cloud: bool, factory: Any) -> Any:
+    built, _, _ = stages()
+    built._escalation_factory = factory
+    candidates, _, ledger = acceptance_inputs()
+    ctx = StageContext(
+        job_id=JOB,
+        submission=ResolvedSubmission(PROMPT_TAGS, None, 1, GENERATOR, None, allow_cloud),
+        deadline_monotonic=1e12,
+        cancelled=lambda: False,
+    )
+    return await built.accept(
+        ctx,
+        PlanOutcome(ledger, None, "qwen", "qwen-planner"),
+        candidates=candidates,
+        references=(),
+        cap_reasons=(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_escalation_is_composed_only_for_a_job_that_allows_the_cloud() -> None:
+    composed: list[RecordingEscalation] = []
+
+    def factory() -> RecordingEscalation:
+        composed.append(RecordingEscalation())
+        return composed[-1]
+
+    await accept_with_escalation(False, factory)
+    assert composed == []  # Decision 248.4 / 7.1: no cloud permission, no composition.
+    result = await accept_with_escalation(True, factory)
+    assert len(composed) == 1 and result.best is not None
+    # A usable local verdict records one local success for the job; it is never window-routed.
+    assert composed[0].calls == ["record_local:False"]
+
+
+@pytest.mark.asyncio
+async def test_a_profile_without_the_role_composes_no_escalation() -> None:
+    result = await accept_with_escalation(True, lambda: None)
+    assert result.best is not None
+
+
 # --- retrieval passthrough ------------------------------------------------------------------------
 
 

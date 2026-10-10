@@ -26,6 +26,7 @@ from image_correction.visual_verifier import (
 if TYPE_CHECKING:
     from image_correction.verification_contracts import VerificationReport
     from image_correction.visual_composition import VisualEvidenceStore
+    from image_correction.visual_verifier import GenerationVerificationReport
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,7 +229,8 @@ _LOCAL_FAILURE_CODES = frozenset(
 
 
 def local_verification_failed(
-    report: VerificationReport | None, error: VisualVerifierError | None
+    report: VerificationReport | GenerationVerificationReport | None,
+    error: VisualVerifierError | None,
 ) -> bool | None:
     """True for a local VLM failure, False for a usable verdict, None for a preflight error."""
 

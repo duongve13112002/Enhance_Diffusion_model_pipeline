@@ -393,7 +393,7 @@ def test_enabling_the_pipeline_is_accepted_only_with_the_planner_and_a_qwen_veri
         RuntimeSettings.model_validate(payload)
 
 
-# --- Claude verification escalation is refused with an enabled pipeline (F4, R-236) -----
+# --- Claude verification escalation with an enabled pipeline (decision 248) --------------
 
 
 def _escalated_payload(**roles: bool) -> dict[str, Any]:
@@ -409,24 +409,23 @@ def _escalated_payload(**roles: bool) -> dict[str, Any]:
     return payload
 
 
-def test_an_enabled_pipeline_refuses_claude_verification_escalation_precisely() -> None:
-    payload = _escalated_payload(verification=True)
-    with pytest.raises(ValidationError, match="generation_verification_escalation_unsupported"):
-        RuntimeSettings.model_validate(payload)
-
-
-def test_the_refusal_needs_the_pipeline_enabled_and_the_verification_role_on() -> None:
-    # Planner and enhancer escalation are wired (one escalation job id), so they load.
-    loaded = RuntimeSettings.model_validate(
-        _escalated_payload(planner=True, prompt_enhancement=True, verification=False)
-    )
+def test_an_enabled_pipeline_loads_with_claude_verification_escalation() -> None:
+    loaded = RuntimeSettings.model_validate(_escalated_payload(verification=True))
     assert loaded.generation_pipeline is not None and loaded.generation_pipeline.enabled
+    assert loaded.claude is not None and loaded.claude.escalation.allows("verification")
+
+
+def test_generation_escalation_needs_the_observation_first_protocol_precisely() -> None:
+    payload = _escalated_payload(verification=True)
+    payload["verification"]["protocol"] = "full_payload_v06"
+    with pytest.raises(ValidationError, match="generation_verification_escalation_protocol"):
+        RuntimeSettings.model_validate(payload)
+    # The refusal needs the verification role on; without it the protocol is the profile's.
+    payload = _escalated_payload(verification=False)
+    payload["verification"]["protocol"] = "full_payload_v06"
+    assert RuntimeSettings.model_validate(payload).generation_pipeline.enabled
     # With the pipeline off, correction keeps its own verification escalation.
     payload = _escalated_payload(verification=True)
     payload["generation_pipeline"]["enabled"] = False
+    payload["verification"]["protocol"] = "full_payload_v06"
     assert RuntimeSettings.model_validate(payload).claude.escalation.allows("verification")
-    # Escalation disabled as a whole: a stale role switch alone is not escalation.
-    payload = _escalated_payload(verification=True)
-    payload["claude"]["escalation"]["enabled"] = False
-    payload["claude"]["enabled"] = False
-    assert RuntimeSettings.model_validate(payload).generation_pipeline.enabled
