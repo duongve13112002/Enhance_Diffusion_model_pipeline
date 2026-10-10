@@ -165,6 +165,9 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "max_reference_images": (2, (-1, 14, True)),
     "max_reference_image_bytes": (1000, (0, 134_217_729, True)),
     "max_total_reference_bytes": (33_554_432, (0, 536_870_913, 100, True)),
+    "max_input_tokens": (32_768, (0, 1_048_577, True, "65536", 8191.5)),
+    "max_tokens_per_character": (2, (0, 17, True, "4", 1.5)),
+    "max_prompt_characters": (4_096, (0, 1_048_577, True, "8192")),
     "api_key_file": (
         "./.secrets/generation-gemini.api-key",
         ("", "other/key", ".secrets/a/b", "../.secrets/k", ".secrets/..", "/.secrets/k", 4),
@@ -669,6 +672,64 @@ async def test_invalid_requests_are_refused_before_any_work(
     assert refused.value.reason == "gemini_request_invalid"
     assert not factory.transport.calls and loader.calls == 0
     assert await ledger.used(GeminiCallRole.GENERATION) == 0
+
+
+async def test_the_configured_prompt_character_bound_gates_a_request(ledger_path: Path) -> None:
+    """R-245: Gemini has no local tokenizer; the gate is documented-limit characters.
+
+    The bound is a configured character count, never a token count: a prompt one character
+    over it is refused before any work, one at the bound is sent.
+    """
+
+    generator, factory, _, ledger = build(ledger_path=ledger_path, max_prompt_characters=100)
+    with pytest.raises(GeminiGeneratorError) as refused:
+        await generator.generate("x" * 101, job_id="job-chars", n=1)
+    assert refused.value.reason == "gemini_request_invalid"
+    assert not factory.transport.calls and await ledger.used(GeminiCallRole.GENERATION) == 0
+    result = await generator.generate("x" * 100, job_id="job-chars", n=1)
+    assert len(result["images"]) == 1
+
+
+def test_the_character_bound_times_the_assumed_token_ratio_cannot_exceed_the_input_limit() -> None:
+    # R-245 F2: characters are not tokens. The cap must hold at the assumed worst-case ratio,
+    # so ``characters * max_tokens_per_character <= max_input_tokens`` (exactly at it is fine).
+    assert gemini_settings(
+        max_input_tokens=4_096, max_tokens_per_character=4, max_prompt_characters=1_024
+    )
+    for characters, ratio in ((1_025, 4), (2_048, 4), (4_096, 2), (1_024, 5)):
+        with pytest.raises(ValueError, match="max_tokens_per_character"):
+            gemini_settings(
+                max_input_tokens=4_096,
+                max_tokens_per_character=ratio,
+                max_prompt_characters=characters,
+            )
+    # A smaller assumed ratio is an explicit, validated choice, never a hidden default.
+    assert gemini_settings(
+        max_input_tokens=4_096, max_tokens_per_character=1, max_prompt_characters=4_096
+    )
+
+
+async def test_a_prompt_of_four_token_characters_stays_within_the_documented_limit(
+    ledger_path: Path,
+) -> None:
+    # U+17000 (Tangut) is 4.00 Qwen-BPE tokens per code point, the worst case the a1 review
+    # measured. At the shipped cap the longest accepted prompt is at most max_input_tokens
+    # tokens under that ratio, and one character more is refused before any work.
+    tangut = chr(0x17000)
+    shipped = gemini_settings()
+    assert shipped.max_prompt_characters * 4 <= shipped.max_input_tokens
+    generator, factory, _, ledger = build(
+        ledger_path=ledger_path,
+        max_input_tokens=400,
+        max_tokens_per_character=4,
+        max_prompt_characters=100,
+    )
+    with pytest.raises(GeminiGeneratorError) as refused:
+        await generator.generate(tangut * 101, job_id="job-tangut", n=1)
+    assert refused.value.reason == "gemini_request_invalid"
+    assert not factory.transport.calls and await ledger.used(GeminiCallRole.GENERATION) == 0
+    result = await generator.generate(tangut * 100, job_id="job-tangut", n=1)
+    assert len(result["images"]) == 1
 
 
 async def test_n_images_make_n_budgeted_calls_that_overlap(ledger_path: Path) -> None:

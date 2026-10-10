@@ -11,8 +11,10 @@ that only decides how a product ``n`` is split into calls.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -26,7 +28,12 @@ from pydantic import (
 )
 
 from .gemini_call_ledger import GEMINI_GENERATION_CALL_SAFETY_MAXIMUM
-from .image_generation import GenerationError, GenerationModel, GenerationSettings
+from .image_generation import (
+    FluxGenerationSettings,
+    GenerationError,
+    GenerationModel,
+    GenerationSettings,
+)
 from .image_generation_client import GenerationClientSettings
 
 # Protocol-bound identifier grammar of a generator id (lowercase ASCII, bounded length);
@@ -41,6 +48,35 @@ MAX_GENERATORS = 16
 # Gemini adapter needs a cloud-destination retrieval, per-job call reservation and a Gemini
 # prompt-enhancement family first (follow-up task R3-GEN-GEMINI-PIPELINE-WIRING).
 GEMINI_PIPELINE_UNSUPPORTED = "generation_pipeline_gemini_unsupported"
+# Protocol-bound prompt-budget rule ids (R-245): each names one encoder template and one
+# approved tokenizer artifact, so the rule is the model identity, never a filename guess.
+PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B = "flux2_klein_4b_chat"
+PROMPT_BUDGET_RULE_QWEN_IMAGE21 = "qwen_image21_raw"
+# Protocol-bound refusal code of a route whose prompt template and truncation are untraced.
+PROMPT_BUDGET_UNSUPPORTED = "generator_prompt_budget_unsupported"
+# Artifact-bound allowlist of the ``(rule, runtime)`` pairs whose prompt template and
+# truncation are traced (N080 findings 1, 3, 9, 10; N041, N079). Any other pair, including
+# a runtime added later, has no budget: an untraced route is refused, never estimated.
+TRACED_PROMPT_BUDGET_ROUTES: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B: frozenset({"managed_weellm", "vllm_omni"}),
+        PROMPT_BUDGET_RULE_QWEN_IMAGE21: frozenset({"managed_weellm", "sglang_diffusion"}),
+    }
+)
+
+
+def prompt_budget_route_refusal(rule: str, runtime: str) -> str | None:
+    """Why ``(rule, runtime)`` has no prompt budget, or ``None`` when its route is traced."""
+
+    traced = TRACED_PROMPT_BUDGET_ROUTES.get(rule)
+    if traced is None:
+        return f"the prompt rule {rule!r} is not an approved rule"
+    if runtime not in traced:
+        return (
+            f"the {runtime!r} runtime's prompt template and truncation are not traced for the "
+            f"{rule!r} rule (traced: {', '.join(sorted(traced))})"
+        )
+    return None
 
 
 # Protocol-bound: Google documents at most 14 input images for gemini-3.1-flash-lite-image
@@ -112,6 +148,50 @@ class ProductCountSettings(GenerationModel):
         return self
 
 
+class GeneratorPromptBudgetSettings(GenerationModel):
+    """The generator's own tokenizer binding for the prompt budget (R-245).
+
+    ``rule`` names the encoder template and the approved tokenizer artifact:
+    ``flux2_klein_4b_chat`` counts the Qwen3 chat-templated prompt against the 512-token
+    FLUX.2 Klein ceiling (the pipeline truncates silently above it); ``qwen_image21_raw``
+    counts the bare prompt against ``request.max_prompt_tokens`` and the raw-template
+    position against the 8192-position RoPE table. ``tokenizer_path`` is a project-local
+    directory under ``models/`` (containment is checked when the profile resolves and again
+    when the counter is built); ``tokenizer_manifest_sha256`` pins the approved manifest
+    whose exact file set, sizes and digests the directory must match. The limit itself
+    stays ``client.request.max_prompt_tokens``.
+    """
+
+    rule: Literal["flux2_klein_4b_chat", "qwen_image21_raw"]
+    tokenizer_path: StrictStr = Field(min_length=1, max_length=512)
+    tokenizer_manifest_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("tokenizer_path")
+    @classmethod
+    def under_models(cls, value: str) -> str:
+        parts = PurePosixPath(value.replace("\\", "/")).parts
+        if parts[:1] == (".",):
+            parts = parts[1:]
+        if len(parts) < 2 or parts[0] != "models" or ".." in parts or "." in parts:
+            raise ValueError("the prompt tokenizer path must be a directory below models/")
+        return value
+
+
+def approved_prompt_budget(rule: str) -> tuple[str, str]:
+    """``(manifest sha256, model revision)`` approved for one rule (artifact-bound)."""
+
+    from .config import (
+        FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
+        FLUX2_KLEIN_REVISION,
+        QWEN21_METADATA_MANIFEST_SHA256,
+        QWEN21_REVISION,
+    )
+
+    if rule == PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B:
+        return FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256, FLUX2_KLEIN_REVISION
+    return QWEN21_METADATA_MANIFEST_SHA256, QWEN21_REVISION
+
+
 class GeneratorSettings(GenerationModel):
     """One registry entry: its kind, where it is reached and its per-call limits.
 
@@ -124,12 +204,60 @@ class GeneratorSettings(GenerationModel):
     # ``vast`` marks a slot that only a Vast host profile may enable (R-217).
     host_scope: Literal["any", "vast"]
     client: GenerationClientSettings | None
+    # Required by an enabled generator. ``null`` is written out in a profile that has no
+    # approved tokenizer for the route; such a generator cannot be enabled.
+    prompt_budget: GeneratorPromptBudgetSettings | None = None
 
     @property
     def enabled(self) -> bool:
         """Usable only with a defined client whose generation policy is not ``disabled``."""
 
         return self.client is not None and self.client.request.mode != "disabled"
+
+    @model_validator(mode="after")
+    def prompt_budget_binds_the_route(self) -> Self:
+        """An enabled generator has a verifiable prompt budget; no route is estimated."""
+
+        client, budget = self.client, self.prompt_budget
+        if budget is None:
+            if self.enabled:
+                assert client is not None
+                family_rule = (
+                    PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B
+                    if isinstance(client.request, FluxGenerationSettings)
+                    else PROMPT_BUDGET_RULE_QWEN_IMAGE21
+                )
+                refusal = prompt_budget_route_refusal(family_rule, client.runtime)
+                if refusal is not None:
+                    raise ValueError(
+                        f"{PROMPT_BUDGET_UNSUPPORTED}: {refusal}, so the route has no prompt "
+                        "budget and cannot be enabled"
+                    )
+                raise ValueError(
+                    "an enabled generator requires prompt_budget (rule, tokenizer_path, "
+                    "tokenizer_manifest_sha256); the prompt is never estimated"
+                )
+            return self
+        if client is None:
+            raise ValueError("prompt_budget needs a defined client")
+        flux = isinstance(client.request, FluxGenerationSettings)
+        if flux != (budget.rule == PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B):
+            raise ValueError("prompt_budget.rule does not match the generator's model family")
+        refusal = prompt_budget_route_refusal(budget.rule, client.runtime)
+        if refusal is not None:
+            raise ValueError(f"{PROMPT_BUDGET_UNSUPPORTED}: {refusal}")
+        manifest_sha256, _ = approved_prompt_budget(budget.rule)
+        if budget.tokenizer_manifest_sha256 != manifest_sha256:
+            raise ValueError("prompt_budget.tokenizer_manifest_sha256 is not the approved manifest")
+        if flux:
+            from .flux_prompt_tokens import FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
+
+            if client.request.max_prompt_tokens > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
+                raise ValueError(
+                    "a FLUX.2 Klein generator's max_prompt_tokens cannot exceed the "
+                    f"qualified {FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS}-token ceiling"
+                )
+        return self
 
 
 class GeminiGeneratorSettings(GenerationModel):
@@ -166,6 +294,17 @@ class GeminiGeneratorSettings(GenerationModel):
     max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
     max_reference_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
     max_total_reference_bytes: StrictInt = Field(ge=1, le=536_870_912)
+    # The model's documented input limit in tokens (65,536 for gemini-3.1-flash-lite-image,
+    # https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image, 2026-10-10).
+    # Gemini publishes no local tokenizer, so the prompt is gated by characters. The gate is a
+    # sound upper bound only under ``max_tokens_per_character``, an ASSUMPTION about Gemini's
+    # unpublished tokenizer (a SentencePiece-style byte fallback emits at most 4 tokens per
+    # code point; the Qwen BPE measures 4.00 for U+17000, the worst case probed in the
+    # R3-GEN-TOKENIZER a1 review). It is not a token count; reference images and the
+    # response budget are not in it.
+    max_input_tokens: StrictInt = Field(ge=1, le=1_048_576)
+    max_tokens_per_character: StrictInt = Field(ge=1, le=16)
+    max_prompt_characters: StrictInt = Field(ge=1, le=1_048_576)
 
     @field_validator("api_key_file")
     @classmethod
@@ -183,6 +322,11 @@ class GeminiGeneratorSettings(GenerationModel):
             raise ValueError("gemini max_calls_per_job cannot exceed max_calls_total")
         if self.max_total_reference_bytes < self.max_reference_image_bytes:
             raise ValueError("gemini total reference bytes cannot be below one reference")
+        if self.max_prompt_characters * self.max_tokens_per_character > self.max_input_tokens:
+            raise ValueError(
+                "gemini max_prompt_characters times max_tokens_per_character cannot exceed "
+                "max_input_tokens"
+            )
         return self
 
 

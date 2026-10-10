@@ -261,10 +261,10 @@ def system_drop_tokens(tokenizer: Any) -> int:
     return len(tokenizer(system, add_special_tokens=False)["input_ids"])
 
 
-def load_qwen_prompt_counter(
-    paths: ProjectPaths, *, tokenizer_path: str | Path, contract: QwenPromptContract
-) -> QwenPromptCounter:
-    """Verify all approved processor files and build from verified tokenizer bytes."""
+def load_verified_qwen_tokenizer(
+    paths: ProjectPaths, *, tokenizer_path: str | Path
+) -> PinnedQwenTokenizer:
+    """Verify all approved processor files and build the tokenizer from verified bytes."""
 
     try:
         manifest = load_artifact_manifest(paths, QWEN21_METADATA_MANIFEST_PATH)
@@ -308,9 +308,18 @@ def load_qwen_prompt_counter(
             parsed = tokenizers.Tokenizer.from_str(verified["tokenizer.json"].decode("utf-8"))
         except Exception as error:
             raise ValueError("Qwen tokenizer metadata cannot be parsed") from error
-        tokenizer = PinnedQwenTokenizer(parsed)
-        return QwenPromptCounter(tokenizer, contract)
+        return PinnedQwenTokenizer(parsed)
     except (ArtifactManifestError, ProjectPathError, OSError, ValueError, ImportError) as error:
         raise QwenPromptError(
             QWEN21_PROMPT_SETUP_REQUIRED, "the approved Qwen processor is unavailable or changed"
         ) from error
+
+
+def load_qwen_prompt_counter(
+    paths: ProjectPaths, *, tokenizer_path: str | Path, contract: QwenPromptContract
+) -> QwenPromptCounter:
+    """Verify all approved processor files and build from verified tokenizer bytes."""
+
+    return QwenPromptCounter(
+        load_verified_qwen_tokenizer(paths, tokenizer_path=tokenizer_path), contract
+    )

@@ -48,7 +48,11 @@ from image_correction.generation_registry import (
 from image_correction.image_generation import GenerationError, normalize_generation
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
-from tests.config_factories import generation_pipeline_payload, generator_client
+from tests.config_factories import (
+    generation_pipeline_payload,
+    generator_client,
+    generator_prompt_budget_payload,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 TURBO = "qwen-image-2.1-turbo"
@@ -301,7 +305,11 @@ def test_generator_ids_must_match_the_grammar_and_the_registry_is_bounded() -> N
 def test_vast_only_slot_is_enabled_only_on_a_vast_host() -> None:
     raw = profile("linux-h200.yaml")
     slot = raw["generation_pipeline"]["generators"][TURBO]
-    slot["client"] = copy.deepcopy(generator_client(raw, "qwen-image-2.1"))
+    # The h200 Qwen route is vLLM-Omni (no traced prompt budget), so the slot borrows FLUX.
+    slot["client"] = copy.deepcopy(generator_client(raw, "flux2-klein"))
+    slot["prompt_budget"] = copy.deepcopy(
+        raw["generation_pipeline"]["generators"]["flux2-klein"]["prompt_budget"]
+    )
     slot["client"]["request"]["mode"] = "qualification"
     with pytest.raises(ValidationError, match="Vast-only"):
         pipeline_of(raw)
@@ -550,6 +558,7 @@ def test_enhancement_evidence_is_required_for_every_enabled_managed_generator(
         "kind": "openai_images",
         "host_scope": "any",
         "client": second,
+        "prompt_budget": generator_prompt_budget_payload(second),
     }
     settings = RuntimeSettings.model_validate(raw)
     assert len(settings.enabled_generation_clients()) == 2
@@ -574,7 +583,12 @@ def test_c01_an_external_generator_registered_first_does_not_skip_a_later_manage
     external["request"].update(mode="qualification", evidence_path=None, evidence_sha256=None)
     generators = raw["generation_pipeline"]["generators"]
     raw["generation_pipeline"]["generators"] = {
-        "qwen-external": {"kind": "openai_images", "host_scope": "any", "client": external},
+        "qwen-external": {
+            "kind": "openai_images",
+            "host_scope": "any",
+            "client": external,
+            "prompt_budget": generator_prompt_budget_payload(external),
+        },
         **generators,
     }
     settings = RuntimeSettings.model_validate(raw)

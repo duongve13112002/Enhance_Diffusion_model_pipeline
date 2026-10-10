@@ -53,3 +53,12 @@ generation_pipeline:
       max_reference_images: 4
       max_reference_image_bytes: 16777216
       max_total_reference_bytes: 67108864
+      # R-245: Google documents 65,536 input tokens for this model
+      # (https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image, 2026-10-10). No local
+      # tokenizer exists, so the prompt is gated by characters: a documented-limit gate, not a token count.
+      # max_tokens_per_character is an ASSUMPTION about Gemini's unpublished tokenizer (worst case 4 tokens
+      # per code point; Qwen BPE measures 4.00 for U+17000). The load refuses
+      # max_prompt_characters * max_tokens_per_character > max_input_tokens.
+      max_input_tokens: 65536
+      max_tokens_per_character: 4
+      max_prompt_characters: 8192

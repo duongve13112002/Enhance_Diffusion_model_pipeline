@@ -15,12 +15,18 @@ Rules kept here:
 * the roster text is code-owned and the composed prompt is measured against the generator
   budget before any reference is sent; an unmeasurable or over-budget roster drops the
   references and caps the job (never a silent send);
+* the budget counts with the selected generator's own tokenizer (R-245): the final prompt is
+  measured in ``prepare_prompt`` and again before every generator call, an over-limit prompt
+  fails the job (``prompt_too_long``) and a missing or changed tokenizer fails it
+  (``prompt_tokenizer_setup_required``); nothing is truncated or estimated;
 * a DINO client that cannot be built is a recorded ``unavailable`` metric, never ``None``
   (which would read as ``not_configured``).
 """
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -53,6 +59,11 @@ from image_correction.generation_planning import (
     GenerationPlanningError,
     is_trusted_generation_ledger,
     plan_generation_prompt,
+)
+from image_correction.generation_prompt_budget import (
+    GeneratorTokenizerBudget,
+    PromptBudgetError,
+    build_generator_budget,
 )
 from image_correction.generation_references import (
     GenerationReferenceRecord,
@@ -90,33 +101,6 @@ from image_correction.visual_verifier import VisualVerifier
 # Protocol-bound: the generator families of the enhancer templates and roster styles.
 FAMILY_FLUX2 = "flux2"
 FAMILY_QWEN_IMAGE = "qwen_image"
-
-
-class Utf8UpperBoundBudget:
-    """A conservative ``GeneratorPromptBudget``: the UTF-8 byte count.
-
-    Every token of a byte-level or SentencePiece tokenizer covers at least one byte, so the
-    byte count bounds the token count from above and a prompt that fits by bytes provably
-    fits by tokens. Special tokens a template adds are not counted (ASSUMPTION, recorded in
-    the task file, not measured against a tokenizer). It over-rejects long prompts; it never
-    lets an over-budget roster through on its own count. An exact tokenizer-based budget can
-    replace it behind the same protocol.
-    """
-
-    def __init__(self, identity: Mapping[str, str], limit: int) -> None:
-        self._identity = dict(identity)
-        self._limit = limit
-
-    @property
-    def identity(self) -> dict[str, str]:
-        return dict(self._identity)
-
-    @property
-    def limit(self) -> int:
-        return self._limit
-
-    def count(self, prompt: str) -> int:
-        return len(prompt.encode("utf-8"))
 
 
 class FailedDinoClient(DinoIdentityClient):
@@ -184,6 +168,7 @@ class ProductionGenerationStages:
         verifier: VisualVerifier,
         judge: JudgeCallable | None,
         dino_factory: Callable[[], DinoIdentityClient | None],
+        prompt_budgets: Callable[[str], GeneratorTokenizerBudget],
     ) -> None:
         self._settings = settings
         self._planner_settings = planner_settings
@@ -194,9 +179,38 @@ class ProductionGenerationStages:
         self._verifier = verifier
         self._judge = judge
         self._dino_factory = dino_factory
+        self._prompt_budget_factory = prompt_budgets
+        self._prompt_budgets: dict[str, GeneratorTokenizerBudget] = {}
+        self._prompt_budget_lock = threading.Lock()
         self._clients: dict[str, GeneratorClients] = {}
 
     # --- facts -----------------------------------------------------------------------
+
+    def _prompt_budget(self, binding: _Binding) -> GeneratorTokenizerBudget:
+        """The generator's verified tokenizer budget, built once per process on first use.
+
+        A setup failure is not cached (an installed tokenizer is picked up by the next job)
+        and is never replaced by an estimate.
+        """
+
+        with self._prompt_budget_lock:
+            budget = self._prompt_budgets.get(binding.generator_id)
+            if budget is None:
+                try:
+                    budget = self._prompt_budget_factory(binding.generator_id)
+                except PromptBudgetError as error:
+                    raise StageFailureError(error.code) from None
+                self._prompt_budgets[binding.generator_id] = budget
+        if budget.identity != binding.identity or budget.limit != binding.request.max_prompt_tokens:
+            raise StageFailureError("generator_token_budget_identity_mismatch")
+        return budget
+
+    @staticmethod
+    def _require_fit(budget: GeneratorTokenizerBudget, prompt: str) -> int:
+        try:
+            return budget.check(prompt)
+        except PromptBudgetError as error:
+            raise StageFailureError(error.code) from None
 
     def _binding(self, generator_id: str) -> _Binding:
         generator = self._settings.generators[generator_id]
@@ -322,7 +336,8 @@ class ProductionGenerationStages:
         submission = context.submission
         binding = self._binding(submission.generator_id)
         limit = binding.request.max_prompt_tokens
-        budget = Utf8UpperBoundBudget(binding.identity, limit)
+        # The first build reads and hashes the tokenizer files: keep it off the event loop.
+        budget = await asyncio.to_thread(self._prompt_budget, binding)
         caps: list[str] = []
         send = bool(references)
         if send and (
@@ -386,8 +401,15 @@ class ProductionGenerationStages:
                 send = False
                 caps.append("roster_over_budget")
                 lineage["roster_refusal"] = refusal
+        final = compose(candidate) if send else candidate
+        # The plain or enhanced candidate is the last text no check covered: measure what the
+        # generator receives, and fail the job when it would be truncated or rejected.
+        lineage["prompt_budget"] = {
+            **budget.evidence(),
+            "generator_prompt_tokens": self._require_fit(budget, final),
+        }
         return PromptOutcome(
-            generator_prompt=compose(candidate) if send else candidate,
+            generator_prompt=final,
             enhanced_prompt=enhanced,
             send_references=send,
             cap_reasons=tuple(caps),
@@ -404,6 +426,8 @@ class ProductionGenerationStages:
     ) -> GeneratedChunk:
         generator_id = context.submission.generator_id
         binding = self._binding(generator_id)
+        # The orchestrator's enhancement-timeout fallback sends a prompt no stage measured.
+        self._require_fit(await asyncio.to_thread(self._prompt_budget, binding), prompt)
         clients = self._clients.get(generator_id)
         if clients is None:
             clients = self._clients_factory(generator_id)
@@ -567,6 +591,12 @@ def build_production_stages(
         )
         return GeneratorClients(text, reference)
 
+    def prompt_budgets(generator_id: str) -> GeneratorTokenizerBudget:
+        generator = pipeline.generators[generator_id]
+        if not isinstance(generator, GeneratorSettings):
+            raise StageFailureError("generator_unavailable")
+        return build_generator_budget(resolved.project_paths, generator)
+
     return ProductionGenerationStages(
         settings=pipeline,
         planner_settings=planner_settings,
@@ -577,6 +607,7 @@ def build_production_stages(
         verifier=verifier,
         judge=qwen_inline_judge(audit_context, stage="audit"),
         dino_factory=lambda: dino_identity_client_from_settings(resolved),
+        prompt_budgets=prompt_budgets,
     )
 
 
@@ -620,7 +651,6 @@ __all__ = [
     "FailedDinoClient",
     "GeneratorClients",
     "ProductionGenerationStages",
-    "Utf8UpperBoundBudget",
     "build_production_stages",
     "generation_service_from_runtime",
 ]

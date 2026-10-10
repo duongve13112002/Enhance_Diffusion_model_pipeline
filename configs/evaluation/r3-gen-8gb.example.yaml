@@ -1733,6 +1733,11 @@ generation_pipeline:
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 67108864
+      # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
+      prompt_budget:
+        rule: flux2_klein_4b_chat
+        tokenizer_path: ./models/editors/flux2-klein-native-mask/components/tokenizer
+        tokenizer_manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
     qwen-image-2.1:
       kind: openai_images
       host_scope: any
@@ -1801,6 +1806,11 @@ generation_pipeline:
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 167772160
+      # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
+      prompt_budget:
+        rule: qwen_image21_raw
+        tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
+        tokenizer_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
     # Vast-only Turbo slot (R-217): reserved without an endpoint until its artifact is
     # pinned and qualified; only a host_class: vast profile may enable it.
     qwen-image-2.1-turbo:

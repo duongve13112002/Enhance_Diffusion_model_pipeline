@@ -16,8 +16,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 import image_correction.generation_pipeline_runtime as runtime_module
 from image_correction.dino_identity_client import DinoIdentityClientError
@@ -32,9 +30,9 @@ from image_correction.generation_pipeline_runtime import (
     FailedDinoClient,
     GeneratorClients,
     ProductionGenerationStages,
-    Utf8UpperBoundBudget,
 )
 from image_correction.generation_planning import GenerationPlanningError
+from image_correction.generation_prompt_budget import PromptBudgetError
 from image_correction.generation_registry import GeminiGeneratorSettings, GenerationCall
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.prompt_enhancement import EnhancementResult
@@ -59,6 +57,7 @@ from tests.unit.generation_acceptance_doubles import (
     reference_item,
     tags_ledger,
 )
+from tests.unit.generation_budget_doubles import word_budget, word_budget_factory
 from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
 from tests.unit.generation_retrieval_doubles import reference_record
 from tests.unit.test_generation_retrieval import PLANNER
@@ -149,6 +148,7 @@ def stages(
         verifier=real_verifier(transport or ScriptedTransport()),
         judge=judge,
         dino_factory=dino,
+        prompt_budgets=word_budget_factory(chosen),
     )
     return built, text, reference
 
@@ -203,11 +203,13 @@ def test_limits_come_from_the_generator_settings_not_from_a_default() -> None:
     assert plain.limits(GENERATOR).reference_limit == 0
 
 
-@given(st.text(max_size=200), st.integers(min_value=1, max_value=4096))
-def test_the_budget_counts_utf8_bytes_an_upper_bound_of_tokens(text: str, limit: int) -> None:
-    budget = Utf8UpperBoundBudget({"model": "m"}, limit)
-    assert budget.count(text) == len(text.encode("utf-8")) >= len(text)
-    assert budget.limit == limit and budget.identity == {"model": "m"}
+def test_no_byte_or_character_estimate_budget_remains_in_the_runtime() -> None:
+    """R-245: the UTF-8 byte proxy is gone; the only budget is the generator's tokenizer."""
+
+    assert not hasattr(runtime_module, "Utf8UpperBoundBudget")
+    assert "Utf8UpperBoundBudget" not in runtime_module.__all__
+    source = inspect.getsource(runtime_module)
+    assert ".encode(" not in source and "len(prompt)" not in source
 
 
 # --- planning (ES-01, FT-26, FT-27) ----------------------------------------------------------
@@ -351,7 +353,7 @@ async def test_ft10_a_prompt_that_names_an_image_index_drops_the_references_and_
 async def test_ft12_a_roster_over_the_generator_budget_drops_the_references_and_caps() -> None:
     built, _, _ = stages()
     records, images = references_and_images()
-    long_prompt = "entity:hat, " + "x" * 600  # the committed FLUX limit is 512 tokens
+    long_prompt = "entity:hat, " + "word " * 505  # 507 test-double tokens; the FLUX limit is 512
     outcome = await built.prepare_prompt(context(long_prompt), tags_plan(), records, images)
     assert not outcome.send_references and outcome.generator_prompt == long_prompt
     assert outcome.cap_reasons == ("roster_over_budget",)
@@ -405,6 +407,102 @@ async def test_a_qwen_generator_uses_its_own_family_and_roster_style() -> None:
     assert outcome.generator_prompt.splitlines()[1] == "<image1> shows the hat1."
 
 
+# --- the generator tokenizer budget in the stages (R-245) -----------------------------------
+
+
+def budget_stages(factory: Any) -> ProductionGenerationStages:
+    built, _, _ = stages()
+    return ProductionGenerationStages(
+        settings=built._settings,
+        planner_settings=PLANNER,
+        planner=object(),
+        enhancer=None,
+        clients=lambda _generator: GeneratorClients(
+            FakeText(),  # type: ignore[arg-type]
+            FakeReference(),  # type: ignore[arg-type]
+        ),
+        retrieval_client_factory=lambda: None,
+        verifier=real_verifier(ScriptedTransport()),
+        judge=None,
+        dino_factory=lambda: None,
+        prompt_budgets=factory,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_prompt_lineage_records_which_tokenizer_measured_the_final_prompt() -> None:
+    built, _, _ = stages()
+    records, images = references_and_images()
+    outcome = await built.prepare_prompt(context(), tags_plan(), records, images)
+    measured = outcome.lineage["prompt_budget"]
+    final_words = len(outcome.generator_prompt.split())
+    assert measured["generator_prompt_tokens"] == final_words
+    assert measured["limit"] == 512 and measured["tokenizer_manifest_sha256"] == "0" * 64
+    assert measured["rule"] == "qwen_image21_raw"
+
+
+@pytest.mark.parametrize(
+    "code", ["prompt_tokenizer_setup_required", "generator_prompt_budget_unsupported"]
+)
+@pytest.mark.asyncio
+async def test_a_tokenizer_setup_failure_is_a_fixed_code_not_a_cached_or_estimated_budget(
+    code: str,
+) -> None:
+    attempts: list[str] = []
+    healthy = word_budget_factory(pipeline_settings())
+
+    def factory(generator_id: str) -> Any:
+        attempts.append(generator_id)
+        if len(attempts) == 1:
+            raise PromptBudgetError(code, "detail with /private/path must not leak")
+        return healthy(generator_id)
+
+    built = budget_stages(factory)
+    with pytest.raises(StageFailureError) as refused:
+        await built.prepare_prompt(context(), tags_plan(), (), {})
+    assert refused.value.code == code and "private" not in str(refused.value)
+    # The failure is not cached: the next job builds again and (once installed) succeeds.
+    outcome = await built.prepare_prompt(context(), tags_plan(), (), {})
+    assert outcome.generator_prompt == PROMPT_TAGS and len(attempts) == 2
+    await built.prepare_prompt(context(), tags_plan(), (), {})
+    assert len(attempts) == 2  # A built budget is kept for the process.
+
+
+@pytest.mark.asyncio
+async def test_a_budget_that_differs_from_the_generators_identity_or_limit_is_refused() -> None:
+    settings = pipeline_settings()
+    client = settings.generators[GENERATOR].client
+    wrong_identity = word_budget({**client.identity, "model": "other"}, 512)
+    wrong_limit = word_budget(dict(client.identity), 511)
+    for budget in (wrong_identity, wrong_limit):
+        built = budget_stages(lambda _generator, budget=budget: budget)
+        with pytest.raises(StageFailureError) as refused:
+            await built.prepare_prompt(context(), tags_plan(), (), {})
+        assert refused.value.code == "generator_token_budget_identity_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_an_over_limit_plain_prompt_is_refused_with_the_tokenizer_code() -> None:
+    built, _, _ = stages()
+    with pytest.raises(StageFailureError) as refused:
+        await built.prepare_prompt(context("word " * 513), tags_plan(), (), {})
+    assert refused.value.code == "prompt_too_long"
+    exact = await built.prepare_prompt(context("word " * 512), tags_plan(), (), {})
+    assert exact.lineage["prompt_budget"]["generator_prompt_tokens"] == 512
+
+
+@pytest.mark.asyncio
+async def test_generate_call_measures_a_prompt_no_stage_measured() -> None:
+    # The orchestrator's enhancement-timeout fallback sends ``submission.prompt`` unmeasured.
+    built, text, reference = stages()
+    with pytest.raises(StageFailureError) as refused:
+        await built.generate_call(context(), GenerationCall(seed=1, n=1), "word " * 513, ())
+    assert refused.value.code == "prompt_too_long"
+    assert text.calls == [] and reference.calls == []
+    await built.generate_call(context(), GenerationCall(seed=1, n=1), "word " * 512, ())
+    assert len(text.calls) == 1
+
+
 # --- generation (CL-13, CL-15) -----------------------------------------------------------------
 
 
@@ -445,6 +543,7 @@ async def test_references_without_the_capability_fail_closed() -> None:
         verifier=real_verifier(ScriptedTransport()),
         judge=None,
         dino_factory=lambda: None,
+        prompt_budgets=word_budget_factory(pipeline_settings()),
     )
     with pytest.raises(StageFailureError) as raised:
         await built.generate_call(context(), GenerationCall(seed=1, n=1), "p", (b"x",))
@@ -472,6 +571,7 @@ async def test_clients_are_built_once_per_generator_and_closed_with_the_stages()
         verifier=real_verifier(ScriptedTransport()),
         judge=None,
         dino_factory=lambda: None,
+        prompt_budgets=word_budget_factory(pipeline_settings()),
     )
     for _ in range(2):
         await built.generate_call(context(), GenerationCall(seed=1, n=1), "p", ())

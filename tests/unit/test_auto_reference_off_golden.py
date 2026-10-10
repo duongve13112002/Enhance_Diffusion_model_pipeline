@@ -94,8 +94,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "421dfb64acb08e3efef0ab5e2f9ac7fa19d15dc326dc0d6edc8c7eb7b2cf59ea",
-    "configs/linux-h200.yaml": "69bd407ff1fd12afc21762849be7d7535307476c28de0cbaa4693afb53dd30e9",
+    "configs/dev.yaml": "868bc825421713a262f54f8b00461da8cb980ee619a4cecf3786f00791b81fba",
+    "configs/linux-h200.yaml": "7b2a05e9eafaeb8104e61b6b669bca264c76f2a8cfef8d1570a9859bf1dcc7fa",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),
