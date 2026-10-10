@@ -128,3 +128,47 @@ The negative prompt is not budgeted. The Gemini gate counts characters, not toke
 - **What was already done:** everything above.
 - **What the next agent must do:** review (`opus-qa-high`); at acceptance update README, example docs, `implementation-notes.md`, `tasks/LESSONS_LEARNED.md` (byte-proxy false assumption) and the N080 Gemini row to "documented, primary"; trace vLLM-Omni Qwen before enabling that route.
 - **What must not be repeated:** the N080 research; any byte or character estimate for the generator; a `transformers` import in the counting path; re-running the killed mutants.
+
+## Implementation attempt 2 (sonnet-gentok2) - result
+
+Fixes the Opus review (`tasks/R3_GEN_TOKENIZER_A1_REVIEW_CLAUDE.md`) as bug classes. Changes are unstaged.
+
+### Bug classes and sibling sweeps
+
+| Finding | Class | Fix | Sibling sweep |
+|---|---|---|---|
+| F1 P2 | Denylist of untraced routes (a new pair silently got a budget) | `TRACED_PROMPT_BUDGET_ROUTES` allowlist (rule -> runtimes) and `prompt_budget_route_refusal`, used by the config validator (budget present or required) and by `build_generator_budget`; every other pair is `generator_prompt_budget_unsupported` with a reason | All 2 rules x 3 runtimes at build and at config load, unknown rule and runtime strings, disabled-with-budget, profile sweep now uses the allowlist, Hypothesis: a pair yields no refusal iff it is in the allowlist |
+| F2 P3 | Unsound bound (a character cap is not a token bound) | `gemini.max_tokens_per_character` (1..16, default 4 in the overlay); validator rejects `max_prompt_characters * ratio > max_input_tokens` | Boundary equal/over, ratio 0/17/bool/str/float rows, real-tokenizer Tangut `U+17000` check (<= 4 tokens/char on both tokenizers), fake-Gemini `chr(0x17000)` input stays within the limit |
+| F3 P3 | Surviving mutant: load-time tokenizer containment untested | Link-escape test: a junction/symlink under `models/` that leaves the root is refused by `resolve_runtime_settings`; positive control inside the root | Same block for FLUX and Qwen shares one `components` key pattern; mutant M6 killed |
+| Question | Chat-control text in a FLUX prompt (template injection) | `_PinnedChatTokenizer.reserved_tokens()` from the verified `tokenizer.json` added tokens plus named tokens of `tokenizer_config.json`; `GeneratorTokenizerBudget` refuses on both routes with `prompt_reserved_token`; unreadable list is a setup refusal | 5 control strings x 2 routes x `count`/`check`; every derived token; lookalikes are counted, not refused (spaced, truncated, upper case, fullwidth) |
+
+### Configuration audit (attempt 2 rows)
+
+| Value | Config path | Validation | Profile | Override / refusal test | Literal class |
+|---|---|---|---|---|---|
+| tokens per character | `gemini.max_tokens_per_character` | strict int 1..16; `chars * ratio <= max_input_tokens` | gemini overlay (4) and `gemini_generator_payload` | VALUE_ROWS (0, 17, True, "4", 1.5) and the cross-field refusal | configurable (an assumption, labelled) |
+| traced routes | `TRACED_PROMPT_BUDGET_ROUTES` | allowlist, unknown rule or runtime refused | n/a | per-pair refusal tests, property test, N080 | artifact-bound (N080 findings 1, 3, 9, 10; N041; N079) |
+| control-text list | derived from the verified tokenizer files | non-empty tuple of non-empty strings | n/a | derived-list test, unreadable-list refusal | artifact-bound |
+| `prompt_reserved_token` | failure code | reuses the Qwen code | n/a | both routes tested | protocol-bound |
+| `FLUX_TEMPLATE_TOKENS` 12, `4 * 100` | tests | n/a | n/a | n/a | test-only |
+
+### Tests and mutants
+
+- `-n 2`: the three core files (`test_generation_prompt_budget.py`, `test_gemini_generator.py`, `test_evidence_hash_scopes.py`) 378 passed. The 26 other files that touch the registry, pipeline or FLUX tokenizer (including `test_auto_reference_off_golden.py`, no digest change needed): 1559 passed, 6 skipped (existing FLUX tokenizer tests that look for `models/` in the worktree). `test_evidence_hash_scopes.py` unchanged.
+- ruff check: "All checks passed". `ruff format --check` on the working copy (CRLF checkout, `line-ending = "lf"`) reports "5 files would be reformatted, 1 file already formatted" because of line endings only; on LF-normalised copies the output is "6 files already formatted". mypy over `src`: no errors (tests are outside the mypy scope).
+- Mutants, 6 of 6 killed: M1 FLUX allowlist gains `sglang_diffusion`; M2 route refusal skipped at build; M3 Gemini ratio `*` to `+`; M4 FLUX skips the reserved check; M5 reserved-list dedupe removed (the first M5 variant, dropping the named tokens, survived because the named tokens are a subset of the added tokens in the approved files, equivalent); M6 config containment block removed (the F3 mutant).
+
+### Not run
+
+GPU or live generation; Windows and Ubuntu CI; the full suite (PM); Gemini live token measurement (the ratio stays an assumption); a Linux run of the symlink branch of the link test.
+
+### Residuals
+
+The budget does not bind `client.identity.runtime_revision`. The Gemini gate excludes reference-image tokens. vLLM-Omni Qwen, SGLang FLUX and FLUX 9B routes stay refused. Reviewer notes N1 and N3 are not acted on. N080 and its index are updated; README, `implementation-notes.md` and lessons are left to acceptance.
+
+### Handoff labels
+
+- **Current status:** attempt 2 implemented, tests green, 6 of 6 mutants killed, unstaged.
+- **What was already done:** F1, F2, F3 and the control-text refusal, with tests, N080 and this section.
+- **What the next agent must do:** re-review the delta only (the four classes above); at acceptance update README, `implementation-notes.md`, lessons.
+- **What must not be repeated:** the N080 research; the killed mutants.

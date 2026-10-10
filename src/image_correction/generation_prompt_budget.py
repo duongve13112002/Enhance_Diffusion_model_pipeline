@@ -11,7 +11,9 @@ not, so artifacts and rules stay per route):
 
 * ``flux2_klein_4b_chat``: the Qwen3 chat-templated prompt (the template alone is 12 tokens)
   must fit ``request.max_prompt_tokens`` (at most 512). Diffusers truncates silently above
-  512, so an over-limit prompt is refused instead.
+  512, so an over-limit prompt is refused instead. Prompt text holding a control string of
+  the tokenizer (``<|im_end|>``, ``<|im_start|>``, every added token) is refused, as on the
+  Qwen route: prompt text must not alter the template.
 * ``qwen_image21_raw``: the bare prompt must fit ``request.max_prompt_tokens`` (the listener
   limit), and the raw template minus the dropped system block must stay below the 8192
   RoPE positions. Reserved chat-template control text is refused, as the listener does.
@@ -40,6 +42,7 @@ from .generation_registry import (
     PROMPT_BUDGET_UNSUPPORTED,
     GeneratorSettings,
     approved_prompt_budget,
+    prompt_budget_route_refusal,
 )
 from .paths import ProjectPaths
 from .qwen_prompt_tokens import (
@@ -51,6 +54,8 @@ from .qwen_prompt_tokens import (
     system_drop_tokens,
 )
 
+# Protocol-bound code of a prompt that holds chat-template control text (same on both routes).
+PROMPT_RESERVED_TOKEN_CODE: Final = QWEN21_PROMPT_RESERVED_TOKEN
 # Protocol-bound refusal code of a prompt that no tokenizer can encode (a lone surrogate).
 PROMPT_NOT_ENCODABLE_CODE: Final = "prompt_not_encodable"
 # Pinned QwenImage21Rope positive frame table (N052): positions at or above it do not exist.
@@ -114,6 +119,13 @@ class GeneratorTokenizerBudget:
         self._lock = threading.Lock()
         self._drop = 0
         self._reserved: tuple[str, ...] = ()
+        if flux is not None:
+            try:
+                self._reserved = flux.reserved_tokens()
+            except FluxPromptTokenizerError as error:
+                raise PromptBudgetError(
+                    PROMPT_TOKENIZER_SETUP_CODE, "the FLUX tokenizer control tokens are unreadable"
+                ) from error
         if qwen is not None:
             try:
                 self._drop = system_drop_tokens(qwen)
@@ -166,6 +178,12 @@ class GeneratorTokenizerBudget:
             raise PromptBudgetError(
                 PROMPT_NOT_ENCODABLE_CODE, "the prompt is not valid Unicode text"
             ) from error
+        # Control text would alter the chat template (FLUX) or the raw template (Qwen).
+        if any(token in prompt for token in self._reserved):
+            raise PromptBudgetError(
+                PROMPT_RESERVED_TOKEN_CODE,
+                "the prompt contains a reserved chat-template control token",
+            )
         if self._flux is not None:
             try:
                 return self._flux.count(prompt), None
@@ -174,11 +192,6 @@ class GeneratorTokenizerBudget:
                     PROMPT_TOKENIZER_SETUP_CODE, "the FLUX prompt tokens could not be counted"
                 ) from error
         assert self._qwen is not None
-        if any(token in prompt for token in self._reserved):
-            raise PromptBudgetError(
-                QWEN21_PROMPT_RESERVED_TOKEN,
-                "the prompt contains a reserved chat-template control token",
-            )
         # The listener counts a blank prompt as one space (the template needs user text).
         text = prompt if prompt else " "
         try:
@@ -207,20 +220,18 @@ def build_generator_budget(
 ) -> GeneratorTokenizerBudget:
     """Verify the generator's pinned tokenizer files and build its budget.
 
-    Refuses (never estimates) a generator without ``prompt_budget``, a route whose prompt
-    template is untraced and a tokenizer directory that is absent or differs from the
-    approved manifest.
+    Refuses (never estimates) a generator without ``prompt_budget``, a ``(rule, runtime)``
+    route outside the traced allowlist and a tokenizer directory that is absent or differs
+    from the approved manifest.
     """
 
     client, binding = generator.client, generator.prompt_budget
     if client is None or binding is None:
         raise PromptBudgetError(PROMPT_TOKENIZER_SETUP_CODE, "the generator has no prompt_budget")
-    if (
-        binding.rule == PROMPT_BUDGET_RULE_QWEN_IMAGE21 and client.runtime == "vllm_omni"
-    ) or binding.rule not in {PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B, PROMPT_BUDGET_RULE_QWEN_IMAGE21}:
-        raise PromptBudgetError(
-            PROMPT_BUDGET_UNSUPPORTED, "this runtime's prompt template and truncation are untraced"
-        )
+    # Allowlist: only a traced (rule, runtime) pair gets a budget; every other route is refused.
+    refusal = prompt_budget_route_refusal(binding.rule, client.runtime)
+    if refusal is not None:
+        raise PromptBudgetError(PROMPT_BUDGET_UNSUPPORTED, refusal)
     manifest_sha256, revision = approved_prompt_budget(binding.rule)
     if binding.tokenizer_manifest_sha256 != manifest_sha256:
         raise PromptBudgetError(
@@ -266,6 +277,7 @@ def build_generator_budget(
 
 __all__ = [
     "PROMPT_NOT_ENCODABLE_CODE",
+    "PROMPT_RESERVED_TOKEN_CODE",
     "GeneratorTokenizerBudget",
     "PromptBudgetError",
     "build_generator_budget",

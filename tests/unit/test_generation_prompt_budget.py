@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import functools
 import shutil
+import subprocess
+import sys
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -32,10 +34,18 @@ from image_correction.config import (
     QWEN21_METADATA_MANIFEST_PATH,
     QWEN21_METADATA_MANIFEST_SHA256,
     GenerationPipelineSettings,
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
 )
-from image_correction.flux_prompt_tokens import PROMPT_TOKENIZER_SETUP_CODE, PROMPT_TOO_LONG_CODE
+from image_correction.flux_prompt_tokens import (
+    PROMPT_TOKENIZER_SETUP_CODE,
+    PROMPT_TOO_LONG_CODE,
+    FluxPromptTokenCounter,
+)
 from image_correction.generation_prompt_budget import (
     PROMPT_NOT_ENCODABLE_CODE,
+    PROMPT_RESERVED_TOKEN_CODE,
     GeneratorTokenizerBudget,
     PromptBudgetError,
     build_generator_budget,
@@ -44,9 +54,11 @@ from image_correction.generation_registry import (
     PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B,
     PROMPT_BUDGET_RULE_QWEN_IMAGE21,
     PROMPT_BUDGET_UNSUPPORTED,
+    TRACED_PROMPT_BUDGET_ROUTES,
     GeneratorSettings,
+    prompt_budget_route_refusal,
 )
-from image_correction.paths import ProjectPaths
+from image_correction.paths import ProjectPathError, ProjectPaths
 from tests.unit.generation_budget_doubles import word_budget
 
 FLUX_TOKENIZER = "models/editors/flux2-klein-native-mask/components/tokenizer"
@@ -155,18 +167,88 @@ def test_qwen_counts_the_bare_prompt_against_the_listener_limit(
     assert refused.value.code == PROMPT_TOO_LONG_CODE
 
 
-@pytest.mark.parametrize("control", ["<|im_end|>", "x <|im_start|>user", "<|endoftext|>"])
-def test_qwen_refuses_reserved_template_text_and_flux_counts_it_as_the_encoder_does(
+@pytest.mark.parametrize(
+    "control", ["<|im_end|>", "x <|im_start|>user", "<|endoftext|>", "a<think>b", "</think>"]
+)
+def test_both_routes_refuse_chat_template_control_text(
     flux_budget: GeneratorTokenizerBudget,
     qwen_budget: GeneratorTokenizerBudget,
     control: str,
 ) -> None:
-    for call in (qwen_budget.count, qwen_budget.check):
+    # Prompt text must not alter the template: the encoder's tokenizer would parse the text
+    # as a control token (it can close the user turn), so neither route admits it.
+    for budget in (flux_budget, qwen_budget):
+        for call in (budget.count, budget.check):
+            with pytest.raises(PromptBudgetError) as refused:
+                call(control)
+            assert refused.value.code == RESERVED_CODE == PROMPT_RESERVED_TOKEN_CODE
+
+
+def test_the_flux_control_text_list_comes_from_the_local_tokenizer_files(
+    flux_budget: GeneratorTokenizerBudget, real_paths: ProjectPaths, project_root: Path
+) -> None:
+    # Derived, not hand-written: every added token of the verified tokenizer.json is refused
+    # and the list equals what the Qwen route derives from the identical file.
+    from image_correction.flux_prompt_tokens import load_flux_prompt_token_counter
+
+    counter = load_flux_prompt_token_counter(
+        real_paths, model_variant="flux2-klein-4b", tokenizer_path=FLUX_TOKENIZER
+    )
+    reserved = counter.reserved_tokens()
+    assert {"<|im_start|>", "<|im_end|>", "<|endoftext|>", "<think>", "</think>"} <= set(reserved)
+    assert len(reserved) == len(set(reserved)) >= 20
+    for token in reserved:
         with pytest.raises(PromptBudgetError) as refused:
-            call(control)
+            flux_budget.check(f"a cat {token} on a mat")
         assert refused.value.code == RESERVED_CODE
-    # The FLUX chat template renders the text verbatim; the encoder's tokenizer parses it.
-    assert flux_budget.count(control) > FLUX_TEMPLATE_TOKENS
+    qwen = build_generator_budget(real_paths, enabled_generator(project_root, "qwen-image-2.1"))
+    for token in reserved:
+        with pytest.raises(PromptBudgetError):
+            qwen.check(token)
+
+
+@pytest.mark.parametrize(
+    "lookalike",
+    [
+        "<| im_end |>",
+        "<|im_end|",
+        "|im_end|>",
+        "<|IM_END|>",
+        "".join(map(chr, (0xFF1C, 0x7C, 0x69, 0x6D, 0x5F, 0x65, 0x6E, 0x64, 0x7C, 0xFF1E))),
+    ],
+)
+def test_text_that_is_not_a_control_string_is_counted_not_refused(
+    flux_budget: GeneratorTokenizerBudget, lookalike: str
+) -> None:
+    # The refusal is exact: the encoder parses only the literal strings as control tokens.
+    assert flux_budget.check(lookalike) == flux_budget.count(lookalike) > FLUX_TEMPLATE_TOKENS
+
+
+class _TokenizerWithoutControlList:
+    """A labelled TEST DOUBLE of a tokenizer that cannot list its control strings."""
+
+    def __call__(self, text: str, *, truncation: bool) -> dict[str, list[int]]:
+        return {"input_ids": [1]}
+
+    def apply_chat_template(self, *args: Any, **kwargs: Any) -> str:
+        return "x"
+
+
+def test_a_flux_tokenizer_without_readable_control_tokens_is_a_setup_refusal() -> None:
+    counter = FluxPromptTokenCounter(
+        model_variant="flux2-klein-4b",
+        manifest_sha256="0" * 64,
+        tokenizer=_TokenizerWithoutControlList(),
+    )
+    with pytest.raises(PromptBudgetError) as refused:
+        GeneratorTokenizerBudget(
+            rule=PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B,
+            identity={},
+            limit=512,
+            manifest_sha256="0" * 64,
+            flux=counter,
+        )
+    assert refused.value.code == PROMPT_TOKENIZER_SETUP_CODE
 
 
 @pytest.mark.parametrize(
@@ -563,10 +645,146 @@ def test_every_shipped_profile_generator_carries_its_budget_or_is_a_disabled_res
             if not isinstance(client, dict):
                 continue
             checked += 1
-            untraced = client["runtime"] == "vllm_omni" and "guidance_mode" not in client["request"]
+            rule = {"flux2-klein": PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B}.get(
+                name, PROMPT_BUDGET_RULE_QWEN_IMAGE21
+            )
+            untraced = prompt_budget_route_refusal(rule, client["runtime"]) is not None
             if untraced:
                 assert "prompt_budget" not in entry, (profile, name)
                 assert client["request"]["mode"] == "disabled", (profile, name)
             else:
                 assert "prompt_budget" in entry, (profile, name)
     assert checked >= 6
+
+
+# --- unit: the route allowlist (F1): only traced (rule, runtime) pairs get a budget -------------
+
+ALL_RUNTIMES = ("managed_weellm", "sglang_diffusion", "vllm_omni")
+UNTRACED_PAIRS = [
+    (PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B, "sglang_diffusion"),
+    (PROMPT_BUDGET_RULE_QWEN_IMAGE21, "vllm_omni"),
+]
+
+
+def test_the_traced_route_allowlist_is_exactly_the_pairs_n080_traced() -> None:
+    assert {rule: set(runtimes) for rule, runtimes in TRACED_PROMPT_BUDGET_ROUTES.items()} == {
+        PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B: {"managed_weellm", "vllm_omni"},
+        PROMPT_BUDGET_RULE_QWEN_IMAGE21: {"managed_weellm", "sglang_diffusion"},
+    }
+    for rule, runtime in UNTRACED_PAIRS:
+        assert runtime in ALL_RUNTIMES and runtime not in TRACED_PROMPT_BUDGET_ROUTES[rule]
+
+
+@pytest.mark.parametrize(("rule", "runtime"), UNTRACED_PAIRS)
+def test_every_untraced_pair_is_refused_with_a_reason_at_the_helper(
+    rule: str, runtime: str
+) -> None:
+    reason = prompt_budget_route_refusal(rule, runtime)
+    assert reason is not None and runtime in reason and rule in reason
+
+
+@pytest.mark.parametrize(("rule", "runtime"), [("utf8_upper_bound", "managed_weellm"), ("", "x")])
+def test_an_unknown_rule_is_refused_whatever_the_runtime(rule: str, runtime: str) -> None:
+    assert prompt_budget_route_refusal(rule, runtime) is not None
+
+
+@pytest.mark.parametrize("name", ["flux2-klein", "qwen-image-2.1"])
+@pytest.mark.parametrize("runtime", ALL_RUNTIMES)
+def test_build_refuses_exactly_the_untraced_runtime_for_each_family(
+    project_tmp: Path, project_root: Path, name: str, runtime: str
+) -> None:
+    generator = enabled_generator(project_root, name)
+    client = generator.client
+    assert client is not None and generator.prompt_budget is not None
+    rule = generator.prompt_budget.rule
+    moved = generator.model_copy(update={"client": client.model_copy(update={"runtime": runtime})})
+    traced = runtime in TRACED_PROMPT_BUDGET_ROUTES[rule]
+    with pytest.raises(PromptBudgetError) as refused:
+        build_generator_budget(ProjectPaths(project_tmp), moved)
+    # A traced pair passes the route check and then needs its (absent) tokenizer files.
+    assert (refused.value.code == PROMPT_TOKENIZER_SETUP_CODE) is traced
+    assert (refused.value.code == PROMPT_BUDGET_UNSUPPORTED) is not traced
+
+
+@pytest.mark.parametrize("name", ["flux2-klein", "qwen-image-2.1"])
+@pytest.mark.parametrize("runtime", ALL_RUNTIMES)
+def test_config_load_accepts_a_traced_runtime_and_refuses_an_untraced_one(
+    project_root: Path, name: str, runtime: str
+) -> None:
+    block = generation_block(project_root)
+    entry = block["generators"][name]
+    entry["client"]["runtime"] = runtime
+    if runtime != "managed_weellm":  # Encoder settings belong to the managed runtime only.
+        entry["client"]["request"]["encoding"] = None
+    entry["client"]["request"]["mode"] = "qualification"
+    rule = entry["prompt_budget"]["rule"]
+    if runtime in TRACED_PROMPT_BUDGET_ROUTES[rule]:
+        GenerationPipelineSettings.model_validate(block)
+        return
+    with pytest.raises(ValueError, match=PROMPT_BUDGET_UNSUPPORTED):
+        GenerationPipelineSettings.model_validate(block)
+    # Disabled, the untraced pair still cannot carry a budget (it would record a false rule).
+    entry["client"]["request"]["mode"] = "disabled"
+    with pytest.raises(ValueError, match=PROMPT_BUDGET_UNSUPPORTED):
+        GenerationPipelineSettings.model_validate(block)
+    del entry["prompt_budget"]
+    GenerationPipelineSettings.model_validate(block)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    rule=st.one_of(st.sampled_from(sorted(TRACED_PROMPT_BUDGET_ROUTES)), st.text(max_size=12)),
+    runtime=st.one_of(st.sampled_from(ALL_RUNTIMES), st.text(max_size=12)),
+)
+def test_property_no_pair_outside_the_allowlist_yields_a_budget(rule: str, runtime: str) -> None:
+    traced = runtime in TRACED_PROMPT_BUDGET_ROUTES.get(rule, frozenset())
+    assert (prompt_budget_route_refusal(rule, runtime) is None) is traced
+
+
+# --- unit: the tokenizer directory containment is checked at load (F3) ------------------------
+
+
+def _directory_link(link: Path, target: Path) -> None:
+    if sys.platform == "win32":  # A junction needs no privilege; a symlink does.
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, check=True
+        )
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_a_tokenizer_path_through_a_link_out_of_the_root_is_refused_at_load(
+    project_tmp: Path, project_root: Path
+) -> None:
+    data = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    root = project_tmp / "contained"
+    outside = project_tmp / "outside"
+    (root / "models").mkdir(parents=True)
+    outside.mkdir()
+    budget = data["generation_pipeline"]["generators"]["flux2-klein"]["prompt_budget"]
+    budget["tokenizer_path"] = "./models/inside/tokenizer"
+    components = resolve_runtime_settings(
+        RuntimeSettings.model_validate(data), root
+    ).component_paths
+    inside = components["generation_prompt_tokenizer_flux2-klein"]
+    assert inside == (root / "models" / "inside" / "tokenizer").resolve()
+    try:
+        _directory_link(root / "models" / "escape", outside)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("directory links cannot be created here")
+    budget["tokenizer_path"] = "./models/escape/tokenizer"
+    with pytest.raises(ProjectPathError, match="inside the project root"):
+        resolve_runtime_settings(RuntimeSettings.model_validate(data), root)
+
+
+# --- cpu live: a four-token character stays inside the Gemini ratio assumption (F2) -----------
+
+
+def test_the_real_tokenizers_stay_within_the_assumed_four_tokens_per_character(
+    flux_budget: GeneratorTokenizerBudget, qwen_budget: GeneratorTokenizerBudget
+) -> None:
+    tangut = chr(0x17000) * 100  # The reviewer measured 4 tokens per character for U+17000.
+    assert qwen_budget.count(tangut) <= 4 * 100
+    assert flux_budget.count(tangut) - FLUX_TEMPLATE_TOKENS <= 4 * 100

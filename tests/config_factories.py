@@ -433,6 +433,7 @@ def gemini_generator_payload(**changes: object) -> dict[str, object]:
         "max_reference_image_bytes": 16_777_216,
         "max_total_reference_bytes": 67_108_864,
         "max_input_tokens": 65_536,
+        "max_tokens_per_character": 4,
         "max_prompt_characters": 8_192,
     }
     return {**block, **changes}
