@@ -7,9 +7,10 @@ import functools
 import json
 import logging
 import math
+import re
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
@@ -29,7 +30,7 @@ from image_correction.candidate_coordinator import (
 )
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
-from image_correction.correction_gate import CorrectionGateInvocation
+from image_correction.correction_gate import CorrectionGateInvocation, PriorGenerationMaterial
 from image_correction.correction_jobs import (
     AutoReferencePurgeError,
     AutoReferencePurgeNotCommittedError,
@@ -55,6 +56,12 @@ from image_correction.resources import run_non_abandonable_thread, wait_non_aban
 from image_correction.support_preview import SupportPreviewError
 
 _LOGGER = logging.getLogger(__name__)
+
+# Protocol-bound: the reserved job-id namespace of in-process generate-then-correct jobs
+# (``<generation job id>-correction``). The HTTP submit refuses it; a job in it is planned
+# only from the prior ledger and frozen bundle held in memory, so after a restart it fails
+# closed instead of planning or retrieving again.
+IN_PROCESS_JOB_ID = re.compile(r"^gen-[0-9a-f]{24}-correction$")
 
 
 class CorrectionJobsApiModel(BaseModel):
@@ -287,6 +294,7 @@ class DurableCorrectionDispatcher:
             tuple[Callable[[], Coroutine[Any, Any, object]], CorrectionJobState],
         ] = {}
         self._interrupts: dict[str, asyncio.Task[None]] = {}
+        self._priors: dict[str, PriorGenerationMaterial] = {}
         self._closing = False
         self._close_task: asyncio.Task[None] | None = None
 
@@ -295,6 +303,43 @@ class DurableCorrectionDispatcher:
         envelope: CorrectionJobSubmissionEnvelope,
         source: bytes,
         actor_id: str,
+    ) -> CorrectionSubmission:
+        if IN_PROCESS_JOB_ID.fullmatch(envelope.request.request_id) is not None:
+            raise ValueError("correction job id is reserved for in-process submissions")
+        return await self._submit(envelope, source, actor_id, None)
+
+    async def submit_in_process(
+        self,
+        envelope: CorrectionJobSubmissionEnvelope,
+        source: bytes,
+        actor_id: str,
+        *,
+        prior: PriorGenerationMaterial,
+    ) -> CorrectionSubmission:
+        """Submit a generate-then-correct job (GEN-CORRECT): the generation job's trusted
+        ledger and frozen bundle replace the planner call and the retrieval.
+
+        Only a job in the reserved id namespace is admitted, and never together with a curator
+        bundle or explicit references (those keep the standalone path).
+        """
+
+        if not isinstance(prior, PriorGenerationMaterial):
+            raise TypeError("prior generation material is invalid")
+        request = envelope.request
+        if (
+            IN_PROCESS_JOB_ID.fullmatch(request.request_id) is None
+            or envelope.reference_bundle is not None
+            or request.explicit_reference_ids
+        ):
+            raise ValueError("in-process correction submission is not admissible")
+        return await self._submit(envelope, source, actor_id, prior)
+
+    async def _submit(
+        self,
+        envelope: CorrectionJobSubmissionEnvelope,
+        source: bytes,
+        actor_id: str,
+        prior: PriorGenerationMaterial | None,
     ) -> CorrectionSubmission:
         async with self._lock:
             if self._closing:
@@ -328,6 +373,8 @@ class DurableCorrectionDispatcher:
                 )
                 raise
             if submission.job.state is CorrectionJobState.QUEUED:
+                if prior is not None:
+                    self._priors[submission.job.job_id] = prior
                 await self._start_planning_locked(submission, source)
             return submission
 
@@ -555,12 +602,19 @@ class DurableCorrectionDispatcher:
     ) -> None:
         if submission.job.job_id in self._tasks:
             return
+        prior = self._priors.get(submission.job.job_id)
+        if prior is None and IN_PROCESS_JOB_ID.fullmatch(submission.job.job_id) is not None:
+            # Fail closed: this job was admitted with a prior ledger and bundle that a
+            # restart lost; planning or retrieving again would break the binding.
+            raise CorrectionRuntimeError("in-process prior generation material is unavailable")
         try:
             invocation = await run_non_abandonable_thread(
                 self._planning_factory,
                 submission,
                 source,
             )
+            if prior is not None:
+                invocation = replace(invocation, prior=prior)
         except Exception:
             await run_non_abandonable_thread(
                 self._runtime.record_background_failure,
@@ -584,7 +638,12 @@ class DurableCorrectionDispatcher:
         job in a terminal state before any candidate, so nothing here can double-dispatch.
         """
 
-        job, _ = await self._runtime.execute_planning(submission, invocation)
+        try:
+            job, _ = await self._runtime.execute_planning(submission, invocation)
+        finally:
+            # The prior material is needed only by planning (the ledger and bundle are
+            # persisted with the planning evidence); never keep it longer than that.
+            self._priors.pop(submission.job.job_id, None)
         if (
             job.state is CorrectionJobState.AWAITING_PLAN_REVIEW
             and job.candidate_review_mode == "automatic"
@@ -782,6 +841,10 @@ def create_correction_jobs_app(
         redoc_url=None,
         openapi_url=None,
     )
+    # GEN-CORRECT: the in-process generate-then-correct adapter (generation_entry) submits
+    # through the same dispatcher and reads the same store; nothing else uses these handles.
+    app.state.correction_dispatcher = dispatcher
+    app.state.correction_runtime = runtime
 
     app.add_middleware(
         CORSMiddleware,

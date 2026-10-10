@@ -37,8 +37,17 @@ Fail-closed invariant (an allowlist, not a denylist):
   checks ran: an unexpected error leaves a wait selectable (a retryable refusal) or ends the
   job ``failed``, and never leaves it neither selectable nor terminal.
 
-Not in this module: correction of a failed candidate (GEN-CORRECT, wave 5). There is no
-``correcting`` state and no stub that pretends to correct.
+Generate-then-correct (GEN-CORRECT, R-008, R-165): after selection, and only when
+``generation_pipeline.correction`` asks for it, one injected :class:`GenerationCorrector` call
+corrects the selected candidate's exact bytes with the job's own ledger and frozen bundle (no
+second plan, no second retrieval). ``_terminal_for_verdict`` stays the only writer of
+``completed`` and is called once more with the correction claim: a correction that is a full
+automatic pass bound to this job (same candidate bytes, ledger and bundle, no cap) completes the
+job with the corrected image as the named deliverable; every other correction outcome leaves
+the generation verdict's own terminal. The generation candidate and its verdict stay in the
+record beside the correction, and a correction failure, timeout or cancellation never drops
+them. The stage is durable in the job row (``correcting``); an interrupted one ends ``failed``
+(``correction_interrupted``, the interrupt policy); resume is GEN-RESUME.
 """
 
 from __future__ import annotations
@@ -311,6 +320,59 @@ class GeneratedChunk:
     identity: Mapping[str, str]
 
 
+@dataclass(frozen=True, slots=True)
+class CorrectionHandoff:
+    """Everything the correction stage may read (GEN-CORRECT): the selected candidate's exact
+    bytes and digest, the ORIGINAL prompt, the job's trusted ledger, and the frozen bundle with
+    its service reply and member blobs (None while the job froze none). Nothing in it is
+    planned or retrieved again; the corrector binds all of it into one correction job."""
+
+    job_id: str
+    actor_id: str
+    original_prompt: str
+    candidate_index: int
+    candidate_sha256: str
+    candidate_bytes: bytes
+    media_type: str
+    width: int
+    height: int
+    ledger: RequirementLedger
+    bundle: GenerationReferenceBundle | None
+    service_bundle_bytes: bytes | None
+    reference_blobs: Mapping[str, bytes]
+    allow_cloud: bool
+    generator_identity: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionOutcome:
+    """What a corrector reports about its correction job. The echoed digests are checked
+    against the handoff before anything is recorded as bound (a mismatch is never trusted)."""
+
+    correction_job_id: str
+    state: str
+    reason_code: str | None
+    source_sha256: str
+    ledger_sha256: str
+    bundle_id: str | None
+    bundle_sha256: str | None
+    result_sha256: str | None
+    cap_reasons: tuple[str, ...]
+    passed: bool
+
+
+class GenerationCorrector(Protocol):
+    """The correction side as the orchestrator sees it (wired in ``generation_entry``)."""
+
+    async def correct(self, handoff: CorrectionHandoff) -> CorrectionOutcome:
+        """Submit and await one correction job; on cancellation cancel that job, then raise."""
+        ...
+
+    async def release(self, job_id: str) -> None:
+        """Release everything the correction of this generation job holds; always called."""
+        ...
+
+
 class GenerationStages(Protocol):
     """The model-facing steps of a job. Production wiring: ``generation_pipeline_runtime``."""
 
@@ -429,6 +491,27 @@ class _Facts:
     ledger_sha256: str
     original_prompt_sha256: str
     references_sha256: str
+    # GEN-CORRECT: the bundle the generation job froze and the claim of a verified correction
+    # pass; both stay empty while correction is off or did not pass.
+    bundle_id: str | None = None
+    bundle_sha256: str | None = None
+    correction: _CorrectionClaim | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _CorrectionClaim:
+    """A correction job's claim to be a full automatic pass; built only by
+    :meth:`GenerationPipelineService._correction_claim` from an outcome whose echoed digests
+    matched the handoff, and re-checked field by field by :func:`_terminal_for_verdict`."""
+
+    correction_job_id: str
+    source_sha256: str
+    ledger_sha256: str
+    bundle_id: str | None
+    bundle_sha256: str | None
+    result_sha256: str
+    cap_reasons: tuple[str, ...]
+    passed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -436,14 +519,17 @@ class _Decision:
     state: GenerationJobState
     reason: str
     passed: bool = False
+    # ``generation`` or ``correction`` when passed: the image the job delivers.
+    deliverable: str | None = None
+    # The generation verdict's own pass (kept truthful beside a corrected pass).
+    generation_passed: bool = False
 
 
-def _terminal_for_verdict(facts: _Facts) -> _Decision:
-    """The ONLY place that can name ``completed`` (pre-mortem invariant, single writer).
+def _verdict_gate(facts: _Facts) -> _Decision | None:
+    """The generation verdict's non-pass decision, or ``None`` when it is a full pass.
 
     Order: a recorded stage failure and every binding mismatch end ``failed`` before the
-    verdict's own tier is read; a verdict tier maps to its non-pass state; only a pass that
-    survives every proof is ``completed``.
+    verdict's own tier is read; a verdict tier maps to its non-pass state.
     """
 
     verdict = facts.verdict
@@ -472,7 +558,59 @@ def _terminal_for_verdict(facts: _Facts) -> _Decision:
     if facts.job_caps:
         # A pass that carries a cap is inconsistent evidence, never a pass.
         return _Decision(GenerationJobState.FAILED, "verdict_cap_mismatch")
-    return _Decision(GenerationJobState.COMPLETED, "all_automated_checks_passed", passed=True)
+    return None
+
+
+def _correction_pass_is_bound(facts: _Facts) -> bool:
+    """True only for a correction that is a full automatic pass of THIS job's candidate:
+    the same selected bytes, the original trusted ledger and the frozen bundle, a delivered
+    image digest, and no cap or unverifiable reason (an allowlist: every field must match)."""
+
+    claim = facts.correction
+    return (
+        claim is not None
+        and claim.passed
+        and facts.stored_sha256 is not None
+        and claim.source_sha256 == facts.stored_sha256
+        and claim.ledger_sha256 == facts.ledger_sha256
+        and claim.bundle_id == facts.bundle_id
+        and claim.bundle_sha256 == facts.bundle_sha256
+        and re.fullmatch(r"[0-9a-f]{64}", claim.result_sha256) is not None
+        and not claim.cap_reasons
+    )
+
+
+def _terminal_for_verdict(facts: _Facts) -> _Decision:
+    """The ONLY place that can name ``completed`` (pre-mortem invariant, single writer).
+
+    ``completed`` needs a full pass of at least one of the two verdicts: the generation
+    verdict through every proof of :func:`_verdict_gate`, or a correction claim that is bound
+    to the same candidate, ledger and bundle (:func:`_correction_pass_is_bound`). A job that
+    failed its own checks (``failed``) is never rescued by a correction. The deliverable is
+    the corrected image when the correction passed, else the generation candidate.
+    """
+
+    gate = _verdict_gate(facts)
+    generation_passed = gate is None
+    if (gate is None or gate.state is not GenerationJobState.FAILED) and _correction_pass_is_bound(
+        facts
+    ):
+        return _Decision(
+            GenerationJobState.COMPLETED,
+            "all_automated_checks_passed" if generation_passed else "corrected_checks_passed",
+            passed=True,
+            deliverable="correction",
+            generation_passed=generation_passed,
+        )
+    if gate is not None:
+        return gate
+    return _Decision(
+        GenerationJobState.COMPLETED,
+        "all_automated_checks_passed",
+        passed=True,
+        deliverable="generation",
+        generation_passed=True,
+    )
 
 
 def _incident_terminal(
@@ -672,6 +810,7 @@ class _Run:
     timeline: list[dict[str, Any]] = field(default_factory=list)
     shutdown: bool = False
     deadline_hit: bool = False
+    correction_task: asyncio.Task[CorrectionOutcome] | None = None
 
     def context(self) -> StageContext:
         return StageContext(
@@ -695,6 +834,10 @@ class _Pending:
     licence: list[dict[str, Any]]
     started: float
     timer: asyncio.Task[None] | None = None
+    # GEN-CORRECT: what the optional correction stage binds (memory only, like the verdicts).
+    ledger: RequirementLedger | None = None
+    bundle: GenerationReferenceBundle | None = None
+    images: Mapping[str, bytes] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -737,7 +880,13 @@ class GenerationPipelineService:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        corrector: GenerationCorrector | None = None,
     ) -> None:
+        correction = settings.correction
+        if correction is not None and correction.mode == "after_generation" and corrector is None:
+            # Fail closed: a profile that asks for correction never silently runs without it.
+            raise StageFailureError("correction_not_wired")
+        self._corrector = corrector
         self._settings = settings
         self._store = store
         self._stages = stages
@@ -978,6 +1127,16 @@ class GenerationPipelineService:
             if pending.timer is not None:
                 pending.timer.cancel()
             await self._finalize_incident(pending.run, failure=None, cancelled=True)
+        elif run is not None and run.correction_task is not None:
+            # During the correction stage a cancel stops the correction only: the generation
+            # result is already decided and is delivered beside the cancelled correction.
+            run.cancel.set()
+            correction_task = run.correction_task
+            correction_task.cancel()
+            await asyncio.wait({correction_task})
+            owner = self._tasks.get(job_id)
+            if owner is not None:
+                await asyncio.wait({owner})
         elif run is not None:
             run.cancel.set()
             task = self._tasks.get(job_id)
@@ -1351,6 +1510,9 @@ class GenerationPipelineService:
             references_sha256=references_sha256(items),
             licence=licence,
             started=self._monotonic(),
+            ledger=plan.ledger,
+            bundle=bundle,
+            images=images,
         )
         run.record["references_sha256"] = pending.references_sha256
         selection = resolve_selection(
@@ -1647,8 +1809,16 @@ class GenerationPipelineService:
             ledger_sha256=pending.ledger_sha256,
             original_prompt_sha256=pending.original_prompt_sha256,
             references_sha256=pending.references_sha256,
+            bundle_id=None if pending.bundle is None else pending.bundle.service_bundle_id,
+            bundle_sha256=None if pending.bundle is None else pending.bundle.service_bundle_sha256,
         )
-        decision = _terminal_for_verdict(facts)
+        # The generation verdict alone first (it decides whether a correction runs), then the
+        # same single writer once more with the correction claim: one terminal write follows.
+        generation = _terminal_for_verdict(facts)
+        correction, claim = await self._correct(pending, selection, generation, stored)
+        decision = (
+            generation if claim is None else _terminal_for_verdict(replace(facts, correction=claim))
+        )
         state, reason = decision.state, decision.reason
         passed, unverifiable = verdict_measurement_flags(verdict)
         update: dict[str, Any] = {
@@ -1682,7 +1852,293 @@ class GenerationPipelineService:
                 "references_sha256": pending.references_sha256,
                 "selection_status": selection.selection_status,
             }
+            if claim is not None and decision.deliverable == "correction":
+                update["pass_proof"].update(
+                    {
+                        "deliverable": "correction",
+                        "correction_job_id": claim.correction_job_id,
+                        "correction_source_sha256": claim.source_sha256,
+                        "correction_result_sha256": claim.result_sha256,
+                        "bundle_id": claim.bundle_id,
+                        "bundle_sha256": claim.bundle_sha256,
+                    }
+                )
+        if correction is not None:
+            update["correction"] = correction
+            # The generation verdict stays truthful beside a corrected pass.
+            update["result"]["generation_passed"] = generation.passed
+            if decision.passed:
+                update["deliverable"] = self._deliverable(decision, stored, claim)
         await self._finalize(run.job_id, state, reason, update)
+
+    @staticmethod
+    def _deliverable(
+        decision: _Decision, stored: _Stored | None, claim: _CorrectionClaim | None
+    ) -> dict[str, Any]:
+        """The image a completed job delivers, named with its digest: the corrected image
+        when the correction is the pass, otherwise the selected generation candidate."""
+
+        index = None if stored is None else stored.index
+        if decision.deliverable == "correction" and claim is not None:
+            return {
+                "kind": "correction",
+                "candidate_index": index,
+                "source_sha256": claim.source_sha256,
+                "sha256": claim.result_sha256,
+                "correction_job_id": claim.correction_job_id,
+            }
+        return {
+            "kind": "generation",
+            "candidate_index": index,
+            "sha256": None if stored is None else stored.sha256,
+        }
+
+    # --- generate-then-correct (GEN-CORRECT) -------------------------------------------
+
+    async def _correct(
+        self,
+        pending: _Pending,
+        selection: GenerationSelection,
+        decision: _Decision,
+        stored: _Stored | None,
+    ) -> tuple[dict[str, Any] | None, _CorrectionClaim | None]:
+        """Run the optional correction of the selected candidate; the record it returns sits
+        beside the unchanged generation result. Never raises. The claim is not None only for a
+        verified full pass; :func:`_terminal_for_verdict` re-checks it before it can matter.
+
+        A ``None`` record means the profile has no correction (the record then looks as before).
+        """
+
+        config = self._settings.correction
+        if config is None or config.mode != "after_generation":
+            return None, None
+        policy = {"mode": config.mode, "correct_when": config.correct_when}
+        run = pending.run
+        verdict = selection.verdict
+        if decision.state is GenerationJobState.FAILED:
+            reason = "generation_not_deliverable"
+            return {"status": "skipped", "reason": reason, "policy": policy}, None
+        if config.correct_when == "not_passed" and decision.passed:
+            return {"status": "skipped", "reason": "candidate_passed", "policy": policy}, None
+        corrector = self._corrector
+        ledger = pending.ledger
+        if (
+            corrector is None
+            or ledger is None
+            or stored is None
+            or hashlib.sha256(stored.data).hexdigest() != stored.sha256
+            or stored.sha256 != verdict.candidate_sha256
+            or ledger.sha256 != pending.ledger_sha256
+            or ledger.original_prompt_sha256 != _sha256_text(run.submission.prompt)
+        ):
+            # The bytes or the ledger are not the ones the verdict names: nothing is handed over.
+            reason = "handoff_binding_mismatch"
+            return {"status": "refused", "reason": reason, "policy": policy}, None
+        bundle = pending.bundle
+        try:
+            service_bytes: bytes | None = None
+            if bundle is not None and bundle.service_bundle_sha256 is not None:
+                service_bytes, _ = await self._db(
+                    self._store.read_artifact, run.job_id, "service_bundle", 0
+                )
+            job = await self._db(self._store.get_job, run.job_id)
+            if job is None:
+                raise StageFailureError("job_missing")
+            header = read_encoded_image_header(
+                stored.data,
+                max_image_pixels=self._stages.limits(
+                    run.submission.generator_id
+                ).candidate_max_pixels,
+            )
+        except (GenerationJobStoreError, StageFailureError, ValueError):
+            reason = "handoff_material_unavailable"
+            return {"status": "refused", "reason": reason, "policy": policy}, None
+        handoff = CorrectionHandoff(
+            job_id=run.job_id,
+            actor_id=job.actor_id,
+            original_prompt=run.submission.prompt,
+            candidate_index=stored.index,
+            candidate_sha256=stored.sha256,
+            candidate_bytes=stored.data,
+            media_type=header.media_type,
+            width=header.width,
+            height=header.height,
+            ledger=ledger,
+            bundle=bundle,
+            service_bundle_bytes=service_bytes,
+            reference_blobs=pending.images,
+            allow_cloud=run.submission.allow_cloud,
+            generator_identity=dict(run.record.get("generator_identity") or {}),
+        )
+        record: dict[str, Any] = {
+            "policy": policy,
+            "source_sha256": stored.sha256,
+            "candidate_index": stored.index,
+            "ledger_sha256": ledger.sha256,
+            "generation_bundle_sha256": None if bundle is None else bundle.sha256,
+            "bundle_id": None if bundle is None else bundle.service_bundle_id,
+            "bundle_sha256": None if bundle is None else bundle.service_bundle_sha256,
+        }
+        try:
+            await self._advance(
+                run,
+                GenerationJobState.CORRECTING,
+                {
+                    # The selected candidate stays available if the stage is interrupted.
+                    "result": {
+                        "selected_candidate": verdict.candidate_index,
+                        "selection_status": selection.selection_status,
+                        "status": verdict.status.value,
+                        "passed": False,
+                        "generation_passed": decision.passed,
+                        "reason_codes": list(verdict.reason_codes),
+                    },
+                    "correction": {**record, "status": "running"},
+                },
+            )
+        except StageFailureError as error:
+            return {**record, "status": "refused", "reason": error.code}, None
+        entry: dict[str, Any] = {
+            "stage": "correction",
+            "queued_at": self._monotonic(),
+            "started_at": self._monotonic(),
+        }
+        run.timeline.append(entry)
+        try:
+            outcome = await self._run_correction(run, corrector, handoff, config.timeout_seconds)
+        finally:
+            entry["finished_at"] = self._monotonic()
+        part = self._correction_record(handoff, outcome)
+        return {**record, **part}, self._correction_claim(outcome, part)
+
+    @staticmethod
+    def _correction_claim(
+        outcome: CorrectionOutcome | tuple[str, str], part: Mapping[str, Any]
+    ) -> _CorrectionClaim | None:
+        """The pass claim of a bound, verified, uncapped correction; ``None`` otherwise."""
+
+        if isinstance(outcome, tuple) or part.get("status") != "corrected":
+            return None
+        return _CorrectionClaim(
+            correction_job_id=outcome.correction_job_id,
+            source_sha256=outcome.source_sha256,
+            ledger_sha256=outcome.ledger_sha256,
+            bundle_id=outcome.bundle_id,
+            bundle_sha256=outcome.bundle_sha256,
+            result_sha256=outcome.result_sha256 or "",
+            cap_reasons=outcome.cap_reasons,
+            passed=outcome.passed,
+        )
+
+    async def _run_correction(
+        self,
+        run: _Run,
+        corrector: GenerationCorrector,
+        handoff: CorrectionHandoff,
+        timeout_seconds: int,
+    ) -> CorrectionOutcome | tuple[str, str]:
+        """One bounded corrector call as a task a cancel can reach; returns the outcome or a
+        ``(status, reason)`` pair. A failure, timeout or cancel never escapes: the generation
+        result is delivered either way, and the corrector's release always runs."""
+
+        async def call() -> CorrectionOutcome:
+            async with asyncio.timeout(timeout_seconds):
+                async with self._heavy:
+                    return await corrector.correct(handoff)
+
+        task = asyncio.ensure_future(call())
+        run.correction_task = task
+        try:
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                # The service is closing (a caller cancel reaches the task instead): the
+                # corrector cancels its correction job and the generation result is kept.
+                task.cancel()
+                await asyncio.wait({task})
+                return ("interrupted", "service_closing")
+            if task.cancelled():
+                return ("cancelled", "cancelled_by_caller")
+            error = task.exception()
+            if error is None:
+                return task.result()
+            if isinstance(error, TimeoutError):
+                return ("timed_out", "correction_timeout")
+            logger.error(
+                "generation job %s correction failed: %s", run.job_id, type(error).__name__
+            )
+            code = getattr(error, "code", None)
+            if isinstance(code, str) and _CODE.fullmatch(code) is not None:
+                return ("failed", code)
+            return ("failed", "correction_failed")
+        finally:
+            run.correction_task = None
+            with suppress(Exception):
+                await asyncio.shield(corrector.release(run.job_id))
+
+    @staticmethod
+    def _correction_record(
+        handoff: CorrectionHandoff, outcome: CorrectionOutcome | tuple[str, str]
+    ) -> dict[str, Any]:
+        """The correction half of the job record; digests echoed by the corrector must equal
+        the handoff's, otherwise the outcome is recorded as a binding mismatch and nothing of
+        it is trusted."""
+
+        if isinstance(outcome, tuple):
+            status, reason = outcome
+            return {"status": status, "reason": reason}
+        bundle = handoff.bundle
+        expected = (
+            handoff.candidate_sha256,
+            handoff.ledger.sha256,
+            None if bundle is None else bundle.service_bundle_id,
+            None if bundle is None else bundle.service_bundle_sha256,
+        )
+        echoed = (
+            outcome.source_sha256,
+            outcome.ledger_sha256,
+            outcome.bundle_id,
+            outcome.bundle_sha256,
+        )
+        if echoed != expected:
+            return {
+                "status": "binding_mismatch",
+                "reason": "correction_binding_mismatch",
+                "correction_job_id": outcome.correction_job_id,
+            }
+        # ``corrected`` is a verified full automatic pass only: a completed job that the
+        # corrector could not prove (or one that carries a cap) is ``not_corrected``.
+        verified = (
+            outcome.passed
+            and outcome.state == "completed"
+            and re.fullmatch(r"[0-9a-f]{64}", outcome.result_sha256 or "") is not None
+            and not outcome.cap_reasons
+        )
+        unproven = "correction_pass_unverified" if outcome.state == "completed" else outcome.state
+        return {
+            "status": "corrected" if verified else "not_corrected",
+            "reason": outcome.reason_code or unproven,
+            "correction_job_id": outcome.correction_job_id,
+            "state": outcome.state,
+            "result_sha256": outcome.result_sha256,
+            "cap_reasons": list(outcome.cap_reasons),
+            "passed": outcome.passed,
+        }
+
+    def _restored_correction(self) -> dict[str, Any]:
+        """A restored wait has no live ledger or bundle, so the correction is recorded as
+        skipped (GEN-RESUME owns resuming it); absent while correction is off."""
+
+        config = self._settings.correction
+        if config is None or config.mode != "after_generation":
+            return {}
+        return {
+            "correction": {
+                "status": "skipped",
+                "reason": "restored_after_restart",
+                "policy": {"mode": config.mode, "correct_when": config.correct_when},
+            }
+        }
 
     async def _finalize_incident(
         self,
@@ -1860,6 +2316,7 @@ class GenerationPipelineService:
                     **wait.record,
                     "caps": sorted(caps),
                     "restored": True,
+                    **self._restored_correction(),
                     "restored_recheck": recheck.failure or "recheck_incomplete",
                     "result": {
                         "selected_candidate": candidate_index,
@@ -1874,6 +2331,7 @@ class GenerationPipelineService:
         update: dict[str, Any] = {
             **wait.record,
             "restored": True,
+            **self._restored_correction(),
             "restored_recheck": "verified",
             "result": {
                 "selected_candidate": candidate_index,
@@ -2256,7 +2714,39 @@ def job_document(job: GenerationJob) -> dict[str, Any]:
         "deadline_at": job.deadline_at.isoformat(),
         "terminal_at": None if job.terminal_at is None else job.terminal_at.isoformat(),
         "cancel_requested": job.cancel_requested,
+        "generation": _generation_view(job.record),
+        "correction": job.record.get("correction"),
+        "deliverable": job.record.get("deliverable"),
         "record": dict(job.record),
+    }
+
+
+def _generation_view(record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The generation-only output (selected candidate, its digest and verdict), always
+    present once a result exists and never replaced by a correction result."""
+
+    result = record.get("result")
+    if not isinstance(result, Mapping):
+        return None
+    index = result.get("selected_candidate")
+    generation = record.get("generation")
+    digest = None
+    if isinstance(generation, Mapping) and isinstance(generation.get("candidates"), list):
+        digest = next(
+            (
+                item.get("sha256")
+                for item in generation["candidates"]
+                if isinstance(item, Mapping) and item.get("index") == index
+            ),
+            None,
+        )
+    return {
+        "selected_candidate": index,
+        "candidate_sha256": digest,
+        "status": result.get("status"),
+        # With a correction the job-level ``passed`` may come from the corrected image.
+        "passed": result.get("generation_passed", result.get("passed")),
+        "reason_codes": result.get("reason_codes"),
     }
 
 
@@ -2268,7 +2758,10 @@ __all__ = [
     "CAP_RETRIEVAL_UNAVAILABLE",
     "CAP_VERIFICATION_TIMEOUT",
     "PERSIST_FAILED",
+    "CorrectionHandoff",
+    "CorrectionOutcome",
     "GeneratedChunk",
+    "GenerationCorrector",
     "GenerationPipelineError",
     "GenerationPipelineService",
     "GenerationStages",

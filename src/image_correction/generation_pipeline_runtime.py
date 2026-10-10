@@ -42,6 +42,7 @@ from image_correction.generation_acceptance import (
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
 from image_correction.generation_pipeline import (
     GeneratedChunk,
+    GenerationCorrector,
     GenerationPipelineService,
     GeneratorLimits,
     PlanOutcome,
@@ -581,7 +582,11 @@ def build_production_stages(
 
 
 def generation_service_from_runtime(
-    resolved: ResolvedRuntimeSettings, *, requirement_runtime: Any, config_sha256: str
+    resolved: ResolvedRuntimeSettings,
+    *,
+    requirement_runtime: Any,
+    config_sha256: str,
+    corrector: GenerationCorrector | None = None,
 ) -> GenerationPipelineService | None:
     """The configured service, or ``None`` while ``generation_pipeline.enabled`` is false.
 
@@ -611,6 +616,7 @@ def generation_service_from_runtime(
         store=store,
         stages=build_production_stages(resolved, requirement_runtime=requirement_runtime),
         config_sha256=config_sha256,
+        corrector=corrector,
     )
 
 

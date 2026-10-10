@@ -69,6 +69,7 @@ class GenerationJobState(StrEnum):
     GENERATING = "generating"
     VERIFYING = "verifying"
     AWAITING_SELECTION = "awaiting_selection"
+    CORRECTING = "correcting"
     COMPLETED = "completed"
     COMPLETED_UNVERIFIED = "completed_unverified"
     NEEDS_REVIEW = "needs_review"
@@ -87,10 +88,13 @@ NON_TERMINAL_ORDER: Final[tuple[GenerationJobState, ...]] = (
     GenerationJobState.GENERATING,
     GenerationJobState.VERIFYING,
     GenerationJobState.AWAITING_SELECTION,
+    GenerationJobState.CORRECTING,
 )
 # The closed terminal set. ``not_completed`` is a known failure of the best candidate
-# (design 3.5); every other value here is on the pre-mortem allowlist. There is no
-# ``correcting`` state until GEN-CORRECT exists (no stub path).
+# (design 3.5); every other value here is on the pre-mortem allowlist. ``correcting`` is not
+# terminal: the selected candidate's verdict is already decided and only the optional
+# correction (GEN-CORRECT) is outstanding; the job always ends in the generation verdict's
+# own terminal state.
 TERMINAL_STATES: Final[frozenset[GenerationJobState]] = frozenset(
     {
         GenerationJobState.COMPLETED,
@@ -211,6 +215,8 @@ def legal_transition(old: GenerationJobState, new: GenerationJobState) -> bool:
         return True
     if new is GenerationJobState.AWAITING_SELECTION:
         return old is GenerationJobState.VERIFYING
+    if new is GenerationJobState.CORRECTING:
+        return old in {GenerationJobState.VERIFYING, GenerationJobState.AWAITING_SELECTION}
     return _ORDER[new] > _ORDER[old]
 
 
@@ -427,6 +433,9 @@ class GenerationJobStore:
                 ]
                 if versions != [SCHEMA_VERSION]:
                     raise GenerationJobStoreError("store_schema_incompatible")
+            # The state allowlist grew (``correcting``): a file created by an older build keeps
+            # its old trigger under ``IF NOT EXISTS``, so the allowlist is always recreated.
+            connection.execute("DROP TRIGGER IF EXISTS generation_jobs_state_allowlist")
             for statement in (*_TABLES, *_trigger_statements()):
                 connection.execute(statement)
             connection.execute(
@@ -669,18 +678,30 @@ class GenerationJobStore:
                     job = self._load(connection, job_id)
                     if job.terminal or job.state is GenerationJobState.AWAITING_SELECTION:
                         return None
-                    if job.deadline_at <= now:
+                    update: dict[str, Any] = {"recovered": True}
+                    if job.state is GenerationJobState.CORRECTING:
+                        # The interrupt policy is ``fail`` (decisions 245, 246): the job ends
+                        # ``failed``, never ``needs_review`` (the product is automatic). The
+                        # selected candidate, its generation verdict and the digests stay in
+                        # the record and are returned; no stage is re-run (resume: GEN-RESUME).
+                        state, reason = GenerationJobState.FAILED, "correction_interrupted"
+                        update["correction"] = {"status": "interrupted"}
+                        result = job.record.get("result")
+                        if isinstance(result, Mapping):
+                            update["result"] = {**result, "passed": False}
+                    elif job.deadline_at <= now:
                         state, reason = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
                         state, reason = GenerationJobState.FAILED, "config_changed"
                     else:
                         state, reason = GenerationJobState.FAILED, "interrupted"
+                    update["failure"] = reason
                     self._update(
                         connection,
                         job,
                         state,
                         reason,
-                        {"recovered": True, "failure": reason},
+                        update,
                         terminal_at=now,
                         replace_record=replace,
                     )

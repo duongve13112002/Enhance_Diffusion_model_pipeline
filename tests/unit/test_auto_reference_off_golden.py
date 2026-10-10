@@ -70,6 +70,9 @@ The integration merge of KNOWLEDGE-EMBED-TEXT after SELECT-ACCEPT recomputes dev
 linux-h200 from the merged settings: both carry the INT keys and the new
 ``knowledge.index.text_projection`` block, which is in the digest; the other seven pins are
 unchanged (attribution: integration merge).
+R3-GEN-CORRECT adds the explicit ``generation_pipeline.correction`` block (mode off) to the dev
+profile only; the field is omitted from dumps while absent, so linux-h200 and the other seven pins
+are unchanged (old 421dfb64..., new 885595b8...: tasks/R3_GEN_CORRECT_TASK.md).
 R3-CLAUDE-ESCALATION (decision 236) adds the required, disabled ``claude.escalation`` block;
 only dev and linux-h200 carry a ``claude`` block, so only those two pins change (old/new:
 tasks/R3_CLAUDE_ESCALATION_TASK.md). Its attempt 2 (decisions 241, 242) sets the daily share
@@ -94,7 +97,7 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "421dfb64acb08e3efef0ab5e2f9ac7fa19d15dc326dc0d6edc8c7eb7b2cf59ea",
+    "configs/dev.yaml": "885595b8f74a92d1e9f93ad2775e19d472fb6d6bd8c72c646f7d94388fd9489b",
     "configs/linux-h200.yaml": "69bd407ff1fd12afc21762849be7d7535307476c28de0cbaa4693afb53dd30e9",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"

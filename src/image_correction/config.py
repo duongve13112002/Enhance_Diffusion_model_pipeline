@@ -6360,6 +6360,68 @@ class GenerationRosterStyleSettings(FrozenConfigModel):
         return value
 
 
+class GenerationCorrectionSettings(FrozenConfigModel):
+    """Optional generate-then-correct stage (GEN-CORRECT, R-008, R-165).
+
+    ``mode`` ``off`` runs generation alone (the user first runs generation alone, Q-3);
+    ``after_generation`` runs one correction job on the selected candidate after selection,
+    reusing the generation job's ledger and frozen bundle (no second plan, no second
+    retrieval). ``correct_when`` ``not_passed`` corrects only a candidate whose verdict is
+    not a pass; ``always`` corrects every selected candidate. The generation-only result is
+    always kept beside the correction result. ``timeout_seconds`` bounds the whole stage
+    (it starts after selection and is independent of the generation stage deadlines).
+    The policy fields feed the correction request; the permissions that would widen an
+    edit (pose, layout, global edit, partial results) stay closed.
+    """
+
+    mode: Literal["off", "after_generation"]
+    correct_when: Literal["not_passed", "always"]
+    timeout_seconds: StrictInt = Field(ge=1, le=86_400)
+    provider_profile_id: str | None = Field(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$", min_length=1, max_length=128
+    )
+    preservation_mode: Literal["semantic", "pixel_exact"]
+    max_edit_rounds: StrictInt = Field(ge=0, le=100)
+    max_reference_images: StrictInt = Field(ge=0, le=64)
+    max_extra_vlm_calls: StrictInt = Field(ge=0, le=100)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation correction must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_correction(self) -> Self:
+        if self.mode == "after_generation" and self.provider_profile_id is None:
+            raise ValueError("generation correction after_generation needs provider_profile_id")
+        return self
+
+
+_CORRECTION_OUTPUT_SEGMENT: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def generation_correction_output_root(artifact_root: str) -> str:
+    """The POSIX run directory below which a generate-then-correct job nests its correction
+    output (``<root>/<generation job id>/correction``): the generation store's own artifact
+    root, which must itself sit below ``runs`` because the correction request contract only
+    accepts run directories there. Raises ``ValueError`` otherwise."""
+
+    parts = [item for item in PurePosixPath(artifact_root.replace("\\", "/")).parts if item != "."]
+    if (
+        not parts
+        or parts[0] != "runs"
+        or len(parts) < 2
+        or any(_CORRECTION_OUTPUT_SEGMENT.fullmatch(item) is None for item in parts)
+    ):
+        raise ValueError(
+            "generation_pipeline.store.artifact_root must be a safe directory below runs "
+            "when generation_pipeline.correction is after_generation"
+        )
+    return "/".join(parts)
+
+
 class GenerationPipelineSettings(GeneratorRegistrySettings):
     """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
     product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
@@ -6373,15 +6435,26 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     store: GenerationStoreSettings
     admission: GenerationAdmissionSettings
     roster_style: GenerationRosterStyleSettings
+    # GEN-CORRECT: absent means correction off (generation alone); omitted from dumps while
+    # absent so the settings hash of an undeclared profile stays put.
+    correction: GenerationCorrectionSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value):
+        if set(cls.model_fields) - set(value) - {"correction"}:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_correction_output_location(self) -> Self:
+        if self.correction is not None and self.correction.mode == "after_generation":
+            generation_correction_output_root(self.store.artifact_root)
+        return self
 
 
 class RuntimeSettings(FrozenConfigModel):
@@ -6461,6 +6534,19 @@ class RuntimeSettings(FrozenConfigModel):
             for name, generator in pipeline.generators.items()
             if isinstance(generator, GeminiGeneratorSettings) and generator.enabled
         }
+
+    @model_validator(mode="after")
+    def validate_generation_correction_boundary(self) -> RuntimeSettings:
+        """Generate-then-correct submits to this host's correction service, so it needs the
+        correction block."""
+
+        pipeline = self.generation_pipeline
+        correction = None if pipeline is None else pipeline.correction
+        if correction is None or correction.mode == "off":
+            return self
+        if self.correction is None:
+            raise ValueError("generation_pipeline.correction after_generation needs correction")
+        return self
 
     @model_validator(mode="after")
     def validate_gemini_generator_boundary(self) -> RuntimeSettings:

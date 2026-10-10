@@ -215,6 +215,23 @@ async def test_an_admission_refusal_surfaces_its_code_and_still_releases_everyth
     assert composed["stages"].events == []
 
 
+@pytest.mark.asyncio
+async def test_a_profile_that_needs_the_correction_service_fails_closed_with_its_code(
+    tmp_path: Path, composed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.generation_pipeline import StageFailureError
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise StageFailureError("correction_not_wired")
+
+    monkeypatch.setattr(run_module, "generation_service_from_runtime", refuse)
+    prompt = write_prompt(tmp_path, PROMPT_TAGS.encode())
+    with pytest.raises(GenerationRunError) as raised:
+        await run_generation(project(tmp_path), request(tmp_path, prompt))
+    assert raised.value.code == "correction_not_wired"
+    assert composed["runtime"].closed == 1
+
+
 # --- the argv surface -----------------------------------------------------------------------------
 
 

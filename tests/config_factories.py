@@ -338,6 +338,23 @@ def generation_admission_payload(**overrides: object) -> dict[str, object]:
     return block
 
 
+def generation_correction_payload(**overrides: object) -> dict[str, object]:
+    """Return the explicit ``generation_pipeline.correction`` block of the tracked dev profile."""
+
+    block: dict[str, object] = {
+        "mode": "off",
+        "correct_when": "not_passed",
+        "timeout_seconds": 3_600,
+        "provider_profile_id": None,
+        "preservation_mode": "semantic",
+        "max_edit_rounds": 1,
+        "max_reference_images": 4,
+        "max_extra_vlm_calls": 1,
+    }
+    block.update(overrides)
+    return block
+
+
 def generation_pipeline_payload(
     client: dict[str, object] | None,
     *,

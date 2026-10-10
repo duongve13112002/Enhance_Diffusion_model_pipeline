@@ -32,6 +32,7 @@ from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.auto_reference_stage import (
     AutoReferenceStage,
     AutoReferenceStageResult,
+    FrozenBundleInput,
 )
 from image_correction.auto_reference_synthesis import verify_auto_plan
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
@@ -184,6 +185,29 @@ class PreEditorOutcome(GateModel):
 
 
 @dataclass(frozen=True, slots=True)
+class PriorGenerationMaterial:
+    """What a generation job hands to its correction job (GEN-CORRECT, R-008).
+
+    The trusted ledger of the ORIGINAL prompt (its digest is ``ledger_sha256``) replaces the
+    planner call, and ``frozen_bundle`` (whose ``retrieved`` is None when the generation job
+    froze no bundle) replaces the automatic retrieval. Nothing here is planned or retrieved
+    again.
+    """
+
+    ledger: RequirementLedger
+    ledger_sha256: Sha256Digest
+    frozen_bundle: FrozenBundleInput
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.ledger, RequirementLedger):
+            raise TypeError("prior generation ledger is invalid")
+        if self.ledger.sha256 != self.ledger_sha256:
+            raise ValueError("prior generation ledger digest does not match")
+        if not isinstance(self.frozen_bundle, FrozenBundleInput):
+            raise TypeError("prior generation bundle is invalid")
+
+
+@dataclass(frozen=True, slots=True)
 class CorrectionGateInvocation:
     """Inputs whose prompt and source identities must agree before planning."""
 
@@ -194,10 +218,15 @@ class CorrectionGateInvocation:
     # 0.6). Production strips the bundle from the planning request, so the gate learns
     # of it only through this flag; it counts as explicit references.
     curator_reference_bundle: bool = False
+    # GEN-CORRECT: a generate-then-correct job brings its ledger and frozen bundle; None
+    # keeps the standalone path (plan, then retrieve).
+    prior: PriorGenerationMaterial | None = None
 
     def __post_init__(self) -> None:
         if type(self.curator_reference_bundle) is not bool:
             raise TypeError("gate curator reference flag is invalid")
+        if self.prior is not None and not isinstance(self.prior, PriorGenerationMaterial):
+            raise TypeError("gate prior generation material is invalid")
         if not isinstance(self.request, CorrectionRequest):
             raise TypeError("gate request is invalid")
         if not isinstance(self.planning, RequirementPlanningInvocation):
@@ -244,28 +273,44 @@ class RequirementAuditCoordinator:
 
         if not isinstance(invocation, CorrectionGateInvocation):
             raise TypeError("gate invocation is invalid")
-        try:
-            planned = await self._planner.plan(invocation.planning)
-        except Exception:
-            return _blocked(invocation.request.request_id, "planner_execution_failed")
-        ledger = planned.ledger
-        if (
-            planned.decision is not PlannerServiceDecision.COMPLETE
-            or ledger.status is not LedgerStatus.COMPLETE
-            or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
-            or ledger.upgraded_from_version is not None
-        ):
-            return _blocked(
-                invocation.request.request_id,
-                "planner_incomplete",
-                ledger=ledger,
-            )
-        if not _ledger_matches_invocation(ledger, invocation):
-            return _blocked(
-                invocation.request.request_id,
-                "planner_identity_mismatch",
-                ledger=ledger,
-            )
+        if invocation.prior is not None:
+            # GEN-CORRECT: the generation job's trusted ledger; the planner is never called.
+            ledger = invocation.prior.ledger
+            if (
+                ledger.status is not LedgerStatus.COMPLETE
+                or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+                or ledger.upgraded_from_version is not None
+            ):
+                return _blocked(
+                    invocation.request.request_id, "prior_ledger_untrusted", ledger=ledger
+                )
+            if not _prior_ledger_matches_request(ledger, invocation.request):
+                return _blocked(
+                    invocation.request.request_id, "prior_ledger_prompt_mismatch", ledger=ledger
+                )
+        else:
+            try:
+                planned = await self._planner.plan(invocation.planning)
+            except Exception:
+                return _blocked(invocation.request.request_id, "planner_execution_failed")
+            ledger = planned.ledger
+            if (
+                planned.decision is not PlannerServiceDecision.COMPLETE
+                or ledger.status is not LedgerStatus.COMPLETE
+                or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+                or ledger.upgraded_from_version is not None
+            ):
+                return _blocked(
+                    invocation.request.request_id,
+                    "planner_incomplete",
+                    ledger=ledger,
+                )
+            if not _ledger_matches_invocation(ledger, invocation):
+                return _blocked(
+                    invocation.request.request_id,
+                    "planner_identity_mismatch",
+                    ledger=ledger,
+                )
 
         bound_audit = replace(invocation.audit, trusted_requirement_ledger=ledger)
         try:
@@ -585,6 +630,7 @@ class RequirementAuditCoordinator:
                 plan=plan,
                 context=invocation.audit.validation_context(),
                 cancelled=cancel.is_set,
+                frozen=None if invocation.prior is None else invocation.prior.frozen_bundle,
             )
         )
         try:
@@ -682,6 +728,19 @@ def _validate_planning_identity(
         or image.height != request.source_size.height
     ):
         raise ValueError("planning image does not match correction request")
+
+
+def _prior_ledger_matches_request(ledger: RequirementLedger, request: CorrectionRequest) -> bool:
+    """The prior ledger binds the request's exact original prompt bytes (UTF-8, no
+    normalization) and no enhanced prompt: correction obligations come from the original."""
+
+    return (
+        ledger.original_prompt_sha256
+        == hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
+        and ledger.enhanced_prompt_id is None
+        and ledger.enhanced_prompt_sha256 is None
+        and request.enhanced_prompt is None
+    )
 
 
 def _ledger_matches_invocation(

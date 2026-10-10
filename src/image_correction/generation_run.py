@@ -19,6 +19,7 @@ from image_correction.generation_jobs import GenerationJob, GenerationJobState
 from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationSubmission,
+    StageFailureError,
 )
 from image_correction.generation_pipeline_runtime import generation_service_from_runtime
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
@@ -108,9 +109,16 @@ async def run_generation(
     )
     runtime = requirement_audit_runtime_from_settings(resolved)
     try:
-        service = generation_service_from_runtime(
-            resolved, requirement_runtime=runtime, config_sha256=runtime_config_sha256(resolved)
-        )
+        try:
+            service = generation_service_from_runtime(
+                resolved,
+                requirement_runtime=runtime,
+                config_sha256=runtime_config_sha256(resolved),
+            )
+        except StageFailureError as error:
+            # e.g. correction_not_wired: a profile asking for generate-then-correct needs the
+            # service process (this one-shot run mounts no correction dispatcher).
+            raise GenerationRunError(error.code) from None
         if service is None:
             raise GenerationRunError("generation_pipeline_disabled")
         try:
