@@ -891,12 +891,29 @@ def test_generation_gpu_lease_conflict_releases_slot() -> None:
         service.close()
 
 
-@pytest.mark.parametrize("field", list(GenerationClientSettings.model_fields))
+OPTIONAL_CLIENT_FIELDS = ("reference_generation",)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [name for name in GenerationClientSettings.model_fields if name not in OPTIONAL_CLIENT_FIELDS],
+)
 def test_client_requires_every_field(field: str) -> None:
     values = client_settings().model_dump()
     values.pop(field)
     with pytest.raises(ValueError):
         GenerationClientSettings.model_validate(values)
+
+
+def test_client_optional_fields_are_exactly_the_documented_ones() -> None:
+    # R3 GEN-WIRE: the reference-generation block is optional; absent means not advertised.
+    optional = {
+        name
+        for name, info in GenerationClientSettings.model_fields.items()
+        if not info.is_required()
+    }
+    assert optional == set(OPTIONAL_CLIENT_FIELDS)
+    assert client_settings().reference_generation is None
 
 
 def test_client_nondefault_transport_overrides() -> None:

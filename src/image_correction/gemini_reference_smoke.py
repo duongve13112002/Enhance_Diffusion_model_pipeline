@@ -183,6 +183,7 @@ IMPLEMENTATION_FILES = (
     "images_edit_qualification.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "__init__.py",
     "audit_plan.py",
     "audit_service.py",

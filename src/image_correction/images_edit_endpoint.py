@@ -73,6 +73,11 @@ _STANDARD_TEXT_FIELDS = frozenset(
     {"prompt", "model", "n", "size", "response_format", "output_format", "stream"}
 )
 _EXTENSION_TEXT_FIELDS = frozenset({"seed", "strength"})
+# Protocol-bound declared extension field of R3 GEN-WIRE: ``canvas=none`` selects the
+# ``reference_generation`` capability (``image[]`` holds ordered references only). The
+# parser always recognises it so a listener without the capability refuses it by name;
+# an edit request never carries it (``build_images_edit_request`` refuses it).
+CANVAS_FIELD = "canvas"
 _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 # Safety-bound: every wire mask must declare 8-bit samples; Pillow would otherwise
 # narrow a 16-bit alpha silently and hide partial alpha behind the 0/255 check.
@@ -259,7 +264,7 @@ async def read_images_edit_upload(request: Request, limits: ImagesEditLimits) ->
                 images.append((media, buffer))
             target, target_limit = buffer, limits.max_image_bytes
             return
-        if name not in _STANDARD_TEXT_FIELDS | _EXTENSION_TEXT_FIELDS:
+        if name not in _STANDARD_TEXT_FIELDS | _EXTENSION_TEXT_FIELDS | {CANVAS_FIELD}:
             raise ImagesEditInputError("unsupported_field")
         if set(parameters) != {b"name"} or b"content-type" in headers:
             raise ImagesEditInputError("invalid_text_part")
@@ -337,6 +342,9 @@ def build_images_edit_request(
     """Validate one upload against the route and return the internal edit request."""
 
     fields = upload.fields
+    if CANVAS_FIELD in fields:
+        # Edit semantics (image 1 = SOURCE) never apply to a canvas-declared request.
+        raise ImagesEditInputError("canvas_unsupported")
     if (
         capabilities.qwen_prompt_contract is not None
         and capabilities.qwen_prompt_contract.condition_size_policy == "match_condition"
@@ -538,6 +546,22 @@ def _parse_seed(value: str | None) -> int | None:
     if not _SEED_TEXT.fullmatch(value) or int(value) > _MAX_SEED:
         raise ImagesEditInputError("seed_invalid")
     return int(value)
+
+
+def parse_seed_text(value: str | None) -> int | None:
+    """Parse the ``seed`` extension field text with the Edit route's strict grammar."""
+
+    return _parse_seed(value)
+
+
+def build_image_payload(
+    data: bytes, *, media: str, image_id: str, role: ImageRole, max_image_pixels: int
+) -> ImagePayload:
+    """Validate one uploaded image part (header, media type, single frame) into a payload."""
+
+    return _image_payload(
+        data, media=media, image_id=image_id, role=role, max_image_pixels=max_image_pixels
+    )
 
 
 def _parse_strength(value: str | None) -> float | None:

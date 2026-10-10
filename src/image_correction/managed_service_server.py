@@ -301,6 +301,12 @@ def serve_editor_service(
                         "listener_sha256": generation_listener_digest(local),
                     },
                 }
+            # R3 GEN-WIRE: ``canvas=none`` reference generation; absent on profiles without
+            # the block, which keep the previous call shape.
+            reference_options: dict[str, Any] = {}
+            reference_settings = getattr(local, "reference_generation", None)
+            if reference_settings is not None:
+                reference_options = {"reference_generation": reference_settings}
             composition = ManagedServiceComposition(
                 app=wrap_inbound_app(
                     create_editor_app(
@@ -309,6 +315,7 @@ def serve_editor_service(
                         # R2 WP12-A2: absent on pre-A2 profiles, which serve no endpoint.
                         images_edit=getattr(local, "images_edit", None),
                         **generation_options,
+                        **reference_options,
                     ),
                     security,
                     bearer=False,

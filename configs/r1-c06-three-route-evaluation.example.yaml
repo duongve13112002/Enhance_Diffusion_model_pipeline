@@ -334,6 +334,12 @@ editor:
         mode: disabled
         evidence_path: null
         evidence_sha256: null
+      # R3 GEN-WIRE: reference-conditioned generation (canvas=none) on
+      # /v1/images/edits; off in every committed profile (decision 227c).
+      reference_generation:
+        enabled: false
+        max_reference_images: 4
+        max_total_pixels: 67108864
       images_generations:
         mode: disabled
         geometry_multiple: 16

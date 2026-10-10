@@ -695,6 +695,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "flux2_service_concurrency_smoke.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",

@@ -221,6 +221,7 @@ _HTTP_WRONG_ID = "qwen-http-wrong"
 BASE_IMPLEMENTATION_FILES = (
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -249,6 +250,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "flux2_operations.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -274,6 +276,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "images_edit_qualification.py",
     "image_generation.py",
     "image_generation_client.py",
+    "reference_generation.py",
     "qwen21_qualification.py",
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
@@ -2577,6 +2580,9 @@ def _base_config_sha256(backend: Qwen21BackendConfig, process: EditorProcessConf
         payload[name] = getattr(backend, name).relative_to(backend.project_root).as_posix()
     process_payload = asdict(process)
     process_payload.pop("backend")
+    # The reference-generation limits are their own capability (R3 GEN-WIRE), not Edit
+    # policy; strict pop so a renamed field cannot silently re-enter the Edit digest.
+    process_payload.pop("reference_generation")
     process_payload["project_root"] = "."
     return _json_sha256({"backend": payload, "process": process_payload})
 

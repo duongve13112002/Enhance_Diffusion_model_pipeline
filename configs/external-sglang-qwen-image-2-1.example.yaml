@@ -701,6 +701,15 @@ generation:
   max_concurrent_requests: 2
   max_response_bytes: 67108864
   max_candidate_bytes: 16777216
+  # R3 GEN-WIRE: reference-conditioned generation on the Images Edit endpoint. Off until the
+  # endpoint is qualified; record that endpoint's own limit (the Qwen-Image-2.1 model card
+  # documents ten input images) before enabling.
+  reference_generation:
+    enabled: false
+    max_reference_images: 10
+    max_reference_bytes: 16777216
+    max_reference_pixels: 16777216
+    max_total_pixels: 167772160
 
 retrieval:
   backend: local_semantic_index

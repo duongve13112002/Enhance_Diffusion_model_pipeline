@@ -137,6 +137,8 @@ def test_edit_projection_preserves_all_shared_and_edit_fields() -> None:
     local = local_settings()
     expected = local.model_dump(mode="json")
     expected.pop("images_generations", None)
+    # R3 GEN-WIRE: the reference_generation listener block is generation-side, like the policy.
+    expected.pop("reference_generation", None)
     for policy in STATES:
         assert (
             local.model_copy(update={"images_generations": policy}).edit_evidence_projection()
@@ -150,7 +152,9 @@ SERVER_CODE_STATUSES = (
     ("missing_geometry_observations", 422),
     ("no_exact_condition_scalar", 422),
     ("observed_condition_mismatch", 422),
+    ("reference_generation_disabled", 503),
     ("reference_geometry_exceeded", 422),
+    ("reference_limit_exceeded", 400),
     ("reference_pixel_budget_exceeded", 422),
     ("cleanup_failed", 500),
     ("deadline_exceeded", 504),

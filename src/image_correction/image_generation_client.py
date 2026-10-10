@@ -35,6 +35,7 @@ from .openai_transport_safety import (
 )
 from .outbound_tls import client_verify, resolve_ca_bundle, validate_ca_bundle_setting
 from .prompts import PromptFormat
+from .reference_generation import ReferenceGenerationClientSettings
 
 
 class GenerationClientSettings(GenerationModel):
@@ -54,6 +55,12 @@ class GenerationClientSettings(GenerationModel):
     max_concurrent_requests: StrictInt = Field(ge=1, le=1024)
     max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
     max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
+    # Optional ``reference_generation`` capability of the Images Edit endpoint (R3
+    # GEN-WIRE). Absent or disabled means the capability is not advertised; it is outside
+    # ``deployment()`` so the text-generation qualification bytes do not change.
+    reference_generation: ReferenceGenerationClientSettings | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def endpoint(self) -> Self:
@@ -121,11 +128,17 @@ class GenerationClientSettings(GenerationModel):
             key: key for key in EXTENSION_FIELDS
         }:
             raise ValueError("managed generation mapping differs from implemented protocol")
+        if (
+            self.reference_generation is not None
+            and self.reference_generation.enabled
+            and self.request.mode == "disabled"
+        ):
+            raise ValueError("reference generation requires an enabled generation policy")
         return self
 
     def deployment(self) -> dict[str, Any]:
         # Bind every transport/limit/mapping choice. Exclude evidence reference itself.
-        values = self.model_dump(mode="json", exclude={"request"})
+        values = self.model_dump(mode="json", exclude={"request", "reference_generation"})
         return {"client_sha256": json_digest(values)}
 
 
@@ -543,8 +556,19 @@ class AsyncImageGenerationClient:
         await self.close()
 
 
-def _bounded_async_transport(http: Any, inner: Any, credential: str, limit: int) -> Any:
-    """Bound every status before the SDK; mirror the Edit qualifier's response boundary."""
+def _bounded_async_transport(
+    http: Any,
+    inner: Any,
+    credential: str,
+    limit: int,
+    *,
+    codes: frozenset[str] = SERVER_ERROR_CODES,
+) -> Any:
+    """Bound every status before the SDK; mirror the Edit qualifier's response boundary.
+
+    ``codes`` is the fixed error vocabulary kept from a server error body; the default is
+    the text-generation vocabulary and the reference client passes its wider one.
+    """
     import json
 
     from .image_generation import WIRE_FIELDS
@@ -588,7 +612,7 @@ def _bounded_async_transport(http: Any, inner: Any, credential: str, limit: int)
                     error = raw.get("error") if isinstance(raw, dict) else None
                     code = error.get("code") if isinstance(error, dict) else None
                     param = error.get("param") if isinstance(error, dict) else None
-                    if not isinstance(code, str) or code not in SERVER_ERROR_CODES:
+                    if not isinstance(code, str) or code not in codes:
                         code = "generation_transport_failed"
                     param = param if isinstance(param, str) and param in WIRE_FIELDS else None
                     data = json.dumps(

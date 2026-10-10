@@ -95,6 +95,12 @@ from .qwen_prompt_tokens import (
 from .qwen_prompt_tokens import (
     reserved_tokens as _shared_reserved_tokens,
 )
+from .reference_generation import (
+    ReferenceGenerationLimits,
+    ReferenceGenerationRequest,
+    ReferenceGenerationWorkItem,
+    build_generation_result,
+)
 from .references import EDITOR_INPUT_ROLES
 from .resources import editor_compute_bytes, exact_weellm_dtype, tf32_environment, torch_tf32_scope
 from .runtime_pins import RuntimePinError, module_is_from_distribution, verify_pinned_diffusers
@@ -392,6 +398,11 @@ class Qwen21ReferenceEditBackend:
     config: Qwen21BackendConfig
     pipeline_loader: QwenPipelineLoader | None = field(default=None, repr=False)
     tokenizer_loader: QwenTokenizerLoader | None = field(default=None, repr=False)
+    # R3 GEN-WIRE: the listener's reference-generation limits; ``None`` means the capability
+    # is not enabled. Held outside ``config`` so no edit or text-generation digest sees it.
+    reference_generation: ReferenceGenerationLimits | None = field(
+        default=None, repr=False, kw_only=True
+    )
     backend_id: str = field(default=QWEN21_BACKEND_ID, init=False)
     _pipeline: Any | None = field(default=None, init=False, repr=False)
     _torch: ModuleType | None = field(default=None, init=False, repr=False)
@@ -604,6 +615,131 @@ class Qwen21ReferenceEditBackend:
             )
             offset += request.n
         return tuple(results)
+
+    def validate_reference_generation(self, request: ReferenceGenerationRequest) -> None:
+        """Admit 1..N ordered references and no source (``canvas=none``)."""
+
+        from .image_generation import GenerationError
+
+        limits = self.reference_generation
+        if limits is None:
+            raise GenerationError("reference_generation_disabled", 503)
+        # The configured count is already bounded by the Qwen artifact ceiling (ten, no SOURCE):
+        # ``REFERENCE_WIRE_MAX_IMAGES`` is that constant and bounds every limits object.
+        limits.require(request.references)
+        if self.config.condition_size_policy != "runtime_default":
+            # The size-matching policies derive the output from a source that has no role here.
+            raise GenerationError("unsupported_runtime", 503)
+        self.validate_generation(request.text_request())
+        if any(
+            binding.width * binding.height > self.config.source_max_pixels
+            for binding in request.references
+        ):
+            raise GenerationError("reference_pixel_budget_exceeded")
+        try:
+            # Every ordered condition image advances the RoPE frame before the target.
+            self._check_prompt(
+                request.prompt,
+                [_SizedImage(binding.width, binding.height) for binding in request.references],
+                request.dimensions,
+                None,
+            )
+        except LocalEditorError as error:
+            if error.code in {QWEN21_PROMPT_TOO_LONG, QWEN21_PROMPT_RESERVED_TOKEN}:
+                raise GenerationError(error.code) from error
+            raise GenerationError("runtime_failed", 500) from error
+
+    def reference_generate_batch(
+        self, work_items: Sequence[ReferenceGenerationWorkItem]
+    ) -> tuple[Any, ...]:
+        """Run one request with its ordered reference list as the pipeline ``image=`` list.
+
+        The pinned pipeline shares one flat condition list across the whole call (Diffusers
+        ``pipeline_qwenimage21.py:598-627``), so a second request is refused rather than
+        given another request's references. Explicit height and width win over the geometry
+        otherwise taken from ``image[-1]``.
+        """
+
+        from .image_generation import GenerationError
+
+        items = tuple(work_items)
+        if len(items) != 1 or not isinstance(items[0], ReferenceGenerationWorkItem):
+            raise GenerationError("incompatible_batch")
+        item = items[0]
+        request = item.request
+        self.validate_reference_generation(request)
+        if item.deadline_monotonic <= time.monotonic():
+            raise GenerationError("deadline_exceeded", 504)
+        settings = self.generation_settings()
+        if settings.encoding is None:
+            raise GenerationError("generation_encoder_not_configured", 503)
+        references = [_decode_image(payload, "RGB") for payload in item.references]
+        pipeline, torch = self._load()
+        if self._inference_consumed:
+            raise GenerationError("lifecycle_reuse_unsupported", 503)
+        parameters = inspect.signature(pipeline.__call__).parameters
+        if "negative_prompt" not in parameters:
+            raise GenerationError("unsupported_runtime", 503)
+        generators = [
+            torch.Generator(device=self._generator_device()).manual_seed(request.seed + offset)
+            for offset in range(request.n)
+        ]
+        width, height = request.dimensions
+        self._inference_consumed = True
+        try:
+            with torch_tf32_scope(torch, self.config.allow_tf32):
+                output = pipeline(
+                    prompt=[request.prompt] * request.n,
+                    image=references,
+                    negative_prompt=(
+                        [request.negative_prompt] * request.n
+                        if request.negative_prompt is not None
+                        else None
+                    ),
+                    true_cfg_scale=request.true_cfg_scale,
+                    height=height,
+                    width=width,
+                    num_inference_steps=request.num_inference_steps,
+                    generator=generators,
+                    num_images_per_prompt=1,
+                    output_type="pil",
+                    return_dict=True,
+                    callback_on_step_end=_finite_denoise_callback(torch),
+                    callback_on_step_end_tensor_inputs=["latents"],
+                    output_resolution=self.config.condition_resolution,
+                    use_kv_cache=self.config.use_kv_cache,
+                )
+        except LocalEditorError:
+            raise
+        except Exception as error:
+            code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
+            raise GenerationError(code, 500) from error
+        images = getattr(output, "images", None)
+        if not isinstance(images, list) or len(images) != request.n:
+            raise GenerationError("invalid_output", 500)
+        flattened: list[Image.Image] = []
+        for image in images:
+            if not isinstance(image, Image.Image) or image.size != request.dimensions:
+                raise GenerationError("invalid_output", 500)
+            if image.mode not in {"RGB", "RGBA"}:
+                raise GenerationError("output_mode_unsupported", 502)
+            # The pinned four-channel VAE uses the existing explicit white composite.
+            flattened.append(flatten_rgba_over_white(image))
+        return (
+            build_generation_result(
+                request,
+                flattened,
+                policy=settings,
+                identity={
+                    "provider_id": QWEN21_PROVIDER_ID,
+                    "model": QWEN21_MODEL_ID,
+                    "model_revision": QWEN21_REVISION,
+                    "runtime_revision": QWEN21_RUNTIME_REVISION,
+                },
+                max_output_bytes=self.config.max_output_bytes,
+                effective_seeds=False,
+            ),
+        )
 
     def infer_raw_batch(
         self, raw_items: Sequence[Qwen21RawInferenceItem]
