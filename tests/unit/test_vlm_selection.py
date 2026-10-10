@@ -163,7 +163,9 @@ def test_atk10_each_descriptor_key_is_required(field: str) -> None:
 # validator when it is on (GEN-ENHANCE-DEADLINE, tests/unit/test_r3_gen_enhance_deadline.py).
 @pytest.mark.parametrize(
     "field",
-    tuple(name for name in PromptEnhancementSettings.model_fields if name != "deadline_margin_seconds"),
+    tuple(
+        name for name in PromptEnhancementSettings.model_fields if name != "deadline_margin_seconds"
+    ),
 )
 def test_atk10_each_enhancement_key_is_required(field: str) -> None:
     raw = settings().model_dump()
