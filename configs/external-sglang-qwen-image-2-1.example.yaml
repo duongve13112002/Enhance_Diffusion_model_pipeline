@@ -748,6 +748,13 @@ generation_pipeline:
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
       gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
     max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
+  # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
+  # metric is report-only and never changes a verdict; dino: null records not_configured.
+  acceptance:
+    identity_metric: report  # off | report (gate is refused until a calibrated threshold exists)
+    selection: automatic  # automatic | manual (manual: deadline_default after the wait)
+    selection_deadline_seconds: 3600  # manual waits this long, then the top-ranked candidate is taken
+    dino: null  # null, or the DINO client block (see configs/dev.yaml for its fields)
 
 retrieval:
   backend: local_semantic_index

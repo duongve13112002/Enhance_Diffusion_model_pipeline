@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
@@ -16,6 +16,7 @@ from pydantic import (
     Field,
     InstanceOf,
     JsonValue,
+    SkipValidation,
     StrictBool,
     StrictFloat,
     StrictInt,
@@ -40,11 +41,15 @@ from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.observation_verify import (
+    GEN_OBSERVATION_VERIFY_REVISION,
+    GEN_VERIFY_SYSTEM_TEXT,
     OBSERVATION_VERIFY_REVISION,
     STRUCTURAL_VERIFY_REVISION,
     VERIFY_SYSTEM_TEXT,
     ObservationVerifyError,
+    assemble_generation_verification_payload,
     assemble_verification_payload,
+    render_generation_verification_user_text,
     render_verification_user_text,
     verification_schema,
 )
@@ -62,6 +67,7 @@ from image_correction.verification_contracts import (
     VerificationReport,
     VerificationValidationContext,
     verification_relation,
+    verification_trust,
 )
 
 _PROMPT_REVISION: Literal["V06"] = "V06"
@@ -235,6 +241,190 @@ class VisualVerificationRequest(VerificationModel):
         )
 
 
+class GenerationVerificationRequest(VerificationModel):
+    """Trusted frozen inputs for verifying one generated candidate (no SOURCE).
+
+    Every requirement comes from the ORIGINAL trusted ledger and is mandatory and
+    applicable; an optional or inapplicable row (for example a detail an enhancer added)
+    is refused, so nothing enhanced can be promoted to a mandatory check. ``ledger_sha256``
+    binds the request, and later the report, to that exact ledger.
+    """
+
+    request_id: RegistryId
+    allow_cloud: StrictBool = False
+    original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
+    ledger_sha256: Sha256Digest
+    requirements: Annotated[
+        tuple[VerificationRequirementInput, ...], Field(min_length=1, max_length=512)
+    ]
+    candidate: ImagePayload
+    references: Annotated[tuple[VerificationReference, ...], Field(max_length=64)] = ()
+    planner_provider_id: RegistryId
+    planner_model_id: RegistryId
+
+    @field_validator("planner_provider_id")
+    @classmethod
+    def require_known_planner_provider(cls, value: str) -> str:
+        from image_correction.verification_contracts import provider_lineage_identity
+
+        provider_lineage_identity(value)
+        return value
+
+    @field_validator("original_prompt")
+    @classmethod
+    def require_nonblank_prompt(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("original prompt must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def validate_frozen_bindings(self) -> Self:
+        if self.candidate.descriptor.role is not ImageRole.CANDIDATE:
+            raise ValueError("generation verification requires candidate-role image bytes")
+        if any(not item.mandatory or not item.applicable for item in self.requirements):
+            raise ValueError("generation verification checks only mandatory applicable items")
+        requirement_ids = [item.requirement_id for item in self.requirements]
+        reference_ids = [item.reference_id for item in self.references]
+        if len(requirement_ids) != len(set(requirement_ids)):
+            raise ValueError("visual requirement IDs must be unique")
+        if len(reference_ids) != len(set(reference_ids)):
+            raise ValueError("visual reference IDs must be unique")
+        image_ids = [self.candidate.descriptor.image_id]
+        image_ids.extend(item.image.descriptor.image_id for item in self.references)
+        if len(image_ids) != len(set(image_ids)):
+            raise ValueError("visual verification image IDs must be unique")
+        known = set(requirement_ids)
+        for reference in self.references:
+            if not set(reference.requirement_ids).issubset(known):
+                raise ValueError("reference names an unknown verification requirement")
+            if reference.preservation_ids:
+                raise ValueError("generation has no preservation goals to assign a reference to")
+        return self
+
+    @property
+    def preservation_goals(self) -> tuple[VerificationPreservationInput, ...]:
+        return ()
+
+    @property
+    def requires_global_structure(self) -> bool:
+        return False
+
+    def validation_context(self) -> VerificationValidationContext:
+        """Return exact application-owned ID coverage for output validation."""
+
+        return VerificationValidationContext(
+            requirements=tuple(
+                FrozenRequirement(
+                    requirement_id=item.requirement_id,
+                    mandatory=item.mandatory,
+                    applicable=item.applicable,
+                )
+                for item in self.requirements
+            ),
+        )
+
+
+def generation_requirements_sha256(rows: Iterable[tuple[str, str, str]]) -> str:
+    """Digest of the ordered ``(requirement id, kind, judged text)`` rows of a generation check.
+
+    The producer (the verifier, from the request it dispatched) and the consumer (the
+    acceptance code, from the ledger it holds) compute this with the same function, so a
+    report is bound to the exact rows it judged and never to a digest it only declares.
+    """
+
+    encoded = json.dumps(
+        [list(row) for row in rows],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def generation_references_sha256(rows: Iterable[tuple[str, str, str, tuple[str, ...]]]) -> str:
+    """Digest of the ordered ``(reference id, image sha256, role text, requirement ids)`` rows."""
+
+    encoded = json.dumps(
+        [[reference_id, sha256, role, list(ids)] for reference_id, sha256, role, ids in rows],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def generation_prompt_sha256(original_prompt: str) -> str:
+    """Digest of the original prompt text a generation verifier was shown."""
+
+    return hashlib.sha256(original_prompt.encode("utf-8")).hexdigest()
+
+
+class GenerationVerificationProvenance(VerificationModel):
+    """Trusted application metadata of one generation verification (no source digest).
+
+    ``requirements_sha256``, ``original_prompt_sha256`` and ``references_sha256`` are
+    computed from the request the verifier actually dispatched; the consumer recomputes
+    each from the ledger and references it holds.
+    """
+
+    independence_scope: VerificationIndependenceScope
+    relation: Literal["same_model", "same_provider_different_model", "different_provider"]
+    request_id: RegistryId
+    verifier_provider_id: Literal["qwen"]
+    verifier_model_id: RegistryId
+    planner_provider_id: RegistryId
+    planner_model_id: RegistryId
+    evidence_source: Literal[VerificationEvidenceSource.LIVE_SERVICE]
+    prompt_revision: Literal["GEN_OBSERVATION_VERIFY_V01"]
+    prompt_sha256: Sha256Digest
+    ledger_sha256: Sha256Digest
+    requirements_sha256: Sha256Digest
+    original_prompt_sha256: Sha256Digest
+    references_sha256: Sha256Digest
+    candidate_sha256: Sha256Digest
+
+    @model_validator(mode="before")
+    @classmethod
+    def derive_relation(cls, value: object) -> object:
+        if isinstance(value, Mapping):
+            fields = (
+                "planner_provider_id",
+                "planner_model_id",
+                "verifier_provider_id",
+                "verifier_model_id",
+            )
+            identities = [value.get(field) for field in fields]
+            if all(isinstance(identity, str) for identity in identities):
+                result = dict(value)
+                expected = verification_relation(*(str(identity) for identity in identities))
+                if "relation" in result and result["relation"] != expected:
+                    raise ValueError("verification relation must match explicit identities")
+                result["relation"] = expected
+                return result
+        return value
+
+    @property
+    def is_trusted_verifier(self) -> bool:
+        """The configured independence policy applied to the derived relation."""
+
+        return verification_trust(self.relation, self.independence_scope)
+
+
+class GenerationVerificationReport(VerificationModel):
+    """Validated model evidence paired with separately trusted provenance."""
+
+    payload: SkipValidation[VerificationPayload]
+    provenance: GenerationVerificationProvenance
+
+    @model_validator(mode="after")
+    def require_validated_payload(self) -> Self:
+        if not isinstance(self.payload, VerificationPayload):
+            raise ValueError("payload must already be validated against frozen registries")
+        return self
+
+
 class VisualVerifierSettings(VerificationModel):
     """Finite live-call and prompt/image budgets of the one configured verifier.
 
@@ -351,7 +541,9 @@ class VisualVerifierCall:
     image_manifest_sha256: str
     images: tuple[VisualImageAttachment, ...]
     response_schema: Mapping[str, JsonValue]
-    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"] = "V06"
+    prompt_revision: Literal[
+        "V06", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03", "GEN_OBSERVATION_VERIFY_V01"
+    ] = "V06"
     allow_cloud: bool = False
     deadline_monotonic: float | None = None
 
@@ -450,31 +642,7 @@ class VisualVerifier:
         call = (
             self.build_observation_call(request) if observation_first else self.build_call(request)
         )
-        timeout = self._settings.timeout_seconds
-        if deadline_monotonic is not None:
-            timeout = min(timeout, deadline_monotonic - time.monotonic())
-            if timeout <= 0:
-                raise VisualVerifierError("visual_verifier_timeout", "Visual deadline expired.")
-            call = replace(call, deadline_monotonic=deadline_monotonic)
-        try:
-            raw = await asyncio.wait_for(
-                self._transport(call),
-                timeout=timeout,
-            )
-        except asyncio.CancelledError:
-            raise
-        except ClaudeSpatialEvidenceError as error:
-            raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
-        except TimeoutError as error:
-            raise VisualVerifierError(
-                "visual_verifier_timeout",
-                "Visual verification exceeded its deadline.",
-            ) from error
-        except Exception as error:
-            raise VisualVerifierError(
-                "visual_verifier_unavailable",
-                "Visual verification service is unavailable.",
-            ) from error
+        call, raw = await self._dispatch(call, deadline_monotonic)
         if observation_first:
             payload = _validate_observation_output(
                 raw, request=request, max_response_bytes=self._settings.max_response_bytes
@@ -501,7 +669,7 @@ class VisualVerifier:
                 planner_provider_id=request.planner_provider_id,
                 planner_model_id=request.planner_model_id,
                 evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
-                prompt_revision=call.prompt_revision,
+                prompt_revision=_edit_prompt_revision(call),
                 prompt_sha256=call.prompt_sha256,
                 source_sha256=request.source.descriptor.sha256,
                 candidate_sha256=request.candidate.descriptor.sha256,
@@ -509,10 +677,93 @@ class VisualVerifier:
             ),
         )
 
+    async def verify_generation_live(
+        self, request: GenerationVerificationRequest, *, deadline_monotonic: float | None = None
+    ) -> GenerationVerificationReport:
+        """Run one bounded call on one generated candidate; no retry, no fallback."""
+
+        call = self.build_generation_call(request)
+        call, raw = await self._dispatch(call, deadline_monotonic)
+        payload = _validate_generation_output(
+            raw, request=request, max_response_bytes=self._settings.max_response_bytes
+        )
+        return GenerationVerificationReport(
+            payload=payload,
+            provenance=GenerationVerificationProvenance(
+                independence_scope=self._settings.independence_scope,
+                relation=verification_relation(
+                    request.planner_provider_id,
+                    request.planner_model_id,
+                    self._settings.verifier_provider_id,
+                    self._settings.verifier_model_id,
+                ),
+                request_id=request.request_id,
+                verifier_provider_id="qwen",
+                verifier_model_id=self._settings.verifier_model_id,
+                planner_provider_id=request.planner_provider_id,
+                planner_model_id=request.planner_model_id,
+                evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
+                prompt_revision=GEN_OBSERVATION_VERIFY_REVISION,
+                prompt_sha256=call.prompt_sha256,
+                ledger_sha256=request.ledger_sha256,
+                requirements_sha256=generation_requirements_sha256(
+                    (item.requirement_id, item.kind.value, item.text)
+                    for item in request.requirements
+                ),
+                original_prompt_sha256=generation_prompt_sha256(request.original_prompt),
+                references_sha256=generation_references_sha256(
+                    (
+                        item.reference_id,
+                        item.image.descriptor.sha256,
+                        item.role_description,
+                        item.requirement_ids,
+                    )
+                    for item in request.references
+                ),
+                candidate_sha256=request.candidate.descriptor.sha256,
+            ),
+        )
+
+    async def _dispatch(
+        self, call: VisualVerifierCall, deadline_monotonic: float | None
+    ) -> tuple[VisualVerifierCall, object]:
+        """Send one call through the transport under the settings and caller deadlines."""
+
+        timeout = self._settings.timeout_seconds
+        if deadline_monotonic is not None:
+            timeout = min(timeout, deadline_monotonic - time.monotonic())
+            if timeout <= 0:
+                raise VisualVerifierError("visual_verifier_timeout", "Visual deadline expired.")
+            call = replace(call, deadline_monotonic=deadline_monotonic)
+        try:
+            raw = await asyncio.wait_for(
+                self._transport(call),
+                timeout=timeout,
+            )
+        except asyncio.CancelledError:
+            raise
+        except ClaudeSpatialEvidenceError as error:
+            raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+        except TimeoutError as error:
+            raise VisualVerifierError(
+                "visual_verifier_timeout",
+                "Visual verification exceeded its deadline.",
+            ) from error
+        except Exception as error:
+            raise VisualVerifierError(
+                "visual_verifier_unavailable",
+                "Visual verification service is unavailable.",
+            ) from error
+        return call, raw
+
     def _checked_attachments(
         self, request: VisualVerificationRequest
     ) -> tuple[VisualImageAttachment, ...]:
-        images = _attachments(request)
+        return self._check_budgets(_attachments(request))
+
+    def _check_budgets(
+        self, images: tuple[VisualImageAttachment, ...]
+    ) -> tuple[VisualImageAttachment, ...]:
         if len(images) > self._settings.max_images:
             raise VisualVerifierError(
                 "visual_image_count_exceeded",
@@ -588,6 +839,70 @@ class VisualVerifier:
             evidence_source="claude_live"
             if self._settings.verifier_provider_id == "claude-api"
             else "qwen_live",
+            model_id=self._settings.verifier_model_id,
+            system_text=system_text,
+            user_text=user_text,
+            prompt_sha256=prompt_sha256,
+            image_manifest_sha256=hashlib.sha256(manifest_json.encode("utf-8")).hexdigest(),
+            images=images,
+            response_schema=deep_freeze(response_schema),
+        )
+
+    def build_generation_call(self, request: GenerationVerificationRequest) -> VisualVerifierCall:
+        """Build the generation observation call: CANDIDATE and references, no SOURCE.
+
+        Allowlist: only the observation-first protocol on the local Qwen provider. The
+        full-payload V06 prompt speaks of an edit, and the Claude route is not qualified
+        for this revision, so both refuse instead of judging a generated image by an
+        edit prompt.
+        """
+
+        if not isinstance(request, GenerationVerificationRequest):
+            raise TypeError("request must be a GenerationVerificationRequest")
+        if self._settings.protocol != "observation_first_v1":
+            raise VisualVerifierError(
+                "generation_verification_protocol_unsupported",
+                "Generation verification requires the observation-first protocol.",
+            )
+        if self._settings.verifier_provider_id != "qwen":
+            raise VisualVerifierError(
+                "generation_verification_provider_unsupported",
+                "Generation verification is qualified only for the local Qwen verifier.",
+            )
+        images = self._check_budgets(_generation_attachments(request))
+        manifest = [_manifest_value(item) for item in images]
+        manifest_json = _canonical_json(manifest)
+        requirements = tuple(
+            (item.text, item.applicable, item.kind) for item in request.requirements
+        )
+        try:
+            response_schema = verification_schema(requirements, ())
+            user_text = render_generation_verification_user_text(
+                original_prompt=request.original_prompt,
+                requirements=requirements,
+                image_manifest=manifest,
+                schema=response_schema,
+            )
+        except (ObservationVerifyError, TypeError, ValueError) as error:
+            raise VisualVerifierError(
+                "visual_json_invalid",
+                "Visual verification data is not finite canonical JSON.",
+            ) from error
+        system_text = GEN_VERIFY_SYSTEM_TEXT
+        prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
+        if prompt_bytes > self._settings.max_prompt_bytes:
+            raise VisualVerifierError(
+                "visual_prompt_too_large",
+                "Visual verification prompt exceeds its byte budget.",
+            )
+        prompt_sha256 = hashlib.sha256(
+            system_text.encode("utf-8") + b"\x00" + user_text.encode("utf-8")
+        ).hexdigest()
+        return VisualVerifierCall(
+            allow_cloud=request.allow_cloud,
+            request_id=request.request_id,
+            prompt_revision=GEN_OBSERVATION_VERIFY_REVISION,
+            evidence_source="qwen_live",
             model_id=self._settings.verifier_model_id,
             system_text=system_text,
             user_text=user_text,
@@ -767,6 +1082,62 @@ def _validate_observation_output(
             "visual_verifier_output_invalid",
             "Visual verification output failed strict validation.",
         ) from error
+
+
+def _edit_prompt_revision(
+    call: VisualVerifierCall,
+) -> Literal["V06", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"]:
+    """The edit-path revision of a call; a generation revision never reaches edit provenance."""
+
+    revision = call.prompt_revision
+    if revision == "GEN_OBSERVATION_VERIFY_V01":
+        raise VisualVerifierError(
+            "visual_prompt_revision_invalid", "An edit verification used a generation prompt."
+        )
+    return revision
+
+
+def _validate_generation_output(
+    raw: object,
+    *,
+    request: GenerationVerificationRequest,
+    max_response_bytes: int,
+) -> VerificationPayload:
+    try:
+        if not isinstance(raw, str):
+            raise TypeError("observation response must be raw JSON text")
+        value = parse_single_json_object(raw, max_response_bytes)
+        assembled = assemble_generation_verification_payload(
+            value,
+            requirements=tuple(
+                (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
+                for item in request.requirements
+            ),
+        )
+        return VerificationPayload.validate_payload(assembled, context=request.validation_context())
+    except Exception as error:
+        raise VisualVerifierError(
+            "visual_verifier_output_invalid",
+            "Visual verification output failed strict validation.",
+        ) from error
+
+
+def _generation_attachments(
+    request: GenerationVerificationRequest,
+) -> tuple[VisualImageAttachment, ...]:
+    values = [_attachment(0, "CANDIDATE", request.candidate)]
+    for reference in request.references:
+        values.append(
+            _attachment(
+                len(values),
+                f"REFERENCE:{reference.reference_id}",
+                reference.image,
+                role_description=reference.role_description,
+                requirement_ids=reference.requirement_ids,
+                preservation_ids=reference.preservation_ids,
+            )
+        )
+    return tuple(values)
 
 
 def _attachments(request: VisualVerificationRequest) -> tuple[VisualImageAttachment, ...]:

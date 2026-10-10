@@ -1810,6 +1810,21 @@ generation_pipeline:
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
       gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
     max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
+  # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
+  # metric is report-only: it breaks ranking ties and never changes a verdict. dino: null
+  # records not_configured per candidate; gate is refused until a calibrated threshold
+  # artifact exists. To measure: set dino to an endpoint block with base_url,
+  # allow_remote_endpoint, api_key_file (a direct child of .secrets/ holding the DINO
+  # receiver key), tls_ca_bundle_file, model (the served name), connect_timeout_seconds,
+  # read_timeout_seconds, total_deadline_seconds, max_attempts, retry_backoff_seconds and
+  # max_response_bytes. selection: automatic takes the top-ranked candidate; manual waits
+  # selection_deadline_seconds for a choice, then takes the top-ranked one as deadline_default.
+  # A verdict is never changed by selection.
+  acceptance:
+    identity_metric: report
+    selection: automatic
+    selection_deadline_seconds: 3600
+    dino: null
 policy:
   allow_cloud: false
   allow_pose_change: false

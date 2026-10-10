@@ -50,6 +50,10 @@ The integration merge of GEN-CONFIG after GEN-RETRIEVAL and ENHANCE-WIRING unifi
 ``generation_pipeline`` block (registry plus retrieval and enhancement sections); the block
 is in the digest whenever declared, so dev and linux-h200 are recomputed from the merged
 settings (attribution: integration merge).
+R3-GEN-SELECT-ACCEPT adds the explicit ``generation_pipeline.acceptance`` section (identity
+metric report, automatic selection, 3600 s manual wait, no DINO client); the block is always
+in the digest, so only the two profiles that declare it, dev and linux-h200, change and the
+other seven are unchanged (attribution: tasks/R3_GEN_SELECT_ACCEPT_TASK.md, merge).
 """
 
 from __future__ import annotations
@@ -66,8 +70,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "d3ecd1d793e5214e405a4885ccf30bb139ae79d5325d73c4e2df4b3258ca01a1",
-    "configs/linux-h200.yaml": "3c89ec222243eb4b27af66e9e7212a6c584216181125bd6c0973fae054b2fc73",
+    "configs/dev.yaml": "eaf961c21398743f2e727639d6f32c07a7e7e1bab744db52fadba1b572dddac1",
+    "configs/linux-h200.yaml": "e87cae486d66015237be7714f3ffc30789a06b5ced661a58637e8e8ee52ad671",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),
