@@ -2066,6 +2066,35 @@ claude:
     verification:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
+  # Decision 236: Claude Haiku 5.5 escalation when the local VLM fails. Off in every
+  # committed profile; see configs/overlays/claude-escalation.example.yaml for a local
+  # profile. Decision 241: the user's 20 calls per rolling 24 h are per API key, so this
+  # 8 GB host carries a share of 10 and linux-h200.yaml the other 10 (sum at most 20).
+  escalation:
+    enabled: false
+    model_id: claude-haiku-5-5
+    roles:
+      planner:
+        enabled: false
+      prompt_enhancement:
+        enabled: false
+      verification:
+        enabled: false
+      audit:
+        enabled: false
+    triggers:
+      per_request:
+        enabled: false
+      failure_rate_window:
+        enabled: false
+        window_jobs: 10
+        failure_threshold: 0.5
+        cooldown_jobs: 10
+    budget:
+      max_calls_per_job: 3
+      max_calls_per_day: 10
+      max_api_errors: 20
+    disagreement_directory: ./runs/claude-provider/escalation-disagreements
 
 retrieval:
   backend: local_semantic_index
