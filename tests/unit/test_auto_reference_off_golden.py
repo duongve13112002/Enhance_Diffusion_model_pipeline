@@ -42,6 +42,14 @@ configs/services/correction.example.yaml is unchanged (attribution:
 tasks/R3_GEN_RETRIEVAL_TASK.md).
 The integration merge of GEN-RETRIEVAL after GEN-WIRE recomputes the four pins both changed
 (dev, linux-h200, r1-c06, r1-private) from the merged settings (attribution: integration merge).
+R3-GEN-CONFIG replaces the root ``generation`` block with ``generation_pipeline`` (generator
+registry, default generator, product ``n``) in dev and linux-h200 only: those two pins change
+and the other seven are unchanged because the field is omitted from dumps while absent
+(attribution: tasks/R3_GEN_CONFIG_TASK.md).
+The integration merge of GEN-CONFIG after GEN-RETRIEVAL and ENHANCE-WIRING unifies the
+``generation_pipeline`` block (registry plus retrieval and enhancement sections); the block
+is in the digest whenever declared, so dev and linux-h200 are recomputed from the merged
+settings (attribution: integration merge).
 """
 
 from __future__ import annotations
@@ -58,8 +66,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "cb32e7d95afcca622438578f6988731e97be28c3beb73752ed5a51013d62ccef",
-    "configs/linux-h200.yaml": "3b2ef733071ce7c0d854946bcd68a154dcd23aaa1a103b427cbd03130673518b",
+    "configs/dev.yaml": "9e99585cb8badd85b1ec3f3dd532c316e2768990132834f0958b06dc36591152",
+    "configs/linux-h200.yaml": "fb65c2453a0b8fb110add16e3d344fa0242967dd4087725549e8949c26b27b68",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),

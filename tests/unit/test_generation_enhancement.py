@@ -973,7 +973,8 @@ def test_committed_profiles_declare_enhancement_off_and_keep_their_digest_inputs
     assert declared["mode"] == "off" and declared["prompt_ids"] == IDS
     settings = RuntimeSettings.model_validate(raw)
     assert settings.generation_pipeline is not None
-    assert "generation_pipeline" not in settings.model_dump(mode="json")  # digest unchanged
+    # The declared block carries the generator registry, so it is in the digest; off stays off.
+    assert settings.model_dump(mode="json")["generation_pipeline"]["enhancement"]["mode"] == "off"
 
 
 def test_enabling_enhancement_in_the_dev_profile_loads_and_enters_the_dump() -> None:

@@ -347,12 +347,14 @@ def _payload(profile: str) -> dict[str, Any]:
 
 
 def _off_enhancement() -> dict[str, Any]:
-    """The committed off ``enhancement`` section (ENHANCE-WIRING owns it; every section is
-    required, and an off block is omitted from dumps)."""
+    """Every committed dev section except ``retrieval``: the off ``enhancement`` section
+    (ENHANCE-WIRING) and the generator registry (GEN-CONFIG); every section is required."""
 
     pipeline = load_runtime_settings("configs/dev.yaml", ROOT).settings.generation_pipeline
     assert pipeline is not None and pipeline.enhancement.mode == "off"
-    return {"enhancement": pipeline.enhancement.model_dump(mode="python")}
+    sections = pipeline.model_dump(mode="python")
+    del sections["retrieval"]
+    return sections
 
 
 @pytest.mark.parametrize("profile", PROFILES_WITH_KNOWLEDGE)
@@ -380,9 +382,11 @@ def test_the_tracked_profiles_keep_generation_retrieval_off_and_out_of_the_dump(
     retrieval = settings.generation_pipeline.retrieval
     assert retrieval.mode == "off" and retrieval.knowledge is None
     assert retrieval.keyword_source == "original" and retrieval.enhanced_keyword_budget_calls == 0
-    # Off omits the block, so the configuration digest does not carry generation settings.
-    assert "generation_pipeline" not in settings.model_dump(mode="json")
-    assert "generation_pipeline" not in settings.model_dump(mode="python")
+    # The declared block (with the generator registry) is part of the digest; retrieval off.
+    assert settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]["mode"] == "off"
+    assert (
+        settings.model_dump(mode="python")["generation_pipeline"]["retrieval"]["knowledge"] is None
+    )
 
 
 def test_an_enabled_generation_block_is_part_of_the_dump_and_round_trips() -> None:

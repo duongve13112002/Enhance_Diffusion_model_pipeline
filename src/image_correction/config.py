@@ -45,6 +45,8 @@ from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
+from .generation_registry import LEGACY_GENERATION_MESSAGE
+from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
 from .image_generation import (
     GEOMETRY_MULTIPLE,
     FluxGenerationSettings,
@@ -5491,9 +5493,9 @@ class GenerationRetrievalKnowledgeSettings(CorrectionReferenceKnowledgeSettings)
 class GenerationRetrievalSettings(FrozenConfigModel):
     """Automatic reference retrieval for generation (GEN-RETRIEVAL, R-219, R-225, R-227).
 
-    ``off`` makes no knowledge call; the block is then omitted from configuration dumps
-    (``_omit_off_generation_pipeline``), so every existing profile digest outside the
-    principal rename stays the same. ``auto`` retrieves one frozen bundle per job.
+    ``off`` makes no knowledge call. The whole ``generation_pipeline`` block, including this
+    section, is part of the configuration digest whenever a profile declares it (the
+    generator registry is material). ``auto`` retrieves one frozen bundle per job.
 
     ``max_keywords`` (k) bounds the keywords sent; ``per_keyword_max_references`` (m) bounds
     the images one keyword may keep; ``total_reference_limit`` bounds all images sent (the
@@ -5764,8 +5766,7 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     """Inventory every cross-service outbound binding in a test profile."""
 
     destinations: list[object] = []
-    if settings.generation is not None and settings.generation.request.mode != "disabled":
-        destinations.append(settings.generation)
+    destinations.extend(settings.enabled_generation_clients())
     if settings.vision is not None and settings.vision.deployment_mode == "external":
         destinations.append(settings.vision)
     if settings.vlm is not None:
@@ -6064,8 +6065,10 @@ class GenerationEnhancementSettings(FrozenConfigModel):
         return self
 
 
-class GenerationPipelineSettings(FrozenConfigModel):
-    """Generation pipeline sections; each task owns one section (GEN_PIPELINE_TASK_SPLIT)."""
+class GenerationPipelineSettings(GeneratorRegistrySettings):
+    """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
+    product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``
+    (GEN_PIPELINE_TASK_SPLIT)."""
 
     retrieval: GenerationRetrievalSettings
     enhancement: GenerationEnhancementSettings
@@ -6078,12 +6081,6 @@ class GenerationPipelineSettings(FrozenConfigModel):
         if set(cls.model_fields) - set(value):
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
-
-
-def _omit_off_generation_pipeline(value: GenerationPipelineSettings | None) -> bool:
-    """Omit an absent or fully-off section from dumps (configuration digest)."""
-
-    return value is None or (value.retrieval.mode == "off" and value.enhancement.mode == "off")
 
 
 class RuntimeSettings(FrozenConfigModel):
@@ -6101,13 +6098,12 @@ class RuntimeSettings(FrozenConfigModel):
     verification: VerificationSettings
     segmentation: SegmentationSettings | None = None
     editor: EditorSettings = EditorSettings()
-    generation: GenerationClientSettings | None = Field(
-        default=None, exclude_if=lambda v: v is None
-    )
-    # Absent, or retrieval and enhancement both off, is omitted from dumps, so every profile
-    # digest that enables neither stays unchanged.
+    # R3 GEN-CONFIG: the generator registry, default generator and product ``n`` replace the
+    # old root ``generation`` block (refused with a migration message). Absent means no
+    # generation pipeline; omitted from dumps while absent so undeclared profile hashes
+    # stay put.
     generation_pipeline: GenerationPipelineSettings | None = Field(
-        default=None, exclude_if=_omit_off_generation_pipeline
+        default=None, exclude_if=lambda v: v is None
     )
     requirement_planner: RequirementPlannerSettings | None = None
     claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -6131,6 +6127,25 @@ class RuntimeSettings(FrozenConfigModel):
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_legacy_generation_block(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "generation" in value:
+            raise ValueError(LEGACY_GENERATION_MESSAGE)
+        return value
+
+    def enabled_generation_clients(self) -> list[GenerationClientSettings]:
+        """Every registered generator that is enabled, in registry order."""
+
+        pipeline = self.generation_pipeline
+        if pipeline is None:
+            return []
+        return [
+            generator.client
+            for generator in pipeline.generators.values()
+            if generator.client is not None and generator.enabled
+        ]
 
     @model_validator(mode="after")
     def validate_claude_boundary(self) -> RuntimeSettings:
@@ -6230,13 +6245,13 @@ class RuntimeSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_managed_generation_binding(self) -> RuntimeSettings:
-        client = self.generation
-        if (
-            client is None
-            or client.runtime != "managed_weellm"
-            or client.request.mode == "disabled"
-        ):
-            return self
+        # Every enabled registered generator is bound on its own; a disabled slot is skipped.
+        for client in self.enabled_generation_clients():
+            if client.runtime == "managed_weellm":
+                self._validate_managed_generation_client(client)
+        return self
+
+    def _validate_managed_generation_client(self, client: GenerationClientSettings) -> None:
         from .qwen21_editor import (
             QWEN21_MODEL_ID,
             QWEN21_PROVIDER_ID,
@@ -6322,7 +6337,6 @@ class RuntimeSettings(FrozenConfigModel):
                     raise ValueError(
                         "managed generation client must bind one listener and its exact policy"
                     )
-        return self
 
     @model_validator(mode="after")
     def validate_loopback_test_security(self) -> RuntimeSettings:
@@ -7367,32 +7381,34 @@ def _require_enhancement_generation_support(
 ) -> None:
     """Refuse an enhancement mode that a managed WeeLLM listener is not qualified for."""
 
-    selection, generation = settings.vlm, settings.generation
-    if selection is None or selection.enhancement.mode == "off" or generation is None:
+    selection = settings.vlm
+    if selection is None or selection.enhancement.mode == "off":
         return
-    if generation.runtime != "managed_weellm" or generation.request.mode == "disabled":
-        return
-    request = generation.request
     message = (
         f"vlm.enhancement.mode {selection.enhancement.mode} requires the managed WeeLLM "
         "generation qualification evidence to list enhanced_prompt"
     )
-    if request.mode != "qualified" or request.evidence_path is None:
-        raise ConfigurationError(message)
-    try:
-        path = project_paths.resolve(
-            request.evidence_path, approved_directories={"runs"}, require_exists=True
-        )
-        with path.open("rb") as handle:
-            data = handle.read((1 << 20) + 1)
-        if len(data) > 1 << 20 or hashlib.sha256(data).hexdigest() != request.evidence_sha256:
-            raise ValueError
-        report = strict_generation_json(data)
-        fields = report["supported_fields"]
-    except (OSError, ProjectPathError, ValueError, KeyError, TypeError):
-        raise ConfigurationError(message) from None
-    if not isinstance(fields, list) or "enhanced_prompt" not in fields:
-        raise ConfigurationError(message)
+    # Each enabled managed generator carries its own qualification evidence.
+    for generation in settings.enabled_generation_clients():
+        if generation.runtime != "managed_weellm":
+            continue
+        request = generation.request
+        if request.mode != "qualified" or request.evidence_path is None:
+            raise ConfigurationError(message)
+        try:
+            path = project_paths.resolve(
+                request.evidence_path, approved_directories={"runs"}, require_exists=True
+            )
+            with path.open("rb") as handle:
+                data = handle.read((1 << 20) + 1)
+            if len(data) > 1 << 20 or hashlib.sha256(data).hexdigest() != request.evidence_sha256:
+                raise ValueError
+            report = strict_generation_json(data)
+            fields = report["supported_fields"]
+        except (OSError, ProjectPathError, ValueError, KeyError, TypeError):
+            raise ConfigurationError(message) from None
+        if not isinstance(fields, list) or "enhanced_prompt" not in fields:
+            raise ConfigurationError(message)
 
 
 def resolve_runtime_settings(
@@ -7818,6 +7834,8 @@ def load_runtime_settings(
     ):
         if isinstance(raw.get(section), dict) and old in raw[section]:
             raise ConfigurationError(f"legacy {section}.{old} is refused; migrate to {new}")
+    if "generation" in raw:
+        raise ConfigurationError(LEGACY_GENERATION_MESSAGE)
     vlm_raw = raw.get("vlm")
     if isinstance(vlm_raw, dict):
         roles_raw = vlm_raw.get("roles")

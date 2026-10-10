@@ -1988,8 +1988,13 @@ def test_example_profiles_declare_the_client_block() -> None:
         "qwen-image-2-1.example.yaml",
     ):
         resolved = load_runtime_settings("configs/" + name, ROOT)
-        block = resolved.settings.generation.reference_generation
-        assert block is not None and block.enabled is False
-        assert 1 <= block.max_reference_images <= QWEN21_MAX_CONDITION_IMAGES
+        pipeline = resolved.settings.generation_pipeline
+        assert pipeline is not None
+        for generator in pipeline.generators.values():
+            if generator.client is None:
+                continue  # A reserved slot defines no endpoint.
+            block = generator.client.reference_generation
+            assert block is not None and block.enabled is False
+            assert 1 <= block.max_reference_images <= QWEN21_MAX_CONDITION_IMAGES
     text = (ROOT / "configs/external-sglang-qwen-image-2-1.example.yaml").read_text("utf-8")
     assert "reference_generation:" in text and "enabled: false" in text

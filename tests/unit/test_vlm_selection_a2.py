@@ -47,6 +47,7 @@ from image_correction.vlm_selection import (
     role_call_identity,
     role_settings,
 )
+from tests.config_factories import generator_client
 
 ROOT = Path(__file__).resolve().parents[2]
 EXTERNAL = "configs/external-qwen.example.yaml"
@@ -425,7 +426,7 @@ def generation_root(tmp_path: Path, fields: list[str]) -> tuple[Path, dict[str, 
     target = tmp_path / "runs" / "generation-evidence.json"
     target.parent.mkdir(parents=True)
     target.write_bytes(evidence)
-    raw["generation"]["request"] |= {
+    generator_client(raw)["request"] |= {
         "mode": "qualified",
         "evidence_path": "runs/generation-evidence.json",
         "evidence_sha256": hashlib.sha256(evidence).hexdigest(),
@@ -461,7 +462,7 @@ def test_generation_gate_refuses_changed_unreadable_or_unqualified_evidence(
     root, raw = generation_root(tmp_path, ["enhanced_prompt"])
     raw["vlm"]["enhancement"]["mode"] = "vlm"
     changed = copy.deepcopy(raw)
-    changed["generation"]["request"]["evidence_sha256"] = "0" * 64
+    generator_client(changed)["request"]["evidence_sha256"] = "0" * 64
     with pytest.raises(ConfigurationError, match="enhanced_prompt"):
         resolve_runtime_settings(RuntimeSettings.model_validate(changed), root)
     (root / "runs" / "generation-evidence.json").write_bytes(b"not json")

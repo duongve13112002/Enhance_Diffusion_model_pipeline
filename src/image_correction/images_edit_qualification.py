@@ -70,7 +70,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, get_args
 from urllib.parse import quote, unquote, urlsplit
 
 import h11
@@ -144,6 +144,7 @@ from .flux_reference_prompt import (
     FLUX_REFERENCE_PROMPT_PROJECTION,
     compile_flux_reference_instruction,
 )
+from .image_generation import GenerationSettings
 from .image_headers import EncodedImageHeader, read_encoded_image_header
 from .images_edit_endpoint import CANVAS_FIELD, IMAGES_EDIT_PATH
 from .images_edit_served_evidence import (
@@ -1270,7 +1271,8 @@ _INFO_REFERENCE_GENERATION_SPEC: dict[str, Any] = {
     "max_reference_images": _INFO_INT,
     "max_total_pixels": _INFO_INT,
 }
-_INFO_GENERATION_MODES = frozenset({"disabled", "qualification", "qualified"})
+# Derived from the one ``GenerationSettings.mode`` Literal, never copied by hand.
+_INFO_GENERATION_MODES = frozenset(get_args(GenerationSettings.model_fields["mode"].annotation))
 _INFO_STATUSES = frozenset({"configured", "closed"})
 _INFO_CAPACITY_SPEC: dict[str, Any] = {
     "max_image_bytes": _INFO_INT,

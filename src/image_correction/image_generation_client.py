@@ -214,8 +214,17 @@ class AsyncImageGenerationClient:
 
     @classmethod
     def from_resolved(
-        cls, resolved: Any, *, managed_clients: Any = None
+        cls,
+        resolved: Any,
+        *,
+        generator_id: str | None = None,
+        managed_clients: Any = None,
     ) -> AsyncImageGenerationClient:
+        """Build the client of one registered generator (the profile default when unnamed).
+
+        An unknown or disabled id is refused and never rerouted to another generator.
+        """
+
         from .config import (
             ResolvedRuntimeSettings,
             outbound_ca_forbidden_secret_root,
@@ -225,12 +234,12 @@ class AsyncImageGenerationClient:
 
         if (
             not isinstance(resolved, ResolvedRuntimeSettings)
-            or resolved.settings.generation is None
+            or resolved.settings.generation_pipeline is None
         ):
             raise GenerationError("generation_not_configured", 503)
-        settings = resolved.settings.generation
-        if settings.request.mode == "disabled":
-            raise GenerationError("generation_disabled", 503)
+        _, generator = resolved.settings.generation_pipeline.select_generator(generator_id)
+        settings = generator.client
+        assert settings is not None  # An enabled generator always defines its client.
         loader = project_service_secret_loader(resolved)
         credential = (
             (lambda: "loopback-generation-placeholder")
