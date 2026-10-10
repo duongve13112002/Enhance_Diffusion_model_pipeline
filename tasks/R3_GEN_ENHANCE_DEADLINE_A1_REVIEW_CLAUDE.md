@@ -48,3 +48,56 @@ Reviewer `opus-review-enhdeadline` (QA, Claude Opus 5.5, effort high). Diff `767
 - Mutants m1 and m2 (copied `src tests prompts configs contracts` under `.tmp/review-enhdeadline-claude/`, origin asserted), focused `-k` gate tests: m1 **7 passed (survived, equivalent)**, m2 **7 passed (survived)**.
 - Race probe (F2): shipped code `w2 got`; m2 `InvalidStateError` at `_release`. Probe body: `async with gate.slot(1): w1=task(slot(0)); w2=task(slot(1)); await sleep(0); w1.cancel()` then `await w2`.
 - `not_run`: ruff and mypy (author ran them; no suspicion); author mutants (not re-run, decision 110); Hypothesis `explore` profile; full suite (CI is canonical); any GPU or live run (not authorized).
+
+## Attempt 2 delta re-review
+
+Diff `d3b7d0a1..10edf6d0` (commit `10edf6d0`). Delta only (decision 112 step 5). No code edits.
+
+### Verdict
+
+**PASS.** F1 to F6 and R1 are fixed and none of the changed lines regresses. There are two new findings, both P3 and non-blocking: N1 is a test gap (mutants m3 and m4 survived) and N2 is a telemetry label (reproduced). Neither changes escalation, the cap or the prompt.
+
+### Per-finding table
+
+| # | Status | Concrete scenario checked |
+| --- | --- | --- |
+| F1 | **Fixed** | A GPU-lease timeout, readiness deadline, lease pre-check, hanging start, hanging teardown or cleanup past its reserve now returns `enhancer_startup_timeout` or `enhancer_shutdown_timeout`. Both reasons are in `ENHANCEMENT_OVERRUN_REASONS` (cap kept) and are not in `_LOCAL_MODEL_FAILURE_REASONS` (`prompt_enhancement.py:1019-1022`), so they give no `record_local` and no paid call. A call that times out (`timeout` / `work_deadline`) or a mid-call `refused_deadline_exceeded` is still counted and escalated. `child_exited_before_ready` and `gpu_lease_conflict` stay `enhancer_failed` and are not counted, as before a1. Pinned by the 11-row `SWEEP` and the set test. A cancel is re-raised and never recorded. |
+| R1 | **Fixed** | Correction's path (`shared` False, `timed` False) is the base code: `_acquire_gpu_lease(deadline)` and a fresh `clock + startup` after the spawn (diffed against `767efdef`). Reviewer mutant m5 (use the shared limit without `shared`) is killed by `test_correction_startup_window_is_pinned_to_its_configured_value`. |
+| F2 | **Fixed** | `test_a_waiter_cancelled_in_the_tick_of_the_release_neither_leaks_nor_crashes` is my a1 probe. It cancels w1 and leaves the holder in the same tick, then asserts `["second"]`, `_value == 1` and no waiters. |
+| F3 | **Fixed** | The comment at `generation_pipeline.py:1645-1650` matches the code (its own stage timer, then `enhancement_fallback_timeout`). |
+| F4 | **Fixed** | `fallback_prompt` records the configured mode and `path: enhancement_off_fallback`. The plain off path has no `path` (asserted). No contract or reader in `src/` keys on `lineage.mode`. |
+| F5 | **Fixed** (sibling in N2) | The pre-check gives `lease_deadline`; the cleanup past its reserve after the calls gives `cleanup_deadline`. |
+| F6 | **Fixed** | Each committed profile is parametrized: the mode is flipped to `vlm` and `RuntimeSettings.model_validate` runs; a window 1 s short and a stage 1 s short are refused. Zero slack is still allowed; acceptable as a residual. |
+| R2-R4 | Recorded as residuals | Unchanged by the delta. |
+
+### Context variable (`SHARED_STARTUP_BUDGET`)
+
+| Question | Result | Evidence |
+| --- | --- | --- |
+| Reset on every exit path | Yes. `set` at `prompt_enhancement.py:1052` is synchronous and followed directly by `try`, so no await can come in between; the reset is in `finally` (`:1107`). | Probe: the job task and a child `to_thread` created afterwards both see `False` after success, `enhancer_failed`, a work timeout and an outside cancel (5 passed). |
+| Leak into a later correction or verification start | No. Only `_local` sets the flag (grep). Tasks created inside `_local` are the lease's `enter_task`/`to_thread` (intended), `_finish_cancelled_startup` and the shielded release (both stop only). `QwenSupervisorPool` creates no tasks or threads. A context-free `threading.Thread` on 3.12 does not inherit the flag. | Code read: `qwen_service.py:635-750` and `qwen_client.py:1581-1679`. |
+| Concurrent jobs | Isolated per task. A concurrent correction task reads `False` while an enhancement holds `True`. On a shared supervisor, a correction waiting on `_lock` behind an enhancer start either reuses the running server or, if that start failed, does its own start under the original semantics. That wait existed before (it used to be capped at 60 s). | Probe `concurrent_jobs_isolated` passed; code read `qwen_service.py:354-361`. |
+| Correction window exactly as before | Yes, including under concurrency. Correction never sets `STARTUP_TIMING` either, so it reads the clock in the same order as before. | Diff against `767efdef`; m5 killed. |
+
+### New findings
+
+| # | Sev | File:line | Input / command | Observed vs expected | Minimal fix | Proof | Bug class and sibling sweep |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| N1 | P3 | `prompt_enhancement.py:1052,1107`; `tests/unit/test_r3_gen_enhance_deadline.py` | Reviewer mutants on a copied tree, running the whole deadline file: m3 deletes `SHARED_STARTUP_BUDGET.reset(shared_token)`; m4 changes `set(True)` to `set(False)`. | **Observed:** m3 89 passed and m4 89 passed (both survived). **Expected:** a test fails. The shipped code is correct (probes above). However, nothing pins that the enhancer turns on the shared budget, which is a1's root-cause invariant. Nothing pins that it turns it off again either, which is the R1 leak guard: a correction started later from the same job task would inherit a shared, shrunken window. The supervisor tests set the flag by hand, and the enhancer harness uses context doubles. | Add one test. Use a context double whose `__aenter__` records `await asyncio.to_thread(SHARED_STARTUP_BUDGET.get)` (expect `True`). After `enhance` returns, on success, failure and cancel, assert `SHARED_STARTUP_BUDGET.get() is False`. | reproduced (mutants) | **Class:** context-propagation invariant with no test. **Sweep:** `STARTUP_TIMING` set and reset is pinned indirectly by the timing tests; `ENHANCEMENT_TIMING_SINK` is pinned by the fallback test; m5 (the supervisor side) is killed. |
+| N2 | P3 | `prompt_enhancement.py:1085-1104` | The model call runs past the work deadline (`hanging_call`), then the client cleanup raises `QwenClientError("deadline_exceeded")` (`cleanup_overrun`). This happens when cleanup runs past its reserve at `qwen_client.py:1671-1677` after a work timeout. | **Observed:** reason `refused_deadline_exceeded`, timer `call_deadline`. **Expected:** reason `timeout`, timer `work_deadline`, the invariant that `test_a_work_deadline_timeout_keeps_its_reason_when_the_teardown_hangs_too` pins for the `TimeoutError` form. Both reasons are counted, so escalation, the window and the cap are the same; only the telemetry is wrong (an F5 sibling). | In `except Exception`, keep the outcome when `timer == "work_deadline"`, or test `calls_done or timer == "work_deadline"` before the `call_deadline` branch. Add the combined row to `SWEEP`. | reproduced (probe printed `REASON refused_deadline_exceeded TIMER call_deadline REC [True] PAID 1`) | **Class:** a later teardown error overwrites an outcome that was already decided. **Sweep:** the `TimeoutError` form is guarded (`:1076`). A generic teardown exception after successful calls turns the prompt into `enhancer_failed`; that predates a1, fails closed and is out of the delta. `ValidationError` cannot come from teardown. |
+
+### Regression checks (changed lines)
+
+- **Cap:** every overrun reason caps `enhancement_timeout` (the `SWEEP` set assertion).
+- **Fallback with references kept:** the F4 test asserts the same generator bytes and `send_references` as the off path.
+- **Priority gate:** unchanged code; F2 is now tested.
+- **Unload when idle:** the `lease`/`_stop_locked` at `leases == 0` is untouched.
+- **WinError 32** in `test_gpu_lease.py::test_sam_service_keeps_the_lease_when_unload_fails`: the delta touches no GPU-lease or SAM file, so it is not made worse (not re-run).
+
+### Commands run (a2)
+
+- Delta tests through the slot limiter, origin = worktree `src`: `pytest -q -n 2 test_r3_gen_enhance_deadline.py test_evidence_hash_scopes.py test_generation_enhancement.py` gave **328 passed**.
+- Mutants on copied allowlisted trees, origin asserted, whole deadline file: m3 **survived** (89 passed), m4 **survived** (89 passed), m5 **killed** (1 failed).
+- Context-variable probes: 5 passed. N2 probe: reproduced.
+- Scratch `.tmp/review-enhdeadline-claude-a2` removed.
+- `not_run`: ruff and mypy (no suspicion); author mutants (decision 110); full suite (CI is canonical); GPU or live runs (not authorized).

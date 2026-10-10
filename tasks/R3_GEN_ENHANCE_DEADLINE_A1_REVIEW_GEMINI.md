@@ -102,3 +102,210 @@ Per reviewer rules and environment limits:
 Attempt 1 is structurally sound, mathematically correct, rigorously tested, and completely resolves the prompt enhancement timeout issue while honoring all fail-closed invariants and PM directives.
 
 **Recommendation:** Accept Attempt 1 for integration into INT base `57ea2356`.
+
+
+## Attempt 2 delta re-review (Gemini, verbatim from .tmp/agy-work/enhdeadline-a2-review-g/out/review.md)
+
+# R3-GEN-ENHANCE-DEADLINE Attempt 2: Delta Re-Review Report
+
+- **Reviewer:** Gemini (Delta Re-Reviewer, Effort High, Decision 112 / Decision 130)
+- **Task Reference:** `R3-GEN-ENHANCE-DEADLINE` (User Decision 250b)
+- **Base INT:** `57ea2356` | **Branch:** `r3-gen-enhdeadline-20261011`
+- **Scope:** Delta Review of Attempt 2 following Attempt 1 reviews (`notes/REVIEW_A1_CLAUDE.md`, `notes/REVIEW_A1_GEMINI.md`)
+- **Verdict:** **PASS**
+
+---
+
+## 1. Executive Summary & Verdict Rationale
+
+In Attempt 1, the root cause analysis, static budget configuration validation, priority gate, and overrun fallback path (keeping references and capping with `CAP_ENHANCEMENT_TIMEOUT`) were validated. However, Attempt 1 introduced a blocking P2 issue (F1) and an unaddressed semantic drift in correction (R1), along with several P3 test and telemetry issues (F2–F6):
+1. **F1 (P2):** Classifying startup and lease timeouts as `"timeout"` inadvertently widened the Decision 236 Claude escalation allowlist (`_LOCAL_MODEL_FAILURE_REASONS`). As a result, infrastructure delays (GPU lease contention, cold start readiness timeouts) triggered paid cloud escalation and counted toward the local model failure window.
+2. **R1 (Residual):** In Attempt 1, `QwenServerSupervisor.start` subtracted the GPU lease wait time from the model load budget unconditionally, shrinking the correction planner/verifier load window from 180s to potentially as low as 120s.
+3. **F2–F6 (P3):** Missing coverage for the gate same-tick cancel-then-release race (F2), an inaccurate fallback deadline comment (F3), lineage recording `mode: "off"` on fallback (F4), pre-check and cleanup timeouts labeled `call_deadline` (F5), and static validator coverage not exercising committed profiles with `mode: "vlm"` (F6).
+
+**Attempt 2 completely and rigorously resolves all findings:**
+- **F1 Resolution:** Distinguishes infrastructure overruns from model failures using `ENHANCER_STARTUP_TIMEOUT` (`"enhancer_startup_timeout"`) and `ENHANCER_SHUTDOWN_TIMEOUT` (`"enhancer_shutdown_timeout"`). Both belong to `ENHANCEMENT_OVERRUN_REASONS` (so jobs cap and take the fallback path with references kept) but are excluded from `_LOCAL_MODEL_FAILURE_REASONS`. Infrastructure delays never increment failure rate windows or trigger paid Claude calls. True model timeouts (`"timeout"` and `"refused_deadline_exceeded"` during calls) remain in `_LOCAL_MODEL_FAILURE_REASONS` and escalate as designed.
+- **R1 Resolution:** Introduced `SHARED_STARTUP_BUDGET: ContextVar[bool] = ContextVar("qwen_shared_startup_budget", default=False)`. It is set to `True` exclusively by `PromptEnhancer._local` and reset in `finally:`. Non-enhancer callers (correction planner and verifier) maintain their pre-Attempt-1 semantics: the GPU lease wait does not shrink their model load budget, giving them a fresh window from process spawn. Proof is established below that this ContextVar cannot leak into other tasks or concurrent executions.
+- **F2–F6 Resolutions:** Added a dedicated test for the gate cancel-then-release race killing reviewer mutant m2 (F2); updated the fallback stage deadline comment in [`generation_pipeline.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline.py#L1648-L1650) (F3); recorded configured mode and `path: "enhancement_off_fallback"` in fallback lineage (F4); accurately labeled `lease_deadline` and `cleanup_deadline` (F5); and parametrized the static budget validator tests across all five committed profiles with `mode: "vlm"` (F6).
+- **Zero Regressions:** Cap semantics, fallback reference preservation, `_PriorityGate` ordering, and `unload_when_idle` process/GPU lifecycle remain fully intact.
+
+There are no remaining P0–P2 defects with named wrong result blocks. Attempt 2 passes all quality gates.
+
+---
+
+## 2. Per-Finding Resolution Table (A1 Findings F1–F6 & Residual R1)
+
+| Finding | Sev | Target Location | Description & Resolution in Attempt 2 | Status | Proof & Evidence |
+|---|---|---|---|---|---|
+| **F1** | P2 | [`prompt_enhancement.py#L254-L266`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L254-L266), [`prompt_enhancement.py#L1073-L1105`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L1073-L1105) | **Startup deadlines triggered Claude escalation:** Startup and lease timeouts mapped to `"timeout"`, which entered `_LOCAL_MODEL_FAILURE_REASONS` and triggered paid Claude calls.<br>**Fix:** Introduced `ENHANCER_STARTUP_TIMEOUT` and `ENHANCER_SHUTDOWN_TIMEOUT`. Added to `ENHANCEMENT_OVERRUN_REASONS` (job capped, fallback keeps references) and excluded from `_LOCAL_MODEL_FAILURE_REASONS` (no failure window count, zero paid Claude calls). Genuine model timeouts (`work_deadline`, `call_deadline`) remain in `_LOCAL_MODEL_FAILURE_REASONS`. | **RESOLVED** | Verified by 11-case sweep test [`test_only_a_model_failure_is_recorded_and_escalated`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L569-L586), [`test_the_infrastructure_reasons_are_overruns_but_never_model_failures`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L588-L594), and [`test_a_work_deadline_timeout_keeps_its_reason_when_the_teardown_hangs_too`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1198-L1211). |
+| **R1** | Resid. | [`qwen_service.py#L40-L45`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_service.py#L40-L45), [`qwen_service.py#L408-L446`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_service.py#L408-L446), [`prompt_enhancement.py#L1052`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L1052), [`prompt_enhancement.py#L1107`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L1107) | **Correction Qwen startup budget reduced:** In Attempt 1, sharing the startup budget between lease wait and model load shrank the load window for correction stages.<br>**Fix:** Restored original semantics via `SHARED_STARTUP_BUDGET: ContextVar[bool] = ContextVar("qwen_shared_startup_budget", default=False)`. Set to `True` solely in `PromptEnhancer._local` and reset in `finally:`. Non-enhancers see `default=False`, keeping the original lease deadline and fresh model load window from process spawn. | **RESOLVED** | Formal proof provided in Section 3. Pinned by [`test_the_gpu_wait_and_the_load_share_one_startup_budget`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L337-L354), [`test_correction_keeps_the_original_lease_wait_and_a_fresh_load_window`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L356-L366), [`test_correction_hands_the_caller_deadline_to_the_lease_unchanged`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L368-L373), and [`test_correction_startup_window_is_pinned_to_its_configured_value`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L375-L398). |
+| **F2** | P3 | [`tests/unit/test_r3_gen_enhance_deadline.py#L1116-L1135`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1116-L1135) | **Gate same-tick cancel-then-release race untested:** Mutant m2 deleting `if best[2].done(): continue` in `_PriorityGate._release` survived because existing cancel tests yielded before release.<br>**Fix:** Added [`test_a_waiter_cancelled_in_the_tick_of_the_release_neither_leaks_nor_crashes`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1116-L1135), testing cancellation and release in the same event loop tick. | **RESOLVED** | Mutant m2 is killed. Slot handed cleanly to remaining waiter without `InvalidStateError`. |
+| **F3** | P3 | [`generation_pipeline.py#L1648-L1650`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline.py#L1648-L1650) | **Comment said fallback bounded only by job deadline:** In reality, fallback runs inside its own stage timer `deadlines.enhancement_seconds`.<br>**Fix:** Reworded comment to truthfully state that the fallback runs under its own stage timer (`enhancement_seconds`) and overrunning fails as `enhancement_fallback_timeout`. | **RESOLVED** | Verified against [`generation_pipeline.py#L1648-L1657`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline.py#L1648-L1657) and [`test_a_fallback_that_overruns_too_fails_closed`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L699-L712). |
+| **F4** | P3 | [`generation_pipeline_runtime.py#L545-L549`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline_runtime.py#L545-L549) | **Fallback lineage recorded mode: "off":** Did not reflect that the mode was configured as `vlm` and skipped due to overrun.<br>**Fix:** Populated `lineage["mode"] = self._enhancer.mode` and added marker `lineage["path"] = "enhancement_off_fallback"`. | **RESOLVED** | Pinned by [`test_the_fallback_prompt_is_the_enhancement_off_path_with_the_cap_and_timing`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L631-L637). |
+| **F5** | P3 | [`prompt_enhancement.py#L1097-L1102`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L1097-L1102) | **Pre-check and cleanup timeouts labeled "call_deadline":** Telemetry labeled errors from `qwen_client.py` pre-check or cleanup as call timeouts even when no inference call ran.<br>**Fix:** When `refused_deadline_exceeded` occurs with `entered is None`, labeled as `timer_fired = "lease_deadline"`; when `calls_done == True`, labeled as `timer_fired = "cleanup_deadline"`. | **RESOLVED** | Pinned by [`test_a_lease_pre_check_deadline_is_not_labelled_a_call_deadline`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1141-L1147) and [`test_a_cleanup_past_its_reserve_is_labelled_a_cleanup_deadline`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1150-L1158). |
+| **F6** | P3 | [`tests/unit/test_r3_gen_enhance_deadline.py#L1163-L1195`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1163-L1195) | **Committed profile validator coverage incomplete:** Committed profiles have `mode: "off"`, bypassing `validate_generation_enhancement_budget` during standard loading.<br>**Fix:** Added parametrized tests flipping `mode` to `"vlm"` across all five profiles (`dev`, `linux-h200`, `r3-gen-8gb`, `qwen-image-2-1`, `external-sglang`) and asserting validation passes, and asserting boundary rejections when deadlines are shortened by 1s. | **RESOLVED** | Pinned by [`test_every_committed_profile_fits_the_budget_with_the_vlm_enhancement_on`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1170-L1178) and [`test_a_committed_profile_with_the_vlm_enhancement_on_refuses_a_short_window`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1180-L1195). |
+
+---
+
+## 3. In-Depth Proof: Residual R1 & `SHARED_STARTUP_BUDGET` Isolation
+
+The review mandate requires proving or breaking that `SHARED_STARTUP_BUDGET` cannot leak into correction or verification starts in the same or child asyncio tasks, that it is reset on every exit including cancellation and exceptions, and that concurrent jobs do not interfere.
+
+### 3.1 Definition & Default Semantics
+In [`qwen_service.py#L44`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_service.py#L44):
+```python
+SHARED_STARTUP_BUDGET: ContextVar[bool] = ContextVar("qwen_shared_startup_budget", default=False)
+```
+- By default, `SHARED_STARTUP_BUDGET.get()` is `False`.
+- In [`QwenServerSupervisor.start`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_service.py#L408-L446):
+  ```python
+  shared = SHARED_STARTUP_BUDGET.get()
+  timed = STARTUP_TIMING.get() is not None
+  startup_began = self._clock() if shared or timed else None
+  startup_limit = None if startup_began is None else startup_began + self._config.startup_timeout_seconds
+  lease_limit = startup_limit if shared else None
+  ...
+  self._acquire_gpu_lease(
+      deadline if lease_limit is None else lease_limit if deadline is None else min(lease_limit, deadline)
+  )
+  ...
+  configured_deadline = (
+      startup_limit if startup_limit is not None and shared else self._clock() + self._config.startup_timeout_seconds
+  )
+  ```
+- When `shared is False`:
+  1. `lease_limit is None`. `self._acquire_gpu_lease` receives `deadline` directly without clamping by `startup_limit`.
+  2. `configured_deadline` evaluates to `self._clock() + self._config.startup_timeout_seconds`. This clock read occurs *after* the GPU lease has been acquired and the subprocess spawned.
+  3. Consequently, the time spent waiting for the GPU lease does *not* erode the model readiness window. The model load receives a fresh configured window.
+  4. This restores the exact pre-Attempt-1 correction/verification behavior.
+
+### 3.2 Proof of Guarantee on Exit (Cancellation, Exceptions, Returns)
+In [`PromptEnhancer._local`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L1052-L1107):
+```python
+shared_token = SHARED_STARTUP_BUDGET.set(True)
+timer = "none"
+entered: float | None = None
+calls_done = False
+try:
+    ...
+finally:
+    STARTUP_TIMING.reset(token)
+    SHARED_STARTUP_BUDGET.reset(shared_token)
+```
+1. **Guaranteed Execution:** In Python, the `finally` block of a `try...finally` compound statement is executed unconditionally whenever control leaves the `try` block, whether via normal completion, `return`, `asyncio.CancelledError`, `TimeoutError`, `ValidationError`, or any `BaseException`.
+2. **Context Restoration:** `ContextVar.reset(shared_token)` restores the ContextVar to the exact state and value it possessed prior to `SHARED_STARTUP_BUDGET.set(True)` within that context (`False`).
+3. **No Intermediate Failure Risk:** Between `SHARED_STARTUP_BUDGET.set(True)` and `try:`, only local variable bindings (`timer = "none"`, `entered = None`, `calls_done = False`) occur. In CPython, simple local variable assignment (`STORE_FAST`, `LOAD_CONST`) cannot raise an exception. Hence, the `try` block is always entered once the token is obtained.
+
+### 3.3 Proof of Non-Leakage into Same-Task Stages (Correction & Verification)
+In [`GenerationPipelineService._execute`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline.py#L1583-L1750):
+1. A generation pipeline job executes sequentially within a single primary asyncio Task.
+2. The stages execute in order: `planning` $\to$ `retrieval` $\to$ `enhancement` $\to$ `generating` $\to$ `verification` $\to$ (optional `correction`).
+3. `enhancement` invokes `prepare_prompt` $\to$ `enhance` $\to$ `_local`.
+4. Because `SHARED_STARTUP_BUDGET.reset(shared_token)` executes in `finally:` before `_local` returns to `enhance` and before `enhance` returns to `_execute`, the ContextVar value in the primary task is strictly `False` by the time `_execute` resumes.
+5. When subsequent stages (`verification` at lines 1724–1732 or `correction`) execute within the same task, `SHARED_STARTUP_BUDGET.get()` evaluates to `False`.
+
+### 3.4 Proof of Non-Leakage into Child Asyncio Tasks
+Per PEP 567:
+1. When an asyncio task creates child tasks (`asyncio.create_task` or `asyncio.ensure_future`), Python shallow-copies the current task's context (`contextvars.copy_context()`).
+2. Any child task created *after* `_local` has exited inherits a context where `SHARED_STARTUP_BUDGET` is `False`.
+3. The only child tasks created *during* `_local` are inside [`qwen_client.py#L1623`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_client.py#L1623):
+   ```python
+   enter_task = asyncio.create_task(asyncio.to_thread(context.__enter__))
+   ```
+   and teardown/release tasks ([`qwen_client.py#L1630`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_client.py#L1630), [`L1665`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_client.py#L1665)).
+   - `enter_task` runs `to_thread(context.__enter__)` solely to launch Qwen for the enhancement stage.
+   - `release_task` and `cleanup` only call `context.__exit__` or process termination; they never call `supervisor.start()`.
+   - Neither verification nor correction is ever invoked from inside `_local` or its child tasks.
+   - Context changes within child tasks are isolated to their own context copy and do not propagate back to parent tasks.
+
+### 3.5 Proof of Non-Interference Across Concurrent Jobs
+1. Concurrent requests in `GenerationPipelineService` run in separate asyncio tasks.
+2. In PEP 567, each asyncio Task maintains its own distinct `Context` object.
+3. When Job A's task calls `SHARED_STARTUP_BUDGET.set(True)`, this modifies only Job A's task context map.
+4. Job B running concurrently (e.g. running verification, correction, or planning) has its own independent context map where `SHARED_STARTUP_BUDGET.get()` returns `False`.
+5. When Job B calls `asyncio.to_thread(context.__enter__)`, Python's `to_thread` copies Job B's context to the thread execution. The supervisor thread for Job B reads `SHARED_STARTUP_BUDGET.get() == False`.
+6. Therefore, concurrent enhancement and correction/verification jobs cannot interfere with each other.
+
+---
+
+## 4. New Findings Table (P0–P3)
+
+| Severity | File:Line | Concrete Input | Observed vs Expected | Minimal Fix | Reproduced or Reasoned | Bug Class |
+|---|---|---|---|---|---|---|
+| *None* | N/A | N/A | No new P0, P1, P2, or P3 defects found. | N/A | Reasoned & Verified | N/A |
+
+*(Note: Clean delta. Zero blocking defects with named wrong result blocks.)*
+
+---
+
+## 5. Review Coverage by Dimension
+
+| Dimension | Result | Code Locations | Verification Tests & Evidence |
+|---|---|---|---|
+| **F1: Infrastructure vs Model Failure Classification** | **PASS** | [`prompt_enhancement.py#L254-L266`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L254-L266), [`prompt_enhancement.py#L1073-L1105`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L1073-L1105) | [`test_only_a_model_failure_is_recorded_and_escalated`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L569-L586), [`test_the_infrastructure_reasons_are_overruns_but_never_model_failures`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L588-L594) | `ENHANCER_STARTUP_TIMEOUT` and `ENHANCER_SHUTDOWN_TIMEOUT` are in `ENHANCEMENT_OVERRUN_REASONS` and excluded from `_LOCAL_MODEL_FAILURE_REASONS`. Infrastructure delays never enter failure window or trigger paid Claude calls. True model failures (`timeout`, `refused_deadline_exceeded`) still escalate. |
+| **R1: Correction Qwen Startup Semantics Restoration** | **PASS** | [`qwen_service.py#L40-L45`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_service.py#L40-L45), [`qwen_service.py#L408-L446`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_service.py#L408-L446), [`prompt_enhancement.py#L1052`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L1052), [`prompt_enhancement.py#L1107`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L1107) | [`test_the_gpu_wait_and_the_load_share_one_startup_budget`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L337-L354), [`test_correction_keeps_the_original_lease_wait_and_a_fresh_load_window`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L356-L366), [`test_correction_hands_the_caller_deadline_to_the_lease_unchanged`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L368-L373), [`test_correction_startup_window_is_pinned_to_its_configured_value`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L375-L398) | `SHARED_STARTUP_BUDGET` ContextVar cleanly isolates enhancement from correction. Verified zero task leakage, guaranteed `finally` cleanup, and thread-copy safety. Correction retains its fresh model load window. |
+| **F2: Priority Gate Cancel-Then-Release Race** | **PASS** | [`generation_pipeline.py#L220-L221`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline.py#L220-L221), [`tests/unit/test_r3_gen_enhance_deadline.py#L1116-L1135`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1116-L1135) | [`test_a_waiter_cancelled_in_the_tick_of_the_release_neither_leaks_nor_crashes`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1116-L1135) | New test pins same-tick cancellation and release. Kills reviewer mutant m2 (`if best[2].done(): continue`). Slot is correctly passed to next waiter without `InvalidStateError`. |
+| **F3: Fallback Stage Deadline Truthfulness** | **PASS** | [`generation_pipeline.py#L1648-L1650`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline.py#L1648-L1650) | [`test_a_fallback_that_overruns_too_fails_closed`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L699-L712) | Comment updated to truthfully describe the `enhancement_seconds` stage timer and `enhancement_fallback_timeout`. Matches actual implementation. |
+| **F4: Fallback Lineage Mode & Path** | **PASS** | [`generation_pipeline_runtime.py#L545-L549`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline_runtime.py#L545-L549) | [`test_the_fallback_prompt_is_the_enhancement_off_path_with_the_cap_and_timing`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L631-L637) | Fallback lineage records `mode = self._enhancer.mode` (e.g. `caller_or_vlm` / `vlm`) and `path: "enhancement_off_fallback"`. Plain enhancement-off lineage contains no `path` marker. |
+| **F5: Granular Telemetry Labels** | **PASS** | [`prompt_enhancement.py#L1097-L1102`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py#L1097-L1102) | [`test_a_lease_pre_check_deadline_is_not_labelled_a_call_deadline`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1141-L1147), [`test_a_cleanup_past_its_reserve_is_labelled_a_cleanup_deadline`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1150-L1158) | Lease pre-check failures record `timer_fired = "lease_deadline"`; post-call client cleanup timeouts record `timer_fired = "cleanup_deadline"`. `call_deadline` reserved for actual model call bounds. |
+| **F6: Committed Profile Validator Coverage** | **PASS** | [`config.py#L7568-L7633`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/config.py#L7568-L7633), [`tests/unit/test_r3_gen_enhance_deadline.py#L1170-L1195`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1170-L1195) | [`test_every_committed_profile_fits_the_budget_with_the_vlm_enhancement_on`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1170-L1178), [`test_a_committed_profile_with_the_vlm_enhancement_on_refuses_a_short_window`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L1180-L1195) | Parametrized across all 5 committed profiles (`dev`, `linux-h200`, `r3-gen-8gb`, `qwen-image-2-1`, `external-sglang`) with `mode: "vlm"`. Verifies static budget fits and boundary shortfalls are rejected. |
+| **Cap & Fallback Invariants (Q1, Q4)** | **PASS** | [`generation_pipeline_runtime.py#L648-L651`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline_runtime.py#L648-L651), [`generation_pipeline_runtime.py#L554-L563`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline_runtime.py#L554-L563) | [`test_an_enhancer_that_ran_out_of_time_caps_the_job_and_keeps_the_references`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L579-L592), [`test_an_enhancer_internal_timeout_cap_is_never_a_plain_completion`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L715-L733) | `CAP_ENHANCEMENT_TIMEOUT` is applied to every overrun reason in `ENHANCEMENT_OVERRUN_REASONS`. Job caps at `completed_unverified`, never `completed`. Retrieved references are strictly preserved. |
+| **Priority Gate Scheduling (Q3)** | **PASS** | [`generation_pipeline.py#L183-L234`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline.py#L183-L234) | [`test_a_queued_enhancement_is_admitted_before_a_queued_generation`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L757-L764), [`test_a_running_generation_is_never_pre_empted_by_an_enhancement`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py#L767-L790) | Enhancer stage (priority 0) precedes generation/verification (priority 1). FIFO within priority. Non-preemptive. Capacity invariants hold. |
+| **`unload_when_idle` & Lifecycle** | **PASS** | [`qwen_service.py#L467-L487`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_service.py#L467-L487) | [`test_rapid_model_thrashing_clean_gpu_release`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py) | Full cleanup of process handles, sockets, and GPU locks when leases reach 0. No zombie processes or locked VRAM. |
+| **Configuration Audit & Literals** | **PASS** | [`tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md#L131-L143`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md#L131-L143) | Code inspection | All retained literals classified (`protocol-bound`, `test-only`). Zero defect-class literals remain. |
+
+---
+
+## 6. Sibling Sweep & Consumer Analysis
+
+A sweep of all readers and consumers of the enhancement outcome and reason strings was conducted:
+1. **`generation_pipeline_runtime.py:648`:** Reads `outcome.lineage.get("reason") in ENHANCEMENT_OVERRUN_REASONS`. Correctly matches all four overrun reasons (`timeout`, `refused_deadline_exceeded`, `ENHANCER_STARTUP_TIMEOUT`, `ENHANCER_SHUTDOWN_TIMEOUT`) to add `CAP_ENHANCEMENT_TIMEOUT`.
+2. **`prompt_enhancement.py:1019` (`_LOCAL_MODEL_FAILURE_REASONS`):** Reads `outcome[1] in _LOCAL_MODEL_FAILURE_REASONS`. Correctly excludes `ENHANCER_STARTUP_TIMEOUT` and `ENHANCER_SHUTDOWN_TIMEOUT`, preventing unintended Claude escalation and failure-window poisoning.
+3. **`prompt_enhancement.py:1103`:** Reads `outcome[1] in ENHANCEMENT_OVERRUN_REASONS` to set `timer = "call_deadline"`. Safely guarded after `entered is None` and `calls_done` checks.
+4. **`image_generation_client.py:360-372`:** Records `enhancement.lineage` into response payload without branching on reason string values.
+5. **No Other Consumers:** Grep sweep of `src/image_correction` confirms no other readers of `enhancer_failed`, `enhancer_startup_timeout`, or `enhancer_shutdown_timeout` exist.
+
+---
+
+## 7. Residuals & Operational Boundary Notes
+
+- **R2 (Verdict Wording with Correction):** If `generation_pipeline.correction.mode: after_generation` is configured, a job with `CAP_ENHANCEMENT_TIMEOUT` can transition to `completed` if the subsequent correction checks pass fully ([`generation_pipeline.py#L723-L732`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline.py#L723-L732)). This adheres to Decision 253. In all committed profiles, correction is `"off"`.
+- **R3 (Scope of Priority Gate):** `_PriorityGate` schedules heavy stages within this Python process. It does not arbitrate external cross-process GPU leases across independent services; those are governed by `GpuLeaseManager`.
+- **R4 (Root Cause Proof):** The root cause (conflict between 60s enhancer window and cold model load) is proven structurally by code reading and CPU test reproductions. Live GPU execution on the 8 GB host will measure empirical `vlm_load_seconds` and confirm headroom above the 300s window.
+
+---
+
+## 8. Truthful Disclosure & `not_run`
+
+In compliance with reviewer working rules:
+- **Inspected Files:**
+  - [`notes/REVIEW_A1_CLAUDE.md`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/notes/REVIEW_A1_CLAUDE.md)
+  - [`notes/REVIEW_A1_GEMINI.md`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/notes/REVIEW_A1_GEMINI.md)
+  - [`notes/R3_GEN_ENHANCE_DEADLINE_TASK.md`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/notes/R3_GEN_ENHANCE_DEADLINE_TASK.md) (Attempt 2)
+  - [`notes/stat.txt`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/notes/stat.txt)
+  - [`notes/delta.diff`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/notes/delta.diff)
+  - [`src/image_correction/prompt_enhancement.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/prompt_enhancement.py)
+  - [`src/image_correction/qwen_service.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/qwen_service.py)
+  - [`src/image_correction/generation_pipeline.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline.py)
+  - [`src/image_correction/generation_pipeline_runtime.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/src/image_correction/generation_pipeline_runtime.py)
+  - [`tests/unit/test_r3_gen_enhance_deadline.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/enhdeadline-a2-review-g/tests/unit/test_r3_gen_enhance_deadline.py)
+- **Commands & Tool Boundaries:**
+  - Zero background commands, subagents, web requests, or file explorer tools were executed.
+  - Zero `.secrets` paths were read or mentioned.
+  - No source code or test files were modified; only `out/review.md` was written.
+- **`not_run` Disclosures:**
+  - Live GPU hardware execution on the 8 GB host.
+  - Paid cloud API invocations (Claude Haiku 5.5).
+  - Canonical full CI matrix (Ubuntu / Windows integration pipeline).
+
+---
+
+## 9. Final Recommendation
+
+Attempt 2 cleanly and elegantly resolves all issues identified in Attempt 1:
+- F1 (P2) is resolved with strict separation between infrastructure overruns and model failures.
+- R1 (Residual) is resolved with bulletproof `SHARED_STARTUP_BUDGET` ContextVar isolation and proof.
+- F2–F6 (P3) are resolved with comprehensive test coverage, truthful documentation, and granular telemetry.
+- Zero regressions exist across capping, references, priority scheduling, or model lifecycle.
+
+**Final Verdict:** **PASS** (Ready for PM integration into INT base `57ea2356`).
