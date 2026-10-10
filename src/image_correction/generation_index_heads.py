@@ -12,14 +12,24 @@ Forms are written with their natural accents; the gate matches their skeletons (
 case and confusables folded; German umlaut and eszett forms also by their transliteration).
 Two-word forms match as an adjacent pair. A single Vietnamese form with marks matches
 exactly (``"lần"`` is a head, ``"Lan"`` is a name); write the unmarked spelling as an extra
-form where the skeleton is safe to match too (``"so"`` for ``"số"``).
+form only where the skeleton is not another common word (``"cuon"`` for ``"cuốn"``).
 
-The table is an open list: a noun that is not here still passes the veto (residual R-10).
+Collisions (attempt 2): the gate matches every language at once, so a form whose
+accent-stripped spelling is also a common word or given name elsewhere ("band", "fall",
+"lot", "Tomas", "Große") would refuse real prompts. Such a form ends with ``~``: a marked form
+then matches only as written (``bände~``), an unmarked one matches nothing. It stays in the
+table so every concept keeps a form in every language, and a tracked test requires the flag
+exactly where the form equals a word of the collision stoplist. A marked word of the prompt
+never matches an unmarked table form ("dễ" is not "de", "Văn" is not "van").
+
+The table is an open list: a noun that is not here, or is flagged ``~``, still passes the
+veto (residuals R-10 and R-19).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Final
 
 COVERED_LANGUAGES: Final = ("en", "es", "de", "fr", "it", "nl", "id", "vi")
@@ -44,8 +54,8 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
     "index": _row(
         en="index | indices, indexes",
         es="índice | índices",
-        de="index | indizes, indices",
-        fr="indice, index | indices",
+        de="index | indizes, indices, indexe",
+        fr="indice, index | indices, index",
         it="indice | indici",
         nl="index | indexen, indices",
         idn="indeks | =",
@@ -54,18 +64,18 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
     "number": _row(
         en="number | numbers",
         es="número, numero | números",
-        de="nummer | nummern",
+        de="nummer, zahl | nummern, zahlen~",
         fr="numéro | numéros",
         it="numero | numeri",
         nl="nummer | nummers",
         idn="nomor, nomer | =",
-        vi="số, so | =",
+        vi="số | =",
     ),
     "part": _row(
         en="part | parts",
         es="parte | partes",
         de="teil | teile",
-        fr="partie | parties",
+        fr="partie, volet | parties, volets",
         it="parte | parti",
         nl="deel | delen",
         idn="bagian | =",
@@ -103,10 +113,10 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
     ),
     "volume": _row(
         en="volume | volumes",
-        es="volumen, tomo | volúmenes, tomos",
-        de="band | bände",
+        es="volumen, tomo~ | volúmenes, tomos",
+        de="band~ | bände~",
         fr="volume, tome | volumes, tomes",
-        it="volume, tomo | volumi, tomi",
+        it="volume, tomo~ | volumi, tomi",
         nl="boekdeel, volume | boekdelen, volumes",
         idn="jilid | =",
         vi="quyển, cuốn, cuon | =",
@@ -117,7 +127,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         de="akt | akte",
         fr="acte | actes",
         it="atto | atti",
-        nl="bedrijf | bedrijven",
+        nl="bedrijf~ | bedrijven~",
         idn="babak | =",
         vi="hồi | =",
     ),
@@ -139,7 +149,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         it="opzione | opzioni",
         nl="optie | opties",
         idn="opsi | =",
-        vi="phương án | =",
+        vi="phương án, tùy chọn | =",
     ),
     "choice": _row(
         en="choice | choices",
@@ -147,7 +157,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         de="wahl, auswahl | wahlen",
         fr="choix | choix",
         it="scelta | scelte",
-        nl="keuze | keuzes",
+        nl="keuze | keuzes, keuzen",
         idn="pilihan | =",
         vi="lựa chọn | =",
     ),
@@ -213,11 +223,11 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
     ),
     "take": _row(
         en="take | takes",
-        es="toma | tomas",
+        es="toma~, grabación | tomas~, grabaciones",
         de="take, aufnahme | takes, aufnahmen",
         fr="prise | prises",
         it="ripresa | riprese",
-        nl="opname | opnames",
+        nl="opname | opnames, opnamen",
         idn="pengambilan | =",
         vi="lần quay | =",
     ),
@@ -299,7 +309,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         it="scena | scene",
         nl="scène, scene | scènes, scenes",
         idn="adegan | =",
-        vi="cảnh, canh | =",
+        vi="cảnh | =",
     ),
     "scenario": _row(
         en="scenario | scenarios",
@@ -319,14 +329,14 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         it="articolo, elemento | articoli, elementi",
         nl="item, onderdeel | items, onderdelen",
         idn="butir, item | =",
-        vi="mục, muc | =",
+        vi="mục | =",
     ),
     "entry": _row(
         en="entry | entries",
         es="entrada | entradas",
         de="eintrag | einträge",
         fr="entrée | entrées",
-        it="voce | voci",
+        it="voce~ | voci~",
         nl="inzending | inzendingen",
         idn="entri | =",
         vi="mục nhập | =",
@@ -334,7 +344,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
     "tab": _row(
         en="tab | tabs",
         es="pestaña | pestañas",
-        de="tab, reiter | tabs, reiter",
+        de="tab, reiter~ | tabs, reiter~",
         fr="onglet | onglets",
         it="scheda | schede",
         nl="tabblad | tabbladen",
@@ -352,12 +362,12 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         vi="thẻ | =",
     ),
     "still": _row(
-        en="still | stills",
+        en="still~ | stills",
         es="fotograma | fotogramas",
         de="standbild | standbilder",
         fr="photogramme | photogrammes",
         it="fotogramma | fotogrammi",
-        nl="still | stills",
+        nl="still~ | stills",
         idn="cuplikan | =",
         vi="khung hình | =",
     ),
@@ -369,7 +379,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         it="tavola | tavole",
         nl="plaat | platen",
         idn="pelat | =",
-        vi="phiến | =",
+        vi="bản in, bản khắc | =",
     ),
     "template": _row(
         en="template | templates",
@@ -379,17 +389,17 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         it="modello | modelli",
         nl="sjabloon | sjablonen",
         idn="templat | =",
-        vi="mẫu, mau | =",
+        vi="mẫu | =",
     ),
     "sample": _row(
         en="sample | samples",
-        es="muestra | muestras",
+        es="muestra~ | muestras",
         de="muster, probe | muster, proben",
         fr="échantillon | échantillons",
-        it="campione | campioni",
+        it="campione~ | campioni~",
         nl="steekproef | steekproeven",
         idn="sampel, contoh | =",
-        vi="mẫu vật, mau | =",
+        vi="mẫu vật | =",
     ),
     "example": _row(
         en="example | examples",
@@ -425,11 +435,11 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         en="shot | shots",
         es="plano | planos",
         de="einstellung | einstellungen",
-        fr="cadrage | cadrages",
+        fr="plan, cadrage | plans, cadrages",
         it="inquadratura | inquadrature",
         nl="shot | shots",
         idn="bidikan | =",
-        vi="cú quay | =",
+        vi="cảnh quay, cú máy | =",
     ),
     "panel": _row(
         en="panel | panels",
@@ -488,7 +498,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         fr="section | sections",
         it="sezione | sezioni",
         nl="sectie | secties",
-        idn="seksi | =",
+        idn="bagian, seksi~ | =",
         vi="đoạn | =",
     ),
     "round": _row(
@@ -497,15 +507,15 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         de="runde | runden",
         fr="manche | manches",
         it="turno, round | turni, round",
-        nl="ronde | rondes",
+        nl="ronde | rondes, ronden",
         idn="putaran, ronde | =",
         vi="vòng | =",
     ),
     "turn": _row(
         en="turn | turns",
         es="turno | turnos",
-        de="zug | züge",
-        fr="tour | tours",
+        de="zug~ | züge",
+        fr="tour~ | tours~",
         it="turno | turni",
         nl="beurt | beurten",
         idn="giliran | =",
@@ -515,9 +525,9 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         en="stage | stages",
         es="etapa | etapas",
         de="stufe | stufen",
-        fr="stade | stades",
+        fr="stade~ | stades",
         it="tappa | tappe",
-        nl="etappe | etappes",
+        nl="etappe | etappes, etappen",
         idn="tahap | =",
         vi="giai đoạn | =",
     ),
@@ -527,9 +537,9 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         de="phase | phasen",
         fr="phase | phases",
         it="fase | fasi",
-        nl="fase | fases",
+        nl="fase | fases, fasen",
         idn="fase | =",
-        vi="pha | =",
+        vi="pha~ | =",
     ),
     "level": _row(
         en="level | levels",
@@ -539,12 +549,12 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         it="livello | livelli",
         nl="niveau, level | niveaus, levels",
         idn="tingkat, level | =",
-        vi="cấp | =",
+        vi="cấp, tầng | =",
     ),
     "tier": _row(
         en="tier | tiers",
         es="escalón | escalones",
-        de="rang | ränge",
+        de="rang~ | ränge~",
         fr="palier | paliers",
         it="fascia | fasce",
         nl="laag | lagen",
@@ -565,8 +575,8 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         en="set | sets",
         es="conjunto | conjuntos",
         de="satz, set | sätze, sets",
-        fr="ensemble | ensembles",
-        it="insieme, set | insiemi, set",
+        fr="ensemble~ | ensembles",
+        it="insieme~, set | insiemi, set",
         nl="set, reeks | sets, reeksen",
         idn="set, kumpulan | =",
         vi="bộ | =",
@@ -574,12 +584,12 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
     "batch": _row(
         en="batch | batches",
         es="lote | lotes",
-        de="charge | chargen",
-        fr="lot | lots",
+        de="charge~ | chargen",
+        fr="lot~ | lots~",
         it="lotto | lotti",
         nl="partij, batch | partijen, batches",
         idn="angkatan, batch | =",
-        vi="lô | =",
+        vi="lô, đợt | =",
     ),
     "group": _row(
         en="group | groups",
@@ -594,7 +604,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
     "case": _row(
         en="case | cases",
         es="caso | casos",
-        de="fall | fälle",
+        de="fall~ | fälle~",
         fr="cas | cas",
         it="caso | casi",
         nl="geval | gevallen",
@@ -668,7 +678,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         fr="essai | essais",
         it="prova | prove",
         nl="proef | proeven",
-        idn="uji | =",
+        idn="uji coba, ujian | =",
         vi="thử nghiệm | =",
     ),
     "test": _row(
@@ -694,17 +704,17 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
     "size": _row(
         en="size | sizes",
         es="talla, tamaño | tallas, tamaños",
-        de="größe | größen",
+        de="größe~ | größen~",
         fr="taille | tailles",
         it="taglia | taglie",
         nl="maat | maten",
         idn="ukuran | =",
-        vi="cỡ, kích | =",
+        vi="cỡ, kích cỡ | =",
     ),
     "measure": _row(
         en="measure, measurement | measures, measurements",
         es="medida | medidas",
-        de="maß, messung | maße, messungen",
+        de="maß~, messung | maße~, messungen",
         fr="mesure | mesures",
         it="misura | misure",
         nl="meting, afmeting | metingen, afmetingen",
@@ -729,7 +739,7 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
         it="edizione | edizioni",
         nl="editie | edities",
         idn="edisi | =",
-        vi="ấn bản | =",
+        vi="ấn bản, kỳ | =",
     ),
 }
 
@@ -738,37 +748,61 @@ INDEX_CONCEPTS: Final[Mapping[str, Mapping[str, str]]] = {
 # of an image or weak noun ("photo of Henry VIII", "ảnh của Hai"); the reach of those nouns
 # stops at one, so the number after it belongs to the subject, not to the noun. Index heads
 # and markers never stop. One required entry per covered language (singular words only).
+# A stop admits, so a word that is also a common word or name of another covered language
+# ends with ``~`` and stops nothing ("de" is the Vietnamese "đề/để/dễ", "van" a vehicle,
+# "met" an English verb, "con" the Vietnamese classifier): "Foto de Luis XIV" stays refused.
+# "cho" (give, for) does not introduce a depicted subject and is not listed.
 SUBJECT_PREPOSITIONS: Final[Mapping[str, tuple[str, ...]]] = {
     "en": ("of", "about", "showing", "featuring", "with"),
-    "es": ("de", "sobre", "con"),
-    "de": ("von", "über", "mit"),
-    "fr": ("de", "du", "des", "sur", "avec"),
-    "it": ("di", "del", "della", "su", "con"),
-    "nl": ("van", "over", "met"),
+    "es": ("sobre", "del", "de~", "con~"),
+    "de": ("von", "vom", "über~", "mit"),
+    "fr": ("des", "sur", "avec", "de~", "du~"),
+    "it": ("del", "della", "dello", "dei", "degli", "delle", "di~", "su~", "con~"),
+    "nl": ("over", "van~", "met~"),
     "id": ("dari", "tentang", "dengan"),
-    "vi": ("về", "của", "với", "cho"),
+    "vi": ("về", "của", "với"),
 }
 
 
-def parse_forms(entry: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+@dataclass(frozen=True)
+class HeadForm:
+    """One table word; ``ambiguous`` is the ``~`` flag (matched only as written, or never)."""
+
+    text: str
+    ambiguous: bool = False
+
+
+def parse_word(raw: str) -> HeadForm:
+    text = raw.strip()
+    ambiguous = text.endswith("~")
+    text = text.removesuffix("~").strip()
+    if not text or len(text.split()) > 2:
+        raise ValueError(f"table forms are one or two words: {raw!r}")
+    if ambiguous and len(text.split()) == 2:
+        raise ValueError(f"only a single word can be flagged ambiguous: {raw!r}")
+    return HeadForm(text, ambiguous)
+
+
+def parse_forms(entry: str) -> tuple[tuple[HeadForm, ...], tuple[HeadForm, ...]]:
     """The singular and plural forms of one table entry (``=`` repeats the singular)."""
 
     parts = [part.strip() for part in entry.split("|")]
     if len(parts) != 2 or not all(parts):
         raise ValueError(f"index head entry needs 'singular | plural': {entry!r}")
-    singular = tuple(form.strip() for form in parts[0].split(","))
-    plural = singular if parts[1] == "=" else tuple(form.strip() for form in parts[1].split(","))
-    for form in (*singular, *plural):
-        if not form or len(form.split()) > 2:
-            raise ValueError(f"index head forms are one or two words: {entry!r}")
+    singular = tuple(parse_word(form) for form in parts[0].split(","))
+    plural = singular if parts[1] == "=" else tuple(parse_word(f) for f in parts[1].split(","))
     return singular, plural
 
 
-def all_forms(language: str) -> tuple[str, ...]:
+def all_forms(language: str) -> tuple[HeadForm, ...]:
     """Every singular and plural form of ``language`` across the concepts, in table order."""
 
-    forms: list[str] = []
+    forms: dict[HeadForm, None] = {}
     for row in INDEX_CONCEPTS.values():
         for group in parse_forms(row[language]):
-            forms.extend(group)
-    return tuple(dict.fromkeys(forms))
+            forms.update(dict.fromkeys(group))
+    return tuple(forms)
+
+
+def subject_prepositions(language: str) -> tuple[HeadForm, ...]:
+    return tuple(parse_word(word) for word in SUBJECT_PREPOSITIONS[language])

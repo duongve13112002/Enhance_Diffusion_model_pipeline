@@ -32,7 +32,7 @@ The veto is a cross-check, not a classifier. If the ledger binds a span as one E
 |---|---|---|
 | R-6 | Title-case plural or count noun, one number, clause end: `Dogs Two.`, `Cats Three!` (the colon form is refused now) | accepted risk, fails open on a ledger miss |
 | R-8 | `ba con`, `ba em`, `ba anh`... at a clause end with `. , ; !` (three children read as "my father" plus a pronoun) | accepted risk, fails open on a ledger miss |
-| R-10 (open list) | Unlisted index nouns: `Model Two`, `Mark Two`, `Rank Two`, `Lesson Two`, `Game Two`, `Disc Two`, `Album Two`, `Track Two`, `Screen Two`, `Camera Two`, `Angle Two`, `Look Two`, `Style Two`, `Mode Two`, `Grade Two`, `Class Two`, `Wave Two`, `Module Two`, `Unit Two`; foreign `Modelo Dos`, `Clase Dos`, `Série Deux`, `Modell Zwei`, `Klasse Zwei`, `Model Twee`, `Seri Dua`, `Phiên Hai`. Closed here: `Episode`, `Season`, `Volume`, `Act`, `Tier`, `Size`, `Measure`, `Series`, `Edition`, `Chapter`, `Part` in all 8 languages. A head more than 4 words away is also admitted | accepted; the effect is a wrong roster subject |
+| R-10 (open list) | Unlisted index nouns: `Model Two`, `Mark Two`, `Rank Two`, `Lesson Two`, `Game Two`, `Disc Two`, `Album Two`, `Track Two`, `Screen Two`, `Camera Two`, `Angle Two`, `Look Two`, `Style Two`, `Mode Two`, `Grade Two`, `Class Two`, `Wave Two`, `Module Two`, `Unit Two`; foreign `Modelo Dos`, `Clase Dos`, `Modell Zwei`, `Klasse Zwei`, `Model Twee`, `Phiên Hai` (a1 listed `Série Deux` and `Seri Dua` by mistake: both are refused, F3 of the a1 review). Closed here: `Episode`, `Season`, `Volume`, `Act`, `Tier`, `Size`, `Measure`, `Series`, `Edition`, `Chapter`, `Part` in all 8 languages. A head more than 4 words away is also admitted | accepted; the effect is a wrong roster subject |
 | R-13 (new) | Unaccented Vietnamese spellings of marked single-word heads that are also names: `Chuong Hai`, `Tap Hai`, `Mua Hai` (marked heads match exactly by design; the unaccented skeleton of `số mẫu bước cảnh lượt mục loại` is a head) | accepted |
 | R-14 (observation, not changed) | Italian `due`, `cinque` and other cardinals missing from `_CARDINAL_WORDS` are not number tokens at all, so the waiver never applies to them; the lists mirror `auto_reference_safety` | pre-existing, out of scope |
 
@@ -43,11 +43,13 @@ Compared with `33120ba` on the veto alone. After the a2 preposition stop (below)
 | Prompt | Before | Now | Cause |
 |---|---|---|---|
 | `Henry VIII: a king.`, `Rocky Two: the sequel.`, `Vẽ chị Hai: dễ thương.` | admitted | refused (R-15, PM decision: stays refused) | the colon no longer closes a name (F1) |
-| `A photo of Henry VIII.`, `A photograph of Henry VIII.`, `A page about Henry VIII.`, `A frame of Toy Story Two.` | admitted | admitted again (a2) | preposition stop |
+| `A photo of Henry VIII.`, `A photograph of Henry VIII.`, `A page about Henry VIII.`, `A frame of Toy Story Two.` | admitted | admitted again (a1 stage 2) | preposition stop |
+| a1 collisions: `Vẽ Lê Văn Tám.`, `Nguyễn Văn Hai`, `Vẽ dì Hai.`, `Rock Band Two`, `Draw Tomas Two.`, `The fall of Louis XVI.`, `A lot of Henry VIII.`, `A tour of Henry VIII.` | admitted | refused in a1 (a1 review F1, F3), **admitted again in a2** | marked words match exact marked forms only; colliding forms flagged `~` |
+| `Foto de Luis XIV.`, `Foto van Willem II.` (image noun, flagged preposition, numbered name) | admitted | refused (a2, fail closed, R-20) | `de di du con van met su` stop nothing |
 
-## Attempt 2: preposition stop (PM decision, pending user review)
+## A1 stage 2: preposition stop (PM decision, pending user review)
 
-Rule: the reach of **image nouns and weak nouns** (not index heads, markers or two-word heads) stops at the nearest subject preposition that has at least one word between it and the number. `_head_scope` returns `(low, high, run)`; `_reference_noun` reads `words[run:high]`, `_index_word` and the pairs read the full reach. One table, `SUBJECT_PREPOSITIONS` in `generation_index_heads.py`, one required entry per covered language: en `of about showing featuring with`, vi `về của với cho`, es `de sobre con`, de `von über mit`, fr `de du des sur avec`, it `di del della su con`, nl `van over met`, id `dari tentang dengan`. Skeleton match, except marked Vietnamese words (exact: `về` stops, unaccented `ve` does not).
+Rule: the reach of **image nouns and weak nouns** (not index heads, markers or two-word heads) stops at the nearest subject preposition that has at least one word between it and the number. `_head_scope` returns `(low, high, run)`; `_reference_noun` reads `words[run:high]`, `_index_word` and the pairs read the full reach. One table, `SUBJECT_PREPOSITIONS` in `generation_index_heads.py`, one required entry per covered language: en `of about showing featuring with`, vi `về của với cho`, es `de sobre con`, de `von über mit`, fr `de du des sur avec`, it `di del della su con`, nl `van over met`, id `dari tentang dengan`. Skeleton match, except marked Vietnamese words (exact: `về` stops, unaccented `ve` does not). **Superseded by attempt 2 below for the table contents and matching:** every marked word matches exactly, colliding prepositions are flagged and stop nothing, `cho` is gone, `vom`, `del`, `dello`, `dei`, `degli`, `delle` are added.
 
 Guards kept: `Photo Two of Henry` (no preposition before the number), `Photo Number Two`, `photo of Take Two` / `Chapter Two` (index head after the preposition), `sample of Henry VIII` (`sample`, `example`, `version`... are also index heads, so they keep refusing), `A photo of Two` (a preposition adjacent to the number does not stop, and a preposition is never a name head in N2), ordinals by their own rules.
 
@@ -60,7 +62,7 @@ Guards kept: `Photo Two of Henry` (no preposition before the number), `Photo Num
 | ruff format/check, mypy (gate, heads) | clean |
 | Mutants P1 (no stop), P2 (index words stopped too), P3 (table word dropped) | all killed |
 
-New residuals (what is admitted when the ledger errs): **R-16** `A photo of the Two.`-like article forms are refused (the article is not a stop), but `Photo of a Henry VIII.` and `A photo con Henry VIII.` are admitted. **R-17** `con` (es, it) is also the Vietnamese classifier, so `ảnh con mèo Hai`-like text stops the noun's reach at `con`. **R-18** `de`, `van`, `met`, `over`, `su`, `di`, `con` and `cho` match in any language (the gate lists are language-agnostic), so a name word equal to one of them is never read as a name head. Unaccented Vietnamese prepositions never stop (fail closed).
+New residuals (what is admitted when the ledger errs): **R-16** corrected (a1 review F3): `Draw the Two.` and `A photo of the Two.`-like article forms are admitted (the article is neither a stop nor a veto word; test-pinned); so are `Photo of a Henry VIII.`, `Draw a frame of nice Two.` and `Draw a page of nice Two.` (the stop reads the subject alone). **R-17** `con` (es, it) is also the Vietnamese classifier, so `ảnh con mèo Hai`-like text stops the noun's reach at `con`. **R-18** superseded by attempt 2: the colliding prepositions are flagged `~` and stop nothing. Unaccented Vietnamese prepositions never stop (fail closed).
 
 ## Literal classification (changed path)
 
@@ -110,3 +112,71 @@ Full suite (CI is canonical), ruff and mypy repeats, explore profile of the olde
 - **What was already done:** F1-F5 as above; files: `src/image_correction/generation_index_heads.py` (new), `generation_keyword_gate.py`, `tests/unit/test_generation_index_heads.py` (new), `tasks/R3_R239_TASK.md` (two headings), this file.
 - **What the next agent must do:** two reviewers: check the table translations in at least three languages, the over-block table, residual truthfulness (run the `_STILL_ADMITTED` rows), hunt with `--hypothesis-profile=explore`. The PM decides the photo-of question and updates docs and notes at acceptance.
 - **What must not be repeated:** adding one more form to one list; the class is the table and the single reach helper.
+
+
+## Attempt 2: collision class, compounds, corrections (Developer, Sonnet 5.5, effort high)
+
+- **Input:** `R3_R239_HARDEN_A1_REVIEW_CLAUDE.md` (FAIL: F1, F2 P2; F3, F4 P3) and `R3_R239_HARDEN_LANG_REVIEW_GEMINI.md`. **Configuration impact:** None (fixed safety invariants of the veto, classified below).
+- **Research evidence:** no external library behaviour. Code inspection only: `_fold` (NFKC plus casefold, so `ß` folds to `ss` and `Maß` is the unmarked `mass`), `_skeleton`, `vietnamese_syllable`; installed `ruff` (rule SIM905 rejects `"..".split()` literals). Translation findings are the reviewers' language knowledge, not a second primary source (class: assumption). No dictionary or name list is installed, so the stoplist is hand-built from the reviews plus a sweep of the 811 table skeletons (also against `vietnamese_syllable`).
+
+### Invariants (root cause: language-agnostic ASCII skeletons)
+
+1. **Marked words match exact marked forms only.** `_form_keys` builds the keys of a table word; a prompt token is keyed by its folded spelling if marked, else by its skeleton (`_table_key`). A marked token is a head or preposition only when it equals a marked table word as written: `dễ`, `để`, `văn`, `chó`, `dì` are not `de`, `van`, `cho`, `di`. Two-word heads use the same keys (`vi du` unaccented still matches `ví dụ`; `vì đủ` does not).
+2. **Collisions are removed from the global sets** (chosen over matching only where a language is evidenced: the gate has no language signal). A single-word form whose accent-stripped spelling is also a common word or given name of any covered language ends with `~` in the table. Unmarked, it matches nothing (declared residual R-19); marked, it matches only as written (`bände~` matches `Bände` and `Baende`, not `Bande`; `größe~` matches `Größe` and `Groesse`, not `Große`; `über~` matches `über` and `ueber`, not `Uber`). The form stays in the table, so every concept keeps a singular and plural in all 8 languages.
+3. **Tracked collision test** (`test_no_matched_single_word_table_form_equals_a_collision_stoplist_word`): no matched single-word form of the 69 concepts or of `SUBJECT_PREPOSITIONS`, and no compound tail, equals a word of `_COLLISION_STOPLIST` (8 languages plus given names). `test_every_flagged_table_form_is_a_stoplist_word_so_no_flag_goes_stale` fails on a stale flag; every stoplist word (written, Title, UPPER) is neither a head nor a preposition. The marked-variant test enumerates over 5000 one- and two-mark spellings of every table skeleton and checks invariant 1 (the property over marked Vietnamese syllables the review asked for).
+4. **German and Dutch closed compounds (F2):** a token that ends with a de or nl single-word head (tail of at least 4 letters, stem of at least 3, never a tail that is also an English table word, so `Greatest` is not `test`) is a head. Marked tokens match marked tails (`Schuhgröße`), unmarked ones skeleton and transliteration tails (`Schuhgroesse`, `Bildnummer`, `Seitenzahl`, `Schoenmaat`, `Hausnummer`, `Buchkapitel`). New de forms `zahl`, `indexe`. Other languages stay whole-word (test).
+5. **Pair reach (sibling found by my sweep):** a two-word head after the number counted only when both words were in reach, so `Rocky Hai, the ví dụ` escaped while `Rocky Hai, the Take` was refused. The word nearest the number now decides on both sides (`words[low-1:high+1]`).
+
+### Fix table
+
+| ID | Fix | Evidence |
+|---|---|---|
+| Opus F1 | invariant 1, prepositions use the same keys | 11 refused rows (`khung dễ thương Hai`, `khung chó đẹp Hai`, `trang dì mới Hai`...) and the admitted names `Lê Văn Tám`, `Nguyễn Văn Hai`, `chú Văn Ba`, `dì Hai`, `dì Ba`, `sư Ba`, `anh Ba`; trusted-ledger rows |
+| Opus F2 | invariant 4 | 12 compound rows (de, nl) refused, 7 stem and language controls |
+| Opus F3 | residual and over-block tables above corrected to observed behaviour | 30 pinned residual rows, `test_harden_a2_f3_*` |
+| Opus F4 | `Draw the best of/with/von/mit/sur/avec/dari/của Two.` refused (a preposition is never a name head); after-number reach tested for 7 veto words at 1, 2 and 4 words | mutants MR2, MR3 now killed (M6 is the pair form) |
+| Gemini high | flagged `so canh muc mau pha` (vi, removed), `toma tomas tomo muestra`, `band bände fall fälle charge rang ränge reiter zug`, `ensemble lot lots tour tours stade`, `insieme voce voci campione campioni`, `bedrijf bedrijven`, `seksi`, `still`; replaced vi `kích`, `phiên`, id `uji` by `kích cỡ`, `bản in, bản khắc`, `uji coba, ujian`; fr plural `indices, index`, `plan` added; de `indexe`; nl `keuzen opnamen ronden etappen fasen`; vi `tùy chọn`; prepositions `vom dello dei degli delle`, es `del`; vi `cho` removed (it means give, for) | reviewed rows |
+| Opus translation flags | fr `cadrage` plus `plan`; vi `cú quay` replaced by `cảnh quay, cú máy`; added vi `kỳ` (edition), `tầng` (level), `đợt` (batch), fr `volet` (part), de `zahl` | rows |
+
+### Decisions and recorded rejections
+
+- `Rock Band Two` is **admitted** (a game and band name; `band` is German volume only, residual R-19 `Band Zwei`). `Still Two` moved from refused to R-19 (English adverb); `Stills Two` stays refused.
+- Prepositions flagged (stop nothing): es and fr `de`, fr `du`, it `di su con`, es `con`, nl `van met`, de `über`. Each is the unaccented spelling of a very common Vietnamese word or an English word or name (`de` dễ/để, `di` đi/dì, `du` dù/dữ, `su` sự/sử, `con` classifier, `van`, `met`). **R-20 cost:** `Foto de Luis XIV.` and `Foto van Willem II.` are refused (fail closed); `Bild von Ludwig XIV.`, `Portrait de Louis XIV.`, `Ritratto di Luigi XIV.` are admitted (`portrait`, `ritratto` are not image nouns). Kept despite an unaccented Vietnamese homograph: `mit` (mít), `von` (vốn), `vom`, `del`, `des`. This is a product tradeoff for the user.
+- Gemini points **not applied** (low confidence, medium confidence with a dominant head sense, or contradicted): nl `slot` (English `slot` is a head and shares the skeleton), `laag`, `steekproef` versus `monster` or `staal` (`monster` is an English word), de `folge`, `seri` (low), fr `rang` (English past tense; de `rang` is flagged). The Gemini missing-heads inventory (`lesson class rank grade track disc room speed angle height weight width`) stays open list R-10: each is a very common word whose addition risks new over-blocks, not a translation correction.
+- Opus MR1 (adjacent preposition) stays equivalent.
+
+### New residuals (what is admitted when the ledger errs; test-pinned)
+
+**R-19:** `Band Zwei`, `Fall Zwei`, `Charge Zwei`, `Rang Zwei`, `Reiter Zwei`, `Zug Zwei`, `Zahlen Zwei`, `Grosse Acht` (ß written ss), `Mass Acht`, `Lot Deux`, `Tour Deux`, `Ensemble Deux`, `Stade Deux`, `Insieme Due`, `Voce Due`, `Campione Due`, `Bedrijf Twee`, `Toma Dos`, `Tomo Dos`, `Muestra Dos`, `Seksi Dua`, `Still Two`, and unaccented Vietnamese `Pha Hai`, `So Hai`, `Canh Hai`, `Muc Hai`, `Mau Hai`. **R-20:** the refused `Foto de/van ...` prompts above. **R-21:** a marked spelling that is not a table word (`Séction Two`, a stray accent) is a name by invariant 1; Vietnamese typed without marks is matched only through the explicit unmarked extras (`buoc cuon loai luot`). **R-22:** the compound tails read any token, so a name that ends with a German or Dutch head (`Vorteil`, `Nachteil`) is refused.
+
+### Literal classification (a2)
+
+| Literal | Class |
+|---|---|
+| `~` flags in `INDEX_CONCEPTS` and `SUBJECT_PREPOSITIONS` | safety-bound (collision with another language; tied to the stoplist by test) |
+| `_COMPOUND_LANGUAGES`, `_MIN_COMPOUND_TAIL = 4`, `_MIN_COMPOUND_STEM = 3` | safety-bound (documented over-block tradeoff) |
+| new table forms and corrections | safety-bound, open list |
+| `_COLLISION_STOPLIST`, `_COLLISION_NAMES`, row and residual tables in tests | test-only |
+
+### Checks (a2)
+
+| Check | Result |
+|---|---|
+| `ruff format --check` (gate, heads, both test files) | `4 files already formatted` |
+| `ruff check` (same files) | `All checks passed!` |
+| `mypy` gate and heads | `Success: no issues found in 2 source files` (the test file has no error of its own; the 164 printed come from 8 older files) |
+| Slot limiter, `-n 2`: `test_generation_index_heads` | 352 passed |
+| `test_generation_keyword_gate`, `_number_sense`, `_retrieval_attacks` | 663 passed (one `Still Two` row in `test_generation_number_sense` became `Stills Two`) |
+| `test_generation_retrieval*` (4 files), `test_image_generation`, `test_generation_references` | 470 passed |
+| Explore profile, once (`index_heads`, `number_sense`, `image_generation_fix_round`, `_followup`) | 792 passed, 1 failed: `test_logger_redacts_auth_header[False]` raised `deadline_exceeded` under load (a transport timing test unrelated to the veto); it passed on a rerun alone (2 passed). Not diagnosed further |
+| Mutants on a copied allowlist tree (`.tmp/h2/mut`), 11 | all killed: M1 marked preposition matches skeleton, M2 marked head falls through to skeleton, M3 flag ignored, M4 stem minimum 1, M5 English tails allowed, M6 pair reach not widened, M7 fr compounds (a tail-language assertion was added to kill it), M8 transliteration of flagged marked dropped, M9 `vom` dropped, M10 `kỳ` dropped, M11 `band` unflagged |
+
+### not_run
+
+Full suite (CI is canonical), a native-speaker check beyond the two reviewers (the new forms `zahl`, `volet`, `cảnh quay`, `cú máy`, `tùy chọn`, `bản in`, `uji coba` are the reviewers' suggestions and my reading), ruff and mypy repeats, any live or GPU test (none apply).
+
+### Handoff (a2)
+
+- **Current status:** implemented and self-reviewed on the single-pass checklist; `git add` pending for the PM. Files: `src/image_correction/generation_index_heads.py`, `generation_keyword_gate.py`, `tests/unit/test_generation_index_heads.py`, `tests/unit/test_generation_number_sense.py` (one row), this file.
+- **What the next agent must do:** one fresh reviewer on the delta: probe the stoplist for omissions (the invariant is only as strong as the list), unflagged table forms that equal common words of a covered language, compound over-blocks on German or Dutch names; the PM decides R-20 (`Foto de X`) with the user and updates docs and notes at acceptance.
+- **What must not be repeated:** fixing one colliding word at a time; the class is "global skeleton against another language", closed by the marked-exact rule, the `~` flag and the stoplist test.

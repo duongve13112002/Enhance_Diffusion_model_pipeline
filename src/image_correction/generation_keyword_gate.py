@@ -35,7 +35,7 @@ roster subject):
    with a mark ("VIIÌ") is a numeral token that no sense can waive (``_marked_roman``).
    The veto is a cross-check of the ledger, not a classifier: when the ledger binds a
    count as one ENTITY with no COUNT, the forms it still admits are listed in
-   ``tasks/R3_R239_HARDEN_TASK.md`` (residuals R-6, R-8, R-10); the index-head vocabulary is
+   ``tasks/R3_R239_HARDEN_TASK.md`` (residuals R-6, R-8, R-10, R-19); the index-head vocabulary is
    ``generation_index_heads`` (one concept table, every covered language).
 
 The cue lists are safety-bound literals, not deployment choices. Provenance: the English,
@@ -67,9 +67,10 @@ from image_correction.auto_reference_safety import skeleton_tokens
 from image_correction.editor_contracts import MAX_REFERENCE_SUBJECT
 from image_correction.generation_index_heads import (
     COVERED_LANGUAGES,
-    SUBJECT_PREPOSITIONS,
+    HeadForm,
     all_forms,
     german_transliteration,
+    subject_prepositions,
 )
 from image_correction.knowledge_auto_bundles import letter_script_families
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
@@ -703,54 +704,113 @@ def _marked(folded: str) -> bool:
     )
 
 
-def _index_vocabulary() -> tuple[frozenset[str], frozenset[str], frozenset[tuple[str, str]]]:
-    """Skeletons, exact marked Vietnamese heads and adjacent pairs of ``INDEX_CONCEPTS``."""
+def _form_keys(language: str, form: HeadForm) -> tuple[set[str], set[str]]:
+    """The exact marked spelling and the skeleton spellings a table word is matched by.
+
+    A marked word of the prompt matches only an exact marked table word; an unmarked word
+    matches a skeleton. Vietnamese marked words have no skeleton key ("lần" is a head,
+    "Lan" a name), nor does an ambiguous one (``~``: "Große" is not "Größe"); the German
+    transliteration ("groesse") is an unmarked spelling of its own and always matches.
+    """
+
+    folded = unicodedata.normalize("NFC", form.text).casefold()
+    exact: set[str] = set()
+    skeletons: set[str] = set()
+    marked = _marked(folded)
+    if marked:
+        exact.add(folded)
+    if not form.ambiguous and not (marked and language == "vi"):
+        skeletons.add(_skeleton(folded))
+    if language == "de" and (marked or not form.ambiguous):
+        skeletons.add(_skeleton(german_transliteration(folded)))
+    return exact, skeletons
+
+
+def _pair_keys(word: str) -> set[str]:
+    folded = unicodedata.normalize("NFC", word).casefold()
+    return {_skeleton(folded), folded} if _marked(folded) else {_skeleton(folded)}
+
+
+def _table_key(token: _Token) -> str:
+    return token.folded if _marked(token.folded) else token.skeleton
+
+
+def _index_vocabulary() -> tuple[
+    frozenset[str], frozenset[str], frozenset[tuple[str, str]], frozenset[str], frozenset[str]
+]:
+    """Skeleton and exact heads, adjacent pairs and German or Dutch compound tails."""
 
     skeletons: set[str] = set()
     exact: set[str] = set()
     pairs: set[tuple[str, str]] = set()
+    tail_skeletons: set[str] = set()
+    tail_exact: set[str] = set()
+    english = {_skeleton(form.text.casefold()) for form in all_forms("en")}
     for language in COVERED_LANGUAGES:
         for form in all_forms(language):
-            words = unicodedata.normalize("NFC", form).casefold().split()
+            words = form.text.split()
             if len(words) == 2:
-                pairs.add((_skeleton(words[0]), _skeleton(words[1])))
-            elif language == "vi" and _marked(words[0]):
-                # A marked Vietnamese head matches exactly: "lần" is a head, "Lan" a name.
-                exact.add(words[0])
-            else:
-                skeletons.add(_skeleton(words[0]))
-                if language == "de":
-                    skeletons.add(_skeleton(german_transliteration(words[0])))
-    return frozenset(skeletons), frozenset(exact), frozenset(pairs)
+                # A pair is specific: its unmarked spelling matches too ("vi du").
+                left, right = (_pair_keys(word) for word in words)
+                pairs.update((first, second) for first in left for second in right)
+                continue
+            found_exact, found_skeletons = _form_keys(language, form)
+            exact |= found_exact
+            skeletons |= found_skeletons
+            if language in _COMPOUND_LANGUAGES:
+                tail_exact |= {item for item in found_exact if len(item) >= _MIN_COMPOUND_TAIL}
+                tail_skeletons |= {
+                    item
+                    for item in found_skeletons
+                    if len(item) >= _MIN_COMPOUND_TAIL and item not in english
+                }
+    return (
+        frozenset(skeletons),
+        frozenset(exact),
+        frozenset(pairs),
+        frozenset(tail_skeletons),
+        frozenset(tail_exact),
+    )
 
 
 # Safety-bound (R-239 veto only): nouns that number a choice, draft, step, part, size or
 # measure, derived from the concept table of ``generation_index_heads`` (every covered
 # language, singular and plural). They are not image nouns of ``auto_reference_safety`` and
 # refuse nothing by themselves; the veto reads them within ``_head_scope``. An open list:
-# an unlisted index noun is residual R-10. Regular English "-s", "-es" and "-ies" plurals
-# are also matched by ``_index_head``.
-_INDEX_HEADS, _EXACT_INDEX_HEADS, _INDEX_HEAD_PAIRS = _index_vocabulary()
+# an unlisted or ambiguous (``~``) index noun is residual R-10 or R-19. Regular English
+# "-s", "-es" and "-ies" plurals are also matched by ``_index_head``. German and Dutch write
+# many heads as closed compounds ("Bildnummer", "Schuhgröße", "Schoenmaat"): a word that ends
+# with such a head, after a stem of at least ``_MIN_COMPOUND_STEM`` letters, is a head too
+# (tails of at least ``_MIN_COMPOUND_TAIL`` letters, never an English table word, so
+# "Greatest" is not "test").
+_COMPOUND_LANGUAGES: Final = ("de", "nl")
+_MIN_COMPOUND_TAIL: Final = 4
+_MIN_COMPOUND_STEM: Final = 3
+(
+    _INDEX_HEADS,
+    _EXACT_INDEX_HEADS,
+    _INDEX_HEAD_PAIRS,
+    _COMPOUND_TAILS,
+    _EXACT_COMPOUND_TAILS,
+) = _index_vocabulary()
 
 
 def _preposition_vocabulary() -> tuple[frozenset[str], frozenset[str]]:
-    """Skeletons and exact marked Vietnamese words of ``SUBJECT_PREPOSITIONS``."""
+    """Skeletons and exact marked words of ``SUBJECT_PREPOSITIONS``."""
 
     skeletons: set[str] = set()
     exact: set[str] = set()
     for language in COVERED_LANGUAGES:
-        for word in SUBJECT_PREPOSITIONS[language]:
-            folded = unicodedata.normalize("NFC", word).casefold()
-            if language == "vi" and _marked(folded):
-                exact.add(folded)
-            else:
-                skeletons.add(_skeleton(folded))
+        for word in subject_prepositions(language):
+            found_exact, found_skeletons = _form_keys(language, word)
+            exact |= found_exact
+            skeletons |= found_skeletons
     return frozenset(skeletons), frozenset(exact)
 
 
 # Safety-bound (R-239 veto only): words that introduce the depicted subject of an image or
-# weak noun. Matched on any language (like every list here); "con" (es, it) is also the
-# Vietnamese classifier, a documented residual of the stop.
+# weak noun. Matched on any language (like every list here), so a word that is also a common
+# word of another covered language is flagged ``~`` in the table and stops nothing.
 _PREPOSITIONS, _EXACT_PREPOSITIONS = _preposition_vocabulary()
 
 
@@ -1007,17 +1067,32 @@ def _plain_word(token: _Token) -> bool:
 
 
 def _subject_preposition(token: _Token) -> bool:
-    return token.skeleton in _PREPOSITIONS or token.folded in _EXACT_PREPOSITIONS
+    if _marked(token.folded):
+        return token.folded in _EXACT_PREPOSITIONS
+    return token.skeleton in _PREPOSITIONS
 
 
 def _index_head(token: _Token) -> bool:
     """A noun that numbers a choice, draft, step, part or size ("Index", "Take", "số")."""
 
+    if _marked(token.folded):
+        # A marked word matches an exact marked table word only ("dễ" is not "de").
+        return token.folded in _EXACT_INDEX_HEADS or _compound_head(
+            token.folded, _EXACT_COMPOUND_TAILS
+        )
     skeleton = token.skeleton
     forms = {skeleton, skeleton.removesuffix("s"), skeleton.removesuffix("es")}
     if skeleton.endswith("ies"):
         forms.add(skeleton[:-3] + "y")
-    return bool(forms & _INDEX_HEADS) or token.folded in _EXACT_INDEX_HEADS
+    return bool(forms & _INDEX_HEADS) or _compound_head(skeleton, _COMPOUND_TAILS)
+
+
+def _compound_head(word: str, tails: frozenset[str]) -> bool:
+    """A German or Dutch closed compound that ends with a head ("Bildnummer", "Schoenmaat")."""
+
+    return any(
+        word.endswith(tail) and len(word) - len(tail) >= _MIN_COMPOUND_STEM for tail in tails
+    )
 
 
 def _head_scope(words: Sequence[_Token], position: int) -> tuple[int, int, int]:
@@ -1063,10 +1138,11 @@ def _veto_scope(words: Sequence[_Token], position: int) -> bool:
         return True
     if any(_index_word(word) for word in words[low:high]):
         return True
-    # A two-word head ("ví dụ") counts when its last word is in scope.
+    # A two-word head ("ví dụ") counts when its word nearest the number is in scope: the last
+    # word before the number, the first word after it.
     return any(
-        (left.skeleton, right.skeleton) in _INDEX_HEAD_PAIRS
-        for left, right in itertools.pairwise(words[max(0, low - 1) : high])
+        (_table_key(left), _table_key(right)) in _INDEX_HEAD_PAIRS
+        for left, right in itertools.pairwise(words[max(0, low - 1) : high + 1])
     )
 
 

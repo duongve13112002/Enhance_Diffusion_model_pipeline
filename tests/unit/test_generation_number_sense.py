@@ -701,7 +701,7 @@ _INDEX_HEAD_PHRASES = [
     "Entries Two",
     "Tab Two",
     "Card Two",
-    "Still Two",
+    "Stills Two",
     "Plate Two",
     "Template Two",
     "Layout Two",
