@@ -108,13 +108,20 @@ class FinalResultDecision(VerificationModel):
 
 
 def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
-    """Retain existing mandatory checks and require affirmative global structure."""
+    """Retain existing mandatory checks and require affirmative global structure.
+
+    A structural comparison that reports a change is never ignored, even when the caller
+    did not require global structure; absent or unverified evidence blocks a pass only when
+    structure is required.
+    """
     decision = _apply_result_gate(gate_input)
-    if not gate_input.require_global_structure or gate_input.technical_report is None:
+    if gate_input.technical_report is None:
         return decision
     technical = gate_input.technical_report
     visual = gate_input.visual_report
     evidence = None if visual is None else visual.payload.structural_comparison
+    if not gate_input.require_global_structure and evidence is None:
+        return decision
     verdict = evaluate_global_structure(evidence)
     comparison = None
     if type(evidence) is StructuralComparison:
@@ -132,6 +139,8 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
             verdict=StructuralVerdict.UNVERIFIED,
             reason_code="global_structure_evidence_untrusted_or_misbound",
         )
+    if not gate_input.require_global_structure and verdict.verdict is not StructuralVerdict.CHANGED:
+        return decision
     record = StructuralVerificationRecord(
         **verdict.model_dump(),
         source_sha256=technical.source_sha256,
@@ -280,6 +289,10 @@ def _apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
         review_reasons.append("optional_check_unresolved")
     if visual.payload.uncertainties:
         review_reasons.append("verifier_uncertainty")
+    if visual.provenance.escalation is not None and visual.provenance.escalation.disagreements:
+        # Decision 242: a verifier disagreement never passes, whatever checks the caller
+        # evaluates; the disagreement record is for PM review.
+        review_reasons.append("verifier_disagreement")
     if has_uncertain_issue:
         review_reasons.append("uncertain_new_issue")
     if not visual.provenance.is_trusted_verifier:

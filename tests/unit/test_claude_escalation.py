@@ -88,6 +88,7 @@ from image_correction.result_gate import (
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
+    VerificationCheckRef,
     VerificationEscalation,
     VerificationPayload,
     VerificationProvenance,
@@ -2065,6 +2066,8 @@ STRUCTURE = st.one_of(st.none(), st.sampled_from(sorted(STRUCTURE_RANK)))
     claude_pres=st.tuples(PRESERVATION, PRESERVATION),
     local_structure=STRUCTURE,
     claude_structure=STRUCTURE,
+    require_structure=st.booleans(),
+    mode=st.sampled_from([("semantic", False), ("pixel_exact", True), ("pixel_exact", False)]),
 )
 def test_merge_never_passes_a_failed_or_unjudged_check(
     local_req: tuple[str, ...],
@@ -2073,8 +2076,14 @@ def test_merge_never_passes_a_failed_or_unjudged_check(
     claude_pres: tuple[str, ...],
     local_structure: str | None,
     claude_structure: str | None,
+    require_structure: bool,
+    mode: tuple[str, bool],
 ) -> None:
-    """Property over every local x Claude verdict combination, through the result gate."""
+    """Property over every local x Claude verdict combination, through the result gate.
+
+    Every gate switch is drawn independently of the evidence: a consumer that does not
+    evaluate a check (structure not required) must still never pass a failure or disagreement.
+    """
 
     local = merge_payload("local", local_req, local_pres, local_structure)
     claude = merge_payload("claude", claude_req, claude_pres, claude_structure)
@@ -2137,8 +2146,9 @@ def test_merge_never_passes_a_failed_or_unjudged_check(
             execution_status=CandidateExecutionStatus.READY,
             requirements=MERGE_REQUIREMENTS,
             preservation_goals=MERGE_PRESERVATIONS,
-            preservation_mode="semantic",
-            require_global_structure=local_structure is not None or claude_structure is not None,
+            preservation_mode=mode[0],  # type: ignore[arg-type]
+            exact_pixel_evidence=mode[1],
+            require_global_structure=require_structure,
             technical_report=gate_technical(),
             visual_report=report,
         )
@@ -2177,6 +2187,66 @@ def test_merge_can_pass_only_when_claude_confirms_every_local_gap() -> None:
     )
     merge, _ = merged_report(with_issue, claude)
     assert [issue.description for issue in merge.payload.new_issues] == ["local issue"]
+
+
+@pytest.mark.parametrize("require_structure", [False, True])
+def test_gate_never_passes_a_report_that_records_a_disagreement(require_structure: bool) -> None:
+    """The rule holds at the gate, whichever checks the caller evaluates (F1 class)."""
+
+    local = merge_payload(
+        "local", ("unverifiable", "satisfied", "satisfied"), ("passed", "passed"), "unchanged"
+    )
+    claude = merge_payload("claude", ("satisfied",) * 3, ("passed", "passed"), "unchanged")
+    _, report = merged_report(local, claude)
+    gate_input = ResultGateInput(
+        execution_status=CandidateExecutionStatus.READY,
+        requirements=MERGE_REQUIREMENTS,
+        preservation_goals=MERGE_PRESERVATIONS,
+        preservation_mode="semantic",
+        require_global_structure=require_structure,
+        technical_report=gate_technical(),
+        visual_report=report,
+    )
+    assert apply_result_gate(gate_input).status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    label = report.provenance.escalation
+    assert label is not None
+    # A disagreement on a check the gate does not evaluate (here: nothing it reads).
+    recorded = label.model_copy(
+        update={"disagreements": (VerificationCheckRef(kind="requirement", check_id="r2"),)}
+    )
+    marked = report.model_copy(
+        update={"provenance": report.provenance.model_copy(update={"escalation": recorded})}
+    )
+    decision = apply_result_gate(gate_input.model_copy(update={"visual_report": marked}))
+    assert decision.status is FinalResultStatus.NEEDS_REVIEW
+    assert "verifier_disagreement" in decision.reason_codes
+
+
+def test_merged_structure_disagreement_never_passes_when_structure_is_not_required() -> None:
+    """The F1 probe: local unchanged, Claude changed, gate switch off."""
+
+    local = merge_payload(
+        "local", ("unverifiable", "satisfied", "satisfied"), ("passed", "passed"), "unchanged"
+    )
+    claude = merge_payload("claude", ("satisfied",) * 3, ("passed", "passed"), "changed")
+    merge, report = merged_report(local, claude)
+    assert [(item.check.kind, item.check.check_id) for item in merge.disagreements] == [
+        ("global_structure", "global_structure")
+    ]
+    for require in (False, True):
+        decision = apply_result_gate(
+            ResultGateInput(
+                execution_status=CandidateExecutionStatus.READY,
+                requirements=MERGE_REQUIREMENTS,
+                preservation_goals=MERGE_PRESERVATIONS,
+                preservation_mode="semantic",
+                require_global_structure=require,
+                technical_report=gate_technical(),
+                visual_report=report,
+            )
+        )
+        assert decision.status is FinalResultStatus.NOT_COMPLETED
+        assert "verifier_disagreement" in decision.reason_codes
 
 
 def test_merge_refuses_reports_of_another_registry() -> None:

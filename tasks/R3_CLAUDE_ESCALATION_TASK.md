@@ -255,7 +255,7 @@ User decisions:
 
 - **Merge (decision 242):** the merged report never passes a check that either verifier failed, and never passes a check that neither verifier judged. A check passes only if both passed, or the local verifier left it unverifiable and Claude passed it.
 - **Binding:** a merged report is valid only if both verifiers bind the same source and candidate digests, planner ids and independence scope, under distinct evidence request ids; merged trust requires both verifiers to be trusted.
-- **Disagreement:** counted as not passed (merged status fail, and `apply_result_gate` cannot accept it); recorded before the merged report is returned, or the merge refuses.
+- **Disagreement:** counted as not passed (merged status fail); recorded before the merged report is returned, or the merge refuses. a2 claimed `apply_result_gate` could not accept it; that held only for checks the gate evaluates (review F1). From a3 the gate refuses a pass for any non-empty `provenance.escalation.disagreements` (see Attempt 3).
 - **Job:** with escalation composed, every role of a job uses one caller-supplied `escalation_job_id`; nothing mints one. The per-job cap and the window see the job once.
 - **Window:** only allowlisted local model failures enter the window or trigger escalation, in every role; a window-routed job makes exactly one Claude call per role and records no local outcome.
 
@@ -349,7 +349,90 @@ Copied allowlisted tree (`src`, `tests`, `prompts`, `configs`, `contracts`, `scr
 
 ### Handoff (a2)
 
-- **Current status:** IMPLEMENTING complete for attempt 2; ready for the delta re-review. Staged with `git add`, not committed, on `r3-claude-escalation-20261010` at `89265eb`.
+- **Current status:** IMPLEMENTING complete for attempt 2; ready for the delta re-review. Committed as `ac7f222` on `r3-claude-escalation-20261010` (base `89265eb`); delta re-review FAIL (F1), fixed in Attempt 3.
 - **What was already done:** decisions 241 and 242, F2-F7 plus the F4 planner-provider sibling, N070 and index, pins, hash-scope lists; ruff, mypy, delta tests, 8 mutants (all killed); scratch cleaned except `.tmp/r3ce-a2/mutants-report.json`.
-- **What the next agent must do:** re-reviewers check only the delta (`git diff --cached 89265eb`) against the fix table and invariants, focusing on `verification_merge.py`, `VerificationEscalation` validators and `_labelled` in `claude_visual_transport.py`. PM: tell GEN-PIPELINE to pass one `escalation_job_id` through every role; at acceptance update `configs/README.md`, `implementation-notes.md`, R-240/R-236 status; requalify evidence bound to the five scopes.
+- **What the next agent must do:** re-reviewers check only the delta (`git diff 89265eb ac7f222`) against the fix table and invariants, focusing on `verification_merge.py`, `VerificationEscalation` validators and `_labelled` in `claude_visual_transport.py`. PM: tell GEN-PIPELINE to pass one `escalation_job_id` through every role; at acceptance update `configs/README.md`, `implementation-notes.md`, R-240/R-236 status; requalify evidence bound to the five scopes.
 - **What must not be repeated:** the a1 base-extract check of pre-existing failures; mutant baselines (exit 0); re-deriving the merge truth table (the Hypothesis property covers all 3 x 3 combinations per check); a whole-tree mutant copy.
+
+## Attempt 3
+
+Developer, Sonnet 5.5 (`claude-sonnet-5-5`), effort high, worktree `r3-claude-escalation`, base `ac7f222` (a2). Input: `tasks/R3_CLAUDE_ESCALATION_A2_REVIEW_CLAUDE.md` (FAIL: F1 P2, F2/F3 wording) and the PM decision to fix the older whole-path gap in the same class. No live Claude call. Decision 242 / R-240 unchanged.
+
+### Fix table
+
+| Item | Class and root cause | Fix | Files | Tests |
+|---|---|---|---|---|
+| F1 | **A recorded disagreement passes because the consumer does not evaluate that check.** The merge judges `global_structure`; `verify_multipass_whole` built `ResultGateInput` without `require_global_structure`, so the gate skipped structure | **Invariant: no result with a non-empty `provenance.escalation.disagreements` is ever `passed_automated_checks`, on any gate path.** `_apply_result_gate` adds review reason `verifier_disagreement` before the pass return; all callers go through it (`apply_result_gate` wraps it; the three `ResultGateInput` builders are `correction_pipeline` x2 and `candidate_coordinator`) | `result_gate.py` | `test_gate_never_passes_a_report_that_records_a_disagreement[False,True]`, `test_merged_structure_disagreement_never_passes_when_structure_is_not_required`, property `test_merge_never_passes_a_failed_or_unjudged_check` now draws `require_structure` and `(preservation_mode, exact_pixel_evidence)` independently |
+| Older gap (PM) | **A consumer ignores a check the verifier judged.** `verify_multipass_whole` ignored a local-only `changed` structure even without escalation | (a) the gate never ignores a structural comparison that reports a change: with structure not required it evaluates a present comparison and a `changed` verdict downgrades pass/review exactly as when required (unverified or unchanged and not required keeps the base decision and attaches no record); (b) the whole path now sets `require_global_structure` from the same regions the verification request carried (`whole_regions`, else the request regions), as the main path does | `result_gate.py`, `correction_pipeline.py` (`_requires_global_structure`) | `test_reported_change_is_never_ignored_when_structure_is_not_required[1-1,2-1,1-2]`, `test_unrequired_unverified_structure_does_not_block_a_pass`, `test_multipass_whole_never_ignores_a_reported_structure_change[False,True]`, `test_multipass_whole_gate_requires_structure_when_the_verifier_was_asked[False,True]` |
+| Existing test | `test_a2_each_base_review_reason_survives_structure` took the unrequired gate with a present `changed` comparison as its "plain" base; it now strips the comparison for the base decision (the changed comparison is the new rule) | | | `test_semantic_default_a2.py` (111 passed) |
+| F2 | Handoff text said staged at `89265eb` | Reworded: committed as `ac7f222` | this file | |
+| F3 | Invariant text claimed `apply_result_gate` cannot accept a disagreement | Reworded with the a3 enforcement; N070 gains one sentence | this file, `docs/note/N070-claude-provider-implementation.md` | |
+
+### Sibling sweep (gate inputs)
+
+| Form | Result |
+|---|---|
+| `correction_pipeline.run` gate input | `require_global_structure=_is_global_edit(request)` equals the verifier scope; unchanged |
+| `verify_multipass_whole` gate input | **gap, fixed** (derived from `whole_regions` or the request regions, same rule as `VisualVerificationRequest.requires_global_structure`) |
+| `candidate_coordinator.py:1736` | always `True`; unchanged |
+| Other callers of `ResultGateInput` or `apply_result_gate` in `src`, `scripts` | none (`git grep`); an injected `result_gate` replaces `apply_result_gate` only by explicit composition |
+| Other unevaluated checks | optional checks give `optional_unresolved`; NOT_APPLICABLE is registry-forced equal; the recommendation is advisory; the disagreement reason covers any future unevaluated check |
+| Gate switches in the property | `require_global_structure`, `preservation_mode`, `exact_pixel_evidence` drawn independently; `execution_status` stays READY (non-ready cannot carry a visual report) |
+
+### Behaviour and evidence made stale
+
+- A reported structural change on a non-global edit (comparison present, structure not required) now yields `not_completed` instead of ignoring it. Verifiers produce a comparison only when asked for one, so this reaches only multipass whole verification and any future caller.
+- The multipass whole path with a **global** region now needs affirmative structure: a missing or unverified comparison gives `needs_review` instead of a pass. No recorded qualified run is rewritten. Any multipass whole-request run that included a global region and passed without structure evidence must be requalified.
+- `result_gate.py` and `correction_pipeline.py` are in the same four hash scopes as a2 (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`): evidence bound to them stays stale (already stale from a2).
+- Pins in `configs/` are unchanged (no config or `claude` block change).
+
+### Configuration audit delta
+
+No new setting, default or literal. `verifier_disagreement` is a registry reason code (protocol-bound); the reason ordering is unchanged. Test-only values in the new tests. Nothing to override.
+
+### Checks (a3)
+
+Same environment as a2, scratch under `.tmp/r3ce-a3/`, every pytest through `test_slot.py`, `-n 2` at most.
+
+| Check | Result |
+|---|---|
+| `ruff format --check src tests scripts` | `651 files already formatted` |
+| `ruff check src tests scripts` | `All checks passed!` |
+| `mypy src` | `Success: no issues found in 235 source files` |
+| Delta suites on current bytes: 42 files that mention `result_gate`, `correction_pipeline`, `verify_multipass` or `global_structure` (minus the two groups below), plus `test_claude_config`, `test_auto_reference_off_golden`, `test_verification_contracts`, `test_evidence_hash_scopes` | `1 failed, 5793 passed in 618.61s`; the failure is `test_support_preview_attempt2.py::test_all_query_and_response_identity_fields_remain_bound`, which fails identically on `ac7f222` sources (copied tree), so it is pre-existing and outside the delta |
+| New and changed tests (`test_global_structure`, `test_result_gate`, `test_correction_pipeline`, `test_claude_escalation`, `test_semantic_default_a2`) | `217 passed` (first run) and `111 passed` for `test_semantic_default_a2` after its edit; all inside the 5793 above |
+| Hypothesis `explore` on the gate property and the two new gate tests | `4 passed` |
+
+### Mutants (a3)
+
+Copied allowlisted tree (`src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks`, `pyproject.toml`) under `.tmp/r3ce-a3/mut-tree`; focused selections; one mutant at a time.
+
+| Mutant | Change | Result |
+|---|---|---|
+| G1 | gate drops the `verifier_disagreement` review reason | killed (2 failed) |
+| G2 | unrequired gate returns before evaluating a present comparison (old behaviour) | killed (1 failed) |
+| G3 | unrequired gate also blocks on `unverified` | killed (1 failed) |
+| G4 | whole path passes `require_global_structure=False` | killed (1 failed) |
+| G5 | `_requires_global_structure` ignores `whole_regions` | survived first (no test with whole regions differing from request regions), then killed (1 failed) after `test_whole_request_structure_requirement_follows_the_verification_scope` |
+
+### not_run (a3)
+
+| Item | Reason |
+|---|---|
+| `test_images_edit_served_evidence.py` (30 failures) | Fails identically on `ac7f222` and on `2fa8308` sources in copied trees ("recorded with other listener settings"); not caused by this delta; PM to check in a real tree |
+| `test_auto_reference_authority.py` revocation tests, `test_auto_reference_use_guard.py::test_revoked_references_never_reach_visual_verification` | Do not finish within 200-500 s, with and without this delta (copied `ac7f222` tree behaved the same); one xdist worker also died ("node down") on the use-guard test. Killed by me; not diagnosed; PM to run in the full suite. Other `test_auto_reference_*` files not in the 5793 (a8*, a9*, artifacts, atk_table, audit, client, config, consumer_lifetime, keywords, linearization, negation, reader_inventory, release_gate, safety, stage, synthesis, auto_references) do not mention the changed modules |
+| Full suite, CI | PM-owned (decision 120) |
+| Live Claude, GPU, network | Not authorized; fake transports and dummy keys only |
+
+### Residuals (a3)
+
+- R9: for a non-global edit, a verifier that returns a comparison anyway and reports `unverified` is ignored (structure not required); only `changed` blocks. A requirement for affirmative structure follows the verification request scope.
+- R10: the gate trusts `provenance.escalation.disagreements` as recorded; a report whose label was built without the merge (a hand-made label) is trusted as written. Labels are only produced by `_labelled` after the merge and revalidated (`VerificationEscalation` validator).
+
+### Handoff (a3)
+
+- **Current status:** IMPLEMENTING complete for attempt 3; ready for the delta re-review. Staged with `git add` (including the a2 review file), not committed, on `r3-claude-escalation-20261010` over `ac7f222`.
+- **What was already done:** F1 enforced at the gate for every gate path; older whole-path structure gap fixed (gate never ignores a reported change; whole path requires structure when the verifier was asked); F2/F3 wording; N070 sentence; property now draws every gate switch; ruff, mypy, delta tests, 5 mutants (all killed); scratch removed.
+- **What the next agent must do:** re-reviewers check `git diff ac7f222` against the fix table: `result_gate.py` (`apply_result_gate`, `_apply_result_gate`), `correction_pipeline.py` (`verify_multipass_whole`, `_requires_global_structure`). PM: requalify evidence bound to the four hash scopes and any multipass whole-request run with a global region; at acceptance update `configs/README.md`, `implementation-notes.md`, R-240/R-236 status; check the not_run items above in a real tree.
+- **What must not be repeated:** the pre-existing failures above; the a2 merge truth table; mutant baselines; a whole-tree copy.
+
