@@ -159,6 +159,20 @@ class StageFailureError(RuntimeError):
         self.code = code if _CODE.fullmatch(code) is not None else "stage_failed"
 
 
+class GeneratorCallError(RuntimeError):
+    """A generator call that failed with a fixed, payload-free ``code`` (never provider text).
+
+    ``record`` is the egress record of a hosted generator (counts, reference hashes, rights
+    ids): a failed cloud call still names every reference that left the machine. The failed
+    chunk is recorded and the job ends with this ``code``; no other generator is tried.
+    """
+
+    def __init__(self, code: str, record: Mapping[str, Any] | None = None) -> None:
+        super().__init__(code)
+        self.code = code if _CODE.fullmatch(code) is not None else "generator_failed"
+        self.record = record
+
+
 class _DeadlineExceededError(Exception):
     """The JOB deadline was reached (never an ``Exception`` a stage may swallow)."""
 
@@ -286,6 +300,9 @@ class GeneratorLimits:
     reference_limit: int
     candidate_max_pixels: int
     reference_max_pixels: int
+    # A hosted generator: its calls neither need nor take the local heavy-GPU slot (decision
+    # 253); the generator bounds its own concurrency.
+    cloud: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,6 +341,8 @@ class GeneratedChunk:
     seeds: tuple[int, ...]
     sha256s: tuple[str, ...]
     identity: Mapping[str, str]
+    # Payload-free egress and provider receipt of a hosted generator (recorded as evidence).
+    cloud: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1075,9 +1094,13 @@ class GenerationPipelineService:
         ):
             raise GenerationPipelineError("seed_invalid")
         try:
-            generator_id, _generator = pipeline.select_generator(submission.generator_id)
+            generator_id, generator = pipeline.select_generator(submission.generator_id)
             n = pipeline.resolve_count(submission.n)
             self._stages.plan_calls(generator_id, n, submission.seed)
+            # A hosted generator is cloud work: the request must opt in (policy.allow_cloud is
+            # the profile-level switch, this is the per-job one); refused before any job exists.
+            if generator.kind == "gemini" and not submission.allow_cloud:
+                raise GenerationPipelineError("cloud_not_allowed", 403)
         except GenerationError as error:
             raise GenerationPipelineError(error.code, error.status) from None
         except GenerationPipelineError:
@@ -1432,6 +1455,7 @@ class GenerationPipelineService:
         context = run.context()
         limits = stages.limits(submission.generator_id)
         run.record["generator_identity"] = dict(limits.identity)
+        run.record["generator_route"] = "cloud" if limits.cloud else "self_hosted"
 
         await self._advance(run, GenerationJobState.PLANNING)
         try:
@@ -1725,6 +1749,8 @@ class GenerationPipelineService:
                     continue
                 if dict(chunk.identity) != expected:
                     raise StageFailureError("generator_identity_mismatch")
+                if chunk.cloud is not None:
+                    run.record.setdefault("cloud_generation", []).append(dict(chunk.cloud))
                 if not (len(chunk.images) == len(chunk.seeds) == len(chunk.sha256s) == call.n):
                     raise StageFailureError("generator_output_invalid")
                 produced = zip(chunk.images, chunk.seeds, chunk.sha256s, strict=True)
@@ -1752,7 +1778,11 @@ class GenerationPipelineService:
 
         try:
             await self._stage(
-                run, "generation", self._settings.deadlines.generation_seconds, loop, heavy=True
+                run,
+                "generation",
+                self._settings.deadlines.generation_seconds,
+                loop,
+                heavy=not limits.cloud,
             )
         except _StageOverrunError:
             # The stage's seconds are spent, the job deadline is not: the call in flight
@@ -1790,6 +1820,13 @@ class GenerationPipelineService:
         for attempt in range(admission.generator_busy_retries + 1):
             try:
                 return await self._stages.generate_call(context, call, prompt, references)
+            except GeneratorCallError as failure:
+                run.record.setdefault("generator_errors", []).append(failure.code)
+                if failure.record is not None:
+                    run.record.setdefault("cloud_generation", []).append(
+                        {"failure": failure.code, **failure.record}
+                    )
+                return failure.code
             except GenerationError as error:
                 run.record.setdefault("generator_errors", []).append(error.code)
                 if error.code == "overloaded":
@@ -2876,6 +2913,7 @@ __all__ = [
     "GenerationPipelineService",
     "GenerationStages",
     "GenerationSubmission",
+    "GeneratorCallError",
     "GeneratorLimits",
     "PlanOutcome",
     "PromptOutcome",

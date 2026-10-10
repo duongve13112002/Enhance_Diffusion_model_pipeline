@@ -6364,11 +6364,14 @@ class GenerationRosterStyleSettings(FrozenConfigModel):
 
     The code compiles the roster (image 1..N); a family accepts only the tag conventions
     its model documents: FLUX.2 ``image N`` or a captioned ``IMAGE N OF T``, Qwen-Image-2.1
-    ``<imageN>`` or ``Picture N`` (N058).
+    ``<imageN>`` or ``Picture N`` (N058). Gemini receives its (rights-checked) references as
+    ordered image blocks before the text, so it names them ``image N`` or a captioned
+    ``IMAGE N OF T`` line.
     """
 
     flux2: Literal["image_n", "caption"]
     qwen_image: Literal["qwen_angle", "picture_n"]
+    gemini: Literal["image_n", "caption"]
 
     @model_validator(mode="before")
     @classmethod

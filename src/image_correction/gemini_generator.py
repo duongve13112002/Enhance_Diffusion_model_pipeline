@@ -96,6 +96,17 @@ _REFERENCE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 MAX_PROMPT_CHARACTERS = 65_536
 
 
+def gemini_generator_identity(settings: GeminiGeneratorSettings) -> dict[str, str]:
+    """The delivery identity of a configured Gemini generator (no client or ledger needed)."""
+
+    return {
+        "provider_id": GEMINI_GENERATOR_PROVIDER_ID,
+        "model": settings.model,
+        "model_revision": GEMINI_GENERATOR_MODEL_REVISION,
+        "runtime_revision": GEMINI_RUNTIME_REVISION,
+    }
+
+
 class GeminiGeneratorError(RuntimeError):
     """A fixed, payload-free refusal or failure of the Gemini generator.
 
@@ -243,12 +254,7 @@ class GeminiGenerator:
 
     @property
     def identity(self) -> dict[str, str]:
-        return {
-            "provider_id": GEMINI_GENERATOR_PROVIDER_ID,
-            "model": self._settings.model,
-            "model_revision": GEMINI_GENERATOR_MODEL_REVISION,
-            "runtime_revision": GEMINI_RUNTIME_REVISION,
-        }
+        return gemini_generator_identity(self._settings)
 
     def partition_references(
         self, references: Sequence[GeminiReference]

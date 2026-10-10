@@ -18,6 +18,11 @@ not, so artifacts and rules stay per route):
   limit), and the raw template minus the dropped system block must stay below the 8192
   RoPE positions. Reserved chat-template control text is refused, as the listener does.
 
+Gemini has no local tokenizer (its tokenizer is unpublished), so :class:`GeminiCharacterBudget`
+is a documented-limit gate, never a token count: ``count`` is the prompt's code points times
+the configured ``max_tokens_per_character`` assumption, and the limit is the configured
+character ceiling times the same factor. It states what it is in its evidence.
+
 This module is imported only by ``generation_pipeline_runtime``; no evidence-hash scope
 closure may import it.
 """
@@ -36,10 +41,12 @@ from .flux_prompt_tokens import (
     FluxPromptTokenizerError,
     load_flux_prompt_token_counter,
 )
+from .gemini_generator import GEMINI_GENERATOR_MODEL_REVISION, MAX_PROMPT_CHARACTERS
 from .generation_registry import (
     PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B,
     PROMPT_BUDGET_RULE_QWEN_IMAGE21,
     PROMPT_BUDGET_UNSUPPORTED,
+    GeminiGeneratorSettings,
     GeneratorSettings,
     approved_prompt_budget,
     prompt_budget_route_refusal,
@@ -215,6 +222,77 @@ class GeneratorTokenizerBudget:
         return bare, frame
 
 
+# Protocol-bound rule id recorded in the evidence of a Gemini character gate.
+PROMPT_BUDGET_RULE_GEMINI_CHARACTERS: Final = "gemini_character_gate"
+
+
+def gemini_prompt_limit(settings: GeminiGeneratorSettings) -> int:
+    """The assumed-token ceiling of a Gemini prompt: effective character ceiling x factor."""
+
+    return min(MAX_PROMPT_CHARACTERS, settings.max_prompt_characters) * (
+        settings.max_tokens_per_character
+    )
+
+
+class GeminiCharacterBudget:
+    """``GeneratorPromptBudget`` of a hosted Gemini generator: a character gate, not tokens.
+
+    ``count`` is ``len(prompt) * max_tokens_per_character`` (an assumed upper bound that the
+    configuration validator keeps within ``max_input_tokens``) and ``limit`` is the effective
+    character ceiling times the same factor, so ``count <= limit`` iff the prompt is within
+    the configured (and protocol) character ceiling. Text no provider request can carry (a
+    NUL or a lone surrogate) is refused, never replaced.
+    """
+
+    def __init__(self, settings: GeminiGeneratorSettings, identity: Mapping[str, str]) -> None:
+        if identity.get("model_revision") != GEMINI_GENERATOR_MODEL_REVISION:
+            raise PromptBudgetError(
+                PROMPT_TOKENIZER_SETUP_CODE, "the Gemini prompt gate is approved for another model"
+            )
+        self._identity = dict(identity)
+        self._limit = gemini_prompt_limit(settings)
+        self._factor = settings.max_tokens_per_character
+
+    @property
+    def identity(self) -> dict[str, str]:
+        return dict(self._identity)
+
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    def evidence(self) -> dict[str, str | int]:
+        return {
+            "rule": PROMPT_BUDGET_RULE_GEMINI_CHARACTERS,
+            "unit": "code_points_times_assumed_tokens_per_character",
+            "tokens_per_character": self._factor,
+            "limit": self.limit,
+        }
+
+    def count(self, prompt: str) -> int:
+        return self._validated(prompt) * self._factor
+
+    def check(self, prompt: str) -> int:
+        counted = self.count(prompt)
+        if counted > self.limit:
+            raise PromptBudgetError(PROMPT_TOO_LONG_CODE, "the prompt exceeds the generator budget")
+        return counted
+
+    @staticmethod
+    def _validated(prompt: str) -> int:
+        if type(prompt) is not str:
+            raise PromptBudgetError(PROMPT_TOKENIZER_SETUP_CODE, "the prompt is not text")
+        try:
+            prompt.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise PromptBudgetError(
+                PROMPT_NOT_ENCODABLE_CODE, "the prompt is not valid Unicode text"
+            ) from error
+        if "\x00" in prompt:
+            raise PromptBudgetError(PROMPT_NOT_ENCODABLE_CODE, "the prompt holds a NUL character")
+        return len(prompt)
+
+
 def build_generator_budget(
     paths: ProjectPaths, generator: GeneratorSettings
 ) -> GeneratorTokenizerBudget:
@@ -278,7 +356,9 @@ def build_generator_budget(
 __all__ = [
     "PROMPT_NOT_ENCODABLE_CODE",
     "PROMPT_RESERVED_TOKEN_CODE",
+    "GeminiCharacterBudget",
     "GeneratorTokenizerBudget",
     "PromptBudgetError",
     "build_generator_budget",
+    "gemini_prompt_limit",
 ]

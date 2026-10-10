@@ -66,7 +66,6 @@ from image_correction.gemini_generator import (
 )
 from image_correction.generation_registry import (
     GEMINI_CALL_BUDGET_SANITY_BOUND,
-    GEMINI_PIPELINE_UNSUPPORTED,
     GeminiGeneratorSettings,
 )
 from image_correction.image_generation import GenerationError
@@ -334,16 +333,17 @@ def test_an_enabled_pipeline_cannot_default_to_a_disabled_gemini_entry() -> None
         RuntimeSettings.model_validate(raw)
 
 
-def test_an_enabled_pipeline_refuses_an_enabled_gemini_generator_until_it_is_wired() -> None:
-    # INT-GENPIPE-FIX: the job pipeline drives only openai_images generators.
+def test_an_enabled_pipeline_may_register_an_enabled_gemini_generator() -> None:
+    # R3-GEN-GEMINI-PIPELINE-WIRING: the job pipeline drives the Gemini entry (cloud policy
+    # and the entry's own ledger are checked by the cloud boundary validator).
     raw = overlaid()
     raw["generation_pipeline"].update(enabled=True, default_generator="gemini")
-    with pytest.raises(ValidationError, match=GEMINI_PIPELINE_UNSUPPORTED) as refused:
+    settings = RuntimeSettings.model_validate(raw)
+    assert settings.generation_pipeline is not None and settings.generation_pipeline.enabled
+    assert settings.enabled_gemini_generators()
+    raw["policy"]["allow_cloud"] = False
+    with pytest.raises(ValidationError, match=r"policy\.allow_cloud"):
         RuntimeSettings.model_validate(raw)
-    assert "R3-GEN-GEMINI-PIPELINE-WIRING" in str(refused.value)
-    # A disabled pipeline keeps the enabled entry valid (the overlay example's state).
-    raw["generation_pipeline"]["enabled"] = False
-    assert RuntimeSettings.model_validate(raw).enabled_gemini_generators()
 
 
 def test_the_reference_generation_client_refuses_a_gemini_entry() -> None:

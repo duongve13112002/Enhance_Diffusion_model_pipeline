@@ -529,6 +529,7 @@ generation_pipeline:
   roster_style:
     flux2: image_n
     qwen_image: qwen_angle
+    gemini: image_n
   generators:
     qwen-image-2.1:
       kind: openai_images

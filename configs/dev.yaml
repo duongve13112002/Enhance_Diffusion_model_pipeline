@@ -1680,6 +1680,7 @@ generation_pipeline:
   roster_style:
     flux2: image_n
     qwen_image: qwen_angle
+    gemini: image_n
   # GEN-CORRECT (R-008, R-165): optional correction of the selected candidate after
   # generation, with the job's own ledger and frozen reference bundle (no second plan or
   # retrieval). mode off runs generation alone (Q-3: run it alone first); after_generation also

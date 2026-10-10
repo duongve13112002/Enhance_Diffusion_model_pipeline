@@ -112,6 +112,9 @@ class Ref:
     strength: BindingStrength = BindingStrength.MUST_MATCH
     subjects: tuple[str, ...] = ("entity-a",)
     editor: RightsDecision = RightsDecision.GRANTED
+    # R3 GEN-GEMINI wiring: the cloud-transfer grant and the retention grant of the policy.
+    cloud: RightsDecision = RightsDecision.DENIED
+    cloud_retention: bool | None = None
     expires_at: datetime | None = None
     transfers: frozenset[str] = frozenset({"geometry"})
     width: int = 4
@@ -135,9 +138,9 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
         permissions={
             RightsAction.INDEX_TEXT: RightsDecision.GRANTED,
             RightsAction.USE_AS_EDITOR_INPUT: ref.editor,
-            RightsAction.SEND_TO_CLOUD: RightsDecision.DENIED,
+            RightsAction.SEND_TO_CLOUD: ref.cloud,
         },
-        cloud_retention_allowed=None,
+        cloud_retention_allowed=ref.cloud_retention,
         expires_at=ref.expires_at,
         license_id=ref.license_id,
         attribution_duties=ref.attribution_duties,
