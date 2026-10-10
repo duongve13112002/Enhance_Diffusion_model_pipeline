@@ -17,6 +17,7 @@ import pytest
 
 from image_correction.generation_jobs import (
     MAX_RECORD_BYTES,
+    MAX_RESUMES_BOUND,
     TERMINAL_STATES,
     GenerationArtifactError,
     GenerationJobConflictError,
@@ -396,7 +397,7 @@ def test_a_purge_time_set_at_write_is_honoured(tmp_path: Path) -> None:
 
 
 def test_store_paths_outside_the_project_root_are_refused(tmp_path: Path) -> None:
-    limits = GenerationStoreLimits(5_000, 60, 60, 10, "fail")
+    limits = GenerationStoreLimits(5_000, 60, 60, 10, "fail", 2)
     root = tmp_path / "root"
     root.mkdir()
     outside = tmp_path / "outside"
@@ -417,15 +418,19 @@ def test_store_paths_outside_the_project_root_are_refused(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     "values",
     [
-        (0, 60, 60, 10, "fail"),
-        (5_000, 0, 60, 10, "fail"),
-        (5_000, 60, -1, 10, "fail"),
-        (5_000, 60, 0, 10, "fail"),
-        (5_000, 60, 60, 0, "fail"),
-        (True, 60, 60, 10, "fail"),
-        (5_000, 60.5, 60, 10, "fail"),
-        (5_000, 60, 60, 10, "pause"),
-        (5_000, 60, 60, 10, None),
+        (0, 60, 60, 10, "fail", 2),
+        (5_000, 0, 60, 10, "fail", 2),
+        (5_000, 60, -1, 10, "fail", 2),
+        (5_000, 60, 0, 10, "fail", 2),
+        (5_000, 60, 60, 0, "fail", 2),
+        (True, 60, 60, 10, "fail", 2),
+        (5_000, 60.5, 60, 10, "fail", 2),
+        (5_000, 60, 60, 10, "pause", 2),
+        (5_000, 60, 60, 10, None, 2),
+        (5_000, 60, 60, 10, "resume", -1),
+        (5_000, 60, 60, 10, "resume", True),
+        (5_000, 60, 60, 10, "resume", 2.0),
+        (5_000, 60, 60, 10, "resume", MAX_RESUMES_BOUND + 1),
     ],
 )
 def test_invalid_store_limits_are_refused(values: tuple[Any, ...]) -> None:
@@ -499,10 +504,10 @@ def test_make_service_uses_a_store_inside_the_given_root(tmp_path: Path) -> None
 # --- interruption policy, record bound, retention floor (attempt 2) -----------------------------
 
 
-def test_the_resume_policy_is_refused_until_gen_resume(tmp_path: Path) -> None:
-    with pytest.raises(GenerationJobStoreError) as refused:
-        build_store(tmp_path, interruption_policy="resume")
-    assert refused.value.code == "resume_unsupported_until_gen_resume"
+def test_the_resume_policy_is_accepted_with_its_resume_budget(tmp_path: Path) -> None:
+    store = build_store(tmp_path, interruption_policy="resume", max_resumes_per_job=5)
+    assert store.limits.interruption_policy == "resume"
+    assert store.limits.max_resumes_per_job == 5
 
 
 def test_recovery_of_a_record_at_its_bound_still_ends_the_job(tmp_path: Path) -> None:
@@ -560,7 +565,7 @@ def test_the_store_clock_stamps_updates(tmp_path: Path) -> None:
         root,
         root / "jobs.sqlite3",
         root / "artifacts",
-        GenerationStoreLimits(5_000, 60, 60, 10, "fail"),
+        GenerationStoreLimits(5_000, 60, 60, 10, "fail", 2),
         TEST_SQLITE_POLICY,
         clock=lambda: LATER,
     )

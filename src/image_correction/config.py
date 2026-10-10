@@ -6185,10 +6185,6 @@ class VerificationSettings(FrozenConfigModel):
 
 
 # Protocol-bound refusal texts (stable, searchable codes before the colon).
-GENERATION_RESUME_UNSUPPORTED = (
-    "resume_unsupported_until_gen_resume: generation_pipeline.store.interruption_policy "
-    "'resume' needs GEN-RESUME (checkpointed stage resume, decision 245); use 'fail'"
-)
 GENERATION_VERIFICATION_ESCALATION_PROTOCOL = (
     "generation_verification_escalation_protocol: claude.escalation.roles.verification "
     "with an enabled generation_pipeline needs verification.protocol 'observation_first_v1' "
@@ -6299,9 +6295,12 @@ class GenerationStoreSettings(SqliteSettings):
     it was just given. Reference bytes are also purged at their frozen bundle's expiry,
     whichever comes first. ``interruption_policy`` is what a restart does with a job a
     previous process left running (decision 245): ``fail`` ends it ``failed`` with
-    ``interrupted`` and is the only implemented policy; ``resume`` is refused at load until
-    GEN-RESUME exists. A job that only waits for a manual selection (nothing is running)
-    keeps waiting under ``fail`` and its selection deadline still applies.
+    ``interrupted``; ``resume`` continues it from its last durable stage with every binding
+    re-checked (decision 246) and counts each restart against ``max_resumes_per_job``, after
+    which the job ends ``failed`` with ``max_resumes_exceeded``. A job in its correction
+    stage always ends ``failed`` with ``correction_interrupted`` (decision 253). A job that
+    only waits for a manual selection (nothing is running) keeps waiting under either policy
+    and its selection deadline still applies.
     """
 
     database_path: str
@@ -6311,6 +6310,9 @@ class GenerationStoreSettings(SqliteSettings):
     retention_seconds: StrictInt = Field(ge=1, le=31_536_000)
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
     interruption_policy: Literal["fail", "resume"]
+    # Restarts one job may be resumed by (decision 246 d); the next one ends it failed. The
+    # upper bound is a parser sanity bound (``generation_jobs.MAX_RESUMES_BOUND``).
+    max_resumes_per_job: StrictInt = Field(ge=0, le=100)
 
     @model_validator(mode="before")
     @classmethod
@@ -6318,12 +6320,6 @@ class GenerationStoreSettings(SqliteSettings):
         if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("generation store must declare every setting explicitly")
         return value
-
-    @model_validator(mode="after")
-    def refuse_unimplemented_policy(self) -> Self:
-        if self.interruption_policy == "resume":
-            raise ValueError(GENERATION_RESUME_UNSUPPORTED)
-        return self
 
 
 class GenerationAdmissionSettings(FrozenConfigModel):

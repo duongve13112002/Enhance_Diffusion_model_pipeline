@@ -153,11 +153,25 @@ def test_the_store_refuses_invalid_values(updates: dict[str, Any], message: str)
         store(**updates)
 
 
-def test_the_interruption_policy_defaults_to_fail_and_resume_names_gen_resume() -> None:
+def test_the_interruption_policy_defaults_to_fail_and_resume_is_accepted() -> None:
     assert store().interruption_policy == "fail"
-    with pytest.raises(ValidationError, match="resume_unsupported_until_gen_resume") as refused:
-        store(interruption_policy="resume")
-    assert "GEN-RESUME" in str(refused.value)
+    assert store().max_resumes_per_job == 2
+    resumed = store(interruption_policy="resume", max_resumes_per_job=5)
+    assert (resumed.interruption_policy, resumed.max_resumes_per_job) == ("resume", 5)
+    assert store(max_resumes_per_job=0).max_resumes_per_job == 0
+
+
+@pytest.mark.parametrize("value", [-1, 101, True, 1.5, "2", None])
+def test_the_resume_budget_refuses_values_outside_its_bound(value: object) -> None:
+    with pytest.raises(ValidationError, match="max_resumes_per_job"):
+        store(max_resumes_per_job=value)
+
+
+def test_the_resume_budget_is_required() -> None:
+    payload = generation_store_payload()
+    del payload["max_resumes_per_job"]
+    with pytest.raises(ValidationError, match="must declare every setting explicitly"):
+        GenerationStoreSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize("value", ["pause", "", "FAIL", None, True, 1])
@@ -331,6 +345,7 @@ def test_the_committed_profiles_keep_the_pipeline_off_and_declare_every_new_sett
     assert pipeline.acceptance.max_identity_extra_calls == 1
     assert pipeline.store.retention_seconds == 604_800
     assert pipeline.store.interruption_policy == "fail"
+    assert pipeline.store.max_resumes_per_job == 2
     assert pipeline.admission.max_prompt_characters == 8_192
 
 
@@ -343,6 +358,7 @@ def test_the_profile_text_names_each_new_setting(profile: str) -> None:
         "idempotency_ttl_seconds:",
         "max_concurrent_heavy_stages:",
         "interruption_policy: fail",
+        "max_resumes_per_job: 2",
         "max_prompt_characters:",
         "max_identity_references_per_call:",
         "max_identity_extra_calls:",

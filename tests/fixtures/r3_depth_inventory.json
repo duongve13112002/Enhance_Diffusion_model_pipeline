@@ -1020,6 +1020,16 @@
   },
   {
     "file": "generation_pipeline.py",
+    "function": "_restore_plan",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(RequirementLedger, ledger_json.encode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored plan ledger of a resumed job: bytes re-hashed against the sha256 named in the job record and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a ValueError ends the job failed (decision 246)."
+  },
+  {
+    "file": "generation_pipeline.py",
     "function": "_restored_verdict",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -1027,6 +1037,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Stored verdict record of a manual-selection wait: bytes re-hashed against verdict_record_sha256 in the job record and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a ValueError is a fail-closed non-pass."
+  },
+  {
+    "file": "generation_resume.py",
+    "function": "decode_document",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored resume document (request, plan, prompt, progress): bytes re-hashed against the sha256 in the job record and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a refusal ends the job failed (decision 246)."
   },
   {
     "file": "host_service_set.py",

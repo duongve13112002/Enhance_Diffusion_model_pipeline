@@ -1670,6 +1670,7 @@ generation_pipeline:
     retention_seconds: 604800
     max_recovery_jobs: 1000
     interruption_policy: fail
+    max_resumes_per_job: 2
   admission:
     max_concurrent_jobs: 2
     max_queue_jobs: 8

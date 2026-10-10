@@ -88,12 +88,16 @@ from image_correction.generation_acceptance import (
     verdict_measurement_flags,
 )
 from image_correction.generation_jobs import (
+    RESUMABLE_STATES,
     TERMINAL_STATES,
+    GenerationArtifactError,
     GenerationJob,
     GenerationJobConflictError,
     GenerationJobState,
     GenerationJobStore,
     GenerationJobStoreError,
+    legal_transition,
+    read_verified_bundle,
 )
 from image_correction.generation_planning import (
     generation_prompt_envelope,
@@ -104,11 +108,52 @@ from image_correction.generation_references import (
     GenerationReferenceRecord,
 )
 from image_correction.generation_registry import GenerationCall
+from image_correction.generation_resume import (
+    CANDIDATE_TAMPERED,
+    CANDIDATE_UNAVAILABLE,
+    CLOUD_DISPATCH_INTERRUPTED,
+    CLOUD_DISPATCHING,
+    CLOUD_FINISHED,
+    CLOUD_NOT_REDISPATCHED,
+    CLOUD_RIGHTS_UNAVAILABLE,
+    GENERATOR_CHANGED,
+    GENERATOR_UNAVAILABLE,
+    PLAN_SCHEMA,
+    PLAN_UNAVAILABLE,
+    PROGRESS_UNREADABLE,
+    PROMPT_SCHEMA,
+    PROMPT_UNAVAILABLE,
+    REQUEST_SCHEMA,
+    REQUEST_UNAVAILABLE,
+    RESUME_FAILED,
+    RETRIEVAL_EXPIRED,
+    RETRIEVAL_PARTIAL,
+    RETRIEVAL_UNAVAILABLE,
+    STATE_NOT_RESUMABLE,
+    Progress,
+    ProgressCandidate,
+    ResumeRefusedError,
+    decode_document,
+    encode_document,
+    parse_plan,
+    parse_progress,
+    parse_prompt,
+    parse_request,
+    plan_document,
+    progress_document,
+    prompt_document,
+    remaining_ranges,
+    request_document,
+)
 from image_correction.generation_retrieval import GenerationKeywordSet, GenerationRetrievalOutcome
 from image_correction.image_generation import GenerationError
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.images_edit_endpoint import build_image_payload
-from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    loads_bounded,
+    validate_json_bounded,
+)
 from image_correction.prompts import PromptRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
@@ -148,6 +193,8 @@ PERSIST_FAILED: Final = "persist_failed"
 # name of its failed-candidate item.
 VERDICT_RECORD_SCHEMA: Final = "generation_verdict_record_v1"
 _ITEM_CANDIDATE: Final = "candidate_bytes"
+# Protocol-bound: bound of the cap reasons a resumed job restores (the store caps a record).
+_MAX_STORED_CAPS: Final = 128
 
 
 class GenerationPipelineError(RuntimeError):
@@ -554,6 +601,13 @@ class GenerationStages(Protocol):
         """Release everything the job's stages hold (leases, clients); always called."""
         ...
 
+    async def resume_job(self, job_id: str) -> None:
+        """A restart resumes this job (decision 246 b), called once after its bindings
+        re-verified and before any stage runs: the Claude calls the dead process had in
+        flight stop counting against the job's per-job cap (the rolling-day share still
+        counts them). Evidence a hosted generator charged is never touched here."""
+        ...
+
     async def aclose(self) -> None: ...
 
 
@@ -957,6 +1011,11 @@ class _Run:
     deadline_hit: bool = False
     correction_task: asyncio.Task[CorrectionOutcome] | None = None
     salvaged: list[GeneratedChunk] = field(default_factory=list)
+    # The resume epoch this run owns (0 for a first run): every durable write of a resumed
+    # run is fenced by it, so a superseded run can never overwrite the run that replaced it.
+    resumes: int = 0
+    # The hosted-call dispatch ledger (resume policy): written BEFORE a call is sent.
+    cloud_calls: list[dict[str, Any]] = field(default_factory=list)
 
     def context(self) -> StageContext:
         return StageContext(
@@ -970,6 +1029,27 @@ class _Run:
 
     def _register_cloud_record(self, entry: dict[str, Any]) -> None:
         self.record.setdefault("cloud_generation", []).append(entry)
+
+
+@dataclass(slots=True)
+class _ResumePoint:
+    """What a resumed run starts from: the stage it re-enters (``planning`` re-runs the
+    planner and every later stage) and the stage evidence that re-verified. A field a stage
+    after ``entry`` does not need stays empty."""
+
+    entry: str
+    plan: PlanOutcome | None = None
+    bundle: GenerationReferenceBundle | None = None
+    images: Mapping[str, bytes] = field(default_factory=dict)
+    prompt: PromptOutcome | None = None
+    caps: frozenset[str] = frozenset()
+    failed_seeds: tuple[int, ...] = ()
+    last_failure: str | None = None
+    cloud: bool = False
+
+
+class _SupersededError(Exception):
+    """A later resume owns this job: the run stops without writing anything more."""
 
 
 @dataclass(slots=True)
@@ -1041,6 +1121,9 @@ class GenerationPipelineService:
         self._settings = settings
         self._store = store
         self._stages = stages
+        # Decision 245: under ``resume`` the stage evidence a resume needs is written as the
+        # job runs; under ``fail`` (the default) nothing extra is stored, not even prompt text.
+        self._resume = store.limits.interruption_policy == "resume"
         self._config_sha256 = config_sha256
         self._clock = clock
         self._monotonic = monotonic
@@ -1067,6 +1150,12 @@ class GenerationPipelineService:
         ``fail``: a job a previous process left running ends ``failed`` with ``interrupted``
         (no stage is re-run); a job that only waited for a manual selection keeps waiting
         and its selection deadline still applies.
+
+        ``resume`` (decision 246): the same, except that an interrupted job in a resumable
+        stage is claimed by one compare-and-set, its stored evidence is re-verified and it
+        continues from its last durable stage (:meth:`_resume_open_jobs`); a job that fails
+        any check ends ``failed`` with a precise cause. A job in its correction stage always
+        ends ``failed`` / ``correction_interrupted``.
         """
 
         recovered = list(
@@ -1083,6 +1172,8 @@ class GenerationPipelineService:
             outcome = await self._restore_wait(job)
             if outcome is not None:
                 recovered.append(outcome)
+        if self._resume:
+            recovered.extend(await self._resume_open_jobs())
         await self._abandon_orphans(recovered)
         await asyncio.to_thread(self._store.sweep_expired, self._clock())
         return tuple(recovered)
@@ -1305,6 +1396,8 @@ class GenerationPipelineService:
                 submission=resolved,
                 deadline_monotonic=self._monotonic() + self._settings.deadlines.job_seconds,
             )
+            if self._resume:
+                await self._store_request(job.job_id, resolved)
             run.record["request"] = resolved.record_document()
             run.record["escalation_job_id"] = job.job_id
             self._runs[job.job_id] = run
@@ -1440,27 +1533,486 @@ class GenerationPipelineService:
         self, run: _Run, state: GenerationJobState, update: Mapping[str, Any] | None = None
     ) -> None:
         """One compare-and-set forward; a concurrent cancel flag bump only changes the
-        version, so the version is re-read (twice at most) rather than trusted."""
+        version, so the version is re-read (twice at most) rather than trusted.
 
+        A resumed run (``run.resumes`` > 0) re-enters a stage the job already is in, or an
+        earlier one: it then only merges its evidence (no backward edge is ever written). A
+        run whose resume epoch is no longer the stored one is superseded and stops.
+        """
+
+        document = {**run.record, **(update or {})}
+        if self._resume:
+            document["caps_progress"] = sorted(run.caps)
         for _attempt in range(3):
             job = await self._db(self._store.get_job, run.job_id)
             if job is None:
                 raise StageFailureError("job_missing")
             if job.terminal:
                 raise StageFailureError("job_already_terminal")
+            if _resumes_of(job.record) != run.resumes:
+                raise _SupersededError
             try:
-                await self._db(
-                    self._store.transition,
-                    run.job_id,
-                    expected_version=job.version,
-                    to_state=state,
-                    record_update={**run.record, **(update or {})},
-                )
+                if run.resumes and (job.state is state or not legal_transition(job.state, state)):
+                    await self._db(
+                        self._store.merge_record,
+                        run.job_id,
+                        expected_resumes=run.resumes,
+                        record_update=document,
+                    )
+                else:
+                    await self._db(
+                        self._store.transition,
+                        run.job_id,
+                        expected_version=job.version,
+                        to_state=state,
+                        record_update=document,
+                    )
                 return
             except GenerationJobConflictError as error:
+                if error.code == "job_superseded":
+                    raise _SupersededError from None
                 if error.code != "job_version_stale":
                     raise
         raise StageFailureError("job_version_conflict")
+
+    async def _merge(self, run: _Run, update: Mapping[str, Any]) -> None:
+        """Durable progress without a state change, fenced by the run's resume epoch."""
+
+        try:
+            await self._db(
+                self._store.merge_record,
+                run.job_id,
+                expected_resumes=run.resumes,
+                record_update=update,
+            )
+        except GenerationJobConflictError as error:
+            if error.code == "job_superseded":
+                raise _SupersededError from None
+            raise
+        # The terminal write replays ``run.record``: it must carry what is now durable.
+        run.record.update(update)
+
+    # --- resume (decisions 245, 246) --------------------------------------------------
+
+    async def _store_request(self, job_id: str, resolved: ResolvedSubmission) -> None:
+        """Keep the request text a resume re-runs from (policy ``resume`` only). A request
+        that cannot be stored is not an error of the job: a restart then ends it
+        ``failed`` / ``resume_request_unavailable`` instead of guessing the request."""
+
+        data = encode_document(request_document(job_id, resolved.document()))
+        try:
+            await self._db(
+                self._store.add_artifact,
+                job_id,
+                "request",
+                0,
+                data,
+                media_type="application/json",
+            )
+        except Exception as error:
+            logger.error("generation job %s request not stored: %s", job_id, type(error).__name__)
+
+    async def _store_stage_document(
+        self, run: _Run, kind: str, document: Mapping[str, Any]
+    ) -> None:
+        """Store one stage document under the run's resume epoch and name it in the record,
+        so a later epoch never overwrites (and never trusts anything but) what this one wrote.
+        Best effort like the request: a missing document refuses the resume, never guesses."""
+
+        data = encode_document(document)
+        try:
+            artifact = await self._db(
+                self._store.add_artifact,
+                run.job_id,
+                kind,
+                run.resumes,
+                data,
+                media_type="application/json",
+            )
+        except Exception as error:
+            logger.error(
+                "generation job %s %s not stored: %s", run.job_id, kind, type(error).__name__
+            )
+            return
+        names = run.record.setdefault("resume_artifacts", {})
+        names[kind] = {"ordinal": run.resumes, "sha256": artifact.sha256}
+
+    async def _store_plan(self, run: _Run, plan: PlanOutcome) -> None:
+        await self._store_stage_document(
+            run,
+            "plan",
+            plan_document(
+                run.job_id,
+                ledger_json=plan.ledger.model_dump_json(),
+                provider_id=plan.planner_provider_id,
+                model_id=plan.planner_model_id,
+            ),
+        )
+
+    async def _store_prompt(self, run: _Run, prompt: PromptOutcome) -> None:
+        await self._store_stage_document(
+            run,
+            "prompt",
+            prompt_document(
+                run.job_id,
+                generator_prompt=prompt.generator_prompt,
+                enhanced_prompt=prompt.enhanced_prompt,
+                send_references=prompt.send_references,
+                cap_reasons=prompt.cap_reasons,
+                enhancer_saw=prompt.enhancer_saw,
+                lineage=prompt.lineage,
+            ),
+        )
+
+    async def _save_progress(
+        self,
+        run: _Run,
+        failed_seeds: Sequence[int],
+        last_failure: str | None,
+        extra: _Stored | None = None,
+    ) -> None:
+        """Make the generation progress durable. ``extra`` is a candidate whose bytes are
+        about to be stored: its entry is written FIRST, so a crash between the two leaves an
+        entry without bytes (dropped and re-generated), never bytes nobody accounts for."""
+
+        stored = list(run.candidates)
+        if extra is not None:
+            stored.append(extra)
+        entries: list[ProgressCandidate] = []
+        for item in stored:
+            if item.seed is None:
+                raise StageFailureError("generator_output_invalid")
+            entries.append(ProgressCandidate(item.index, item.seed, item.sha256))
+        document = progress_document(entries, failed_seeds, last_failure, run.cloud_calls)
+        await self._merge(run, {"progress": document})
+
+    async def _resume_open_jobs(self) -> list[tuple[str, GenerationJobState, str]]:
+        """Resume every open job in a resumable stage (policy ``resume``); returns the jobs
+        that ended instead, as ``recover_interrupted`` does."""
+
+        ended: list[tuple[str, GenerationJobState, str]] = []
+        tried: set[str] = set()
+        while True:
+            jobs = await self._db(
+                self._store.resumable_jobs, exclude=frozenset(tried | set(self._runs))
+            )
+            if not jobs:
+                return ended
+            for job in jobs:
+                tried.add(job.job_id)
+                outcome = await self._resume_one(job)
+                if outcome is not None:
+                    ended.append(outcome)
+
+    async def _resume_one(self, job: GenerationJob) -> tuple[str, GenerationJobState, str] | None:
+        try:
+            claim = await self._db(
+                self._store.claim_resume,
+                job.job_id,
+                expected_version=job.version,
+                now=self._clock(),
+                config_sha256=self._config_sha256,
+            )
+        except GenerationJobStoreError as error:
+            # Another restart claimed it, a cancel or a terminal write moved it, or the store
+            # is unreadable: in every case this process does not run it.
+            logger.warning("generation job %s not resumed: %s", job.job_id, error.code)
+            return None
+        if claim.terminal is not None:
+            return job.job_id, claim.terminal[0], claim.terminal[1]
+        claimed = claim.job
+        try:
+            await self._restore_run(claimed)
+            return None
+        except ResumeRefusedError as error:
+            reason = error.reason
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.error("generation job %s resume failed: %s", job.job_id, type(error).__name__)
+            reason = RESUME_FAILED
+        await self._finalize(
+            job.job_id,
+            GenerationJobState.FAILED,
+            reason,
+            {**claimed.record, "failure": reason, "recovered": True},
+        )
+        return job.job_id, GenerationJobState.FAILED, reason
+
+    async def _restore_run(self, job: GenerationJob) -> None:
+        """Re-verify every stored binding of a claimed job and start its runner.
+
+        Fail closed: anything that does not re-verify raises :class:`ResumeRefusedError`
+        and the job ends ``failed`` with that cause. Nothing is reused unverified: not a
+        stored request, plan, prompt, candidate, bundle or reference, not the generator
+        identity, and no lease or GPU residency of the dead process.
+        """
+
+        record = dict(job.record)
+        epoch = _resumes_of(record)
+        if epoch < 1 or job.state not in RESUMABLE_STATES:
+            raise ResumeRefusedError(STATE_NOT_RESUMABLE)
+        submission = await self._restore_submission(job)
+        stages = self._stages
+        try:
+            limits = stages.limits(submission.generator_id)
+        except Exception:
+            raise ResumeRefusedError(GENERATOR_UNAVAILABLE) from None
+        recorded = record.get("generator_identity")
+        if recorded is not None and recorded != dict(limits.identity):
+            raise ResumeRefusedError(GENERATOR_CHANGED)
+        seconds = (job.deadline_at - self._clock()).total_seconds()
+        run = _Run(
+            job_id=job.job_id,
+            submission=submission,
+            deadline_monotonic=self._monotonic() + seconds,
+            record=record,
+            resumes=epoch,
+        )
+        point = await self._resume_point(job, run, limits)
+        if point.entry == "enhancing" and limits.cloud:
+            # The hosted rights the dead process reserved are not carried over.
+            raise ResumeRefusedError(CLOUD_RIGHTS_UNAVAILABLE)
+        try:
+            await stages.resume_job(job.job_id)
+        except Exception as error:
+            # Best effort: without the exemption the per-job call cap only gets stricter.
+            logger.error(
+                "generation job %s resume hook failed: %s", job.job_id, type(error).__name__
+            )
+        latest = await self._db(self._store.get_job, job.job_id)
+        if latest is None or latest.terminal or _resumes_of(latest.record) != epoch:
+            return
+        if latest.cancel_requested:
+            await self._finalize_incident(run, failure=None, cancelled=True)
+            return
+        self._runs[job.job_id] = run
+        self._tasks[job.job_id] = asyncio.create_task(self._run(run, point))
+
+    async def _restore_submission(self, job: GenerationJob) -> ResolvedSubmission:
+        try:
+            data, _artifact = await self._db(self._store.read_artifact, job.job_id, "request", 0)
+        except GenerationJobStoreError:
+            raise ResumeRefusedError(REQUEST_UNAVAILABLE) from None
+        fields = parse_request(
+            decode_document(
+                data, schema=REQUEST_SCHEMA, job_id=job.job_id, reason=REQUEST_UNAVAILABLE
+            )
+        )
+        try:
+            resolved = self._resolve(GenerationSubmission(**fields))
+        except GenerationPipelineError:
+            raise ResumeRefusedError(REQUEST_UNAVAILABLE) from None
+        # The row's digest was computed at admission from the resolved request: a stored
+        # request that does not hash to it is not the request this job was admitted with.
+        if resolved.sha256() != job.request_sha256 or resolved.document() != fields:
+            raise ResumeRefusedError(REQUEST_UNAVAILABLE)
+        return resolved
+
+    async def _stored_document(
+        self, job: GenerationJob, kind: str, *, schema: str, reason: str
+    ) -> dict[str, Any]:
+        names = job.record.get("resume_artifacts")
+        entry = names.get(kind) if isinstance(names, Mapping) else None
+        if not isinstance(entry, Mapping):
+            raise ResumeRefusedError(reason)
+        ordinal, digest = entry.get("ordinal"), entry.get("sha256")
+        if type(ordinal) is not int or ordinal < 0 or not isinstance(digest, str):
+            raise ResumeRefusedError(reason)
+        try:
+            data, artifact = await self._db(self._store.read_artifact, job.job_id, kind, ordinal)
+        except GenerationJobStoreError:
+            raise ResumeRefusedError(reason) from None
+        if artifact.sha256 != digest:
+            raise ResumeRefusedError(reason)
+        return decode_document(data, schema=schema, job_id=job.job_id, reason=reason)
+
+    async def _resume_point(
+        self, job: GenerationJob, run: _Run, limits: GeneratorLimits
+    ) -> _ResumePoint:
+        """The stage a claimed job re-enters and the re-verified evidence it starts from."""
+
+        record = run.record
+        state = job.state
+        if state in {
+            GenerationJobState.ACCEPTED,
+            GenerationJobState.PLANNING,
+            GenerationJobState.RETRIEVING,
+        }:
+            # Re-planned from the request. Retrieval is only reused as a whole bundle that the
+            # record names (written when ENHANCING began); leftovers of an interrupted
+            # retrieval are never mixed into a new one.
+            for kind in ("bundle", "service_bundle", "reference"):
+                if await self._db(self._store.artifacts, job.job_id, kind):
+                    raise ResumeRefusedError(RETRIEVAL_PARTIAL)
+            return _ResumePoint("planning")
+        plan = await self._restore_plan(job, run)
+        bundle, images = await self._restore_bundle(job, plan)
+        caps = _stored_caps(record.get("caps_progress"))
+        if state is GenerationJobState.ENHANCING:
+            return _ResumePoint(
+                "enhancing", plan=plan, bundle=bundle, images=images, caps=caps, cloud=limits.cloud
+            )
+        document = await self._stored_document(
+            job, "prompt", schema=PROMPT_SCHEMA, reason=PROMPT_UNAVAILABLE
+        )
+        prompt = self._restore_prompt(job, document, bundle)
+        failed, last = await self._restore_progress(job, run, state)
+        entry = "generating" if state is GenerationJobState.GENERATING else "verifying"
+        return _ResumePoint(
+            entry,
+            plan=plan,
+            bundle=bundle,
+            images=images,
+            prompt=prompt,
+            caps=caps,
+            failed_seeds=failed,
+            last_failure=last,
+            cloud=limits.cloud,
+        )
+
+    async def _restore_plan(self, job: GenerationJob, run: _Run) -> PlanOutcome:
+        document = await self._stored_document(
+            job, "plan", schema=PLAN_SCHEMA, reason=PLAN_UNAVAILABLE
+        )
+        ledger_json, provider, model = parse_plan(document)
+        try:
+            ledger = validate_json_bounded(
+                RequirementLedger, ledger_json.encode("utf-8"), max_depth=MAX_STORED_JSON_DEPTH
+            )
+        except ValueError:
+            raise ResumeRefusedError(PLAN_UNAVAILABLE) from None
+        record = run.record
+        planner = record.get("planner")
+        if (
+            ledger.sha256 != record.get("ledger_sha256")
+            or ledger.original_prompt_sha256 != record.get("original_prompt_sha256")
+            or not isinstance(planner, Mapping)
+            or planner.get("provider_id") != provider
+            or planner.get("model_id") != model
+            or ledger.enhanced_prompt_id is not None
+        ):
+            raise ResumeRefusedError(PLAN_UNAVAILABLE)
+        # The keyword set only feeds retrieval, which is never re-run from here on.
+        return PlanOutcome(
+            ledger=ledger, keyword_set=None, planner_provider_id=provider, planner_model_id=model
+        )
+
+    async def _restore_bundle(
+        self, job: GenerationJob, plan: PlanOutcome
+    ) -> tuple[GenerationReferenceBundle | None, Mapping[str, bytes]]:
+        retrieval = job.record.get("retrieval")
+        if not isinstance(retrieval, Mapping):
+            raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
+        if "bundle_sha256" not in retrieval:
+            # Text-only by the record's own account (off, skipped, unavailable): nothing stored.
+            stray = await self._db(self._store.artifacts, job.job_id, "bundle")
+            if retrieval.get("status") not in {"off", "skipped", "unavailable"} or stray:
+                raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
+            return None, {}
+        try:
+            bundle = await self._db(read_verified_bundle, self._store, job.job_id)
+        except (GenerationJobStoreError, ValueError):
+            raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE) from None
+        if bundle.original_prompt_sha256 != plan.ledger.original_prompt_sha256:
+            raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
+        if bundle.expires_at is not None and bundle.expires_at <= self._clock():
+            raise ResumeRefusedError(RETRIEVAL_EXPIRED)
+        images: dict[str, bytes] = {}
+        for reference in bundle.references:
+            try:
+                data, _artifact = await self._db(
+                    self._store.read_artifact, job.job_id, "reference", reference.roster_index - 1
+                )
+            except GenerationArtifactError as error:
+                raise ResumeRefusedError(
+                    RETRIEVAL_EXPIRED if error.code == "artifact_purged" else RETRIEVAL_UNAVAILABLE
+                ) from None
+            except GenerationJobStoreError:
+                raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE) from None
+            if hashlib.sha256(data).hexdigest() != reference.blob_id:
+                raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
+            images[reference.blob_id] = data
+        return bundle, images
+
+    @staticmethod
+    def _restore_prompt(
+        job: GenerationJob, document: Mapping[str, Any], bundle: GenerationReferenceBundle | None
+    ) -> PromptOutcome:
+        prompt = PromptOutcome(**parse_prompt(document))
+        stored = job.record.get("prompt")
+        references = () if bundle is None else bundle.references
+        enhanced = None if prompt.enhanced_prompt is None else _sha256_text(prompt.enhanced_prompt)
+        if (
+            not isinstance(stored, Mapping)
+            or stored.get("generator_prompt_sha256") != _sha256_text(prompt.generator_prompt)
+            or stored.get("enhanced_prompt_sha256") != enhanced
+            or stored.get("send_references") != (prompt.send_references and bool(references))
+            or stored.get("lineage") != dict(prompt.lineage)
+        ):
+            raise ResumeRefusedError(PROMPT_UNAVAILABLE)
+        return prompt
+
+    async def _restore_progress(
+        self, job: GenerationJob, run: _Run, state: GenerationJobState
+    ) -> tuple[tuple[int, ...], str | None]:
+        """Reload the candidates of a generation that was interrupted (decision 246 a) into
+        ``run`` and return its failed seeds and last failure.
+
+        Each candidate must re-hash to the digest in the progress document. The progress
+        entry is written before the bytes, so the last entry may have none (dropped and
+        re-generated); a missing entry anywhere else, a purged or altered artifact, or an
+        artifact the progress does not account for refuses the resume.
+        """
+
+        value = job.record.get("progress")
+        if value is None and state is GenerationJobState.GENERATING:
+            progress = Progress((), (), None, ())
+        else:
+            progress = parse_progress(value)
+        submission = run.submission
+        planned = {
+            seed
+            for call in self._stages.plan_calls(
+                submission.generator_id, submission.n, submission.seed
+            )
+            for seed in range(call.seed, call.seed + call.n)
+        }
+        accounted = {item.seed for item in progress.candidates} | set(progress.failed_seeds)
+        if not accounted <= planned:
+            raise ResumeRefusedError(PROGRESS_UNREADABLE)
+        kept: list[_Stored] = []
+        last_index = len(progress.candidates) - 1
+        for item in progress.candidates:
+            try:
+                data, _artifact = await self._db(
+                    self._store.read_artifact, job.job_id, "candidate", item.index
+                )
+            except GenerationArtifactError as error:
+                if error.code == "artifact_unknown" and item.index == last_index:
+                    break
+                raise ResumeRefusedError(
+                    CANDIDATE_TAMPERED
+                    if error.code == "artifact_tampered"
+                    else CANDIDATE_UNAVAILABLE
+                ) from None
+            except GenerationJobStoreError:
+                raise ResumeRefusedError(CANDIDATE_UNAVAILABLE) from None
+            if hashlib.sha256(data).hexdigest() != item.sha256:
+                raise ResumeRefusedError(CANDIDATE_TAMPERED)
+            kept.append(_Stored(item.index, item.seed, item.sha256, data))
+        listed = await self._db(self._store.artifacts, job.job_id, "candidate")
+        if [item.ordinal for item in listed] != list(range(len(kept))):
+            raise ResumeRefusedError(CANDIDATE_TAMPERED)
+        if state is GenerationJobState.VERIFYING and (
+            not kept
+            or len(kept) != len(progress.candidates)
+            or planned - {item.seed for item in kept} - set(progress.failed_seeds)
+        ):
+            raise ResumeRefusedError(PROGRESS_UNREADABLE)
+        run.candidates.extend(kept)
+        run.cloud_calls.extend(dict(item) for item in progress.cloud_calls)
+        return progress.failed_seeds, progress.last_failure
 
     def _remaining(self, run: _Run) -> float:
         return run.deadline_monotonic - self._monotonic()
@@ -1533,14 +2085,17 @@ class GenerationPipelineService:
             await asyncio.wait({task})
             raise
 
-    async def _run(self, run: _Run) -> None:
+    async def _run(self, run: _Run, resume: _ResumePoint | None = None) -> None:
         failure: str | None = None
         unverified: str | None = None
         cancelled = False
+        superseded = False
         try:
             async with self._slots:
-                await self._execute(run)
+                await self._execute(run, resume)
             return
+        except _SupersededError:
+            superseded = True
         except asyncio.CancelledError:
             cancelled = not run.shutdown
         except _DeadlineExceededError:
@@ -1571,6 +2126,22 @@ class GenerationPipelineService:
             self._tasks.pop(run.job_id, None)
             with suppress(Exception):
                 await asyncio.shield(self._stages.release(run.job_id))
+        if superseded:
+            # A later resume owns the job: nothing this run holds may be written.
+            self._runs.pop(run.job_id, None)
+            return
+        if (
+            self._resume
+            and run.shutdown
+            and not cancelled
+            and failure is None
+            and unverified is None
+            and not run.deadline_hit
+            and run.job_id not in self._concluding
+        ):
+            # Policy ``resume``: a graceful stop leaves the job open exactly like a crash, so
+            # the next start resumes it (a correction in flight is ended by its own path).
+            return
         if self._pending.get(run.job_id) is None:
             await self._finalize_incident(
                 run,
@@ -1580,7 +2151,7 @@ class GenerationPipelineService:
                 unverified=unverified,
             )
 
-    async def _execute(self, run: _Run) -> None:
+    async def _execute(self, run: _Run, resume: _ResumePoint | None = None) -> None:
         settings = self._settings
         deadlines = settings.deadlines
         submission = run.submission
@@ -1590,109 +2161,93 @@ class GenerationPipelineService:
         run.record["generator_identity"] = dict(limits.identity)
         run.record["generator_route"] = "cloud" if limits.cloud else "self_hosted"
 
-        await self._advance(run, GenerationJobState.PLANNING)
-        try:
-            plan = await self._stage(
-                run,
-                "planning",
-                deadlines.planning_seconds,
-                lambda: stages.plan(context),
-                heavy=True,
-            )
-        except _StageOverrunError:
-            # No ledger exists, so nothing can be generated or verified: failed (F1).
-            raise StageFailureError("planning_timeout") from None
-        if plan.ledger.enhanced_prompt_id is not None:
-            raise StageFailureError("ledger_binding_mismatch")
-        trusted = is_trusted_generation_ledger(plan.ledger)
-        run.record["ledger_sha256"] = plan.ledger.sha256
-        run.record["original_prompt_sha256"] = plan.ledger.original_prompt_sha256
-        run.record["planner"] = {
-            "provider_id": plan.planner_provider_id,
-            "model_id": plan.planner_model_id,
-        }
-        if not trusted:
-            run.caps.add("ledger_untrusted")
-        if plan.keyword_set is not None:
-            run.caps.update(plan.keyword_set.cap_reasons)
-
-        await self._advance(run, GenerationJobState.RETRIEVING)
+        entry = "planning" if resume is None else resume.entry
+        plan: PlanOutcome
         bundle: GenerationReferenceBundle | None = None
         images: Mapping[str, bytes] = {}
-        if not trusted:
-            run.record["retrieval"] = {"status": "skipped", "reason": "ledger_untrusted"}
-        elif settings.retrieval.mode == "off" or plan.keyword_set is None:
-            run.record["retrieval"] = {"status": "off"}
+        if resume is not None and resume.plan is not None:
+            # Resumed past retrieval: the plan, bundle and caps are the re-verified stored ones.
+            plan = resume.plan
+            bundle = resume.bundle
+            images = resume.images
+            trusted = is_trusted_generation_ledger(plan.ledger)
+            run.caps.update(resume.caps)
         else:
-            bundle, images = await self._retrieve(run, plan, limits)
+            await self._advance(run, GenerationJobState.PLANNING)
+            try:
+                plan = await self._stage(
+                    run,
+                    "planning",
+                    deadlines.planning_seconds,
+                    lambda: stages.plan(context),
+                    heavy=True,
+                )
+            except _StageOverrunError:
+                # No ledger exists, so nothing can be generated or verified: failed (F1).
+                raise StageFailureError("planning_timeout") from None
+            if plan.ledger.enhanced_prompt_id is not None:
+                raise StageFailureError("ledger_binding_mismatch")
+            trusted = is_trusted_generation_ledger(plan.ledger)
+            run.record["ledger_sha256"] = plan.ledger.sha256
+            run.record["original_prompt_sha256"] = plan.ledger.original_prompt_sha256
+            run.record["planner"] = {
+                "provider_id": plan.planner_provider_id,
+                "model_id": plan.planner_model_id,
+            }
+            if not trusted:
+                run.caps.add("ledger_untrusted")
+            if plan.keyword_set is not None:
+                run.caps.update(plan.keyword_set.cap_reasons)
+            if self._resume:
+                await self._store_plan(run, plan)
+
+            await self._advance(run, GenerationJobState.RETRIEVING)
+            if not trusted:
+                run.record["retrieval"] = {"status": "skipped", "reason": "ledger_untrusted"}
+            elif settings.retrieval.mode == "off" or plan.keyword_set is None:
+                run.record["retrieval"] = {"status": "off"}
+            else:
+                bundle, images = await self._retrieve(run, plan, limits)
 
         references: tuple[GenerationReferenceRecord, ...] = (
             () if bundle is None else bundle.references
         )
 
-        await self._advance(run, GenerationJobState.ENHANCING)
-        if trusted:
-            try:
-                prompt = await self._stage(
-                    run,
-                    "enhancement",
-                    deadlines.enhancement_seconds,
-                    lambda: stages.prepare_prompt(context, plan, references, images),
-                    heavy=True,
-                )
-            except _StageOverrunError:
-                # The stage timer fired. Generate from the original prompt through exactly the
-                # enhancement-off path (code-owned roster, the same prompt-budget check, the
-                # same reference sending): the retrieved references are kept, and the job is
-                # capped, never plain ``completed`` (PM decision Q1, Q4). If that path refuses,
-                # its own refusal stands. The fallback runs under its own stage timer (the same
-                # ``enhancement_seconds``) inside the job deadline; an overrun there fails the
-                # job as ``enhancement_fallback_timeout``.
-                prompt = await self._stage(
-                    run,
-                    "enhancement_fallback",
-                    deadlines.enhancement_seconds,
-                    lambda: stages.fallback_prompt(context, plan, references, images),
-                    heavy=False,
-                )
-                prompt = replace(
-                    prompt,
-                    lineage={
-                        **prompt.lineage,
-                        "stage_overrun": CAP_ENHANCEMENT_TIMEOUT,
-                        "stage_deadline_seconds": deadlines.enhancement_seconds,
-                    },
-                )
+        resumed_prompt = resume is not None and resume.prompt is not None
+        prompt: PromptOutcome
+        if resume is not None and resume.prompt is not None:
+            # Resumed past enhancement: the stored, re-verified prompt (no second enhancer call).
+            prompt = resume.prompt
         else:
-            # An untrusted ledger skips the enhancer and the roster (plain text generation).
-            prompt = PromptOutcome(
-                generator_prompt=submission.prompt,
-                enhanced_prompt=None,
-                send_references=False,
-                cap_reasons=(),
-                enhancer_saw=(),
-                lineage={"skipped": "ledger_untrusted"},
-            )
+            await self._advance(run, GenerationJobState.ENHANCING)
+            prompt = await self._prepare_prompt(run, plan, trusted, references, images, context)
         run.caps.update(prompt.cap_reasons)
         send = prompt.send_references and bool(references)
         sent_records = references if send else ()
-        run.record["prompt"] = {
-            "enhanced_prompt_sha256": (
-                None if prompt.enhanced_prompt is None else _sha256_text(prompt.enhanced_prompt)
-            ),
-            "generator_prompt_sha256": _sha256_text(prompt.generator_prompt),
-            "send_references": send,
-            "lineage": dict(prompt.lineage),
-        }
-        licence = licence_duties(references, sent=send, enhancer_saw=prompt.enhancer_saw)
-        if licence:
-            run.record["licence"] = licence
+        licence: list[dict[str, Any]]
+        if resumed_prompt:
+            licence = list(run.record.get("licence", ()))
+        else:
+            run.record["prompt"] = {
+                "enhanced_prompt_sha256": (
+                    None if prompt.enhanced_prompt is None else _sha256_text(prompt.enhanced_prompt)
+                ),
+                "generator_prompt_sha256": _sha256_text(prompt.generator_prompt),
+                "send_references": send,
+                "lineage": dict(prompt.lineage),
+            }
+            licence = licence_duties(references, sent=send, enhancer_saw=prompt.enhancer_saw)
+            if licence:
+                run.record["licence"] = licence
+            if self._resume:
+                await self._store_prompt(run, prompt)
         if len(sent_records) > limits.reference_limit:
             raise StageFailureError("reference_limit_exceeded")
         sent_images = tuple(images[item.blob_id] for item in sent_records)
 
-        await self._advance(run, GenerationJobState.GENERATING)
-        await self._generate(run, limits, prompt.generator_prompt, sent_images)
+        if entry != "verifying":
+            await self._advance(run, GenerationJobState.GENERATING)
+            await self._generate(run, limits, prompt.generator_prompt, sent_images, resume)
 
         run.record["caps"] = sorted(run.caps)
         await self._advance(run, GenerationJobState.VERIFYING)
@@ -1759,6 +2314,65 @@ class GenerationPipelineService:
             await self._conclude(pending, selection)
             return
         await self._await_selection(pending)
+
+    async def _prepare_prompt(
+        self,
+        run: _Run,
+        plan: PlanOutcome,
+        trusted: bool,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+        context: StageContext,
+    ) -> PromptOutcome:
+        """The enhancement stage (with its overrun fallback) or the plain untrusted prompt."""
+
+        stages = self._stages
+        deadlines = self._settings.deadlines
+        submission = run.submission
+        prompt: PromptOutcome
+        if trusted:
+            try:
+                prompt = await self._stage(
+                    run,
+                    "enhancement",
+                    deadlines.enhancement_seconds,
+                    lambda: stages.prepare_prompt(context, plan, references, images),
+                    heavy=True,
+                )
+            except _StageOverrunError:
+                # The stage timer fired. Generate from the original prompt through exactly the
+                # enhancement-off path (code-owned roster, the same prompt-budget check, the
+                # same reference sending): the retrieved references are kept, and the job is
+                # capped, never plain ``completed`` (PM decision Q1, Q4). If that path refuses,
+                # its own refusal stands. The fallback runs under its own stage timer (the same
+                # ``enhancement_seconds``) inside the job deadline; an overrun there fails the
+                # job as ``enhancement_fallback_timeout``.
+                prompt = await self._stage(
+                    run,
+                    "enhancement_fallback",
+                    deadlines.enhancement_seconds,
+                    lambda: stages.fallback_prompt(context, plan, references, images),
+                    heavy=False,
+                )
+                prompt = replace(
+                    prompt,
+                    lineage={
+                        **prompt.lineage,
+                        "stage_overrun": CAP_ENHANCEMENT_TIMEOUT,
+                        "stage_deadline_seconds": deadlines.enhancement_seconds,
+                    },
+                )
+        else:
+            # An untrusted ledger skips the enhancer and the roster (plain text generation).
+            prompt = PromptOutcome(
+                generator_prompt=submission.prompt,
+                enhanced_prompt=None,
+                send_references=False,
+                cap_reasons=(),
+                enhancer_saw=(),
+                lineage={"skipped": "ledger_untrusted"},
+            )
+        return prompt
 
     async def _retrieve(
         self, run: _Run, plan: PlanOutcome, limits: GeneratorLimits
@@ -1863,10 +2477,22 @@ class GenerationPipelineService:
         return bundle, outcome.images
 
     async def _generate(
-        self, run: _Run, limits: GeneratorLimits, prompt: str, references: tuple[bytes, ...]
+        self,
+        run: _Run,
+        limits: GeneratorLimits,
+        prompt: str,
+        references: tuple[bytes, ...],
+        resume: _ResumePoint | None = None,
     ) -> None:
         """Run the generator calls of one job in one heavy hold, keeping every candidate
-        produced so far if the deadline hits. The same generator serves every call."""
+        produced so far if the deadline hits. The same generator serves every call.
+
+        A resumed run (decision 246 a) keeps the candidates that re-verified, generates only
+        the seeds neither a candidate nor a failed call covers, and continues with the
+        original seeds. A hosted generator is never called again after a restart: its calls
+        that may have reached the provider stay charged (GEN-GEMINI-WIRING) and the rest are
+        not sent without the rights the dead process held; those slots stay missing.
+        """
 
         stages = self._stages
         submission = run.submission
@@ -1874,6 +2500,26 @@ class GenerationPipelineService:
         calls = stages.plan_calls(submission.generator_id, submission.n, submission.seed)
         failed_seeds: list[int] = []
         last_failure: str | None = None
+        if resume is not None and resume.entry == "generating":
+            failed_seeds = list(resume.failed_seeds)
+            last_failure = resume.last_failure
+            covered = {item.seed for item in run.candidates if item.seed is not None}
+            covered.update(failed_seeds)
+            runs = remaining_ranges([(call.seed, call.n) for call in calls], covered)
+            if limits.cloud:
+                # Never re-sent: a call that may have reached the provider stays charged, and
+                # the rest would need rights the dead process held (GEN-GEMINI-WIRING).
+                for seed, count in runs:
+                    failed_seeds.extend(range(seed, seed + count))
+                if runs:
+                    last_failure = (
+                        CLOUD_DISPATCH_INTERRUPTED
+                        if any(item["status"] == CLOUD_DISPATCHING for item in run.cloud_calls)
+                        else CLOUD_NOT_REDISPATCHED
+                    )
+                calls = ()
+            else:
+                calls = tuple(GenerationCall(seed, count) for seed, count in runs)
         expected = dict(limits.identity)
 
         inflight: list[GenerationCall] = []
@@ -1909,6 +2555,12 @@ class GenerationPipelineService:
                     )
                 except ValueError:
                     raise StageFailureError("generator_output_invalid") from None
+                if self._resume:
+                    # The seed is durable BEFORE the bytes, so a crash between the two leaves
+                    # a progress entry without an artifact (re-generated), never the reverse.
+                    await self._save_progress(
+                        run, failed_seeds, last_failure, extra=_Stored(index, seed, digest, data)
+                    )
                 await self._db(
                     self._store.add_artifact,
                     run.job_id,
@@ -1933,14 +2585,25 @@ class GenerationPipelineService:
                 if run.cancel.is_set():
                     raise asyncio.CancelledError
                 inflight[:] = [call]
+                if self._resume and limits.cloud:
+                    # Written BEFORE the request leaves: a restart that finds the entry
+                    # unfinished treats the call as sent and charged and never sends it again.
+                    run.cloud_calls.append(
+                        {"seed": call.seed, "n": call.n, "status": CLOUD_DISPATCHING}
+                    )
+                    await self._save_progress(run, failed_seeds, last_failure)
                 chunk = await self._call_with_retry(run, call, prompt, references, admission)
                 if isinstance(chunk, str):
                     last_failure = chunk
                     failed_seeds.extend(range(call.seed, call.seed + call.n))
-                    inflight.clear()
-                    continue
-                await ingest(call, chunk)
+                else:
+                    await ingest(call, chunk)
                 inflight.clear()
+                if self._resume:
+                    for entry in run.cloud_calls:
+                        if entry["seed"] == call.seed and entry["n"] == call.n:
+                            entry["status"] = CLOUD_FINISHED
+                    await self._save_progress(run, failed_seeds, last_failure)
 
         async def salvage() -> None:
             """Keep the paid images a cut-off hosted call finished (overrun or job deadline)."""
@@ -1959,7 +2622,7 @@ class GenerationPipelineService:
                 "generation",
                 self._settings.deadlines.generation_seconds,
                 loop,
-                heavy=not limits.cloud,
+                heavy=bool(calls) and not limits.cloud,
             )
         except _StageOverrunError:
             # The stage's seconds are spent, the job deadline is not: the call in flight
@@ -2775,6 +3438,25 @@ _RESULT_STATES: Final = frozenset(
         GenerationJobState.NOT_COMPLETED,
     }
 )
+
+
+def _resumes_of(record: Mapping[str, Any]) -> int:
+    """The resume epoch a record counts; a malformed value is ``-1``, which no run owns."""
+
+    value = record.get("resumes", 0)
+    return value if type(value) is int and value >= 0 else -1
+
+
+def _stored_caps(value: object) -> frozenset[str]:
+    """The cap reasons a job had when it was interrupted, or a refusal."""
+
+    if (
+        not isinstance(value, list)
+        or len(value) > _MAX_STORED_CAPS
+        or not all(isinstance(item, str) and _CODE.fullmatch(item) for item in value)
+    ):
+        raise ResumeRefusedError(PROGRESS_UNREADABLE)
+    return frozenset(value)
 
 
 def _generation_document(

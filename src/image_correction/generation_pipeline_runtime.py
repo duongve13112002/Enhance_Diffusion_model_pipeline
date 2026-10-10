@@ -33,7 +33,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -42,6 +42,7 @@ from pydantic import ValidationError
 
 from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
+from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.config import (
     GenerationPipelineSettings,
     RequirementPlannerSettings,
@@ -214,8 +215,10 @@ class ProductionGenerationStages:
         prompt_budgets: Callable[[str], PromptBudget],
         gemini: Callable[[str], GeminiGenerator] | None = None,
         escalation: Callable[[], GenerationEscalation | None] | None = None,
+        resume_job: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
+        self._resume_job = resume_job
         self._planner_settings = planner_settings
         self._planner = planner
         self._enhancer = enhancer
@@ -866,6 +869,14 @@ class ProductionGenerationStages:
             ),
         )
 
+    async def resume_job(self, job_id: str) -> None:
+        """A restart resumes ``job_id`` (decision 246 b): the Claude calls the crash left in
+        flight stop counting against its per-job cap (the day count is unchanged). Hosted
+        generation needs nothing here: its calls are never re-sent."""
+
+        if self._resume_job is not None:
+            await self._resume_job(job_id)
+
     async def release(self, job_id: str) -> None:
         """Drop the job's cloud material and drain the enhancer's cancellation cleanup (a
         managed VLM lease) after a job."""
@@ -1005,7 +1016,33 @@ def build_production_stages(
             resolved, generator_id=generator_id
         ),
         escalation=lambda: generation_escalation_from_settings(resolved, transport.evidence_store),
+        resume_job=_claude_resume_hook(resolved),
     )
+
+
+def _claude_resume_hook(
+    resolved: ResolvedRuntimeSettings,
+) -> Callable[[str], Awaitable[None]] | None:
+    """The per-job Claude cap exemption of a resume, or ``None`` when no Claude call can
+    exist (the profile has no enabled cloud Claude escalation, or resuming is off)."""
+
+    settings = resolved.settings
+    claude = settings.claude
+    pipeline = settings.generation_pipeline
+    if (
+        pipeline is None
+        or pipeline.store.interruption_policy != "resume"
+        or claude is None
+        or not claude.enabled
+        or settings.policy.allow_cloud is not True
+    ):
+        return None
+
+    async def hook(job_id: str) -> None:
+        ledger = ClaudeCallLedger(resolved.project_paths, claude.ledger)
+        await ledger.aexempt_interrupted_escalation_calls(job_id)
+
+    return hook
 
 
 def generation_service_from_runtime(
@@ -1035,6 +1072,7 @@ def generation_service_from_runtime(
             retention_seconds=configured.retention_seconds,
             max_recovery_jobs=configured.max_recovery_jobs,
             interruption_policy=configured.interruption_policy,
+            max_resumes_per_job=configured.max_resumes_per_job,
         ),
         configured.sqlite_policy,
     )
