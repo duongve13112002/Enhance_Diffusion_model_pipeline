@@ -242,7 +242,7 @@ class AsyncImageGenerationClient:
     def enhancement_mode(self) -> str:
         """The configured R-188 mode; a request can never change it."""
 
-        return "off" if self._enhancer is None else str(self._enhancer.settings.mode)
+        return "off" if self._enhancer is None else str(self._enhancer.mode)
 
     def _validate_before_admission(
         self, prompt: str, enhanced_prompt: str | None, fields: dict[str, Any]
@@ -250,7 +250,7 @@ class AsyncImageGenerationClient:
         """Refuse an invalid request before it can take a slot or cause a 429."""
 
         mode = self.enhancement_mode
-        if enhanced_prompt is not None and mode != "caller_supplied":
+        if enhanced_prompt is not None and mode not in {"caller_supplied", "caller_or_vlm"}:
             # R-188: never silently ignored; the refusal names the configured mode.
             raise GenerationError(
                 f"enhanced_prompt_refused_mode_{mode}", 400, param="enhanced_prompt"

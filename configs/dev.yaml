@@ -1967,3 +1967,15 @@ vlm:
     call_timeout_seconds: 30.0
     timeout_seconds: 60.0
     max_output_tokens: 2048
+
+# Generation pipeline sections (ENHANCE-WIRING owns `enhancement`). Committed default off.
+generation_pipeline:
+  enhancement:
+    mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
+    verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
+    ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
+    prompt_ids:  # one approved template per generator family (prompts/vlm/)
+      flux2: PROMPT_ENHANCER_GEN_FLUX2_V01
+      qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
+      gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
+    max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
