@@ -100,6 +100,8 @@ FACET_POLICY: Literal["stated-must-match-unstated-unconstrained-v1"] = (
 # are fetched, so a candidate the clamp discards is never read (decision D7).
 MULTIPLICITY_POLICY: Literal["same-identity-or-top1-v2"] = "same-identity-or-top1-v2"
 SERVICE_PRINCIPAL_ID = "correction_retrieval"
+# GEN-RETRIEVAL: the generation consumer; both ids equal ``KNOWLEDGE_SERVICE_PRINCIPAL_IDS``.
+GENERATION_PRINCIPAL_ID = "generation_retrieval"
 AUTO_BUNDLE_ID_PREFIX = "autobundle-"
 AUTO_BUNDLE_ID_PATTERN = r"^autobundle-[0-9a-f]{24}$"
 BLOB_ID_PATTERN = r"^[0-9a-f]{64}$"
@@ -1215,6 +1217,7 @@ __all__ = [
     "AUTO_THRESHOLD_SET_VERSION",
     "BLOB_ID_PATTERN",
     "FACET_POLICY",
+    "GENERATION_PRINCIPAL_ID",
     "MULTIPLICITY_POLICY",
     "QUERY_NORMALIZATION",
     "QUERY_UNICODE_VERSION",

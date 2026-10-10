@@ -249,6 +249,7 @@ def request_sha256(
     job_id: str = JOB_ID,
     ledger_sha256: str = LEDGER_SHA,
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    principal_id: str = SERVICE_PRINCIPAL_ID,
 ) -> str:
     """The request digest the knowledge service binds (R3-A2 contract, recomputed)."""
 
@@ -256,7 +257,7 @@ def request_sha256(
     return hashlib.sha256(
         canonical_json_bytes(
             {
-                "principal_id": SERVICE_PRINCIPAL_ID,
+                "principal_id": principal_id,
                 "request_version": "auto-bundle-request-v1",
                 "job_id": job_id,
                 "ledger_sha256": ledger_sha256,
@@ -295,6 +296,7 @@ def build_bundle(
     max_age_seconds: int = 3600,
     request_digest: str | None = None,
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    principal_id: str = SERVICE_PRINCIPAL_ID,
 ) -> BuiltBundle:
     """Freeze a real bundle from ``(requirement_id, query, refs)`` keyword doubles.
 
@@ -351,7 +353,7 @@ def build_bundle(
             blobs[entry.blob.blob_id] = data_by_record[entry.record_id]
         resolutions.append(resolution)
     bundle = build_auto_reference_bundle(
-        owner_principal=SERVICE_PRINCIPAL_ID,
+        owner_principal=principal_id,
         job_id=job_id,
         ledger_sha256=ledger_sha256,
         request_sha256=request_digest
@@ -360,6 +362,7 @@ def build_bundle(
             job_id=job_id,
             ledger_sha256=ledger_sha256,
             facets=stated,
+            principal_id=principal_id,
         ),
         destination="local",
         snapshot_id="snapshot-test",

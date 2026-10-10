@@ -1580,18 +1580,48 @@ knowledge:
     max_keywords: 8
     max_age_seconds: 3600
     min_rights_validity_seconds: 3600
-    service_principal:
-      api_key_file: null
-      scopes:
-        - auto_bundles:create
-        - auto_bundles:read
-        - auto_bundles:blobs:read
+    principals:
+      correction_retrieval:
+        api_key_file: null
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+      # GEN-RETRIEVAL: the generation consumer has its own key and bundles;
+      # a correction key can never read its bundles and the reverse.
+      generation_retrieval:
+        api_key_file: null
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
     blobs:
       max_blob_bytes: 16777216
       allowed_media_types:
         - image/png
         - image/jpeg
         - image/webp
+# GEN-RETRIEVAL (R-219, R-225): automatic reference retrieval for generation under the
+# generation_retrieval principal. Off in every committed profile (R-233); an evaluation
+# profile turns it on and names the knowledge client. k, m and the total limit are
+# provisional until the R3-E2E measurement; the threshold set is shared with correction.
+# To enable: mode "auto", keyword_source original (or original_plus_caller_enhanced with
+# enhanced_keyword_budget_calls 1 or 2), and a knowledge client block with the same fields as
+# correction.references.knowledge (base_url, allow_remote_endpoint, api_key_file as a direct
+# child of .secrets/ holding the generation_retrieval key, tls_ca_bundle_file, timeouts,
+# max_attempts, retry_backoff_seconds, cancel_poll_interval_seconds, blob and bundle byte
+# limits, allowed_media_types). The knowledge service needs the generation_retrieval
+# principal key above.
+generation_pipeline:
+  retrieval:
+    mode: "off"
+    max_keywords: 4
+    per_keyword_max_references: 1
+    total_reference_limit: 4
+    keyword_source: original
+    enhanced_keyword_budget_calls: 0
+    pre_check: "off"
+    knowledge: null
 policy:
   allow_cloud: false
   allow_pose_change: false

@@ -28,6 +28,11 @@ tasks/R3_AUTO_MODE_TASK.md, integration merge).
 The merge of R3-NATIVE-ONLY (R1 FLUX routes outside_support_mode: report) into the
 integration branch recomputes all nine pins from the merged settings with this procedure
 (attribution: tasks/R3_NATIVE_ONLY_TASK.md, integration merge).
+R3-GEN-RETRIEVAL replaces knowledge.auto_bundle.service_principal with the explicit
+principals map (correction_retrieval plus a disabled generation_retrieval entry) in
+the eight profiles that carry a knowledge block; those eight pins change and
+configs/services/correction.example.yaml is unchanged (attribution:
+tasks/R3_GEN_RETRIEVAL_TASK.md).
 """
 
 from __future__ import annotations
@@ -44,28 +49,28 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "df66a62900217d7828e1fcaea72fa67ea3227c0f65ddaa1cd09aaada6a859a59",
-    "configs/linux-h200.yaml": "73efcd47a27ae780af67f77f4c56bea68a7ee46e1284222141f543eba785744a",
+    "configs/dev.yaml": "959eae0be63fa4e09e2266041e0ddbbc066e0e698b6b1e501599e782864de85e",
+    "configs/linux-h200.yaml": "23287e18b4d47c6878e870270364057edceeb24b8c4ed4f1d0bc2d6d352d68a3",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "520afb3b110138d308c0cf06384c1c77711e355a77ddd0c6dac949111895341c"
+        "27cb417d8e317254ea303da2d0777fd70071c5b1c7b964c7ab6306c5ad463f63"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "3a2b114425c00812009775f1689d85e0bbe1f3cbc84efbdfc37d9a37531a41f2"
+        "967abb5a0e96c8df39c1c2fbbd9f0ed5f268234192eb8379782b036735ad3549"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "9407752a50384f65619a4979099735d017743ca3fa5eca59fc4a4a4cbac7e110"
+        "02533a70bc74c7d673c3f25dedf396ae8f474bb13b1a9fa9e4689c86b091db80"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "7c3bab9432b35c8ee5fa1ffcdb1129049e1889ce6da6b14ac81d7a5a9d793048"
+        "c64782f5c0f7d2b97927ca0be4f0bece911593825ce90ea8a02bd8620f825147"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "dafe7133b9f165187045da85ee095861a780cf0140d764dc5cfe6ac2605e9926"
+        "8e7b98914f235eb730be8ab562bbf80fb5a510d7bcd8a1dd069b40d702ed811e"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "6fd3f7fe958c1a4162c666e96a0059256be167c75323b0d76143ab7a5b3acf66"
+        "5363c4466dcbd99e5bf51aed4eefd7be6a243743660205245447891f14da270c"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).
