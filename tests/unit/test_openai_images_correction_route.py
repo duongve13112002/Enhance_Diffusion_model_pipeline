@@ -977,10 +977,11 @@ async def test_candidate_deadline_cancels_the_request_and_times_the_job_out(
 def test_example_profiles_fail_composition_without_real_evidence(project_tmp: Path) -> None:
     """The all-zero example digest can never bind an endpoint or mint a capability."""
 
-    from image_correction.config import ConfigurationError, load_runtime_settings
+    from image_correction.config import RuntimeSettings, load_runtime_settings
 
     for profile, route in (
         ("configs/external-vllm-omni-flux2-klein.example.yaml", "vllm-omni-flux2-klein"),
+        ("configs/external-sglang-qwen-image-2-1.example.yaml", "sglang-qwen-image-2-1"),
     ):
         resolved = load_runtime_settings(profile, ROOT)
         with pytest.raises(CorrectionProductionError, match="evidence is unavailable"):
@@ -992,10 +993,16 @@ def test_example_profiles_fail_composition_without_real_evidence(project_tmp: Pa
         evidence.write_bytes(b"{}")
         with pytest.raises(CorrectionProductionError, match="evidence is unavailable"):
             _load_route_capabilities(rehomed, route)
-    # SGLang's prompt-position algorithm is not documented/qualified for this exact
-    # WeeLLM contract. Its tracked example explicitly refuses profile validation.
-    with pytest.raises(ConfigurationError, match="configuration did not pass validation"):
-        load_runtime_settings("configs/external-sglang-qwen-image-2-1.example.yaml", ROOT)
+    # The SGLang example carries the runtime-specific contract derived from SGLang source;
+    # a WeeLLM contract under the SGLang runtime label is still refused at validation.
+    raw = yaml.safe_load(
+        (ROOT / "configs/external-sglang-qwen-image-2-1.example.yaml").read_text(encoding="utf-8")
+    )
+    contract = raw["editor"]["openai_images"]["qwen_prompt_contract"]
+    contract["algorithm_revision"] = "qwen21-raw-template-rope-v1"
+    contract["condition_resolution"] = 1024
+    with pytest.raises(ValueError, match="unsupported for this model/runtime"):
+        RuntimeSettings.model_validate(raw)
 
 
 def test_production_composition_refuses_the_example_before_any_service_starts(

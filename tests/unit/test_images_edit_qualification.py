@@ -1173,8 +1173,15 @@ def test_live_run_fails_closed_before_any_process_or_output(
             )
             with pytest.raises(ImagesEditQualificationError, match="pinned Diffusers"):
                 run_images_edit_qualification(dev, stale, config_path=Path("configs/dev.yaml"))
+        # Windows Job and Linux subreaper ownership are the only supported adapters; any
+        # other platform is refused before a port or process is touched.
+        monkeypatch.setattr(sys, "platform", "darwin")
+        with pytest.raises(ImagesEditQualificationError, match="Windows Job or Linux subreaper"):
+            run_images_edit_qualification(dev, plan, config_path=Path("configs/dev.yaml"))
+        # The Linux adapter is accepted: the next fail-closed gate (port in use) answers
+        # before any process or output exists.
         monkeypatch.setattr(sys, "platform", "linux")
-        with pytest.raises(ImagesEditQualificationError, match="Windows Job"):
+        with pytest.raises(ImagesEditQualificationError, match="already in use"):
             run_images_edit_qualification(dev, plan, config_path=Path("configs/dev.yaml"))
     finally:
         listener.close()
@@ -2743,3 +2750,136 @@ def offline_runner_ports(monkeypatch):
 
     for name in ("bind", "connect", "connect_ex"):
         monkeypatch.setattr(socket.socket, name, refuse_socket)
+
+
+# --------------------------------------------------------------------------------------
+# Linux ownership of the qualified editor-serve (R3-VAST-READY a2, fix item 13).
+# The Linux adapter is replaced by a labelled double; real guardian runs are Linux-only
+# and reported ``not_run`` on this machine.
+# --------------------------------------------------------------------------------------
+
+
+def _linux_owner(job_class: type, *, fail_launch: bool = False) -> type:
+    """Test double for ``LinuxOwnedProcess`` that serves the in-process endpoint."""
+
+    class _Linux:
+        spawned: ClassVar[list[dict[str, Any]]] = []
+        stopped: ClassVar[list[float | None]] = []
+
+        def __init__(self, job: Any, inner: Any) -> None:
+            self._job = job
+            self._inner = inner
+            self.cleanup_verified = False
+
+        @classmethod
+        def spawn(cls, **kwargs: Any) -> Any:
+            from image_correction.linux_process_ownership import LinuxLaunchError
+
+            cls.spawned.append(kwargs)
+            job = job_class()
+            inner = job.spawn_project_python(**kwargs)
+            owner = cls(job, inner)
+            if fail_launch:
+                raise LinuxLaunchError("guardian setup was refused", owner)
+            return owner
+
+        def process_ids(self) -> tuple[int, ...]:
+            return self._job.process_ids()
+
+        def poll(self) -> int | None:
+            return self._inner.poll()
+
+        def stop(self, *, timeout: float | None = None) -> None:
+            type(self).stopped.append(timeout)
+            self._job.terminate()
+            self._inner.wait(timeout or 1.0)
+            self.cleanup_verified = True
+
+        def close(self) -> None:
+            self._inner.close()
+            self._job.close()
+
+    return _Linux
+
+
+def _as_linux(monkeypatch, driver: Any) -> None:
+    monkeypatch.setattr(driver, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(driver, "_cpu_times", lambda: None)
+
+    class _NoWindowsJob:
+        def __init__(self) -> None:
+            raise AssertionError("a Linux run must never create a Windows Job")
+
+    monkeypatch.setattr(driver, "WindowsJob", _NoWindowsJob)
+
+
+def test_linux_runner_owns_editor_serve_with_lease_custody_and_proves_teardown(
+    dev, tmp_path: Path, monkeypatch
+) -> None:
+    import image_correction.images_edit_qualification as driver
+
+    resolved, plan, job_class = _runner_plan(dev, tmp_path, monkeypatch, serve=True)
+    owner_class = _linux_owner(job_class)
+    _as_linux(monkeypatch, driver)
+    monkeypatch.setattr(driver, "LinuxOwnedProcess", owner_class)
+    summary = run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
+    assert summary["status"] == "passed"
+    (spawned,) = owner_class.spawned
+    assert spawned["lease_custody"] is True
+    assert spawned["startup_timeout_seconds"] == plan.readiness_timeout_seconds
+    assert (
+        spawned["shutdown_seconds"] == spawned["kill_seconds"] == plan.teardown_timeout_seconds / 2
+    )
+    assert spawned["argv"][-2:] == ["--service-id", "sdxl-editor"]
+    assert spawned["cwd"] == resolved.project_paths.root
+    assert owner_class.stopped == [plan.teardown_timeout_seconds]
+    report = json.loads((resolved.project_paths.root / summary["report"]).read_text("utf-8"))
+    teardown = report["teardown"]
+    assert teardown["process_reaped"] is True and teardown["process_tree_reaped"] is True
+
+
+def test_linux_runner_records_a_failure_and_still_stops_a_dead_owner(
+    dev, tmp_path: Path, monkeypatch, offline_runner_ports
+) -> None:
+    import image_correction.images_edit_qualification as driver
+
+    resolved, plan, job_class = _runner_plan(dev, tmp_path, monkeypatch, serve=False)
+    owner_class = _linux_owner(job_class)
+    _as_linux(monkeypatch, driver)
+    monkeypatch.setattr(driver, "LinuxOwnedProcess", owner_class)
+    with pytest.raises(ImagesEditQualificationError, match="qualification failed"):
+        run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
+    failure = json.loads((plan.output_directory / "images-edit-failure.json").read_text("utf-8"))
+    assert failure["error_reason"] == "the owned editor-serve exited"
+    assert owner_class.stopped == [plan.teardown_timeout_seconds]
+    assert not (plan.output_directory / "images-edit-capability.json").exists()
+
+
+def test_linux_runner_stops_the_owner_carried_by_a_failed_launch(
+    dev, tmp_path: Path, monkeypatch, offline_runner_ports
+) -> None:
+    import image_correction.images_edit_qualification as driver
+
+    resolved, plan, job_class = _runner_plan(dev, tmp_path, monkeypatch, serve=False)
+    owner_class = _linux_owner(job_class, fail_launch=True)
+    _as_linux(monkeypatch, driver)
+    monkeypatch.setattr(driver, "LinuxOwnedProcess", owner_class)
+    with pytest.raises(ImagesEditQualificationError, match="qualification failed"):
+        run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
+    failure = json.loads((plan.output_directory / "images-edit-failure.json").read_text("utf-8"))
+    assert failure["error_type"] == "LinuxLaunchError" and failure["error_reason"] is None
+    assert failure["process_reaped"] is True and failure["process_tree_reaped"] is True
+    assert owner_class.stopped == [plan.teardown_timeout_seconds]
+    assert not (plan.output_directory / "images-edit-capability.json").exists()
+
+
+def test_a_platform_without_an_ownership_adapter_is_refused_before_any_process(
+    dev, tmp_path: Path, monkeypatch
+) -> None:
+    import image_correction.images_edit_qualification as driver
+
+    resolved, plan, _job_class = _runner_plan(dev, tmp_path, monkeypatch, serve=True)
+    monkeypatch.setattr(driver, "sys", SimpleNamespace(platform="darwin"))
+    with pytest.raises(ImagesEditQualificationError, match="Windows Job or Linux subreaper"):
+        run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
+    assert not plan.output_directory.exists()

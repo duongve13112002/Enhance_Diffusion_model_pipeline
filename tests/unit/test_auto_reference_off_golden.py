@@ -80,7 +80,7 @@ from pathlib import Path
 import pytest
 from test_correction_gate import ScriptedAuditor, _coordinator, _gate_invocation
 
-from image_correction.config import ConfigurationError, load_runtime_settings
+from image_correction.config import load_runtime_settings
 from image_correction.reviewed_authorizations import runtime_config_sha256
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -132,9 +132,14 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
 
 
-def test_the_pre_existing_sglang_profile_failure_is_unchanged() -> None:
-    with pytest.raises(ConfigurationError):
-        load_runtime_settings("configs/external-sglang-qwen-image-2-1.example.yaml", ROOT)
+def test_the_sglang_profile_loads_with_its_runtime_specific_prompt_contract() -> None:
+    # The SGLang example was a noncomposable placeholder until the VAST-READY a2 prompt
+    # contract; it is deliberately outside the pinned digest set above.
+    name = "configs/external-sglang-qwen-image-2-1.example.yaml"
+    assert name not in EXPECTED_PROFILE_DIGESTS
+    images = load_runtime_settings(name, ROOT).settings.editor.openai_images
+    assert images is not None and images.qwen_prompt_contract is not None
+    assert images.qwen_prompt_contract.algorithm_revision.endswith("sglang-v1")
 
 
 @pytest.mark.asyncio

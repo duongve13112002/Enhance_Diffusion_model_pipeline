@@ -38,6 +38,28 @@ def condition_dimensions(resolution: int, width: int, height: int) -> tuple[int,
     )
 
 
+def condition_dimensions_for_area(area: int, width: int, height: int) -> tuple[int, int]:
+    """Condition size of the SGLang Qwen-Image-2.1 encoding stage (v0.5.21).
+
+    ``area`` is the requested output area; each side is the aspect-preserving square-root
+    share of it rounded to the 32 multiple, never below one multiple. Mirrors
+    ``QwenImage21EncodingStage.forward`` in ``qwen_image21.py`` line for line.
+    """
+
+    if min(area, width, height) <= 0:
+        raise QwenSizingError("invalid_condition_geometry")
+    return (
+        max(
+            GEOMETRY_MULTIPLE,
+            round(math.sqrt(area * width / height) / GEOMETRY_MULTIPLE) * GEOMETRY_MULTIPLE,
+        ),
+        max(
+            GEOMETRY_MULTIPLE,
+            round(math.sqrt(area * height / width) / GEOMETRY_MULTIPLE) * GEOMETRY_MULTIPLE,
+        ),
+    )
+
+
 def exact_condition_scalar(width: int, height: int) -> int:
     """Return nearest aligned exact scalar; rectangular aligned sizes may refuse."""
     if type(width) is not int or type(height) is not int or min(width, height) <= 0:

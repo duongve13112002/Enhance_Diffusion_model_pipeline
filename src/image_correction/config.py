@@ -62,7 +62,7 @@ from .knowledge_contracts import (
     MAX_REGIONS_PER_ASSET,
 )
 from .knowledge_text_projection import TextProjection
-from .model_artifacts import APPROVED_QWEN_MODEL_ID
+from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
     OutboundTlsError,
@@ -102,7 +102,12 @@ from .vlm_runtime import (
     runtime_adapter,
     validate_stop_sequences,
 )
-from .vlm_selection import LEGACY_VERIFIER_ROLE_MESSAGE, VlmSelectionSettings
+from .vlm_selection import (
+    DERIVED_ROLE_CONNECTION_CONTEXT,
+    LEGACY_VERIFIER_ROLE_MESSAGE,
+    VlmSelectionSettings,
+    require_vision_registry_identity,
+)
 
 MAX_CONFIG_BYTES = 262_144
 # Safety-bound: cap YAML container nesting, including paths through aliases,
@@ -3136,12 +3141,13 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
                 if self.qwen_prompt_contract
                 else "runtime_default",
             )
+            assert self.qwen_prompt_contract is not None
             require_supported_qwen_prompt_mapping(
                 self.model,
                 self.runtime_revision,
-                self.qwen_prompt_contract.condition_size_policy
-                if self.qwen_prompt_contract
-                else "runtime_default",
+                self.qwen_prompt_contract.condition_size_policy,
+                algorithm_revision=self.qwen_prompt_contract.algorithm_revision,
+                runtime_id=self.runtime_id,
             )
             if self.source_size_multiple != 32:
                 raise ValueError("Qwen Images Edit source geometry requires multiple 32")
@@ -6335,17 +6341,19 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
-    def validate_verification_selection(self) -> RuntimeSettings:
+    def validate_verification_selection(self, info: ValidationInfo) -> RuntimeSettings:
         """Refuse a verifier selection whose provider, model, policy or role disagree."""
 
         selection = self.verification
         claude = self.claude
         claude_role = claude is not None and claude.roles.verification.enabled
         if selection.provider_id == "qwen":
-            if selection.model_id != APPROVED_QWEN_MODEL_ID:
+            # The verifier is the host's selected VLM: its id must be a registered VLM
+            # identity (never inferred from a filename or alias).
+            if selection.model_id not in APPROVED_VLM_GGUF_IDENTITIES:
                 raise ValueError(
-                    "verification.provider_id qwen requires verification.model_id "
-                    f"{APPROVED_QWEN_MODEL_ID}"
+                    "verification.provider_id qwen requires verification.model_id to be an "
+                    f"approved VLM id: {sorted(APPROVED_VLM_GGUF_IDENTITIES)}"
                 )
             if claude_role:
                 raise ValueError(
@@ -6360,23 +6368,43 @@ class RuntimeSettings(FrozenConfigModel):
                     raise ValueError(
                         "verification.timeout_seconds cannot exceed vision.request_timeout_seconds"
                     )
-                # The wire alias only names the transport model; it must resolve to the
-                # verifier's canonical identity through the descriptors bound to this connection.
-                if vision.model_alias != selection.model_id:
-                    bound = (
-                        []
-                        if self.vlm is None
-                        else [
-                            descriptor.model_id
-                            for descriptor in self.vlm.providers.values()
-                            if descriptor.connection == "vision"
-                        ]
+                # The wire alias only names the transport model; the verifier's canonical
+                # identity must equal what the descriptors bound to this connection resolve to.
+                bound = (
+                    []
+                    if self.vlm is None
+                    else [
+                        descriptor.model_id
+                        for descriptor in self.vlm.providers.values()
+                        if descriptor.connection == "vision"
+                    ]
+                )
+                if any(model != selection.model_id for model in bound):
+                    raise ValueError(
+                        "verification.model_id differs from the model_id of a vlm descriptor "
+                        "bound to the vision connection"
                     )
-                    if not bound or any(model != selection.model_id for model in bound):
-                        raise ValueError(
-                            "vision.model_alias differs from verification.model_id and does not "
-                            "resolve to it through the vlm descriptors of the vision connection"
-                        )
+                # Id strings prove nothing about the served weights: the connection must
+                # carry the registered artifact of the verifier id, and every bound
+                # descriptor must pass the same support check the role stages run. The
+                # descriptors of a safetensors runtime (vLLM, SGLang) are structural only:
+                # no registry entry qualifies them, every role call refuses them, and the
+                # connection itself is pinned to the 2B repository revision.
+                # A settings object derived for one role call swaps in that role's
+                # connection (``role_settings``); the verifier binds the primary connection,
+                # which the validated source profile already checked in full.
+                derived = (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True
+                if not derived:
+                    require_vision_registry_identity(vision, selection.model_id)
+                if not derived and self.vlm is not None and vision.required_weight_format == "gguf":
+                    for descriptor in self.vlm.providers.values():
+                        if descriptor.connection == "vision":
+                            descriptor.require_supported(vision)
+                if vision.model_alias != selection.model_id and not bound:
+                    raise ValueError(
+                        "vision.model_alias differs from verification.model_id and does not "
+                        "resolve to it through the vlm descriptors of the vision connection"
+                    )
             return self
         if not self.policy.allow_cloud:
             raise ValueError("verification.provider_id claude-api requires policy.allow_cloud")

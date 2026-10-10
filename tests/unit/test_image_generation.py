@@ -681,18 +681,12 @@ def test_profile_generation_is_explicit_disabled_and_no_edit_field_changes(name:
 
     root = Path(__file__).resolve().parents[2]
     values = yaml.safe_load((root / "configs" / name).read_text())
-    if name.startswith("external-sglang"):
-        # Existing Edit example deliberately refuses an unverified runtime prompt contract.
-        with pytest.raises(ValueError, match="explicit prompt contract"):
-            RuntimeSettings.model_validate(values)
-        config = GenerationClientSettings.model_validate(generator_client(values, "qwen-image-2.1"))
-        assert config.request.mode == "disabled" and config.extension_map == {}
-    else:
-        config = RuntimeSettings.model_validate(values)
-        pipeline = config.generation_pipeline
-        assert pipeline is not None and pipeline.enabled is False
-        # Every committed generator is off until a live qualification.
-        assert not any(generator.enabled for generator in pipeline.generators.values())
+    # The SGLang example now carries its explicit prompt contract, so every profile validates.
+    config = RuntimeSettings.model_validate(values)
+    pipeline = config.generation_pipeline
+    assert pipeline is not None and pipeline.enabled is False
+    # Every committed generator is off until a live qualification.
+    assert not any(generator.enabled for generator in pipeline.generators.values())
 
 
 @pytest.mark.asyncio

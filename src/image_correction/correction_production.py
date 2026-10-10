@@ -100,6 +100,7 @@ from image_correction.qwen_prompt_tokens import (
     QwenPromptCounter,
     QwenPromptError,
     prompt_sizing_plan,
+    reference_floor_size,
 )
 from image_correction.reference_pipeline import BoundReferenceContext, InputRefusalCode
 from image_correction.reference_prompt_compiler import ReferencePromptError
@@ -690,8 +691,9 @@ def _qwen_route_budget_fits(
         if sent[0] % route.size_multiple or sent[1] % route.size_multiple:
             return False
         if support_request is None:
-            side = route.counter.contract.condition_resolution
-            reference_sizes: tuple[tuple[int, int], ...] = ((side, side),) * len(ordered)
+            reference_sizes: tuple[tuple[int, int], ...] = (
+                reference_floor_size(route.counter.contract, sent),
+            ) * len(ordered)
         else:
             reference_sizes = _qwen_reference_sizes(ordered, references, support_request)
         prompt = compile_flux_plan_prompt(

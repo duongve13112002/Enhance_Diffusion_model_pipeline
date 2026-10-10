@@ -2127,6 +2127,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "vast_host.py",
+    "function": "_loads_guarded",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(text)",
+    "bounded": false,
+    "class": "SCANNER-PARSER",
+    "reason": "Leaf parser of the stdlib-only Vast host helper; it takes the exact text just guarded by _nesting_exceeds, because the bare rental host cannot import the project json_depth module."
+  },
+  {
     "file": "vlm_diagnostic.py",
     "function": "__post_init__",
     "parser": "loads_bounded",

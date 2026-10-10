@@ -6,10 +6,11 @@ and to the reference pixel cap and prompt projections in WP12-B2b. A correction
 ``openai_images_edit_probe_v4`` capability evidence for SDXL/Qwen or v5 for FLUX. This driver
 produces it only from observed behavior:
 
-* it starts the real configured ``editor-serve`` as an owned child (a Windows Job holds the
-  whole process tree, as in the FLUX HTTP harness), after checking that the listener port
-  is free and, for a WeeLLM listener, that its base report is current; a ``service-info``
-  reading that names a serving process outside the job fails the run;
+* it starts the real configured ``editor-serve`` as an owned child (a Windows Job or the
+  Linux subreaper guardian of ``linux_process_ownership`` holds the whole process tree, as
+  in the FLUX HTTP harness), after checking that the listener port is free and, for a
+  WeeLLM listener, that its base report is current; a ``service-info`` reading that names a
+  serving process outside the owned tree fails the run;
 * it calls ``POST /v1/images/edits`` through the pinned OpenAI SDK with the same request
   shape and extension-field projection as the correction adapter, uploading the source and
   every ordered reference as image bytes;
@@ -39,9 +40,9 @@ produces it only from observed behavior:
 The capacity-one listener of decision 56 is qualified through the same runner by
 ``images_edit_capacity_one_qualification`` (``ServedQualificationMode``).
 
-A run that does not pass writes a fixed-code failure record and no evidence. Live runs are
-Windows-only; other platforms fail closed before any process starts, because the plain
-``editor-serve`` child has no Linux parent-death hook (the same limit as the FLUX harness).
+A run that does not pass writes a fixed-code failure record and no evidence. Live runs need
+Windows Job ownership or Linux subreaper ownership (the same two adapters as the FLUX and
+Qwen HTTP harnesses); any other platform fails closed before a process starts.
 """
 
 from __future__ import annotations
@@ -167,6 +168,7 @@ from .images_edit_served_evidence import (
 from .images_edit_served_evidence import (
     implementation_sha256 as _combined_sha256,
 )
+from .linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
 from .local_editor import LocalEditorError
 from .openai_images_editor import (
     OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
@@ -3624,9 +3626,10 @@ def run_images_edit_qualification(
     security_report = _require_plan_security(resolved, plan)
     if security_report is not None and _transport_tracing_enabled():
         raise ImagesEditQualificationError(_TRACING_REFUSED)
-    if sys.platform != "win32":
+    if sys.platform not in {"win32", "linux"}:
         raise ImagesEditQualificationError(
-            "live Images Edit qualification needs Windows Job ownership of editor-serve"
+            "live Images Edit qualification needs Windows Job or Linux subreaper ownership "
+            "of editor-serve"
         )
     local = plan.local
     if local.concurrency_mode != mode.listener_mode:
@@ -3656,7 +3659,7 @@ def run_images_edit_qualification(
     plan.output_directory.mkdir(parents=False, exist_ok=False)
     output = plan.output_directory
     job: WindowsJob | None = None
-    process: WindowsOwnedProcess | None = None
+    process: WindowsOwnedProcess | LinuxOwnedProcess | None = None
     sampler: _Sampler | None = None
     # Filled case by case, so a failing run still records what it measured (QA P3-2).
     exercise = ExerciseResult()
@@ -3664,7 +3667,8 @@ def run_images_edit_qualification(
     failure: BaseException | None = None
     reaped = tree_reaped = endpoint_gone = False
     try:
-        job = WindowsJob()
+        if sys.platform == "win32":
+            job = WindowsJob()
         argv = [
             str(project_editor_python(paths.root)),
             "-m",
@@ -3680,25 +3684,44 @@ def run_images_edit_qualification(
             "--service-id",
             plan.service_id,
         ]
-        process = job.spawn_project_python(
-            project_root=paths.root,
-            argv=argv,
-            cwd=paths.root,
-            env={
-                **project_editor_environment(process_config),
-                "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
-                "PYTHONDONTWRITEBYTECODE": "1",
-            },
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=_creation_flags(),
-            cleanup_timeout_seconds=plan.teardown_timeout_seconds,
-        )
-        owned_job = job
-        owned_sampler = sampler = _Sampler(
-            plan.gpu_ids, lambda: owned_job.process_ids(), plan.probe.poll_seconds
-        )
+        child_env = {
+            **project_editor_environment(process_config),
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        owned_ids: Callable[[], tuple[int, ...]]
+        if job is not None:
+            process = job.spawn_project_python(
+                project_root=paths.root,
+                argv=argv,
+                cwd=paths.root,
+                env=child_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_creation_flags(),
+                cleanup_timeout_seconds=plan.teardown_timeout_seconds,
+            )
+            owned_ids = job.process_ids
+        else:
+            # The guardian is a subreaper: it owns every descendant, also after a double
+            # fork, and keeps ownership until the kernel reports ECHILD. The served editor
+            # launches lease-holding compute guardians, so it runs with lease custody.
+            linux_process = LinuxOwnedProcess.spawn(
+                argv=argv,
+                cwd=paths.root,
+                env=child_env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                startup_timeout_seconds=plan.readiness_timeout_seconds,
+                shutdown_seconds=plan.teardown_timeout_seconds / 2,
+                kill_seconds=plan.teardown_timeout_seconds / 2,
+                lease_custody=True,
+            )
+            process = linux_process
+            owned_ids = linux_process.process_ids
+        owned_sampler = sampler = _Sampler(plan.gpu_ids, owned_ids, plan.probe.poll_seconds)
         sampler.start()
         owned_process = process
 
@@ -3718,7 +3741,7 @@ def run_images_edit_qualification(
                 if security_report is not None
                 else fetch_service_info(plan.service_base_url, plan.teardown_timeout_seconds)
             )
-            require_owned_server(info, owned_job.process_ids(), required=weellm)
+            require_owned_server(info, owned_ids(), required=weellm)
             return info
 
         deadline = time.monotonic() + plan.readiness_timeout_seconds
@@ -3743,15 +3766,21 @@ def run_images_edit_qualification(
         verify_served_exercise(plan, exercise, listener_budget=listener_budget, mode=mode)
     except BaseException as error:
         failure = error
+        if isinstance(error, LinuxLaunchError):
+            # The failed launch's only owner must still be stopped and proven gone below.
+            process = error.owner
     finally:
         if sampler is not None:
             sampler.stop()
-        if process is not None and job is not None:
+        if process is not None and (job is not None or isinstance(process, LinuxOwnedProcess)):
             try:
                 _stop_owned(process, job, plan.teardown_timeout_seconds)
                 reaped = process.poll() is not None
-                tree_reaped = reaped and all(
-                    _process_rss_bytes(pid) is None for pid in job.process_ids()
+                tree_reaped = reaped and (
+                    process.cleanup_verified
+                    if isinstance(process, LinuxOwnedProcess)
+                    else job is not None
+                    and all(_process_rss_bytes(pid) is None for pid in job.process_ids())
                 )
             except BaseException as error:
                 failure = failure or error
@@ -3964,7 +3993,17 @@ def run_images_edit_qualification(
     }
 
 
-def _stop_owned(process: WindowsOwnedProcess, job: WindowsJob, timeout: float) -> None:
+def _stop_owned(
+    process: WindowsOwnedProcess | LinuxOwnedProcess, job: WindowsJob | None, timeout: float
+) -> None:
+    if isinstance(process, LinuxOwnedProcess):
+        if job is not None:
+            raise ImagesEditQualificationError("a Linux child must not have a Windows Job")
+        # ``stop`` returns only with a verified teardown (ECHILD proof) or raises.
+        process.stop(timeout=timeout)
+        return
+    if job is None:
+        raise ImagesEditQualificationError("a Windows child needs its Windows Job")
     deadline = time.monotonic() + timeout
     job.terminate()
     try:
