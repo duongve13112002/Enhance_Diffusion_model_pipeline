@@ -1,0 +1,418 @@
+"""Surface gate of open-vocabulary generation keywords (R3-VOCAB-WIDEN, decision 235).
+
+Invariant under test (``generation_keyword_gate``): a text is admitted only when it holds
+no negation, exclusion or zero-quantity cue (whole tokens, after NFKC, case, confusable
+and diacritic folding), no control or invisible character, no image noun, index, numeral
+or deixis, is NFKC-stable, within its bound, and uses exactly one admitted script.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from image_correction.generation_keyword_gate import (
+    COMPATIBILITY_FORM,
+    CONTROL_CHARACTER,
+    DEIXIS,
+    EMPTY_TEXT,
+    IMAGE_REFERENCE,
+    NEGATION_CUE,
+    NUMERAL,
+    SCRIPT_MIXED,
+    SCRIPT_UNSUPPORTED,
+    SUBJECT_CHARACTER,
+    TEXT_TOO_LONG,
+    ZERO_QUANTITY,
+    KeywordGate,
+    denial_cue_spans,
+    denial_refusal,
+    generation_subject_is_safe,
+    generation_subject_refusal,
+    keyword_refusal,
+)
+from image_correction.knowledge_auto_bundles import normalize_ingress_text
+from image_correction.reviewed_ledger import (
+    _ABSENCE_TAINT,
+    _NEGATION_MARKERS,
+    _UNSUPPORTED_DENIAL,
+)
+from image_correction.reviewed_ledger import _fold as reviewed_fold
+
+LATIN = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
+BOTH = KeywordGate(max_characters=128, scripts=frozenset({"latin", "han"}))
+
+
+def refusal(text: str, gate: KeywordGate = LATIN) -> str | None:
+    return keyword_refusal((text,), normalize_ingress_text(text, field="keyword"), gate)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "golden retriever",
+        "red sports car",
+        "Hoan Kiem Lake",
+        "astronaut",
+        "woman with umbrella",
+        "police officer on a motorbike",
+        "Hồ Hoàn Kiếm",
+        "con chó",
+        "áo dài đỏ",
+        "một con mèo",
+        "Saint-Germain jersey",
+        "O'Connor",
+        "a bright red car",
+        "notebook",
+        "nonstick pan",
+        "snowy mountain",
+        "chó và mèo",
+        "cà phê sữa đá",
+    ],
+)
+def test_ordinary_open_vocabulary_text_is_admitted(text: str) -> None:
+    assert refusal(text) is None, text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("no hat", NEGATION_CUE),
+        ("dog without leash", NEGATION_CUE),
+        ("NOT red", NEGATION_CUE),
+        ("don't", NEGATION_CUE),
+        ("don\N{RIGHT SINGLE QUOTATION MARK}t", NEGATION_CUE),
+        ("dont", NEGATION_CUE),
+        ("sleeveless shirt", NEGATION_CUE),
+        ("sugar-free cake", NEGATION_CUE),
+        ("lacking wheels", NEGATION_CUE),
+        ("except bananas", NEGATION_CUE),
+        ("w/o lid", NEGATION_CUE),
+        ("anything other than red", NEGATION_CUE),
+        ("zero dogs", ZERO_QUANTITY),
+        ("0 cars", ZERO_QUANTITY),
+        ("\N{FULLWIDTH DIGIT ZERO} cars", ZERO_QUANTITY),
+        ("none", ZERO_QUANTITY),
+        ("nothing", ZERO_QUANTITY),
+        ("không mũ", NEGATION_CUE),
+        ("khong mu", NEGATION_CUE),
+        ("chưa có", NEGATION_CUE),
+        ("trừ rượu", NEGATION_CUE),
+        ("tru ruou", NEGATION_CUE),
+        ("perro sin sombrero", NEGATION_CUE),
+        ("hund ohne hut", NEGATION_CUE),
+        ("chien sans chapeau", NEGATION_CUE),
+        ("cane senza cappello", NEGATION_CUE),
+        ("não", NEGATION_CUE),
+        ("nö hat", NEGATION_CUE),
+        # A confusable spelling of a cue is still the cue (the denial check runs first).
+        ("n\N{CYRILLIC SMALL LETTER O} hat", NEGATION_CUE),
+    ],
+)
+def test_denial_cues_refuse_on_word_boundaries(text: str, expected: str) -> None:
+    assert refusal(text) == expected, text
+
+
+@pytest.mark.parametrize(
+    "text", ["bright", "nothingness", "knot", "snow", "anode", "canto", "zeronic", "nonstick"]
+)
+def test_cues_match_whole_tokens_never_substrings(text: str) -> None:
+    assert denial_cue_spans(text) == (), text
+
+
+def test_cue_offsets_name_the_whole_cue_token() -> None:
+    assert denial_cue_spans("a dog, no hat") == ((7, 9),)
+    # "bright" is not "right": only the whole token "right" is deixis.
+    assert refusal("bright red car") is None
+    assert refusal("bright right") == DEIXIS
+
+
+def test_marked_vietnamese_syllables_match_exactly_and_plain_ones_by_skeleton() -> None:
+    # "chó" (dog) is not the cue "chớ"; "gà" (chicken) is not the Indonesian "ga".
+    assert denial_cue_spans("con chó") == ()
+    assert denial_cue_spans("con gà") == ()
+    assert denial_cue_spans("chớ") == ((0, 3),)
+    # Unaccented Vietnamese is ambiguous and fails closed (documented over-refusal).
+    assert denial_cue_spans("con cho") == ((4, 7),)
+    # A marked English cue refuses even when it is a Vietnamese syllable shape.
+    assert refusal("nơ đỏ") == NEGATION_CUE
+
+
+def test_invisible_characters_cannot_hide_or_split_a_cue() -> None:
+    for joiner in (
+        "\N{ZERO WIDTH NON-JOINER}",
+        "\N{ZERO WIDTH JOINER}",
+        "\N{WORD JOINER}",
+        "\N{SOFT HYPHEN}",
+        "\N{ZERO WIDTH NO-BREAK SPACE}",
+        "\N{COMBINING GRAPHEME JOINER}",
+        "\N{VARIATION SELECTOR-16}",
+    ):
+        assert denial_cue_spans(f"n{joiner}o hat"), repr(joiner)
+        assert denial_cue_spans(f"red{joiner}without wheels"), repr(joiner)
+        assert refusal(f"red{joiner}car") == CONTROL_CHARACTER
+    for blank in (
+        "\N{BRAILLE PATTERN BLANK}",
+        "\N{HANGUL FILLER}",
+        "\N{HALFWIDTH HANGUL FILLER}",
+    ):
+        assert denial_cue_spans(f"red{blank}without{blank}wheels")
+    braille = "red car\N{BRAILLE PATTERN BLANK}"
+    assert keyword_refusal((braille,), "red car", LATIN) == CONTROL_CHARACTER
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("cat\u0007", CONTROL_CHARACTER),
+        ("x²", COMPATIBILITY_FORM),
+        (
+            "\N{FULLWIDTH LATIN SMALL LETTER C}"
+            "\N{FULLWIDTH LATIN SMALL LETTER A}"
+            "\N{FULLWIDTH LATIN SMALL LETTER T}",
+            COMPATIBILITY_FORM,
+        ),
+        ("a cute \N{CYRILLIC SMALL LETTER ES}\N{CYRILLIC SMALL LETTER A}t", SCRIPT_MIXED),
+        (
+            "\N{CYRILLIC SMALL LETTER KA}\N{CYRILLIC SMALL LETTER O}\N{CYRILLIC SMALL LETTER TE}",
+            SCRIPT_UNSUPPORTED,
+        ),
+        ("熊猫", SCRIPT_UNSUPPORTED),
+        ("\N{LATIN SMALL LETTER ALPHA}pple", SCRIPT_UNSUPPORTED),
+        ("---", SCRIPT_UNSUPPORTED),
+        ("reference image", IMAGE_REFERENCE),
+        ("photo frame", IMAGE_REFERENCE),
+        ("secondimage", IMAGE_REFERENCE),
+        ("ảnh mèo", IMAGE_REFERENCE),
+        ("dog #2", IMAGE_REFERENCE),
+        ("bicycle on the left", DEIXIS),
+        ("it", DEIXIS),
+        ("that one", DEIXIS),
+        ("con mèo này", DEIXIS),
+        ("Boeing 747", NUMERAL),
+        ("dog ٣", NUMERAL),
+    ],
+)
+def test_structural_and_reference_rules_make_the_query_unsupported(
+    text: str, expected: str
+) -> None:
+    assert refusal(text) == expected, text
+
+
+@pytest.mark.parametrize("character", [chr(0xE000), chr(0xF0000), chr(0x0378), chr(0xD800)])
+def test_private_use_unassigned_and_surrogate_spans_are_refused(character: str) -> None:
+    # The ingress normalizer refuses these too; the gate reads the raw span itself.
+    raw = f"golden retriever {character}"
+    assert keyword_refusal((raw,), "golden retriever", LATIN) == CONTROL_CHARACTER
+    assert generation_subject_refusal(raw) == SUBJECT_CHARACTER
+
+
+def test_han_is_admitted_only_when_configured_and_its_cues_refuse() -> None:
+    assert refusal("熊猫", BOTH) is None
+    assert refusal("没有熊猫", BOTH) == NEGATION_CUE
+    assert refusal("零只猫", BOTH) == ZERO_QUANTITY
+    assert refusal("猫的照片", BOTH) == IMAGE_REFERENCE
+    # Kana and Hangul are HAN-family letters without a cue list: unsupported.
+    assert refusal("ねこ", BOTH) == SCRIPT_UNSUPPORTED
+    assert refusal("cat 猫", BOTH) == SCRIPT_MIXED
+
+
+def test_the_configured_length_bound_applies_to_the_normalized_query() -> None:
+    tight = KeywordGate(max_characters=8, scripts=frozenset({"latin"}))
+    assert refusal("sea lion", tight) is None
+    assert refusal("sea lions", tight) == TEXT_TOO_LONG
+    # The capital sharp S folds to two characters; the folded length is measured.
+    assert refusal("ẞ" * 4, tight) is None
+    assert refusal("ẞ" * 5, tight) == TEXT_TOO_LONG
+    assert keyword_refusal(("   ",), "   ", LATIN) == EMPTY_TEXT
+
+
+@pytest.mark.parametrize(
+    ("max_characters", "scripts", "message"),
+    [
+        (0, frozenset({"latin"}), "positive integer"),
+        (True, frozenset({"latin"}), "positive integer"),
+        (8, frozenset(), "non-empty"),
+        (8, {"latin"}, "non-empty frozenset"),
+        (8, frozenset({"cyrillic"}), "admitted keyword scripts"),
+    ],
+)
+def test_the_gate_refuses_invalid_limits(
+    max_characters: object, scripts: object, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        KeywordGate(max_characters=max_characters, scripts=scripts)  # type: ignore[arg-type]
+
+
+def test_keyword_refusal_refuses_non_string_inputs() -> None:
+    with pytest.raises(TypeError):
+        keyword_refusal("cat", "cat", LATIN)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        keyword_refusal((b"cat",), "cat", LATIN)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        denial_cue_spans(b"no")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("subject", "expected"),
+    [
+        ("golden retriever", None),
+        ("Hồ Hoàn Kiếm", None),
+        ("Saint-Germain jersey", None),
+        ("O\N{RIGHT SINGLE QUOTATION MARK}Connor", None),
+        ("Dr. O'Connor", SUBJECT_CHARACTER),
+        ("hat 2", SUBJECT_CHARACTER),
+        ("the <image1>", SUBJECT_CHARACTER),
+        ("image", IMAGE_REFERENCE),
+        ("no hat", NEGATION_CUE),
+        ("a" * 256, None),
+        ("a" * 257, TEXT_TOO_LONG),
+        # The editor bound applies to the subject as sent: NFC composition (258 code
+        # points become 129) never lets an over-long subject through.
+        ("e\N{COMBINING ACUTE ACCENT}" * 129, TEXT_TOO_LONG),
+        ("   ", EMPTY_TEXT),
+        (None, EMPTY_TEXT),
+        ("cat\N{ZERO WIDTH JOINER}", SUBJECT_CHARACTER),
+    ],
+)
+def test_the_roster_subject_gate(subject: object, expected: str | None) -> None:
+    assert generation_subject_refusal(subject) == expected
+    assert generation_subject_is_safe(subject) is (expected is None)
+
+
+# Alignment with the reviewed-ledger lexicon: every cue it recognizes is a cue here, so the
+# surface gate never admits a word the ledger's own scope analysis treats as a denial.
+
+_REVIEWED_SAMPLES = " ".join(
+    (
+        "no not without never none nor neither don't isnt arent wasnt werent dont doesnt",
+        "didnt wont cant couldnt shouldnt wouldnt havent hasnt hadnt mustnt neednt aint",
+        "không khong chẳng chưa đừng chớ chả lack lacking absent absence except excluding",
+        "avoid prohibited forbidden omit omitted deny denied cannot unable non sans instead",
+        "rather minus devoid missing ban banned bans banning nil thiếu vắng nothing nobody",
+        "nowhere zero negative negatives negation neg exclusion exclusions unwanted undesired",
+        "remove removes removed removing removal sugarfree sleeveless free less",
+    )
+).split()
+_REVIEWED_PATTERNS = (_NEGATION_MARKERS, _UNSUPPORTED_DENIAL, _ABSENCE_TAINT)
+
+
+@pytest.mark.parametrize("word", _REVIEWED_SAMPLES)
+def test_every_reviewed_lexicon_cue_is_a_gate_cue(word: str) -> None:
+    view = reviewed_fold(word)
+    assert any(pattern.search(view) for pattern in _REVIEWED_PATTERNS), word
+    assert denial_cue_spans(word), word
+    assert denial_refusal(f"red {word} car") is not None
+
+
+@pytest.mark.parametrize("text", ["没有", "不", "无", "缺", "除", "w/o", "w/out", "free of"])
+def test_reviewed_multi_character_cues_are_gate_cues(text: str) -> None:
+    assert denial_cue_spans(text), text
+
+
+_LETTERS = st.text(alphabet=st.sampled_from("abcdefghiklmnorstuwy'"), min_size=1, max_size=12)
+
+
+@settings(max_examples=500, deadline=None)
+@given(_LETTERS)
+def test_a_word_the_reviewed_lexicon_matches_is_always_a_gate_cue_property(word: str) -> None:
+    if re.fullmatch(r"[a-z]+(?:'[a-z]+)?", word) is None:
+        return
+    view = reviewed_fold(word)
+    if any(pattern.fullmatch(view) for pattern in _REVIEWED_PATTERNS):
+        assert denial_cue_spans(word), word
+
+
+# Hypothesis property: no text containing a listed negation or zero cue, in any Unicode
+# variant, is ever admitted.
+
+_ENGLISH_CUES = ("no", "not", "without", "never", "none", "nor", "neither", "zero", "nothing")
+_VIETNAMESE_CUES = ("không", "chẳng", "chưa", "đừng", "chớ", "chả", "trừ", "khỏi")
+_NOUNS = ("cat", "red hat", "golden retriever", "lake", "astronaut", "umbrella")
+_JOINERS = (
+    "\N{ZERO WIDTH NON-JOINER}",
+    "\N{ZERO WIDTH JOINER}",
+    "\N{WORD JOINER}",
+    "\N{SOFT HYPHEN}",
+    "\N{ZERO WIDTH NO-BREAK SPACE}",
+    "\N{ZERO WIDTH SPACE}",
+)
+_CONFUSABLE = {
+    "o": "\N{CYRILLIC SMALL LETTER O}",
+    "a": "\N{CYRILLIC SMALL LETTER A}",
+    "e": "\N{CYRILLIC SMALL LETTER IE}",
+    "c": "\N{CYRILLIC SMALL LETTER ES}",
+    "i": "\N{CYRILLIC SMALL LETTER BYELORUSSIAN-UKRAINIAN I}",
+}
+_MARKS = (
+    "\N{COMBINING ACUTE ACCENT}",
+    "\N{COMBINING DIAERESIS}",
+    "\N{COMBINING GRAVE ACCENT}",
+    "\N{COMBINING TILDE}",
+)
+
+
+def _fullwidth(text: str) -> str:
+    return "".join(chr(ord(c) - 0x21 + 0xFF01) if "!" <= c <= "~" else c for c in text)
+
+
+@st.composite
+def _cue_variants(draw: st.DrawFn) -> str:
+    vietnamese = draw(st.booleans())
+    cue = draw(st.sampled_from(_VIETNAMESE_CUES if vietnamese else _ENGLISH_CUES))
+    if vietnamese and draw(st.booleans()):
+        # The same cue without marks ("khong").
+        cue = "".join(
+            c for c in unicodedata.normalize("NFD", cue) if not unicodedata.combining(c)
+        ).replace("đ", "d")
+    if draw(st.booleans()):
+        cue = cue.upper()
+    form = draw(st.sampled_from(["plain", "nfd", "fullwidth", "joiner", "confusable", "mark"]))
+    if form == "nfd":
+        cue = unicodedata.normalize("NFD", cue)
+    elif form == "fullwidth" and cue.isascii():
+        cue = _fullwidth(cue)
+    elif form == "joiner" and len(cue) > 1:
+        position = draw(st.integers(min_value=1, max_value=len(cue) - 1))
+        cue = cue[:position] + draw(st.sampled_from(_JOINERS)) + cue[position:]
+    elif form == "confusable" and cue.isascii():
+        cue = "".join(_CONFUSABLE.get(c, c) if draw(st.booleans()) else c for c in cue)
+    elif form == "mark" and not vietnamese:
+        position = draw(st.integers(min_value=1, max_value=len(cue)))
+        cue = cue[:position] + draw(st.sampled_from(_MARKS)) + cue[position:]
+    before = draw(st.sampled_from(_NOUNS))
+    after = draw(st.sampled_from(_NOUNS))
+    separator = draw(st.sampled_from([" ", ", ", " - ", "\n"]))
+    return f"{before}{separator}{cue} {after}"
+
+
+@settings(max_examples=400, deadline=None)
+@given(_cue_variants(), st.sampled_from([LATIN, BOTH]))
+def test_no_text_with_a_listed_cue_is_ever_admitted_property(text: str, gate: KeywordGate) -> None:
+    assert denial_cue_spans(text), repr(text)
+    normalized = normalize_ingress_text(text, field="keyword")
+    assert keyword_refusal((text,), normalized, gate) is not None, repr(text)
+    assert not generation_subject_is_safe(text)
+
+
+@pytest.mark.parametrize(
+    "digit",
+    [
+        "0",
+        "00",
+        "\N{FULLWIDTH DIGIT ZERO}",
+        "\N{ARABIC-INDIC DIGIT ZERO}",
+        "\N{EXTENDED ARABIC-INDIC DIGIT ZERO}",
+        "\N{DEVANAGARI DIGIT ZERO}",
+        "\N{IDEOGRAPHIC NUMBER ZERO}",
+        "零",
+    ],
+)
+def test_a_zero_numeral_in_any_form_is_a_denial(digit: str) -> None:
+    assert denial_refusal(f"{digit} cats") == ZERO_QUANTITY
+    assert denial_refusal(f"cats {digit}") == ZERO_QUANTITY
+    assert denial_refusal("10 cats") is None and denial_refusal("cats 101") is None

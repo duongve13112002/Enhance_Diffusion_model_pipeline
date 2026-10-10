@@ -5505,6 +5505,11 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     (planner invocations allowed for that prompt, one retry included), while ``original``
     requires zero so no setting is silently ignored. ``pre_check`` is recorded in the
     frozen bundle for the orchestrator, which owns the audit it selects.
+
+    Keywords are open-vocabulary (R3-VOCAB-WIDEN): ``max_keyword_characters`` bounds the
+    normalized keyword query (at most the knowledge contract cap) and ``keyword_scripts``
+    names the letter scripts the surface gate admits; each listed script has a closed cue
+    list in ``generation_keyword_gate``, so no other script can be enabled.
     """
 
     mode: Literal["off", "auto"]
@@ -5514,6 +5519,8 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     keyword_source: Literal["original", "original_plus_caller_enhanced"]
     enhanced_keyword_budget_calls: StrictInt = Field(ge=0, le=2)
     pre_check: Literal["off", "reference_audit_text"]
+    max_keyword_characters: StrictInt = Field(ge=1, le=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS)
+    keyword_scripts: tuple[Literal["latin", "han"], ...] = Field(min_length=1, max_length=2)
     knowledge: GenerationRetrievalKnowledgeSettings | None
 
     @model_validator(mode="before")
@@ -5529,6 +5536,8 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     def validate_retrieval(self) -> Self:
         if self.per_keyword_max_references > self.total_reference_limit:
             raise ValueError("generation retrieval per-keyword limit exceeds the total limit")
+        if len(set(self.keyword_scripts)) != len(self.keyword_scripts):
+            raise ValueError("generation retrieval keyword scripts must be unique")
         enhanced = self.keyword_source == "original_plus_caller_enhanced"
         if enhanced and self.enhanced_keyword_budget_calls < 1:
             raise ValueError("enhanced keywords need at least one planner call in the budget")

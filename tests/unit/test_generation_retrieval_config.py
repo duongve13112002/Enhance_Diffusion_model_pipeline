@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import ValidationError
@@ -23,6 +23,7 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
+from image_correction.generation_keyword_gate import KEYWORD_SCRIPTS
 from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import KNOWLEDGE, retrieval_settings
 
@@ -247,6 +248,8 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "keyword_source": "original",
             "enhanced_keyword_budget_calls": 0,
             "pre_check": "off",
+            "max_keyword_characters": 128,
+            "keyword_scripts": ("latin",),
             "knowledge": None,
         }
         values.update(updates)
@@ -279,6 +282,14 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "less than or equal to 2",
         ),
         ({"pre_check": "full"}, "Input should be"),
+        ({"max_keyword_characters": 0}, "greater than or equal to 1"),
+        ({"max_keyword_characters": 4097}, "less than or equal to 4096"),
+        ({"max_keyword_characters": True}, "valid integer"),
+        ({"max_keyword_characters": "128"}, "valid integer"),
+        ({"keyword_scripts": ()}, "at least 1 item"),
+        ({"keyword_scripts": ("latin", "latin")}, "keyword scripts must be unique"),
+        ({"keyword_scripts": ("cyrillic",)}, "Input should be"),
+        ({"keyword_scripts": "latin"}, "valid tuple"),
         ({"knowledge": KNOWLEDGE}, "mode off cannot claim a knowledge client"),
         ({"unexpected": 1}, "Extra inputs"),
     ],
@@ -299,6 +310,21 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
         {"retrieval": retrieval_settings().model_dump(mode="python")}
     )
     assert pipeline.retrieval.mode == "auto"
+    for field in ("max_keyword_characters", "keyword_scripts"):
+        values = retrieval_settings().model_dump(mode="python")
+        del values[field]
+        with pytest.raises(ValidationError, match="declare every setting explicitly"):
+            GenerationRetrievalSettings.model_validate(values)
+
+
+def test_the_keyword_gate_limits_flow_through_with_non_default_values() -> None:
+    settings = _off(max_keyword_characters=7, keyword_scripts=("han", "latin"))()
+    assert settings.max_keyword_characters == 7
+    assert settings.keyword_scripts == ("han", "latin")
+    assert settings.model_dump(mode="json")["keyword_scripts"] == ["han", "latin"]
+    # Every configurable script has a closed cue list in the gate, and only those.
+    annotation = GenerationRetrievalSettings.model_fields["keyword_scripts"].annotation
+    assert frozenset(get_args(get_args(annotation)[0])) == KEYWORD_SCRIPTS
 
 
 def test_the_generation_client_names_itself_in_every_refusal() -> None:
@@ -371,6 +397,7 @@ def test_the_tracked_profiles_keep_generation_retrieval_off_and_out_of_the_dump(
     retrieval = settings.generation_pipeline.retrieval
     assert retrieval.mode == "off" and retrieval.knowledge is None
     assert retrieval.keyword_source == "original" and retrieval.enhanced_keyword_budget_calls == 0
+    assert retrieval.max_keyword_characters == 128 and retrieval.keyword_scripts == ("latin",)
     # Off omits the block, so the configuration digest does not carry generation settings.
     assert "generation_pipeline" not in settings.model_dump(mode="json")
     assert "generation_pipeline" not in settings.model_dump(mode="python")
