@@ -1316,6 +1316,22 @@ def _judge(
     )
 
 
+def _fill_can_lift(verdict: CandidateVerdict, local: _LocalResult) -> bool:
+    """Whether a Claude verification could still change this candidate towards a pass.
+
+    Claude judges requirements only. A violated requirement, a job cap or a settled
+    reference-identity shortfall keeps the candidate unpassed whatever Claude says, so a
+    paid call there would be wasted (decision 248.1: the candidate that needs it).
+    """
+
+    return not (
+        verdict.status is FinalResultStatus.NOT_COMPLETED
+        or verdict.cap_reasons
+        or local.identity_failure is not None
+        or (verdict.identity is not None and verdict.identity_matches != verdict.identity_total)
+    )
+
+
 async def _escalate(
     escalation: GenerationEscalation,
     locals_: dict[int, _LocalResult],
@@ -1340,37 +1356,39 @@ async def _escalate(
     attempted = [flag for flag in failed.values() if flag is not None]
     if not attempted:
         return None
-    # A window-routed job is the window's: it records no local outcome and adds no
-    # per-request call (decision 236 F3). One outcome per job, whatever the candidate count.
-    window_routed = await escalation.window_route(job_id) is not None
-    if not window_routed:
-        await escalation.record_local(job_id, failed=any(attempted))
-    if not any(attempted):
+    if any(item.passed for item in verdicts):
+        # A local pass already decides the selection: no candidate needs Claude, so the job
+        # spends no call, is never routed to the window, and counts as a healthy local job.
+        await escalation.record_local(job_id, failed=False)
         return None
-    if window_routed:
-        trigger: Literal["per_request", "failure_rate_window"] = "failure_rate_window"
-    elif escalation.per_request:
-        trigger = "per_request"
-    else:
-        return None
-    # A candidate with a known failure gains nothing from a fill, so only a candidate still
-    # at stake is escalated, in the ranking order of the local verdicts.
+    # Only a candidate a fill could still lift needs Claude, in the local ranking order.
     ranked = _ordered(tuple(verdicts), mode)
     target = next(
         (
             locals_[item.candidate_index]
             for item in ranked
             if failed[item.candidate_index] is True
-            and item.status is not FinalResultStatus.NOT_COMPLETED
+            and _fill_can_lift(item, locals_[item.candidate_index])
         ),
         None,
     )
-    if target is None or target.request is None:
+    blocked = any(isinstance(item.image, AutomaticReferenceImage) for item in refs)
+    if target is None or target.request is None or blocked:
+        # No call can follow, so the job is not routed to the window; its local result counts.
+        await escalation.record_local(job_id, failed=any(attempted))
+        if target is not None and blocked:
+            # Decision 248.4: a guarded automatic reference has no cloud release.
+            target.escalation_failure = "blocked_automatic_reference"
         return None
-    if any(isinstance(item.image, AutomaticReferenceImage) for item in refs):
-        # Decision 248.4: a guarded automatic reference has no cloud release.
-        target.escalation_failure = "blocked_automatic_reference"
-        return None
+    # A window-routed job is the window's: it records no local outcome and adds no
+    # per-request call (decision 236 F3). One outcome per job, whatever the candidate count.
+    if await escalation.window_route(job_id) is not None:
+        trigger: Literal["per_request", "failure_rate_window"] = "failure_rate_window"
+    else:
+        await escalation.record_local(job_id, failed=True)
+        if not escalation.per_request:
+            return None
+        trigger = "per_request"
     try:
         target.report = await escalation.verify(
             target.request,

@@ -725,8 +725,8 @@ async def test_the_escalation_is_composed_only_for_a_job_that_allows_the_cloud()
     assert composed == []  # Decision 248.4 / 7.1: no cloud permission, no composition.
     result = await accept_with_escalation(True, factory)
     assert len(composed) == 1 and result.best is not None
-    # A usable local verdict records one local success for the job and calls nothing else.
-    assert composed[0].calls == ["window_route", "record_local:False"]
+    # A usable local verdict records one local success for the job; it is never window-routed.
+    assert composed[0].calls == ["record_local:False"]
 
 
 @pytest.mark.asyncio

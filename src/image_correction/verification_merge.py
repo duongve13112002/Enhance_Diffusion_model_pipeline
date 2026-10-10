@@ -114,10 +114,11 @@ def merge_verification_payloads(
 ) -> VerificationMerge:
     """Merge two payloads validated against ``context`` into one validated payload.
 
-    ``resolve_review`` (generation, decision 248) re-derives the recommendation the way the
-    observation protocol does: ACCEPT only when no verifier rejected and the merged result
-    has every check satisfied and no issue or uncertainty; otherwise the stricter one stays.
-    Without it (correction) the stricter recommendation of the two always stays.
+    ``resolve_review`` (generation, decision 248) lifts a merged REVIEW to ACCEPT only when
+    every requirement check is SATISFIED, every preservation check PASSED and no issue or
+    uncertainty remains; a check in any other state (including NOT_APPLICABLE, which the
+    observation protocol tolerates) and any REJECT keep the stricter recommendation. Without
+    it (correction) the stricter recommendation of the two always stays.
     """
 
     try:

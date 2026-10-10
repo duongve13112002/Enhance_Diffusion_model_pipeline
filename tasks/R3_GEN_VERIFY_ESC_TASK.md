@@ -1,4 +1,4 @@
-# R3-GEN-VERIFY-ESC task file (attempt 1)
+# R3-GEN-VERIFY-ESC task file (attempts 1 and 2)
 
 ## Task brief
 
@@ -143,3 +143,60 @@ New file = `test_generation_verification_escalation.py` (G); `test_claude_escala
 - **What was already done:** everything under "Work completed". Decisions 245 and 248 points 1-5 are pinned by tracked tests; the pre-mortem table is above.
 - **What the next agent must do:** review (`opus-qa-high` plus Gemini) against the pre-mortem invariant; PM decides the window-trigger semantics note; PM commits, updates the README, `docs/`, `implementation-notes.md`, `tasks/LESSONS_LEARNED.md`, `tasks/STATUS.md` and `tasks/DECISIONS_INDEX.md` once at acceptance, and runs the full suite once at integration.
 - **What must not be repeated:** do not re-run the full suite in the worktree; do not re-derive the pre-existing failures (confirmed on an untouched export); do not widen the hash-scope import closure; do not lift `resolve_review` into correction without a decision.
+
+
+## Attempt 2 (fixes of both A1 reviews, PM-deduplicated list)
+
+### Rulings and decisions
+
+- **F1 (P2, blocking, class: a paid call or a window outcome reserved for a job that needs neither).** PM ruling on 248.1: when any candidate already passed locally, no candidate needs escalation, so the job makes no Claude call, spends nothing from the day share or the per-job cap, is never window-routed, and records one local outcome `failed=False`. `_escalate` returns before `window_route` in that case. The attempt-1 text above saying the window trigger is evaluated for every job after phase 1 is superseded by this.
+- **PM decision pending user review: window-trigger semantics (unchanged).** One routing per job, at most one escalated candidate, no local outcome for a routed job. Reason: Opus confirmed it matches the correction side; per-candidate outcomes would skew the failure rate by `n`.
+- **Residual (Opus N1, no code change).** The final record `request_id` points to the local evidence; Claude's evidence id appears only in the label. Revisit only if a consumer needs the Claude id as the primary key.
+
+### Fixes
+
+| Finding | Change | Test |
+|---|---|---|
+| F1 | `_escalate` (`generation_acceptance.py`): a local pass records `failed=False` and returns before routing; the target must also pass the new `_fill_can_lift` (no `NOT_COMPLETED`, no job cap, no settled identity shortfall); with no target, no request or a blocked automatic reference the local result is recorded as `failed=any(attempted)` and the job is not routed | `test_a_local_pass_means_no_candidate_needs_claude` (pass index 0 and 1, per-request and window), `test_a_candidate_no_fill_can_lift_is_not_escalated` (cap, no judge, unconfirmed identity, both triggers) |
+| F2 | test only | `test_a_job_with_no_liftable_candidate_records_one_failed_outcome_when_any_failed` (one failed and one unclear candidate: one `failed=1` outcome) |
+| F3 | `merge_verification_payloads` docstring states the stricter rule the code applies (NOT_APPLICABLE and REJECT keep the stricter recommendation) | `test_property_resolve_review_never_lifts_a_rejection_or_an_open_item` (Hypothesis over real observation payloads plus clean REVIEW, REVIEW-with-uncertainty and clean REJECT variants) |
+| Expectation | the healthy composed job records `["record_local:False"]` and is not routed | `test_generation_pipeline_runtime.py` |
+
+### Sibling sweep (F1 class)
+
+- Window-routed jobs: a job with a local pass is never routed (tested with a window pre-filled to trip); a job whose candidates are all unliftable is not routed either.
+- Cap-reached path: a candidate with `cap_reasons` is not a target; the job records its local failure and no reservation is held (ledger counts unchanged).
+- Automatic-reference block: decided before `window_route`; the local result counts and the candidate carries `blocked_automatic_reference`.
+- Selection order: `rank_candidates` is unchanged. A passed candidate outranks every other tier and no escalation runs when one exists, so an escalated result never displaces a local pass.
+- Outcome count: one outcome per job on every non-routed path; a routed job records none (unchanged).
+
+### Checks (attempt 2)
+
+- `ruff check src tests`: `All checks passed!`. `ruff format --check src tests`: `694 files already formatted`. `mypy src`: `Success: no issues found in 252 source files`.
+- Affected tests (`-n 2`, slot limiter), 12 files (escalation, runtime, acceptance, acceptance config, pipeline config, verification, `test_claude_escalation`, `test_auto_reference_off_golden`, `test_evidence_hash_scopes` (unchanged), `test_json_depth`, `test_r3_gen_8gb_profile`, `test_wp12_service_profiles`): 906 passed. After the last property-pool edit the escalation and verification files were rerun: 88 passed.
+- Mutants (copied tree, focused file `test_generation_verification_escalation.py`): 10 run, 10 killed in the final state.
+
+| Mutant | Result |
+|---|---|
+| RM-A `any(attempted)` -> `all(attempted)` | killed (F2 test) |
+| RM-C remove `and not uncertainties` | survived at first (the pool held no clean REVIEW with an uncertainty); pool extended and clean payloads drawn directly; killed |
+| RM-D drop `recommendation is REVIEW` (would lift REJECT) | survived at first (no clean REJECT in the pool); clean REJECT variant added; killed |
+| G1 drop the local-pass early return | killed |
+| G2 pass outcome `failed=True` | killed |
+| G3, G4, G5, G7 drop `cap_reasons`, `identity_failure`, identity mismatch, `NOT_COMPLETED` from `_fill_can_lift` | each killed |
+| G6 drop the blocked-reference skip | killed |
+
+### Configuration audit (attempt 2)
+
+No new or changed setting, schema, profile or literal. `_fill_can_lift` reads existing verdict fields only; the attempt-1 audit still holds.
+
+### not_run
+
+- Full suite (CI is canonical); Hypothesis `explore` profile; Windows CI; any live Claude, GPU or network call.
+
+### Handoff (attempt 2)
+
+- **Current status:** F1, F2, F3 fixed and N1 recorded; tests, ruff, mypy and mutants done; changes unstaged; scratch removed.
+- **What was already done:** this section and the attempt-1 report above.
+- **What the next agent must do:** delta re-review of `_escalate`, `_fill_can_lift`, the merge docstring and the new tests; the PM commits and updates the docs, `implementation-notes.md`, `tasks/LESSONS_LEARNED.md`, `tasks/STATUS.md` and `tasks/DECISIONS_INDEX.md` once at acceptance.
+- **What must not be repeated:** the full suite in the worktree; the attempt-1 mutant list; widening the hash-scope import closure.

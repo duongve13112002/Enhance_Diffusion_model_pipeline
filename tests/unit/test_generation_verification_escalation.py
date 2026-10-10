@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import json
 import shutil
+import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +26,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_reference_access import AutomaticReferenceImage, AutoReferenceBlob
 from image_correction.claude_escalation import escalation_controller_from_settings
 from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION
@@ -60,7 +65,10 @@ from image_correction.generation_verification_escalation import (
     generation_escalation_from_settings,
 )
 from image_correction.result_gate import FinalResultStatus
-from image_correction.verification_contracts import VerificationCheckRef
+from image_correction.verification_contracts import (
+    VerificationCheckRef,
+    VerificationRecommendation,
+)
 from image_correction.verification_merge import merge_verification_payloads
 from image_correction.visual_composition import VisualEvidenceStore
 from image_correction.visual_verifier import (
@@ -86,6 +94,7 @@ from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     MISSING,
     UNCLEAR,
+    ScriptedJudge,
     ScriptedTransport,
     generation_candidate,
     image_payload,
@@ -201,6 +210,8 @@ def accept(
     prompt: str = PROMPT,
     references: Sequence[GenerationReferenceItem] = (),
     allow_cloud: bool = True,
+    judge: ScriptedJudge | None = None,
+    cap_reasons: Sequence[str] = (),
 ) -> GenerationAcceptanceResult:
     return asyncio.run(
         accept_generation_candidates(
@@ -209,10 +220,10 @@ def accept(
             original_prompt=prompt,
             candidates=candidates,
             references=references,
-            cap_reasons=(),
+            cap_reasons=cap_reasons,
             settings=acceptance_settings(),
             verifier=real_verifier(transport),
-            judge=None,
+            judge=judge,
             dino_client=None,
             planner_provider_id="qwen",
             planner_model_id="qwen-planner",
@@ -238,6 +249,13 @@ def per_candidate(
         return observation_reply(call)
 
     return reply
+
+
+def routed_jobs(store: Any) -> list[str]:
+    """Jobs the failure-rate window routed to Claude (trigger b)."""
+
+    with closing(sqlite3.connect(store._path)) as connection:
+        return [row[0] for row in connection.execute("SELECT job_id FROM claude_escalation_routes")]
 
 
 def by_index(result: GenerationAcceptanceResult) -> dict[int, CandidateVerdict]:
@@ -286,7 +304,8 @@ def test_all_candidates_verify_locally_then_one_claude_call_for_the_top_failing_
     assert verdicts[1].status is UNVERIFIED
     assert verdicts[2].status is FinalResultStatus.NOT_COMPLETED
     assert store.escalation_counts(JOB_ID)["successful_24h"] == 1
-    assert [row[:2] for row in outcomes(store)] == [(JOB_ID, "verification")]
+    # One outcome per job, failed when any candidate failed (any, never all).
+    assert outcomes(store) == [(JOB_ID, "verification", 1)]
 
 
 def test_a_job_with_only_usable_local_verdicts_never_escalates(tmp_path: Path) -> None:
@@ -296,6 +315,78 @@ def test_a_job_with_only_usable_local_verdicts_never_escalates(tmp_path: Path) -
     assert result.automatic_passes == (0, 1) and not claude.calls
     # One local outcome per job, however many candidates it holds.
     assert outcomes(store) == [(JOB_ID, "verification", 0)]
+
+
+@pytest.mark.parametrize("passing_index", [0, 1])
+@pytest.mark.parametrize("window", [False, True])
+def test_a_local_pass_means_no_candidate_needs_claude(
+    tmp_path: Path, passing_index: int, window: bool
+) -> None:
+    # F1: a locally passed candidate decides the selection; the other candidate's failure
+    # buys no call, no window routing and no failed outcome (248.1).
+    failing_index = 1 - passing_index
+    candidates = [generation_candidate(0, "red"), generation_candidate(1, "green")]
+    transport = ScriptedTransport(per_call=per_candidate({failing_index: {"r0": UNCLEAR}}))
+    escalation, store, claude = escalation_for(tmp_path, per_request=not window)
+    if window:
+        record_window(store, failed=5)  # The window would route this job to Claude.
+    before = store.escalation_counts(JOB_ID)
+    result = accept(candidates, transport, escalation)
+    assert not claude.calls and len(transport.calls) == 2
+    assert result.automatic_passes == (passing_index,)
+    assert result.ranked[0].candidate_index == passing_index and result.ranked[0].passed
+    failing = by_index(result)[failing_index]
+    assert failing.status is UNVERIFIED and failing.verification is not None
+    assert failing.verification.provenance.escalation is None
+    assert store.escalation_counts(JOB_ID) == before  # No reservation, nothing held.
+    assert routed_jobs(store) == []
+    assert [row for row in outcomes(store) if row[0] == JOB_ID] == [(JOB_ID, "verification", 0)]
+
+
+def _identity_case(case: str) -> dict[str, Any]:
+    refs = (reference_item("k1", "#112233", [LEDGER.requirements[0].id]),)
+    return {
+        "cap": {"cap_reasons": ("budget_reached",)},
+        "no_judge": {"references": refs},
+        "unconfirmed": {
+            "references": refs,
+            "judge": ScriptedJudge({"k1": ("unknown", "consistent")}),
+        },
+    }[case]
+
+
+@pytest.mark.parametrize("window", [False, True])
+@pytest.mark.parametrize("case", ["cap", "no_judge", "unconfirmed"])
+def test_a_candidate_no_fill_can_lift_is_not_escalated(
+    tmp_path: Path, case: str, window: bool
+) -> None:
+    # F1 sibling: a job cap or a settled identity shortfall keeps the candidate unpassed
+    # whatever Claude says, so the call is not made and the job is not window-routed.
+    candidate = generation_candidate(0, "red")
+    escalation, store, claude = escalation_for(tmp_path, per_request=not window)
+    if window:
+        record_window(store, failed=5)
+    before = store.escalation_counts(JOB_ID)
+    result = accept(
+        [candidate], ScriptedTransport(answers={"r0": UNCLEAR}), escalation, **_identity_case(case)
+    )
+    assert not claude.calls and not result.automatic_passes
+    assert result.ranked[0].status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    assert store.escalation_counts(JOB_ID) == before and routed_jobs(store) == []
+    assert [row for row in outcomes(store) if row[0] == JOB_ID] == [(JOB_ID, "verification", 1)]
+
+
+def test_a_job_with_no_liftable_candidate_records_one_failed_outcome_when_any_failed(
+    tmp_path: Path,
+) -> None:
+    # F2: the outcome is "failed" when any candidate failed locally (any, never all), also
+    # when the cap leaves no candidate that a call could lift.
+    candidates = [generation_candidate(0, "red"), generation_candidate(1, "green")]
+    transport = ScriptedTransport(per_call=per_candidate({0: {"r0": UNCLEAR}, 1: {"r0": MISSING}}))
+    escalation, store, claude = escalation_for(tmp_path)
+    accept(candidates, transport, escalation, cap_reasons=("budget_reached",))
+    assert not claude.calls and routed_jobs(store) == []
+    assert outcomes(store) == [(JOB_ID, "verification", 1)]
 
 
 def test_a_local_error_escalates_and_the_report_is_claudes_alone(tmp_path: Path) -> None:
@@ -437,6 +528,83 @@ def test_resolve_review_is_opt_in_and_never_lifts_a_rejection() -> None:
     assert merged.payload.recommendation.value == "review"  # An unresolved issue stays.
 
 
+@cache
+def _answer_pool() -> tuple[tuple[Any, ...], Any]:
+    """Real observation payloads for every answer combination of the requirements."""
+
+    from tests.unit.generation_acceptance_doubles import observation_reply
+
+    request = request_for(generation_candidate(0, "red"), allow_cloud=False)
+    pool = []
+    for picks in itertools.product(range(3), repeat=len(request.requirements)):
+        for damage in ("no other damage", "yes - something else was damaged"):
+
+            def reply(
+                call: VisualVerifierCall, picks: tuple[int, ...] = picks, damage: str = damage
+            ) -> str:
+                # Per item: satisfied, violated or unverifiable, from its own answer options.
+                options = {
+                    key: item["properties"]["answer"]["enum"]
+                    for key, item in call.response_schema["properties"].items()
+                    if key != "other"
+                }
+                chosen = {
+                    key: (values[0], values[-2], values[-1])[pick]
+                    for (key, values), pick in zip(options.items(), picks, strict=True)
+                }
+                return observation_reply(call, chosen, damage=damage)
+
+            report = asyncio.run(
+                real_verifier(ScriptedTransport(per_call=reply)).verify_generation_live(request)
+            )
+            pool.append(report.payload)
+            if report.payload.recommendation.value == "accept":
+                # A clean REVIEW, with and without a free-text uncertainty that keeps it open,
+                # and a clean REJECT, which no clean check may lift.
+                reject = {"recommendation": VerificationRecommendation.REJECT}
+                pool.append(report.payload.model_copy(update=reject))
+                review = {"recommendation": VerificationRecommendation.REVIEW}
+                pool.append(report.payload.model_copy(update=review))
+                unclear = {**review, "uncertainties": ("the scene is unclear",)}
+                pool.append(report.payload.model_copy(update=unclear))
+    return tuple(pool), request.validation_context()
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(data=st.data(), resolve=st.booleans())
+def test_property_resolve_review_never_lifts_a_rejection_or_an_open_item(
+    data: st.DataObject, resolve: bool
+) -> None:
+    # F3 (decision 130): the merge rule as an invariant over real payload pairs.
+    pool, context = _answer_pool()
+    # The clean payloads are few; drawing them on their own keeps the lift cases in reach.
+    clean = tuple(
+        item
+        for item in pool
+        if not item.new_issues
+        and all(check.status is RequirementStatus.SATISFIED for check in item.checks)
+    )
+    source = st.one_of(st.sampled_from(pool), st.sampled_from(clean))
+    local = data.draw(source)
+    claude = data.draw(source)
+    merged = merge_verification_payloads(local, claude, context=context, resolve_review=resolve)
+    payload = merged.payload
+    rank = {"accept": 0, "review": 1, "reject": 2}
+    stricter = max((local.recommendation.value, claude.recommendation.value), key=rank.__getitem__)
+    chosen = payload.recommendation.value
+    if not resolve:
+        assert chosen == stricter  # Correction keeps the stricter one.
+    if "reject" in (local.recommendation.value, claude.recommendation.value):
+        assert chosen == "reject"  # REJECT is never lifted.
+    if chosen == "accept":
+        assert all(item.status is RequirementStatus.SATISFIED for item in payload.checks)
+        assert not payload.new_issues and not payload.uncertainties
+        assert not payload.preservation_checks
+    if rank[chosen] < rank[stricter]:
+        # Only a REVIEW is ever lifted, and only to a fully clean ACCEPT.
+        assert resolve and stricter == "review" and chosen == "accept"
+
+
 def test_the_generation_disagreement_record_binds_candidate_ledger_and_references(
     tmp_path: Path,
 ) -> None:
@@ -449,7 +617,13 @@ def test_the_generation_disagreement_record_binds_candidate_ledger_and_reference
         ),
     )
     transport = ScriptedTransport(answers={"r0": UNCLEAR, "r1": SATISFIED})
-    result = accept([candidate], transport, escalation, references=(reference,))
+    result = accept(
+        [candidate],
+        transport,
+        escalation,
+        references=(reference,),
+        judge=ScriptedJudge({"k1": ("match", "consistent")}),
+    )
     verdict = result.ranked[0]
     (record,) = review_records(tmp_path)
     assert record["schema_version"] == "claude-generation-verification-disagreement-v1"
@@ -539,6 +713,8 @@ def test_automatic_references_block_the_escalation_and_the_candidate_stays_unver
     assert blocked.status is UNVERIFIED  # 248.4: unverified, never a pass.
     assert "claude_escalation_blocked_automatic_reference" in blocked.reason_codes
     assert not claude.calls and store.escalation_counts(JOB_ID)["successful_24h"] == 0
+    # No call can follow, so the job is not window-routed and its local failure counts.
+    assert routed_jobs(store) == [] and outcomes(store) == [(JOB_ID, "verification", 1)]
 
 
 def test_the_claude_verifier_itself_refuses_an_automatic_reference() -> None:
