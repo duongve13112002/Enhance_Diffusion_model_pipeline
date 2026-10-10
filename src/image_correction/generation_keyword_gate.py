@@ -31,7 +31,8 @@ roster subject):
    ``number_waiver`` there) and names its exact offsets in a ``NumberWaiver``. The
    deterministic veto ``number_in_name_position`` agrees that it sits in name form ("Henry
    VIII", "anh Ba") or in the closed Vietnamese kinship form ("ba tôi", "ba của em"), not
-   in a counting or index position. Rules 1 and 2 are never lifted.
+   in a counting or index position. Rules 1 and 2 are never lifted. A Roman numeral spelled
+   with a mark ("VIIÌ") is a numeral token that no sense can waive (``_marked_roman``).
 
 The cue lists are safety-bound literals, not deployment choices. Provenance: the English,
 Vietnamese and Chinese cues are a superset of the reviewed-ledger lexicon
@@ -334,6 +335,13 @@ _NAME_CLOSERS = frozenset(
 )
 # Safety-bound: the shortest name word a waived number word may follow ("x two" is not).
 _MIN_NAME_WORD = 2
+# Safety-bound (R-239 kinship form): the closed set of Vietnamese cardinals that are also a
+# kinship noun. Only "ba" (father) has a non-count reading in "ba tôi"; every other cardinal
+# before a pronoun ("năm con", "hai em", "mười họ") is a count and is never waivable there.
+_KINSHIP_NOUNS: Final = _nfc(("ba",))
+# Safety-bound: the kinship form closes on the name closers minus ":", since a colon after
+# "ba con" introduces the enumeration of the counted things ("ba con: mèo, chó").
+_KINSHIP_CLOSERS: Final = _NAME_CLOSERS - frozenset(":")
 # Safety-bound (R-239 kinship form, PM triage of attempt 1): the closed Vietnamese personal
 # and possessive pronouns that may follow a cardinal used as a kinship noun ("ba tôi" = my
 # father), NFC and case-folded, matched exactly (no unaccented folding). "nó" is listed but
@@ -357,6 +365,38 @@ _KINSHIP_FOLLOWERS: Final = tuple(
     )
 )
 _KINSHIP_POSSESSIVE: Final = unicodedata.normalize("NFC", "của")
+# Safety-bound (R-239 veto only): nouns that number a choice, draft, step or part of a
+# series ("Index Two", "Take Two", "Step Three"), as skeleton forms (singular; plural and
+# "-ies" forms are matched by ``_index_head``). They are not image nouns of
+# ``auto_reference_safety`` and refuse nothing by themselves; the veto reads them within
+# two words of a waived number word. An open list: unlisted index nouns are residual R-10.
+_INDEX_HEADS: Final = _words(
+    "index variation choice alternative draft take attempt edit output result generation",
+    "mockup sketch step part scene item entry tab card still plate template layout pick case",
+    "number numero nummer nomor sample example option version variant render shot panel",
+    "row column line slot section chapter round stage level phase type set batch group",
+    "concept design idea proposal revision iteration trial test pose scenario",
+    "ejemplo opcion variante muestra paso beispiel schritt exemple etape esempio passo",
+    "opzione voorbeeld stap contoh langkah pilihan nomer",
+    "so mau buoc canh luot muc loai",
+)
+# Safety-bound: the same, as accented Vietnamese words (exact) whose unaccented skeleton
+# is a common name or word ("lần" and "Lan", "kiểu" and "Kiều").
+_VIETNAMESE_INDEX_HEADS: Final = _nfc(("số", "mẫu", "kiểu", "lần", "bước", "phần", "cảnh", "lượt"))
+# Safety-bound: two-word Vietnamese index nouns, as adjacent skeleton pairs.
+_INDEX_HEAD_PAIRS: Final = frozenset(
+    {
+        ("vi", "du"),
+        ("phuong", "an"),
+        ("lua", "chon"),
+        ("ket", "qua"),
+        ("phien", "ban"),
+    }
+)
+# Safety-bound: Vietnamese words whose skeleton reads as a Roman numeral ("vì", "xì", "lì");
+# any other marked Roman skeleton ("viiì", "iì") is a numeral spelling and is refused, and
+# these three in capitals ("XÌ") are refused too (over-blocks all-capitals Vietnamese).
+_VIETNAMESE_ROMAN_WORDS: Final = frozenset({"vi", "xi", "li"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -669,14 +709,41 @@ def _script_refusal(text: str, scripts: frozenset[str]) -> str | None:
     return None
 
 
+def _marked(folded: str) -> bool:
+    return (
+        any(unicodedata.combining(character) for character in unicodedata.normalize("NFD", folded))
+        or "đ" in folded
+    )
+
+
 def _is_roman(skeleton: str, folded: str) -> bool:
     """A Roman numeral spelled without diacritics (dotless-i look-alikes still count)."""
 
-    marked = (
-        any(unicodedata.combining(character) for character in unicodedata.normalize("NFD", folded))
-        or "\N{LATIN SMALL LETTER D WITH STROKE}" in folded
+    return len(skeleton) >= 2 and not _marked(folded) and _ROMAN.fullmatch(skeleton) is not None
+
+
+def _marked_roman(skeleton: str, folded: str) -> bool:
+    """A Roman numeral spelled with a mark ("viiì"): refused, never waivable.
+
+    The marked Vietnamese words "vì", "xì" and "lì" read as Roman skeletons and stay plain
+    words; any other marked Roman skeleton is a numeral spelling.
+    """
+
+    return (
+        len(skeleton) >= 2
+        and _marked(folded)
+        and _ROMAN.fullmatch(skeleton) is not None
+        and skeleton not in _VIETNAMESE_ROMAN_WORDS
     )
-    return len(skeleton) >= 2 and not marked and _ROMAN.fullmatch(skeleton) is not None
+
+
+def _shouted_roman_word(text: str, token: _Token) -> bool:
+    """ "VÌ", "XÌ", "LÌ" in capitals: a Roman numeral spelling, not the Vietnamese word."""
+
+    if token.kind != "word" or token.skeleton not in _VIETNAMESE_ROMAN_WORDS:
+        return False
+    letters = [character for character in text[token.start : token.end] if character.isalpha()]
+    return _marked(token.folded) and len(letters) >= 2 and all(item.isupper() for item in letters)
 
 
 def _number_like(skeleton: str) -> bool:
@@ -717,7 +784,12 @@ def _word_reference(token: _Token) -> str | None:
         return IMAGE_REFERENCE
     if skeleton in _DEIXIS_WORDS or folded in _VIETNAMESE_DEIXIS:
         return DEIXIS
-    if skeleton in _NUMBER_WORDS or folded in _VIETNAMESE_NUMBERS or _is_roman(skeleton, folded):
+    if (
+        skeleton in _NUMBER_WORDS
+        or folded in _VIETNAMESE_NUMBERS
+        or _is_roman(skeleton, folded)
+        or _marked_roman(skeleton, folded)
+    ):
         return NUMERAL
     return None
 
@@ -775,6 +847,8 @@ def _reference_refusal(text: str, waived: Callable[[_Token], bool] | None = None
     for tokens in _views(text):
         for token in tokens:
             found = _cjk_reference(token.folded) if token.kind == "cjk" else _word_reference(token)
+            if found is None and _shouted_roman_word(text, token):
+                found = NUMERAL
             if found is None:
                 continue
             if waived is not None and _waivable_number(token) and waived(token):
@@ -889,15 +963,35 @@ def _plain_word(token: _Token) -> bool:
         and token.skeleton not in _WEAK_NOUNS
         and token.folded not in _VIETNAMESE_WEAK
         and token.skeleton not in _GLUED_INDEX_MARKERS
+        and not _index_head(token)
     )
 
 
-def _closes_clause(raw: str, position: int, high: int) -> bool:
-    """Only spaces, then the end of the segment or one of ``_NAME_CLOSERS``."""
+def _index_head(token: _Token) -> bool:
+    """A noun that numbers a choice, draft, step or part ("Index", "Take", "số", "bước")."""
+
+    skeleton = token.skeleton
+    forms = {skeleton, skeleton.removesuffix("s"), skeleton.removesuffix("es")}
+    if skeleton.endswith("ies"):
+        forms.add(skeleton[:-3] + "y")
+    return bool(forms & _INDEX_HEADS) or token.folded in _VIETNAMESE_INDEX_HEADS
+
+
+def _has_index_head(words: Sequence[_Token]) -> bool:
+    return any(_index_head(word) for word in words) or any(
+        (left.skeleton, right.skeleton) in _INDEX_HEAD_PAIRS
+        for left, right in itertools.pairwise(words)
+    )
+
+
+def _closes_clause(
+    raw: str, position: int, high: int, closers: frozenset[str] = _NAME_CLOSERS
+) -> bool:
+    """Only spaces, then the end of the segment or one of ``closers``."""
 
     while position < high and raw[position] == " ":
         position += 1
-    return position >= high or raw[position] in _NAME_CLOSERS
+    return position >= high or raw[position] in closers
 
 
 def _spaces_only(raw: str, left: int, right: int) -> bool:
@@ -946,7 +1040,7 @@ def _kinship_form(
 
     first, last = entity
     token = words[index]
-    if token.folded not in _VIETNAMESE_CARDINALS:
+    if token.folded not in _KINSHIP_NOUNS:
         return False
     if index > 0 and words[index - 1].start + low >= first and not _plain_word(words[index - 1]):
         return False
@@ -964,7 +1058,7 @@ def _kinship_form(
         ):
             return False
         tail = chain[-1].end + low
-        return tail <= last and _closes_clause(raw, tail, high)
+        return tail <= last and _closes_clause(raw, tail, high, _KINSHIP_CLOSERS)
     return False
 
 
@@ -982,7 +1076,8 @@ def number_in_name_position(
     need rules 1 and 2, then exactly one of the name form (N) or the kinship form (K):
 
     1. Whole words: the token and the ENTITY span start and end on word boundaries.
-    2. No index word (image noun, weak noun, index marker) within two words either side.
+    2. No index word (image noun, weak noun, index marker, or an index head such as
+       "Index", "Take", "Step", "ví dụ", "số") within two words either side.
 
     Name form ("Henry VIII", "anh Ba"):
 
@@ -998,11 +1093,14 @@ def number_in_name_position(
 
     Kinship form ("ba tôi", "ba của em", "ba con" at a clause end; the user's father case):
 
-    K1. The token is a Vietnamese cardinal ("ba" = father); English and other words never.
+    K1. The token is the kinship noun "ba" (father, ``_KINSHIP_NOUNS``); every other
+        cardinal before a pronoun ("năm con", "hai em") is a count, and no other language
+        has a kinship form.
     K2. After it: spaces only, an optional "của", then one closed Vietnamese personal or
         possessive pronoun of ``_KINSHIP_FOLLOWERS`` with its exact accents, all inside
-        the ENTITY span, then only a clause end as in N1. Any other word, before or after
-        the pronoun, vetoes ("ba con mèo", "ba tôi và mèo", "năm mới", "ba toi").
+        the ENTITY span, then only a clause end as in N1 without ":" (``_KINSHIP_CLOSERS``).
+        Any other word, before or after the pronoun, vetoes ("ba con mèo", "ba tôi và
+        mèo", "năm mới", "ba toi").
     K3. A word before the token inside the ENTITY span is a plain word (as in N2).
     """
 
@@ -1034,7 +1132,7 @@ def number_in_name_position(
             if (item.start + low, item.end + low) != (start, end):
                 continue
             nearby = view_words[max(0, position - _WINDOW) : position + 1 + _WINDOW]
-            if any(
+            if _has_index_head(nearby) or any(
                 neighbour.skeleton in _IMAGE_NOUNS
                 or neighbour.folded in _VIETNAMESE_IMAGE
                 or _glued_image_noun(neighbour.skeleton)

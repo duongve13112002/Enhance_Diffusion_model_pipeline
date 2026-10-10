@@ -25,7 +25,8 @@ anything else keeps the refusal, so disagreement and unknown senses refuse):
 
 a. Provenance: the ledger is COMPLETE, TRUSTED and bound to the prompt digest (checked
    above), and every requirement is user-typed (STRUCTURED) or the planner reply is
-   payload v3 (pre-mortem ATK-239-TRS-03).
+   payload v3 (pre-mortem ATK-239-TRS-03). STRUCTURED means caller-typed: a caller-supplied
+   prompt that reads as TAGS rests on the deterministic veto alone.
 b. The token is a cardinal number word or Roman numeral that the gate finds at the same
    offsets in the whole prompt segment (no slice-made token, no boundary bleed).
 c. It lies inside the keyword's own affirmative ENTITY span; every requirement overlapping
@@ -33,8 +34,12 @@ c. It lies inside the keyword's own affirmative ENTITY span; every requirement o
    only one. A COUNT or ATTRIBUTE overlapping it (a quantity binding) refuses.
 d. No COUNT requirement depends on the ENTITY.
 e. The gate's deterministic veto ``number_in_name_position`` agrees: name form ("Henry
-   VIII") or the closed Vietnamese kinship form ("ba tôi": a cardinal, an optional "của"
-   and one exactly accented pronoun ending the clause), never a counting or index position.
+   VIII") or the closed Vietnamese kinship form ("ba tôi": the kinship noun "ba", an
+   optional "của" and one exactly accented pronoun ending the clause), never a counting or
+   index position.
+f. A skeleton is lifted in the normalized query and the roster subject only when EVERY
+   occurrence of it was proven above, in the separate spans and in the merged spans the
+   query is built from; one unproven occurrence keeps the refusal for that skeleton.
 
 The correction path keeps ``auto_reference_keywords`` and its closed vocabulary unchanged;
 this module reuses that module's span merging and COUNT rule without editing it.
@@ -240,6 +245,21 @@ def number_waiver(
             else:
                 refused.add(skeleton)
         waived.append(frozenset(kept))
+    # The normalized query joins the MERGED spans (``auto_reference_keywords._query``), whose
+    # text can hold a token that no single span holds ("size X" + "I tall" make "XI"). Every
+    # number token of a merged span is proven by its absolute offsets, like the spans above.
+    merged: list[list[int]] = []
+    for low, high in sorted(spans):
+        if merged and low <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], high)
+        else:
+            merged.append([low, high])
+    for low, high in merged:
+        for start, end, skeleton in number_tokens(raw[low:high]):
+            if proven(low + start, low + end, skeleton):
+                words.add(skeleton)
+            else:
+                refused.add(skeleton)
     # A skeleton with any unproven occurrence is never lifted by word, so the normalized
     # query and the roster subject stay refused for it.
     words -= refused

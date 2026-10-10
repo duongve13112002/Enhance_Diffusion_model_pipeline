@@ -625,6 +625,254 @@ def test_the_gate_alone_still_refuses_every_number_word() -> None:
         assert not generation_subject_is_safe(text)
 
 
+# Attempt 2, F1: only "ba" (father) has a kinship reading; every other cardinal before a
+# pronoun is a count, and a colon after the pronoun introduces the counted things.
+
+_VIETNAMESE_COUNTS = [
+    "năm con",
+    "mười con",
+    "trăm con",
+    "nghìn con",
+    "ngàn con",
+    "mươi con",
+    "hai em",
+    "sáu chị",
+    "bốn anh",
+    "tám cháu",
+    "bảy con",
+    "chín cháu",
+    "hai chúng tôi",
+    "mười họ",
+    "hai của em",
+]
+
+
+@pytest.mark.parametrize("text", _VIETNAMESE_COUNTS)
+def test_a2_f1_a_cardinal_other_than_ba_before_a_pronoun_is_a_count(text: str) -> None:
+    keyword_set = _keyword_set(f"entity:{text}")
+    assert [item.status for item in keyword_set.keywords] == ["query_unsupported"], text
+    assert keyword_set.keywords[0].waived_numbers == frozenset()
+    # The planner double also misses the COUNT, as in ATK-239-TRS-01: the veto alone refuses.
+    original, ledger = _prose(
+        f"Vẽ mèo mẹ và {text}.",
+        [("event", f"Vẽ mèo mẹ và {text}", None), ("entity", "mèo mẹ", []), ("entity", text, [])],
+    )
+    assert _requested(_set(original, ledger)) == ["mèo mẹ"]
+
+
+def test_a2_f1_a_colon_after_the_kinship_pronoun_is_an_enumeration() -> None:
+    items: list[Item] = [
+        ("event", "Vẽ ba con", None),
+        ("entity", "ba con", []),
+        ("entity", "mèo", []),
+        ("entity", "chó", []),
+    ]
+    original, ledger = _prose("Vẽ ba con: mèo, chó.", items)
+    assert _requested(_set(original, ledger)) == ["mèo", "chó"]
+    # The same phrase ending the clause by a comma, a full stop or "!" stays the kinship form.
+    for closer in (".", ",", "!"):
+        original, ledger = _prose(
+            f"Vẽ ba tôi{closer}", [("event", "Vẽ ba tôi", None), ("entity", "ba tôi", [])]
+        )
+        assert _requested(_set(original, ledger)) == ["ba tôi"], closer
+
+
+# Attempt 2, F2: a noun that numbers a choice, draft, step or part is an index position.
+
+_INDEX_HEAD_PHRASES = [
+    "Index Two",
+    "Variation Two",
+    "Variations Two",
+    "Choice Two",
+    "Alternative Two",
+    "Draft Two",
+    "Take Two",
+    "Attempt Two",
+    "Edit Two",
+    "Output Two",
+    "Result Two",
+    "Generation Two",
+    "Mockup Two",
+    "Sketch Two",
+    "Step Two",
+    "Part Two",
+    "Scene Two",
+    "Item Two",
+    "Entries Two",
+    "Tab Two",
+    "Card Two",
+    "Still Two",
+    "Plate Two",
+    "Template Two",
+    "Layout Two",
+    "Pick Two",
+    "Case Two",
+    "Option Two",
+    "Version Two",
+    "Sample Two",
+    "Example Two",
+    "Panel II",
+    "Shot Two",
+    "Ejemplo Dos",
+    "Opcion Tres",
+    "Beispiel Zwei",
+    "Schritt Drei",
+    "Exemple Deux",
+    "ví dụ Hai",
+    "số Ba",
+    "mẫu Hai",
+    "mẫu số Hai",
+    "phương án Hai",
+    "lựa chọn Ba",
+    "kiểu Hai",
+    "lần Hai",
+    "bước Ba",
+    "phần Hai",
+    "cảnh Ba",
+    "kết quả Ba",
+    "phiên bản Ba",
+    "bản Hai",
+    "khung Hai",
+    "Henry VIII step",
+]
+
+
+@pytest.mark.parametrize("phrase", _INDEX_HEAD_PHRASES)
+def test_a2_f2_an_index_head_noun_keeps_the_number_refused(phrase: str) -> None:
+    keyword_set = _keyword_set(f"entity:{phrase}")
+    # Refused as unsupported, or excluded earlier by a denial cue ("bản" skeleton is "ban").
+    assert all(item.status != "request" for item in keyword_set.keywords), phrase
+    assert all(item.waived_numbers == frozenset() for item in keyword_set.keywords)
+
+
+@pytest.mark.parametrize(
+    ("text", "phrase"),
+    [
+        ("Use Example Two.", "Example Two"),
+        ("Dùng ví dụ Hai.", "ví dụ Hai"),
+        ("Dùng số Ba.", "số Ba"),
+        ("Dùng phương án Hai.", "phương án Hai"),
+    ],
+)
+def test_a2_f2_a_translated_index_form_refuses_like_the_english_one(text: str, phrase: str) -> None:
+    original, ledger = _prose(text, [("event", text.rstrip("."), None), ("entity", phrase, [])])
+    assert _requested(_set(original, ledger)) == [], text
+
+
+@pytest.mark.parametrize(
+    "tags", ["entity:Toy Story Two", "entity:Henry VIII", "entity:Rocky Two", "entity:anh Hai"]
+)
+def test_a2_f2_a_name_without_an_index_head_stays_admitted(tags: str) -> None:
+    assert [item.status for item in _keyword_set(tags).keywords] == ["request"], tags
+
+
+# Attempt 2, F3: the normalized query joins MERGED spans, so a token can exist only there.
+
+
+def test_a2_f3_a_number_made_only_by_merged_spans_is_never_lifted() -> None:
+    items: list[Item] = [
+        ("entity", "Louis XI", []),
+        ("attribute", "size X", [0]),
+        ("attribute", "I tall", [0]),
+    ]
+    original, ledger = _prose("Louis XI, size XI tall.", items)
+    keyword_set = _set(original, ledger)
+    assert _statuses(keyword_set) == [("louis xi size xi tall", "query_unsupported")]
+    assert keyword_set.keywords[0].waived_numbers == frozenset()
+    # The merged-span proof is in number_waiver itself, not only in the gate.
+    entity = next(item for item in ledger.requirements if item.kind is RequirementKind.ENTITY)
+    attributes = [item for item in ledger.requirements if item.kind is RequirementKind.ATTRIBUTE]
+    spans = tuple(
+        (item.source.start, item.source.end)
+        for item in (entity, *attributes)
+        if item.source.start is not None and item.source.end is not None
+    )
+    segments = tuple(
+        (item.start, item.end)
+        for item in planner_segments(
+            original, max_atomic_excerpt_units=PLANNER.max_atomic_excerpt_units
+        )
+    )
+    arguments: dict[str, Any] = {"original": original, "segments": segments}
+    assert number_waiver(ledger, entity, spans=spans, negative=frozenset(), **arguments) is None
+    # Control: the entity span alone proves "xi" (nothing else holds a number token).
+    only = number_waiver(ledger, entity, spans=spans[:1], negative=frozenset(), **arguments)
+    assert only == NumberWaiver(spans=(frozenset({(6, 8)}),), words=frozenset({"xi"}))
+
+
+# Attempt 2, F4: the three invariant lines the first review mutated without a test failing.
+
+
+def test_a2_f4_the_name_head_must_lie_inside_the_entity_span() -> None:
+    raw = "Henry VIII."
+    assert number_in_name_position(raw, 6, 10, entity=(0, 10), segment=(0, 11))
+    assert not number_in_name_position(raw, 6, 10, entity=(6, 10), segment=(0, 11))
+    assert not number_in_name_position("Anh Ba.", 4, 6, entity=(4, 6), segment=(0, 7))
+    for text, outer, inner in (("Henry VIII.", "Henry VIII", "VIII"), ("Anh Ba.", "Anh Ba", "Ba")):
+        original, ledger = _prose(text, [("relation", outer, None), ("entity", inner, [])])
+        keyword_set = _set(original, ledger)
+        assert _requested(keyword_set) == [], text
+        assert keyword_set.keywords[0].waived_numbers == frozenset()
+
+
+def test_a2_f4_the_word_before_a_kinship_noun_must_be_plain() -> None:
+    assert number_in_name_position("ma ba tôi.", 3, 5, entity=(0, 9), segment=(0, 10))
+    # A one-letter word, a number or an index noun before "ba" keeps the kinship form out.
+    for raw in ("x ba tôi.", "hai ba tôi.", "bước ba tôi."):
+        start = raw.index("ba")
+        assert not number_in_name_position(
+            raw, start, start + 2, entity=(0, len(raw) - 1), segment=(0, len(raw))
+        ), raw
+    # The previous word outside the ENTITY span is not read (K3 reads inside the entity).
+    assert number_in_name_position("x ba tôi.", 2, 4, entity=(2, 8), segment=(0, 9))
+
+
+@pytest.mark.parametrize("kind", ["identity", "global", "negative", "count", "attribute"])
+def test_a2_f4_only_entity_relation_and_event_may_overlap_a_waived_number(kind: str) -> None:
+    depends = None if kind in {"identity", "global"} else [0]
+    original, ledger = _prose(
+        "Henry VIII.", [("entity", "Henry VIII", []), (kind, "VIII", depends)]
+    )
+    assert _requested(_set(original, ledger)) == [], kind
+
+
+@pytest.mark.parametrize("kind", ["relation", "event"])
+def test_a2_f4_a_relation_or_event_over_the_name_keeps_the_waiver(kind: str) -> None:
+    original, ledger = _prose(
+        "Henry VIII.", [("entity", "Henry VIII", []), (kind, "Henry VIII", None)]
+    )
+    assert _requested(_set(original, ledger)) == ["henry viii"], kind
+
+
+# Attempt 2, sibling: a numeral spelled with a combining mark must not be admitted.
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        "entity:Henry VIIÌ",
+        "entity:Louis XÌ",
+        "entity:Henry IÌ",
+        "entity:Henry VIII\N{COMBINING GRAVE ACCENT}",
+        "entity:Henry V\N{COMBINING DIAERESIS}III",
+        "entity:Louis XI\N{COMBINING ACUTE ACCENT}V",
+    ],
+)
+def test_a2_sibling_a_marked_roman_numeral_is_never_admitted(tags: str) -> None:
+    keyword_set = _keyword_set(tags)
+    assert all(item.status != "request" for item in keyword_set.keywords), tags
+    assert all(item.waived_numbers == frozenset() for item in keyword_set.keywords)
+    for subject in ("Henry VIIÌ", "Louis XÌ"):
+        assert not generation_subject_is_safe(subject)
+        assert not generation_subject_is_safe(subject, waived_numbers=frozenset({"viii", "xi"}))
+    assert keyword_refusal(("Henry VIIÌ",), "henry viiì", GATE) == NUMERAL
+
+
+@pytest.mark.parametrize("tags", ["entity:ví da", "entity:vì sao", "entity:Louis Xì"])
+def test_a2_sibling_a_marked_vietnamese_word_is_not_a_numeral(tags: str) -> None:
+    assert [item.status for item in _keyword_set(tags).keywords] == ["request"], tags
+
+
 # The tracked attack table: every pre-mortem attack names a test that exists.
 
 ATTACK_TABLE = {
@@ -661,12 +909,17 @@ _NAMES = ("Henry", "Formula", "anh", "Louis", "chị", "Rue")
 _NOUNS = ("con", "pho", "tượng", "dogs", "of", "pairs", "hat")
 _NUMBERS = ("VIII", "viii", "One", "one", "Ba", "ba", "Hai", "năm", "Năm", "XL", "Two", "three")
 _INDEX = ("page", "Page", "frame", "photo", "ảnh", "second", "thứ", "Top", "sau")
+_HEADS = ("Take", "step", "Index", "số", "Bước", "draft")
 _FOLLOWERS = ("tôi", "của", "em", "con", "toi", "mới", "chúng")
-_WORDS = (*_NAMES, *_NOUNS, *_NUMBERS, *_INDEX, *_FOLLOWERS)
+_WORDS = (*_NAMES, *_NOUNS, *_NUMBERS, *_INDEX, *_HEADS, *_FOLLOWERS)
+_CLOSERS = (".", ".", ".", ",", ":", ";", "!")
 # The kinship followers of the pool (exact accents) and the Vietnamese cardinals.
 _ORACLE_FOLLOWERS = {("tôi",), ("em",), ("con",), ("chúng", "tôi"), ("anh",), ("chị",)}
-_VIETNAMESE_KEYS = {"ba", "hai", "năm"}
-_KINSHIP_SKELETONS = {"ba", "hai", "nam"}
+# Ground truth, not the rule restated: of the Vietnamese cardinals only "ba" is also a
+# kinship noun ("my father"); "hai", "năm" and every other one before a pronoun is a count.
+_VIETNAMESE_KEYS = {"ba"}
+_KINSHIP_SKELETONS = {"ba"}
+_INDEX_HEAD_KEYS = {"take", "step", "index", "số", "bước", "draft"}
 _NUMBER_KEYS = {word.casefold() for word in _NUMBERS}
 # Always refused; the weak nouns "page" and "frame" refuse only near deixis or a number.
 _INDEX_KEYS = {"photo", "ảnh", "second", "thứ", "top", "sau"}
@@ -705,9 +958,13 @@ def _ledgers(draw: st.DrawFn) -> tuple[str, list[Item]]:
         low = draw(st.integers(0, len(words) - 1))
         high = draw(st.integers(low + 1, len(words)))
         items.append(
-            (draw(st.sampled_from(("count", "attribute"))), " ".join(words[low:high]), None)
+            (
+                draw(st.sampled_from(("count", "attribute", "identity", "global"))),
+                " ".join(words[low:high]),
+                None,
+            )
         )
-    return " ".join(words) + ".", items
+    return " ".join(words) + draw(st.sampled_from(_CLOSERS)), items
 
 
 def _trusted(text: str, items: Sequence[Item]) -> tuple[PromptEnvelope, RequirementLedger]:
@@ -741,7 +998,8 @@ def test_no_count_index_or_image_token_is_ever_admitted_property(
         ]
         words: list[tuple[int, int, str]] = []
         cursor = 0
-        for word in raw.rstrip(".").split(" "):
+        closer = raw[-1]
+        for word in raw.rstrip(".,:;!").split(" "):
             words.append((cursor, cursor + len(word), word))
             cursor += len(word) + 1
         for position, (start, end, word) in enumerate(words):
@@ -764,7 +1022,8 @@ def test_no_count_index_or_image_token_is_ever_admitted_property(
                 and start < item.source.end
             ]
             assert all(
-                item.kind not in {RequirementKind.COUNT, RequirementKind.ATTRIBUTE}
+                item.kind
+                in {RequirementKind.ENTITY, RequirementKind.RELATION, RequirementKind.EVENT}
                 for item in overlapping
             ), (text, candidate.query)
             assert entity.source.start <= start and end <= entity.source.end
@@ -777,11 +1036,13 @@ def test_no_count_index_or_image_token_is_ever_admitted_property(
                 assert key in _VIETNAMESE_KEYS, (text, candidate.query)
                 assert tuple(rest) in _ORACLE_FOLLOWERS, (text, candidate.query)
                 assert words[-1][1] <= entity.source.end, (text, candidate.query)
+                assert closer != ":", (text, candidate.query)
             else:
                 assert position > 0 and words[position - 1][0] >= entity.source.start
                 assert word[0].isupper()
             nearby = words[max(0, position - 2) : position + 3]
             assert not any(item[2].casefold() in _WEAK_OR_IMAGE for item in nearby)
+            assert not any(item[2].casefold() in _INDEX_HEAD_KEYS for item in nearby)
             assert not any(
                 item.kind is RequirementKind.COUNT and entity.id in item.depends_on
                 for item in ledger.requirements
