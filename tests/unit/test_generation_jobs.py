@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from image_correction.generation_jobs import (
+    MAX_RECORD_BYTES,
     TERMINAL_STATES,
     GenerationArtifactError,
     GenerationJobConflictError,
@@ -270,16 +271,20 @@ def test_recovery_turns_every_open_job_into_a_terminal_non_pass(tmp_path: Path) 
     result = {
         item[0]: item[1:] for item in store.recover_interrupted(now=NOW, config_sha256=DIGEST)
     }
+    # Decision 245 (fail): a job interrupted while a stage ran ends failed; a job that only
+    # waits for a manual selection runs nothing, so it is left open for the service.
     assert result == {
         plain.job_id: (State.FAILED, "interrupted"),
-        waiting.job_id: (State.NEEDS_REVIEW, "interrupted"),
         changed.job_id: (State.FAILED, "config_changed"),
     }
-    assert store.count_open() == 0 and store.get_job(done.job_id).state is State.CANCELLED
+    assert store.count_open() == 1 and store.get_job(done.job_id).state is State.CANCELLED
+    assert store.get_job(waiting.job_id).state is State.AWAITING_SELECTION
+    assert [item.job_id for item in store.waiting_selection_jobs()] == [waiting.job_id]
     assert State.COMPLETED not in {state for state, _ in result.values()}
-    assert store.get_job(plain.job_id).record == {"recovered": True}
-    # Idempotent: a second restart finds nothing open.
+    assert store.get_job(plain.job_id).record == {"recovered": True, "failure": "interrupted"}
+    # Idempotent: a second restart finds nothing left to recover (the wait stays open).
     assert store.recover_interrupted(now=LATER, config_sha256=DIGEST) == ()
+    assert store.get_job(waiting.job_id).state is State.AWAITING_SELECTION
 
 
 def test_recovery_after_the_deadline_is_timed_out(tmp_path: Path) -> None:
@@ -295,7 +300,9 @@ def test_recovery_before_the_deadline_is_interrupted_and_pages_are_bounded(tmp_p
     recovered = store.recover_interrupted(now=NOW, config_sha256=DIGEST)
     assert sorted(item[0] for item in recovered) == sorted(ids)
     assert {(item[1], item[2]) for item in recovered} == {(State.FAILED, "interrupted")}
-    assert all(store.get_job(item).record == {"recovered": True} for item in ids)
+    assert all(
+        store.get_job(item).record == {"recovered": True, "failure": "interrupted"} for item in ids
+    )
 
 
 # --- artifacts ------------------------------------------------------------------------------------
@@ -389,7 +396,7 @@ def test_a_purge_time_set_at_write_is_honoured(tmp_path: Path) -> None:
 
 
 def test_store_paths_outside_the_project_root_are_refused(tmp_path: Path) -> None:
-    limits = GenerationStoreLimits(5_000, 60, 60, 10)
+    limits = GenerationStoreLimits(5_000, 60, 60, 10, "fail")
     root = tmp_path / "root"
     root.mkdir()
     outside = tmp_path / "outside"
@@ -410,12 +417,15 @@ def test_store_paths_outside_the_project_root_are_refused(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     "values",
     [
-        (0, 60, 60, 10),
-        (5_000, 0, 60, 10),
-        (5_000, 60, -1, 10),
-        (5_000, 60, 60, 0),
-        (True, 60, 60, 10),
-        (5_000, 60.5, 60, 10),
+        (0, 60, 60, 10, "fail"),
+        (5_000, 0, 60, 10, "fail"),
+        (5_000, 60, -1, 10, "fail"),
+        (5_000, 60, 0, 10, "fail"),
+        (5_000, 60, 60, 0, "fail"),
+        (True, 60, 60, 10, "fail"),
+        (5_000, 60.5, 60, 10, "fail"),
+        (5_000, 60, 60, 10, "pause"),
+        (5_000, 60, 60, 10, None),
     ],
 )
 def test_invalid_store_limits_are_refused(values: tuple[Any, ...]) -> None:
@@ -484,3 +494,76 @@ def test_make_service_uses_a_store_inside_the_given_root(tmp_path: Path) -> None
     service, _, store = make_service(tmp_path)
     assert tmp_path.resolve() in store.database_path.resolve().parents
     del service
+
+
+# --- interruption policy, record bound, retention floor (attempt 2) -----------------------------
+
+
+def test_the_resume_policy_is_refused_until_gen_resume(tmp_path: Path) -> None:
+    with pytest.raises(GenerationJobStoreError) as refused:
+        build_store(tmp_path, interruption_policy="resume")
+    assert refused.value.code == "resume_unsupported_until_gen_resume"
+
+
+def test_recovery_of_a_record_at_its_bound_still_ends_the_job(tmp_path: Path) -> None:
+    store = build_store(tmp_path)
+    job, _ = create(store)
+    filler = "x" * (MAX_RECORD_BYTES - 30)
+    nearly_full = store.transition(
+        job.job_id,
+        expected_version=job.version,
+        to_state=State.PLANNING,
+        record_update={"f": filler},
+    )
+    assert nearly_full.state is State.PLANNING
+    # "recovered" and "failure" no longer fit next to the filler: the record is replaced.
+    recovered = store.recover_interrupted(now=NOW, config_sha256=DIGEST)
+    assert recovered == ((job.job_id, State.FAILED, "interrupted"),)
+    final = store.get_job(job.job_id)
+    assert final.state is State.FAILED and final.record == {
+        "recovered": True,
+        "failure": "interrupted",
+    }
+    assert store.count_open() == 0
+
+
+def test_a_terminal_write_can_replace_an_oversized_record(tmp_path: Path) -> None:
+    store = build_store(tmp_path)
+    job, _ = create(store)
+    big = {"blob": "y" * (MAX_RECORD_BYTES + 1)}
+    with pytest.raises(GenerationJobStoreError) as refused:
+        store.finalize(
+            job.job_id,
+            expected_version=None,
+            terminal_state=State.FAILED,
+            reason_code="x_failed",
+            record_update=big,
+            now=NOW,
+        )
+    assert refused.value.code == "record_too_large"
+    assert store.get_job(job.job_id).state is State.ACCEPTED
+    done, applied = store.finalize(
+        job.job_id,
+        expected_version=None,
+        terminal_state=State.FAILED,
+        reason_code="x_failed",
+        record_update={"failure": "x_failed"},
+        now=NOW,
+        replace_record=True,
+    )
+    assert applied and done.record == {"failure": "x_failed"}
+
+
+def test_the_store_clock_stamps_updates(tmp_path: Path) -> None:
+    root = tmp_path
+    store = GenerationJobStore(
+        root,
+        root / "jobs.sqlite3",
+        root / "artifacts",
+        GenerationStoreLimits(5_000, 60, 60, 10, "fail"),
+        TEST_SQLITE_POLICY,
+        clock=lambda: LATER,
+    )
+    job, _ = create(store)
+    moved = store.transition(job.job_id, expected_version=job.version, to_state=State.PLANNING)
+    assert moved.updated_at == LATER

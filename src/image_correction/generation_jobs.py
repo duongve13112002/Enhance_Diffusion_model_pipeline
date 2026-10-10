@@ -27,7 +27,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -100,6 +100,9 @@ TERMINAL_STATES: Final[frozenset[GenerationJobState]] = frozenset(
     }
 )
 _ORDER: Final = {state: index for index, state in enumerate(NON_TERMINAL_ORDER)}
+# Protocol-bound: the interruption policies of decision 245; only ``fail`` is implemented.
+INTERRUPTION_POLICIES: Final = frozenset({"fail", "resume"})
+IMPLEMENTED_INTERRUPTION_POLICIES: Final = frozenset({"fail"})
 ARTIFACT_KINDS: Final = frozenset(
     {"candidate", "reference", "bundle", "service_bundle", "verdicts"}
 )
@@ -134,6 +137,7 @@ class GenerationStoreLimits:
     idempotency_ttl_seconds: int
     retention_seconds: int
     max_recovery_jobs: int
+    interruption_policy: str
 
     def __post_init__(self) -> None:
         if (
@@ -142,11 +146,14 @@ class GenerationStoreLimits:
             or type(self.idempotency_ttl_seconds) is not int
             or self.idempotency_ttl_seconds < 1
             or type(self.retention_seconds) is not int
-            or self.retention_seconds < 0
+            or self.retention_seconds < 1
             or type(self.max_recovery_jobs) is not int
             or self.max_recovery_jobs <= 0
+            or self.interruption_policy not in INTERRUPTION_POLICIES
         ):
             raise ValueError("generation store limits are invalid")
+        if self.interruption_policy not in IMPLEMENTED_INTERRUPTION_POLICIES:
+            raise GenerationJobStoreError("resume_unsupported_until_gen_resume")
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,10 +321,12 @@ class GenerationJobStore:
         artifact_root: str | Path,
         limits: GenerationStoreLimits,
         sqlite_policy: SqlitePolicy,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         if not isinstance(limits, GenerationStoreLimits):
             raise TypeError("limits must be GenerationStoreLimits")
         self._limits = limits
+        self._clock = clock
         self._project_root = resolve_project_root(project_root)
         self._sqlite = SqliteDriver(sqlite_policy)
         try:
@@ -551,6 +560,7 @@ class GenerationJobStore:
         reason_code: str | None,
         record_update: Mapping[str, Any] | None,
         now: datetime,
+        replace_record: bool = False,
     ) -> tuple[GenerationJob, bool]:
         """Move a job to a terminal state; ``(job, applied)``.
 
@@ -558,6 +568,9 @@ class GenerationJobStore:
         raises :class:`GenerationJobConflictError`). With ``None`` the job is finalized only
         if it is still open, and ``applied`` is False when another writer already won
         (cancel/completion races: exactly one terminal state is ever written).
+        ``replace_record`` stores ``record_update`` instead of merging it into the stored
+        record: the terminal write of a job whose record outgrew its bound (a refused
+        ``record_too_large`` can never keep a job open).
         """
 
         if terminal_state not in TERMINAL_STATES:
@@ -578,15 +591,15 @@ class GenerationJobStore:
             if expected_version is not None:
                 self._require_cas(job, expected_version, terminal_state)
             updated = self._update(
-                connection, job, terminal_state, reason_code, record_update, terminal_at=now
+                connection,
+                job,
+                terminal_state,
+                reason_code,
+                record_update,
+                terminal_at=now,
+                replace_record=replace_record,
             )
-            retention = timedelta(seconds=self._limits.retention_seconds)
-            connection.execute(
-                "UPDATE generation_artifacts SET purge_at = ? WHERE job_id = ? AND "
-                "purged_at IS NULL AND kind IN ('candidate', 'reference') AND "
-                "(purge_at IS NULL OR purge_at > ?)",
-                (_stamp(now + retention), job_id, _stamp(now + retention)),
-            )
+            self._schedule_purge(connection, job_id, now, only_open=True)
             return updated, True
 
     def request_cancel(self, job_id: str) -> GenerationJob:
@@ -606,51 +619,98 @@ class GenerationJobStore:
     def recover_interrupted(
         self, *, now: datetime, config_sha256: str
     ) -> tuple[tuple[str, GenerationJobState, str], ...]:
-        """Turn every job a previous process left open into a terminal non-pass (PM-2).
+        """Apply ``interruption_policy`` to every job a previous process left running.
 
-        No stage is re-run and nothing is resumed: a job past its deadline is ``timed_out``,
-        one written under another configuration is ``failed`` with ``config_changed``, a
-        manual-selection wait is ``needs_review`` (its verdicts are not trustworthy after a
-        restart), and the rest are ``failed`` with ``interrupted``. Bounded pages; the backlog
-        is never refused as a whole.
+        Policy ``fail`` (decision 245, the only implemented one): no stage is re-run and
+        nothing is resumed. A job past its deadline is ``timed_out``, one written under
+        another configuration is ``failed`` with ``config_changed`` and the rest are
+        ``failed`` with ``interrupted``. A job in ``awaiting_selection`` has no running
+        work, so it is left open: the service restores its wait (see
+        :meth:`waiting_selection_jobs`). Bounded pages; the backlog is never refused as a
+        whole, and one unwritable record never stops the others.
         """
 
         _digest(config_sha256, "config_sha256")
+        if self._limits.interruption_policy not in IMPLEMENTED_INTERRUPTION_POLICIES:
+            raise GenerationJobStoreError("resume_unsupported_until_gen_resume")
         terminal = ",".join(f"'{state.value}'" for state in sorted(TERMINAL_STATES))
+        waiting = f"'{GenerationJobState.AWAITING_SELECTION.value}'"
         recovered: list[tuple[str, GenerationJobState, str]] = []
+        skipped: set[str] = set()
         while True:
             with self._connection() as connection:
                 rows = connection.execute(
-                    f"SELECT job_id FROM generation_jobs WHERE state NOT IN ({terminal}) "
-                    "ORDER BY created_at LIMIT ?",
-                    (self._limits.max_recovery_jobs,),
+                    f"SELECT job_id FROM generation_jobs WHERE state NOT IN ({terminal}, "
+                    f"{waiting}) ORDER BY created_at LIMIT ?",
+                    (self._limits.max_recovery_jobs + len(skipped),),
                 ).fetchall()
-            if not rows:
+            pending = [str(row[0]) for row in rows if str(row[0]) not in skipped]
+            if not pending:
                 return tuple(recovered)
-            for row in rows:
-                job_id = str(row[0])
+            for job_id in pending[: self._limits.max_recovery_jobs]:
+                try:
+                    outcome = self._recover_one(job_id, now=now, config_sha256=config_sha256)
+                except GenerationJobStoreError:
+                    # Left open and reported by the next start; the rest still recover.
+                    skipped.add(job_id)
+                    continue
+                if outcome is not None:
+                    recovered.append(outcome)
+
+    def _recover_one(
+        self, job_id: str, *, now: datetime, config_sha256: str
+    ) -> tuple[str, GenerationJobState, str] | None:
+        for replace in (False, True):
+            try:
                 with self._write() as connection:
                     job = self._load(connection, job_id)
-                    if job.terminal:
-                        continue
-                    if job.state is GenerationJobState.AWAITING_SELECTION:
-                        state, reason = GenerationJobState.NEEDS_REVIEW, "interrupted"
-                    elif job.deadline_at <= now:
+                    if job.terminal or job.state is GenerationJobState.AWAITING_SELECTION:
+                        return None
+                    if job.deadline_at <= now:
                         state, reason = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
                         state, reason = GenerationJobState.FAILED, "config_changed"
                     else:
                         state, reason = GenerationJobState.FAILED, "interrupted"
                     self._update(
-                        connection, job, state, reason, {"recovered": True}, terminal_at=now
+                        connection,
+                        job,
+                        state,
+                        reason,
+                        {"recovered": True, "failure": reason},
+                        terminal_at=now,
+                        replace_record=replace,
                     )
-                    retention = timedelta(seconds=self._limits.retention_seconds)
-                    connection.execute(
-                        "UPDATE generation_artifacts SET purge_at = ? WHERE job_id = ? AND "
-                        "purged_at IS NULL AND kind IN ('candidate', 'reference')",
-                        (_stamp(now + retention), job_id),
-                    )
-                recovered.append((job_id, state, reason))
+                    self._schedule_purge(connection, job_id, now, only_open=False)
+                return job_id, state, reason
+            except GenerationJobStoreError as error:
+                if error.code != "record_too_large" or replace:
+                    raise
+        return None
+
+    def waiting_selection_jobs(self) -> tuple[GenerationJob, ...]:
+        """Jobs that only wait for a manual selection (no stage runs for them), oldest
+        first and bounded by ``max_recovery_jobs``."""
+
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT job_id FROM generation_jobs WHERE state = ? ORDER BY created_at LIMIT ?",
+                (GenerationJobState.AWAITING_SELECTION.value, self._limits.max_recovery_jobs),
+            ).fetchall()
+            return tuple(self._load(connection, str(row[0])) for row in rows)
+
+    def _schedule_purge(
+        self, connection: SqliteConnection, job_id: str, now: datetime, *, only_open: bool
+    ) -> None:
+        """Set the purge time of a terminal job's image bytes to ``now + retention``."""
+
+        stamp = _stamp(now + timedelta(seconds=self._limits.retention_seconds))
+        connection.execute(
+            "UPDATE generation_artifacts SET purge_at = ? WHERE job_id = ? AND "
+            "purged_at IS NULL AND kind IN ('candidate', 'reference')"
+            + (" AND (purge_at IS NULL OR purge_at > ?)" if only_open else ""),
+            (stamp, job_id, stamp) if only_open else (stamp, job_id),
+        )
 
     @staticmethod
     def _require_cas(
@@ -670,8 +730,9 @@ class GenerationJobStore:
         record_update: Mapping[str, Any] | None,
         *,
         terminal_at: datetime | None,
+        replace_record: bool = False,
     ) -> GenerationJob:
-        record = dict(job.record)
+        record = {} if replace_record else dict(job.record)
         if record_update:
             record.update(record_update)
         changed = connection.execute(
@@ -680,7 +741,7 @@ class GenerationJobStore:
             "WHERE job_id = ? AND version = ?",
             (
                 state.value,
-                _stamp(terminal_at or datetime.now(UTC)),
+                _stamp(terminal_at or self._clock()),
                 None if terminal_at is None else _stamp(terminal_at),
                 reason_code,
                 _record_json(record),
@@ -804,7 +865,7 @@ class GenerationJobStore:
                         len(data),
                         media_type,
                         relative,
-                        _stamp(datetime.now(UTC)),
+                        _stamp(self._clock()),
                         None if purge_at is None else _stamp(purge_at),
                     ),
                 )

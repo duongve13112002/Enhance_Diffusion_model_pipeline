@@ -114,7 +114,7 @@ def test_an_unknown_deadline_field_is_refused() -> None:
         ("artifact_root", "./runs/other-generation"),
         ("busy_timeout_ms", 250),
         ("idempotency_ttl_seconds", 60),
-        ("retention_seconds", 0),
+        ("retention_seconds", 1),
         ("retention_seconds", 31_536_000),
         ("max_recovery_jobs", 5),
     ],
@@ -139,6 +139,7 @@ def test_every_store_setting_must_be_declared(field: str) -> None:
         ({"busy_timeout_ms": 60_001}, "busy_timeout_ms"),
         ({"idempotency_ttl_seconds": 0}, "idempotency_ttl_seconds"),
         ({"idempotency_ttl_seconds": 31_536_001}, "idempotency_ttl_seconds"),
+        ({"retention_seconds": 0}, "retention_seconds"),
         ({"retention_seconds": -1}, "retention_seconds"),
         ({"retention_seconds": 31_536_001}, "retention_seconds"),
         ({"retention_seconds": True}, "retention_seconds"),
@@ -150,6 +151,19 @@ def test_every_store_setting_must_be_declared(field: str) -> None:
 def test_the_store_refuses_invalid_values(updates: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         store(**updates)
+
+
+def test_the_interruption_policy_defaults_to_fail_and_resume_names_gen_resume() -> None:
+    assert store().interruption_policy == "fail"
+    with pytest.raises(ValidationError, match="resume_unsupported_until_gen_resume") as refused:
+        store(interruption_policy="resume")
+    assert "GEN-RESUME" in str(refused.value)
+
+
+@pytest.mark.parametrize("value", ["pause", "", "FAIL", None, True, 1])
+def test_the_interruption_policy_refuses_anything_but_fail_or_resume(value: object) -> None:
+    with pytest.raises(ValidationError, match="interruption_policy"):
+        store(interruption_policy=value)
 
 
 def _runtime_with(section: str, **updates: object) -> RuntimeSettings:
@@ -193,6 +207,8 @@ def test_the_committed_store_paths_resolve_inside_the_project() -> None:
         ("generator_busy_retries", 0),
         ("generator_busy_retries", 5),
         ("generator_busy_backoff_seconds", 0.5),
+        ("max_prompt_characters", 1),
+        ("max_prompt_characters", 65_536),
     ],
 )
 def test_each_admission_setting_takes_a_non_default_value(field: str, value: object) -> None:
@@ -223,6 +239,10 @@ def test_every_admission_setting_must_be_declared(field: str) -> None:
         ({"generator_busy_backoff_seconds": 0.0}, "generator_busy_backoff_seconds"),
         ({"generator_busy_backoff_seconds": 61.0}, "generator_busy_backoff_seconds"),
         ({"generator_busy_backoff_seconds": float("nan")}, "generator_busy_backoff_seconds"),
+        ({"max_prompt_characters": 0}, "max_prompt_characters"),
+        ({"max_prompt_characters": 65_537}, "max_prompt_characters"),
+        ({"max_prompt_characters": True}, "max_prompt_characters"),
+        ({"max_prompt_characters": 8.5}, "max_prompt_characters"),
     ],
 )
 def test_admission_refuses_invalid_values(updates: dict[str, Any], message: str) -> None:
@@ -310,6 +330,8 @@ def test_the_committed_profiles_keep_the_pipeline_off_and_declare_every_new_sett
     assert pipeline.acceptance.max_identity_references_per_call == 4
     assert pipeline.acceptance.max_identity_extra_calls == 1
     assert pipeline.store.retention_seconds == 604_800
+    assert pipeline.store.interruption_policy == "fail"
+    assert pipeline.admission.max_prompt_characters == 8_192
 
 
 @pytest.mark.parametrize("profile", PROFILES)
@@ -320,6 +342,8 @@ def test_the_profile_text_names_each_new_setting(profile: str) -> None:
         "retention_seconds:",
         "idempotency_ttl_seconds:",
         "max_concurrent_heavy_stages:",
+        "interruption_policy: fail",
+        "max_prompt_characters:",
         "max_identity_references_per_call:",
         "max_identity_extra_calls:",
     ):
@@ -335,6 +359,7 @@ def test_the_correction_service_may_host_the_pipeline_block() -> None:
     [
         ("deadlines", "job_seconds", 9_000),
         ("store", "retention_seconds", 60),
+        ("admission", "max_prompt_characters", 100),
         ("admission", "max_concurrent_heavy_stages", 2),
         ("acceptance", "max_identity_extra_calls", 0),
     ],
@@ -366,3 +391,42 @@ def test_enabling_the_pipeline_is_accepted_only_with_the_planner_and_a_qwen_veri
     payload["requirement_planner"] = None
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(payload)
+
+
+# --- Claude verification escalation is refused with an enabled pipeline (F4, R-236) -----
+
+
+def _escalated_payload(**roles: bool) -> dict[str, Any]:
+    from tests.unit.test_claude_escalation import overlaid
+
+    payload = overlaid("dev")
+    pipeline = payload["generation_pipeline"]
+    pipeline["enabled"] = True
+    pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
+    switches = payload["claude"]["escalation"]["roles"]
+    for role, enabled in roles.items():
+        switches[role]["enabled"] = enabled
+    return payload
+
+
+def test_an_enabled_pipeline_refuses_claude_verification_escalation_precisely() -> None:
+    payload = _escalated_payload(verification=True)
+    with pytest.raises(ValidationError, match="generation_verification_escalation_unsupported"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_the_refusal_needs_the_pipeline_enabled_and_the_verification_role_on() -> None:
+    # Planner and enhancer escalation are wired (one escalation job id), so they load.
+    loaded = RuntimeSettings.model_validate(
+        _escalated_payload(planner=True, prompt_enhancement=True, verification=False)
+    )
+    assert loaded.generation_pipeline is not None and loaded.generation_pipeline.enabled
+    # With the pipeline off, correction keeps its own verification escalation.
+    payload = _escalated_payload(verification=True)
+    payload["generation_pipeline"]["enabled"] = False
+    assert RuntimeSettings.model_validate(payload).claude.escalation.allows("verification")
+    # Escalation disabled as a whole: a stale role switch alone is not escalation.
+    payload = _escalated_payload(verification=True)
+    payload["claude"]["escalation"]["enabled"] = False
+    payload["claude"]["enabled"] = False
+    assert RuntimeSettings.model_validate(payload).generation_pipeline.enabled

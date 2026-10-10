@@ -136,3 +136,110 @@ Pre-mortem rows **not pinned** and why: FT-02, FT-05, FT-07-09, FT-13/14 (retrie
 - **What was already done:** orchestrator, store, routes, CLI, wiring, config and profiles, residual fixes C-01, C-02, N-02, N2, golden digests, the tests and mutants above.
 - **What the next agent must do:** review the first-pass dimensions with a reviewer that did not write this (two reviewers, high risk); triage the PM decisions above; recompute golden digests after any further config change; schedule the live 8 GB run and the Windows plus Ubuntu CI dispatch; bind a real tokenizer for the generator prompt budget.
 - **What must not be repeated:** do not re-run `test_auto_reference_authority` / `test_auto_reference_use_guard`; do not add a second writer of `completed`; do not use the generation client's embedded enhancer; do not walk `app.routes` to enumerate FastAPI 0.141 routes; do not open a file for writing before its new content is built (a failed encode truncated a test file once; it was rebuilt and re-verified).
+
+---
+
+# R3 GEN-PIPELINE, attempt 2
+
+Developer (Sonnet 5.5, effort high), 2026-10-10, same worktree (head = a1 `f55961f` plus the review commit `a18373b`). Risk: high. Scope: the whole first-review list in one attempt, as classes with sibling sweeps (decision 130). Not committed (`git add` only). Docs: this section and `configs/README.md`; the PM updates the index, notes and lessons at acceptance.
+
+## Fix table
+
+| Finding | Class and root cause | Fix | Pinned by |
+|---|---|---|---|
+| F1 stage time vs job deadline | One `TimeoutError` meant "deadline" for every stage. | `_stage` has two scopes: outer = job deadline (also covers the heavy-slot wait), inner = stage seconds (starts after the slot is acquired). Inner expiry (or a client's own `TimeoutError`) is `_StageOverrunError`, outer expiry is `_DeadlineExceededError` (`timed_out`). Rules: planning overrun = `failed planning_timeout`; retrieval overrun = text-only generation, cap `retrieval_unavailable`, record cause `stage_timeout` (R-229); enhancement overrun = plain prompt, no references, cap `enhancement_timeout`; generation overrun = that call's seeds fail, finished candidates are kept and verified, cap `n_incomplete` (none left: `failed generation_timeout`); verification overrun = `completed_unverified` / `verification_timeout`, never a pass. The blocking retrieval thread has a per-call stop flag, so an overrun never reads as a job cancel in a later stage. | `test_generation_pipeline_attempt2.py` F1 block (7), `test_generation_pipeline_failures.py` DL-01/03, planning, CL-06 |
+| F2 unbounded caller fields; a record cannot strand a job | Prompt text was stored in the record and unbounded; a terminal write that failed left the job open and holding a queue slot. | `admission.max_prompt_characters` (413 `prompt_too_long` / `enhanced_prompt_too_long`, counted in characters, before a job exists); the record keeps SHA-256 digests and counts only. `_finalize` tries the full record, a minimal record (replacing the stored one), then the smallest record; a pass is never kept as a pass (demoted to `failed persist_failed`); a job nothing could be written for is `_stranded`, excluded from the queue count and retried by later submits and lookups. Recovery retries with `replace_record` on `record_too_large`. The API degrades an oversized receipt record to `{"record_omitted": "response_limit"}`. | attempt2 F2 block (5), `test_generation_jobs.py` (recovery at the bound, `replace_record`), API tests (2) |
+| F3 interruption policy (decision 245) | A restart ended every open job, including a selection wait. | `store.interruption_policy` = `fail` (default) or `resume`; `resume` is refused at load and in the store with `resume_unsupported_until_gen_resume` (names GEN-RESUME). Running job: `failed` / `interrupted`. `awaiting_selection` jobs are restored: the selection deadline is re-armed from the wall clock; a choice or the deadline ends `needs_review` / `restored_after_restart` after re-hashing the stored candidate (`failed restored_candidate_unavailable` if it differs); a config change gives `needs_review config_changed`; an unreadable ranking gives `selection_state_unreadable`. `aclose` leaves waits open for the next start. A restored wait can never end `completed`. | attempt2 F3 block (9), jobs and config tests |
+| F4 Claude escalation for generation verification | `verification_merge` works on the edit `VerificationPayload` (R-240); generation verdicts are `GenerationVerificationProvenance` with `verifier_provider_id: Literal["qwen"]` and the acceptance trust boundary (verdicts are produced only inside `generation_acceptance`). No Claude verifier path or disagreement record exists there; building one is a new high-risk acceptance change, not wiring. | **Refused at load**: an enabled `generation_pipeline` with `claude.escalation` allowing `verification` raises `generation_verification_escalation_unsupported`. Planner and enhancer escalation (shared 3-call cap, `escalation_job_id` = job id) still work. Never silently ignored. | config tests (5) |
+| F5 bundle contract | Licence fields changed the wire shape under the same version. | `auto_reference_bundle_v3` (producer constant and Literal). `_parse_bundle` checks the version before schema validation: another string version gives `bundle_contract_version_unsupported` (precise, actionable); a missing or non-string version gives `bundle_invalid`. Both consumers (correction and generation) read bundles through that client. | `test_auto_reference_client.py` (+4 tests, 13 cases), golden digests |
+| P3 404 for foreign jobs | Correction answers 403. | Kept 404 in generation (PM decision); comment at `get`. The 403 in correction is a separate residual. | existing foreign-job tests |
+| P3 pre-mortem rows | CL-16, ID-12, PP-07 | CL-16 pinned at config (an unconfigured generator family is refused at load); ID-12 and PP-07 pinned by tests. | attempt2 P3 block |
+| P3 surviving mutants | original-keyword filter in `reference_items`; bundle ledger check in `_retrieve` | Killer tests (M10, M11 below). | attempt2 |
+| P3 `retention_seconds: 0` | Candidates purged before the caller can read them. | Refused: `retention_seconds >= 1` (config and store). | config and store tests |
+
+Sibling sweeps: F1 covered all five stages, the client `TimeoutError`, the heavy-slot wait, the thread stop flag and the `run.cancel` leak; F2 covered every job-record write (`_advance`, `_finalize`, `_conclude`, `aclose`, `cancel`, recovery, API receipts) and every caller field (prompt, enhanced prompt, seed, n, key); F3 covered restart, graceful shutdown, config change, missing candidate, foreign actor, late choice and double choice.
+
+## Configuration audit delta
+
+| Value | Configuration path | Validation | Profile | Override or failure test | Class |
+|---|---|---|---|---|---|
+| interruption policy | `generation_pipeline.store.interruption_policy` | `fail` or `resume`; `resume` refused (names GEN-RESUME) | all five: `fail` | override and refusal tests, store test | configurable |
+| prompt length bound | `generation_pipeline.admission.max_prompt_characters` (replaces the a1 literal `_MAX_PROMPT_CHARACTERS = 1_048_576`) | StrictInt 1..65536 | all five: 8192 | override, refusals, 413 service and API tests, digest-change row | configurable |
+| retention floor | `store.retention_seconds` | `ge=1` (was 0) | unchanged | refusal of 0 | configurable |
+| the `65_536` upper bound | `config.py` | prompt envelope limit | n/a | refusal above | protocol-bound |
+| `_MINIMAL_RECORD_ITEMS = 32` | `generation_pipeline.py` | cap on caps kept in a fallback record | n/a | fallback tests | safety-bound |
+| `PERSIST_FAILED`, caps `enhancement_timeout` and `verification_timeout` | `generation_pipeline.py` | evidence strings | n/a | F1/F2 tests | protocol-bound |
+| `BUNDLE_CONTRACT_VERSION_UNSUPPORTED`, `auto_reference_bundle_v3` | client, producer | wire constants | n/a | F5 tests | protocol-bound |
+| `GENERATION_RESUME_UNSUPPORTED`, `GENERATION_VERIFICATION_ESCALATION_UNSUPPORTED` | `config.py` | refusal messages | n/a | refusal tests | protocol-bound |
+
+No literal is classified `defect`. Golden profile digests changed (new keys): dev `78c48b2f...` to `421dfb64acb08e3efef0ab5e2f9ac7fa19d15dc326dc0d6edc8c7eb7b2cf59ea`; h200 `38f8748d...` to `69bd407ff1fd12afc21762849be7d7535307476c28de0cbaa4693afb53dd30e9`.
+
+## F5 evidence and requalification impact
+
+- The wire bundle is v3 for **both** correction and generation (one shared schema). The attempt-1 statement that PM-1 "changes the generation bundle digests only" was inaccurate: the licence fields are in the shared `AutoBundleRights`, so the correction pairing is affected too.
+- Stored or served v2 bundles no longer parse; they fail with `bundle_contract_version_unsupported`. A v2 client reading a v3 bundle fails by its own schema (`extra="forbid"`), outside this repository.
+- Requalification needed: the knowledge service and the correction client must be deployed together at v3 before any live run. No code in this repository records v2 bundles, but any earlier live evidence that names the v2 bundle is evidence for the older build only.
+
+## Mutants (copied allowlist tree, focused tests, `-n 2`)
+
+| Mutant (changed line) | Result |
+|---|---|
+| M1 job-deadline expiry raised as a stage overrun (`_stage`) | killed |
+| M1' `if job_scope.expired()` forced true | **equivalent**: a foreign `TimeoutError` is converted by `_within_stage`, so only the outer scope reaches that handler; kept as defence in depth |
+| M2 retrieval overrun not capped `retrieval_unavailable` | killed |
+| M3 a pass never demoted by the terminal fallback | killed |
+| M4 prompt bound off by one (`>=`) | killed |
+| M5 restored wait still open at exactly its deadline | killed |
+| M6 restored candidate digest unchecked | **survived first**, killed after adding the ranked-digest mismatch test |
+| M7 bundle contract version unchecked | killed |
+| M8 retention floor 0 | killed |
+| M9 stranded jobs counted against the queue | killed |
+| M10 bundle `ledger_sha256` binding dropped (a1 survivor) | killed |
+| M11 original-keyword filter in `reference_items` removed (a1 survivor) | killed |
+| M12 `recover_interrupted` policy gate removed | **equivalent**: `GenerationStoreLimits` refuses `resume` at construction, so the second gate is redundant defence |
+
+A first M5 variant (waiting jobs included in the recovery query) loops forever in `recover_interrupted`'s paging loop; it was dropped as unusable, and the harness now kills the process tree on a timeout.
+
+## Checks run
+
+| Check | Result |
+|---|---|
+| `ruff format --check` over the 17 changed Python files | `17 files already formatted` |
+| `ruff check` (same files) | `All checks passed!` |
+| `mypy` (project config, `src/image_correction`) | `Success: no issues found in 245 source files` (run before the three formatting-only rewrites) |
+| Delta pytest (jobs, jobs_api, pipeline, failures, attempt2, config, runtime, wiring, properties, run, golden, auto_reference_client, retrieval, registry, correction_production, r3_gen_8gb_profile, test_config), slot limiter, `-n 2` | `880 passed in 57.66s` |
+| Wider config-loading group (23 files incl. knowledge bundle service, claude config/escalation, CLI, profiles), before the last test added | `1354 passed, 1 skipped, 1 failed`: the failure is the pre-existing `test_automatic_config` residual below |
+| New tests | `test_generation_pipeline_attempt2.py` 29, client +4 functions (13 cases), API +2, jobs +4, config +9, failures rewritten DL tests |
+
+Line endings: the first LF-vs-CRLF run showed a whole-file `ruff format` diff on 13 files (text-mode rewrites on Windows produced CRLF); all changed files were normalized to LF before the checks above.
+
+## not_run
+
+- Live generation, VLM, DINO, Claude and any service (no network, GPU or credentials allowed); doubles only, labelled.
+- Windows plus Ubuntu CI dispatch. Full suite (worktree policy). `test_auto_reference_authority` and `test_auto_reference_use_guard`.
+- Mutants beyond those listed.
+
+## PM decisions pending user review
+
+1. **Generation overrun:** a call that uses up the generation stage fails only that call's seeds; finished candidates are verified and the job is capped `n_incomplete`.
+2. **Enhancement overrun:** falls back to the plain prompt without references (text-only), capped `enhancement_timeout`.
+3. **Restored waits end `needs_review`**, never `completed` (verdicts do not survive a restart); `aclose` leaves waits open for the next start.
+4. **Retention floor 1** (0 refused instead of defining a read window).
+5. **Prompt text is no longer stored in the job record** (digest and counts only).
+6. **F4 refused at load** instead of wired (reason above); wiring is a separate task if wanted.
+7. **`fail` policy keeps `timed_out`** for a running job whose deadline already passed at restart; other running jobs end `failed interrupted`.
+8. Key name `interruption_policy` and the 8192 profile default for `max_prompt_characters`.
+
+## Residuals
+
+- `generation-run` (CLI) calls `service.start()`; against a database shared with a live server it would recover that server's running jobs (pre-existing design).
+- Correction answers 403 for foreign jobs, generation 404.
+- `tests/unit/test_automatic_config.py::test_every_committed_profile_declaring_automatic_names_both_keys` fails at the base head: `configs/evaluation/r3-gen-8gb.example.yaml` (added by a1) declares `review.mode: automatic` but is not in `AUTOMATIC_PROFILES`. Not touched here (needs a PM choice: list it, or change the profile).
+- Restoring a wait needs the same `config_sha256`; any config change ends waits as `needs_review`.
+
+## Handoff
+
+- **Current status:** attempt 2 complete locally, staged with `git add`, no commit.
+- **What was already done:** F1-F5 and the P3 list above, tests, mutants, golden digests, `configs/README.md`.
+- **What the next agent must do:** review the delta only (each finding fixed, no regression in the changed lines); triage the PM decisions; decide the `test_automatic_config` residual; align the knowledge-service and correction deployments at bundle v3.
+- **What must not be repeated:** do not run `test_auto_reference_authority` / `use_guard`; do not name `GenerationJobState.COMPLETED` outside `_terminal_for_verdict`; do not give a restored wait a pass; write source files with LF endings (a text-mode rewrite on Windows produced CRLF and a whole-file `ruff format` diff once).

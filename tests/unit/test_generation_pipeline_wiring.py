@@ -77,7 +77,7 @@ def test_the_store_opens_at_the_profile_paths_with_the_profile_limits(
         artifact_root="./runs/gen-x",
         busy_timeout_ms=1234,
         idempotency_ttl_seconds=77,
-        retention_seconds=0,
+        retention_seconds=11,
         max_recovery_jobs=9,
     )
     service = generation_service_from_runtime(
@@ -93,7 +93,8 @@ def test_the_store_opens_at_the_profile_paths_with_the_profile_limits(
         limits.idempotency_ttl_seconds,
         limits.retention_seconds,
         limits.max_recovery_jobs,
-    ) == (1234, 77, 0, 9)
+        limits.interruption_policy,
+    ) == (1234, 77, 11, 9, "fail")
     assert not any(item for item in tmp_path.parent.glob("gen-x*"))
 
 

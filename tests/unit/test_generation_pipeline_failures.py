@@ -651,8 +651,36 @@ async def test_dl02_acceptance_receives_the_job_deadline(tmp_path: Path) -> None
     await service.aclose()
 
 
+def time_travel(stages: ScriptedStages, *, at: str, seconds: float) -> Callable[[], float]:
+    """A job clock that jumps ``seconds`` forward when the stage hook ``at`` first runs.
+
+    The orchestrator reads the job deadline from this clock when a stage starts, so a jump
+    just before a stage leaves that stage less job time than its own seconds: the job
+    deadline, not the stage budget, ends it (F1). ``at`` is ``limits`` (before planning) or
+    ``on_prepare`` (before generation).
+    """
+
+    offset = [0.0]
+
+    def jump(*_args: Any) -> None:
+        if not offset[0]:
+            offset[0] = seconds
+
+    if at == "limits":
+        original = stages.limits
+
+        def limits(generator_id: str) -> Any:
+            jump()
+            return original(generator_id)
+
+        stages.limits = limits  # type: ignore[method-assign]
+    else:
+        stages.on_prepare = lambda _context: jump()
+    return lambda: time.monotonic() + offset[0]
+
+
 @pytest.mark.asyncio
-async def test_dl03_deadline_mid_generation_keeps_candidates_and_never_passes(
+async def test_dl03_the_job_deadline_mid_generation_keeps_candidates_and_never_passes(
     tmp_path: Path,
 ) -> None:
     """R-205: with candidates the job is ``completed_unverified``, not ``timed_out``."""
@@ -668,7 +696,8 @@ async def test_dl03_deadline_mid_generation_keeps_candidates_and_never_passes(
             await asyncio.sleep(10)
 
     stages.on_generate = slow_second
-    service, _, _ = make_service(tmp_path, stages, settings=settings)
+    clock = time_travel(stages, at="on_prepare", seconds=4.3)
+    service, _, _ = make_service(tmp_path, stages, settings=settings, monotonic=clock)
     job = await finished(service, n=4)
     assert job.state is State.COMPLETED_UNVERIFIED and job.reason_code == "deadline_exceeded"
     assert {"deadline_exceeded", "n_incomplete"} <= set(job.record["caps"])
@@ -678,7 +707,9 @@ async def test_dl03_deadline_mid_generation_keeps_candidates_and_never_passes(
 
 
 @pytest.mark.asyncio
-async def test_dl01_a_slow_first_call_times_out_with_no_candidate(tmp_path: Path) -> None:
+async def test_dl01_the_job_deadline_in_a_slow_first_call_times_out_with_no_candidate(
+    tmp_path: Path,
+) -> None:
     settings = pipeline_settings(deadlines=short_deadlines())
     stages = ScriptedStages(settings)
 
@@ -686,7 +717,8 @@ async def test_dl01_a_slow_first_call_times_out_with_no_candidate(tmp_path: Path
         await asyncio.sleep(10)
 
     stages.on_generate = slow
-    service, _, _ = make_service(tmp_path, stages, settings=settings)
+    clock = time_travel(stages, at="on_prepare", seconds=4.3)
+    service, _, _ = make_service(tmp_path, stages, settings=settings, monotonic=clock)
     started = time.monotonic()
     job = await finished(service, n=1)
     assert time.monotonic() - started < 5
@@ -696,7 +728,7 @@ async def test_dl01_a_slow_first_call_times_out_with_no_candidate(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_a_stage_that_overruns_its_own_deadline_ends_the_job_without_a_pass(
+async def test_the_job_deadline_in_planning_times_the_job_out_without_a_pass(
     tmp_path: Path,
 ) -> None:
     settings = pipeline_settings(deadlines=short_deadlines())
@@ -706,9 +738,33 @@ async def test_a_stage_that_overruns_its_own_deadline_ends_the_job_without_a_pas
         await asyncio.sleep(10)
 
     stages.on_plan = slow
+    clock = time_travel(stages, at="limits", seconds=4.5)
+    service, _, _ = make_service(tmp_path, stages, settings=settings, monotonic=clock)
+    job = await finished(service)
+    assert job.state is State.TIMED_OUT and job.reason_code == "deadline_exceeded"
+    assert "generate_call" not in stages.names()
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_planning_overrun_is_a_failure_of_that_stage_not_the_job_deadline(
+    tmp_path: Path,
+) -> None:
+    """F1: the stage's own seconds ran out; 4 of the job's 5 seconds were still left."""
+
+    settings = pipeline_settings(deadlines=short_deadlines())
+    stages = ScriptedStages(settings)
+
+    async def slow(_context: Any) -> None:
+        await asyncio.sleep(10)
+
+    stages.on_plan = slow
     service, _, _ = make_service(tmp_path, stages, settings=settings)
     job = await finished(service)
-    assert job.state is State.TIMED_OUT and "generate_call" not in stages.names()
+    assert job.state is State.FAILED and job.reason_code == "planning_timeout"
+    assert "deadline_exceeded" not in job.record["caps"]
+    assert "generate_call" not in stages.names() and stages.released == [job.job_id]
+    assert job.record["timeline"][0]["overrun"] is True
     await service.aclose()
 
 
@@ -760,7 +816,7 @@ async def test_dl09_cancel_during_retrieval_is_cancelled_not_unavailable(tmp_pat
     await service.aclose()
 
 
-@pytest.mark.parametrize("exit_kind", ["success", "error", "timeout", "cancel"])
+@pytest.mark.parametrize("exit_kind", ["success", "error", "timeout", "stage_overrun", "cancel"])
 @pytest.mark.asyncio
 async def test_cl06_every_exit_releases_what_the_job_holds(tmp_path: Path, exit_kind: str) -> None:
     settings = pipeline_settings(deadlines=short_deadlines())
@@ -770,14 +826,17 @@ async def test_cl06_every_exit_releases_what_the_job_holds(tmp_path: Path, exit_
     async def behave(_context: Any, _call: Any) -> None:
         if exit_kind == "error":
             raise RuntimeError("unmapped")
-        if exit_kind == "timeout":
+        if exit_kind in {"timeout", "stage_overrun"}:
             await asyncio.sleep(10)
         if exit_kind == "cancel":
             gate.set()
             await asyncio.sleep(10)
 
     stages.on_generate = behave
-    service, _, _ = make_service(tmp_path, stages, settings=settings)
+    kwargs: dict[str, Any] = {}
+    if exit_kind == "timeout":
+        kwargs["monotonic"] = time_travel(stages, at="on_prepare", seconds=4.3)
+    service, _, _ = make_service(tmp_path, stages, settings=settings, **kwargs)
     job = await submit(service, n=1)
     if exit_kind == "cancel":
         await gate.wait()
@@ -789,11 +848,14 @@ async def test_cl06_every_exit_releases_what_the_job_holds(tmp_path: Path, exit_
         "success": State.COMPLETED,
         "error": State.FAILED,
         "timeout": State.TIMED_OUT,
+        "stage_overrun": State.FAILED,
         "cancel": State.CANCELLED,
     }[exit_kind]
     assert final.state is expected
     if exit_kind == "error":
         assert final.reason_code == "internal_error"
+    if exit_kind == "stage_overrun":
+        assert final.reason_code == "generation_timeout"
     await service.aclose()
 
 

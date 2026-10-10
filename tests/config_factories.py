@@ -317,6 +317,7 @@ def generation_store_payload(**overrides: object) -> dict[str, object]:
         "idempotency_ttl_seconds": 86_400,
         "retention_seconds": 604_800,
         "max_recovery_jobs": 1_000,
+        "interruption_policy": "fail",
     }
     block.update(overrides)
     return block
@@ -331,6 +332,7 @@ def generation_admission_payload(**overrides: object) -> dict[str, object]:
         "max_concurrent_heavy_stages": 1,
         "generator_busy_retries": 2,
         "generator_busy_backoff_seconds": 5.0,
+        "max_prompt_characters": 8_192,
     }
     block.update(overrides)
     return block

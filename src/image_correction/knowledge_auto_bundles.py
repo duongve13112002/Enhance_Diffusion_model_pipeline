@@ -89,7 +89,10 @@ from image_correction.references import (
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
 # so that a semantic change invalidates every calibrated threshold.
 AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-request-v1"
-AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v2"] = "auto_reference_bundle_v2"
+# v3 (GEN-PIPELINE PM-1): every entry's rights block carries the licence id, the rights
+# holder and the attribution duties. A v2 peer cannot parse a v3 bundle and the reverse
+# (``extra="forbid"``), so the version names the schema and a mismatch is refused precisely.
+AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v3"] = "auto_reference_bundle_v3"
 AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v3"] = "auto-threshold-set-v3"
 QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-v2"] = (
     "nfc-blank-space-drop-ignorable-casefold-v2"
@@ -401,7 +404,7 @@ class AutoProjectionEntry(_AutoModel):
 class AutoReferenceBundleBody(_AutoModel):
     """Every bound field of a bundle; the digest covers exactly this content."""
 
-    contract_version: Literal["auto_reference_bundle_v2"]
+    contract_version: Literal["auto_reference_bundle_v3"]
     owner_principal: RegistryId
     job_id: RegistryId
     ledger_sha256: Sha256Digest

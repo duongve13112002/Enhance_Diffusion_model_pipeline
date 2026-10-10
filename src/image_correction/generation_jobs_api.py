@@ -170,6 +170,18 @@ def _json_response(
     return Response(status_code=status, content=encoded, media_type="application/json")
 
 
+def _receipt_response(job: GenerationJob, status: int, limits: CorrectionJobsApiLimits) -> Response:
+    """The job receipt; a record too large for the response limit is replaced by a marker so
+    the state, reason and deadlines of a job stay readable (never a permanent 500)."""
+
+    content = _receipt(job).model_dump(mode="json")
+    if len(json.dumps(content, separators=(",", ":"), default=str).encode()) > (
+        limits.max_response_bytes
+    ):
+        content["record"] = {"record_omitted": "response_limit"}
+    return _json_response(content, status, limits)
+
+
 def _error(status: int, code: str, limits: CorrectionJobsApiLimits) -> Response:
     encoded = json.dumps({"error": code}, separators=(",", ":")).encode()
     return Response(status_code=status, content=encoded, media_type="application/json")
@@ -247,9 +259,7 @@ def create_generation_jobs_router(
         return await handled(
             request,
             action,
-            success=lambda job: _json_response(
-                _receipt(job).model_dump(mode="json"), 202 if created_flag[0] else 200, limits
-            ),
+            success=lambda job: _receipt_response(job, 202 if created_flag[0] else 200, limits),
         )
 
     @router.get(ROUTE_PREFIX + "/{job_id}")
@@ -257,7 +267,7 @@ def create_generation_jobs_router(
         return await handled(
             request,
             lambda actor_id: service.get(actor_id, _checked_job_id(job_id)),
-            success=lambda job: _json_response(_receipt(job).model_dump(mode="json"), 200, limits),
+            success=lambda job: _receipt_response(job, 200, limits),
         )
 
     @router.post(ROUTE_PREFIX + "/{job_id}/cancel")
@@ -267,9 +277,7 @@ def create_generation_jobs_router(
             lambda actor_id: operations.run(
                 service.cancel(actor_id, _checked_job_id(job_id)), timeout_seconds=timeout
             ),
-            success=lambda job: _json_response(
-                _receipt(job).model_dump(mode="json"), 200 if job.terminal else 202, limits
-            ),
+            success=lambda job: _receipt_response(job, 200 if job.terminal else 202, limits),
         )
 
     @router.post(ROUTE_PREFIX + "/{job_id}/select")
@@ -284,7 +292,7 @@ def create_generation_jobs_router(
         return await handled(
             request,
             action,
-            success=lambda job: _json_response(_receipt(job).model_dump(mode="json"), 200, limits),
+            success=lambda job: _receipt_response(job, 200, limits),
         )
 
     @router.get(ROUTE_PREFIX + "/{job_id}/candidates/{index}")

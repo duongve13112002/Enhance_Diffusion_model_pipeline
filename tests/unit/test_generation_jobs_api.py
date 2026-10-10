@@ -388,6 +388,43 @@ async def test_an_oversized_response_is_refused_not_truncated(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
+async def test_a_record_over_the_response_limit_is_omitted_not_a_permanent_500(
+    tmp_path: Path,
+) -> None:
+    """F2: a job whose record outgrew the response limit keeps a readable state and reason."""
+
+    service, _, _ = make_service(tmp_path)
+    async with client_for(build_app(service)) as client:
+        created = await post(client, {"prompt": PROMPT_TAGS, "n": 1})
+        job_id = created.json()["job_id"]
+        await service.wait_idle()
+        full = await client.get(f"{ROUTE_PREFIX}/{job_id}")
+    assert full.status_code == 200 and "pass_proof" in full.json()["record"]
+    tight = limits(max_response_bytes=len(full.content) - 1)
+    async with client_for(build_app(service, tight)) as client:
+        degraded = await client.get(f"{ROUTE_PREFIX}/{job_id}")
+    body = degraded.json()
+    assert degraded.status_code == 200
+    assert body["record"] == {"record_omitted": "response_limit"}
+    assert body["state"] == "completed" and body["job_id"] == job_id
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_over_long_prompt_is_a_413_and_creates_no_job(tmp_path: Path) -> None:
+    base = pipeline_settings()
+    settings = pipeline_settings(
+        admission=base.admission.model_copy(update={"max_prompt_characters": 30})
+    )
+    service, stages, store = make_service(tmp_path, ScriptedStages(settings), settings=settings)
+    async with client_for(build_app(service)) as client:
+        refused = await post(client, {"prompt": "x" * 31})
+        assert (refused.status_code, refused.json()) == (413, {"error": "prompt_too_long"})
+    assert store.count_open() == 0 and stages.names() == []
+    await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_a_timed_out_submit_still_owns_its_job(tmp_path: Path) -> None:
     service, stages, store = make_service(tmp_path)
     real_submit = service.submit

@@ -518,12 +518,14 @@ generation_pipeline:
     idempotency_ttl_seconds: 86400
     retention_seconds: 604800
     max_recovery_jobs: 1000
+    interruption_policy: fail
   admission:
     max_concurrent_jobs: 4
     max_queue_jobs: 16
     max_concurrent_heavy_stages: 4
     generator_busy_retries: 2
     generator_busy_backoff_seconds: 5.0
+    max_prompt_characters: 8192
   roster_style:
     flux2: image_n
     qwen_image: qwen_angle

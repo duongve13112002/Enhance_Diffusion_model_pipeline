@@ -72,12 +72,13 @@ def pipeline_settings(**updates: Any) -> GenerationPipelineSettings:
     return base.model_copy(update=updates) if updates else base
 
 
-def build_store(root: Path, **limits: int) -> GenerationJobStore:
+def build_store(root: Path, **limits: int | str) -> GenerationJobStore:
     values = {
         "busy_timeout_ms": 5_000,
         "idempotency_ttl_seconds": 86_400,
         "retention_seconds": 3_600,
         "max_recovery_jobs": 100,
+        "interruption_policy": "fail",
     }
     values.update(limits)
     root.mkdir(parents=True, exist_ok=True)

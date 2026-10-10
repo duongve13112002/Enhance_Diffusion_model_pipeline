@@ -64,6 +64,7 @@ from image_correction.json_depth import (
     loads_bounded,
 )
 from image_correction.knowledge_auto_bundles import (
+    AUTO_BUNDLE_CONTRACT_VERSION,
     SERVICE_PRINCIPAL_ID,
     AutoBundleError,
     AutoBundleRequest,
@@ -80,6 +81,8 @@ from image_correction.secrets import LoadedSecret
 _RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
 # Protocol-bound: the error-code grammar of the knowledge error body.
 _ERROR_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# Protocol-bound: the failure code of a bundle whose ``contract_version`` is not this build's.
+BUNDLE_CONTRACT_VERSION_UNSUPPORTED = "bundle_contract_version_unsupported"
 # Protocol-bound: the request-contract keyword cap (the server applies its own bound).
 _CONTRACT_MAX_KEYWORDS = 256
 # Safety-bound: an error body is read only to this size; its code is all that is kept.
@@ -532,6 +535,11 @@ def _parse_bundle(data: bytes, *, max_depth: int = MAX_REQUEST_JSON_DEPTH) -> Au
         payload = loads_bounded(
             data, max_depth=max_depth, object_pairs_hook=unique, parse_constant=reject_constant
         )
+        # A bundle of another schema version is named, not reported as malformed: the peer
+        # is at another build and the operator must align the services (F5).
+        version = payload.get("contract_version") if isinstance(payload, dict) else None
+        if isinstance(version, str) and version != AUTO_BUNDLE_CONTRACT_VERSION:
+            raise AutoReferenceClientError(BUNDLE_CONTRACT_VERSION_UNSUPPORTED)
         return AutoReferenceBundle.model_validate(payload)
     except (ValueError, ValidationError, RecursionError):
         raise AutoReferenceClientError("bundle_invalid") from None
@@ -587,6 +595,7 @@ def knowledge_bearer_authorization(secret: LoadedSecret) -> bytes:
 
 
 __all__ = [
+    "BUNDLE_CONTRACT_VERSION_UNSUPPORTED",
     "AutoReferenceClientError",
     "AutoReferenceKnowledgeClient",
     "RetrievedBundle",

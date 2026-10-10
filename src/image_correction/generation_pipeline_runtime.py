@@ -594,6 +594,7 @@ def generation_service_from_runtime(
             idempotency_ttl_seconds=configured.idempotency_ttl_seconds,
             retention_seconds=configured.retention_seconds,
             max_recovery_jobs=configured.max_recovery_jobs,
+            interruption_policy=configured.interruption_policy,
         ),
         configured.sqlite_policy,
     )

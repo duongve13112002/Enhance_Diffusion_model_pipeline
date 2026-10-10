@@ -6157,6 +6157,19 @@ class VerificationSettings(FrozenConfigModel):
     independence_scope: Literal["trust_all", "model", "provider"]
 
 
+# Protocol-bound refusal texts (stable, searchable codes before the colon).
+GENERATION_RESUME_UNSUPPORTED = (
+    "resume_unsupported_until_gen_resume: generation_pipeline.store.interruption_policy "
+    "'resume' needs GEN-RESUME (checkpointed stage resume, decision 245); use 'fail'"
+)
+GENERATION_VERIFICATION_ESCALATION_UNSUPPORTED = (
+    "generation_verification_escalation_unsupported: claude.escalation.roles.verification "
+    "cannot be enabled with an enabled generation_pipeline: generation verification is "
+    "qualified only for the local Qwen route (GEN_OBSERVATION_VERIFY_V01), its report "
+    "provenance has no escalation label and no generation merge exists (R-236, R-240)"
+)
+
+
 class GenerationEnhancementSettings(FrozenConfigModel):
     """Optional prompt enhancement of the generation pipeline (R-006, R-184, R-226, R-231).
 
@@ -6256,16 +6269,22 @@ class GenerationStoreSettings(SqliteSettings):
     ``database_path`` and ``artifact_root`` stay inside the project (contained after
     resolving links). ``idempotency_ttl_seconds`` is how long a key replays its job;
     ``retention_seconds`` is how long a terminal job keeps its candidate and reference
-    bytes before they are purged (0 purges at the terminal state). Reference bytes are
-    also purged at their frozen bundle's expiry, whichever comes first.
+    bytes before they are purged; it is at least 1 so the caller can always read the result
+    it was just given. Reference bytes are also purged at their frozen bundle's expiry,
+    whichever comes first. ``interruption_policy`` is what a restart does with a job a
+    previous process left running (decision 245): ``fail`` ends it ``failed`` with
+    ``interrupted`` and is the only implemented policy; ``resume`` is refused at load until
+    GEN-RESUME exists. A job that only waits for a manual selection (nothing is running)
+    keeps waiting under ``fail`` and its selection deadline still applies.
     """
 
     database_path: str
     artifact_root: str
     busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
     idempotency_ttl_seconds: StrictInt = Field(ge=1, le=31_536_000)
-    retention_seconds: StrictInt = Field(ge=0, le=31_536_000)
+    retention_seconds: StrictInt = Field(ge=1, le=31_536_000)
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
+    interruption_policy: Literal["fail", "resume"]
 
     @model_validator(mode="before")
     @classmethod
@@ -6273,6 +6292,12 @@ class GenerationStoreSettings(SqliteSettings):
         if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("generation store must declare every setting explicitly")
         return value
+
+    @model_validator(mode="after")
+    def refuse_unimplemented_policy(self) -> Self:
+        if self.interruption_policy == "resume":
+            raise ValueError(GENERATION_RESUME_UNSUPPORTED)
+        return self
 
 
 class GenerationAdmissionSettings(FrozenConfigModel):
@@ -6285,6 +6310,8 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     generator, verifier) at once: 1 keeps one heavy model resident on the 8 GB profile. A generator
     that answers ``overloaded`` is retried ``generator_busy_retries`` times inside the
     stage deadline, then the job fails; it is never sent to another generator.
+    ``max_prompt_characters`` bounds each caller-supplied prompt at admission, so a request
+    can never grow a job record past the store's bound.
     """
 
     max_concurrent_jobs: StrictInt = Field(ge=2, le=64)
@@ -6292,6 +6319,10 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     max_concurrent_heavy_stages: StrictInt = Field(ge=1, le=64)
     generator_busy_retries: StrictInt = Field(ge=0, le=10)
     generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, le=60.0, allow_inf_nan=False)
+    # Characters allowed in the prompt and, separately, in the enhanced prompt of one
+    # request; a longer text is refused with a 413 before a job exists. The 65_536 upper
+    # bound is the prompt envelope's own limit (protocol-bound).
+    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
 
     @model_validator(mode="before")
     @classmethod
@@ -6834,6 +6865,8 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("an enabled generation_pipeline requires the qwen verifier")
         if self.service_profile not in (None, "correction"):
             raise ValueError("generation_pipeline can only be hosted by the correction service")
+        if self.claude is not None and self.claude.escalation.allows("verification"):
+            raise ValueError(GENERATION_VERIFICATION_ESCALATION_UNSUPPORTED)
 
     def _validate_generation_enhancement(self) -> None:
         pipeline = self.generation_pipeline
