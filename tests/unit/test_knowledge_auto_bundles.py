@@ -28,7 +28,6 @@ from image_correction.knowledge_auto_bundles import (
     MULTIPLICITY_POLICY,
     QUERY_NORMALIZATION,
     QUERY_UNICODE_VERSION,
-    RECORD_TEXT_FORM,
     AutoBundleBlob,
     AutoBundleError,
     AutoBundleRequest,
@@ -174,6 +173,7 @@ def _record(
     return RetrievalRecord(
         record_id=record_id,
         searchable_text=json.dumps(document),
+        evidence_document=json.dumps(document),
         vector=(1.0, 0.0, 0.0),
         candidate=candidate,
         rights_policy=policy,
@@ -296,7 +296,7 @@ def _threshold_set(policy: AutoSelectionPolicy, *, max_blob_bytes: int = 1_000) 
                 dimensions=3,
             ).as_dict()
         ),
-        record_text_form=RECORD_TEXT_FORM,
+        record_text_form="canonical_json_v1",
         query_normalization=QUERY_NORMALIZATION,
         unicode_version=QUERY_UNICODE_VERSION,
         facet_policy=FACET_POLICY,
@@ -1239,6 +1239,18 @@ def test_bundle_round_trips_and_binds_its_threshold_set_id_03() -> None:
         threshold_set_digest(other_identity)
 
 
+def test_threshold_digest_binds_the_text_projection_n076() -> None:
+    policy = _selection()
+    legacy = _threshold_set(policy)
+    semantic = legacy.model_copy(update={"record_text_form": "semantic_text_v2"})
+    assert legacy.version == "auto-threshold-set-v3"
+    assert threshold_set_digest(legacy) != threshold_set_digest(semantic)
+    with pytest.raises(ValidationError):
+        threshold_set_digest(legacy.model_copy(update={"record_text_form": "markdown_v1"}))
+    with pytest.raises(ValidationError):
+        threshold_set_digest(legacy.model_copy(update={"version": "auto-threshold-set-v2"}))
+
+
 def test_bundle_rejects_entries_that_break_the_selection_invariants() -> None:
     policy = _selection()
     record = _record("strict")
@@ -1348,9 +1360,9 @@ def test_snapshot_authorization_binds_rights_and_transfer_payloads_t1(
 @pytest.mark.parametrize("missing", ["rights", "transfer"])
 def test_snapshot_without_joined_policies_fails_closed_t1(missing: str) -> None:
     record = _record("partial")
-    document = json.loads(record.searchable_text)
+    document = json.loads(record.evidence_document)
     del document[missing]
-    partial = record.model_copy(update={"searchable_text": json.dumps(document)})
+    partial = record.model_copy(update={"evidence_document": json.dumps(document)})
     with pytest.raises(AutoBundleError) as caught:
         snapshot_authorization(partial)
     assert caught.value.code == "evidence_not_current"

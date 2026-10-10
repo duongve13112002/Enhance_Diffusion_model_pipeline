@@ -49,7 +49,6 @@ from image_correction.knowledge_auto_bundles import (
     MULTIPLICITY_POLICY,
     QUERY_NORMALIZATION,
     QUERY_UNICODE_VERSION,
-    RECORD_TEXT_FORM,
     AutoBundleBlob,
     AutoBundleEntry,
     AutoBundleError,
@@ -92,6 +91,7 @@ from image_correction.knowledge_index import (
     ActivatedKnowledgeIndex,
     IndexEmbeddingRequest,
     KnowledgeCandidateEvidence,
+    KnowledgeIndexError,
     KnowledgeRequirementEvaluator,
     PreparedKnowledgeIndex,
     RequirementApplicabilityContext,
@@ -155,7 +155,8 @@ from image_correction.safe_artifact_io import (
 from image_correction.secrets import LoadedSecret
 
 _STATE_VERSION: Literal["knowledge-production-state-v1"] = "knowledge-production-state-v1"
-_SNAPSHOT_VERSION: Literal["knowledge-production-snapshot-v1"] = "knowledge-production-snapshot-v1"
+# v2 adds the bound text projection (N076); a v1 manifest is refused and rebuilt.
+_SNAPSHOT_VERSION: Literal["knowledge-production-snapshot-v2"] = "knowledge-production-snapshot-v2"
 _BUNDLE_OPERATION_VERSION: Literal["knowledge-bundle-operation-v1"] = (
     "knowledge-bundle-operation-v1"
 )
@@ -508,7 +509,7 @@ class _PersistedEvidence(BaseModel):
 class _PersistedSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    contract_version: Literal["knowledge-production-snapshot-v1"] = _SNAPSHOT_VERSION
+    contract_version: Literal["knowledge-production-snapshot-v2"] = _SNAPSHOT_VERSION
     descriptor: RetrievalSnapshotDescriptor
     records: tuple[RetrievalRecord, ...]
     evidence: Mapping[str, _PersistedEvidence]
@@ -571,6 +572,14 @@ class _AutoBundleFile(BaseModel):
     bundle_id: str = Field(pattern=AUTO_BUNDLE_ID_PATTERN)
     byte_size: int = Field(ge=1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class _SnapshotRebuildRequiredError(RuntimeError):
+    """A persisted snapshot predates the manifest version or uses another text projection."""
+
+    def __init__(self, built: str) -> None:
+        super().__init__(built)
+        self.built = built
 
 
 class _ActiveSnapshotPointer(BaseModel):
@@ -1446,7 +1455,7 @@ class ConcreteKnowledgeProductionService:
             embedding_revision=identity.revision,
             dimensions=retrieval.dimensions,
             embedding_identity=identity,
-            record_text_form=RECORD_TEXT_FORM,
+            record_text_form=retrieval.text_projection,
             query_normalization=QUERY_NORMALIZATION,
             unicode_version=QUERY_UNICODE_VERSION,
             facet_policy=FACET_POLICY,
@@ -1936,6 +1945,17 @@ class ConcreteKnowledgeProductionService:
         identity = (
             await self._require_embedding_identity() if self._runtime.auto_bundle.enabled else None
         )
+        # A projected text is shorter than the evidence document stored beside it, so the
+        # embedding service no longer bounds that document; keep the bound the legacy
+        # single-text form implied. In the legacy form both strings are one and the
+        # embedding service enforces the limit itself.
+        evidence_limit = self._embedding_max_input_characters()
+        if any(
+            item.evidence_document != item.searchable_text
+            and len(item.evidence_document) > evidence_limit
+            for item in prepared.documents
+        ):
+            raise KnowledgeIndexError("knowledge snapshot document exceeds the input bound")
         vectors = await self._embed_document_chunks(prepared.embedding_request, identity)
         if identity is not None and await self._require_embedding_identity() != identity:
             raise KnowledgeApiError(
@@ -2204,6 +2224,15 @@ class ConcreteKnowledgeProductionService:
             return active
         except KnowledgeStoredJsonError:
             raise
+        except _SnapshotRebuildRequiredError as error:
+            raise KnowledgeRuntimeConfigurationError(
+                f"active knowledge snapshot was built as {error.built} but "
+                f"knowledge.index.text_projection is "
+                f"{self._runtime.retrieval.text_projection}; an index is never converted. "
+                "Rebuild: set a new knowledge.index.snapshot_path, start the service, then "
+                "POST /index/builds and activate the build (docs/knowledge-platform.md, "
+                "Changing the index text projection)"
+            ) from None
         except Exception as error:
             raise KnowledgeRuntimeConfigurationError(
                 "active knowledge snapshot could not be restored"
@@ -2240,15 +2269,36 @@ class ConcreteKnowledgeProductionService:
         manifest_size_bytes: int,
         manifest_sha256: str,
     ) -> ActivatedKnowledgeIndex:
-        persisted = self._read_owned_model(
-            manifest_path,
-            _PersistedSnapshot,
-            max_bytes=self._snapshot_manifest_max_bytes(),
-            expected_bytes=manifest_size_bytes,
-            expected_sha256=manifest_sha256,
-        )
+        try:
+            persisted = self._read_owned_model(
+                manifest_path,
+                _PersistedSnapshot,
+                max_bytes=self._snapshot_manifest_max_bytes(),
+                expected_bytes=manifest_size_bytes,
+                expected_sha256=manifest_sha256,
+            )
+        except ValidationError as error:
+            # A manifest from before the projection was bound lacks the field and carries the
+            # old contract version; a present but unrecognised projection is reported as such.
+            details = error.errors(include_input=False, include_url=False)
+            if any(
+                detail["loc"] == ("contract_version",)
+                or (
+                    detail["loc"] == ("descriptor", "text_projection")
+                    and detail["type"] == "missing"
+                )
+                for detail in details
+            ):
+                raise _SnapshotRebuildRequiredError("a version-1 manifest") from None
+            if any(detail["loc"] == ("descriptor", "text_projection") for detail in details):
+                raise _SnapshotRebuildRequiredError(
+                    "a manifest with an unrecognised text_projection value"
+                ) from None
+            raise
         if persisted is None:
             raise FileNotFoundError(manifest_path)
+        if persisted.descriptor.text_projection != self._runtime.retrieval.text_projection:
+            raise _SnapshotRebuildRequiredError(persisted.descriptor.text_projection)
         database_bytes = self._read_owned_bytes(
             database_path,
             max_bytes=self._snapshot_database_max_bytes(),
@@ -2355,7 +2405,7 @@ class ConcreteKnowledgeProductionService:
         )
         input_characters = self._embedding_max_input_characters()
         return _SNAPSHOT_FILE_BASE_BYTES + record_limit * (
-            input_characters * 4
+            input_characters * 8
             + self._runtime.retrieval.dimensions * _SERIALIZED_FLOAT_MAX_BYTES
             + _SNAPSHOT_RECORD_METADATA_BYTES
         )
@@ -2580,7 +2630,9 @@ def _snapshot_selection(
     try:
         # The verified immutable document already contains full asset and assertion
         # metadata, keyed by the assertion identity the index joined.
-        snapshot_document = loads_bounded(document.searchable_text, max_depth=MAX_STORED_JSON_DEPTH)
+        snapshot_document = loads_bounded(
+            document.evidence_document, max_depth=MAX_STORED_JSON_DEPTH
+        )
         asset = ReferenceAsset.model_validate(snapshot_document["asset"])
         assertions = {
             entry["assertion"]["assertion_id"]: entry["assertion"]

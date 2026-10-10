@@ -1527,6 +1527,9 @@ knowledge:
     snapshot_path: ./data/knowledge/index/current.sqlite3
     build_timeout_seconds: 1800.0
     lexical_backend: sqlite_fts5
+    # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
+    # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
+    text_projection: canonical_json_v1
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45

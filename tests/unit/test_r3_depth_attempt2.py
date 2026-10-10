@@ -136,7 +136,7 @@ async def test_freeze_bundle_stored_read_siblings_refuse_integrity(
         record = active.snapshot.records[0]
         # Labelled immutable snapshot corruption; retrieval output is preserved so
         # the real selected-document reader, rather than a changed retrieval, runs.
-        replacement = record.model_copy(update={"searchable_text": DEEP.decode()})
+        replacement = record.model_copy(update={"evidence_document": DEEP.decode()})
         snapshot = active.snapshot.model_copy(
             update={"records": (replacement, *active.snapshot.records[1:])}
         )

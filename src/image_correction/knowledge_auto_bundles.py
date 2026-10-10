@@ -64,6 +64,7 @@ from image_correction.knowledge_contracts import (
     knowledge_payload_sha256,
 )
 from image_correction.knowledge_index import _FACETS_BY_GATE, KnowledgeCandidateEvidence
+from image_correction.knowledge_text_projection import TextProjection
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
@@ -88,8 +89,7 @@ from image_correction.references import (
 # so that a semantic change invalidates every calibrated threshold.
 AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-request-v1"
 AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v2"] = "auto_reference_bundle_v2"
-AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v2"] = "auto-threshold-set-v2"
-RECORD_TEXT_FORM: Literal["canonical_json_v1"] = "canonical_json_v1"
+AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v3"] = "auto-threshold-set-v3"
 QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-v2"] = (
     "nfc-blank-space-drop-ignorable-casefold-v2"
 )
@@ -222,7 +222,7 @@ class AutoSelectionPolicy:
 class AutoThresholdSet(_AutoModel):
     """Every value that changes which candidates a keyword selects."""
 
-    version: Literal["auto-threshold-set-v2"]
+    version: Literal["auto-threshold-set-v3"]
     min_dense_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
     per_keyword_max_references: StrictInt = Field(ge=1, le=16)
     candidate_window: StrictInt = Field(ge=1, le=10_000)
@@ -237,7 +237,7 @@ class AutoThresholdSet(_AutoModel):
     embedding_revision: str = Field(min_length=1, max_length=256)
     dimensions: StrictInt = Field(ge=1, le=65_536)
     embedding_identity: EmbeddingRunIdentity
-    record_text_form: Literal["canonical_json_v1"]
+    record_text_form: TextProjection
     query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-v2"]
     unicode_version: str = Field(pattern=r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
     facet_policy: Literal["stated-must-match-unstated-unconstrained-v1"]
@@ -751,7 +751,7 @@ def snapshot_asset(record: RetrievalRecord) -> ReferenceAsset:
     """Read the asset the immutable snapshot document joined for this record."""
 
     try:
-        document = loads_bounded(record.searchable_text, max_depth=MAX_STORED_JSON_DEPTH)
+        document = loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)
         asset = ReferenceAsset.model_validate(document["asset"])
     except (KeyError, ValueError, TypeError):
         raise AutoBundleError(
@@ -777,7 +777,7 @@ def snapshot_authorization(record: RetrievalRecord) -> SnapshotAuthorization:
     failure = AutoBundleError(409, "evidence_not_current", "Selected evidence is not current.")
     asset = snapshot_asset(record)
     try:
-        document = loads_bounded(record.searchable_text, max_depth=MAX_STORED_JSON_DEPTH)
+        document = loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)
         rights_document = document["rights"]
         transfer_document = document["transfer"]
         typed_rights = RightsPolicyPayload(rights_policy=record.rights_policy)
@@ -1224,7 +1224,6 @@ __all__ = [
     "MULTIPLICITY_POLICY",
     "QUERY_NORMALIZATION",
     "QUERY_UNICODE_VERSION",
-    "RECORD_TEXT_FORM",
     "SERVICE_PRINCIPAL_ID",
     "AutoBundleBlob",
     "AutoBundleDrop",
