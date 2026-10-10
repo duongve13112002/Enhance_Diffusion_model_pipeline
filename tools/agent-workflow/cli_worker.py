@@ -95,8 +95,16 @@ HOOKS = Path(__file__).resolve().parent / "hooks"
 MCP_MODES = ("default", "minimal")
 # `--mcp minimal` with --strict-mcp-config: the worker sees no MCP server (no tool schemas or server instructions).
 MINIMAL_MCP_CONFIG = json.dumps({"mcpServers": {}})
-DEFAULT_CTX_NUDGE = "120000,150000"
+DEFAULT_CTX_NUDGE = "170000"
 DEFAULT_LOOP_WINDOW = 5
+# Per-worker auto-compact window (user decision 2026-10-10: workers compact near 200K, a nudge at 170K asks for a
+# checkpoint first). Claude Code compacts below the configured window: with a 400K window the 13 measured
+# auto-compactions fired at 366-384K (mean 371K, offset 16-34K, mean 29K; .tmp/context-policy/data-report.md section 4).
+# ASSUMPTION until a live run confirms it: the offset is constant, so 200K + 30K = 230K compacts near 200K.
+DEFAULT_AUTOCOMPACT_WINDOW = "230000"
+# Documented range of the window (claude --help: "100k-1M tokens"; env-vars and settings docs: 100000-1000000).
+AUTOCOMPACT_MIN, AUTOCOMPACT_MAX = 100_000, 1_000_000
+AUTOCOMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 
 
 def venv_python() -> str:
@@ -119,6 +127,23 @@ def validate_ctx_nudge(text: str) -> str:
     if any(v <= 0 for v in values) or values != sorted(set(values)):
         raise SystemExit(f"--ctx-nudge values must be positive and strictly ascending: {text!r}")
     return ",".join(str(v) for v in values)
+
+
+def validate_autocompact_window(text: str) -> int | None:
+    """`off` (None: Claude Code's own window applies) or an integer token count inside the documented range."""
+    if text.strip().lower() in ("off", "none", ""):
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        raise SystemExit(
+            f"--autocompact-window must be 'off' or an integer token count: {text!r}"
+        ) from None
+    if not AUTOCOMPACT_MIN <= value <= AUTOCOMPACT_MAX:
+        raise SystemExit(
+            f"--autocompact-window must be between {AUTOCOMPACT_MIN} and {AUTOCOMPACT_MAX}: {text!r}"
+        )
+    return value
 
 
 def hook_settings(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -159,6 +184,11 @@ def hook_settings(cfg: dict[str, Any]) -> dict[str, Any]:
                             cfg.get("ctx_nudge", "off"),
                             "--loop-window",
                             str(cfg.get("loop_window", 0)),
+                            *(
+                                ["--autocompact-window", str(cfg["autocompact_window"])]
+                                if cfg.get("autocompact_window")
+                                else []
+                            ),
                         ],
                     }
                 ],
@@ -199,7 +229,7 @@ def save(data: dict[str, Any]) -> None:
     REGISTRY.write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
-def child_env(ttl: str) -> dict[str, str]:
+def child_env(ttl: str, autocompact_window: int | None = None) -> dict[str, str]:
     # The desktop host sets ANTHROPIC_BASE_URL for its own session; the CLI must use its own login.
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC")}
     env["PYTHONNOUSERSITE"] = "1"
@@ -214,6 +244,10 @@ def child_env(ttl: str) -> dict[str, str]:
         env["CLAUDE_CODE_PROMPT_CACHE_TTL"] = "1h"
     env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
     env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    # Per-process only: the environment variable takes precedence over the user's autoCompactWindow setting (and over
+    # an ambient value), and nothing is written to ~/.claude. Unset (None) leaves Claude Code's own window untouched.
+    if autocompact_window is not None:
+        env[AUTOCOMPACT_ENV] = str(autocompact_window)
     return env
 
 
@@ -231,7 +265,14 @@ def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[st
         "--disallowedTools",
         DENIED_TOOLS,
         "--settings",
-        json.dumps(hook_settings(worker.get("hooks") or {})),
+        json.dumps(
+            hook_settings(
+                {
+                    **(worker.get("hooks") or {}),
+                    "autocompact_window": worker.get("autocompact_window"),
+                }
+            )
+        ),
         "--permission-mode",
         "dontAsk",
         "--add-dir",
@@ -261,7 +302,7 @@ def run_turn(
         proc = subprocess.Popen(
             cmd,
             cwd=worker["cwd"],
-            env=child_env(worker.get("cache_ttl", "1h")),
+            env=child_env(worker.get("cache_ttl", "1h"), worker.get("autocompact_window")),
             stdout=out,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
@@ -346,6 +387,14 @@ def main() -> int:
         help="context-size nudge thresholds in tokens, comma separated, or 'off'; default %(default)s",
     )
     s.add_argument(
+        "--autocompact-window",
+        default=DEFAULT_AUTOCOMPACT_WINDOW,
+        help=(
+            f"auto-compact window in tokens ({AUTOCOMPACT_MIN}-{AUTOCOMPACT_MAX}) for this worker only, or 'off' to keep "
+            "Claude Code's own window; fixed for the worker's life (send never changes it); default %(default)s"
+        ),
+    )
+    s.add_argument(
         "--loop-warning",
         type=int,
         default=DEFAULT_LOOP_WINDOW,
@@ -373,8 +422,11 @@ def main() -> int:
             idle = ""
             if w.get("last_used") and w.get("status") == "idle":
                 idle = f"idle {int((dt.datetime.now() - dt.datetime.fromisoformat(w['last_used'])).total_seconds() // 60)} min"
+            window = w.get(
+                "autocompact_window", "unset"
+            )  # unset: registered before the flag; off: stored as null
             print(
-                f"{name}: {w['model']}/{w['effort']} {w['status']} {idle} ctx={w.get('context_tokens')} turns={w.get('turns', 0)} task={w.get('label')}"
+                f"{name}: {w['model']}/{w['effort']} {w['status']} {idle} ctx={w.get('context_tokens')} window={'off' if window is None else window} turns={w.get('turns', 0)} task={w.get('label')}"
             )
         return 0
     if a.cmd == "retire":
@@ -408,6 +460,14 @@ def main() -> int:
                     "loop_window": max(0, a.loop_warning),
                 },
             }
+            window = validate_autocompact_window(a.autocompact_window)
+            nudge = data[a.name]["hooks"]["ctx_nudge"]
+            if window is not None and nudge != "off" and int(nudge.split(",")[-1]) >= window:
+                raise SystemExit(
+                    f"--ctx-nudge {nudge} must stay below --autocompact-window {window}: "
+                    "the nudge would fire only after compaction"
+                )
+            data[a.name]["autocompact_window"] = window
             venv_python()  # fail at start, not at the first turn, when the interpreter for the hooks is missing
         else:
             w = data.get(a.name)

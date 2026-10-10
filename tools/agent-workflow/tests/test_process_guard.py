@@ -448,3 +448,260 @@ def test_powershell_method_spellings_are_blocked(cmd: str) -> None:
 def test_unrelated_method_calls_are_allowed() -> None:
     assert not blocked("$p.'Name'()", "PowerShell")
     assert not blocked("Invoke-CimMethod $x -MethodName Create", "PowerShell")
+
+
+# --- Command positions only (WFTOOLS3): the three logged false positives, their negative twins and the siblings. ---
+# The logs in .tmp/pm-state/process-guard.log keep the first 300 characters of each command; the part after that is
+# reconstructed here from the same task (same shape: a heredoc whose body mentions the guarded words).
+LOGGED_FALSE_POSITIVES = [
+    # 1. 2026-10-10T19:29 heredoc writing a test file: a body line starting with `kill` ("kill target `=`")
+    (
+        "cd /d/Project_github/x/tests && cat > test_cli_worker.py <<'EOF'\n"
+        '"""Unit tests for cli_worker.py command building (no claude process is started)."""\n\n'
+        "from __future__ import annotations\n\nimport json\n\nkill = 1\n\n"
+        "def test_x() -> None:\n    assert kill\nEOF\npytest -q",
+        "Bash",
+    ),
+    # 2. 2026-10-10T20:03 sed script whose text mentions options, then a heredoc with `.Kill()` in the body
+    (
+        "sed -i '358s#-c/-Command/\\\\c option#-c / -Command / /c option#' hooks/process_guard.py"
+        " && sed -n 358p hooks/process_guard.py\n"
+        "cat >> tests/test_process_guard.py <<'EOF'\n\n\ndef _prefixes(full: str, start: int) -> list[str]:\n"
+        "    return [full[:k] for k in range(start, len(full) + 1)]\n\n"
+        'BAD = ["$p.Kill()", "(Get-Process x).Terminate()", "Get-Process | % Kill"]\nEOF',
+        "Bash",
+    ),
+    # 3. 2026-10-10T20:04 python reading a heredoc body with README text about .Kill()/.Terminate()
+    (
+        "python - <<'EOF'\np='README.md'\ns=open(p,encoding='utf-8').read()\n"
+        'a="`.Kill()`/`.Terminate()` is caught only on `$var`, `$_`, `)`, `]` or `}` receivers"\n'
+        'old="`.Kill()`/`.Terminate()` is caught only on `$var`; Invoke-WmiMethod terminate"\n'
+        "assert old in s\nopen(p,'w',encoding='utf-8').write(s.replace(old, a))\nEOF",
+        "Bash",
+    ),
+]
+
+
+@pytest.mark.parametrize(("cmd", "tool"), LOGGED_FALSE_POSITIVES)
+def test_logged_false_positives_are_now_allowed(cmd: str, tool: str) -> None:
+    assert guard.classify(cmd, tool) is None, guard.classify(cmd, tool)
+
+
+NEGATIVE_TWINS = [
+    # a real command after the heredoc ended, or on the line of the operator
+    ("cat > f <<'EOF'\ntext\nEOF\nkill python", "Bash"),
+    ("cat > f <<'EOF'\ntext\nEOF\npkill python", "Bash"),
+    ("cat <<'EOF' && pkill python\nbody\nEOF", "Bash"),
+    ("cat <<'EOF'; kill python\nbody\nEOF", "Bash"),
+    ("cat <<A <<B\n1\nA\n2\nB\nkill python", "Bash"),
+    ("cat <<-EOF\n\tx\n\tEOF\nkill python", "Bash"),
+    ("cat <<EOF\nEOF\ntaskkill /IM python.exe", "Bash"),
+    ("python - <<'EOF'\nprint(1)\nEOF\nStop-Process -Name python", "Bash"),
+    # shell strings are still parsed
+    ('bash -c "pkill x"', "Bash"),
+    ("cat > f <<'EOF'\nx\nEOF\nbash -c \"pkill x\"", "Bash"),
+    ("sh -c 'cat <<EOF\nkill python\nEOF'", "Bash"),
+    ("bash -c \"$(cat <<'EOF'\npkill x\nEOF\n)\"", "Bash"),
+    ("eval \"$(cat <<'EOF'\npkill x\nEOF\n)\"", "Bash"),
+    ('powershell -Command "$p.Kill()"', "Bash"),
+    ("Start-Process powershell -ArgumentList '-Command','Stop-Process -Name x'", "PowerShell"),
+    ("Start-Process powershell -ArgumentList '-Command', '$p.Kill()'", "PowerShell"),
+    ("Start-Process powershell -ArgumentList '-Command Stop-Process -Name x'", "PowerShell"),
+    ("Invoke-Expression 'Stop-Process -Name x'", "PowerShell"),
+    ("iex @'\nStop-Process -Name python\n'@", "PowerShell"),
+    # a shell reads the heredoc, here-string or pipe
+    ("bash <<'EOF'\npkill x\nEOF", "Bash"),
+    ("sudo -u root bash <<EOF\npkill x\nEOF", "Bash"),
+    ("cat <<'EOF' | sh\npkill x\nEOF", "Bash"),
+    ("cat <<EOF | cmd\ntaskkill /IM x\nEOF", "Bash"),
+    ('bash <<< "pkill x"', "Bash"),
+    ('echo "pkill x" | bash', "Bash"),
+    ("echo pkill x | sh", "Bash"),
+    ("printf '%s\\n' 'pkill x' | sh", "Bash"),
+    ("@'\nStop-Process -Name python\n'@ | powershell -NoProfile -", "PowerShell"),
+    # expansion executes: unquoted heredoc delimiter, double quotes
+    ("cat <<EOF\n$(pkill x)\nEOF", "Bash"),
+    ("cat <<EOF\n`pkill x`\nEOF", "Bash"),
+    ('echo "$(pkill x)"', "Bash"),
+    ('echo "a `pkill x`"', "Bash"),
+    ('@"\n$(Stop-Process -Name python)\n"@ | Out-Null', "PowerShell"),
+    ('Write-Output "$(Stop-Process -Name python)"', "PowerShell"),
+    # text that only looks like a heredoc, comment or data
+    ("echo $((1<<EOF))\npkill x\nEOF", "Bash"),
+    ("cat <<EOF\npkill x", "Bash"),  # unterminated: the text stays code
+    ("echo hi # cat <<EOF\npkill x\nEOF", "Bash"),
+    ("echo a # don't\npkill x", "Bash"),
+    ("mytool '$p.Kill()'", "Bash"),
+    ("$x = Invoke-Expression '$p.Kill()'", "PowerShell"),
+    ("$x = @'\nhi\n'@\nStop-Process -Name x", "PowerShell"),
+    ("<# c #> Stop-Process -Name x", "PowerShell"),
+    ("Stop-Process -Name x # -Id 12", "PowerShell"),
+]
+
+
+@pytest.mark.parametrize(("cmd", "tool"), NEGATIVE_TWINS)
+def test_negative_twins_still_block(cmd: str, tool: str) -> None:
+    assert guard.classify(cmd, tool) is not None, cmd
+
+
+CONTEXT_ALLOWED = [
+    # heredoc bodies, comments, data-command strings and string literals are not commands
+    ("cat <<'EOF'\n$(pkill x)\nEOF", "Bash"),
+    ("cat <<'EOF' | grep sh\npkill x\nEOF", "Bash"),
+    ("cat <<-EOF\n\tpkill\n\tEOF\nkill 12", "Bash"),
+    ("git commit -F - <<'EOF'\nDocument pkill and $p.Kill()\nEOF", "Bash"),
+    ("git commit -m \"$(cat <<'EOF'\npkill is blocked; $p.Kill() too\nEOF\n)\"", "Bash"),
+    (
+        "python - <<'EOF'\nimport os\nos.kill(1, 9)\nEOF",
+        "Bash",
+    ),  # interpreter code stays uninspected
+    ("echo a # pkill x", "Bash"),
+    ("echo '$p.Kill()'", "Bash"),
+    ("sed -e 's/(Get-Process x).Kill()/y/' f", "Bash"),
+    ('git commit -m "mention $p.Kill() and .Terminate()"', "Bash"),
+    ("echo '$(pkill x)'", "Bash"),
+    ("$x = @'\n$p.Kill()\n'@\nGet-Date", "PowerShell"),
+    ("$x=@'\n$p.Kill()\n'@\nGet-Date", "PowerShell"),
+    ("Write-Output '$p.Kill()'", "PowerShell"),
+    ("Set-Content f.txt -Value '(Get-Process x).Kill()'", "PowerShell"),
+    ("$x = '$p.Kill()'", "PowerShell"),
+    ("# $p.Kill()\nGet-Date", "PowerShell"),
+    ("<# $p.Kill() #> Get-Date", "PowerShell"),
+    ("Stop-Process -Id 12 # -Name x", "PowerShell"),
+]
+
+
+@pytest.mark.parametrize(("cmd", "tool"), CONTEXT_ALLOWED)
+def test_non_command_text_is_ignored(cmd: str, tool: str) -> None:
+    assert guard.classify(cmd, tool) is None, (cmd, guard.classify(cmd, tool))
+
+
+def test_hook_allows_a_logged_false_positive_end_to_end(tmp_path: Path) -> None:
+    cmd, tool = LOGGED_FALSE_POSITIVES[2]
+    ok = run_hook({"tool_name": tool, "tool_input": {"command": cmd}}, tmp_path)
+    assert ok.returncode == 0 and ok.stderr == ""
+    assert not (tmp_path / "pm-state" / "process-guard.log").exists()
+    twin = run_hook(
+        {"tool_name": "Bash", "tool_input": {"command": cmd + "\nkill python"}}, tmp_path
+    )
+    assert twin.returncode == 2 and "BLOCKED by process_guard" in twin.stderr
+
+
+def test_parse_failure_with_a_guarded_verb_still_blocks_heredoc_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*a: object, **k: object) -> None:
+        raise RuntimeError("parser bug")
+
+    monkeypatch.setattr(guard, "_parse", boom)
+    assert (
+        guard.classify("cat <<'EOF'\npkill python\nEOF") is not None
+    )  # fail closed on the raw text
+    assert guard.classify("cat <<'EOF'\nhello\nEOF") is None
+
+
+def test_heredoc_edge_forms_do_not_crash() -> None:
+    for cmd in [
+        "cat <<",
+        "cat <<-",
+        "cat << ",
+        "cat <<''\n\n",
+        "cat <<'EOF",
+        "cat <<EOF\r\nbody\r\nEOF\r\nkill 1",
+        "<<EOF",
+        "cat <<EOF\n",
+        "@'",
+        "@'\n",
+        '@"\n$(\n"@',
+        "<#",
+        "echo $((1<<",
+        "(( 1 << 2 ))\ncat <<EOF\nx\nEOF",
+    ]:
+        for tool in ("Bash", "PowerShell"):
+            guard.classify(cmd, tool)
+    assert guard.classify("cat <<EOF\r\nbody\r\nEOF\r\nkill python") is not None
+    assert guard.classify("cat <<EOF\r\npkill\r\nEOF\r\nkill 1") is None
+
+
+if st is not None:
+    # The body alphabet includes quotes, separators, guarded verbs, `#` and `<<`; `$` and the backtick stay out
+    # because an unquoted delimiter expands them (that case is the substitution tests above).
+    body_text = st.text(
+        alphabet=st.sampled_from(
+            list(
+                "abc kill pkill Stop-Process -Name taskkill /IM $_.Kill() Terminate(){}|;&<>'\"#\\\n\t\r"
+            )
+        ),
+        max_size=120,
+    )
+    tails = st.sampled_from(
+        ["", "echo done", "kill 123", "pkill python", "Stop-Process -Name x", "ls | wc"]
+    )
+
+    def _verdict(cmd: str, tool: str) -> bool:
+        return guard.classify(cmd, tool) is not None
+
+    @settings(max_examples=300, derandomize=True, deadline=None)
+    @given(
+        body=body_text,
+        tail=tails,
+        head=st.sampled_from(
+            ["cat > f", "python -", "cat >> notes.md", "tee out.txt", "git commit -F -"]
+        ),
+        delim=st.sampled_from(["EOF", "'EOF'", '"EOF"', "\\EOF", "E'O'F"]),
+        dash=st.sampled_from(["", "-"]),
+    )
+    def test_property_heredoc_body_never_changes_the_verdict(
+        body: str, tail: str, head: str, delim: str, dash: str
+    ) -> None:
+        # Quoted delimiter: the body is literal, so any body gives the verdict of an empty body.
+        name = delim.replace("'", "").replace('"', "").replace("\\", "")
+        if any(line.rstrip("\r").lstrip("\t") == name for line in body.split("\n")):
+            return  # the body would end early
+        sep = "\n" if tail else ""
+        tab = "\t" if dash else ""
+        quoted = delim != "EOF"
+        make = lambda b: f"{head} <<{dash}{delim}\n{b}\n{tab}{name}{sep}{tail}"  # noqa: E731
+        if quoted:
+            assert _verdict(make(body), "Bash") == _verdict(make(""), "Bash"), repr(make(body))
+        else:
+            clean = body.replace("$", "").replace("`", "")
+            assert _verdict(make(clean), "Bash") == _verdict(make(""), "Bash"), repr(make(clean))
+
+    ps_body = st.text(
+        alphabet=st.sampled_from(
+            list(
+                "abc kill Stop-Process -Name taskkill /IM _.Kill() Terminate(){}|;&<>'\"#\\\n\t\r%[]="
+            )
+        ),
+        max_size=120,
+    )
+
+    @settings(max_examples=300, derandomize=True, deadline=None)
+    @given(
+        body=ps_body,
+        tail=st.sampled_from(["", "Get-Date", "Stop-Process -Id 12", "Stop-Process -Name x"]),
+        quote=st.sampled_from(["'", '"']),
+        prefix=st.sampled_from(["$x = ", "Set-Content f.txt -Value ", "Write-Output ", "$x="]),
+    )
+    def test_property_here_string_body_never_changes_the_verdict(
+        body: str, tail: str, quote: str, prefix: str
+    ) -> None:
+        if any(line.startswith(quote + "@") for line in body.split("\n")):
+            return  # the body would end early
+        make = lambda b: f"{prefix}@{quote}\n{b}\n{quote}@\n{tail}"  # noqa: E731
+        assert _verdict(make(body), "PowerShell") == _verdict(make(""), "PowerShell"), repr(
+            make(body)
+        )
+
+    @settings(max_examples=200, derandomize=True, deadline=None)
+    @given(body=body_text, delim=st.sampled_from(["", "'", '"']))
+    def test_property_shell_fed_heredoc_is_parsed_as_a_script(body: str, delim: str) -> None:
+        # The opposite invariant: when a shell reads the heredoc, a guarded command in the body blocks.
+        body = "".join(
+            ch for ch in body if ch not in "'\"\\<"
+        )  # no quote or nested heredoc may swallow the verb
+        if any(line.rstrip("\r") == "EOF" for line in body.split("\n")):
+            return
+        cmd = f"bash <<{delim}EOF{delim}\n{body}\npkill python\nEOF"
+        assert _verdict(cmd, "Bash"), repr(cmd)

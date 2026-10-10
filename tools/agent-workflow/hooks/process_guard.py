@@ -4,6 +4,11 @@ Footer rule 12: stop only processes you started, by the PID you recorded; never 
 command-line match. Standard library only (runs with `python -B -I`). Reads the hook JSON on stdin;
 exit 2 with a short stderr reason blocks the tool call (documented PreToolUse contract), exit 0 allows.
 
+Only command positions are classified. Heredoc bodies, PowerShell here-strings, comments and the quoted arguments of
+data commands (`echo`, `cat`, `sed`, `git`, `python`, ...) are text, not commands, and are skipped. They are parsed again
+when something executes them: a shell reading a heredoc or a pipe, `bash -c`, `iex`, `$(...)` or backticks inside double
+quotes, and quoted arguments of any command that is not a known data command.
+
 This is a safety net against accidents (name/wildcard/pipeline kills), not a sandbox: code that stops
 processes from inside an interpreter (`python -c "os.kill(...)"`) is not inspected.
 """
@@ -16,6 +21,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 GUARDED_TOOLS = {"Bash", "PowerShell"}
 MAX_DEPTH = 4
@@ -126,42 +132,197 @@ LOOSE_VERB = re.compile(
     r"(?<![\w.-])(taskkill|pkill|killall|skill|stop-process|spps|wmic|tskill|pskill)(\.exe)?(?![\w-])",
     re.I,
 )
+# Commands whose quoted arguments are data, not code. Anything else keeps its quoted text under the whole-text patterns.
+DATA_HEADS = {
+    *(
+        "echo",
+        "printf",
+        "cat",
+        "sed",
+        "awk",
+        "gawk",
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "head",
+        "tail",
+        "tee",
+        "wc",
+    ),
+    *("sort", "uniq", "diff", "cut", "tr", "git", "node", "ruby", "perl", "py"),
+    *(
+        "write-output",
+        "write-host",
+        "write-error",
+        "write-warning",
+        "write-verbose",
+        "write-information",
+    ),
+    *(
+        "out-file",
+        "set-content",
+        "add-content",
+        "select-string",
+        "sls",
+        "tee-object",
+        "set-variable",
+    ),
+}
+DATA_HEAD_PATTERN = re.compile(r"(python|pypy)[\d.]*")
+ASSIGN_OPS = {"=", "+=", "-=", "*=", "/=", "%="}
+PS_GLUED_ASSIGN = re.compile(r"^\$\{?[\w:]+\}?[-+*/%]?=")
 REDIRECT = re.compile(r"^(\*|\d)*[<>]{1,2}&?\S*$")
 BARE_REDIRECT = re.compile(r"^(\*|\d)*[<>]{1,2}$")
 
 
 class Word(str):
-    quoted: bool
+    quoted: bool  # some part of the word was quoted
+    literal: bool  # the whole word was one quoted string (no unquoted text glued to it)
 
-    def __new__(cls, text: str, quoted: bool = False) -> Word:
+    def __new__(cls, text: str, quoted: bool = False, literal: bool = False) -> Word:
         obj = super().__new__(cls, text)
         obj.quoted = quoted
+        obj.literal = literal
         return obj
 
 
-def _segments(text: str, shell: str) -> list[tuple[list[Word], bool]]:
-    """Split into (words, piped_in) command segments; quotes are removed, redirections dropped."""
-    segments: list[tuple[list[Word], bool]] = []
+class Heredoc:
+    """A bash heredoc: `expand` is False when the delimiter was quoted (the body is then literal text)."""
+
+    def __init__(self, delim: str, strip_tabs: bool, expand: bool) -> None:
+        self.delim, self.strip_tabs, self.expand, self.body = delim, strip_tabs, expand, ""
+
+
+class Segment(NamedTuple):
+    words: list[Word]
+    piped: bool
+    heredocs: list[Heredoc]
+    substitutions: list[
+        str
+    ]  # `$(...)` and backtick text inside double-quoted strings (they execute)
+    here_strings: list[str]  # operands of `<<<`
+
+
+class Parsed(NamedTuple):
+    segments: list[Segment]
+    masked: str  # the text with comments, heredoc bodies and data-command strings blanked, for the whole-text patterns
+
+
+def _substitutions(raw: str, shell: str) -> list[str]:
+    """Command-substitution texts (`$(...)`, bash backticks) inside the body of an expanding string."""
+    escape = {"bash": "\\", "ps": "`"}.get(shell)
+    out: list[str] = []
+    i, n = 0, len(raw)
+    while i < n:
+        c = raw[i]
+        if escape and c == escape:
+            i += 2
+        elif raw.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += (raw[j] == "(") - (raw[j] == ")")
+                j += 1
+            out.append(raw[i + 2 : j - 1] if depth == 0 else raw[i + 2 :])
+            i = j
+        elif shell == "bash" and c == "`":
+            end = raw.find("`", i + 1)
+            end = n if end < 0 else end
+            out.append(raw[i + 1 : end])
+            i = end + 1
+        else:
+            i += 1
+    return out
+
+
+def _read_delimiter(text: str, j: int) -> tuple[str, bool, int]:
+    """The heredoc delimiter word at text[j:]: (delimiter, expands, end). Quotes or a backslash stop expansion."""
+    n = len(text)
+    out: list[str] = []
+    expand = True
+    while j < n and not text[j].isspace() and text[j] not in ";|&()<>":
+        c = text[j]
+        if c in "\"'":
+            end = text.find(c, j + 1)
+            end = n if end < 0 else end
+            out.append(text[j + 1 : end])
+            expand, j = False, end + 1
+        elif c == "\\" and j + 1 < n:
+            out.append(text[j + 1])
+            expand, j = False, j + 2
+        else:
+            out.append(c)
+            j += 1
+    return "".join(out), expand, j
+
+
+def _read_heredoc_body(text: str, pos: int, heredoc: Heredoc) -> int | None:
+    """Store the body that starts at `pos`, return the position after its terminator line; None when there is none
+    (a misread `<<` must not hide the rest of the command, so the text then stays code)."""
+    n, start = len(text), pos
+    while pos < n:
+        eol = text.find("\n", pos)
+        end = n if eol < 0 else eol
+        line = text[pos:end].rstrip("\r")
+        if heredoc.strip_tabs:
+            line = line.lstrip("\t")
+        following = n if eol < 0 else eol + 1
+        if line == heredoc.delim:
+            heredoc.body = text[start:pos]
+            return following
+        pos = following
+    return None
+
+
+def _mask(text: str, regions: list[tuple[int, int]]) -> str:
+    out: list[str] = []
+    pos = 0
+    for start, end in sorted(regions):
+        if end <= pos:
+            continue
+        out += [text[pos : max(start, pos)], " "]
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _parse(text: str, shell: str, executed: bool = False) -> Parsed:
+    """Split into command segments; quotes are removed and redirections dropped. Text that is not a command position
+    (comments, heredoc bodies, here-strings) is not tokenized: heredoc bodies are attached to their segment.
+    `executed` text (a `bash -c`, `eval` or `iex` argument) keeps heredoc bodies as code: `bash -c "$(cat <<'EOF' ..."`
+    runs the body."""
+    segments: list[Segment] = []
     words: list[Word] = []
     cur: list[str] = []
     cur_quoted = False
+    cur_plain = False  # unquoted text in the current word
     in_word = False
     piped = False
+    seg_heredocs: list[Heredoc] = []
+    seg_subs: list[str] = []
+    seg_regions: list[tuple[int, int]] = []  # quoted text of the segment being built
+    blank: list[tuple[int, int]] = []
+    pending: list[Heredoc] = []  # heredocs whose body starts after the next newline
+    arith: list[
+        bool
+    ] = []  # open parentheses; True inside bash `((`, where `<<` is a shift, not a heredoc
     escape = {"bash": "\\", "ps": "`"}.get(shell)
 
     def end_word() -> None:
-        nonlocal cur, cur_quoted, in_word
+        nonlocal cur, cur_quoted, cur_plain, in_word
         if in_word:
-            words.append(Word("".join(cur), cur_quoted))
-        cur, cur_quoted, in_word = [], False, False
+            words.append(Word("".join(cur), cur_quoted, cur_quoted and not cur_plain))
+        cur, cur_quoted, cur_plain, in_word = [], False, False, False
 
     def end_segment(pipe: bool) -> None:
-        nonlocal words, piped
+        nonlocal words, piped, seg_heredocs, seg_subs, seg_regions
         end_word()
-        if words:
-            segments.append((_strip_redirects(words), piped))
-            words = []
-            piped = pipe
+        if words or seg_heredocs or seg_subs:
+            stripped, here_strings = _strip_redirects(words)
+            segments.append(Segment(stripped, piped, seg_heredocs, seg_subs, here_strings))
+            if _is_data_segment(stripped):
+                blank.extend(seg_regions)
+            words, piped, seg_heredocs, seg_subs, seg_regions = [], pipe, [], [], []
         else:
             piped = piped or pipe
 
@@ -174,45 +335,183 @@ def _segments(text: str, shell: str) -> list[tuple[list[Word], bool]]:
                 if c == '"' and escape and text[j] == escape and j + 1 < n:
                     j += 1
                 j += 1
-            cur.append(text[i + 1 : j])
+            piece = text[i + 1 : j]
+            cur.append(piece)
             cur_quoted = in_word = True
+            seg_regions.append((i, j + 1))
+            if c == '"' and shell in ("bash", "ps"):
+                seg_subs += _substitutions(piece, shell)
             i = j + 1
             continue
+        if not in_word and shell in ("bash", "ps") and c == "#":
+            eol = text.find("\n", i)
+            end = n if eol < 0 else eol
+            blank.append((i, end))
+            i = end
+            continue
+        if not in_word and shell == "ps" and text.startswith("<#", i):
+            close = text.find("#>", i + 2)
+            end = n if close < 0 else close + 2
+            blank.append((i, end))
+            i = end
+            continue
+        if (
+            (not in_word or (cur and cur[-1].endswith("=")))
+            and shell == "ps"
+            and c == "@"
+            and i + 1 < n
+            and text[i + 1] in "\"'"
+        ):
+            quote, eol = text[i + 1], text.find("\n", i + 2)
+            if (
+                eol >= 0 and not text[i + 2 : eol].strip()
+            ):  # here-string header: nothing after the opening quote
+                body_start, pos, end = eol + 1, eol + 1, n
+                while pos < n:
+                    if text.startswith(quote + "@", pos):  # the terminator must start its line
+                        end = pos
+                        break
+                    nl = text.find("\n", pos)
+                    pos = n if nl < 0 else nl + 1
+                after = min(n, end + 2)
+                body = text[body_start:end]
+                cur.append(body)
+                cur_quoted = in_word = True
+                seg_regions.append((i, after))
+                if quote == '"':
+                    seg_subs += _substitutions(body, "ps")
+                i = after
+                continue
+        if shell == "bash" and text.startswith("<<<", i):
+            end_word()
+            cur.append("<<<")  # here-string operator; _strip_redirects reads its operand
+            cur_plain = in_word = True
+            i += 3
+            continue
+        if (
+            shell == "bash"
+            and c == "<"
+            and text.startswith("<<", i)
+            and not any(arith)
+            and not executed
+        ):
+            j = i + 2
+            strip_tabs = j < n and text[j] == "-"
+            j += strip_tabs
+            while j < n and text[j] in " \t":
+                j += 1
+            delim, expand, end = _read_delimiter(text, j)
+            if end > j:
+                end_word()
+                heredoc = Heredoc(delim, strip_tabs, expand)
+                seg_heredocs.append(heredoc)
+                pending.append(heredoc)
+                i = end
+                continue
         if escape and c == escape and i + 1 < n and text[i + 1] != "\n":
             cur.append(text[i + 1])
-            in_word = True
+            cur_plain = in_word = True
             i += 2
             continue
         if c.isspace() and c != "\n":
             end_word()
         elif c == "&" and ((i > 0 and text[i - 1] in "<>") or (i + 1 < n and text[i + 1] == ">")):
             cur.append(c)
-            in_word = True
+            cur_plain = in_word = True
         elif c in SEPARATORS:
+            if shell == "bash" and c == "(":
+                arith.append(
+                    text.startswith("((", i) or bool(arith and arith[-1] and text[i - 1] == "(")
+                )
+            elif shell == "bash" and c == ")" and arith:
+                arith.pop()
             is_pipe = c == "|" and not (i + 1 < n and text[i + 1] == "|")
             if c == "|" and not is_pipe:
                 i += 1
             end_segment(is_pipe)
+            if c == "\n" and pending:
+                pos = i + 1
+                for heredoc in pending:
+                    following = _read_heredoc_body(text, pos, heredoc)
+                    if following is None:
+                        break
+                    blank.append((pos, following))
+                    pos = following
+                pending = []
+                i = pos
+                continue
         else:
             cur.append(c)
-            in_word = True
+            cur_plain = in_word = True
         i += 1
     end_segment(False)
-    return segments
+    return Parsed(segments, _mask(text, blank))
 
 
-def _strip_redirects(words: list[Word]) -> list[Word]:
+def _strip_redirects(words: list[Word]) -> tuple[list[Word], list[str]]:
     out: list[Word] = []
+    here_strings: list[str] = []
     skip = False
+    take = False  # the next word is the operand of a bare `<<<`
     for w in words:
+        if take:
+            here_strings.append(str(w))
+            take = False
+            continue
         if skip:
             skip = False
+            continue
+        if str(w).startswith("<<<") and (not w.quoted or len(w) > 3):
+            if len(w) > 3:
+                here_strings.append(str(w)[3:])
+            else:
+                take = True
             continue
         if not w.quoted and REDIRECT.match(w):
             skip = bool(BARE_REDIRECT.match(w))
             continue
         out.append(w)
-    return out
+    return out, here_strings
+
+
+def _command_head(words: list[Word]) -> tuple[int | None, bool]:
+    """Index of the command word after assignments and wrappers, and whether a wrapper was seen."""
+    i = 0
+    seen_wrapper = False
+    while i < len(words):
+        w = str(words[i])
+        if re.match(r"^\w+=", w) and not words[i].quoted:
+            i += 1
+        elif _head(w) in WRAPPERS and not (words[i].quoted and " " in w):
+            seen_wrapper = True
+            i += 1
+        elif seen_wrapper and (w.startswith("-") or w.isdigit()):
+            i += 1  # option or count of the wrapper, e.g. `xargs -r kill`, `timeout 5 kill`
+        else:
+            break
+    return (i if i < len(words) else None), seen_wrapper
+
+
+def _is_data_segment(words: list[Word]) -> bool:
+    """True when the segment's quoted text is data: a data command, an assignment, or a bare string statement."""
+    if not words:
+        return True
+    first = str(words[0])
+    if first.startswith("$"):
+        if PS_GLUED_ASSIGN.match(first):
+            return True
+        if len(words) > 1 and str(words[1]) in ASSIGN_OPS:
+            return _is_data_segment(
+                words[2:]
+            )  # `$x = Invoke-Expression '...'` runs its right-hand side
+    index, seen_wrapper = _command_head(words)
+    if index is None:
+        return True
+    head = words[index]
+    if not seen_wrapper and head.literal and (re.search(r"\s", head) or index == len(words) - 1):
+        return True  # a string statement, not a quoted command name followed by arguments
+    name = _head(head)
+    return name in DATA_HEADS or bool(DATA_HEAD_PATTERN.fullmatch(name))
 
 
 def _head(word: str) -> str:
@@ -374,37 +673,70 @@ def _inner_command(args: list[str], shell_kind: str) -> str | None:
     return None
 
 
-def _classify(text: str, shell: str, depth: int) -> str | None:
+def _shell_kind(word: str) -> str | None:
+    return SHELLS.get(_head(word))
+
+
+def _stream_scripts(segments: list[Segment], idx: int) -> tuple[list[str], str | None]:
+    """Texts a segment feeds to a shell (heredocs, `<<<`, its output piped into one) and that shell's kind."""
+    seg = segments[idx]
+    end = idx
+    while end + 1 < len(segments) and segments[end + 1].piped:
+        end += 1
+    downstream: str | None = None
+    for later in segments[idx + 1 : end + 1]:
+        head, _ = _command_head(later.words)
+        downstream = downstream or (_shell_kind(later.words[head]) if head is not None else None)
+    own = next(
+        (k for k in map(_shell_kind, seg.words) if k), None
+    )  # any word: `sudo -u root bash <<EOF`
+    kind = own or downstream
+    if not kind:
+        return [], None
+    scripts = [h.body for h in seg.heredocs] + seg.here_strings
+    if downstream and seg.words:  # `echo "pkill x" | sh`: the arguments become the script
+        head, _ = _command_head(seg.words)
+        scripts += [
+            " ".join(seg.words[0 if head is None else head + 1 :]),
+            *(str(w) for w in seg.words if w.quoted),
+        ]
+    return scripts, kind
+
+
+def _classify(text: str, shell: str, depth: int, executed: bool = False) -> str | None:
     if depth > MAX_DEPTH:
         return None
+    parsed = _parse(text, shell, executed)
     for pattern, reason in TEXT_PATTERNS:
-        if pattern.search(text):
+        if pattern.search(parsed.masked):
             return reason
-    for words, piped in _segments(text, shell):
-        seg_reason = _classify_segment(words, piped, shell, depth)
+    for idx, seg in enumerate(parsed.segments):
+        seg_reason = _classify_segment(seg.words, seg.piped, shell, depth)
         if seg_reason:
             return seg_reason
+        scripts, kind = _stream_scripts(parsed.segments, idx)
+        inner = [(script, kind) for script in scripts] if kind else []
+        if not kind:  # an unquoted-delimiter heredoc expands `$(...)` and backticks even when nothing executes it
+            inner = [
+                (sub, shell)
+                for h in seg.heredocs
+                if h.expand
+                for sub in _substitutions(h.body, "bash")
+            ]
+        inner += [(sub, shell) for sub in seg.substitutions]
+        for script, script_shell in inner:
+            seg_reason = _classify(script, script_shell or shell, depth + 1)
+            if seg_reason:
+                return seg_reason
     return None
 
 
 def _classify_segment(words: list[Word], piped: bool, shell: str, depth: int) -> str | None:
-    i = 0
-    seen_wrapper = False
-    while i < len(words):
-        w = str(words[i])
-        if re.match(r"^\w+=", w) and not words[i].quoted:
-            i += 1
-        elif _head(w) in WRAPPERS and not (words[i].quoted and " " in w):
-            seen_wrapper = True
-            i += 1
-        elif seen_wrapper and (w.startswith("-") or w.isdigit()):
-            i += 1  # option or count of the wrapper, e.g. `xargs -r kill`, `timeout 5 kill`
-        else:
-            break
-    if i >= len(words):
+    i, seen_wrapper = _command_head(words)
+    if i is None:
         return None
     if seen_wrapper and words[i].quoted and re.search(r"\s", words[i]):
-        return _classify(str(words[i]), shell, depth + 1)  # e.g. `iex "taskkill /IM x"`
+        return _classify(str(words[i]), shell, depth + 1, True)  # e.g. `iex "taskkill /IM x"`
     head = _head(words[i])
     args = [str(a) for a in words[i + 1 :]]
     if head in NAME_KILLERS:
@@ -423,12 +755,17 @@ def _classify_segment(words: list[Word], piped: bool, shell: str, depth: int) ->
         inner_shell = SHELLS.get(head, shell)
         encoded = _decode_encoded(args, inner_shell == "ps")
         if encoded:
-            reason = _classify(encoded, "ps", depth + 1)
+            reason = _classify(encoded, "ps", depth + 1, True)
             if reason:
                 return reason
         inner = _inner_command(args, inner_shell)
+        if inner is None and seen_wrapper and any(re.search(r"[\s,]", a) for a in args):
+            # `Start-Process powershell -ArgumentList '-Command','...'`: the option and its text arrive as one word.
+            inner = _inner_command(
+                [t for a in args for t in re.split(r"[\s,]+", a) if t], inner_shell
+            )
         if inner:
-            return _classify(inner, inner_shell, depth + 1)
+            return _classify(inner, inner_shell, depth + 1, True)
     return None
 
 

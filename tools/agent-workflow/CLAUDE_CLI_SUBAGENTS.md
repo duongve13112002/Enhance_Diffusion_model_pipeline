@@ -41,14 +41,15 @@ Run `start` and `send` in the background (the call blocks until the turn ends; d
 | `--label` | Task label shown by `status` |
 | `--timeout-minutes` | Per-turn limit, default 300; the launcher kills only that worker's process tree |
 | `--cache-ttl 5m\|1h` | Required (see section 3) |
-| `--process-guard`, `--ctx-nudge`, `--loop-warning` | Guard hooks, on by default ([README](README.md#guard-hooks)) |
+| `--process-guard`, `--ctx-nudge`, `--loop-warning` | Guard hooks, on by default ([README](README.md#guard-hooks)); the nudge is at 170K |
+| `--autocompact-window N\|off` | Per-worker auto-compact window, default 230000 so compaction fires near 200K ([README](README.md#context-policy)); fixed for the worker's life |
 | `--mcp default\|minimal` | `minimal` removes all MCP servers (about 6% smaller first call; also removes the research connectors) |
 
 - **Message = brief + footer:** the file contains the task brief with its Configuration impact, then [tasks/AGENT_BRIEF_FOOTER.md](../../tasks/AGENT_BRIEF_FOOTER.md) verbatim. Write it as UTF-8 without BOM (a BOM is tolerated but pollutes the prompt). Put long evidence in files and reference them.
 - **Results:** `.tmp/cli-jobs/<w>/NNN.result.md` (final reply, or the exit code if there was none) and the full `NNN.jsonl` stream log. `start` prints the result path and `context=<tokens> cost=<usd>`.
 - **Continue, do not restart:** send fix rounds, delta re-reviews and follow-ups in the same area to the same worker. `status` shows state, idle minutes, context size and turns. A state of `busy` cannot receive a message.
-- **Retire** when the context passes about 150K tokens, the next task is unrelated, or the worker was idle for 60 minutes (the cache is gone). A fresh worker with a short handoff is cheaper than a stale resume. Never delete a reusable session, log or workspace before the task chain is accepted.
-- The hooks append `[ctx-nudge]` near 120K and 150K: write a short handoff note into the task file then.
+- **Retire** when the next task is unrelated or the worker was idle for 60 minutes (the cache is gone). A fresh worker with a short handoff is cheaper than a stale resume. Do not retire a worker mid-task for context size: re-reading costs 2.5-5 times more than letting it compact near 200K (`.tmp/context-policy/data-report.md`). Never delete a reusable session, log or workspace before the task chain is accepted.
+- The hook appends `[ctx-nudge]` at 170K: write progress, decisions, open findings and the next step into the task file then; auto-compaction follows near 200K and keeps only a summary.
 
 ## 3. Prompt caching
 
@@ -69,7 +70,7 @@ It prints hit rate per log, a total, and each miss (worker, log, "turn start (re
 | Resume 15-30 minutes after a turn although the TTL was 1h: the prefix itself changed (git status snapshot, auto memory) | `cli_worker.py` sets `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` (for `1h`), `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and passes `--exclude-dynamic-system-prompt-sections` |
 | Different flags, tools, cwd or effort between turns | Keep them identical; `send --effort` changes the request, so check the `resume cache:` line after changing it |
 | Idle longer than the TTL | Retire and restart with a handoff (section 2) |
-| Mid-turn drop to about 12K tokens | Autocompaction; expected, not a defect |
+| Mid-turn drop to about 12K tokens | Autocompaction (near 200K for workers started with the default window); expected, not a defect |
 | Image-heavy Haiku sessions | Media is stripped from context and the prefix changes; expect misses |
 
 - **Gemini (agy):** the result JSON (read as `utf-8-sig`) has cumulative `usage` per conversation; the real per-turn context is the delta of `input_tokens` plus `cache_read_tokens` between two results. Continue a conversation only within about 20 minutes (a 24-minute follow-up read nothing from cache) and below about 400K context; otherwise save a short summary and start a new conversation. Print-mode `/compact` does not compact.
@@ -89,7 +90,7 @@ python -B tools/agent-workflow/usage_breakdown.py <PM-transcript.jsonl> --date Y
 - **Plan usage (PM only):** the desktop app's usage tool (`get_usage`, session tool `mcp__ccd_session_mgmt__get_usage`) reports the 5-hour and weekly percentages. The PM checks it on wakes and paces workers to it. Workers cannot call it.
 - **Pacing rules:**
   - Decision 243: when Gemini or Codex is out of quota, one fresh Claude reviewer is enough; never hold work for the reset; run the other family later as a supplementary review.
-  - Decision 244: autocompact stays at 400K; PM replies to the user are short; worker replies are at most about 10 lines (footer rule 11); a heartbeat wake with no event is one combined status command.
+  - Decision 244: autocompact of the PM session stays at 400K (workers use the per-worker window above); PM replies to the user are short; worker replies are at most about 10 lines (footer rule 11); a heartbeat wake with no event is one combined status command.
   - Waiting workers cost nothing; each PM wake costs a full-context cache read, so keep the supervisor armed at 50 minutes or less to keep the PM's own cache alive.
 
 ## 5. Gemini jobs through `agy`
