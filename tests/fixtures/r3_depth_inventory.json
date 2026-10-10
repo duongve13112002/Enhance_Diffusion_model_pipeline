@@ -1079,7 +1079,7 @@
     "function": "snapshot_asset",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(record.searchable_text, max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
@@ -1089,7 +1089,7 @@
     "function": "snapshot_authorization",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(record.searchable_text, max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
@@ -1129,7 +1129,7 @@
     "function": "_snapshot_selection",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(document.searchable_text, max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(document.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

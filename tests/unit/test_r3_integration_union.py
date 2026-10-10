@@ -38,7 +38,7 @@ def _forbidden_parser(*args: object, **kwargs: object) -> None:
 def test_snapshot_union_refuses_depth_before_recursive_parser(helper, monkeypatch) -> None:
     """ATK-DEPTH-02/03, ATK-FAIL-02: corrupt snapshot bytes precede rights lookup."""
     record = bundles._record("deep")
-    record = record.model_copy(update={"searchable_text": "[" * 65 + "0" + "]" * 65})
+    record = record.model_copy(update={"evidence_document": "[" * 65 + "0" + "]" * 65})
     monkeypatch.setattr(json_depth.json, "loads", _forbidden_parser)
     with pytest.raises((AutoBundleError, KnowledgeApiError)) as caught:
         if helper is _snapshot_selection:
@@ -150,9 +150,9 @@ async def test_external_service_info_depth_guard_precedes_recursive_parser(monke
 def test_snapshot_union_depth_limit_property(depth: int) -> None:
     """The shared stored ceiling admits valid shallow documents and refuses deeper ones."""
     record = bundles._record("property")
-    payload = record.searchable_text[:-1] + ',"nested":' + "[" * (depth - 1)
+    payload = record.evidence_document[:-1] + ',"nested":' + "[" * (depth - 1)
     payload += "0" + "]" * (depth - 1) + "}"
-    record = record.model_copy(update={"searchable_text": payload})
+    record = record.model_copy(update={"evidence_document": payload})
     if depth > json_depth.MAX_STORED_JSON_DEPTH:
         with pytest.raises(KnowledgeApiError) as caught:
             _snapshot_selection(record, record.candidate)

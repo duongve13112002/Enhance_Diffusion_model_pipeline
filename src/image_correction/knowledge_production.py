@@ -49,7 +49,6 @@ from image_correction.knowledge_auto_bundles import (
     MULTIPLICITY_POLICY,
     QUERY_NORMALIZATION,
     QUERY_UNICODE_VERSION,
-    RECORD_TEXT_FORM,
     AutoBundleBlob,
     AutoBundleEntry,
     AutoBundleError,
@@ -92,6 +91,7 @@ from image_correction.knowledge_index import (
     ActivatedKnowledgeIndex,
     IndexEmbeddingRequest,
     KnowledgeCandidateEvidence,
+    KnowledgeIndexError,
     KnowledgeRequirementEvaluator,
     PreparedKnowledgeIndex,
     RequirementApplicabilityContext,
@@ -155,7 +155,8 @@ from image_correction.safe_artifact_io import (
 from image_correction.secrets import LoadedSecret
 
 _STATE_VERSION: Literal["knowledge-production-state-v1"] = "knowledge-production-state-v1"
-_SNAPSHOT_VERSION: Literal["knowledge-production-snapshot-v1"] = "knowledge-production-snapshot-v1"
+# v2 adds the bound text projection (N076); a v1 manifest is refused and rebuilt.
+_SNAPSHOT_VERSION: Literal["knowledge-production-snapshot-v2"] = "knowledge-production-snapshot-v2"
 _BUNDLE_OPERATION_VERSION: Literal["knowledge-bundle-operation-v1"] = (
     "knowledge-bundle-operation-v1"
 )
@@ -508,7 +509,7 @@ class _PersistedEvidence(BaseModel):
 class _PersistedSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    contract_version: Literal["knowledge-production-snapshot-v1"] = _SNAPSHOT_VERSION
+    contract_version: Literal["knowledge-production-snapshot-v2"] = _SNAPSHOT_VERSION
     descriptor: RetrievalSnapshotDescriptor
     records: tuple[RetrievalRecord, ...]
     evidence: Mapping[str, _PersistedEvidence]
@@ -1446,7 +1447,7 @@ class ConcreteKnowledgeProductionService:
             embedding_revision=identity.revision,
             dimensions=retrieval.dimensions,
             embedding_identity=identity,
-            record_text_form=RECORD_TEXT_FORM,
+            record_text_form=retrieval.text_projection,
             query_normalization=QUERY_NORMALIZATION,
             unicode_version=QUERY_UNICODE_VERSION,
             facet_policy=FACET_POLICY,
@@ -1936,6 +1937,17 @@ class ConcreteKnowledgeProductionService:
         identity = (
             await self._require_embedding_identity() if self._runtime.auto_bundle.enabled else None
         )
+        # A projected text is shorter than the evidence document stored beside it, so the
+        # embedding service no longer bounds that document; keep the bound the legacy
+        # single-text form implied. In the legacy form both strings are one and the
+        # embedding service enforces the limit itself.
+        evidence_limit = self._embedding_max_input_characters()
+        if any(
+            item.evidence_document != item.searchable_text
+            and len(item.evidence_document) > evidence_limit
+            for item in prepared.documents
+        ):
+            raise KnowledgeIndexError("knowledge snapshot document exceeds the input bound")
         vectors = await self._embed_document_chunks(prepared.embedding_request, identity)
         if identity is not None and await self._require_embedding_identity() != identity:
             raise KnowledgeApiError(
@@ -2355,7 +2367,7 @@ class ConcreteKnowledgeProductionService:
         )
         input_characters = self._embedding_max_input_characters()
         return _SNAPSHOT_FILE_BASE_BYTES + record_limit * (
-            input_characters * 4
+            input_characters * 8
             + self._runtime.retrieval.dimensions * _SERIALIZED_FLOAT_MAX_BYTES
             + _SNAPSHOT_RECORD_METADATA_BYTES
         )
@@ -2580,7 +2592,9 @@ def _snapshot_selection(
     try:
         # The verified immutable document already contains full asset and assertion
         # metadata, keyed by the assertion identity the index joined.
-        snapshot_document = loads_bounded(document.searchable_text, max_depth=MAX_STORED_JSON_DEPTH)
+        snapshot_document = loads_bounded(
+            document.evidence_document, max_depth=MAX_STORED_JSON_DEPTH
+        )
         asset = ReferenceAsset.model_validate(snapshot_document["asset"])
         assertions = {
             entry["assertion"]["assertion_id"]: entry["assertion"]

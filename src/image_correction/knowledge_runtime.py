@@ -288,6 +288,7 @@ def assemble_knowledge_runtime_settings(
         embedding_revision=retrieval_revision,
         dimensions=embedding.dimensions,
         lexical_backend=knowledge.index.lexical_backend,
+        text_projection=knowledge.index.text_projection,
         dense_backend=knowledge.index.dense_backend,
         fusion_algorithm=knowledge.index.fusion_algorithm,
         lexical_weight=knowledge.index.lexical_weight,

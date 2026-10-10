@@ -61,6 +61,7 @@ from .knowledge_contracts import (
     MAX_REGION_LINKS,
     MAX_REGIONS_PER_ASSET,
 )
+from .knowledge_text_projection import TextProjection
 from .model_artifacts import APPROVED_QWEN_MODEL_ID
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
@@ -4218,6 +4219,9 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     snapshot_path: str
     build_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
     lexical_backend: Literal["sqlite_fts5"]
+    # Required, no default: the indexed text form changes retrieval quality and is bound
+    # into the snapshot, the persisted manifest and the threshold-set digest (N076).
+    text_projection: TextProjection
     dense_backend: Literal["exact_cosine"]
     fusion_algorithm: Literal["weighted_sum_v1"]
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)

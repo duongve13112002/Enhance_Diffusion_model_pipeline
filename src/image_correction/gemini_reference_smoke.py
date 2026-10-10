@@ -280,6 +280,7 @@ IMPLEMENTATION_FILES = (
     "knowledge_server.py",
     "knowledge_service_identity.py",
     "knowledge_store.py",
+    "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",
     "linux_process_ownership.py",

@@ -326,6 +326,7 @@ def _settings(project_tmp: Path) -> HybridRetrievalSettings:
         embedding_revision="revision-2026-09",
         dimensions=3,
         lexical_backend="sqlite_fts5",
+        text_projection="canonical_json_v1",
         dense_backend="exact_cosine",
         fusion_algorithm="weighted_sum_v1",
         lexical_weight=0.25,
@@ -2997,7 +2998,13 @@ def test_index_filters_curation_before_links_on_withdrawn_asset(
     )
     with store.read_snapshot() as snapshot:
         assert (
-            _project_snapshot(snapshot, (withdrawn_asset, region, conflict), evaluated_at=NOW) == ()
+            _project_snapshot(
+                snapshot,
+                (withdrawn_asset, region, conflict),
+                evaluated_at=NOW,
+                projection="canonical_json_v1",
+            )
+            == ()
         )
 
 
