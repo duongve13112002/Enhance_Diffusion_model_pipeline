@@ -8,6 +8,7 @@ on:
       - "docs/**"
       - "**/*.md"
       - ".claude/**"
+      - "tools/agent-workflow/**"
       - "frontend/**"
   pull_request:
     paths-ignore:
@@ -15,6 +16,7 @@ on:
       - "docs/**"
       - "**/*.md"
       - ".claude/**"
+      - "tools/agent-workflow/**"
       - "frontend/**"
   # User decision 118 (2026-10-02): pushes and pull requests run Ubuntu only. The
   # Windows leg runs, together with Ubuntu, through this manual dispatch whenever a feature is complete
