@@ -158,7 +158,7 @@ def test_a_flagged_form_matches_nothing_but_its_marked_spelling(language: str) -
         if not form.ambiguous:
             continue
         written = unicodedata.normalize("NFC", form.text)
-        if not gate._marked(written.casefold()):
+        if not gate._marked(gate._casefold(written)):
             assert not gate._index_head(_token(written.title())), form
             continue
         stripped = skeleton_text(form.text)
@@ -664,7 +664,7 @@ def test_a_marked_word_never_matches_an_unmarked_table_form_of_another_language(
                 continue
             checked += 1
             if token.folded not in gate._EXACT_INDEX_HEADS and not gate._compound_head(
-                token.folded, gate._EXACT_COMPOUND_TAILS
+                token.folded, gate._EXACT_COMPOUND_TAILS | gate._COMPOUND_TAILS
             ):
                 assert not gate._index_head(token), variant
             if token.folded not in gate._EXACT_PREPOSITIONS:
@@ -914,3 +914,83 @@ def test_harden_a2_f4_the_reach_after_the_number_is_enforced(word: str) -> None:
         assert not _veto(text, name, number), text
     far = f"Draw {name}, the big red {word}."  # four words after: outside the reach
     assert _veto(far, name, number), far
+
+
+# Attempt 3: marked stems, eszett, Vietnamese tone placement, pinned boundaries.
+
+
+@pytest.mark.parametrize(
+    ("text", "phrase", "number"),
+    [
+        ("Zeige Rückennummer Acht.", "Rückennummer Acht", "Acht"),
+        ("Rückennummer Zwei.", "Rückennummer Zwei", "Zwei"),
+        ("Übungsnummer Zwei.", "Übungsnummer Zwei", "Zwei"),
+        ("Schülernummer Zwei.", "Schülernummer Zwei", "Zwei"),
+        ("Gerätenummer Zwei.", "Gerätenummer Zwei", "Zwei"),
+        ("Größennummer Zwei.", "Größennummer Zwei", "Zwei"),
+        ("Hörbuchkapitel Zwei.", "Hörbuchkapitel Zwei", "Zwei"),
+        ("Prüfungsteil Zwei.", "Prüfungsteil Zwei", "Zwei"),
+        ("Lösungsvariante Zwei.", "Lösungsvariante Zwei", "Zwei"),
+        ("Übungsbeispiel Zwei.", "Übungsbeispiel Zwei", "Zwei"),
+        ("Bühnenbildentwurf Zwei.", "Bühnenbildentwurf Zwei", "Zwei"),
+        ("Ideeënnummer Twee.", "Ideeënnummer Twee", "Twee"),
+        ("Rueckennummer Zwei.", "Rueckennummer Zwei", "Zwei"),
+        ("Ruckennummer Zwei.", "Ruckennummer Zwei", "Zwei"),
+        ("Schuhgrösse Acht.", "Schuhgrösse Acht", "Acht"),
+        ("Bildbände Zwei.", "Bildbände Zwei", "Zwei"),
+        # Eszett is a mark: the flagged "Maß" matches as written, in a compound too.
+        ("Draw Maß Acht.", "Maß Acht", "Acht"),
+        ("Draw Maße Acht.", "Maße Acht", "Acht"),
+        ("Draw Schuhmaß Acht.", "Schuhmaß Acht", "Acht"),
+        # The compound stem boundary is three letters.
+        ("Hutnummer Zwei.", "Hutnummer Zwei", "Zwei"),
+        # Vietnamese heads in both tone styles and unaccented pair spellings.
+        ("Vẽ tùy chọn Hai.", "tùy chọn Hai", "Hai"),
+        ("Vẽ tuỳ chọn Hai.", "tuỳ chọn Hai", "Hai"),
+        ("Vẽ Tuỳ Chọn Hai.", "Tuỳ Chọn Hai", "Hai"),
+        ("Vẽ vi du Hai.", "vi du Hai", "Hai"),
+        ("Vẽ ban in Hai.", "ban in Hai", "Hai"),
+    ],
+)
+def test_harden_a3_compound_eszett_tone_and_pair_rows_are_refused(
+    text: str, phrase: str, number: str
+) -> None:
+    assert not _veto(text, phrase, number), text
+
+
+@pytest.mark.parametrize(
+    ("text", "phrase", "number"),
+    [
+        ("Vẽ vì đủ Hai.", "vì đủ Hai", "Hai"),  # marked words are not the unaccented pair
+        ("Draw Mass Acht.", "Mass Acht", "Acht"),  # R-19: the eszett is not "ss"
+        ("Draw Hut Zwei.", "Hut Zwei", "Zwei"),
+    ],
+)
+def test_harden_a3_the_declared_admissions_stay(text: str, phrase: str, number: str) -> None:
+    assert _veto(text, phrase, number), text
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("tuỳ", "tùy"), ("hoà", "hòa"), ("khoẻ", "khỏe"), ("thuý", "thúy")],
+)
+def test_harden_a3_vietnamese_tone_placement_is_one_table_spelling(old: str, new: str) -> None:
+    assert {old, new} <= gate._tone_spellings(old)
+    assert {old, new} <= gate._tone_spellings(new)
+
+
+@pytest.mark.parametrize("word", ["quý", "quà", "quả", "múa", "mùa"])
+def test_harden_a3_the_tone_spellings_keep_other_words(word: str) -> None:
+    assert gate._tone_spellings(word) == {word}
+
+
+@pytest.mark.parametrize("word", ["poésie", "Zoé", "huésped", "Tuỳ", "Hoà"])
+def test_harden_a3_prompt_text_is_never_tone_rewritten(word: str) -> None:
+    assert gate._fold(word) == unicodedata.normalize("NFC", word).casefold()
+
+
+def test_harden_a3_a_vietnamese_table_word_registers_both_tone_styles() -> None:
+    exact, _ = gate._form_keys("vi", HeadForm("hòa"))
+    assert exact == {"hòa", "hoà"}
+    exact, _ = gate._form_keys("fr", HeadForm("poésie"))
+    assert exact == {"poésie"}

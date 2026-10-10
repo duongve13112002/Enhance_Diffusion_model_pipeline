@@ -465,9 +465,36 @@ def _character_class(character: str, *, joined: bool) -> str:
     return "other"
 
 
+# Safety-bound: Vietnamese writes the tone of "oa", "oe" and "uy" on the first vowel ("hòa",
+# "tùy") or on the second one ("hoà", "tuỳ"); both spellings are one word. "qu" is a consonant,
+# so "quý" is not touched. Applied to table forms only; prompt text is never rewritten, so
+# French or Spanish words ("poésie", "Zoé") fold as before.
+_TONES: Final = r"[̣̀́̉̃]"
+_TONE_ON_FIRST: Final = re.compile(rf"(?<!q)(o(?={_TONES}[ae])|u(?={_TONES}y))({_TONES})([aey])")
+_TONE_ON_SECOND: Final = re.compile(rf"(?<!q)(o(?=[ae])|u(?=y))([aey])({_TONES})")
+
+
+def _casefold(text: str) -> str:
+    """Case-folded NFC text that keeps the eszett as a mark."""
+
+    folded = "ß".join(part.casefold() for part in text.split("ß"))
+    return unicodedata.normalize("NFC", folded)
+
+
+def _tone_spellings(folded: str) -> set[str]:
+    """``folded`` and its other Vietnamese tone-placement spellings."""
+
+    decomposed = unicodedata.normalize("NFD", folded)
+    return {
+        folded,
+        unicodedata.normalize("NFC", _TONE_ON_FIRST.sub(r"\g<1>\g<3>\g<2>", decomposed)),
+        unicodedata.normalize("NFC", _TONE_ON_SECOND.sub(r"\g<1>\g<3>\g<2>", decomposed)),
+    }
+
+
 def _fold(text: str) -> str:
     folded = unicodedata.normalize("NFKC", "".join("'" if _is_apostrophe(c) else c for c in text))
-    return unicodedata.normalize("NFC", folded.casefold())
+    return _casefold(folded)
 
 
 def _tokens(
@@ -701,6 +728,7 @@ def _marked(folded: str) -> bool:
     return (
         any(unicodedata.combining(character) for character in unicodedata.normalize("NFD", folded))
         or "đ" in folded
+        or "ß" in folded
     )
 
 
@@ -713,22 +741,26 @@ def _form_keys(language: str, form: HeadForm) -> tuple[set[str], set[str]]:
     transliteration ("groesse") is an unmarked spelling of its own and always matches.
     """
 
-    folded = unicodedata.normalize("NFC", form.text).casefold()
+    folded = _casefold(unicodedata.normalize("NFC", form.text))
     exact: set[str] = set()
     skeletons: set[str] = set()
     marked = _marked(folded)
     if marked:
-        exact.add(folded)
+        exact |= _tone_spellings(folded) if language == "vi" else {folded}
     if not form.ambiguous and not (marked and language == "vi"):
         skeletons.add(_skeleton(folded))
-    if language == "de" and (marked or not form.ambiguous):
+    umlaut = any(character in folded for character in "äöü")
+    if language == "de" and "ß" in folded and _marked(folded.replace("ß", "ss")):
+        exact.add(folded.replace("ß", "ss"))  # Swiss "Grösse" is an exact marked spelling too
+    # "maß~" transliterates to the English word "mass": only an umlaut makes it unambiguous.
+    if language == "de" and (not form.ambiguous or (marked and (umlaut or "ß" not in folded))):
         skeletons.add(_skeleton(german_transliteration(folded)))
     return exact, skeletons
 
 
 def _pair_keys(word: str) -> set[str]:
-    folded = unicodedata.normalize("NFC", word).casefold()
-    return {_skeleton(folded), folded} if _marked(folded) else {_skeleton(folded)}
+    folded = _casefold(unicodedata.normalize("NFC", word))
+    return {_skeleton(folded)} | (_tone_spellings(folded) if _marked(folded) else set())
 
 
 def _table_key(token: _Token) -> str:
@@ -758,7 +790,9 @@ def _index_vocabulary() -> tuple[
             exact |= found_exact
             skeletons |= found_skeletons
             if language in _COMPOUND_LANGUAGES:
-                tail_exact |= {item for item in found_exact if len(item) >= _MIN_COMPOUND_TAIL}
+                tail_exact |= {
+                    item for item in found_exact if len(item) >= _MIN_COMPOUND_TAIL or "ß" in item
+                }
                 tail_skeletons |= {
                     item
                     for item in found_skeletons
@@ -1077,8 +1111,9 @@ def _index_head(token: _Token) -> bool:
 
     if _marked(token.folded):
         # A marked word matches an exact marked table word only ("dễ" is not "de").
+        # A compound with a marked stem ends with a marked or a plain table word.
         return token.folded in _EXACT_INDEX_HEADS or _compound_head(
-            token.folded, _EXACT_COMPOUND_TAILS
+            token.folded, _EXACT_COMPOUND_TAILS | _COMPOUND_TAILS
         )
     skeleton = token.skeleton
     forms = {skeleton, skeleton.removesuffix("s"), skeleton.removesuffix("es")}
