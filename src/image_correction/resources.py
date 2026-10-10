@@ -7,7 +7,7 @@ import inspect
 import logging
 import os
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -460,6 +460,18 @@ def validate_precision_owner(observed: Mapping[str, object], policy: bool) -> No
         or observed["entrypoint"] not in PRECISION_ENTRYPOINTS
     ):
         raise ValueError("Precision ownership is inconsistent")
+
+
+def precision_owner_in_tree(
+    observed: Mapping[str, object], owned_process_ids: Collection[int]
+) -> bool:
+    """Accept a validated owner only when its PID was observed in the parent's owned tree.
+
+    The Windows venv ``python.exe`` is a launcher, so the interpreter that reports its
+    PID is not the Popen PID; the job object (or Linux process group) still owns it.
+    """
+    process_id = observed.get("process_id")
+    return type(process_id) is int and process_id in owned_process_ids
 
 
 def torch_precision_ownership(torch: Any, policy: bool) -> dict[str, object]:

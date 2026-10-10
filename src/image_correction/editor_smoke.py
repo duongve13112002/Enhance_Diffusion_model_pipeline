@@ -66,7 +66,12 @@ from .paths import ProjectPathError, ProjectPaths, resolve_project_path
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .resource_envelope import ResourceInventoryProbe
 from .runtime_pins import RuntimePinError, verify_pinned_diffusers
-from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess, establish_linux_parent_death
+from .sam3_process_ownership import (
+    WindowsJob,
+    WindowsOwnedProcess,
+    establish_linux_parent_death,
+    linux_process_group_ids,
+)
 
 
 def _verify_configured_snapshot(paths: ProjectPaths, local: Any) -> Path:
@@ -410,10 +415,16 @@ class SubprocessQualificationRunner:
                     start_new_session=True,
                 )
             child_pid = self._process.pid
+            observed_process_ids: set[int] = {child_pid}
             deadline = time.monotonic() + self.plan.timeout_seconds
             while self._process.poll() is None:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("SDXL qualification child exceeded its deadline")
+                observed_process_ids.update(
+                    self._job.process_ids()
+                    if self._job is not None
+                    else linux_process_group_ids(child_pid)
+                )
                 rss = _process_rss_bytes(self._process.pid)
                 if rss is not None:
                     rss_samples.append(rss)
@@ -426,11 +437,13 @@ class SubprocessQualificationRunner:
                 self.plan.output_directory / _CHILD_REPORT_NAME,
                 QualificationChildEvidence,
             )
-            from .resources import validate_precision_owner
+            from .resources import precision_owner_in_tree, validate_precision_owner
 
             validate_precision_owner(fragment.precision_owner, self.plan.backend.allow_tf32)
-            if fragment.precision_owner["process_id"] != child_pid:
-                raise EditorLiveSmokeError("SDXL ownership belongs to a different child")
+            if not precision_owner_in_tree(fragment.precision_owner, observed_process_ids):
+                raise EditorLiveSmokeError(
+                    "SDXL ownership belongs to a process outside the child tree"
+                )
         finally:
             self.close()
         after = _gpu_board_samples(self.process_config.backend)

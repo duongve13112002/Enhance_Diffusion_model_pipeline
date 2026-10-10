@@ -214,8 +214,17 @@ class AsyncImageGenerationClient:
 
     @classmethod
     def from_resolved(
-        cls, resolved: Any, *, managed_clients: Any = None
+        cls,
+        resolved: Any,
+        *,
+        generator_id: str | None = None,
+        managed_clients: Any = None,
     ) -> AsyncImageGenerationClient:
+        """Build the client of one registered generator (the profile default when unnamed).
+
+        An unknown or disabled id is refused and never rerouted to another generator.
+        """
+
         from .config import (
             ResolvedRuntimeSettings,
             outbound_ca_forbidden_secret_root,
@@ -225,12 +234,12 @@ class AsyncImageGenerationClient:
 
         if (
             not isinstance(resolved, ResolvedRuntimeSettings)
-            or resolved.settings.generation is None
+            or resolved.settings.generation_pipeline is None
         ):
             raise GenerationError("generation_not_configured", 503)
-        settings = resolved.settings.generation
-        if settings.request.mode == "disabled":
-            raise GenerationError("generation_disabled", 503)
+        _, generator = resolved.settings.generation_pipeline.select_generator(generator_id)
+        settings = generator.client
+        assert settings is not None  # An enabled generator always defines its client.
         loader = project_service_secret_loader(resolved)
         credential = (
             (lambda: "loopback-generation-placeholder")
@@ -255,13 +264,17 @@ class AsyncImageGenerationClient:
     def enhancement_mode(self) -> str:
         """The configured R-188 mode; a request can never change it."""
 
-        return "off" if self._enhancer is None else str(self._enhancer.settings.mode)
+        return "off" if self._enhancer is None else str(self._enhancer.mode)
 
     def _validate_before_admission(
         self, prompt: str, enhanced_prompt: str | None, fields: dict[str, Any]
     ) -> None:
         """Refuse an invalid request before it can take a slot or cause a 429."""
 
+        if self._enhancer is not None and self._enhancer.generation_pipeline:
+            # Admission is never wider than execution: this client passes no generator
+            # family, references or composer, which a generation-pipeline enhancer needs.
+            raise GenerationError("enhancer_requires_generation_pipeline", 503)
         mode = self.enhancement_mode
         if enhanced_prompt is not None and mode != "caller_supplied":
             # R-188: never silently ignored; the refusal names the configured mode.

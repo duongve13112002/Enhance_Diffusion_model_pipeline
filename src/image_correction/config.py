@@ -45,6 +45,8 @@ from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
+from .generation_registry import LEGACY_GENERATION_MESSAGE
+from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
 from .image_generation import (
     GEOMETRY_MULTIPLE,
     FluxGenerationSettings,
@@ -88,6 +90,7 @@ from .vlm_identity import (
     WEIGHT_FORMAT_BITS,
     expected_server_quantization_arguments,
 )
+from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 from .vlm_runtime import (
     MAX_SEED,
     MAX_TOP_K,
@@ -5492,9 +5495,9 @@ class GenerationRetrievalKnowledgeSettings(CorrectionReferenceKnowledgeSettings)
 class GenerationRetrievalSettings(FrozenConfigModel):
     """Automatic reference retrieval for generation (GEN-RETRIEVAL, R-219, R-225, R-227).
 
-    ``off`` makes no knowledge call; the block is then omitted from configuration dumps
-    (``_omit_off_generation_pipeline``), so every existing profile digest outside the
-    principal rename stays the same. ``auto`` retrieves one frozen bundle per job.
+    ``off`` makes no knowledge call. The whole ``generation_pipeline`` block, including this
+    section, is part of the configuration digest whenever a profile declares it (the
+    generator registry is material). ``auto`` retrieves one frozen bundle per job.
 
     ``max_keywords`` (k) bounds the keywords sent; ``per_keyword_max_references`` (m) bounds
     the images one keyword may keep; ``total_reference_limit`` bounds all images sent (the
@@ -5605,12 +5608,6 @@ class GenerationDinoClientSettings(FrozenConfigModel):
         return self
 
 
-# Protocol-bound digest marker (not a runtime default: every profile declares the block).
-# A retrieval-off profile whose acceptance block equals the committed baseline stays out of
-# configuration dumps, so the pinned digests of the tracked profiles do not change.
-_ACCEPTANCE_BASELINE_DEADLINE_SECONDS = 3_600
-
-
 class GenerationAcceptanceSettings(FrozenConfigModel):
     """Candidate selection and acceptance (GEN-SELECT-ACCEPT, R-221, R-222, R-218).
 
@@ -5651,42 +5648,6 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
         if self.identity_metric == "off" and self.dino is not None:
             raise ValueError("a DINO client is ignored while identity_metric is off")
         return self
-
-    @property
-    def is_committed_baseline(self) -> bool:
-        """Whether this block equals the tracked profiles' values (digest marker only)."""
-
-        return (
-            self.identity_metric == "report"
-            and self.selection == "automatic"
-            and self.selection_deadline_seconds == _ACCEPTANCE_BASELINE_DEADLINE_SECONDS
-            and self.dino is None
-        )
-
-
-class GenerationPipelineSettings(FrozenConfigModel):
-    """Generation pipeline sections; GEN-RETRIEVAL owns ``retrieval``, GEN-SELECT-ACCEPT
-    owns ``acceptance``."""
-
-    retrieval: GenerationRetrievalSettings
-    acceptance: GenerationAcceptanceSettings
-
-    @model_validator(mode="before")
-    @classmethod
-    def require_explicit_profile(cls, value: object) -> object:
-        if not isinstance(value, Mapping):
-            return value
-        if set(cls.model_fields) - set(value):
-            raise ValueError("generation pipeline must declare every section explicitly")
-        return value
-
-
-def _omit_off_generation_pipeline(value: GenerationPipelineSettings | None) -> bool:
-    """Omit an absent section, or retrieval-off with baseline acceptance, from dumps."""
-
-    return value is None or (
-        value.retrieval.mode == "off" and value.acceptance.is_committed_baseline
-    )
 
 
 class CorrectionSettings(FrozenConfigModel):
@@ -5910,8 +5871,7 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     """Inventory every cross-service outbound binding in a test profile."""
 
     destinations: list[object] = []
-    if settings.generation is not None and settings.generation.request.mode != "disabled":
-        destinations.append(settings.generation)
+    destinations.extend(settings.enabled_generation_clients())
     if settings.vision is not None and settings.vision.deployment_mode == "external":
         destinations.append(settings.vision)
     if settings.vlm is not None:
@@ -6157,6 +6117,78 @@ class VerificationSettings(FrozenConfigModel):
     independence_scope: Literal["trust_all", "model", "provider"]
 
 
+class GenerationEnhancementSettings(FrozenConfigModel):
+    """Optional prompt enhancement of the generation pipeline (R-006, R-184, R-226, R-231).
+
+    The mode is chosen here and never by a request. ``off`` enhances nothing and refuses a
+    caller prompt; ``caller_supplied`` uses only the caller's prompt; ``vlm`` lets the
+    configured enhancer role write it from the original prompt and the references; and
+    ``caller_or_vlm`` prefers the caller's prompt and otherwise behaves as ``vlm``.
+    ``ledger_check`` ``additive`` admits non-mandatory details and is valid only here, in
+    the generation block; ``strict`` keeps R-187 exactly. The call budgets and deadlines
+    of the enhancer role stay in ``vlm.enhancement``.
+    """
+
+    mode: Literal["off", "caller_supplied", "vlm", "caller_or_vlm"]
+    # Verify a caller prompt with one ledger call (needs a mode that admits one).
+    verify_caller_supplied: StrictBool
+    ledger_check: Literal["strict", "additive"]
+    # One approved template ID per generator family (``GENERATION_ENHANCER_PROMPT_IDS``).
+    prompt_ids: dict[str, StrictStr]
+    # How many allocated references the enhancer role sees; 0 shows it none. The upper
+    # bound is a parser sanity bound; the context fit is checked against the role.
+    max_reference_images: StrictInt = Field(ge=0, le=32)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation enhancement must declare every setting explicitly")
+        if type(value["mode"]) is not str:
+            raise ValueError(
+                "generation_pipeline.enhancement.mode must be a string (quote off in YAML; "
+                "an unquoted off is the boolean false)"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def validate_enhancement(self) -> GenerationEnhancementSettings:
+        if set(self.prompt_ids) != set(GENERATION_ENHANCER_PROMPT_IDS):
+            raise ValueError("generation enhancement prompt_ids must name every generator family")
+        for family, prompt_id in self.prompt_ids.items():
+            if prompt_id not in GENERATION_ENHANCER_PROMPT_IDS[family]:
+                raise ValueError(
+                    f"generation enhancement prompt ID for {family} is not an approved template"
+                )
+        if self.verify_caller_supplied and self.mode not in {"caller_supplied", "caller_or_vlm"}:
+            raise ValueError(
+                "generation enhancement verify_caller_supplied needs a mode that admits a "
+                "caller prompt"
+            )
+        return self
+
+
+class GenerationPipelineSettings(GeneratorRegistrySettings):
+    """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
+    product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
+    GEN-SELECT-ACCEPT owns ``acceptance`` (GEN_PIPELINE_TASK_SPLIT)."""
+
+    retrieval: GenerationRetrievalSettings
+    enhancement: GenerationEnhancementSettings
+    acceptance: GenerationAcceptanceSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("generation pipeline must declare every section explicitly")
+        return value
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
@@ -6172,15 +6204,14 @@ class RuntimeSettings(FrozenConfigModel):
     verification: VerificationSettings
     segmentation: SegmentationSettings | None = None
     editor: EditorSettings = EditorSettings()
-    generation: GenerationClientSettings | None = Field(
+    # R3 GEN-CONFIG: the generator registry, default generator and product ``n`` replace the
+    # old root ``generation`` block (refused with a migration message). Absent means no
+    # generation pipeline; omitted from dumps while absent so undeclared profile hashes
+    # stay put.
+    generation_pipeline: GenerationPipelineSettings | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
     requirement_planner: RequirementPlannerSettings | None = None
-    # GEN-RETRIEVAL: absent or retrieval-off sections are omitted from dumps, which keeps
-    # the settings hash of a profile that does not retrieve unchanged.
-    generation_pipeline: GenerationPipelineSettings | None = Field(
-        default=None, exclude_if=_omit_off_generation_pipeline
-    )
     claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
@@ -6202,6 +6233,25 @@ class RuntimeSettings(FrozenConfigModel):
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_legacy_generation_block(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "generation" in value:
+            raise ValueError(LEGACY_GENERATION_MESSAGE)
+        return value
+
+    def enabled_generation_clients(self) -> list[GenerationClientSettings]:
+        """Every registered generator that is enabled, in registry order."""
+
+        pipeline = self.generation_pipeline
+        if pipeline is None:
+            return []
+        return [
+            generator.client
+            for generator in pipeline.generators.values()
+            if generator.client is not None and generator.enabled
+        ]
 
     @model_validator(mode="after")
     def validate_claude_boundary(self) -> RuntimeSettings:
@@ -6301,13 +6351,13 @@ class RuntimeSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_managed_generation_binding(self) -> RuntimeSettings:
-        client = self.generation
-        if (
-            client is None
-            or client.runtime != "managed_weellm"
-            or client.request.mode == "disabled"
-        ):
-            return self
+        # Every enabled registered generator is bound on its own; a disabled slot is skipped.
+        for client in self.enabled_generation_clients():
+            if client.runtime == "managed_weellm":
+                self._validate_managed_generation_client(client)
+        return self
+
+    def _validate_managed_generation_client(self, client: GenerationClientSettings) -> None:
         from .qwen21_editor import (
             QWEN21_MODEL_ID,
             QWEN21_PROVIDER_ID,
@@ -6393,7 +6443,6 @@ class RuntimeSettings(FrozenConfigModel):
                     raise ValueError(
                         "managed generation client must bind one listener and its exact policy"
                     )
-        return self
 
     @model_validator(mode="after")
     def validate_loopback_test_security(self) -> RuntimeSettings:
@@ -6596,7 +6645,50 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("requirement planner provider must match vlm.roles.planner")
         if self.requirement_planner is not None and self.vision is None:
             raise ValueError("configured Qwen planner requires an explicit vision profile")
+        self._validate_generation_enhancement()
         return self
+
+    def _validate_generation_enhancement(self) -> None:
+        pipeline = self.generation_pipeline
+        if pipeline is None or pipeline.enhancement.mode == "off":
+            return
+        enhancement = pipeline.enhancement
+        selection = self.vlm
+        if selection is None or self.vision is None:
+            raise ValueError("generation_pipeline.enhancement requires the vlm selection")
+        # Every mode but caller_supplied without verification runs the ledger check.
+        if (
+            enhancement.mode in {"vlm", "caller_or_vlm"} or enhancement.verify_caller_supplied
+        ) and self.requirement_planner is None:
+            raise ValueError(
+                "generation_pipeline.enhancement ledger verification requires the "
+                "requirement_planner profile"
+            )
+        if enhancement.max_reference_images == 0:
+            return
+        connection = selection.descriptor("prompt_enhancer").connection
+        vision = (
+            self.vision
+            if connection == "vision"
+            else VisionSettings.model_validate(selection.connections[connection])
+        )
+        if (
+            vision.context_size is None
+            or vision.server_parallel_slots is None
+            or vision.image_max_tokens is None
+        ):
+            return
+        # Each reference costs up to ``image_max_tokens`` of the slot's context, beside the
+        # rewrite budget and the prompt itself.
+        needed = (
+            enhancement.max_reference_images * vision.image_max_tokens
+            + selection.enhancement.max_output_tokens
+        )
+        if needed >= vision.context_size // vision.server_parallel_slots:
+            raise ValueError(
+                "generation_pipeline.enhancement.max_reference_images does not fit the "
+                "enhancer role's per-slot context"
+            )
 
     @model_validator(mode="after")
     def validate_standalone_roles(self) -> RuntimeSettings:
@@ -7401,32 +7493,34 @@ def _require_enhancement_generation_support(
 ) -> None:
     """Refuse an enhancement mode that a managed WeeLLM listener is not qualified for."""
 
-    selection, generation = settings.vlm, settings.generation
-    if selection is None or selection.enhancement.mode == "off" or generation is None:
+    selection = settings.vlm
+    if selection is None or selection.enhancement.mode == "off":
         return
-    if generation.runtime != "managed_weellm" or generation.request.mode == "disabled":
-        return
-    request = generation.request
     message = (
         f"vlm.enhancement.mode {selection.enhancement.mode} requires the managed WeeLLM "
         "generation qualification evidence to list enhanced_prompt"
     )
-    if request.mode != "qualified" or request.evidence_path is None:
-        raise ConfigurationError(message)
-    try:
-        path = project_paths.resolve(
-            request.evidence_path, approved_directories={"runs"}, require_exists=True
-        )
-        with path.open("rb") as handle:
-            data = handle.read((1 << 20) + 1)
-        if len(data) > 1 << 20 or hashlib.sha256(data).hexdigest() != request.evidence_sha256:
-            raise ValueError
-        report = strict_generation_json(data)
-        fields = report["supported_fields"]
-    except (OSError, ProjectPathError, ValueError, KeyError, TypeError):
-        raise ConfigurationError(message) from None
-    if not isinstance(fields, list) or "enhanced_prompt" not in fields:
-        raise ConfigurationError(message)
+    # Each enabled managed generator carries its own qualification evidence.
+    for generation in settings.enabled_generation_clients():
+        if generation.runtime != "managed_weellm":
+            continue
+        request = generation.request
+        if request.mode != "qualified" or request.evidence_path is None:
+            raise ConfigurationError(message)
+        try:
+            path = project_paths.resolve(
+                request.evidence_path, approved_directories={"runs"}, require_exists=True
+            )
+            with path.open("rb") as handle:
+                data = handle.read((1 << 20) + 1)
+            if len(data) > 1 << 20 or hashlib.sha256(data).hexdigest() != request.evidence_sha256:
+                raise ValueError
+            report = strict_generation_json(data)
+            fields = report["supported_fields"]
+        except (OSError, ProjectPathError, ValueError, KeyError, TypeError):
+            raise ConfigurationError(message) from None
+        if not isinstance(fields, list) or "enhanced_prompt" not in fields:
+            raise ConfigurationError(message)
 
 
 def resolve_runtime_settings(
@@ -7852,6 +7946,8 @@ def load_runtime_settings(
     ):
         if isinstance(raw.get(section), dict) and old in raw[section]:
             raise ConfigurationError(f"legacy {section}.{old} is refused; migrate to {new}")
+    if "generation" in raw:
+        raise ConfigurationError(LEGACY_GENERATION_MESSAGE)
     vlm_raw = raw.get("vlm")
     if isinstance(vlm_raw, dict):
         roles_raw = vlm_raw.get("roles")

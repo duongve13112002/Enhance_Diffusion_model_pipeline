@@ -203,6 +203,11 @@ class GenerationSettings(GenerationModel):
     min_cfg: StrictFloat = Field(ge=1.0, le=30.0)
     max_cfg: StrictFloat = Field(ge=1.0, le=30.0)
     max_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
+    # Protocol-bound per-call image count: it mirrors the worker batch limit
+    # (``editor_worker_protocol.MAX_BATCH_ITEMS``, enforced again against the listener's
+    # ``max_batch_size``), so ``le=8`` is not a product maximum. The product ``n`` and its
+    # profile limit are ``generation_pipeline.n``; ``generation_registry.plan_generation_calls``
+    # splits a larger product ``n`` into calls of at most this size.
     max_n: StrictInt = Field(ge=1, le=8)
     max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
     max_prompt_tokens: StrictInt = Field(ge=1, le=8192)

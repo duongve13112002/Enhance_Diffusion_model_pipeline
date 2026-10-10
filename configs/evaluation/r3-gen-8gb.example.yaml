@@ -1,0 +1,2118 @@
+# R3-READY-8GB: first live generator-only run on the 8 GB machine (R-216, R-228, R-237).
+# This is configs/dev.yaml with generation still disabled (committed profiles stay off) and
+# these explicit differences, all consumed by the real loader and tested:
+#   - FLUX.2 Klein generation policy: seed 182 and n 2 (the listener and the registry client
+#     carry the same values); 1024x1024, 4 steps, bfloat16 stay as in dev.yaml.
+#   - FLUX evidence paths point at runs/r3-ready-8gb/ with all-zero digests: R3-FLUX2-GEN changed
+#     flux2_editor.py, so the R2 reports are stale and editor-serve refuses until the
+#     two qualifications are re-run and their digests set (tasks/R3_READY_8GB_TASK.md).
+# The ignored local copy flips exactly: flux2-klein images_generations.mode,
+# generation_pipeline.enabled and the flux2-klein client request.mode (qualification).
+schema_version: "0.5"
+profile: r3_gen_8gb_example
+verification:
+  provider_id: qwen
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
+  independence_scope: trust_all
+service_profile: null
+paths:
+  project_root: .
+  model_root: ./models
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  wheelhouse_root: ./wheelhouse
+  build_root: ./build
+  output_root: ./runs
+  secret_root: ./.secrets
+model_setup:
+  download_missing: true
+  allow_network: true
+  inference_local_only: true
+  hf_token_file: ./.secrets/huggingface.token
+  bootstrap_stale_lock_seconds: 3600.0
+  bootstrap_lock_timeout_seconds: 30.0
+vision:
+  provider: openai_compatible
+  protocol: openai_chat_completions
+  runtime: llama_cpp
+  deployment_mode: managed_local
+  base_url: http://127.0.0.1:8080/v1
+  tls_ca_bundle_file: null
+  allow_remote_endpoint: false
+  service_api_key_file: null
+  model_alias: qwen35-2b
+  required_weight_format: gguf
+  required_quantization_bits: 2
+  quantization_variant: UD-Q2_K_XL
+  # R2 WP12-A2 decisions 31-33: llama.cpp serves the GGUF identity, so no server
+  # weight quantization applies (``fp8`` is valid only for vLLM and SGLang).
+  weight_quantization: null
+  artifact_repository: unsloth/Qwen3.5-2B-GGUF
+  artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
+  gguf_filename: Qwen3.5-2B-UD-Q2_K_XL.gguf
+  gguf_sha256: dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb
+  mmproj_filename: mmproj-F16.gguf
+  mmproj_sha256: 7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7
+  artifact_manifest_path: ./models/qwen35-2b/.artifact-manifest.json
+  gguf_model_path: ./models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf
+  mmproj_path: ./models/qwen35-2b/mmproj-F16.gguf
+  runtime_os: windows
+  runtime_architecture: x86_64
+  runtime_accelerator: cuda
+  runtime_distribution: release_archive
+  runtime_release: b10883
+  runtime_revision: 91f6a6cf361385700bbe15981f0f39909df77498
+  runtime_artifact_manifest_path: ./configs/artifacts/llama-b10883-windows-x86_64-cuda13.json
+  runtime_executable_path: ./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe
+  placement: cuda
+  # Launch defaults of the managed llama.cpp server; every request sends its own fields.
+  server_reasoning: false
+  server_reasoning_budget_tokens: 0
+  # User decision 21: dev keeps thinking off for every stage until WP9/WP8 measure it.
+  thinking: false
+  thinking_budget_tokens: null
+  structured_output: json_schema
+  context_size: 16384
+  max_output_tokens: 4096
+  sampling_temperature: 0.0
+  sampling_top_p: 0.95
+  sampling_top_k: 40
+  sampling_min_p: 0.05
+  sampling_presence_penalty: 0.0
+  sampling_frequency_penalty: 0.0
+  sampling_repetition_penalty: 1.0
+  sampling_seed: null
+  sampling_stop: []
+  stage_overrides:
+    planner: null
+    audit: null
+    verification: null
+  reasoning_evidence:
+    persist_reasoning_text: false
+    output_directory: ./runs/vlm-evidence
+    on_write_failure: fail
+    retention_seconds: 604800
+    max_records: 10000
+  max_response_bytes: 1048576
+  max_image_bytes: 16777216
+  max_total_image_bytes: 67108864
+  image_min_tokens: 1024
+  image_max_tokens: 1024
+  request_timeout_seconds: 120.0
+  startup_timeout_seconds: 180.0
+  shutdown_timeout_seconds: 10.0
+  readiness_poll_interval_seconds: 0.1
+  readiness_probe_timeout_seconds: 2.0
+  transport_retries: 0
+  server_parallel_slots: 2
+  server_gpu_layers: 25
+  server_device: CUDA0
+  server_strategy: replicated
+  server_gpu_devices: [CUDA0]
+  server_split_mode: null
+  server_tensor_split: null
+  server_main_gpu: null
+  server_failure_cooldown_seconds: 1.0
+  mmproj_offload: true
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
+  service: null
+segmentation:
+  backend: transformers_sam3
+  deployment_mode: managed_local
+  base_url: http://127.0.0.1:8090/v1
+  tls_ca_bundle_file: null
+  allow_remote_endpoint: false
+  service_api_key_file: null
+  artifact_repository: facebook/sam3
+  artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
+  artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
+  model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
+  local_files_only: true
+  offline_only_startup: true
+  device: cuda
+  dtype: bfloat16
+  allow_tf32: false
+  attention_backend: sdpa
+  instance_threshold: 0.5
+  mask_threshold: 0.5
+  reuse_vision_features: true
+  max_queries_per_request: 16
+  max_query_bytes: 4096
+  max_image_bytes: 16777216
+  max_image_pixels: 16777216
+  max_request_body_bytes: 33554432
+  max_queue_depth: 32
+  max_batch_size: 2
+  max_concurrent_requests: 2
+  batch_window_milliseconds: 10
+  request_deadline_seconds: 120.0
+  worker_startup_timeout_seconds: 180.0
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_cpu_workers: 1
+  worker_shutdown_seconds: 2.0
+  worker_kill_seconds: 2.0
+  worker_max_frame_bytes: 134217728
+  worker_max_response_bytes: 134217728
+  worker_cpu_threads: 1
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
+  service:
+    service_id: sam3
+    bind_host: 127.0.0.1
+    port: 8090
+    allow_remote_bind: false
+    server_workers: 1
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    graceful_shutdown_seconds: 20
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    server_header_enabled: false
+    capability_evidence_path: null
+    capability_evidence_sha256: null
+    concurrency_evidence_path: null
+    concurrency_evidence_sha256: null
+editor:
+  openai_images: null
+  # R2 WP12-A2: correction reaches each managed editor-serve only through its
+  # served OpenAI Images Edit endpoint (docs/editors.md, "Served Images Edit").
+  # PM decision pending user review: the routes keep their production posture and
+  # fail closed at composition until WP12-B binds live endpoint evidence; the
+  # all-zero digests are placeholders, never evidence. R2 WP12-B1 bound the live
+  # sdxl-images-edit evidence; FLUX and Qwen stay placeholders until B2/B3.
+  openai_images_routes:
+    sdxl-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8100/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: sdxl-inpaint-0.1
+      model_variant: sdxl-inpaint-0.1
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: diffusers:e0118ade2f60234c41bacf40330a7e2f61108849
+      mask_encoding: openai_alpha
+      extension_fields: [seed]
+      prompt_projection: sdxl_clip_v1
+      source_size_multiple: 8
+      reference_max_aspect_error: 0.02
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 0
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: null
+      max_concurrent_requests: 2
+      request_timeout_seconds: 480.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/r2-final/20261006-122105/sdxl-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "298cfd33a86d90f7d5f9f061549c8192404e838aa74d420a069201c1b2ff3f56"
+    flux2-klein-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8101/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
+      model_variant: flux2-klein-4b
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: weellm:f9330d1edf9c93424ba156b278245f153abd6cf7
+      mask_encoding: openai_alpha
+      extension_fields: [seed]
+      prompt_projection: flux_correction_compact_v1
+      flux_prompt_contract:
+        max_tokens: 512
+        repository: black-forest-labs/FLUX.2-klein-4B
+        revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+        manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
+        files:
+          added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
+          chat_template.jinja: a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8
+          merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
+          special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
+          tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+          tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
+          vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
+        chat_template_revision: transformers-5.17.0-flux-chat-v1
+      source_size_multiple: 16
+      reference_max_aspect_error: 0.02
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 0
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: ./models/editors/flux2-klein-native-mask/components/tokenizer
+      max_concurrent_requests: 2
+      request_timeout_seconds: 480.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/r2-final/20261006-122105/flux-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "07e107e32abfd7e9156861ede0b4ea1924c4488150534119710b52565038aae9"
+    qwen-image-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8102/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      model_variant: qwen-image-2.1
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: weellm:f9330d1edf9c93424ba156b278245f153abd6cf7
+      mask_encoding: none
+      extension_fields: [seed]
+      # R3-A1: the position-indexed Qwen prompt (<image1> is the canvas). The tag style
+      # is provisional: the A5 live A/B of qwen_angle versus picture_n decides it.
+      prompt_projection: qwen_image_indexed_v1
+      reference_tag_style: qwen_angle
+      qwen_prompt_contract:
+        processor_repository: Qwen/Qwen-Image-2.1
+        processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+        processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+        algorithm_revision: qwen21-raw-template-rope-v1
+        max_prompt_tokens: 2048
+        condition_resolution: 1024
+        condition_size_policy: runtime_default
+      source_size_multiple: 32
+      reference_max_aspect_error: 0.02
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      # R2 P4a (user decision 105 item 2; user decision 114, 2026-10-02): the route
+      # sends up to two ordered references (stepped down from three by P4b after a
+      # measured VRAM budget failure), the listener's hard limit. Qwen forbids a
+      # client-side reference cap, so each reference is sent at its own size.
+      max_reference_images: 2
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
+      max_concurrent_requests: 2
+      # Covers the listener's end-to-end deadline (900 s request + 180 s startup).
+      request_timeout_seconds: 1080.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/r2-final/20261006-122105/qwen-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "ac8ed65aee016b23789359ef8b2a55a0b6925a483d386526352d5e250997920b"
+    # R2 user decision 142: the zero-reference base route on the same 1536x1024 listener
+    # (qwen-image, port 8102, capacity 2). WP8 admits Qwen only through a base profile
+    # that sends no references (max_reference_images 0), and the evidence binds the
+    # route's binding settings, so the refs-2 route above cannot serve it. This route
+    # keeps the refs-2 route's endpoint, geometry, limits and listener; only the reference
+    # count differs. It is outside the correction candidate order, so this profile
+    # carries no preservation or technical-verification entry for it.
+    qwen-image-base-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8102/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      model_variant: qwen-image-2.1
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: weellm:f9330d1edf9c93424ba156b278245f153abd6cf7
+      mask_encoding: none
+      extension_fields: [seed]
+      # R3-A1: the position-indexed Qwen prompt (<image1> is the canvas). The tag style
+      # is provisional: the A5 live A/B of qwen_angle versus picture_n decides it.
+      prompt_projection: qwen_image_indexed_v1
+      reference_tag_style: qwen_angle
+      qwen_prompt_contract:
+        processor_repository: Qwen/Qwen-Image-2.1
+        processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+        processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+        algorithm_revision: qwen21-raw-template-rope-v1
+        max_prompt_tokens: 2048
+        condition_resolution: 1024
+        condition_size_policy: runtime_default
+      source_size_multiple: 32
+      reference_max_aspect_error: 0.02
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 0
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
+      max_concurrent_requests: 2
+      # Same bound as the refs-2 route: the listener's 900 s deadline plus 180 s startup.
+      request_timeout_seconds: 1080.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/r2-final/20261006-122105/qwen-base-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "a2ac2d3a9e82bff8eed8fdac4b7c870799a6ffaab705d9dd5c8bb3bcd9d2743d"
+    # R2 WP12-B2b decision 56: the capacity-one 2048x2048 Qwen-Image listener. It is
+    # not in the correction candidate order (config refuses a capacity-one route there);
+    # its evidence comes from images_edit_capacity_one_qualification.
+    qwen-image-2048-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8103/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      model_variant: qwen-image-2.1
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: weellm:f9330d1edf9c93424ba156b278245f153abd6cf7
+      mask_encoding: none
+      extension_fields: [seed]
+      # R3-A1: the position-indexed Qwen prompt (<image1> is the canvas). The tag style
+      # is provisional: the A5 live A/B of qwen_angle versus picture_n decides it.
+      prompt_projection: qwen_image_indexed_v1
+      reference_tag_style: qwen_angle
+      qwen_prompt_contract:
+        processor_repository: Qwen/Qwen-Image-2.1
+        processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+        processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+        algorithm_revision: qwen21-raw-template-rope-v1
+        max_prompt_tokens: 2048
+        condition_resolution: 1024
+        condition_size_policy: runtime_default
+      source_size_multiple: 32
+      reference_max_aspect_error: 0.02
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 0
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
+      max_concurrent_requests: 1
+      # Covers the listener's end-to-end deadline (900 s request plus 180 s worker
+      # startup; the measured startup was 28.5-96.5 s).
+      request_timeout_seconds: 1080.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/r2-final/20261006-122105/qwen-2048-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "bb52e4fe3263a0c849b92ce282a6acbd6b1f0c01938a5befa6bf2a961a6beb06"
+  gemini:
+    enabled: true
+    model: gemini-3.1-flash-lite-image
+    api_key_file: ./.secrets/gemini.api-key
+    output_resolution: 1024
+    thinking_level: minimal
+    max_calls_per_run: 5
+    max_concurrent_requests: 2
+    max_reference_images: 4
+    max_image_bytes: 16777216
+    max_total_image_bytes: 67108864
+    max_output_bytes: 16777216
+    max_output_pixels: 4194304
+    request_timeout_seconds: 180.0
+    transport_retries: 0
+  local: &sdxl_editor
+    backend: sdxl_inpainting
+    model_package_id: null
+    model_family: null
+    model_variant: null
+    model_task: null
+    model_package_layout: null
+    model_primary_format: null
+    model_quantization_profile: null
+    model_source_key_convention: null
+    model_package_support_status: null
+    deployment_mode: managed_local
+    external_protocol: null
+    base_url: http://127.0.0.1:8100/v1
+    tls_ca_bundle_file: null
+    allow_remote_endpoint: false
+    service_api_key_file: null
+    artifact_repository: diffusers/stable-diffusion-xl-1.0-inpainting-0.1
+    artifact_revision: 115134f363124c53c7d878647567d04daf26e41e
+    artifact_manifest_path: ./configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json
+    model_snapshot_path: ./models/editors/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e
+    transformer_artifact_repository: null
+    transformer_artifact_revision: null
+    transformer_artifact_manifest_path: null
+    transformer_gguf_path: null
+    text_encoder_artifact_repository: null
+    text_encoder_artifact_revision: null
+    text_encoder_artifact_manifest_path: null
+    text_encoder_gguf_path: null
+    weellm_revision: null
+    qwen_image: null
+    local_files_only: true
+    offline_only_startup: true
+    mask_white_means_edit: true
+    device: cuda
+    dtype: float16
+    allow_tf32: false
+    weights_variant: fp16
+    artifact_manifest_sha256: "df80762f069c13d6e6bab23f72f77934e4ac3554b98d2dc1d02495d3234017dd"
+    source_min_side: 64
+    source_max_side: 1536
+    source_max_pixels: 1572864
+    source_size_multiple: 8
+    reference_max_aspect_error: 0.02
+    inference_steps: 20
+    guidance_scale: 8.0
+    strength: 0.99
+    enable_model_cpu_offload: true
+    enable_vae_tiling: true
+    enable_vae_slicing: true
+    weellm_prefetch: null
+    weellm_cache_to_ram: null
+    weellm_vram_budget_gb: null
+    weellm_vram_reserve_gb: null
+    weellm_ram_budget_gb: null
+    minimum_host_ram_gb: 4.0
+    minimum_device_vram_gb: 1.0
+    maximum_ram_fraction: 0.85
+    maximum_vram_fraction: 0.85
+    resource_probe_timeout_seconds: 5.0
+    max_image_bytes: 16777216
+    max_image_pixels: 16777216
+    max_request_body_bytes: 67108864
+    reference_evaluation_enabled: false
+    reference_hard_limit: 0
+    reference_soft_limit: 0
+    reference_overflow_mode: strict
+    max_total_reference_pixels: 1
+    max_pixels_per_reference: null
+    max_output_bytes: 16777216
+    max_prompt_characters: 16384
+    # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
+    # none, so the pipeline keeps zero negative embeddings; off in every profile.
+    negative_prompt: null
+    max_queue_depth: 16
+    max_batch_size: 2
+    max_concurrent_requests: 2
+    # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
+    # R2 WP12-B2b re-run: 32-62 ms, 5 of 5 batched (about 1.6x headroom).
+    batch_window_milliseconds: 100
+    request_deadline_seconds: 300.0
+    worker_startup_timeout_seconds: 180.0
+    gpu_ids: [0]
+    gpu_count: 1
+    max_gpu_workers: 1
+    max_cpu_workers: 1
+    worker_shutdown_seconds: 5.0
+    worker_kill_seconds: 5.0
+    worker_max_frame_bytes: 134217728
+    worker_cpu_threads: 2
+    resource_residency: unload_when_idle
+    idle_grace_seconds: 0
+    allow_warm_pool: false
+    gpu_sharing:
+      mode: host_lease
+      lease_directory: ./.tmp/gpu-leases
+      lease_timeout_seconds: 120.0
+      host_service_set: null
+    # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
+    # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+    images_edit:
+      mask_encoding: openai_alpha
+      extension_fields: [seed, strength]
+    service:
+      service_id: sdxl-editor
+      bind_host: 127.0.0.1
+      port: 8100
+      allow_remote_bind: false
+      server_workers: 1
+      server_backlog: 256
+      keep_alive_timeout_seconds: 5
+      graceful_shutdown_seconds: 20
+      access_log_enabled: true
+      proxy_headers_enabled: false
+      inbound_api_key_file: null
+      tls:
+        mode: none
+        certificate_file: null
+        private_key_file: null
+        trusted_proxy_addresses: []
+      server_header_enabled: false
+      capability_evidence_path: ./runs/r2-final/20261003-191432/sdxl-base/sdxl-editor-qualification.json
+      capability_evidence_sha256: ee567e3fd608c3fc20774d49fea2037f8c3114e5d83c78843dab020dc0f6858a
+      concurrency_evidence_path: ./runs/r2-final/20261003-191432/sdxl-service/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 53a7d5c0033cc1b63ff34e5a56bbde37c497c764c48858446bb4b14e280f0a22
+  local_services:
+    sdxl: *sdxl_editor
+    flux2-klein:
+      backend: flux2_klein_native_mask
+      flux_global_edit:
+        guidance_scale: 1.0
+        inference_steps: 4
+        reference_hard_limit: 0
+        reference_soft_limit: 0
+        reference_overflow_mode: strict
+        max_total_reference_pixels: 1
+        mode: disabled
+        evidence_path: null
+        evidence_sha256: null
+      # R3 GEN-WIRE: reference-conditioned generation (canvas=none) on
+      # /v1/images/edits; off in every committed profile (decision 227c).
+      reference_generation:
+        enabled: false
+        max_reference_images: 4
+        max_total_pixels: 67108864
+      images_generations:
+        mode: disabled
+        geometry_multiple: 16
+        guidance_mode: distilled
+        min_seed: 0
+        size: 1024x1024
+        num_inference_steps: 4
+        true_cfg_scale: 1.0
+        negative_prompt: null
+        seed: 182
+        n: 2
+        output_format: png
+        precision: bfloat16
+        min_side: 64
+        max_side: 1536
+        max_pixels: 1572864
+        min_steps: 1
+        max_steps: 100
+        min_cfg: 1.0
+        max_cfg: 1.0
+        max_seed: 2147483647
+        max_n: 2
+        max_prompt_characters: 16384
+        max_prompt_tokens: 512
+        output_formats:
+        - png
+        - jpeg
+        - webp
+        encoding:
+          png_compress_level: 6
+          jpeg_quality: 95
+          jpeg_subsampling: 0
+          webp_quality: 95.0
+          webp_lossless: true
+          webp_method: 4
+        evidence_path: null
+        evidence_sha256: null
+      flux_prompt_contract:
+        max_tokens: 512
+        repository: black-forest-labs/FLUX.2-klein-4B
+        revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+        manifest_sha256: 7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d
+        files:
+          added_tokens.json: c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680
+          chat_template.jinja: a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8
+          merges.txt: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5
+          special_tokens_map.json: 76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd
+          tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+          tokenizer_config.json: 443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0
+          vocab.json: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910
+        chat_template_revision: transformers-5.17.0-flux-chat-v1
+      flux_prompt_projections: [flux_correction_compact_v1, flux_reference_compact_v1]
+      model_package_id: flux2-klein-4b-distilled-native-mask-gguf-v1
+      model_family: flux2
+      model_variant: flux2_klein_4b_distilled
+      model_task: native_mask_edit
+      model_package_layout: architecture_components
+      model_primary_format: gguf
+      model_quantization_profile: transformer-q4-k-m-text-encoder-q5-k-m
+      model_source_key_convention: bfl_flux2
+      model_package_support_status: implemented
+      deployment_mode: managed_local
+      external_protocol: null
+      base_url: http://127.0.0.1:8101/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      artifact_repository: black-forest-labs/FLUX.2-klein-4B
+      artifact_revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+      artifact_manifest_path: ./configs/artifacts/flux2-klein-components-e7b7dc27f91deacad38e78976d1f2b499d76a294.json
+      model_snapshot_path: ./models/editors/flux2-klein-native-mask/components
+      transformer_artifact_repository: unsloth/FLUX.2-klein-4B-GGUF
+      transformer_artifact_revision: 0084d1df98e2e2137fe776d55170bc4792ec1d66
+      transformer_artifact_manifest_path: ./configs/artifacts/flux2-klein-transformer-q4-k-m-0084d1df98e2e2137fe776d55170bc4792ec1d66.json
+      transformer_gguf_path: ./models/editors/flux2-klein-native-mask/transformer/flux-2-klein-4b-Q4_K_M.gguf
+      text_encoder_artifact_repository: unsloth/Qwen3-4B-GGUF
+      text_encoder_artifact_revision: 22c9fc8a8c7700b76a1789366280a6a5a1ad1120
+      text_encoder_artifact_manifest_path: ./configs/artifacts/flux2-klein-text-encoder-q5-k-m-22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json
+      text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
+      weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
+      qwen_image: null
+      local_files_only: true
+      offline_only_startup: true
+      mask_white_means_edit: true
+      device: cuda
+      dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
+      source_min_side: 64
+      source_max_side: 1536
+      source_max_pixels: 1572864
+      source_size_multiple: 16
+      reference_max_aspect_error: 0.02
+      inference_steps: 4
+      guidance_scale: 8.0
+      strength: 0.8
+      enable_model_cpu_offload: false
+      enable_vae_tiling: true
+      enable_vae_slicing: true
+      weellm_prefetch: false
+      weellm_cache_to_ram: false
+      weellm_vram_budget_gb: 6.0
+      weellm_vram_reserve_gb: 1.0
+      weellm_ram_budget_gb: 8.0  # 8 GB run (decision 239): measured child peak RSS 3.15 GB; 16 GB blocked admission while other work held RAM.
+      minimum_host_ram_gb: 4.0
+      minimum_device_vram_gb: 1.0
+      maximum_ram_fraction: 0.85
+      maximum_vram_fraction: 0.85
+      resource_probe_timeout_seconds: 5.0
+      max_image_bytes: 16777216
+      max_image_pixels: 16777216
+      max_request_body_bytes: 67108864
+      reference_evaluation_enabled: false
+      reference_hard_limit: 0
+      reference_soft_limit: 0
+      reference_overflow_mode: strict
+      max_total_reference_pixels: 1
+      max_pixels_per_reference: null
+      max_output_bytes: 16777216
+      max_prompt_characters: 16384
+      max_queue_depth: 16
+      max_batch_size: 2
+      max_concurrent_requests: 2
+      # R2 WP12-B2: served HTTP arrival gaps measured 15-31 ms (3 of 3 rounds batched);
+      # the window keeps about 3x the largest gap and adds under 0.2 % to a 50-90 s edit.
+      # R2 WP12-B2b re-run: 31-62 ms, 3 of 3 batched (about 1.6x headroom).
+      batch_window_milliseconds: 100
+      request_deadline_seconds: 300.0
+      worker_startup_timeout_seconds: 180.0
+      gpu_ids: [0]
+      gpu_count: 1
+      max_gpu_workers: 1
+      max_cpu_workers: 1
+      worker_shutdown_seconds: 5.0
+      worker_kill_seconds: 5.0
+      worker_max_frame_bytes: 134217728
+      worker_cpu_threads: 2
+      resource_residency: unload_when_idle
+      idle_grace_seconds: 0
+      allow_warm_pool: false
+      gpu_sharing:
+        mode: host_lease
+        lease_directory: ./.tmp/gpu-leases
+        lease_timeout_seconds: 120.0
+        host_service_set: null
+      # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
+      # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+      images_edit:
+        mask_encoding: openai_alpha
+        extension_fields: [seed, strength]
+      service:
+        service_id: flux2-klein-editor
+        bind_host: 127.0.0.1
+        port: 8101
+        allow_remote_bind: false
+        server_workers: 1
+        server_backlog: 256
+        keep_alive_timeout_seconds: 5
+        graceful_shutdown_seconds: 20
+        access_log_enabled: true
+        proxy_headers_enabled: false
+        inbound_api_key_file: null
+        tls:
+          mode: none
+          certificate_file: null
+          private_key_file: null
+          trusted_proxy_addresses: []
+        server_header_enabled: false
+        capability_evidence_path: ./runs/r3-ready-8gb/flux-base/flux2-qualification.json
+        capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'  # Set after flux2-live-qualification (R3_READY_8GB_TASK.md).
+        concurrency_evidence_path: ./runs/r3-ready-8gb/flux-service/flux2-service-concurrency.json
+        concurrency_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'  # Set after flux2-service-qualification.
+    qwen-image:
+      backend: qwen_image_2_1
+      qwen_prompt_contract:
+        processor_repository: Qwen/Qwen-Image-2.1
+        processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+        processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+        algorithm_revision: qwen21-raw-template-rope-v1
+        max_prompt_tokens: 2048
+        condition_resolution: 1024
+        condition_size_policy: runtime_default
+      model_package_id: qwen-image-2.1-weellm-components-v1
+      model_family: qwen_image
+      model_variant: qwen_image_2_1
+      model_task: reference_edit
+      model_package_layout: architecture_components
+      model_primary_format: gguf
+      model_quantization_profile: transformer-q4-k-m-text-encoder-int8-convrot-vae-f32
+      model_source_key_convention: diffusers_qwen21_comfy_qwen3vl
+      model_package_support_status: implemented
+      deployment_mode: managed_local
+      external_protocol: null
+      base_url: http://127.0.0.1:8102/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      artifact_repository: Qwen/Qwen-Image-2.1
+      artifact_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+      artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-official-metadata-b3179ad355be050328e483a9dfdd9e60cd62adfa.json
+      model_snapshot_path: ./models/editors/qwen-image-2.1/official
+      transformer_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
+      transformer_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6
+      transformer_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-transformer-q4-k-m-9413f0d899d055df39504a93561ca4671d11e3b6.json
+      transformer_gguf_path: ./models/editors/qwen-image-2.1/transformer/qwen-image-2.1-Q4_K_M.gguf
+      text_encoder_artifact_repository: null
+      text_encoder_artifact_revision: null
+      text_encoder_artifact_manifest_path: null
+      text_encoder_gguf_path: null
+      weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
+      qwen_image:
+        text_encoder_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
+        text_encoder_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6
+        text_encoder_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-text-encoder-int8-convrot-9413f0d899d055df39504a93561ca4671d11e3b6.json
+        text_encoder_directory: ./models/editors/qwen-image-2.1/text_encoder
+        vae_artifact_repository: Qwen/Qwen-Image-2.1
+        vae_artifact_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        vae_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-vae-f32-b3179ad355be050328e483a9dfdd9e60cd62adfa.json
+        vae_directory: ./models/editors/qwen-image-2.1/vae
+        condition_resolution: 1024
+        condition_size_policy: runtime_default
+        use_kv_cache: false
+        max_prompt_tokens: 2048
+      local_files_only: true
+      offline_only_startup: true
+      mask_white_means_edit: true
+      device: cuda
+      dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
+      source_min_side: 256
+      # R2 WP12-B2 (user decisions 28, 50 and 53): 1536x1024 is the largest size at which a
+      # two-request batch runs without memory thrash on the 8 GB profile. 2048x2048 passed
+      # single-request only; its batch of two thrashed even at the smallest WeeLLM budget,
+      # so it does not fit the 8 GB profile (H200 follow-up; task record).
+      source_max_side: 1536
+      source_max_pixels: 1572864
+      source_size_multiple: 32
+      reference_max_aspect_error: 0.02
+      inference_steps: 20
+      guidance_scale: null
+      strength: null
+      enable_model_cpu_offload: false
+      enable_vae_tiling: true
+      enable_vae_slicing: false
+      weellm_prefetch: true
+      weellm_cache_to_ram: false
+      weellm_vram_budget_gb: 6.0
+      weellm_vram_reserve_gb: 1.0
+      weellm_ram_budget_gb: 16.0
+      minimum_host_ram_gb: 4.0
+      minimum_device_vram_gb: 1.0
+      maximum_ram_fraction: 0.85
+      maximum_vram_fraction: 0.85
+      resource_probe_timeout_seconds: 5.0
+      max_image_bytes: 16777216
+      max_image_pixels: 16777216
+      max_request_body_bytes: 67108864
+      # R2 P4b (user decision 114, 2026-10-02): N = 2 ordered references, each up to
+      # 1536x1024 (2 x 1572864 pixels). P4a started at N = 3; the N = 3 reference edit
+      # peaked at 6308 MiB board VRAM, above the 6144 MiB budget (6.0 GB), and the
+      # N = 3 private HTTP run failed on that budget (runs/r2-p4b, task record), so P4b
+      # stepped down. A reference request never shares a micro-batch (the service gives
+      # it a unique batch key), and the pinned RoPE counts every reference's frames.
+      # Qwen's pipeline resizes each reference itself, so no per-reference cap applies.
+      reference_evaluation_enabled: true
+      reference_hard_limit: 2
+      reference_soft_limit: 2
+      reference_overflow_mode: strict
+      max_total_reference_pixels: 3145728
+      max_pixels_per_reference: null
+      max_output_bytes: 16777216
+      max_prompt_characters: 16384
+      max_queue_depth: 16
+      max_batch_size: 2
+      max_concurrent_requests: 2
+      # R2 WP12-B2: served HTTP arrival gaps measured 0-32 ms (2 of 2 rounds batched);
+      # the window adds about 0.1 % to a 250-430 s edit and absorbs slower callers.
+      # R2 WP12-B2b re-run: 15-16 ms, 2 of 2 batched.
+      batch_window_milliseconds: 500
+      # Covers one two-request batch at 1536x1024 (about 19 s per denoising step
+      # measured, roughly 420 s end to end) with about 2x margin (task record).
+      request_deadline_seconds: 900.0
+      worker_startup_timeout_seconds: 180.0
+      gpu_ids: [0]
+      gpu_count: 1
+      max_gpu_workers: 1
+      max_cpu_workers: 1
+      worker_shutdown_seconds: 5.0
+      worker_kill_seconds: 5.0
+      # R2 P4a: a reference batch frame needs 179485360 bytes at this request body and
+      # batch size (editor_worker_protocol.minimum_reference_request_frame_bytes).
+      worker_max_frame_bytes: 268435456
+      worker_cpu_threads: 2
+      resource_residency: unload_when_idle
+      idle_grace_seconds: 0
+      allow_warm_pool: false
+      gpu_sharing:
+        mode: host_lease
+        lease_directory: ./.tmp/gpu-leases
+        lease_timeout_seconds: 120.0
+        host_service_set: null
+      # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
+      # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+      # R3 GEN-WIRE: reference-conditioned generation (canvas=none) on
+      # /v1/images/edits; off in every committed profile (decision 227c).
+      reference_generation:
+        enabled: false
+        max_reference_images: 10
+        max_total_pixels: 167772160
+      images_generations:
+        mode: disabled
+        size: 1024x1024
+        num_inference_steps: 40
+        true_cfg_scale: 1.0
+        negative_prompt: null
+        seed: 42
+        n: 1
+        output_format: png
+        precision: bfloat16
+        min_side: 32
+        max_side: 1536
+        max_pixels: 1572864
+        min_steps: 1
+        max_steps: 80
+        min_cfg: 1.0
+        max_cfg: 8.0
+        max_seed: 2147483647
+        max_n: 2
+        max_prompt_characters: 8192
+        max_prompt_tokens: 2048
+        output_formats:
+        - png
+        - jpeg
+        - webp
+        encoding:
+          png_compress_level: 6
+          jpeg_quality: 95
+          jpeg_subsampling: 0
+          webp_quality: 95.0
+          webp_lossless: true
+          webp_method: 4
+        evidence_path: null
+        evidence_sha256: null
+      images_edit:
+        mask_encoding: none
+        extension_fields: [seed]
+      service:
+        service_id: qwen-image-editor
+        bind_host: 127.0.0.1
+        port: 8102
+        allow_remote_bind: false
+        server_workers: 1
+        server_backlog: 256
+        keep_alive_timeout_seconds: 5
+        graceful_shutdown_seconds: 20
+        access_log_enabled: true
+        proxy_headers_enabled: false
+        inbound_api_key_file: null
+        tls:
+          mode: none
+          certificate_file: null
+          private_key_file: null
+          trusted_proxy_addresses: []
+        server_header_enabled: false
+        capability_evidence_path: ./runs/r2-final/20261005-071500/qwen-base-1536x1024/qwen21-qualification.json
+        capability_evidence_sha256: 6e2dc58fd1e9698ed9cabf4353718bd0009a9acaaa6dd6c3e61390b4876a2eec
+        concurrency_evidence_path: ./runs/r2-final/20261005-071500/qwen-service-1536x1024/qwen21-service-concurrency.json
+        concurrency_evidence_sha256: d9a5b1e4a913a71a288066720cf187b31174995d15681989ca6bf6ac7d7a6df6
+    qwen-image-2048:
+      backend: qwen_image_2_1
+      qwen_prompt_contract:
+        processor_repository: Qwen/Qwen-Image-2.1
+        processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+        processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+        algorithm_revision: qwen21-raw-template-rope-v1
+        max_prompt_tokens: 2048
+        condition_resolution: 1024
+        condition_size_policy: runtime_default
+      model_package_id: qwen-image-2.1-weellm-components-v1
+      model_family: qwen_image
+      model_variant: qwen_image_2_1
+      model_task: reference_edit
+      model_package_layout: architecture_components
+      model_primary_format: gguf
+      model_quantization_profile: transformer-q4-k-m-text-encoder-int8-convrot-vae-f32
+      model_source_key_convention: diffusers_qwen21_comfy_qwen3vl
+      model_package_support_status: implemented
+      deployment_mode: managed_local
+      external_protocol: null
+      base_url: http://127.0.0.1:8103/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      artifact_repository: Qwen/Qwen-Image-2.1
+      artifact_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+      artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-official-metadata-b3179ad355be050328e483a9dfdd9e60cd62adfa.json
+      model_snapshot_path: ./models/editors/qwen-image-2.1/official
+      transformer_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
+      transformer_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6
+      transformer_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-transformer-q4-k-m-9413f0d899d055df39504a93561ca4671d11e3b6.json
+      transformer_gguf_path: ./models/editors/qwen-image-2.1/transformer/qwen-image-2.1-Q4_K_M.gguf
+      text_encoder_artifact_repository: null
+      text_encoder_artifact_revision: null
+      text_encoder_artifact_manifest_path: null
+      text_encoder_gguf_path: null
+      weellm_revision: f9330d1edf9c93424ba156b278245f153abd6cf7
+      qwen_image:
+        text_encoder_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
+        text_encoder_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6
+        text_encoder_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-text-encoder-int8-convrot-9413f0d899d055df39504a93561ca4671d11e3b6.json
+        text_encoder_directory: ./models/editors/qwen-image-2.1/text_encoder
+        vae_artifact_repository: Qwen/Qwen-Image-2.1
+        vae_artifact_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        vae_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-vae-f32-b3179ad355be050328e483a9dfdd9e60cd62adfa.json
+        vae_directory: ./models/editors/qwen-image-2.1/vae
+        condition_resolution: 1024
+        condition_size_policy: runtime_default
+        use_kv_cache: false
+        max_prompt_tokens: 2048
+      local_files_only: true
+      offline_only_startup: true
+      mask_white_means_edit: true
+      device: cuda
+      dtype: bfloat16
+      allow_tf32: false
+      weights_variant: null
+      artifact_manifest_sha256: null
+      source_min_side: 256
+      # R2 WP12-B2b decision 56: a separate listener that serves 2048x2048 one request
+      # at a time. A batch of two thrashed at this size on the 8 GB profile (WP12-B2),
+      # so this listener has capacity one and no micro-batching; qwen-image keeps the
+      # 1536x1024 two-request batch.
+      source_max_side: 2048
+      source_max_pixels: 4194304
+      source_size_multiple: 32
+      reference_max_aspect_error: 0.02
+      inference_steps: 20
+      guidance_scale: null
+      strength: null
+      enable_model_cpu_offload: false
+      enable_vae_tiling: true
+      enable_vae_slicing: false
+      weellm_prefetch: true
+      weellm_cache_to_ram: false
+      weellm_vram_budget_gb: 6.0
+      weellm_vram_reserve_gb: 1.0
+      weellm_ram_budget_gb: 16.0
+      minimum_host_ram_gb: 4.0
+      minimum_device_vram_gb: 1.0
+      maximum_ram_fraction: 0.85
+      maximum_vram_fraction: 0.85
+      resource_probe_timeout_seconds: 5.0
+      max_image_bytes: 16777216
+      max_image_pixels: 16777216
+      max_request_body_bytes: 67108864
+      reference_evaluation_enabled: false
+      reference_hard_limit: 0
+      reference_soft_limit: 0
+      reference_overflow_mode: strict
+      max_total_reference_pixels: 1
+      max_pixels_per_reference: null
+      max_output_bytes: 16777216
+      max_prompt_characters: 16384
+      # Capacity one (decision 56): one admitted request, no queue beyond it, no batch
+      # and no window. A concurrent second request is refused with 429 overloaded.
+      max_queue_depth: 1
+      max_batch_size: 1
+      max_concurrent_requests: 1
+      batch_window_milliseconds: 0
+      # Decision 53 bound: 15 minutes per generation. WP12-B2b measured one 2048x2048
+      # request at 671-672 s of inference (about 33.6 s per step) in both the base and
+      # the served run, so 900 s keeps about 1.3x margin; it stops a request whose step
+      # time exceeds 45 s, inside the 3x per-step rule (task record).
+      request_deadline_seconds: 900.0
+      worker_startup_timeout_seconds: 180.0
+      gpu_ids: [0]
+      gpu_count: 1
+      max_gpu_workers: 1
+      max_cpu_workers: 1
+      worker_shutdown_seconds: 5.0
+      worker_kill_seconds: 5.0
+      worker_max_frame_bytes: 134217728
+      worker_cpu_threads: 2
+      resource_residency: unload_when_idle
+      idle_grace_seconds: 0
+      allow_warm_pool: false
+      gpu_sharing:
+        mode: host_lease
+        lease_directory: ./.tmp/gpu-leases
+        lease_timeout_seconds: 120.0
+        host_service_set: null
+      # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
+      # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+      # R3 GEN-WIRE: reference-conditioned generation (canvas=none) on
+      # /v1/images/edits; off in every committed profile (decision 227c).
+      reference_generation:
+        enabled: false
+        max_reference_images: 10
+        max_total_pixels: 167772160
+      images_generations:
+        mode: disabled
+        size: 1024x1024
+        num_inference_steps: 40
+        true_cfg_scale: 1.0
+        negative_prompt: null
+        seed: 42
+        n: 1
+        output_format: png
+        precision: bfloat16
+        min_side: 32
+        max_side: 2048
+        max_pixels: 4194304
+        min_steps: 1
+        max_steps: 80
+        min_cfg: 1.0
+        max_cfg: 8.0
+        max_seed: 2147483647
+        max_n: 1
+        max_prompt_characters: 8192
+        max_prompt_tokens: 2048
+        output_formats:
+        - png
+        - jpeg
+        - webp
+        encoding:
+          png_compress_level: 6
+          jpeg_quality: 95
+          jpeg_subsampling: 0
+          webp_quality: 95.0
+          webp_lossless: true
+          webp_method: 4
+        evidence_path: null
+        evidence_sha256: null
+      images_edit:
+        mask_encoding: none
+        extension_fields: [seed]
+      concurrency_mode: capacity_one
+      service:
+        service_id: qwen-image-2048-editor
+        bind_host: 127.0.0.1
+        port: 8103
+        allow_remote_bind: false
+        server_workers: 1
+        server_backlog: 256
+        keep_alive_timeout_seconds: 5
+        graceful_shutdown_seconds: 20
+        access_log_enabled: true
+        proxy_headers_enabled: false
+        inbound_api_key_file: null
+        tls:
+          mode: none
+          certificate_file: null
+          private_key_file: null
+          trusted_proxy_addresses: []
+        server_header_enabled: false
+        # Capacity one binds its base report alone; nothing overlaps, so there is no
+        # service-concurrency report (decision 56).
+        capability_evidence_path: ./runs/r2-final/20261005-071500/qwen-base-2048/qwen21-qualification.json
+        capability_evidence_sha256: "15f45a1eb6c707904dd8903fcb674f221e51ec8624fa451f41e1b53bd490abdc"
+        concurrency_evidence_path: null
+        concurrency_evidence_sha256: null
+  services:
+    flux2-klein:
+      protocol: project_editor_v1
+      backend: flux2_klein_native_mask
+      model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
+      base_url: http://127.0.0.1:8101/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      reference_evaluation_enabled: false
+      http_evidence_path: ./runs/r2-final/20261006-122105/flux-http/flux2-http-qualification.json
+      http_evidence_sha256: d8a3a1de7b78beefdbd4df872cdf1aa8ac211b930ce0d623c2383432211cbe33
+      http_qualification:
+        output_directory: ./runs/r2-final/20261006-122105/flux-http
+        startup_timeout_seconds: 120.0
+        readiness_poll_milliseconds: 200
+        teardown_timeout_seconds: 30.0
+      resource_domain: gpu-0-editors
+    sdxl:
+      protocol: project_editor_v1
+      backend: sdxl_inpainting
+      model_id: sdxl-inpaint-0.1
+      base_url: http://127.0.0.1:8100/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: gpu-0-editors
+    qwen-image:
+      protocol: project_editor_v1
+      backend: qwen_image_2_1
+      model_id: qwen-image-2.1-weellm-components-v1
+      base_url: http://127.0.0.1:8102/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      reference_evaluation_enabled: true
+      http_evidence_path: ./runs/r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json
+      http_evidence_sha256: 233644a640b05f20712cf5aa358d158022fe773431b32fd44456dfe8a8832d65
+      http_qualification:
+        output_directory: ./runs/r2-final/20261006-122105/qwen-http
+        startup_timeout_seconds: 240.0
+        readiness_poll_milliseconds: 200
+        teardown_timeout_seconds: 30.0
+      resource_domain: gpu-0-editors
+    sdxl-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: sdxl-inpaint-0.1
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: gpu-0-editors
+    flux2-klein-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: gpu-0-editors
+    qwen-image-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: gpu-0-editors
+    qwen-image-base-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: gpu-0-editors
+    qwen-image-2048-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: gpu-0-editors
+requirement_planner:
+  sqlite_driver: pysqlite3
+  sqlite_minimum_version: 3.51.3
+  sqlite_accepted_risk: null
+  enabled: true
+  provider: qwen-requirement-planner
+  max_concurrent_requests: 2
+  max_queue_depth: 16
+  request_timeout_seconds: 180.0
+  cleanup_timeout_seconds: 25.0
+  max_response_bytes: 1048576
+  include_source_image: false
+  max_atomic_excerpt_units: 4
+  min_blocking_uncovered_run_units: 1
+  max_uncovered_unit_fraction: 0.34
+  audit_protocol: observation_first_v1
+  gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
+  gemini_ledger_busy_timeout_ms: 5000
+  gemini_planner_logical_call_limit: 6
+  gemini_fallback:
+    enabled: false
+    model: gemini-3.1-flash-lite
+    transport_retries: 0
+    sampling_temperature: null
+    response_format_mode: provider_json_schema
+# C2 (user decisions 123, 124b): Qwen proposes a footprint for an object a
+# requirement adds, and the application validates it before any edit. Conservative
+# development values: one object per audit, at most 90 s per call plus one repair
+# (180 s, inside the 240 s planning stage). policy.placement_approval stays
+# review_required: proposal-only work may spend this budget, but execution needs
+# the exact human-accepted F4 proposal through the W2 reviewed fork.
+placement_planning:
+  enabled: true
+  max_placements_per_audit: 1
+  max_added_instances: 2
+  min_box_area_fraction: 0.002
+  max_box_area_fraction: 0.25
+  max_occlusion_fraction: 0.2
+  min_host_contact_fraction: 0.2
+  max_adjacency_gap_fraction: 0.05
+  max_instance_scale_ratio: 3.0
+  max_schema_repairs: 1
+  request_timeout_seconds: 90.0
+# R3 (user decision 148): attested placement. Every placement addition needs the human
+# SOURCE-count and clause attestation of a v2 F4 decision, and a placement candidate
+# needs a human count of its displayed final image. null keeps attested acceptance off.
+# The table can only add vetoes: a NEGATIVE naming a listed relative of the target
+# refuses the addition, and a missing edge never proves that two words are unrelated.
+placement_semantic_guard:
+  supported_languages: [en]
+  veto_hypernyms:
+    - term: animal
+      covers: [mammal, bird, fish, reptile, insect, pet]
+    - term: mammal
+      covers: [dog, cat, horse, cow, sheep, rabbit, mouse, bear]
+    - term: pet
+      covers: [dog, cat, puppy, kitten, rabbit, hamster]
+    - term: dog
+      covers: [puppy]
+    - term: cat
+      covers: [kitten]
+    - term: bird
+      covers: [parrot, duck, chicken, owl, pigeon]
+    - term: vehicle
+      covers: [car, truck, bus, bicycle, motorcycle, boat, train]
+    - term: person
+      covers: [man, woman, child, baby]
+    - term: furniture
+      covers: [chair, table, sofa, bed, desk, shelf]
+    - term: plant
+      covers: [tree, flower, bush, grass]
+  veto_synonyms:
+    - [car, automobile]
+    - [sofa, couch]
+    - [child, kid]
+# R2 WP9: evaluation-only Gemini diagnostic arm (third-party data boundary).
+# Disabled here; only an ignored configs/evaluation/*.local.yaml may enable it
+# (scripts/wp9_gemini_diagnostic.py profile). Never a production fallback.
+vlm_diagnostic: null  # only configs/dev.yaml carries the diagnostic block
+knowledge:
+  enabled: true
+  store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    database_path: ./data/knowledge/knowledge.sqlite3
+    blob_root: ./data/knowledge/blobs
+    busy_timeout_ms: 5000
+    max_records_per_transaction: 1000
+    max_read_records: 10000
+    max_read_connections: 8
+    max_write_connections: 2
+    failed_import_blob_policy: retain_content_addressed
+  import_limits:
+    max_jsonl_bytes: 67108864
+    max_line_bytes: 1048576
+    max_records: 1000
+    max_archive_bytes: 536870912
+    max_archive_members: 10000
+    max_archive_uncompressed_bytes: 1073741824
+    max_asset_bytes: 67108864
+    max_total_asset_bytes: 536870912
+    max_compression_ratio: 100.0
+    max_image_pixels: 16777216
+    allowed_media_types:
+      - text/plain
+      - application/json
+      - image/png
+      - image/jpeg
+      - image/webp
+  embedding:
+    provider: managed_local
+    family: qwen3_embedding
+    model: Qwen/Qwen3-Embedding-0.6B
+    dimensions: 1024
+    instruction: Given an image-correction requirement, retrieve applicable authoritative reference evidence.
+    query_prompt_name: null
+    document_prompt_name: null
+    modalities:
+    - text
+    image_max_soft_tokens: null
+    max_images_per_input: null
+    max_image_bytes: null
+    max_image_pixels: null
+    allowed_image_media_types: []
+    max_batch_inputs: 32
+    max_concurrent_requests: 4
+    max_queue_requests: 64
+    max_input_characters: 32768
+    max_total_characters: 262144
+    request_timeout_seconds: 60.0
+    close_timeout_seconds: 20.0
+    revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
+    snapshot_path: ./models/embeddings/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
+    allow_download: false
+    device_ids: [CUDA0]
+    dtype: float16
+    allow_tf32: false
+    attention_implementation: sdpa
+    max_length_tokens: 8192
+    worker_count: 1
+    backend_close_timeout_seconds: 10.0
+    batch_window_seconds: 0.01
+    idle_timeout_seconds: 0.0
+    max_ram_bytes: 8589934592
+    idle_ram_tolerance_bytes: 67108864
+    max_vram_bytes_per_worker: 6442450944
+    resource_probe_timeout_seconds: 10.0
+    cache_path: ./.cache/embeddings
+    temp_path: ./.tmp/embeddings
+    unload_when_idle: true
+    protocol_revision: null
+    backend_revision: null
+    endpoint_route: null
+    base_url: null
+    tls_ca_bundle_file: null
+    allow_remote_endpoint: false
+    service_api_key_file: null
+    capability_evidence_path: null
+    capability_evidence_sha256: null
+    encoding_format: null
+    max_response_bytes: null
+    transport_retries: null
+    backend_extension_policy: null
+    prompt_owner: null
+    gpu_sharing:
+      mode: host_lease
+      lease_directory: ./.tmp/gpu-leases
+      lease_timeout_seconds: 30.0
+      host_service_set: null
+  embedding_service:
+    enabled: true
+    bind_host: 127.0.0.1
+    port: 8093
+    allow_remote_bind: false
+    default_input_kind: query
+    max_request_bytes: 2097152
+    max_response_bytes: 4194304
+    max_concurrent_requests: 4
+    request_timeout_seconds: 65.0
+    cleanup_timeout_seconds: 5.0
+    server_workers: 1
+    server_backlog: 128
+    keep_alive_timeout_seconds: 5
+    server_graceful_shutdown_seconds: 10
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    server_header_enabled: false
+  index:
+    snapshot_path: ./data/knowledge/index/current.sqlite3
+    build_timeout_seconds: 1800.0
+    lexical_backend: sqlite_fts5
+    dense_backend: exact_cosine
+    fusion_algorithm: weighted_sum_v1
+    lexical_weight: 0.45
+    dense_weight: 0.55
+    candidate_limit: 20
+    per_requirement_limit: 20
+    max_query_characters: 4096
+    sqlite_timeout_seconds: 5.0
+  bundle:
+    contract_version: reference_bundle_v1
+    max_entries: 64
+    max_entries_per_requirement: 8
+    cloud_projection_enabled: true
+    require_cloud_retention_permission: true
+    max_age_seconds: 3600
+  api:
+    bind_host: 127.0.0.1
+    port: 8092
+    allow_remote_bind: false
+    allowed_origins: [http://127.0.0.1:5173]
+    trusted_gateway_required: false
+    development_actor_id: local-curator
+    max_request_bytes: 268435456
+    max_response_bytes: 67108864
+    max_concurrent_requests: 16
+    request_timeout_seconds: 120.0
+    cleanup_timeout_seconds: 10.0
+    server_workers: 1
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    server_graceful_shutdown_seconds: 20
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    gateway_actor_id: null
+    server_header_enabled: false
+    record_scan_limit: 10000
+    public_max_payload_bytes: 16777216
+    public_request_timeout_ms: 120000
+    public_page_size: 25
+    public_retrieval_default_limit: 20
+    public_retrieval_max_limit: 20
+    enable_asset_regions: true
+    enable_conflicts: true
+    curation_limits:
+      max_regions_per_asset: 128
+      region_min_normalized_area: 0.0001
+      max_region_links: 32
+      max_conflict_members: 32
+      max_conflict_summary_chars: 2048
+      max_conflict_payload_bytes: 65536
+    enable_index: true
+    enable_retrieval: true
+    enable_bundles: true
+    enable_audit_history: true
+  # R3-A2 automatic multi-keyword reference bundle for the correction_retrieval service
+  # principal. Disabled until an operator creates that principal's key under .secrets/.
+  # min_dense_cosine is a raw cosine and PROVISIONAL: it awaits the R3-A4 calibration
+  # (note N059 section 8) and is bound to the embedding identity by the threshold digest.
+  auto_bundle:
+    enabled: false
+    min_dense_cosine: 0.75
+    per_keyword_max_references: 2
+    max_keywords: 8
+    max_age_seconds: 3600
+    min_rights_validity_seconds: 3600
+    principals:
+      correction_retrieval:
+        api_key_file: null
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+      # GEN-RETRIEVAL: the generation consumer has its own key and bundles;
+      # a correction key can never read its bundles and the reverse.
+      generation_retrieval:
+        api_key_file: null
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+    blobs:
+      max_blob_bytes: 16777216
+      allowed_media_types:
+        - image/png
+        - image/jpeg
+        - image/webp
+# R3 GEN-CONFIG: the generator registry replaces the root generation block (N078 3.4).
+# A request names one generator id or takes default_generator; an unknown or disabled id is
+# refused and never rerouted. n.default is the images per request; n.max is this machine's
+# limit (provisional until the R-216 measurement); per-call max_n inside each client stays
+# the worker batch limit that only splits a larger n into calls. Committed profiles keep the
+# pipeline and every generator off until a live qualification.
+# GEN-RETRIEVAL (R-219, R-225): automatic reference retrieval for generation under the
+# generation_retrieval principal. Off in every committed profile (R-233); an evaluation
+# profile turns it on and names the knowledge client. k, m and the total limit are
+# provisional until the R3-E2E measurement; the threshold set is shared with correction.
+# To enable: mode "auto", keyword_source original (or original_plus_caller_enhanced with
+# enhanced_keyword_budget_calls 1 or 2), and a knowledge client block with the same fields as
+# correction.references.knowledge (base_url, allow_remote_endpoint, api_key_file as a direct
+# child of .secrets/ holding the generation_retrieval key, tls_ca_bundle_file, timeouts,
+# max_attempts, retry_backoff_seconds, cancel_poll_interval_seconds, blob and bundle byte
+# limits, allowed_media_types). The knowledge service needs the generation_retrieval
+# principal key above.
+generation_pipeline:
+  enabled: false
+  host_class: local
+  default_generator: flux2-klein
+  n:
+    default: 2
+    max: 4
+  generators:
+    flux2-klein:
+      kind: openai_images
+      host_scope: any
+      client:
+        runtime: managed_weellm
+        base_url: http://127.0.0.1:8101/v1
+        allow_remote_endpoint: false
+        service_api_key_file: null
+        tls_ca_bundle_file: null
+        identity:
+          model: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
+          provider_id: weellm_diffusers
+          model_revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+          runtime_revision: weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60
+        server_fixed_fields: []  # Explicit daemon values, pending runtime qualification.
+        extension_map:
+          negative_prompt: negative_prompt
+          num_inference_steps: num_inference_steps
+          precision: precision
+          seed: seed
+          true_cfg_scale: true_cfg_scale
+        request:
+          mode: disabled
+          geometry_multiple: 16
+          guidance_mode: distilled
+          min_seed: 0
+          size: 1024x1024
+          num_inference_steps: 4
+          true_cfg_scale: 1.0
+          negative_prompt: null
+          seed: 182
+          n: 2
+          output_format: png
+          precision: bfloat16
+          min_side: 64
+          max_side: 1536
+          max_pixels: 1572864
+          min_steps: 1
+          max_steps: 100
+          min_cfg: 1.0
+          max_cfg: 1.0
+          max_seed: 2147483647
+          max_n: 2
+          max_prompt_characters: 16384
+          max_prompt_tokens: 512
+          output_formats:
+          - png
+          - jpeg
+          - webp
+          encoding:
+            png_compress_level: 6
+            jpeg_quality: 95
+            jpeg_subsampling: 0
+            webp_quality: 95.0
+            webp_lossless: true
+            webp_method: 4
+          evidence_path: null
+          evidence_sha256: null
+        request_timeout_seconds: 1200.0
+        max_concurrent_requests: 2
+        max_response_bytes: 67108864
+        max_candidate_bytes: 16777216
+        # R3 GEN-WIRE: reference-conditioned generation on the Images Edit endpoint. Off until the
+        # endpoint is qualified; the limits mirror the FLUX listener's own reference_generation.
+        reference_generation:
+          enabled: false
+          max_reference_images: 4
+          max_reference_bytes: 16777216
+          max_reference_pixels: 16777216
+          max_total_pixels: 67108864
+    qwen-image-2.1:
+      kind: openai_images
+      host_scope: any
+      client:
+        runtime: managed_weellm
+        base_url: http://127.0.0.1:8102/v1
+        allow_remote_endpoint: false
+        service_api_key_file: null
+        tls_ca_bundle_file: null
+        identity:
+          model: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+          provider_id: weellm_diffusers
+          model_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+          runtime_revision: weellm-0.1.0-f9330d1edf9c-diffusers-0.41.0.dev0-e0118ade2f60
+        server_fixed_fields: []  # Explicit daemon values, pending runtime qualification.
+        extension_map:
+          negative_prompt: negative_prompt
+          num_inference_steps: num_inference_steps
+          precision: precision
+          seed: seed
+          true_cfg_scale: true_cfg_scale
+        request:
+          mode: disabled
+          size: 1024x1024
+          num_inference_steps: 40
+          true_cfg_scale: 1.0
+          negative_prompt: null
+          seed: 42
+          n: 1
+          output_format: png
+          precision: bfloat16
+          min_side: 32
+          max_side: 1536
+          max_pixels: 1572864
+          min_steps: 1
+          max_steps: 80
+          min_cfg: 1.0
+          max_cfg: 8.0
+          max_seed: 2147483647
+          max_n: 2
+          max_prompt_characters: 8192
+          max_prompt_tokens: 2048
+          output_formats:
+          - png
+          - jpeg
+          - webp
+          encoding:
+            png_compress_level: 6
+            jpeg_quality: 95
+            jpeg_subsampling: 0
+            webp_quality: 95.0
+            webp_lossless: true
+            webp_method: 4
+          evidence_path: null
+          evidence_sha256: null
+        request_timeout_seconds: 1200.0
+        max_concurrent_requests: 2
+        max_response_bytes: 67108864
+        max_candidate_bytes: 16777216
+        # R3 GEN-WIRE: reference-conditioned generation on the Images Edit endpoint. Off until the
+        # endpoint is qualified; record that endpoint's own limit (the Qwen-Image-2.1 model card
+        # documents ten input images) before enabling.
+        reference_generation:
+          enabled: false
+          max_reference_images: 10
+          max_reference_bytes: 16777216
+          max_reference_pixels: 16777216
+          max_total_pixels: 167772160
+    # Vast-only Turbo slot (R-217): reserved without an endpoint until its artifact is
+    # pinned and qualified; only a host_class: vast profile may enable it.
+    qwen-image-2.1-turbo:
+      kind: openai_images
+      host_scope: vast
+      client: null
+  retrieval:
+    mode: "off"
+    max_keywords: 4
+    per_keyword_max_references: 1
+    total_reference_limit: 4
+    keyword_source: original
+    enhanced_keyword_budget_calls: 0
+    pre_check: "off"
+    knowledge: null
+  enhancement:
+    mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
+    verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
+    ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
+    prompt_ids:  # one approved template per generator family (prompts/vlm/)
+      flux2: PROMPT_ENHANCER_GEN_FLUX2_V01
+      qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
+      gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
+    max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
+  # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
+  # metric is report-only and never changes a verdict; dino: null records not_configured.
+  acceptance:
+    identity_metric: report  # off | report (gate is refused until a calibrated threshold exists)
+    selection: automatic  # automatic | manual (the profile default; a request may override it)
+    selection_deadline_seconds: 3600  # how long a manual selection waits
+    dino: null  # null, or the DINO client block (see configs/dev.yaml for its fields)
+policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  allow_global_edit: true
+  placement_approval: review_required
+  # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
+  # Missing structural evidence completes unverified; these invariants have no threshold.
+  preservation_mode: semantic
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
+execution:
+  strategy: dynamic_queue
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_concurrent_requests: 2
+  max_edit_rounds: 3
+  max_extra_vlm_calls: 1
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  save_artifacts: true
+correction:
+  support_preview:
+    envelope_dilation_px: 8
+    max_envelope_fraction: 0.4
+    max_plural_candidates: 8
+    preview_max_side: 256
+    # N055 / decision 148: reviewed relation support stays off until a profile
+    # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
+    relation_envelope_mode: disabled
+    expected_external_sam_provenance: null
+  service:
+    enabled: true
+    service_id: correction
+    bind_host: 127.0.0.1
+    port: 8070
+    allow_remote_bind: false
+    allowed_origins: [http://127.0.0.1:5173]
+    trusted_gateway_required: false
+    development_actor_id: local-developer
+    server_workers: 1
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    graceful_shutdown_seconds: 30.0
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    gateway_actor_id: null
+    server_header_enabled: false
+    max_metadata_bytes: 2097152
+    max_image_bytes: 33554432
+    max_request_bytes: 268435456
+    max_response_bytes: 268435456
+    max_image_pixels: 67108864
+    max_parts: 68
+    request_timeout_seconds: 120.0
+    max_concurrent_jobs: 2
+    max_queue_jobs: 16
+    job_timeout_seconds: 4500.0
+    planning_timeout_seconds: 240.0
+    reference_timeout_seconds: 120.0
+    support_timeout_seconds: 300.0
+    candidate_timeout_seconds: 1400.0
+    cleanup_timeout_seconds: 20.0
+  store:
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    database_path: ./data/correction/jobs.sqlite3
+    artifact_root: ./runs/corrections
+    # Ordinary SQL writes wait here; handoff attempts each use timeout zero.
+    busy_timeout_ms: 5000
+    max_transaction_records: 100
+    max_recovery_jobs: 1000
+    retention_seconds: 604800
+    handoff_max_attempts: 3
+    handoff_retry_backoff_seconds: 0.05
+    recovery_policy: pause_incomplete
+  review:
+    placement_editor_seed: null
+    # Fully automatic mode (R-070/R-071); see configs/services/correction.example.yaml.
+    mode: automatic
+    automatic_protected_evidence: deployment_attests_no_masks
+    automatic_global_pass: completed_unverified_only
+  candidate_policy:
+    mode: ordered
+    # R-164 / decision 202e: the 8 GB dev profile tries FLUX.2 Klein first.
+    ordered_service_ids: [flux2-klein-images-edit, qwen-image-images-edit, sdxl-images-edit]
+  technical_verification:
+    flux2-klein-images-edit:
+      max_candidate_bytes: 33554432
+      max_image_pixels: 67108864
+      # R-172 (decision 203a): the native_only route records its outside-support
+      # drift as a diagnostic that never changes the outcome; gate needs the 184
+      # calibration and is refused until then.
+      outside_support_mode: report
+      max_outside_support_change_ratio: 0.02
+      max_protected_change_ratio: 0.0
+      pixel_change_threshold: 0
+      fixed_canvas_width: null
+      fixed_canvas_height: null
+    sdxl-images-edit:
+      max_candidate_bytes: 33554432
+      max_image_pixels: 67108864
+      outside_support_mode: 'off'
+      max_outside_support_change_ratio: 0.02
+      max_protected_change_ratio: 0.0
+      pixel_change_threshold: 0
+      fixed_canvas_width: null
+      fixed_canvas_height: null
+    qwen-image-images-edit:
+      max_candidate_bytes: 33554432
+      max_image_pixels: 67108864
+      # R-172 (decision 203a): the native_only route records its outside-support
+      # drift as a diagnostic that never changes the outcome; gate needs the 184
+      # calibration and is refused until then.
+      outside_support_mode: report
+      max_outside_support_change_ratio: 0.02
+      max_protected_change_ratio: 0.0
+      pixel_change_threshold: 0
+      fixed_canvas_width: null
+      fixed_canvas_height: null
+  # R2 WP11: explicit per-route strategy (native_only | deterministic_composite),
+  # no default and no fallback. R-024/R-172 (decisions 153a, 154, 203a): the Qwen-Image
+  # and FLUX.2 Klein routes are native_only, so the raw editor output is the final
+  # image; their outside-support drift is recorded in technical_verification
+  # (outside_support_mode: report) until the 184 calibration and gates nothing. SDXL
+  # keeps deterministic_composite (user decision 2026-09-25): a local, masked edit
+  # keeps the raw candidate, and the final PNG takes candidate pixels only inside the
+  # mask and source pixels elsewhere, never claiming that the editor preserved them.
+  # A global edit keeps the raw candidate with semantic preservation. inner_feather_px
+  # stays 0 (hard edge) after the PM's real-raster review (N035).
+  # max_feather_pixel_passes bounds inner_feather_px x max_image_pixels: 2^30 is about
+  # 19 s of band work at the measured 17 ns per pixel-pass, so with 67,108,864 pixels a
+  # feather above 16 fails to load. Ordered routes may mix strategies (R-025, decision
+  # 156): each candidate records its own route's strategy. R2 WP12-A2: these keys name
+  # the Images Edit routes.
+  preservation:
+    flux2-klein-images-edit:
+      strategy: native_only
+      inner_feather_px: null
+      png_compress_level: null
+      max_feather_pixel_passes: null
+      candidate_color_metadata: null
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
+    sdxl-images-edit:
+      strategy: deterministic_composite
+      inner_feather_px: 0
+      png_compress_level: 6
+      max_feather_pixel_passes: 1073741824
+      # PM decision pending user review (R2 WP12-A0 P3-A): the managed editor
+      # writes candidate PNGs without colour chunks (code inspection, confirmed by
+      # the raw candidates in runs/r2-wp11-live), so a colour-tagged source is
+      # refused before the editor call.
+      candidate_color_metadata: untagged
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
+    qwen-image-images-edit:
+      strategy: native_only
+      inner_feather_px: null
+      png_compress_level: null
+      max_feather_pixel_passes: null
+      candidate_color_metadata: null
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
+  cloud_budget:
+    max_planner_logical_calls: 1
+    max_editor_logical_calls: 1
+    max_safe_transport_attempts: 3
+    retry_ambiguous_outcomes: false
+  # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
+  # off makes no knowledge call and keeps
+  # every byte unchanged (PM decision pending user review: enable per deployment
+  # after the A4 calibration and A5 qualification). The per-route cap is
+  # min(policy.max_reference_images, the route's qualified max, total_reference_limit).
+  # Two audit or identity references beside one image fit a 16384/2 Qwen slot.
+  references:
+    mode: "off"
+    trigger: on_vlm_mismatch
+    total_reference_limit: 2
+    per_keyword_max_references: 2
+    max_keywords: 8
+    max_audit_reference_images: 2
+    max_identity_reference_images: 2
+    # Plan synthesis (attempt 2, T1): a present-but-wrong keyword without a planned
+    # edit gets one system-composed edit of this operation. Absent-object ADD
+    # synthesis stays off until the A5 evaluation compares it on and off (user
+    # decision 162b); it needs placement planning.
+    synthesize_mismatch_edits: false
+    mismatch_edit_operation: replace
+    synthesize_absent_add: false
+    # Maximum active-service delay before expired reference bytes are purged.
+    retention_sweep_interval_seconds: 1.0
+    expiry_safety_margin_seconds: 1.0
+    use_lease_ttl_seconds: 300.0
+    multipass:
+      enabled: false
+      max_passes: 2
+      object_overflow_policy: refuse
+      pass_timeout_seconds: 60.0
+    knowledge: null
+
+# Claude production option; enable only with policy.allow_cloud and explicit roles.
+claude:
+  enabled: false
+  model_id: claude-haiku-5-5
+  api_key_file: ./.secrets/claude.api-key
+  base_url: null
+  request_timeout_seconds: 120.0
+  sdk_max_retries: 0
+  max_attempts_per_call: 1
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_output_tokens: 4096
+  thinking_mode: adaptive
+  thinking_budget_tokens: null
+  thinking_display: omitted
+  effort: null
+  sampling_temperature: null
+  response_format_mode: json_schema
+  max_images: 20
+  max_total_image_bytes: 16000000
+  inference_geo: null
+  prompt_cache: 'off'
+  prompt_cache_ttl: null
+  capability_snapshot_path: ./configs/providers/claude-capabilities-20261008.json
+  capability_snapshot_sha256: 12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c
+  ledger:
+    path: ./runs/claude-provider/call-ledger.sqlite3
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    busy_timeout_ms: 5000
+    max_successful_calls: 60
+    max_api_errors: 20
+    role_limits:
+      planner: 60
+      audit: 60
+      verification: 60
+  roles:
+    planner_primary:
+      enabled: false
+    planner_fallback:
+      enabled: false
+    audit:
+      enabled: false
+    verification:
+      enabled: false
+  evidence_directory: ./runs/claude-provider/evidence
+
+retrieval:
+  backend: local_semantic_index
+  device: cpu
+  knowledge_path: ./data/knowledge.jsonl
+  embedding_model_path: null
+  external_protocol: null
+  protocol_revision: null
+  endpoint_route: null
+  base_url: null
+  allow_remote_endpoint: false
+  service_api_key_file: null
+  tls_ca_bundle_file: null
+  embedding_model: null
+  embedding_dimensions: null
+  encoding_format: null
+  max_batch_size: null
+  max_concurrent_requests: null
+  request_timeout_seconds: null
+  max_input_characters: null
+  max_response_bytes: null
+  transport_retries: null
+  backend_extension_policy: null
+
+vlm:
+  providers:
+    qwen-requirement-planner:
+      provider_id: qwen-requirement-planner
+      family: qwen3.5
+      variant: 2b
+      task: vision_chat
+      format: gguf
+      quantization: UD-Q2_K_XL
+      model_id: qwen35-2b
+      artifact_repository: unsloth/Qwen3.5-2B-GGUF
+      artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
+      artifact_hashes:
+        checkpoint: dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb
+        projector: 7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7
+      runtime: llama_cpp
+      runtime_revision: 91f6a6cf361385700bbe15981f0f39909df77498
+      endpoint_mode: managed_local
+      connection: vision
+  roles:
+    planner: qwen-requirement-planner
+    prompt_enhancer: qwen-requirement-planner
+  connections: {}
+  enhancement:
+    mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off
+    verify_caller_supplied: false
+    calls_per_request: 1
+    verification_calls_per_request: 1
+    call_timeout_seconds: 30.0
+    timeout_seconds: 60.0
+    max_output_tokens: 2048

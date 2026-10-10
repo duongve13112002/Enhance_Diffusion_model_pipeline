@@ -21,7 +21,7 @@ from image_correction.config import (
     load_runtime_settings,
 )
 from tests.config_factories import generation_acceptance_payload, generation_dino_client_payload
-from tests.unit.test_generation_retrieval_config import _combined_payload, _two_clients_payload
+from tests.unit.test_generation_retrieval_config import _two_clients_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = ("configs/dev.yaml", "configs/linux-h200.yaml")
@@ -40,7 +40,6 @@ def _dino(**overrides: object) -> GenerationDinoClientSettings:
 
 def test_the_factory_block_is_the_committed_baseline() -> None:
     settings = _acceptance()
-    assert settings.is_committed_baseline
     assert (settings.identity_metric, settings.selection) == ("report", "automatic")
     assert settings.selection_deadline_seconds == 3_600 and settings.dino is None
 
@@ -58,7 +57,7 @@ def test_the_factory_block_is_the_committed_baseline() -> None:
 def test_each_acceptance_field_takes_a_non_default_value(field: str, value: object) -> None:
     settings = _acceptance(**{field: value})
     assert getattr(settings, field) == value
-    assert not settings.is_committed_baseline
+    assert settings != _acceptance()
 
 
 @pytest.mark.parametrize(
@@ -83,7 +82,7 @@ def test_each_dino_client_field_takes_a_non_default_value(field: str, value: obj
     assert getattr(client, field) == value
     settings = _acceptance(dino=generation_dino_client_payload(**{field: value}, **extra))
     assert settings.dino is not None and getattr(settings.dino, field) == value
-    assert not settings.is_committed_baseline
+    assert settings != _acceptance()
 
 
 def test_a_remote_dino_service_with_a_ca_bundle_is_accepted() -> None:
@@ -95,20 +94,19 @@ def test_a_remote_dino_service_with_a_ca_bundle_is_accepted() -> None:
     assert client.tls_ca_bundle_file == "./.cache/dino-ca.pem"
 
 
-def test_the_pipeline_block_carries_the_acceptance_section() -> None:
-    from tests.unit.test_generation_retrieval import retrieval_settings
+def _dev_pipeline() -> dict[str, Any]:
+    pipeline = load_runtime_settings("configs/dev.yaml", ROOT).settings.generation_pipeline
+    assert pipeline is not None
+    return pipeline.model_dump(mode="python")
 
-    pipeline = GenerationPipelineSettings.model_validate(
-        {
-            "retrieval": retrieval_settings().model_dump(mode="python"),
-            "acceptance": generation_acceptance_payload(selection="manual"),
-        }
-    )
-    assert pipeline.acceptance.selection == "manual"
+
+def test_the_pipeline_block_carries_the_acceptance_section() -> None:
+    values = _dev_pipeline()
+    values["acceptance"] = generation_acceptance_payload(selection="manual")
+    assert GenerationPipelineSettings.model_validate(values).acceptance.selection == "manual"
+    del values["acceptance"]
     with pytest.raises(ValidationError, match="declare every section explicitly"):
-        GenerationPipelineSettings.model_validate(
-            {"retrieval": retrieval_settings().model_dump(mode="python")}
-        )
+        GenerationPipelineSettings.model_validate(values)
 
 
 # --- refusals ----------------------------------------------------------------------------
@@ -224,48 +222,47 @@ def test_dino_client_refuses_invalid_values(updates: dict[str, Any], message: st
         GenerationDinoClientSettings.model_validate(generation_dino_client_payload(**updates))
 
 
-# --- tracked profiles and the digest rule ------------------------------------------------
+# --- tracked profiles and the digest -----------------------------------------------------
 
 
 @pytest.mark.parametrize("profile", PROFILES)
-def test_the_tracked_profiles_declare_the_baseline_acceptance_block(profile: str) -> None:
+def test_the_tracked_profiles_declare_the_acceptance_block(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
     assert settings.generation_pipeline is not None
     acceptance = settings.generation_pipeline.acceptance
-    assert acceptance.is_committed_baseline and acceptance.dino is None
-    assert acceptance.identity_metric == "report" and acceptance.selection == "automatic"
+    assert acceptance == _acceptance()
     text = (ROOT / profile).read_text(encoding="utf-8")
     assert "acceptance:" in text and "identity_metric: report" in text
     assert "selection_deadline_seconds: 3600" in text
 
 
 @pytest.mark.parametrize("profile", PROFILES)
-def test_the_baseline_stays_out_of_the_dump_so_the_pinned_digests_hold(profile: str) -> None:
+def test_the_acceptance_block_is_part_of_the_dump_and_so_of_the_profile_digest(
+    profile: str,
+) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    assert "generation_pipeline" not in settings.model_dump(mode="json")
+    dump = settings.model_dump(mode="json")
+    assert dump["generation_pipeline"]["acceptance"] == generation_acceptance_payload()
+    changed = settings.model_dump(mode="python")
+    changed["generation_pipeline"]["acceptance"]["selection"] = "manual"
+    other = RuntimeSettings.model_validate(changed).model_dump(mode="json")
+    assert other != dump
 
 
-def test_a_non_baseline_acceptance_block_is_part_of_the_dump_and_round_trips() -> None:
+def test_a_non_default_acceptance_block_round_trips_through_the_runtime_settings() -> None:
     loaded = load_runtime_settings("configs/dev.yaml", ROOT).settings
-    assert loaded.generation_pipeline is not None
     payload = loaded.model_dump(mode="python")
-    payload["generation_pipeline"] = {
-        "retrieval": loaded.generation_pipeline.retrieval.model_dump(mode="python"),
-        "acceptance": generation_acceptance_payload(
-            selection="manual", selection_deadline_seconds=900
-        ),
-    }
+    payload["generation_pipeline"]["acceptance"] = generation_acceptance_payload(
+        selection="manual",
+        selection_deadline_seconds=900,
+        dino=generation_dino_client_payload(),
+    )
     settings = RuntimeSettings.model_validate(payload)
     dump = settings.model_dump(mode="json")
-    assert dump["generation_pipeline"]["acceptance"]["selection"] == "manual"
-    assert dump["generation_pipeline"]["acceptance"]["selection_deadline_seconds"] == 900
+    acceptance = dump["generation_pipeline"]["acceptance"]
+    assert acceptance["selection"] == "manual" and acceptance["selection_deadline_seconds"] == 900
+    assert acceptance["dino"]["model"] == "dino-test-model"
     assert RuntimeSettings.model_validate(dump) == settings
-
-
-def test_a_baseline_acceptance_block_with_retrieval_on_is_still_dumped() -> None:
-    payload = _combined_payload(generation_key=".secrets/generation-retrieval.key")
-    dump = RuntimeSettings.model_validate(payload).model_dump(mode="json")
-    assert dump["generation_pipeline"]["acceptance"] == generation_acceptance_payload()
 
 
 # --- key ownership -----------------------------------------------------------------------

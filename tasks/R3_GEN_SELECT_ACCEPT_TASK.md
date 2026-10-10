@@ -35,7 +35,7 @@ User words (acceptance is checked against these):
 - **Settings (new, all under `generation_pipeline.acceptance`):** `identity_metric` (`off|report|gate`; `gate` is refused for every value, so there is no `calibration_artifact` field), `selection` (`automatic|manual`), `selection_deadline_seconds`, `dino` (null, or the DINO client: `base_url`, `allow_remote_endpoint`, `api_key_file`, `tls_ca_bundle_file`, `model`, `connect_timeout_seconds`, `read_timeout_seconds`, `total_deadline_seconds`, `max_attempts`, `retry_backoff_seconds`, `max_response_bytes`).
 - **Schema/source:** `src/image_correction/config.py`. **Profiles:** `configs/dev.yaml` and `configs/linux-h200.yaml` (the only tracked profiles with `generation_pipeline`; there is no other `h200*.yaml`) declare `identity_metric: report`, `selection: automatic`, `selection_deadline_seconds: 3600`, `dino: null`. `tests/config_factories.py` gets a factory.
 - **Committed default decision:** `report` with `dino: null` means the metric is `not_configured` (recorded per candidate, never a silent skip presented as measured, never a verdict change). PM decision pending user review.
-- **Digest effect:** the `generation_pipeline` section stays omitted from dumps while retrieval is off and acceptance equals the committed baseline, so the eight pinned profile digests do not change; a non-baseline acceptance value is part of the dump.
+- **Digest effect:** (a1, superseded by the merge below) the section was omitted from dumps at the baseline. After the merge the `generation_pipeline` block is always in the digest, so adding `acceptance` changes the dev and linux-h200 pins.
 - **Evidence:** `visual_verifier.py` and `observation_verify.py` hash scopes change (the stale-route list is in the Completion report).
 
 ## Completion report (attempt 1)
@@ -88,7 +88,6 @@ Base comparison: a scratch copy of the tree with only my edited files restored f
 | DINO client | `acceptance.dino` (null or block) | all 11 fields explicit | `null` | per-field override and refusal | configurable |
 | endpoint, key, CA, model | `dino.base_url/allow_remote_endpoint/api_key_file/tls_ca_bundle_file/model` | loopback HTTP or HTTPS plus approval; `.secrets` direct child; CA only with HTTPS; key not shared across clients | `null` block | URL, key and sharing tests | configurable |
 | timeouts, attempts, backoff, size | `dino.connect/read/total_deadline_seconds`, `max_attempts`, `retry_backoff_seconds`, `max_response_bytes` | ranges, finite, deadline covers retries | `null` block | bounds tests; retry and deadline tests in `test_dino_identity_client.py` | configurable |
-| baseline marker `3_600` | `config.py` `_ACCEPTANCE_BASELINE_DEADLINE_SECONDS` | digest rule only | n/a | baseline and non-baseline dump tests | protocol-bound |
 | route, protocol header and version, retryable statuses, error-code and bearer grammar, media types, error body cap | `dino_identity_client.py` constants | wire contract of `dino-v1` | n/a | contract and failure tests | protocol-bound (error body cap: safety-bound) |
 | `_MAX_CANDIDATES = 64` | `generation_acceptance.py` | bounds one job's verdict list | n/a | `verdicts_invalid` test | safety-bound |
 | reason codes, `PASS_REASON` | `generation_acceptance.py` | fixed vocabulary | n/a | verdict tests | protocol-bound |
@@ -100,7 +99,7 @@ No `defect` literal remains. Nothing in `generation_acceptance.py` chooses a mod
 1. `gate` is refused for every configuration (no calibration field); it can be added when a calibrated threshold artifact exists.
 2. Generation verification supports only the observation-first protocol on local Qwen; the Claude route and the full-payload V06 protocol return explicit unsupported errors.
 3. `report` with `dino: null` records `not_configured` per candidate (not a skipped metric); it never changes a verdict.
-4. The baseline acceptance block is omitted from configuration dumps while retrieval is off, which keeps the eight pinned profile digests unchanged.
+4. (Superseded at the merge: the omit-when-off rule is gone; `acceptance` is part of every digest and two pins changed, see the merge subsection.)
 5. Identity `contradicts` or `unknown` gives `needs_review`; `mismatch` gives `not_completed`; a missing judgement gives `completed_unverified`.
 6. Manual selection names a candidate by `candidate_index`, not by rank position.
 7. A guarded automatic-reference carrier is never read by DINO: the metric is `unavailable: automatic_reference_guarded`.
@@ -114,3 +113,16 @@ No `defect` literal remains. Nothing in `generation_acceptance.py` chooses a mod
 - *What was already done:* source, tests, profiles, factory, mutants, base comparison of the failing delta tests.
 - *What the next agent must do:* review exhaustively (coverage table); re-record the five stale hash-scope routes when live evidence is next recorded; wire the orchestrator (GEN-PIPELINE) to `accept_generation_candidates`, `select_candidate` and `verdict_measurement_flags`.
 - *What must not be repeated:* the base-versus-worktree comparison of the 40 pre-existing failures; the 12 mutants (replay only if the pass rule, ranking or byte binding changes).
+
+## Merge of `12e6ecf` (integration branch `r3-integration-20261008`)
+
+**Conflicts and resolutions** (a1 is `47cd2c5`; the merge is staged, not committed):
+- `src/image_correction/config.py`: INT replaced the old `GenerationPipelineSettings(FrozenConfigModel)` and `_omit_off_generation_pipeline` with `GenerationPipelineSettings(GeneratorRegistrySettings)` carrying `retrieval` and `enhancement`. Resolution: kept `GenerationDinoClientSettings` and `GenerationAcceptanceSettings` where they were, deleted my old pipeline class, the omit function, `_ACCEPTANCE_BASELINE_DEADLINE_SECONDS` and `is_committed_baseline`, and added `acceptance: GenerationAcceptanceSettings` to the unified class (one definition per setting). The key-ownership entry for the DINO client merged cleanly and reads `pipeline.acceptance.dino`.
+- `configs/dev.yaml`, `configs/linux-h200.yaml`: one `generation_pipeline` block with `retrieval`, `enhancement`, then `acceptance` (values unchanged: `report`, `automatic`, `3600`, `dino: null`).
+- `tests/unit/test_generation_retrieval_config.py`: taken exactly as INT has it (`git diff 12e6ecf` on the file is empty). Its `_off_enhancement()` helper already dumps every dev section except `retrieval`, which now includes `acceptance`, so my three `acceptance` additions were redundant.
+- Added the `acceptance` block (same four keys, commented) after `enhancement` in `configs/evaluation/r3-gen-8gb.example.yaml`, `configs/qwen-image-2-1.example.yaml` and `configs/external-sglang-qwen-image-2-1.example.yaml`.
+- `tests/unit/test_generation_acceptance_config.py` reworked: the tracked-profile, pipeline-block and digest tests now use the unified class and the always-in-digest rule (the omit-rule tests were replaced by "acceptance is part of the dump and changes the digest").
+
+**Pins.** The omit-when-off rule is not reintroduced. `tests/unit/test_auto_reference_off_golden.py` recomputed with its own procedure (`runtime_config_sha256(load_runtime_settings(profile, ROOT))`, import origin asserted to be this worktree's `src`): `configs/dev.yaml` `9e99585c...` to `bf5247d0...dfe`, `configs/linux-h200.yaml` `fb65c245...` to `12aaf2a9...2e1`; the other seven pins and the three gate-fixture pins are unchanged. Reason: the merged block is always dumped and now contains `acceptance`.
+
+**Checks after the merge** (slot limiter, `-n 2`): see the reply; failures matching the known pre-existing INT list are not mine.

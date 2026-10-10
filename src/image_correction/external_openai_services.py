@@ -505,7 +505,10 @@ def _reject_json_constant(_: str) -> Any:
 def create_async_openai_images_generation_client(
     resolved: ResolvedRuntimeSettings,
     *,
+    generator_id: str | None = None,
     managed_clients: Any = None,
 ) -> AsyncImageGenerationClient:
     """Pipeline factory for the independently qualified Images Generations client."""
-    return AsyncImageGenerationClient.from_resolved(resolved, managed_clients=managed_clients)
+    return AsyncImageGenerationClient.from_resolved(
+        resolved, generator_id=generator_id, managed_clients=managed_clients
+    )

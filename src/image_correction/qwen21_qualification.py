@@ -392,6 +392,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "gemini_call_ledger.py",
     "gemini_flash_lite_planner.py",
     "gemini_requirement_provider.py",
+    "generation_registry.py",
     "immutables.py",
     "observation_audit.py",
     "observation_verify.py",

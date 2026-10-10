@@ -662,15 +662,15 @@ def test_generation_factory_forwards_the_owned_planner_pool(
     sentinel = object()
     calls = []
 
-    def factory(resolved: Any, *, managed_clients: Any = None) -> Any:
-        calls.append((resolved, managed_clients))
+    def factory(resolved: Any, *, generator_id: Any = None, managed_clients: Any = None) -> Any:
+        calls.append((resolved, generator_id, managed_clients))
         return sentinel
 
     monkeypatch.setattr(AsyncImageGenerationClient, "from_resolved", factory)
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     pool = object()
     assert create_async_openai_images_generation_client(resolved, managed_clients=pool) is sentinel
-    assert calls == [(resolved, pool)]
+    assert calls == [(resolved, None, pool)]
 
 
 def test_external_role_refuses_plaintext_loopback_without_provider_call() -> None:

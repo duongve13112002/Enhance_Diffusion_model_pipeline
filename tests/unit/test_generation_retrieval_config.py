@@ -23,7 +23,6 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
-from tests.config_factories import generation_acceptance_payload
 from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import KNOWLEDGE, retrieval_settings
 
@@ -297,10 +296,7 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
     with pytest.raises(ValidationError, match="declare every section explicitly"):
         GenerationPipelineSettings.model_validate({})
     pipeline = GenerationPipelineSettings.model_validate(
-        {
-            "retrieval": retrieval_settings().model_dump(mode="python"),
-            "acceptance": generation_acceptance_payload(),
-        }
+        {"retrieval": retrieval_settings().model_dump(mode="python")} | _off_enhancement()
     )
     assert pipeline.retrieval.mode == "auto"
 
@@ -350,6 +346,17 @@ def _payload(profile: str) -> dict[str, Any]:
     return load_runtime_settings(profile, ROOT).settings.model_dump(mode="python")
 
 
+def _off_enhancement() -> dict[str, Any]:
+    """Every committed dev section except ``retrieval``: the off ``enhancement`` section
+    (ENHANCE-WIRING) and the generator registry (GEN-CONFIG); every section is required."""
+
+    pipeline = load_runtime_settings("configs/dev.yaml", ROOT).settings.generation_pipeline
+    assert pipeline is not None and pipeline.enhancement.mode == "off"
+    sections = pipeline.model_dump(mode="python")
+    del sections["retrieval"]
+    return sections
+
+
 @pytest.mark.parametrize("profile", PROFILES_WITH_KNOWLEDGE)
 def test_every_tracked_knowledge_profile_declares_correction_and_stays_keyless_while_off(
     profile: str,
@@ -375,9 +382,11 @@ def test_the_tracked_profiles_keep_generation_retrieval_off_and_out_of_the_dump(
     retrieval = settings.generation_pipeline.retrieval
     assert retrieval.mode == "off" and retrieval.knowledge is None
     assert retrieval.keyword_source == "original" and retrieval.enhanced_keyword_budget_calls == 0
-    # Off omits the block, so the configuration digest does not carry generation settings.
-    assert "generation_pipeline" not in settings.model_dump(mode="json")
-    assert "generation_pipeline" not in settings.model_dump(mode="python")
+    # The declared block (with the generator registry) is part of the digest; retrieval off.
+    assert settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]["mode"] == "off"
+    assert (
+        settings.model_dump(mode="python")["generation_pipeline"]["retrieval"]["knowledge"] is None
+    )
 
 
 def test_an_enabled_generation_block_is_part_of_the_dump_and_round_trips() -> None:
@@ -407,9 +416,8 @@ def _combined_payload(*, generation_key: str | None, enabled: bool = True) -> di
         "retrieval": retrieval_settings(max_keywords=4, per_keyword_max_references=1).model_dump(
             mode="python"
         )
-        | {"knowledge": client},
-        "acceptance": generation_acceptance_payload(),
-    }
+        | {"knowledge": client}
+    } | _off_enhancement()
     return payload
 
 
@@ -457,9 +465,8 @@ def _two_clients_payload(
         "retrieval": retrieval_settings(max_keywords=4, per_keyword_max_references=1).model_dump(
             mode="python"
         )
-        | {"knowledge": dict(KNOWLEDGE, **shared, api_key_file=generation_key)},
-        "acceptance": generation_acceptance_payload(),
-    }
+        | {"knowledge": dict(KNOWLEDGE, **shared, api_key_file=generation_key)}
+    } | _off_enhancement()
     return payload
 
 
