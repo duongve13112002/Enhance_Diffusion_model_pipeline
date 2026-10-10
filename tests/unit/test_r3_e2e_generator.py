@@ -14,16 +14,31 @@ from hypothesis import given
 from hypothesis import strategies as st
 from test_r3_e2e_collector import REPO, config, prompts
 
+from image_correction.generation_registry import GenerationPipelineSettings
 from image_correction.image_generation_client import GenerationClientSettings
 from scripts.r3_e2e import generate_images as g
 from scripts.r3_e2e.tool_config import ToolError
 
+# Sections of the full pipeline block that the registry model does not own.
+PIPELINE_ONLY = ("retrieval", "enhancement")
+
+
+def pipeline_for(mode: str) -> GenerationPipelineSettings:
+    raw = yaml.safe_load((REPO / "configs/qwen-image-2-1.example.yaml").read_text())
+    block = {k: v for k, v in raw["generation_pipeline"].items() if k not in PIPELINE_ONLY}
+    block["generators"]["qwen-image-2.1"]["client"]["request"]["mode"] = mode
+    return GenerationPipelineSettings.model_validate(block)
+
+
+def client_settings(runtime: Any) -> GenerationClientSettings:
+    _, settings = g.selected_generator(runtime)
+    return settings
+
 
 def resolved(root: Path, *, mode: str = "qualification") -> Any:
-    raw = yaml.safe_load((REPO / "configs/qwen-image-2-1.example.yaml").read_text())
-    generation = raw["generation"]
-    generation["request"]["mode"] = mode
-    settings = GenerationClientSettings.model_validate(generation)
+    pipeline = pipeline_for(mode)
+    settings = pipeline.generators["qwen-image-2.1"].client
+    assert settings is not None
     cfg = config().generator
     profile = root / cfg.model_profile
     profile.parent.mkdir(parents=True, exist_ok=True)
@@ -38,7 +53,8 @@ def resolved(root: Path, *, mode: str = "qualification") -> Any:
     )
     return SimpleNamespace(
         settings=SimpleNamespace(
-            generation=settings, editor=SimpleNamespace(local=local, local_services={})
+            generation_pipeline=pipeline,
+            editor=SimpleNamespace(local=local, local_services={}),
         )
     )
 
@@ -113,14 +129,14 @@ async def test_generation_manifest_complete(
     cfg = small_config()
     runtime = resolved(tmp_path)
     plan = g.generation_plan(cfg, prompts(2), runtime)
-    client = GenerationDouble(plan, runtime.settings.generation)
+    client = GenerationDouble(plan, client_settings(runtime))
     report = await g.generate(tmp_path, cfg, plan, runtime, lambda _: client)
     assert client.closed and len(client.calls) == 2
     assert report["status"] == "complete"
     assert report["quality_acceptance"] == "not_evaluated"
     for image in report["images"]:
-        assert image["identity"] == runtime.settings.generation.identity
-        assert image["request_policy_digest"] == runtime.settings.generation.request.policy_digest()
+        assert image["identity"] == client_settings(runtime).identity
+        assert image["request_policy_digest"] == client_settings(runtime).request.policy_digest()
         assert image["request"]["precision"] == "bfloat16"
         assert image["seed"] == 182
         assert image["qualified"] is False
@@ -171,7 +187,7 @@ async def test_generation_receipt_binding_and_cleanup(tmp_path: Path, corrupt: s
     runtime = resolved(tmp_path)
     cfg = small_config()
     plan = g.generation_plan(cfg, prompts(), runtime)
-    client = GenerationDouble(plan, runtime.settings.generation, corrupt=corrupt)
+    client = GenerationDouble(plan, client_settings(runtime), corrupt=corrupt)
     with pytest.raises(ToolError):
         await g.generate(tmp_path, cfg, plan, runtime, lambda _: client)
     assert client.closed
@@ -184,18 +200,15 @@ async def test_generation_receipt_binding_and_cleanup(tmp_path: Path, corrupt: s
 async def test_model_not_loaded_on_disabled_mode_and_failure_stops(tmp_path: Path) -> None:
     runtime = resolved(tmp_path, mode="disabled")
     cfg = small_config()
-    plan = g.generation_plan(cfg, prompts(2), runtime)
-    with pytest.raises(ToolError, match="disabled"):
-        await g.generate(tmp_path, cfg, plan, runtime, lambda _: pytest.fail("No client allowed"))
+    # The registry refuses a disabled generator already at plan time, never rerouting it.
+    with pytest.raises(ToolError, match="generator_disabled"):
+        g.generation_plan(cfg, prompts(2), runtime)
+    with pytest.raises(ToolError, match="generator_disabled"):
+        await g.generate(tmp_path, cfg, [], runtime, lambda _: pytest.fail("No client allowed"))
     assert not (tmp_path / cfg.output_directory).exists()
-    runtime.settings.generation = runtime.settings.generation.model_copy(
-        update={
-            "request": runtime.settings.generation.request.model_copy(
-                update={"mode": "qualification"}
-            )
-        }
-    )
-    client = GenerationDouble(plan, runtime.settings.generation, fail=True)
+    runtime.settings.generation_pipeline = pipeline_for("qualification")
+    plan = g.generation_plan(cfg, prompts(2), runtime)
+    client = GenerationDouble(plan, client_settings(runtime), fail=True)
     with pytest.raises(ToolError):
         await g.generate(tmp_path, cfg, plan, runtime, lambda _: client)
     assert client.closed and len(client.calls) == 1
@@ -229,7 +242,7 @@ def test_dry_run_plan_prints_without_client_or_outputs(
     assert g.main() == 0
     report = json.loads(capsys.readouterr().out)
     assert report["plan"][0]["fields"]["seed"] == 182
-    assert report["identity"] == runtime.settings.generation.identity
+    assert report["identity"] == client_settings(runtime).identity
     assert not (tmp_path / cfg.generator.output_directory).exists()
 
 
@@ -243,8 +256,7 @@ def test_generated_manifest_validation_hash_invariant(value: str) -> None:
 
     from image_correction.image_generation import normalize_generation
 
-    raw = yaml.safe_load((REPO / "configs/qwen-image-2-1.example.yaml").read_text())
-    settings = GenerationClientSettings.model_validate(raw["generation"])
+    settings = pipeline_for("qualification").generators["qwen-image-2.1"].client
     request = normalize_generation({"prompt": "A dog"}, settings.request)
     baseline = {
         "schema_version": "r3-e2e-generated-v1",
@@ -302,3 +314,26 @@ def test_non_dry_run_requires_network_and_confirmation(
     monkeypatch.setattr(sys, "argv", sys.argv[:-1])
     assert g.main() == 2
     assert not (tmp_path / cfg.generator.output_directory).exists()
+
+
+def test_absent_pipeline_block_is_refused(tmp_path: Path) -> None:
+    runtime = resolved(tmp_path)
+    runtime.settings.generation_pipeline = None
+    with pytest.raises(ToolError, match="generation_not_configured"):
+        g.generation_plan(small_config(), prompts(), runtime)
+    with pytest.raises(ToolError, match="generation_not_configured"):
+        g.selected_generator(runtime)
+
+
+def test_plan_uses_the_registry_default_generator_and_product_n(tmp_path: Path) -> None:
+    runtime = resolved(tmp_path)
+    plan = g.generation_plan(small_config(), prompts(), runtime)
+    assert all(item["fields"]["n"] == 1 for item in plan)
+    # A different registry default (disabled slot) is refused, never rerouted to another one.
+    pipeline = runtime.settings.generation_pipeline
+    reserved = pipeline.generators["qwen-image-2.1"].model_copy(update={"client": None})
+    runtime.settings.generation_pipeline = pipeline.model_copy(
+        update={"generators": {"qwen-image-2.1": reserved}}
+    )
+    with pytest.raises(ToolError, match="generator_disabled"):
+        g.generation_plan(small_config(), prompts(), runtime)

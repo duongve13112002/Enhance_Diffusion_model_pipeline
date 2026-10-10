@@ -222,6 +222,24 @@ beside image/provenance. Only an asset in `review.approved_directory` with that 
 approved record is usable. The acquisition manifest retains `status: quarantined` as
 historical provenance; it does not grant usage. Rejected/uncertain images stay quarantined.
 
+### Promotion from an agent review (no provider call)
+
+A review done by Claude Code CLI agents is promoted with `review_references.py promote-agent-review`
+(add `--dry-run` to print the per-image outcomes only). The `agent_review` block of the evaluation
+config names the directory of `verdicts-batch-N.json` and `batch-N.json` (N in 1..`batch_count`),
+the exact reviewer label, the user-decision overlay file and id, the PM spot-check prefixes and the
+JSON report path. Only those fixed file names are read; any other file in the directory (for
+example `*.INVALID-*`) is ignored. The block is opt-in: promotion is refused while it is absent.
+
+Fail-closed rules: the label and batch number must match exactly; every row must be `seen`;
+each verdict SHA-256 is recomputed from the quarantine bytes, must belong to the sampled selection
+and appear once across all batches; an agent `approved` with a person or logo flag, a null flag or no
+shown concept is downgraded to `needs_user`; a `needs_user` row is promoted only by a user overlay
+`approved`, and an overlay row for any other image is refused. An approved image is bound only to the
+concepts (and queries) in `concepts_shown`. Each record carries `review_kind: agent_review` and its
+provenance (verdict and batch file hashes, PM spot check, user decision id). Rejected and unresolved
+images stay in quarantine.
+
 For a zero-call/manual workflow or a refused call plan, export label inputs offline:
 
 ```powershell
@@ -240,6 +258,26 @@ only its interrupted staging/lock. The tools never steal locks or delete histori
 images. Directory publication keeps pixels and provenance together. DNS uses the OS
 resolver; configured timeout bounds connect/TLS/body operations after resolution.
 
+
+### Export of the approved references to a knowledge import package
+
+`review_references.py export-knowledge --project-root <root> --config <profile>` turns
+`approved/` into the real knowledge-v1 import package (one `KnowledgeRecord` per JSONL line plus
+a ZIP of the image bytes) and validates it with `KnowledgeImportValidator` and the
+`knowledge.import_limits` of the configured `knowledge_export.knowledge_profile` before it
+reports success. It is opt-in (`knowledge_export` block; absent means refused), has no dry run,
+and does not import, index or serve anything: the store import is a separate step.
+
+- Per image: asset, rights policy, applicability, transfer policy, provenance activity, source
+  document, one assertion per shown concept; per concept: a concept record; per API: a publisher.
+  All records use domain `other`, active lifecycle and an approved review by `reviewer_id`.
+- Rights grant exactly `index_text` and `use_as_editor_input`; the licence id, creator, licence
+  URL and source URL come from the collector manifest. A licence outside `accepted_licenses`,
+  an unmapped API, or a missing or markup creator, licence URL or source URL refuses the export.
+- Text fields come from the configured reference queries (concept label, assertion value, source
+  title); the provenance method holds labels and SHA-256 values only, never agent notes.
+- Fails closed on any approved/ versus review-record binding, hash, licence or concept mismatch;
+  the files are staged, validated, then published atomically; the same input gives the same bytes.
 
 ### Generation
 

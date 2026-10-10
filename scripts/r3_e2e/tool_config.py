@@ -20,12 +20,21 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.auto_reference_safety import transfer_text_is_safe
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.references import (
+    EDITOR_INPUT_ROLES,
+    STANDARD_PROHIBITED_TRANSFERS,
+    AssertionStatus,
+    ReferenceRole,
+)
 
 # Safety-bound official API identities; arbitrary endpoints would permit SSRF.
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 OPENVERSE_API = "https://api.openverse.org/v1/images/"
 PRIVATE_AREA = Path("data/private/r3-e2e")
+# Protocol-bound: the contracts.RegistryId pattern the knowledge records require for ids.
+REGISTRY_ID = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 # Protocol-bound anonymous limits of the two search APIs (sources in the a4 task record).
 # Commons: ApiQueryImageInfo::TRANSFORM_LIMIT bounds the thumbnails one call renders (the
 # search limit itself allows 500). Openverse: restricted_features.MAX_PAGE_SIZE.anonymous and
@@ -238,6 +247,84 @@ class AddReviewConfig(StrictModel):
     report_file: StrictStr
 
 
+class AgentReviewConfig(StrictModel):
+    """Inputs of a reference review done by Claude Code CLI agents, not by the provider API."""
+
+    # Holds verdicts-batch-N.json and batch-N.json for N in 1..batch_count (fixed file names).
+    directory: StrictStr
+    reviewer_label: StrictStr = Field(min_length=1)
+    batch_count: StrictInt = Field(ge=1, le=60)
+    user_decisions_file: StrictStr
+    user_decision_id: StrictStr = Field(min_length=1)
+    # Leading hex of the images the PM spot-checked as correct (recorded as provenance).
+    pm_spot_check_prefixes: list[StrictStr] = Field(min_length=1)
+    report_file: StrictStr
+
+    @model_validator(mode="after")
+    def valid_prefixes(self) -> Self:
+        if len(set(self.pm_spot_check_prefixes)) != len(self.pm_spot_check_prefixes) or any(
+            not re.fullmatch(r"[0-9a-f]{8,64}", prefix) for prefix in self.pm_spot_check_prefixes
+        ):
+            raise ToolError("invalid_spot_check_prefixes")
+        if self.reviewer_label != self.reviewer_label.strip():
+            raise ToolError("invalid_reviewer_label")
+        return self
+
+
+class KnowledgeExportConfig(StrictModel):
+    """Maps approved references onto the knowledge-v1 import contract; nothing is implied."""
+
+    # Runtime profile whose knowledge.import_limits bound the package (the validator's limits).
+    knowledge_profile: StrictStr
+    jsonl_file: StrictStr
+    assets_file: StrictStr
+    report_file: StrictStr
+    # Only these licence ids may be exported; a record outside the list is refused.
+    accepted_licenses: list[StrictStr] = Field(min_length=1)
+    # Collector API id to the publisher name recorded in the knowledge store.
+    publishers: dict[StrictStr, StrictStr] = Field(min_length=1)
+    authority_tier: StrictStr = Field(min_length=1, max_length=128)
+    curator_id: StrictStr = Field(pattern=REGISTRY_ID)
+    reviewer_id: StrictStr = Field(pattern=REGISTRY_ID)
+    reference_role: StrictStr
+    # How the knowledge store labels the depiction claim; unverified is never indexable.
+    assertion_status: StrictStr
+    allowed_transfer_properties: list[StrictStr] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def valid_mapping(self) -> Self:
+        if len(set(self.accepted_licenses)) != len(self.accepted_licenses) or any(
+            not item or item != item.strip() for item in self.accepted_licenses
+        ):
+            raise ToolError("invalid_accepted_licenses")
+        if any(
+            not re.fullmatch(REGISTRY_ID, api) or not name.strip() or len(name) > 1_024
+            for api, name in self.publishers.items()
+        ):
+            raise ToolError("invalid_publishers")
+        try:
+            role = ReferenceRole(self.reference_role)
+        except ValueError as error:
+            raise ToolError("invalid_reference_role") from error
+        # The role must reach the editor, or the USE_AS_EDITOR_INPUT grant would be unused.
+        if role not in EDITOR_INPUT_ROLES:
+            raise ToolError("reference_role_not_editor_input")
+        try:
+            status = AssertionStatus(self.assertion_status)
+        except ValueError as error:
+            raise ToolError("invalid_assertion_status") from error
+        if status is AssertionStatus.UNVERIFIED:
+            raise ToolError("invalid_assertion_status")
+        transfers = self.allowed_transfer_properties
+        if (
+            len(set(transfers)) != len(transfers)
+            or any(not transfer_text_is_safe(item) or len(item) > 128 for item in transfers)
+            or set(transfers) & STANDARD_PROHIBITED_TRANSFERS
+        ):
+            raise ToolError("invalid_allowed_transfer_properties")
+        return self
+
+
 class EvaluationConfig(StrictModel):
     collector: CollectorConfig
     generator: GeneratorConfig
@@ -245,6 +332,10 @@ class EvaluationConfig(StrictModel):
     prompt_set: PromptSetConfig
     hard_cases: HardCaseConfig
     add_review: AddReviewConfig
+    # Opt-in: promotion from an agent review is refused while this block is absent.
+    agent_review: AgentReviewConfig | None = None
+    # Opt-in: the knowledge export is refused while this block is absent.
+    knowledge_export: KnowledgeExportConfig | None = None
 
     def validate_paths(self, root: Path) -> None:
         project_path(root, self.prompt_set.file)
@@ -292,6 +383,28 @@ class EvaluationConfig(StrictModel):
         ):
             raise ToolError("evaluation_paths_overlap_outputs")
         project_path(root, self.review.model_profile, area=Path("configs"))
+        if self.agent_review is not None:
+            project_path(root, self.agent_review.directory)
+            project_path(root, self.agent_review.user_decisions_file)
+            report = project_path(root, self.agent_review.report_file, area=PRIVATE_AREA)
+            if any(
+                report.is_relative_to(directory) or directory.is_relative_to(report)
+                for directory in (quarantine, approved, generated, records)
+            ):
+                raise ToolError("agent_review_report_overlaps_outputs")
+        if self.knowledge_export is not None:
+            export = self.knowledge_export
+            project_path(root, export.knowledge_profile, area=Path("configs"))
+            outputs = [
+                project_path(root, name, area=PRIVATE_AREA)
+                for name in (export.jsonl_file, export.assets_file, export.report_file)
+            ]
+            if len(set(outputs)) != 3 or any(
+                path.is_relative_to(directory) or directory.is_relative_to(path)
+                for path in outputs
+                for directory in (quarantine, approved, generated, records, *destinations)
+            ):
+                raise ToolError("knowledge_export_overlaps_outputs")
         reports = project_path(root, self.collector.report_directory, area=PRIVATE_AREA)
         if any(
             reports.is_relative_to(other) or other.is_relative_to(reports)

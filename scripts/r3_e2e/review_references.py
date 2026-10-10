@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 from uuid import uuid4
 
-from pydantic import Field, StrictBool, StrictStr, model_validator
+from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from image_correction.claude_call_ledger import _ERROR_HELD_STATES, _SPEND_STATES
 from image_correction.claude_capabilities import resolve_claude_storage
@@ -82,15 +82,37 @@ def write_review_json(root: Path, config: EvaluationConfig, path: Path, value: A
     atomic_json(root, path, value, before_write=before_write)
 
 
+HEX64 = r"^[0-9a-f]{64}$"
+
+
+class AgentProvenance(StrictModel):
+    """Where an agent-review record came from: files, hashes, PM spot check, user overlay."""
+
+    agent_reviewer: StrictStr = Field(min_length=1)
+    agent_decision: Literal["approved", "rejected", "needs_user"]
+    quality_note: StrictStr
+    verdict_file: StrictStr
+    verdict_sha256: StrictStr = Field(pattern=HEX64)
+    batch_file: StrictStr
+    batch_sha256: StrictStr = Field(pattern=HEX64)
+    pm_spot_check_prefixes: list[StrictStr]
+    pm_spot_checked: StrictBool
+    user_decision_id: StrictStr | None
+    user_decisions_sha256: StrictStr | None = Field(pattern=HEX64)
+
+
 class ReviewRecord(StrictModel):
-    sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
-    manifest_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
-    context_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    sha256: StrictStr = Field(pattern=HEX64)
+    manifest_sha256: StrictStr = Field(pattern=HEX64)
+    context_sha256: StrictStr = Field(pattern=HEX64)
     concepts: dict[StrictStr, list[StrictStr]]
     decision: Literal["approved", "rejected", "needs_user"]
     reviewer: StrictStr = Field(min_length=1)
     reason: StrictStr = Field(min_length=1)
     timestamp: StrictStr
+    # Schema field, not a deployment choice: records written before agent review are API reviews.
+    review_kind: Literal["provider_api", "agent_review"] = "provider_api"
+    agent_provenance: AgentProvenance | None = None
 
     @model_validator(mode="after")
     def validate_time(self) -> Self:
@@ -98,12 +120,13 @@ class ReviewRecord(StrictModel):
             datetime.fromisoformat(self.timestamp).tzinfo is None
             or not self.reviewer.strip()
             or not self.reason.strip()
+            or (self.review_kind == "agent_review") != (self.agent_provenance is not None)
         ):
             raise ToolError("invalid_review_record")
         return self
 
 
-def context_hash(manifest: ReferenceManifest, concepts: dict[str, Any]) -> str:
+def context_hash(manifest: ReferenceManifest, concepts: Mapping[str, Any]) -> str:
     if not set(manifest.prompt_ids_requested) <= concepts.keys():
         raise ToolError("review_context_missing")
     return hashlib.sha256(
@@ -115,6 +138,48 @@ def context_hash(manifest: ReferenceManifest, concepts: dict[str, Any]) -> str:
             allow_nan=False,
         ).encode()
     ).hexdigest()
+
+
+def agent_context_hash(concepts: Mapping[str, list[str]]) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            {key: list(value) for key, value in concepts.items()},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode()
+    ).hexdigest()
+
+
+def concepts_bound(
+    manifest: ReferenceManifest, record: ReviewRecord, *sources: Mapping[str, Any]
+) -> bool:
+    """A provider review covers every collected concept; an agent review exactly the shown ones.
+
+    An agent record may name fewer concepts (and fewer queries) than the image was collected
+    for, and the image is only ever indexed under those. Each source (the sampled selection and
+    the current prompt set) must still contain every shown concept and query.
+    """
+    requested = set(manifest.prompt_ids_requested)
+    if record.review_kind == "provider_api":
+        return (
+            set(record.concepts) == requested
+            and record.context_sha256 == context_hash(manifest, record.concepts)
+            and all(record.context_sha256 == context_hash(manifest, source) for source in sources)
+        )
+    shown = set(record.concepts)
+    return (
+        bool(shown)
+        and shown <= requested
+        and all(queries for queries in record.concepts.values())
+        and record.context_sha256 == agent_context_hash(record.concepts)
+        and all(
+            key in source and set(queries) <= set(source[key])
+            for source in sources
+            for key, queries in record.concepts.items()
+        )
+    )
 
 
 def validate_review_binding(
@@ -140,10 +205,7 @@ def validate_review_binding(
     if (
         record.sha256 != manifest.sha256
         or record.manifest_sha256 != hashlib.sha256(payload).hexdigest()
-        or set(record.concepts) != set(manifest.prompt_ids_requested)
-        or record.context_sha256 != context_hash(manifest, record.concepts)
-        or record.context_sha256 != context_hash(manifest, selection["concepts"])
-        or record.context_sha256 != context_hash(manifest, current_concepts)
+        or not concepts_bound(manifest, record, selection["concepts"], current_concepts)
         or selection["prompt_set"] != config.prompt_set.model_dump()
     ):
         raise ToolError("stale_review_binding")
@@ -680,9 +742,264 @@ def promote(root: Path, config: EvaluationConfig) -> list[str]:
     return promoted
 
 
+class AgentImage(StrictModel):
+    sha256: StrictStr = Field(pattern=HEX64)
+    seen: StrictBool
+    concepts_shown: dict[StrictStr, list[StrictStr]]
+    identifiable_person: StrictBool | None
+    logo_or_trademark: StrictBool | None
+    decision: Literal["approved", "rejected", "needs_user"]
+    reason: StrictStr = Field(min_length=1)
+    quality_note: StrictStr
+
+
+class AgentVerdicts(StrictModel):
+    reviewer: StrictStr
+    rubric: Literal["per-concept"]
+    batch: StrictInt
+    images: list[AgentImage] = Field(min_length=1)
+
+
+class AgentBatchRow(StrictModel):
+    sha256: StrictStr = Field(pattern=HEX64)
+    image_path: StrictStr
+    title: StrictStr
+    concepts: dict[StrictStr, list[StrictStr]]
+
+
+class UserOverlayRow(StrictModel):
+    page_number: StrictInt
+    sha256: StrictStr = Field(pattern=HEX64)
+    decision: Literal["approved", "rejected"]
+    haiku_reason: StrictStr
+
+
+class UserOverlay(StrictModel):
+    schema_: StrictStr = Field(alias="schema")
+    decided_by: Literal["user"]
+    decision_id: StrictStr
+    date: StrictStr
+    basis: StrictStr
+    images: list[UserOverlayRow]
+
+
+def sha256_file(root: Path, filename: str, limit: int) -> tuple[bytes, str]:
+    try:
+        payload = read_bounded(project_path(root, filename), limit)
+    except FileNotFoundError as error:
+        raise ToolError("agent_review_input_missing") from error
+    return payload, hashlib.sha256(payload).hexdigest()
+
+
+def plan_agent_review(
+    root: Path,
+    config: EvaluationConfig,
+    assets: dict[str, ReferenceManifest],
+    selection: dict[str, Any],
+    now: str,
+) -> tuple[list[ReviewRecord], list[dict[str, Any]]]:
+    """Fail-closed records and per-image outcomes from the agent-review files and user overlay."""
+    settings = config.agent_review
+    if settings is None:
+        raise ToolError("agent_review_not_configured")
+    limit = config.collector.max_api_bytes
+    directory = Path(settings.directory)
+    quarantine = Path(config.review.quarantine_directory)
+    overlay_bytes, overlay_hash = sha256_file(root, settings.user_decisions_file, limit)
+    overlay = UserOverlay.model_validate(strict_json(overlay_bytes))
+    if overlay.decision_id != settings.user_decision_id:
+        raise ToolError("user_decision_id_mismatch")
+    overlay_rows = {row.sha256: row for row in overlay.images}
+    if len(overlay_rows) != len(overlay.images):
+        raise ToolError("duplicate_user_decision")
+    prefixes = settings.pm_spot_check_prefixes
+    selected = set(selection["selected_sha256s"])
+    records: list[ReviewRecord] = []
+    outcomes: list[dict[str, Any]] = []
+    seen_hashes: set[str] = set()
+    for number in range(1, settings.batch_count + 1):
+        verdict_name = f"{directory.as_posix()}/verdicts-batch-{number}.json"
+        batch_name = f"{directory.as_posix()}/batch-{number}.json"
+        verdict_bytes, verdict_hash = sha256_file(root, verdict_name, limit)
+        batch_bytes, batch_hash = sha256_file(root, batch_name, limit)
+        verdicts = AgentVerdicts.model_validate(strict_json(verdict_bytes))
+        batch_rows = strict_json(batch_bytes)
+        if not isinstance(batch_rows, list):
+            raise ToolError("invalid_agent_batch_file")
+        batch = {}
+        for raw in batch_rows:
+            row = AgentBatchRow.model_validate(raw)
+            if row.sha256 in batch:
+                raise ToolError("duplicate_agent_batch_row")
+            batch[row.sha256] = row
+        if verdicts.reviewer != settings.reviewer_label or verdicts.batch != number:
+            raise ToolError("agent_reviewer_or_batch_mismatch")
+        verdict_hashes = [image.sha256 for image in verdicts.images]
+        if len(set(verdict_hashes)) != len(verdict_hashes) or set(verdict_hashes) != batch.keys():
+            raise ToolError("agent_verdicts_batch_mismatch")
+        for image in verdicts.images:
+            digest = image.sha256
+            if digest in seen_hashes:
+                raise ToolError("duplicate_agent_verdict")
+            seen_hashes.add(digest)
+            manifest = assets.get(digest)
+            if manifest is None or digest not in selected:
+                raise ToolError("unknown_agent_verdict_image")
+            if not image.seen:
+                raise ToolError("agent_image_not_seen")
+            if batch[digest].image_path != (quarantine / digest / "image.png").as_posix():
+                raise ToolError("agent_batch_path_mismatch")
+            data = read_bounded(
+                project_path(root, quarantine / digest / "image.png", area=PRIVATE_AREA),
+                config.collector.max_bytes,
+            )
+            manifest_payload = read_bounded(
+                project_path(root, quarantine / digest / "manifest.json", area=PRIVATE_AREA),
+                limit,
+            )
+            if hashlib.sha256(data).hexdigest() != digest or manifest.sha256 != digest:
+                raise ToolError("agent_verdict_hash_mismatch")
+            overlay_row = overlay_rows.pop(digest, None)
+            clean = (
+                image.identifiable_person is False
+                and image.logo_or_trademark is False
+                and bool(image.concepts_shown)
+            )
+            # A flag or an uncertain answer never keeps an approval: only the user decides.
+            agent_final = (
+                ("approved" if clean else "needs_user")
+                if image.decision == "approved"
+                else image.decision
+            )
+            if overlay_row is not None and agent_final != "needs_user":
+                raise ToolError("user_decision_for_non_pending_image")
+            decision = overlay_row.decision if overlay_row is not None else agent_final
+            source = (
+                "user_overlay"
+                if overlay_row is not None
+                else "agent"
+                if agent_final == image.decision
+                else "agent_downgraded"
+            )
+            # What the record binds: the concepts shown when approved, else those assigned.
+            concepts = image.concepts_shown if decision == "approved" else batch[digest].concepts
+            if not concepts:
+                raise ToolError("approved_without_concepts")
+            if decision == "approved" and not set(concepts) <= set(manifest.prompt_ids_requested):
+                raise ToolError("agent_concepts_not_collected")
+            if not all(
+                key in selection["concepts"] and set(queries) <= set(selection["concepts"][key])
+                for key, queries in concepts.items()
+            ):
+                raise ToolError("agent_concepts_not_in_selection")
+            by_user = source == "user_overlay"
+            reason = overlay_row.haiku_reason if by_user and overlay_row else image.reason
+            records.append(
+                ReviewRecord(
+                    sha256=digest,
+                    manifest_sha256=hashlib.sha256(manifest_payload).hexdigest(),
+                    context_sha256=agent_context_hash(concepts),
+                    concepts={key: list(queries) for key, queries in concepts.items()},
+                    decision=decision,
+                    reviewer="user" if by_user else settings.reviewer_label,
+                    reason=reason,
+                    timestamp=now,
+                    review_kind="agent_review",
+                    agent_provenance=AgentProvenance(
+                        agent_reviewer=settings.reviewer_label,
+                        agent_decision=image.decision,
+                        quality_note=image.quality_note,
+                        verdict_file=verdict_name,
+                        verdict_sha256=verdict_hash,
+                        batch_file=batch_name,
+                        batch_sha256=batch_hash,
+                        pm_spot_check_prefixes=list(prefixes),
+                        pm_spot_checked=any(digest.startswith(p) for p in prefixes),
+                        user_decision_id=settings.user_decision_id if by_user else None,
+                        user_decisions_sha256=overlay_hash if by_user else None,
+                    ),
+                )
+            )
+            outcomes.append(
+                {
+                    "sha256": digest,
+                    "batch": number,
+                    "agent_decision": image.decision,
+                    "final_decision": decision,
+                    "source": source,
+                    "concepts": concepts,
+                    "reason": reason,
+                    "pm_spot_checked": any(digest.startswith(p) for p in prefixes),
+                }
+            )
+    if overlay_rows:
+        raise ToolError("user_decision_for_unknown_image")
+    return records, outcomes
+
+
+def promote_agent_review(root: Path, config: EvaluationConfig) -> dict[str, Any]:
+    """Record the agent review plus the user overlay, then promote with the existing gates.
+
+    No provider call is made. Rejected and unresolved images stay in quarantine.
+    """
+    settings = config.agent_review
+    if settings is None:
+        raise ToolError("agent_review_not_configured")
+    quarantine = project_path(
+        root, config.review.quarantine_directory, area=PRIVATE_AREA / "references"
+    )
+    records_path = project_path(root, config.review.records_file, area=PRIVATE_AREA)
+    report_path = project_path(root, settings.report_file, area=PRIVATE_AREA)
+    if report_path.exists():
+        raise ToolError("agent_review_report_exists")
+    prompts = configured_prompts(root, config.prompt_set)
+    with output_lock(root, quarantine):
+        assets = cached_assets(root, quarantine, config.collector)
+        existing = read_records(root, config)
+        selection = bound_selection(root, config, assets, prompts, persist=False)
+        planned, outcomes = plan_agent_review(
+            root, config, assets, selection, datetime.now(UTC).isoformat()
+        )
+        if any(record.sha256 in existing for record in planned):
+            raise ToolError("agent_review_records_exist")
+        # Every gate has passed: publish the records, then promote under the existing checks.
+        write_review_json(
+            root,
+            config,
+            records_path,
+            [row.model_dump() for row in [*existing.values(), *planned]],
+        )
+    promoted = promote(root, config)
+    final = [row for row in outcomes if row["final_decision"] == "approved"]
+    if not {row["sha256"] for row in final} <= set(promoted):
+        raise ToolError("agent_promotion_mismatch")
+    counts: dict[str, int] = {}
+    for row in outcomes:
+        key = f"{row['final_decision']}:{row['source']}"
+        counts[key] = counts.get(key, 0) + 1
+    report = {
+        "schema_version": "r3-e2e-agent-review-promotion-v1",
+        "review_kind": "agent_review",
+        "reviewer": settings.reviewer_label,
+        "user_decision_id": settings.user_decision_id,
+        "images": len(outcomes),
+        "approved": len(final),
+        "rejected": sum(row["final_decision"] == "rejected" for row in outcomes),
+        "needs_user": sum(row["final_decision"] == "needs_user" for row in outcomes),
+        "by_source": dict(sorted(counts.items())),
+        "promoted_sha256s": sorted(promoted),
+        "outcomes": outcomes,
+    }
+    write_review_json(root, config, report_path, report)
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("review", "promote", "label-manifest"))
+    parser.add_argument(
+        "mode",
+        choices=("review", "promote", "promote-agent-review", "label-manifest", "export-knowledge"),
+    )
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--config", required=True)
     parser.add_argument("--prompts")
@@ -692,6 +1009,34 @@ def main() -> int:
     try:
         root = Path(args.project_root).absolute()
         config = load_config(root, args.config)
+        if args.mode == "export-knowledge":
+            if args.dry_run:
+                raise ToolError("export_knowledge_has_no_dry_run")
+            if TYPE_CHECKING or __package__:
+                from .knowledge_export import export_knowledge
+            else:
+                from knowledge_export import export_knowledge
+            print(json.dumps(export_knowledge(root, config), indent=2))
+            return 0
+        if args.mode == "promote-agent-review":
+            if args.dry_run:
+                quarantine = project_path(root, config.review.quarantine_directory)
+                assets = cached_assets(root, quarantine, config.collector)
+                selection = bound_selection(
+                    root,
+                    config,
+                    assets,
+                    configured_prompts(root, config.prompt_set, args.prompts),
+                    persist=False,
+                )
+                _, outcomes = plan_agent_review(
+                    root, config, assets, selection, datetime.now(UTC).isoformat()
+                )
+                print(json.dumps(outcomes, indent=2))
+            else:
+                report = promote_agent_review(root, config)
+                print(json.dumps({k: v for k, v in report.items() if k != "outcomes"}, indent=2))
+            return 0
         if args.mode == "promote":
             if args.dry_run:
                 print(

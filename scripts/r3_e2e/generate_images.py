@@ -15,8 +15,15 @@ from PIL import Image
 from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from image_correction.config import load_runtime_settings
-from image_correction.image_generation import GenerationRequest, normalize_generation
-from image_correction.image_generation_client import AsyncImageGenerationClient
+from image_correction.image_generation import (
+    GenerationError,
+    GenerationRequest,
+    normalize_generation,
+)
+from image_correction.image_generation_client import (
+    AsyncImageGenerationClient,
+    GenerationClientSettings,
+)
 
 if TYPE_CHECKING or __package__:
     from .collect_references import atomic_json
@@ -77,12 +84,25 @@ class GeneratedImageManifest(StrictModel):
         return self
 
 
+def selected_generator(resolved: Any) -> tuple[Any, GenerationClientSettings]:
+    """The profile's default registered generator; absent, unknown or disabled is refused."""
+    pipeline = resolved.settings.generation_pipeline
+    if pipeline is None:
+        raise ToolError("generation_not_configured")
+    try:
+        _, generator = pipeline.select_generator()
+    except GenerationError as error:
+        raise ToolError(error.code) from error
+    settings = generator.client
+    if settings is None:
+        raise ToolError("generation_not_configured")
+    return pipeline, settings
+
+
 def generation_plan(
     config: GeneratorConfig, prompts: list[dict[str, Any]], resolved: Any
 ) -> list[dict[str, Any]]:
-    settings = resolved.settings.generation
-    if settings is None:
-        raise ToolError("generation_not_configured")
+    pipeline, settings = selected_generator(resolved)
     # Device/model residency is owned by the configured service, never this HTTP client.
     listeners = [resolved.settings.editor.local, *resolved.settings.editor.local_services.values()]
     local = next(
@@ -103,7 +123,8 @@ def generation_plan(
                 "size": f"{config.width}x{config.height}",
                 "num_inference_steps": config.steps,
                 "true_cfg_scale": config.guidance,
-                "n": 1,
+                # One image per prompt and seed: the run binds exactly one image per receipt.
+                "n": pipeline.resolve_count(1),
             }
             request = normalize_generation({"prompt": row["prompt"], **fields}, settings.request)
             plan.append(
@@ -124,9 +145,7 @@ async def generate(
     resolved: Any,
     client_factory: Any = AsyncImageGenerationClient.from_resolved,
 ) -> dict[str, Any]:
-    settings = resolved.settings.generation
-    if settings is None or settings.request.mode == "disabled":
-        raise ToolError("generation_disabled")
+    _, settings = selected_generator(resolved)
     output = project_path(root, config.output_directory, area=PRIVATE_AREA / "generated")
     profile = project_path(root, config.model_profile, area=Path("configs"))
     profile_sha = hashlib.sha256(profile.read_bytes()).hexdigest()
@@ -220,9 +239,7 @@ def main() -> int:
         for item in plan:
             item["hard_case"] = hard["prompts"].get(item["prompt_id"])
             item["prompt_set"] = evaluation.prompt_set.model_dump()
-        settings = resolved.settings.generation
-        if settings is None:
-            raise ToolError("generation_not_configured")
+        _, settings = selected_generator(resolved)
         if args.dry_run:
             print(
                 json.dumps(

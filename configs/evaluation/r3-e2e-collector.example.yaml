@@ -77,3 +77,49 @@ add_review:
   binding_directory: data/private/r3-e2e/add-display-bindings
   export_file: data/private/r3-e2e/add-reviews.json
   report_file: data/private/r3-e2e/add-review-audit.json
+
+# Promotion from a reference review done by Claude Code CLI agents (no provider call). Opt-in:
+# `review_references.py promote-agent-review` refuses while this block is absent.
+agent_review:
+  directory: .tmp/haiku-review  # verdicts-batch-N.json and batch-N.json for N in 1..batch_count
+  reviewer_label: claude-haiku-5-5 via Claude Code CLI (agent review)  # Exact label required.
+  batch_count: 5
+  user_decisions_file: .tmp/haiku-review/user-decisions.json
+  user_decision_id: "238a"
+  pm_spot_check_prefixes: [2ae099b41b07, 096f20303a6f, 2ab156769d25]
+  report_file: data/private/r3-e2e/agent-review-report.json
+
+# Opt-in: export-knowledge writes a knowledge-v1 import package (JSONL plus ZIP) from approved/
+# and validates it with the real KnowledgeImportValidator; absent means the mode is refused.
+knowledge_export:
+  # Its knowledge.import_limits bound the package (the same limits the store import applies).
+  knowledge_profile: configs/dev.yaml
+  jsonl_file: data/private/r3-e2e/knowledge-import/knowledge-import.jsonl
+  assets_file: data/private/r3-e2e/knowledge-import/knowledge-assets.zip
+  report_file: data/private/r3-e2e/knowledge-import/export-report.json
+  # A reference whose licence id is not listed is refused, never defaulted.
+  accepted_licenses:
+    - CC0-1.0
+    - CC-BY-2.0
+    - CC-BY-3.0
+    - CC-BY-4.0
+    - CC-BY-SA-2.0
+    - CC-BY-SA-3.0
+    - CC-BY-SA-4.0
+  # Collector API id to publisher name; every API present in approved/ must be listed.
+  publishers:
+    wikimedia: Wikimedia Commons
+    openverse: Openverse
+  authority_tier: community_licensed
+  curator_id: r3-e2e-collector
+  reviewer_id: claude-haiku-5-5-agent-review
+  # Must be an editor-input role (references.EDITOR_INPUT_ROLES); illustration is SHOULD_GUIDE.
+  reference_role: illustration
+  # user_approved: the user approved this import (decision 238d); an agent is not expert_curated.
+  assertion_status: user_approved
+  # What the editor may take from a reference; the standard prohibited groups stay denied.
+  allowed_transfer_properties:
+    - shape
+    - color
+    - texture
+    - material

@@ -492,3 +492,140 @@ Cause: the live Haiku review was refused locally (`Claude original image bytes e
 - Verified: 622 passed (a6, collector, a2, a3, add_review, a7; `-n 2`, slot limiter, no ANTHROPIC_*); ruff format/check clean. mypy on `review_references.py`: only `import-untyped` errors for `image_correction.*` (project mypy covers `src` only).
 - Mutants (4, all killed): `>` to `>=` on bytes, oversized check removed, repair allowance ignored, count off by one.
 - Real 50-image sample (`haiku-sample.json`, 125.4 MB, max image 5.58 MB), batch 10: at 22,000,000 bytes: 7 calls, sizes [9,7,10,9,7,7,1], largest batch 21.86 MB (29.1 MB after base64, under 32 MB). At 16,000,000: 9 calls.
+
+## a7 (COLLECTOR a7, Claude Sonnet 5.5, effort high): promotion from an agent review; generator registry port (B3)
+
+User words (2026-10-10): "Nhập ngay" for the reviewed references (decision 238d); six needs_user decisions in `.tmp/haiku-review/user-decisions.json` (decision 238a). Requirements: R-114, R-203, R-219/R-225, R-216.
+
+### Research evidence
+
+| Source | Finding | Class |
+|---|---|---|
+| `.tmp/haiku-review/verdicts-batch-{1..5}.json`, `batch-{1..5}.json`, `user-decisions.json` (read, structure and counts) | 50 rows: 38 approved, 6 needs_user, 6 rejected; every row `seen`, hash equals quarantine bytes; reviewer label exact; no hash in two files; overlay 5 rejected + 1 approved | code inspection / data |
+| Same files | `concepts_shown` is a subset of the collected concepts and of the batch queries (38 rows differ at query level, 5 at id level) | data |
+| `src/image_correction/generation_registry.py` (this branch) | `select_generator(None)` returns the default and raises `GenerationError` for unknown or disabled; `resolve_count(n)`; `from_resolved` already uses the same default | code inspection |
+| `scripts/r3_e2e/review_references.py` before the change | `validate_review_binding` and `cached_assets` required record concepts == collected ids, so a per-concept subset needed a binding change | code inspection |
+| Knowledge store (`configs/dev.yaml` `retrieval.knowledge_path`, `src/image_correction/knowledge_*`) | `data/knowledge.jsonl` is a KnowledgeRecord bundle (rights, hierarchy); no existing code turns `approved/` into one | code inspection |
+
+### Fixes (bug class: provenance and concept binding that a provider-only review model could not express)
+
+| Item | Change |
+|---|---|
+| Records | `ReviewRecord` gains `review_kind` (`provider_api` default for old records, `agent_review`) and `agent_provenance` (reviewer, agent decision, quality note, verdict and batch file and SHA-256, PM spot check, user decision id and file hash); the two must agree |
+| Binding | New `concepts_bound()` used by `validate_review_binding` and `collect_references.cached_assets`: provider records keep the all-concepts rule; agent records bind exactly the shown concepts and queries, which must exist in the sampled selection and the current prompt set |
+| Promotion | New `promote-agent-review` mode: `plan_agent_review()` (fail-closed) then the existing `promote()` gates; records are written only after every gate passed; JSON report with counts and per-image outcome |
+| Fail-closed | exact label and batch number; `seen`; SHA recomputed from quarantine bytes; sampled and unique across batches; a flagged, null-flag or concept-less agent approval becomes `needs_user`; overlay only for pending images, matching decision id, no duplicates; a user approval of a concept-less image is refused; input files fixed by name (an `INVALID` file is never read); a missing input is `agent_review_input_missing` |
+| B3 | `generate_images.py` reads `generation_pipeline` through `select_generator()` and `resolve_count(1)`; an absent block is `generation_not_configured`. Behaviour change: a disabled default generator is now refused at plan time (`generator_disabled`) instead of at run time; the dry run no longer prints a plan for a disabled generator |
+| Sibling sweep | no `settings.generation` reader is left in `scripts/r3_e2e`; other `ReviewRecord` consumers (`review()`, `promote()`, `validated_approved`) run unchanged and green |
+
+### Configuration impact and audit
+
+New optional block `agent_review` (`tool_config.AgentReviewConfig`) in `configs/evaluation/r3-e2e-collector.example.yaml`; absent means the mode is refused (safety-bound opt-in).
+
+| Value | Path | Validation | Example | Test | Class |
+|---|---|---|---|---|---|
+| inputs directory | `agent_review.directory` | project path, no links | `.tmp/haiku-review` | `test_agent_review_override`, required-field test | configurable |
+| reviewer label | `agent_review.reviewer_label` | non-empty, no padding | exact label | `test_agent_review_refusals`, `test_reviewer_label_and_batch_number_are_exact` | configurable |
+| batch count | `agent_review.batch_count` | int 1..60 | 5 | refusals 0, 61, bool | configurable |
+| user decisions file and id | `user_decisions_file`, `user_decision_id` | path; non-empty; id must equal the file's | 238a | `test_overlay_refusals`, override tests | configurable |
+| PM spot-check prefixes | `pm_spot_check_prefixes` | non-empty, unique, 8-64 lowercase hex | 3 prefixes | refusals, `test_pm_spot_check_is_recorded_per_image` | configurable |
+| report file | `report_file` | private area, outside the stores | `data/private/r3-e2e/agent-review-report.json` | `test_agent_review_report_must_stay_outside_the_stores` | configurable |
+| file names `verdicts-batch-N.json`, `batch-N.json` | code | fixed | n/a | `test_invalid_named_files_are_never_read` | protocol-bound |
+| `review_kind` default `provider_api` | `ReviewRecord` | Literal | n/a | record tests | protocol-bound (schema) |
+| `n` = 1 per prompt and seed | `resolve_count(1)` | registry limit | `generation_pipeline.n` | `test_plan_uses_the_registry_default_generator_and_product_n` | protocol-bound (one image per receipt) |
+
+The generator is the profile default (`generation_pipeline.default_generator`); no per-run generator id is configurable (not requested).
+
+### Tests, mutants
+
+- `tests/unit/test_r3_e2e_collector_a7.py` (44 tests incl. a Hypothesis binding invariant); two new and one changed test in `test_r3_e2e_generator.py`. All `test_r3_e2e_*`: 6,375 passed, 1 skipped (symlinks), `-n 2` through the slot limiter, `ANTHROPIC_*` removed. `ruff format --check`: `12 files already formatted`; `ruff check`: `All checks passed!`; mypy on the changed scripts: only `import-untyped` errors on `image_correction.*` imports (project mypy covers `src`).
+- 10 mutants, all killed (two first survived and drove two new tests): seen unchecked, logo flag ignored, overlay on a non-pending image, shown concepts need not be collected, label unchecked, hash vs bytes, downgrade keeps approval, absent pipeline, product n, spot check.
+
+### Real promotion (local, no network, no cloud)
+
+Run with `--project-root` the main checkout and a derived ignored profile `configs/evaluation/r3-e2e-agent-promotion.local.yaml` (the local collector profile plus the `agent_review` block; the PM should add the same block to `r3-e2e-collector.local.yaml`). Dry run first (50 outcomes, 3 spot-checked), then the real run: 50 images, 39 approved (38 agent, 1 user overlay), 11 rejected (6 agent, 5 user overlay), 0 pending. `data/private/r3-e2e/references/approved` holds 39 directories; quarantine holds 179 entries; `review-records.json` has 50 records; `validated_approved()` reloads 39. Report: `data/private/r3-e2e/agent-review-report.json`.
+
+### Not run, residuals
+
+- `data/knowledge.jsonl` does not exist (0 lines) and `data/knowledge/` holds only `candidates/`. This task promotes into the reference store (`approved/`); importing those images into the knowledge store (a KnowledgeRecord bundle with rights and hierarchy) is not defined by the brief and was not done. Question for the PM and user: which record mapping and rights values the knowledge import should use.
+- No GPU, provider, network or CI run; the non-collector suites were not run.
+- A provider-API record serialises two extra keys (`review_kind`, `agent_provenance`); old files load unchanged.
+
+## a8 (COLLECTOR a8, Claude Sonnet 5.5, effort high): knowledge import package for the 39 approved references
+
+User words (2026-10-10, decision 238d): import the approved references into the local knowledge store. Requirements R-219/R-225, R-203. PM answer (pending user review, conservative): no mapping existed, build it on the real contract. Scope here is the package and its validation; the PM imports and indexes it.
+
+### Research evidence
+
+| Source | Finding | Class |
+|---|---|---|
+| `src/image_correction/knowledge_contracts.py:77-80` | `KnowledgeDomain` has `vietnamese_uniform`, `hanoi_landmark`, `other`; the R3-E2E references fit none of the first two, so `other` is the only honest value | code inspection |
+| `references.py:91-99` (`EDITOR_INPUT_ROLES`), `knowledge_auto_bundles.py:858,974-975` | a reference reaches the editor only with a role in that set and `USE_AS_EDITOR_INPUT` granted; `illustration` is in the set | code inspection |
+| `knowledge_index.py:173` (`_ROLE_STRENGTH`), `:350-470` (`_project_snapshot`) | `illustration` is SHOULD_GUIDE (not MUST_MATCH); an indexable asset needs rights permitting `index_text`, applicability (>=1 facet), transfer policy, >=1 assertion (concept or asset subject, source document with matching publisher, extraction activity, source asset rights permitting `index_text`), one domain per link | code inspection |
+| `knowledge_auto_bundles.py:1019-1053` (`_auto_facet_gate`) | an unstated facet is unconstrained; a stated facet whose record value is unknown gives gate UNKNOWN, never a false pass | code inspection |
+| `knowledge_auto_bundles.py:974-995`; `auto_reference_safety.py:398-407` | requested transfers are exactly the policy's allowed phrases; each must pass `transfer_text_is_safe` (no `.;:!?<>`, no control characters, lexical allowlist) | code inspection |
+| `knowledge_import.py:103-300` | validator: JSONL bounded by `KnowledgeImportLimits`, ZIP member name equals `AssetPayload.bundle_path`, content type by decoded magic bytes, sha256 equal, no unreferenced member, compression ratio bound | code inspection |
+| `knowledge_runtime.py:127`, `configs/dev.yaml:1425` | the store import builds `KnowledgeImportLimits` from `knowledge.import_limits`; the export reads the same block | code inspection |
+| `references.py:102-106` | `AssertionStatus` has official, expert_curated, user_approved, unverified; no value fits an agent-reviewed set better than `user_approved` (the user approved this import) | code inspection, PM decision |
+| `approved/*/manifest.json` (39) | licences CC-BY-SA-4.0 16, SA-2.0 6, SA-3.0 6, BY-4.0 3, BY-2.0 3, CC0-1.0 3, BY-3.0 2; every manifest has creator, licence URL, source URL; apis wikimedia 35, openverse 4 | data |
+
+### Fixes (bug class: a parallel or implicit rights mapping; here one explicit, fail-closed mapping)
+
+| Item | Change |
+|---|---|
+| Mode | `review_references.py export-knowledge` (no dry run) calls `knowledge_export.export_knowledge`; refused while `knowledge_export` is absent |
+| Source | `validated_approved()` (approval, binding and hash gates) plus a second SHA-256 of `image.png` and a decode through `validate_raster_image`; media type comes from the bytes |
+| Records | per image: rights (`index_text`, `use_as_editor_input` only; licence id, rights holder, attribution duty from the manifest; commercial use left unknown), applicability (`depiction_context` unknown), transfer policy (configured phrases), provenance activity (label, kind, verdict and batch file and SHA-256, PM spot check, user decision id and file SHA-256), assertions (one per shown concept, value = approved query), asset (role from configuration), source document (title = approved query, locator = source URL); per concept and per API shared records |
+| Refusals | licence not in `accepted_licenses`; API without a publisher; empty or markup creator, licence URL or source URL; concept not in the configured prompt queries; approved/record hash or binding mismatch; validator failure |
+| Package | JSONL and ZIP (stored, fixed timestamps, reproducible) written as `.part`, validated, then replaced; `.part` files removed on any failure; report JSON with counts, per-concept images, licences, hashes |
+| Sibling sweep | only `review_references.py main` and `tool_config` touched outside the new module; promotion, review and label modes unchanged and green |
+
+### Configuration impact and audit
+
+New optional block `knowledge_export` (`tool_config.KnowledgeExportConfig`) in `configs/evaluation/r3-e2e-collector.example.yaml`.
+
+| Value | Path | Validation | Example | Test | Class |
+|---|---|---|---|---|---|
+| runtime profile for import limits | `knowledge_export.knowledge_profile` | under `configs/`; its `knowledge.import_limits` | `configs/dev.yaml` | override, `test_validator_limits_come_from_the_configured_profile` (max_records 3 refuses) | configurable |
+| package, assets, report files | `jsonl_file`, `assets_file`, `report_file` | private area, distinct, outside stores | `data/private/r3-e2e/knowledge-import/...` | override, outside-stores, distinct tests | configurable |
+| accepted licences | `accepted_licenses` | non-empty, unique, unpadded | 7 CC ids | override, refusals, licence refusal test, Hypothesis | configurable |
+| publisher names | `publishers` | non-empty, registry-id keys, non-blank names | wikimedia, openverse | override, unmapped-API test, `test_overrides_change_the_exported_records` | configurable |
+| authority tier | `authority_tier` | 1..128 | `community_licensed` | override, record test | configurable |
+| curator and reviewer ids | `curator_id`, `reviewer_id` | registry id | collector, agent-review id | override, record test | configurable |
+| role | `reference_role` | `ReferenceRole` and in `EDITOR_INPUT_ROLES` | `illustration` | override, refusals (unknown, negative_example, verification_only), mutant M8 | configurable |
+| assertion status | `assertion_status` | `AssertionStatus` except unverified | `user_approved` | override, refusals, mutant M10 | configurable |
+| allowed transfers | `allowed_transfer_properties` | non-empty, unique, `transfer_text_is_safe`, not standard-prohibited | shape, color, texture, material | override, refusals | configurable |
+| granted actions (`index_text`, `use_as_editor_input`) | `GRANTED_ACTIONS` | code | n/a | rights test, Hypothesis, mutant M3 | safety-bound |
+| whole-image selector, predicate `depicts`, facet `depiction_context` unknown, package format id, member extensions | constants | code | n/a | record tests | protocol-bound |
+| registry id pattern | `REGISTRY_ID` | mirrors `contracts.RegistryId` | n/a | refusal tests | protocol-bound |
+
+Domain `other`, lifecycle active, review approved, revision 1 are contract values for a first import, not deployment choices (protocol-bound). No literal in the changed path is a `defect`.
+
+### Tests, mutants
+
+- `tests/unit/test_r3_e2e_knowledge_export_a8.py`: 67 tests, including the real validator on the written package, `_project_snapshot` projection (labelled stand-in snapshot), reproducibility, tamper and limit failures, `main` mode, and a Hypothesis licence/rights/concept invariant (150 examples, derandomized). All `test_r3_e2e_*`: 6,442 passed, 1 skipped (symlinks), `-n 2` through the slot limiter, `ANTHROPIC_*` removed. ruff format and check clean on the changed files; mypy on the changed scripts reports only import-resolution and `StrictModel` `Any` noise, as for the earlier script modules (project mypy covers `src`).
+- 11 mutants on a copied tree, all killed (M5 and M6 first survived; the property was strengthened): licence check, publisher check, store granted, limits altered, assertion bound to first concept, markup creator, staged files kept, role not editor input, spot check text, status ignored, outputs coincide.
+
+### Real run (local only; no network, no cloud, no knowledge-serve, no embedding, no GPU)
+
+Main checkout as `--project-root`, worktree code on `PYTHONPATH`, ignored profile `configs/evaluation/r3-e2e-agent-promotion.local.yaml` (now with `knowledge_export`; `knowledge_profile` points at the ignored copy `configs/evaluation/r3-e2e-knowledge-profile.local.yaml` of this branch's `configs/dev.yaml`, because the main checkout's `configs/dev.yaml` still has a legacy key this code refuses; after the merge the example value `configs/dev.yaml` applies).
+
+- Package: `data/private/r3-e2e/knowledge-import/knowledge-import.jsonl` (sha256 `23f2a484843c...e4b`) and `knowledge-assets.zip` (sha256 `fc14304b58ed...33a1`), report `export-report.json` in the same directory.
+- 286 records (39 assets; per image rights, applicability, transfer, activity, assertion, source; 11 concepts; 2 publishers); `KnowledgeImportValidator` with the profile's limits: 286 records and 39 assets validated.
+- Images per concept: e2e-041 4, e2e-042 2, e2e-043 4, e2e-044 3, e2e-045 3, e2e-046 3, e2e-048 1, e2e-049 5, e2e-050 5, e2e-057 5, e2e-058 4 (sum 39; each image shows exactly one concept).
+- Licences: BY-SA-4.0 16, SA-2.0 6, SA-3.0 6, BY-4.0 3, BY-2.0 3, CC0-1.0 3, BY-3.0 2.
+
+### PM decisions pending user review (conservative choices made)
+
+1. Records are `active` with an approved review by `reviewer_id` (the index only projects active+approved); a draft would need curator approval first.
+2. Assertion status `user_approved` (decision 238d, 238a); role `illustration` (SHOULD_GUIDE, editor input allowed); authority tier `community_licensed`.
+3. Transfer phrases shape, color, texture, material; the standard prohibited groups stay denied.
+4. Provenance method (hashes, file names, label) and the attribution text (creator, licence, source URL) enter the searchable embedding text by design of the index; creator names and URLs are web metadata, not reviewed text.
+5. Facet `depiction_context` is unknown, so a requirement that states it gets gate UNKNOWN, never a pass.
+
+### Not run, residuals
+
+- No store import, index build, embedding, retrieval or generation run (told not to; the PM does it). `build_and_activate_knowledge_index` was not run; only `_project_snapshot` was exercised on the package.
+- No GPU, provider, network or CI run; non-collector suites not run.
+- CC0 (3 images) is within the collector's admitted licences although the brief spoke of the BY and BY-SA family; it is in the example `accepted_licenses` and is exported with the same two grants.
+- `r3-e2e-collector.local.yaml` is not in this worktree; the PM adds the `agent_review` block (a7) and the `knowledge_export` block (both are in the example YAML) to it.

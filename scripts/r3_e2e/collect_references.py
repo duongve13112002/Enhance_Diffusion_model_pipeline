@@ -2432,9 +2432,9 @@ def cached_assets(
         approval = project_path(root, directory / "approval.json")
         if require_approval or approval.exists():
             if TYPE_CHECKING or __package__:
-                from .review_references import ReviewRecord, context_hash
+                from .review_references import ReviewRecord, concepts_bound
             else:
-                from review_references import ReviewRecord, context_hash
+                from review_references import ReviewRecord, concepts_bound
             record = ReviewRecord.model_validate(
                 strict_json(read_bounded(approval, config.max_api_bytes))
             )
@@ -2443,8 +2443,7 @@ def cached_assets(
                 or record.sha256 != manifest.sha256
                 or record.manifest_sha256
                 != hashlib.sha256(read_bounded(manifest_path, config.max_api_bytes)).hexdigest()
-                or set(record.concepts) != set(manifest.prompt_ids_requested)
-                or record.context_sha256 != context_hash(manifest, record.concepts)
+                or not concepts_bound(manifest, record)
             ):
                 raise ToolError("stale_review_binding")
         if (
