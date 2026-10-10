@@ -1,10 +1,21 @@
 """Text projections that turn authoritative knowledge records into index text (N076).
 
-``canonical_json_v1`` is the legacy whole-payload JSON string. ``semantic_text_v2`` is a
-field allowlist: only concept labels, the string value of a depiction-style assertion and
-known facet values can reach the text. Identifiers, hashes, URLs, licences, lifecycle,
-review and provenance fields have no path into it, so a new payload field is excluded
-until a rule here names it. The one string serves both dense and lexical search.
+``canonical_json_v1`` is the legacy whole-payload JSON string. ``semantic_text_v2`` is an
+allowlist of values, closed on three axes:
+
+- fields: concept labels, the string value of an admitted predicate and known facet values;
+- predicates: only the names in ``SEMANTIC_PREDICATE_FRAMES`` (the knowledge contract leaves
+  ``ReferenceAssertion.predicate`` an open string, so a predicate is admitted here by name or
+  its value is omitted);
+- facets: only the names in ``SEMANTIC_FACET_NAMES``, the vocabulary the applicability gates
+  read.
+
+Identifiers, hashes, URLs, licences, lifecycle, review and provenance values have no path
+into the text under any field, predicate or facet name; a new payload field, predicate or
+facet is excluded until a rule here names it, and naming one is a new projection version.
+The text is also a pure function of the record content: every ordering below is total, so
+the same store yields the same bytes in every process and hash seed. The one string serves
+both dense and lexical search.
 
 This module is pure (standard library only) so configuration, retrieval and the index
 builder can share the projection ids without import cycles.
@@ -13,22 +24,48 @@ builder can share the projection ids without import cycles.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Literal, get_args
 
 TextProjection = Literal["canonical_json_v1", "semantic_text_v2"]
 TEXT_PROJECTIONS: tuple[str, ...] = get_args(TextProjection)
 
-# Protocol-bound: guards the embedding window (about 3 characters per token against an
-# 8192-token window with room for the query prefix). A longer projection is a defect.
+# Protocol-bound sanity cap on one projection; a longer text is a defect, never truncated.
+# It is independent of the embedding model: the configured ``max_input_characters`` of the
+# embedding service is what bounds the text the model actually receives.
 MAX_PROJECTION_CHARACTERS = 8_192
 
-# Protocol-bound text frames; they are part of the projection id, so a wording change is a
-# new projection version.
+# Protocol-bound text frame; it is part of the projection id, so a wording change is a new
+# projection version.
 _ALIASES_FRAME = "Also known as: "
-_DEPICTS_FRAME = "Depicts: "
-_DEPICTS_PREDICATE = "depicts"
+
+# Admitted assertion predicates and their text frames (protocol-bound, part of the projection
+# id). ``depicts`` is the only predicate the real import package uses (N076 2.4: 39 of 39
+# assertions) and its value is the free-text description of what the image shows. Any other
+# predicate is omitted from the text; its value stays in the evidence document.
+SEMANTIC_PREDICATE_FRAMES: Mapping[str, str] = MappingProxyType({"depicts": "Depicts: "})
+
+# Admitted facet names: the applicability gate vocabulary (``_FACETS_BY_GATE`` in
+# ``knowledge_index``, pinned equal by a test). The store accepts any facet name, so the name
+# is part of the allowlist, not only the value.
+SEMANTIC_FACET_NAMES: frozenset[str] = frozenset(
+    {
+        "jurisdiction",
+        "locale",
+        "organization",
+        "branch_or_unit",
+        "role",
+        "role_or_duty",
+        "rank",
+        "version",
+        "valid_time",
+        "depiction_time",
+        "season",
+        "season_or_climate",
+    }
+)
 
 
 class TextProjectionError(ValueError):
@@ -62,31 +99,26 @@ def semantic_text_v2(
             label = _clean(item.preferred_label)
             if label and _remember(seen, label):
                 lines.append(label)
+            # Total order: values equal under folding (Mug, mug, MUG) tie-break on their
+            # code points, so the spelling kept never depends on set or hash order.
             aliases = sorted(
-                {
-                    _clean(value)
-                    for value in item.label_values
-                    if _clean(value) and _fold(_clean(value)) not in seen
-                },
-                key=_fold,
+                {_clean(value) for value in item.label_values if _clean(value)},
+                key=lambda value: (_fold(value), value),
             )
             added = [alias for alias in aliases if _remember(seen, alias)]
             if added:
                 lines.append(_ALIASES_FRAME + "; ".join(added))
+        frame = SEMANTIC_PREDICATE_FRAMES.get(item.predicate)
         value = item.object_or_value
-        if not isinstance(value, str) or not _clean(value):
+        if frame is None or not isinstance(value, str) or not _clean(value):
             continue
         text = _clean(value)
-        predicate = _clean(item.predicate).replace("_", " ")
-        if item.predicate == _DEPICTS_PREDICATE:
-            if _remember(seen, text):
-                lines.append(_DEPICTS_FRAME + text)
-        elif predicate and _remember(seen, text):
-            lines.append(f"{predicate}: {text}")
+        if _remember(seen, text):
+            lines.append(frame + text)
     for name, value in sorted(known_facets):
         cleaned = _clean(value)
-        if cleaned:
-            lines.append(f"{_clean(name)}: {cleaned}")
+        if name in SEMANTIC_FACET_NAMES and cleaned:
+            lines.append(f"{name}: {cleaned}")
     text_out = "\n".join(lines)
     if not text_out:
         raise TextProjectionError("semantic projection has no indexable text")

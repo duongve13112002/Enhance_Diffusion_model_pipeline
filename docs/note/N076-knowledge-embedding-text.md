@@ -79,11 +79,11 @@ One `searchable_text` per document, used for both dense and lexical (single fiel
 Per document, for each authoritative assertion in sorted `assertion_id` order, whose subject is a concept:
 
 1. `concept.preferred_label`.
-2. `Also known as: ` plus the other `concept.labels` **values** joined by `; `, de-duplicated by NFC plus casefold against the preferred label and each other, in sorted value order. Label **keys are never emitted**: in the real package they are opaque tokens (`query-2`, `query-3`), not language tags.
-3. `Depicts: {object_or_value}` only when `predicate == "depicts"`, `object_or_value` is a string and it is not already present after the same folding; for another predicate the line is `{predicate}: {value}` only if the value is a string, otherwise omitted (structured values are not rendered).
+2. `Also known as: ` plus the other `concept.labels` **values** joined by `; `, de-duplicated by NFC plus casefold against the preferred label and each other, in a total order (NFC plus casefold, then code points, so `Mug`/`mug`/`MUG` keep `MUG` in every process and hash seed). Label **keys are never emitted**: in the real package they are opaque tokens (`query-2`, `query-3`), not language tags.
+3. `Depicts: {object_or_value}` only when `predicate == "depicts"` (exact, case-sensitive), `object_or_value` is a string and it is not already present after the same folding. Every other predicate is omitted (a2, PM decision): the knowledge contract leaves `ReferenceAssertion.predicate` an open string with no vocabulary, the real package uses only `depicts` (39 of 39), and a free predicate name would let a locator, licence or hash value reach the text. Structured values are not rendered. Admitting another predicate means naming it in `SEMANTIC_PREDICATE_FRAMES` with a new projection version.
 4. When the subject is an asset, steps 1 and 2 are skipped and only step 3 applies.
 
-Then, once per document, from the applicability payload: one line `{facet_name}: {value}` for each facet whose state is `known`, in sorted name order (facet names are the protocol vocabulary of `_FACETS_BY_GATE`, for example jurisdiction or season; `unknown` and `not_applicable` states emit nothing).
+Then, once per document, from the applicability payload: one line `{facet_name}: {value}` for each facet whose state is `known` and whose name is in `SEMANTIC_FACET_NAMES`, in sorted name order. That set is exactly the vocabulary of `_FACETS_BY_GATE` (jurisdiction, locale, organization, branch_or_unit, role, role_or_duty, rank, version, valid_time, depiction_time, season, season_or_climate; a test pins the equality). The store accepts any facet name, so a known facet under another name (a URL, licence id or hash) is omitted (a2); `unknown` and `not_applicable` states emit nothing.
 
 Per record kind:
 
@@ -91,7 +91,7 @@ Per record kind:
 |---|---|---|
 | asset | Nothing from the asset payload itself (`asset_id`, `version_id`, `sha256`, `content_type`, `bundle_path`, role names stay out). It is the document identity. | Ids and hashes are not meaning; roles drive binding strength, a gate. |
 | concept | preferred label, other label values | Primary semantic content. |
-| assertion | `object_or_value` (string) and predicate as in 3.2 rule 3; never `assertion_id`, `selector`, `sha256`, reviewer fields, timestamps, `status`, `authority_tier`, `qualifiers` | Qualifiers can be structured; reasoned as gate inputs [assume]. |
+| assertion | `object_or_value` (string) of a `depicts` assertion only (3.2 rule 3); never `assertion_id`, `selector`, `sha256`, reviewer fields, timestamps, `status`, `authority_tier`, `qualifiers` | Qualifiers can be structured; reasoned as gate inputs [assume]. |
 | source_document | Excluded by default. `title` is optional, ablation variant P2 (3.3), because in this package it is the boilerplate "Reference image of {label}". `source_locator` (URL), ids, languages: never. | A URL or boilerplate adds shared tokens to every document. |
 | publisher, provenance_activity | Excluded | Authority and provenance are evidence, not subject matter. |
 | rights_policy | Excluded: licence id, holder, duties (contain URLs), permissions, expiry | Gated by rights logic; text would match "attribution" queries by accident. |
@@ -99,7 +99,7 @@ Per record kind:
 | applicability | Known facet values only (above) | Stated facets are gates but also describe the subject (season, organisation); unstated facets add nothing. |
 | edge, asset_region, conflict | Excluded (unchanged: not documents) | |
 
-Bounds: the projection is validated, not truncated. If a document exceeds `MAX_PROJECTION_CHARACTERS` the build fails with a precise `KnowledgeIndexError` (the existing `RetrievalRecord` limit is 1,048,576 characters, far above the model window, so it does not protect the 8,192-token window). Value: protocol-bound literal 8,192 characters (about 2,000 tokens at the measured 3.0 characters per token, far under the 8,192-token window with the query prefix room). A document the model would truncate is a defect, not a silent clip.
+Bounds: the projection is validated, not truncated. If a document exceeds `MAX_PROJECTION_CHARACTERS` the build fails with a precise `KnowledgeIndexError` (the existing `RetrievalRecord` limit is 1,048,576 characters, far above the model window, so it does not protect the model window). Value: protocol-bound literal 8,192 characters, a sanity cap on one projection that does not depend on the embedding model; the configured `max_input_characters` of the embedding service bounds what the model actually receives. A document the model would truncate is a defect, not a silent clip.
 
 Expected size for this package [meas on proposed text, characters]: 45-86 for concept text plus `Depicts:` line only if it adds a new word (here the object equals the label, so omitted), against about 3,400 today.
 
@@ -142,7 +142,7 @@ Lexical: same text. With a label-only text the lexical channel matches only mean
 | New setting | `knowledge.index.text_projection: canonical_json_v1 \| semantic_text_v2` in `KnowledgeIndexSettings` (`config.py:4217`), required (no hidden default), forwarded to `HybridRetrievalSettings.text_projection`. Reason it is configuration and not a constant: it materially changes retrieval quality and is needed to run the before and after comparison and roll back without a code change. |
 | Profiles | `configs/dev.yaml` and `configs/linux-h200.yaml` set `semantic_text_v2` after the e2e measurement accepts it; until then the profiles keep `canonical_json_v1` so the change can ship dark. Other example profiles that contain `knowledge.index` get the same key (all must be updated or load fails; required field). |
 | Tests | Override test (profile with `canonical_json_v1` builds the legacy text byte-for-byte); refusal tests (unknown value; missing key; descriptor/settings mismatch on activate; v1 manifest on restore); the existing configuration audit rows. |
-| Literal classes | `MAX_PROJECTION_CHARACTERS` 8,192: protocol-bound (guards the model window; document in the code). Projection field allowlist: protocol-bound. `Also known as:` and `Depicts:` labels: protocol-bound text frame, part of the projection id. No new model, endpoint, device or timeout values. |
+| Literal classes | `MAX_PROJECTION_CHARACTERS` 8,192: protocol-bound (projection sanity cap, independent of the embedding model; document in the code). Projection field, predicate and facet-name allowlists: protocol-bound. `Also known as:` and `Depicts:` labels: protocol-bound text frame, part of the projection id. No new model, endpoint, device or timeout values. |
 | Not changed here | `min_dense_cosine`, weights, `candidate_limit`, the query instruction. They are calibration outputs (N059) and must be re-derived from the measurement below. |
 
 ### 3.7 Test plan (CPU, tiny fixtures)

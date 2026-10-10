@@ -175,6 +175,8 @@ class PreparedKnowledgeIndex:
 
     embedding_request: IndexEmbeddingRequest
     documents: tuple[_ProjectedDocument, ...]
+    # The form ``documents`` were projected under; finalizing under another is refused.
+    text_projection: TextProjection
 
 
 _ROLE_STRENGTH: Mapping[ReferenceRole, BindingStrength] = MappingProxyType(
@@ -305,7 +307,11 @@ def prepare_knowledge_index_build(
         input_kind="document",
         texts=tuple(item.searchable_text for item in projected),
     )
-    return PreparedKnowledgeIndex(embedding_request=request, documents=projected)
+    return PreparedKnowledgeIndex(
+        embedding_request=request,
+        documents=projected,
+        text_projection=settings.text_projection,
+    )
 
 
 def finalize_knowledge_index_build(
@@ -318,6 +324,8 @@ def finalize_knowledge_index_build(
     """Validate ordered vectors and stage the complete immutable retrieval snapshot."""
 
     projected = prepared.documents
+    if prepared.text_projection != settings.text_projection:
+        raise KnowledgeIndexError("prepared knowledge index text projection does not match")
     if len(vectors) != len(projected):
         raise KnowledgeIndexError("embedding callback returned the wrong vector count")
 
@@ -611,7 +619,7 @@ def _semantic_text(
     assertions: tuple[AssertionPayload, ...],
     by_id: Mapping[str, KnowledgeRecord],
 ) -> str:
-    """Allowlist projection (N076): concept labels, depiction values, known facets."""
+    """Allowlist projection (N076): concept labels, depiction values, gate-vocabulary facets."""
 
     facts: list[AssertionTextFacts] = []
     for item in assertions:
@@ -626,6 +634,7 @@ def _semantic_text(
                 object_or_value=assertion.object_or_value,
             )
         )
+    # The store accepts any facet name; the projection keeps only the gate vocabulary.
     known = tuple(
         (name, facet.value)
         for name, facet in applicability.facets.items()

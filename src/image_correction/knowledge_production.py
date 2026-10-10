@@ -574,6 +574,14 @@ class _AutoBundleFile(BaseModel):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class _SnapshotRebuildRequiredError(RuntimeError):
+    """A persisted snapshot predates the manifest version or uses another text projection."""
+
+    def __init__(self, built: str) -> None:
+        super().__init__(built)
+        self.built = built
+
+
 class _ActiveSnapshotPointer(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -2216,6 +2224,15 @@ class ConcreteKnowledgeProductionService:
             return active
         except KnowledgeStoredJsonError:
             raise
+        except _SnapshotRebuildRequiredError as error:
+            raise KnowledgeRuntimeConfigurationError(
+                f"active knowledge snapshot was built as {error.built} but "
+                f"knowledge.index.text_projection is "
+                f"{self._runtime.retrieval.text_projection}; an index is never converted. "
+                "Rebuild: set a new knowledge.index.snapshot_path, start the service, then "
+                "POST /index/builds and activate the build (docs/knowledge-platform.md, "
+                "Changing the index text projection)"
+            ) from None
         except Exception as error:
             raise KnowledgeRuntimeConfigurationError(
                 "active knowledge snapshot could not be restored"
@@ -2252,15 +2269,26 @@ class ConcreteKnowledgeProductionService:
         manifest_size_bytes: int,
         manifest_sha256: str,
     ) -> ActivatedKnowledgeIndex:
-        persisted = self._read_owned_model(
-            manifest_path,
-            _PersistedSnapshot,
-            max_bytes=self._snapshot_manifest_max_bytes(),
-            expected_bytes=manifest_size_bytes,
-            expected_sha256=manifest_sha256,
-        )
+        try:
+            persisted = self._read_owned_model(
+                manifest_path,
+                _PersistedSnapshot,
+                max_bytes=self._snapshot_manifest_max_bytes(),
+                expected_bytes=manifest_size_bytes,
+                expected_sha256=manifest_sha256,
+            )
+        except ValidationError as error:
+            # A manifest from before the projection was bound fails exactly these fields.
+            if any(
+                detail["loc"] in {("contract_version",), ("descriptor", "text_projection")}
+                for detail in error.errors(include_input=False, include_url=False)
+            ):
+                raise _SnapshotRebuildRequiredError("a version-1 manifest") from None
+            raise
         if persisted is None:
             raise FileNotFoundError(manifest_path)
+        if persisted.descriptor.text_projection != self._runtime.retrieval.text_projection:
+            raise _SnapshotRebuildRequiredError(persisted.descriptor.text_projection)
         database_bytes = self._read_owned_bytes(
             database_path,
             max_bytes=self._snapshot_database_max_bytes(),
