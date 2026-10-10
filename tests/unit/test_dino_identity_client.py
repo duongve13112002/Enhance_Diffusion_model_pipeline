@@ -8,7 +8,10 @@ doubles. Nothing here loads weights, touches CUDA or opens a socket.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import math
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -16,8 +19,15 @@ from typing import Any
 import httpx
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
-from image_correction.config import GenerationAcceptanceSettings, GenerationDinoClientSettings
+from image_correction.config import (
+    GenerationAcceptanceSettings,
+    GenerationDinoClientSettings,
+    ResolvedRuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
 from image_correction.dino_artifacts import DinoError
 from image_correction.dino_backend import DinoFeatures
 from image_correction.dino_identity_client import (
@@ -26,6 +36,7 @@ from image_correction.dino_identity_client import (
     DinoIdentityClientError,
     DinoImage,
     dino_bearer_authorization,
+    dino_identity_client_from_settings,
 )
 from image_correction.dino_server import create_dino_app
 from image_correction.dino_service import DinoService
@@ -36,8 +47,9 @@ from image_correction.generation_acceptance import (
     accept_generation_candidates,
     measure_dino_metric,
 )
+from image_correction.paths import ProjectPaths
 from image_correction.result_gate import FinalResultStatus
-from image_correction.secrets import LoadedSecret
+from image_correction.secrets import LoadedSecret, SecretLoadError
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
 from tests.config_factories import generation_acceptance_payload, generation_dino_client_payload
 from tests.unit.generation_acceptance_doubles import (
@@ -50,7 +62,9 @@ from tests.unit.generation_acceptance_doubles import (
     tags_ledger,
 )
 from tests.unit.test_dino_service import profile
+from tests.unit.wp12_tls_material import new_authority, pem_certificate, write_owned
 
+ROOT = Path(__file__).resolve().parents[2]
 KEY = "TEST_ONLY_" * 8
 IDENTITY = "c" * 64
 DIMENSIONS = 384
@@ -643,3 +657,289 @@ async def test_concurrent_embeds_use_independent_http_clients() -> None:
     gate.set()
     results = await asyncio.gather(*tasks)
     assert active["max"] == 3 and all(item.vectors == ((1.0,),) for item in results)
+
+
+# --- a2 F-02: the whole call is bounded by one wall-clock deadline -----------------------
+
+
+class _Trickle(httpx.AsyncByteStream):
+    """A labelled slow peer: one byte per ``delay`` seconds, so each chunk is on time."""
+
+    def __init__(self, chunks: int, delay: float) -> None:
+        self._chunks, self._delay = chunks, delay
+
+    async def __aiter__(self):
+        for _ in range(self._chunks):
+            await asyncio.sleep(self._delay)
+            yield b" "
+
+
+def _trickling(status: int = 200) -> httpx.Response:
+    headers = {"x-dino-protocol": "dino-v1", "x-dino-identity": IDENTITY} if status == 200 else {}
+    return httpx.Response(status, headers=headers, stream=_Trickle(10, 0.2))
+
+
+def _timed_client(**overrides: object) -> DinoIdentityClient:
+    values: dict[str, object] = {
+        "total_deadline_seconds": 0.5,
+        "read_timeout_seconds": 0.4,
+        "connect_timeout_seconds": 0.4,
+        "max_attempts": 1,
+        "retry_backoff_seconds": 0.0,
+    }
+    values.update(overrides)
+    return DinoIdentityClient(
+        _client_settings("m", **values),
+        authorization=dino_bearer_authorization(KEY),
+        ca_bundle=None,
+        transport=_mock(lambda request: _trickling()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_f02_a_peer_that_trickles_its_body_cannot_outlive_the_total_deadline() -> None:
+    # Every chunk arrives within the read timeout, so only a whole-call bound can stop it;
+    # the reviewer reproduced 2.06 s against a 0.5 s deadline before the bound existed.
+    started = time.monotonic()
+    with pytest.raises(DinoIdentityClientError) as caught:
+        await _timed_client().embed([_png("red")])
+    elapsed = time.monotonic() - started
+    assert caught.value.code == "deadline_exceeded"
+    assert elapsed < 1.2
+
+
+@pytest.mark.asyncio
+async def test_f02_the_job_deadline_ends_the_call_before_the_clients_own_deadline() -> None:
+    client = _timed_client(total_deadline_seconds=30.0, read_timeout_seconds=30.0)
+    started = time.monotonic()
+    with pytest.raises(DinoIdentityClientError) as caught:
+        await client.embed([_png("red")], deadline_monotonic=time.monotonic() + 0.3)
+    assert caught.value.code == "deadline_exceeded"
+    assert time.monotonic() - started < 1.2
+
+
+@pytest.mark.asyncio
+async def test_f02_an_expired_job_deadline_sends_no_request() -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return _ok("m", [[1.0]])
+
+    client = _client("m", _mock(handler))
+    for deadline in (time.monotonic() - 1.0, time.monotonic()):
+        with pytest.raises(DinoIdentityClientError) as caught:
+            await client.embed([_png("red")], deadline_monotonic=deadline)
+        assert caught.value.code == "deadline_exceeded"
+    assert calls["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_f02_a_slow_error_body_is_bounded_by_the_deadline_too() -> None:
+    client = DinoIdentityClient(
+        _client_settings(
+            "m",
+            total_deadline_seconds=0.5,
+            read_timeout_seconds=0.4,
+            connect_timeout_seconds=0.4,
+            max_attempts=1,
+            retry_backoff_seconds=0.0,
+        ),
+        authorization=dino_bearer_authorization(KEY),
+        ca_bundle=None,
+        transport=_mock(lambda request: _trickling(503)),
+    )
+    started = time.monotonic()
+    with pytest.raises(DinoIdentityClientError) as caught:
+        await client.embed([_png("red")])
+    assert caught.value.code == "deadline_exceeded"
+    assert time.monotonic() - started < 1.2
+
+
+@pytest.mark.asyncio
+async def test_f02_a_job_deadline_that_is_not_a_number_is_refused() -> None:
+    client = _client("m", _mock(lambda request: _ok("m", [[1.0]])))
+    for bad in (math.nan, math.inf, "soon", True):
+        with pytest.raises(DinoIdentityClientError) as caught:
+            await client.embed([_png("red")], deadline_monotonic=bad)  # type: ignore[arg-type]
+        assert caught.value.code == "request_invalid"
+
+
+@pytest.mark.asyncio
+async def test_f02_a_fast_answer_inside_the_deadline_still_succeeds() -> None:
+    client = _client("m", _mock(lambda request: _ok("m", [[1.0, 0.0]])))
+    result = await client.embed([_png("red")], deadline_monotonic=time.monotonic() + 30.0)
+    assert result.vectors == ((1.0, 0.0),)
+
+
+class _RecordingClient:
+    """A labelled double of ``DinoIdentityClient`` that records the deadline it is given."""
+
+    def __init__(self) -> None:
+        self.deadlines: list[float | None] = []
+
+    async def embed(
+        self, images: Sequence[DinoImage], *, deadline_monotonic: float | None = None
+    ) -> object:
+        self.deadlines.append(deadline_monotonic)
+        raise DinoIdentityClientError("service_busy")
+
+
+@pytest.mark.asyncio
+async def test_f02_the_job_deadline_flows_from_the_driver_into_the_dino_step() -> None:
+    prompt, ledger = tags_ledger(PROMPT_TAGS)
+    refs = (reference_item("k1", "red", [ledger.requirements[0].id]),)
+    recorder = _RecordingClient()
+    deadline = time.monotonic() + 600.0
+    from tests.unit.generation_acceptance_doubles import ScriptedJudge
+
+    result = await accept_generation_candidates(
+        job_id=JOB_ID,
+        ledger=ledger,
+        original_prompt=prompt,
+        candidates=[generation_candidate(0, "red"), generation_candidate(1, "green")],
+        references=refs,
+        cap_reasons=(),
+        settings=GenerationAcceptanceSettings.model_validate(generation_acceptance_payload()),
+        verifier=real_verifier(ScriptedTransport()),
+        judge=ScriptedJudge(),
+        dino_client=recorder,  # type: ignore[arg-type]
+        planner_provider_id="qwen",
+        planner_model_id="qwen-planner",
+        max_identity_references_per_call=4,
+        max_identity_extra_calls=0,
+        deadline_monotonic=deadline,
+    )
+    assert recorder.deadlines == [deadline, deadline]
+    assert all(
+        item.dino == DinoMetric(status="unavailable", cause="service_busy")
+        for item in result.ranked
+    )
+    assert result.automatic_passes == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_f02_an_expired_job_deadline_makes_the_metric_unavailable_not_a_verdict_change() -> (
+    None
+):
+    client = _client("m", _mock(lambda request: _ok("m", [[1.0], [1.0]])))
+    metric = await measure_dino_metric(
+        client,
+        mode="report",
+        candidate=generation_candidate(0, "red"),
+        references=[reference_item("k1", "red", ["req_a"])],
+        deadline_monotonic=time.monotonic() - 1.0,
+    )
+    assert metric == DinoMetric(status="unavailable", cause="deadline_exceeded")
+
+
+# --- a2 F-04: dino.api_key_file and dino.tls_ca_bundle_file are consumed ------------------
+
+
+def _resolved_with(tmp_path: Path, **dino_overrides: object) -> ResolvedRuntimeSettings:
+    base = load_runtime_settings("configs/dev.yaml", ROOT)
+    pipeline = base.settings.generation_pipeline
+    assert pipeline is not None
+    acceptance = GenerationAcceptanceSettings.model_validate(
+        generation_acceptance_payload(dino=generation_dino_client_payload(**dino_overrides))
+    )
+    settings = base.settings.model_copy(
+        update={"generation_pipeline": pipeline.model_copy(update={"acceptance": acceptance})}
+    )
+    return dataclasses.replace(base, settings=settings, project_paths=ProjectPaths(tmp_path))
+
+
+def test_f04_no_dino_block_builds_no_client() -> None:
+    base = load_runtime_settings("configs/dev.yaml", ROOT)
+    assert dino_identity_client_from_settings(base) is None
+
+
+@pytest.mark.asyncio
+async def test_f04_the_factory_sends_the_configured_key_model_and_url(tmp_path: Path) -> None:
+    resolved = _resolved_with(
+        tmp_path,
+        api_key_file=".secrets/other-dino.key",
+        model="dino-other-model",
+        base_url="http://127.0.0.1:9123",
+        max_attempts=1,
+    )
+    asked: list[str] = []
+    seen: list[httpx.Request] = []
+
+    def read_service_key(path: str) -> str:
+        asked.append(path)
+        return "TEST_ONLY_factory_key"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _ok("dino-other-model", [[1.0, 0.0]])
+
+    client = dino_identity_client_from_settings(
+        resolved, read_service_key=read_service_key, transport=_mock(handler)
+    )
+    assert client is not None
+    assert asked == [".secrets/other-dino.key"]
+    result = await client.embed([_png("red")])
+    assert result.vectors == ((1.0, 0.0),)
+    assert str(seen[0].url) == "http://127.0.0.1:9123/v1/embeddings"
+    assert seen[0].headers["authorization"] == "Bearer TEST_ONLY_factory_key"
+    assert json.loads(seen[0].content)["model"] == "dino-other-model"
+    assert "TEST_ONLY_factory_key" not in repr(client)
+
+
+def test_f04_a_key_that_cannot_be_read_or_used_is_a_fixed_setup_error(tmp_path: Path) -> None:
+    resolved = _resolved_with(tmp_path)
+
+    def unreadable(path: str) -> str:
+        raise SecretLoadError()
+
+    with pytest.raises(DinoIdentityClientError) as missing:
+        dino_identity_client_from_settings(resolved, read_service_key=unreadable)
+    assert missing.value.code == "service_key_unavailable"
+    # The strict project loader, on a project that has no such key file.
+    with pytest.raises(DinoIdentityClientError) as absent:
+        dino_identity_client_from_settings(resolved)
+    assert absent.value.code == "service_key_unavailable"
+    with pytest.raises(DinoIdentityClientError) as invalid:
+        dino_identity_client_from_settings(resolved, read_service_key=lambda path: "has space key")
+    assert invalid.value.code == "service_key_invalid"
+    assert "has space key" not in str(invalid.value)
+
+
+def test_f04_the_ca_bundle_is_resolved_inside_the_project_or_refused(tmp_path: Path) -> None:
+    write_owned(tmp_path, ".cache/dino-ca.pem", pem_certificate(new_authority("dino test CA")))
+    write_owned(tmp_path, ".cache/garbage.pem", b"not a certificate")
+    remote = {"base_url": "https://dino.example.org:9443", "allow_remote_endpoint": True}
+    good = dino_identity_client_from_settings(
+        _resolved_with(tmp_path, tls_ca_bundle_file="./.cache/dino-ca.pem", **remote),
+        read_service_key=lambda path: "TEST_ONLY_factory_key",
+    )
+    assert good is not None
+    assert good._ca_bundle == (tmp_path / ".cache" / "dino-ca.pem").resolve()
+    for name in ("./.cache/garbage.pem", "./.cache/absent.pem"):
+        with pytest.raises(DinoIdentityClientError) as caught:
+            dino_identity_client_from_settings(
+                _resolved_with(tmp_path, tls_ca_bundle_file=name, **remote),
+                read_service_key=lambda path: "TEST_ONLY_factory_key",
+            )
+        assert caught.value.code == "tls_ca_bundle_unavailable"
+    with pytest.raises(ValidationError):
+        _resolved_with(tmp_path, tls_ca_bundle_file="../outside.pem", **remote)
+
+
+def test_f04_the_key_path_is_registered_with_the_resolved_credentials() -> None:
+    base = load_runtime_settings("configs/dev.yaml", ROOT)
+    assert "generation_dino_service" not in base.credential_paths
+    pipeline = base.settings.generation_pipeline
+    assert pipeline is not None
+    acceptance = GenerationAcceptanceSettings.model_validate(
+        generation_acceptance_payload(
+            dino=generation_dino_client_payload(api_key_file=".secrets/other-dino.key")
+        )
+    )
+    settings = base.settings.model_copy(
+        update={"generation_pipeline": pipeline.model_copy(update={"acceptance": acceptance})}
+    )
+    resolved = resolve_runtime_settings(settings, ROOT)
+    assert resolved.credential_paths["generation_dino_service"].name == "other-dino.key"
+    assert resolved.credential_paths["generation_dino_service"].parent.name == ".secrets"

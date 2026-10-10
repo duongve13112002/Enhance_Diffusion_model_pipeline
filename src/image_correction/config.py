@@ -5619,9 +5619,11 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     calibrated threshold artifact that no release defines yet (N078 section 11), so no
     uncalibrated number can ever gate a pass.
 
-    ``selection`` is the profile default (a request may override it);
-    ``selection_deadline_seconds`` bounds how long a manual selection waits, and the
-    orchestrator applies it.
+    ``selection`` is the profile's mode: ``automatic`` takes the top-ranked candidate and
+    refuses a manual choice; ``manual`` waits for a choice by ``candidate_index`` for at
+    most ``selection_deadline_seconds`` and then takes the top-ranked candidate with
+    ``selection_status: deadline_default`` (decision 237 (b)). Neither changes a verdict.
+    No request can override the mode (``generation_acceptance.resolve_selection``).
     """
 
     identity_metric: Literal["off", "report", "gate"]
@@ -7898,6 +7900,15 @@ def resolve_runtime_settings(
         credentials["embedding_service"] = _resolve_direct_secret(
             service_paths,
             settings.retrieval.service_api_key_file,
+        )
+    dino_client = (
+        None
+        if settings.generation_pipeline is None
+        else settings.generation_pipeline.acceptance.dino
+    )
+    if dino_client is not None:
+        credentials["generation_dino_service"] = _resolve_direct_secret(
+            service_paths, dino_client.api_key_file
         )
     if (
         settings.knowledge is not None

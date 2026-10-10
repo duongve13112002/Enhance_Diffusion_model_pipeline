@@ -32,7 +32,7 @@ from enum import IntEnum
 from typing import Literal
 
 from image_correction.admitted_threads import run_admitted_thread
-from image_correction.audit_plan import RequirementStatus
+from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.auto_reference_access import AutomaticReferenceImage, is_release_refusal
 from image_correction.auto_reference_audit import (
     JudgeCallable,
@@ -61,11 +61,16 @@ from image_correction.visual_verifier import (
     VerificationRequirementInput,
     VisualVerifier,
     VisualVerifierError,
+    generation_prompt_sha256,
+    generation_references_sha256,
+    generation_requirements_sha256,
 )
 
 # Protocol-bound: the identity judgement vocabulary of ``auto_reference_audit``.
 _IDENTITY_VERDICTS = frozenset({"match", "mismatch", "unknown"})
 _IDENTITY_CONSISTENCY = frozenset({"consistent", "contradicts", "unknown"})
+# Protocol-bound: every digest is a lowercase sha256 hex string.
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 # Protocol-bound: reason codes are lowercase tokens; an operational failure code that does
 # not fit is recorded as ``unknown`` instead of being echoed.
 _REASON_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -151,14 +156,26 @@ class GenerationCandidate:
             raise GenerationAcceptanceError("candidate_invalid")
 
 
+def _is_digest(value: object) -> bool:
+    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+
+
 @dataclass(frozen=True, slots=True)
 class IdentityItemVerdict:
+    """The judgement of one reference; ``reference_sha256`` names the reference judged."""
+
     keyword_id: str
     verdict: Literal["match", "mismatch", "unknown"]
     consistency: Literal["consistent", "contradicts", "unknown"]
+    reference_sha256: str
 
     def __post_init__(self) -> None:
-        if self.verdict not in _IDENTITY_VERDICTS or self.consistency not in _IDENTITY_CONSISTENCY:
+        if (
+            not isinstance(self.keyword_id, str)
+            or self.verdict not in _IDENTITY_VERDICTS
+            or self.consistency not in _IDENTITY_CONSISTENCY
+            or not _is_digest(self.reference_sha256)
+        ):
             raise GenerationAcceptanceError("identity_item_invalid")
 
     @property
@@ -170,12 +187,32 @@ class IdentityItemVerdict:
 
 @dataclass(frozen=True, slots=True)
 class IdentityEvidence:
-    """The identity judgement of one candidate: one entry per reference, in reference order."""
+    """The identity judgement of one candidate: one entry per reference, in reference order.
+
+    ``candidate_sha256`` and ``owner_run_id`` (the candidate's request id) bind the
+    evidence to the one candidate it judged; evidence of another candidate is refused.
+    """
 
     items: tuple[IdentityItemVerdict, ...]
     template_sha256: str | None
     response_sha256s: tuple[str, ...]
     calls: int
+    candidate_sha256: str
+    owner_run_id: str
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.items, tuple)
+            or any(not isinstance(item, IdentityItemVerdict) for item in self.items)
+            or not _is_digest(self.candidate_sha256)
+            or not isinstance(self.owner_run_id, str)
+            or not self.owner_run_id
+        ):
+            raise GenerationAcceptanceError("identity_evidence_invalid")
+
+    @property
+    def confirmed_count(self) -> int:
+        return sum(1 for item in self.items if item.confirmed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,14 +251,23 @@ class DinoMetric:
 class CandidateVerdict:
     """The one immutable verdict of one candidate of one job.
 
-    Construction re-checks that a pass is complete (every counter agrees); the only
-    producer of a verdict is :func:`judge_candidate`.
+    The only producer of a verdict is :func:`judge_candidate`, which binds the evidence
+    to the ledger it holds. Construction re-checks everything the verdict itself can
+    prove, so a hand-built or ``dataclasses.replace`` copy cannot carry another
+    candidate's report: the report's provenance must name this job, this candidate index,
+    these candidate bytes and the verdict's own ledger, requirement and prompt digests;
+    the counters must equal the report's check statuses; the identity evidence must be
+    this candidate's; and a pass must satisfy every condition of the allowlist.
     """
 
     job_id: str
     candidate_index: int
     seed: int | None
     candidate_sha256: str
+    ledger_sha256: str
+    requirements_sha256: str
+    original_prompt_sha256: str
+    references_sha256: str
     status: FinalResultStatus
     reason_codes: tuple[str, ...]
     mandatory_total: int
@@ -238,6 +284,27 @@ class CandidateVerdict:
     def __post_init__(self) -> None:
         if self.status not in _TIERS:
             raise GenerationAcceptanceError("verdict_status_invalid")
+        if (
+            not isinstance(self.job_id, str)
+            or not self.job_id
+            or type(self.candidate_index) is not int
+            or self.candidate_index < 0
+            or (self.seed is not None and type(self.seed) is not int)
+            or not isinstance(self.dino, DinoMetric)
+            or not isinstance(self.cap_reasons, tuple)
+            or not isinstance(self.reason_codes, tuple)
+            or not all(
+                _is_digest(item)
+                for item in (
+                    self.candidate_sha256,
+                    self.ledger_sha256,
+                    self.requirements_sha256,
+                    self.original_prompt_sha256,
+                    self.references_sha256,
+                )
+            )
+        ):
+            raise GenerationAcceptanceError("verdict_identity_invalid")
         counts = (
             self.mandatory_total,
             self.mandatory_satisfied,
@@ -259,14 +326,71 @@ class CandidateVerdict:
             self.reason_codes == (PASS_REASON,)
         ):
             raise GenerationAcceptanceError("verdict_reason_invalid")
-        if self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS and (
+        if self.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS:
+            self._require_complete_pass()
+        self._require_bound_evidence()
+
+    def _require_bound_evidence(self) -> None:
+        request_id = candidate_request_id(self.job_id, self.candidate_index)
+        report = self.verification
+        if report is None:
+            # No evidence was obtained: every obligation is unverifiable, none satisfied.
+            if self.mandatory_satisfied or self.violated_count:
+                raise GenerationAcceptanceError("verdict_binding_invalid")
+        else:
+            provenance = report.provenance
+            if (
+                provenance.candidate_sha256 != self.candidate_sha256
+                or provenance.request_id != request_id
+                or provenance.ledger_sha256 != self.ledger_sha256
+                or provenance.requirements_sha256 != self.requirements_sha256
+                or provenance.original_prompt_sha256 != self.original_prompt_sha256
+                or provenance.references_sha256 != self.references_sha256
+            ):
+                raise GenerationAcceptanceError("verdict_binding_invalid")
+            checks = report.payload.checks
+            if len({item.requirement_id for item in checks}) != len(checks) or (
+                report.payload.preservation_checks
+            ):
+                raise GenerationAcceptanceError("verdict_binding_invalid")
+            satisfied = sum(1 for item in checks if item.status is RequirementStatus.SATISFIED)
+            violated = sum(1 for item in checks if item.status is RequirementStatus.VIOLATED)
+            if (len(checks), satisfied, violated) != (
+                self.mandatory_total,
+                self.mandatory_satisfied,
+                self.violated_count,
+            ):
+                raise GenerationAcceptanceError("verdict_binding_invalid")
+        identity = self.identity
+        if identity is None:
+            if self.identity_matches:
+                raise GenerationAcceptanceError("verdict_binding_invalid")
+        elif (
+            identity.candidate_sha256 != self.candidate_sha256
+            or identity.owner_run_id != request_id
+            or len(identity.items) != self.identity_total
+            or identity.confirmed_count != self.identity_matches
+        ):
+            raise GenerationAcceptanceError("verdict_binding_invalid")
+
+    def _require_complete_pass(self) -> None:
+        report = self.verification
+        if (
             self.mandatory_total < 1
             or self.mandatory_satisfied != self.mandatory_total
             or self.unverifiable_count
             or self.violated_count
             or self.identity_matches != self.identity_total
             or self.cap_reasons
-            or self.verification is None
+            or report is None
+        ):
+            raise GenerationAcceptanceError("verdict_pass_incomplete")
+        payload = report.payload
+        if (
+            payload.new_issues
+            or payload.uncertainties
+            or payload.recommendation is not VerificationRecommendation.ACCEPT
+            or not report.provenance.is_trusted_verifier
         ):
             raise GenerationAcceptanceError("verdict_pass_incomplete")
 
@@ -281,15 +405,49 @@ class CandidateVerdict:
 
 @dataclass(frozen=True, slots=True)
 class GenerationAcceptanceResult:
-    """Every candidate's verdict, best first, with the ranking policy that ordered them."""
+    """Every candidate's verdict, best first, with the ranking policy that ordered them.
+
+    Construction re-derives the order: the verdicts must belong to one job and one
+    ledger, have unique candidate indexes and already be in the total order of
+    ``identity_metric``. A hand-built result in any other order is refused, and ``best``
+    is recomputed from the verdicts rather than read from their position.
+    """
 
     job_id: str
     identity_metric: Literal["off", "report"]
     ranked: tuple[CandidateVerdict, ...]
 
+    def __post_init__(self) -> None:
+        if self.identity_metric not in ("off", "report"):
+            raise GenerationAcceptanceError("identity_metric_mode_invalid")
+        items = self.ranked
+        if (
+            not isinstance(items, tuple)
+            or not 1 <= len(items) <= _MAX_CANDIDATES
+            or any(not isinstance(item, CandidateVerdict) for item in items)
+        ):
+            raise GenerationAcceptanceError("verdicts_invalid")
+        if not isinstance(self.job_id, str) or {item.job_id for item in items} != {self.job_id}:
+            raise GenerationAcceptanceError("verdicts_span_jobs")
+        if len({item.candidate_index for item in items}) != len(items):
+            raise GenerationAcceptanceError("candidate_indexes_not_unique")
+        ledgers = {
+            (
+                item.ledger_sha256,
+                item.requirements_sha256,
+                item.original_prompt_sha256,
+                item.references_sha256,
+            )
+            for item in items
+        }
+        if len(ledgers) != 1:
+            raise GenerationAcceptanceError("verdicts_span_ledgers")
+        if items != _ordered(items, self.identity_metric):
+            raise GenerationAcceptanceError("ranking_order_invalid")
+
     @property
     def best(self) -> CandidateVerdict:
-        return self.ranked[0]
+        return _ordered(self.ranked, self.identity_metric)[0]
 
     @property
     def automatic_passes(self) -> tuple[int, ...]:
@@ -300,9 +458,14 @@ class GenerationAcceptanceResult:
 
 @dataclass(frozen=True, slots=True)
 class GenerationSelection:
-    """The chosen candidate; ``verdict`` is the ranked entry itself, never a copy."""
+    """The chosen candidate and how it was chosen (``selection_status``).
 
-    mode: Literal["automatic", "manual"]
+    ``verdict`` is the ranked entry itself, never a copy. ``deadline_default`` is
+    decision 237 (b): a manual selection whose deadline expired takes the top-ranked
+    candidate, and its verdict is unchanged.
+    """
+
+    selection_status: Literal["automatic", "manual", "deadline_default"]
     verdict: CandidateVerdict
 
 
@@ -312,7 +475,12 @@ class GenerationSelection:
 def candidate_request_id(job_id: str, candidate_index: int) -> str:
     """The verification request id of one candidate; it binds a report to its job and index."""
 
-    if not isinstance(job_id, str) or type(candidate_index) is not int or candidate_index < 0:
+    if (
+        not isinstance(job_id, str)
+        or not job_id
+        or type(candidate_index) is not int
+        or candidate_index < 0
+    ):
         raise GenerationAcceptanceError("request_id_invalid")
     return f"{job_id}-c{candidate_index}"
 
@@ -321,12 +489,58 @@ def _requirement_label(text: str, depends_on: Sequence[str], texts: dict[str, st
     """The text a verifier judges: the requirement plus the entities it is about.
 
     A bare "two" or "no spoon" would be judged without its subject, so a dependent
-    requirement names the entities it depends on unless its own text already does.
+    requirement names the entities it depends on unless its own text already does. The
+    test is on whole words (an optional plural ending allowed), so "Scarlet" does not
+    name a "car".
     """
 
     folded = text.casefold()
-    subjects = [texts[item] for item in depends_on if texts[item].casefold() not in folded]
+    subjects = [
+        texts[item]
+        for item in depends_on
+        if re.search(rf"(?<!\w){re.escape(texts[item].casefold())}(?:e?s)?(?!\w)", folded) is None
+    ]
     return f"{text} (about: {'; '.join(subjects)})" if subjects else text
+
+
+def _ledger_rows(ledger: RequirementLedger) -> tuple[tuple[str, RequirementKind, str], ...]:
+    """The ``(id, kind, judged text)`` rows a verifier must judge for this ledger, in order."""
+
+    texts = {item.id: item.text for item in ledger.requirements}
+    return tuple(
+        (item.id, item.kind, _requirement_label(item.text, item.depends_on, texts))
+        for item in ledger.requirements
+    )
+
+
+def _reference_role(item: GenerationReferenceItem) -> str:
+    return f"Reference image for: {item.description}"[:2_048]
+
+
+def references_sha256(references: Sequence[GenerationReferenceItem]) -> str:
+    """Digest of the references a verifier must have been shown, in order.
+
+    Computed here from the references the caller holds with the verifier's own digest
+    function, so a report produced under other reference images, roles or requirement
+    assignments does not bind.
+    """
+
+    return generation_references_sha256(
+        (item.keyword_id, item.image.descriptor.sha256, _reference_role(item), item.requirement_ids)
+        for item in references
+    )
+
+
+def ledger_requirements_sha256(ledger: RequirementLedger) -> str:
+    """Digest of the rows the acceptance code expects a report to have judged.
+
+    Computed here from the trusted ledger with the verifier's own digest function, never
+    read from a report: a report that judged other rows or other wording has another digest.
+    """
+
+    return generation_requirements_sha256(
+        (rid, kind.value, text) for rid, kind, text in _ledger_rows(ledger)
+    )
 
 
 def build_generation_verification_request(
@@ -357,18 +571,17 @@ def build_generation_verification_request(
         or ledger.enhanced_prompt_sha256 is not None
     ):
         raise GenerationAcceptanceError("ledger_not_trusted_original")
-    if hashlib.sha256(original_prompt.encode("utf-8")).hexdigest() != ledger.original_prompt_sha256:
+    if generation_prompt_sha256(original_prompt) != ledger.original_prompt_sha256:
         raise GenerationAcceptanceError("original_prompt_ledger_mismatch")
-    texts = {item.id: item.text for item in ledger.requirements}
     requirements = tuple(
         VerificationRequirementInput(
-            requirement_id=item.id,
-            kind=item.kind,
-            text=_requirement_label(item.text, item.depends_on, texts),
+            requirement_id=requirement_id,
+            kind=kind,
+            text=text,
             mandatory=True,
             applicable=True,
         )
-        for item in ledger.requirements
+        for requirement_id, kind, text in _ledger_rows(ledger)
     )
     return GenerationVerificationRequest(
         request_id=candidate_request_id(job_id, candidate.index),
@@ -381,7 +594,7 @@ def build_generation_verification_request(
             VerificationReference(
                 reference_id=item.keyword_id,
                 image=item.image,
-                role_description=f"Reference image for: {item.description}"[:2_048],
+                role_description=_reference_role(item),
                 requirement_ids=item.requirement_ids,
             )
             for item in references
@@ -437,6 +650,12 @@ def judge_reference_identity(
 
     if not references:
         raise GenerationAcceptanceError("identity_without_references")
+    candidate_sha256 = hashlib.sha256(candidate.image.data).hexdigest()
+    if (
+        candidate_sha256 != candidate.image.descriptor.sha256
+        or candidate_sha256 != candidate.expected_sha256
+    ):
+        raise GenerationAcceptanceError("candidate_bytes_changed")
     ids = [item.keyword_id for item in references]
     if len(ids) != len(set(ids)):
         raise GenerationAcceptanceError("reference_keyword_ids_not_unique")
@@ -459,12 +678,14 @@ def judge_reference_identity(
         remaining_seconds=remaining_seconds,
     )
     entries: list[IdentityItemVerdict] = []
-    for keyword_id in ids:
+    for item in references:
+        keyword_id = item.keyword_id
         entries.append(
             IdentityItemVerdict(
                 keyword_id=keyword_id,
                 verdict=_identity_verdict(run.verdicts.get(keyword_id, "unknown")),
                 consistency=_identity_consistency(run.consistency.get(keyword_id, "unknown")),
+                reference_sha256=item.image.descriptor.sha256,
             )
         )
     return IdentityEvidence(
@@ -472,6 +693,8 @@ def judge_reference_identity(
         template_sha256=run.template_sha256,
         response_sha256s=run.response_sha256s,
         calls=run.calls,
+        candidate_sha256=candidate_sha256,
+        owner_run_id=owner_run_id,
     )
 
 
@@ -504,12 +727,15 @@ async def measure_dino_metric(
     mode: Literal["off", "report"],
     candidate: GenerationCandidate,
     references: Sequence[GenerationReferenceItem],
+    deadline_monotonic: float | None = None,
 ) -> DinoMetric:
     """Measure the mean candidate-to-reference cosine; every failure is a recorded cause.
 
     The metric never raises for a service, protocol or number problem and never feeds a
     verdict. A guarded automatic reference carrier is not read: its bytes leave only
-    through the release gate, so the metric is ``unavailable`` for it.
+    through the release gate, so the metric is ``unavailable`` for it. The call is
+    bounded by the client's own deadline and by ``deadline_monotonic`` (the job's
+    deadline), whichever is earlier.
     """
 
     if mode == "off":
@@ -528,10 +754,15 @@ async def measure_dino_metric(
             [
                 DinoImage(item.descriptor.media_type.value, item.data)
                 for item in (candidate.image, *plain)
-            ]
+            ],
+            deadline_monotonic=deadline_monotonic,
         )
     except DinoIdentityClientError as error:
         return DinoMetric(status="unavailable", cause=error.code)
+    except Exception:
+        # The metric is report-only: an unexpected client failure is that candidate's
+        # recorded cause, never a job-wide abort (cancellation is not an Exception).
+        return DinoMetric(status="unavailable", cause="client_failed")
     candidate_vector, *reference_vectors = embeddings.vectors
     cosines = [cosine_similarity(candidate_vector, vector) for vector in reference_vectors]
     if any(item is None for item in cosines):
@@ -561,6 +792,7 @@ def judge_candidate(
     verification_failure: str | None = None,
     references: Sequence[GenerationReferenceItem] = (),
     identity: IdentityEvidence | None = None,
+    identity_failure: str | None = None,
     cap_reasons: Collection[str] = (),
     dino: DinoMetric | None = None,
 ) -> CandidateVerdict:
@@ -580,13 +812,18 @@ def judge_candidate(
     5. the verified bytes are the candidate bytes: the sha256 of the decoded bytes equals
        the descriptor digest, the generator's digest and the report provenance;
     6. the report belongs to this job and this candidate index (one verdict per
-       candidate, never shared).
+       candidate, never shared);
+    7. the report judged exactly the rows this ledger yields and the original prompt:
+       its requirements and prompt digests equal digests computed here from the ledger,
+       never a digest the report merely declares; and
+    8. the identity evidence is this candidate's: it names these candidate bytes, this
+       request id and the digest of each reference judged.
 
     Anything else is ``not_completed`` (a known failure), ``needs_review`` (evidence that
     leaves an obligation uncertain) or ``completed_unverified`` (evidence that was never
     obtained, such as an unavailable verifier, or a clean candidate under a cap). A binding
-    violation (changed bytes, a foreign report) raises ``GenerationAcceptanceError`` instead
-    of producing any verdict.
+    violation (changed bytes, a foreign or rewritten report, foreign identity evidence) raises
+    ``GenerationAcceptanceError`` instead of producing any verdict.
     """
 
     if not isinstance(candidate, GenerationCandidate) or not isinstance(ledger, RequirementLedger):
@@ -606,11 +843,16 @@ def judge_candidate(
         raise GenerationAcceptanceError("candidate_bytes_changed")
     requirement_ids = tuple(item.id for item in ledger.requirements)
     total = len(requirement_ids)
+    request_id = candidate_request_id(job_id, candidate.index)
+    requirements_sha256 = ledger_requirements_sha256(ledger)
     refs = tuple(references)
     if len({item.keyword_id for item in refs}) != len(refs):
         raise GenerationAcceptanceError("reference_keyword_ids_not_unique")
+    references_digest = references_sha256(refs)
     if identity is not None and not refs:
         raise GenerationAcceptanceError("identity_without_references")
+    if identity is not None and identity_failure is not None:
+        raise GenerationAcceptanceError("identity_failure_conflict")
 
     hard: list[str] = []  # a known failure
     soft: list[str] = []  # evidence that leaves an obligation uncertain
@@ -632,10 +874,18 @@ def judge_candidate(
         provenance = report_used.provenance
         if (
             provenance.candidate_sha256 != digest
-            or provenance.request_id != candidate_request_id(job_id, candidate.index)
+            or provenance.request_id != request_id
             or provenance.ledger_sha256 != ledger.sha256
         ):
             raise GenerationAcceptanceError("verification_binding_mismatch")
+        # The report must have judged the rows and prompt this ledger yields, as computed
+        # here; a declared ledger digest alone binds nothing.
+        if (
+            provenance.requirements_sha256 != requirements_sha256
+            or provenance.original_prompt_sha256 != ledger.original_prompt_sha256
+            or provenance.references_sha256 != references_digest
+        ):
+            raise GenerationAcceptanceError("verification_requirement_binding_mismatch")
         checks = report_used.payload.checks
         check_ids = [item.requirement_id for item in checks]
         if len(check_ids) != len(set(check_ids)) or set(check_ids) != set(requirement_ids):
@@ -668,12 +918,16 @@ def judge_candidate(
     if refs:
         if identity is None:
             absent.append("reference_identity_not_judged")
+            if identity_failure is not None:
+                absent.append(f"identity_failed_{_code(identity_failure)}")
         else:
-            if tuple(item.keyword_id for item in identity.items) != tuple(
-                item.keyword_id for item in refs
+            if identity.candidate_sha256 != digest or identity.owner_run_id != request_id:
+                raise GenerationAcceptanceError("identity_binding_mismatch")
+            if tuple((item.keyword_id, item.reference_sha256) for item in identity.items) != tuple(
+                (item.keyword_id, item.image.descriptor.sha256) for item in refs
             ):
                 raise GenerationAcceptanceError("identity_reference_mismatch")
-            matches = sum(1 for item in identity.items if item.confirmed)
+            matches = identity.confirmed_count
             if any(item.verdict == "mismatch" for item in identity.items):
                 hard.append("reference_identity_mismatch")
             if any(not item.confirmed and item.verdict != "mismatch" for item in identity.items):
@@ -708,6 +962,10 @@ def judge_candidate(
         candidate_index=candidate.index,
         seed=candidate.seed,
         candidate_sha256=digest,
+        ledger_sha256=ledger.sha256,
+        requirements_sha256=requirements_sha256,
+        original_prompt_sha256=ledger.original_prompt_sha256,
+        references_sha256=references_digest,
         status=status,
         reason_codes=tuple(dict.fromkeys(reasons)),
         mandatory_total=total,
@@ -753,12 +1011,22 @@ def _ranking_key(
     )
 
 
+def _ordered(
+    verdicts: Sequence[CandidateVerdict], identity_metric: Literal["off", "report"]
+) -> tuple[CandidateVerdict, ...]:
+    use_dino = identity_metric == "report"
+    return tuple(sorted(verdicts, key=lambda item: _ranking_key(item, use_dino=use_dino)))
+
+
 def rank_candidates(
     verdicts: Sequence[CandidateVerdict],
     *,
     identity_metric: Literal["off", "report"],
 ) -> GenerationAcceptanceResult:
-    """Order the verdicts of one job best first; the verdicts themselves are not changed."""
+    """Order the verdicts of one job best first; the verdicts themselves are not changed.
+
+    The result constructor re-checks one job, one ledger, unique indexes and the order.
+    """
 
     if identity_metric not in ("off", "report"):
         raise GenerationAcceptanceError("identity_metric_mode_invalid")
@@ -767,37 +1035,80 @@ def rank_candidates(
         not isinstance(item, CandidateVerdict) for item in items
     ):
         raise GenerationAcceptanceError("verdicts_invalid")
-    if len({item.job_id for item in items}) != 1:
-        raise GenerationAcceptanceError("verdicts_span_jobs")
-    if len({item.candidate_index for item in items}) != len(items):
-        raise GenerationAcceptanceError("candidate_indexes_not_unique")
-    use_dino = identity_metric == "report"
-    ordered = tuple(sorted(items, key=lambda item: _ranking_key(item, use_dino=use_dino)))
     return GenerationAcceptanceResult(
-        job_id=ordered[0].job_id, identity_metric=identity_metric, ranked=ordered
+        job_id=items[0].job_id,
+        identity_metric=identity_metric,
+        ranked=_ordered(items, identity_metric),
     )
 
 
 def select_candidate(
-    result: GenerationAcceptanceResult, manual_choice: object = None
+    result: GenerationAcceptanceResult,
+    manual_choice: object = None,
+    *,
+    deadline_expired: bool = False,
 ) -> GenerationSelection:
     """Pick the best candidate, or the manually chosen one by its ``candidate_index``.
 
     The choice is validated: a bool, a non-int or an index that names no candidate of
     this result is refused. The returned verdict is the ranked entry itself, so choosing a
     candidate by hand can never upgrade, downgrade or otherwise change a verdict.
+    ``deadline_expired`` marks a manual selection whose deadline passed with no choice:
+    the top-ranked candidate is taken with ``selection_status: deadline_default``
+    (decision 237 (b)); a choice that arrives after expiry is refused.
     """
 
     if not isinstance(result, GenerationAcceptanceResult):
         raise TypeError("result must be a GenerationAcceptanceResult")
+    if type(deadline_expired) is not bool:
+        raise GenerationAcceptanceError("selection_deadline_flag_invalid")
+    if deadline_expired:
+        if manual_choice is not None:
+            raise GenerationAcceptanceError("selection_deadline_expired")
+        return GenerationSelection(selection_status="deadline_default", verdict=result.best)
     if manual_choice is None:
-        return GenerationSelection(mode="automatic", verdict=result.best)
+        return GenerationSelection(selection_status="automatic", verdict=result.best)
     if type(manual_choice) is not int:
         raise GenerationAcceptanceError("selection_index_invalid")
     for item in result.ranked:
         if item.candidate_index == manual_choice:
-            return GenerationSelection(mode="manual", verdict=item)
+            return GenerationSelection(selection_status="manual", verdict=item)
     raise GenerationAcceptanceError("selection_index_out_of_range")
+
+
+def resolve_selection(
+    result: GenerationAcceptanceResult,
+    settings: GenerationAcceptanceSettings,
+    *,
+    manual_choice: object = None,
+    waited_seconds: float | None = None,
+) -> GenerationSelection | None:
+    """Apply ``acceptance.selection`` and ``acceptance.selection_deadline_seconds``.
+
+    ``automatic`` takes the top-ranked candidate and refuses a manual choice (the profile
+    did not enable manual selection). ``manual`` waits for a choice: it returns ``None``
+    while ``waited_seconds`` is below the deadline and no choice exists, the chosen
+    candidate for a choice made in time, and the top-ranked candidate as
+    ``deadline_default`` once the wait reaches the deadline. Verdicts are never changed.
+    """
+
+    if not isinstance(settings, GenerationAcceptanceSettings):
+        raise TypeError("settings must be GenerationAcceptanceSettings")
+    if settings.selection == "automatic":
+        if manual_choice is not None:
+            raise GenerationAcceptanceError("manual_selection_not_enabled")
+        return select_candidate(result)
+    if (
+        waited_seconds is None
+        or type(waited_seconds) not in (int, float)
+        or not math.isfinite(waited_seconds)
+        or waited_seconds < 0
+    ):
+        raise GenerationAcceptanceError("selection_wait_invalid")
+    expired = waited_seconds >= settings.selection_deadline_seconds
+    if manual_choice is None and not expired:
+        return None
+    return select_candidate(result, manual_choice, deadline_expired=expired)
 
 
 def verdict_measurement_flags(verdict: CandidateVerdict) -> tuple[bool, bool]:
@@ -881,15 +1192,23 @@ async def accept_generation_candidates(
                     request, deadline_monotonic=deadline_monotonic
                 )
             except VisualVerifierError as error:
+                # The verifier maps every transport error to its own code and keeps the
+                # original as the cause; a refused release is lost authority and propagates.
+                cause = error.__cause__
+                if cause is not None and is_release_refusal(cause):
+                    raise cause from None
                 failure = error.code
-            except Exception:
+            except Exception as error:
+                if is_release_refusal(error):
+                    raise
                 failure = "verifier_failed"
         else:
             failure = "ledger_untrusted"
         identity: IdentityEvidence | None = None
+        identity_failure: str | None = None
         if report is not None and refs:
             if judge is None:
-                failure = failure or "identity_judge_missing"
+                identity_failure = "judge_missing"
             else:
                 try:
                     identity = await run_admitted_thread(
@@ -907,9 +1226,13 @@ async def accept_generation_candidates(
                 except Exception as error:
                     if is_release_refusal(error):
                         raise
-                    failure = failure or "identity_judgement_failed"
+                    identity_failure = "judgement_failed"
         dino = await measure_dino_metric(
-            dino_client, mode=mode, candidate=candidate, references=refs
+            dino_client,
+            mode=mode,
+            candidate=candidate,
+            references=refs,
+            deadline_monotonic=deadline_monotonic,
         )
         verdicts.append(
             judge_candidate(
@@ -920,6 +1243,7 @@ async def accept_generation_candidates(
                 verification_failure=failure,
                 references=refs,
                 identity=identity,
+                identity_failure=identity_failure,
                 cap_reasons=cap_reasons,
                 dino=dino,
             )
@@ -951,8 +1275,11 @@ __all__ = [
     "cosine_similarity",
     "judge_candidate",
     "judge_reference_identity",
+    "ledger_requirements_sha256",
     "measure_dino_metric",
     "rank_candidates",
+    "references_sha256",
+    "resolve_selection",
     "select_candidate",
     "verdict_measurement_flags",
 ]

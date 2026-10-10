@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
@@ -324,8 +324,50 @@ class GenerationVerificationRequest(VerificationModel):
         )
 
 
+def generation_requirements_sha256(rows: Iterable[tuple[str, str, str]]) -> str:
+    """Digest of the ordered ``(requirement id, kind, judged text)`` rows of a generation check.
+
+    The producer (the verifier, from the request it dispatched) and the consumer (the
+    acceptance code, from the ledger it holds) compute this with the same function, so a
+    report is bound to the exact rows it judged and never to a digest it only declares.
+    """
+
+    encoded = json.dumps(
+        [list(row) for row in rows],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def generation_references_sha256(rows: Iterable[tuple[str, str, str, tuple[str, ...]]]) -> str:
+    """Digest of the ordered ``(reference id, image sha256, role text, requirement ids)`` rows."""
+
+    encoded = json.dumps(
+        [[reference_id, sha256, role, list(ids)] for reference_id, sha256, role, ids in rows],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def generation_prompt_sha256(original_prompt: str) -> str:
+    """Digest of the original prompt text a generation verifier was shown."""
+
+    return hashlib.sha256(original_prompt.encode("utf-8")).hexdigest()
+
+
 class GenerationVerificationProvenance(VerificationModel):
-    """Trusted application metadata of one generation verification (no source digest)."""
+    """Trusted application metadata of one generation verification (no source digest).
+
+    ``requirements_sha256``, ``original_prompt_sha256`` and ``references_sha256`` are
+    computed from the request the verifier actually dispatched; the consumer recomputes
+    each from the ledger and references it holds.
+    """
 
     independence_scope: VerificationIndependenceScope
     relation: Literal["same_model", "same_provider_different_model", "different_provider"]
@@ -338,6 +380,9 @@ class GenerationVerificationProvenance(VerificationModel):
     prompt_revision: Literal["GEN_OBSERVATION_VERIFY_V01"]
     prompt_sha256: Sha256Digest
     ledger_sha256: Sha256Digest
+    requirements_sha256: Sha256Digest
+    original_prompt_sha256: Sha256Digest
+    references_sha256: Sha256Digest
     candidate_sha256: Sha256Digest
 
     @model_validator(mode="before")
@@ -661,6 +706,20 @@ class VisualVerifier:
                 prompt_revision=GEN_OBSERVATION_VERIFY_REVISION,
                 prompt_sha256=call.prompt_sha256,
                 ledger_sha256=request.ledger_sha256,
+                requirements_sha256=generation_requirements_sha256(
+                    (item.requirement_id, item.kind.value, item.text)
+                    for item in request.requirements
+                ),
+                original_prompt_sha256=generation_prompt_sha256(request.original_prompt),
+                references_sha256=generation_references_sha256(
+                    (
+                        item.reference_id,
+                        item.image.descriptor.sha256,
+                        item.role_description,
+                        item.requirement_ids,
+                    )
+                    for item in request.references
+                ),
                 candidate_sha256=request.candidate.descriptor.sha256,
             ),
         )

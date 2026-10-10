@@ -9,9 +9,12 @@ rules (a loopback IP literal may use plain HTTP, every other host needs HTTPS an
 explicit remote approval) are enforced by ``GenerationDinoClientSettings``.
 
 Every received byte is bounded while streaming. Retries are bounded by ``max_attempts``
-and ``total_deadline_seconds`` and happen only for transport errors and 429/502/503/504.
-Any failure is a fixed, non-sensitive error code; the caller treats the metric as
-unavailable and never changes a verdict because of it.
+and happen only for transport errors and 429/502/503/504. The whole call (connect, send,
+every retry and the body read) is bounded by one wall-clock deadline: the earlier of
+``total_deadline_seconds`` and the caller's job deadline, enforced around each attempt
+because the httpx ``read`` timeout limits one chunk, not the body. Any failure is a fixed,
+non-sensitive error code; the caller treats the metric as unavailable and never changes a
+verdict because of it.
 """
 
 from __future__ import annotations
@@ -29,9 +32,16 @@ from typing import Any
 
 import httpx
 
-from image_correction.config import GenerationDinoClientSettings
+from image_correction.config import (
+    ConfigurationError,
+    GenerationDinoClientSettings,
+    ResolvedRuntimeSettings,
+    outbound_ca_forbidden_secret_root,
+    project_service_secret_loader,
+)
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
-from image_correction.outbound_tls import OutboundTlsError, client_verify
+from image_correction.outbound_tls import OutboundTlsError, client_verify, resolve_ca_bundle
+from image_correction.secrets import SecretLoadError
 
 # Protocol-bound: the versioned DINO route and protocol marker served by dino_server.py.
 DINO_EMBEDDINGS_ROUTE = "/v1/embeddings"
@@ -119,14 +129,27 @@ class DinoIdentityClient:
     def __repr__(self) -> str:
         return "DinoIdentityClient(base_url=<configured>, authorization=<redacted>)"
 
-    async def embed(self, images: Sequence[DinoImage]) -> DinoEmbeddings:
-        """Embed ``images`` in one request and return one pooled vector per image."""
+    async def embed(
+        self, images: Sequence[DinoImage], *, deadline_monotonic: float | None = None
+    ) -> DinoEmbeddings:
+        """Embed ``images`` in one request and return one pooled vector per image.
+
+        ``deadline_monotonic`` is the caller's absolute deadline on this client's monotonic
+        clock (``time.monotonic`` by default); the call ends at the earlier of it and
+        ``total_deadline_seconds``, with ``deadline_exceeded``.
+        """
 
         if not images or any(type(item) is not DinoImage for item in images):
+            raise DinoIdentityClientError("request_invalid")
+        if deadline_monotonic is not None and (
+            type(deadline_monotonic) not in (int, float) or not math.isfinite(deadline_monotonic)
+        ):
             raise DinoIdentityClientError("request_invalid")
         settings = self._settings
         body = _request_body(settings.model, images)
         deadline = self._monotonic() + settings.total_deadline_seconds
+        if deadline_monotonic is not None:
+            deadline = min(deadline, float(deadline_monotonic))
         client_kwargs: dict[str, Any] = {
             "base_url": settings.base_url,
             "follow_redirects": False,
@@ -177,24 +200,74 @@ class DinoIdentityClient:
                 connect=min(settings.connect_timeout_seconds, remaining),
             )
             try:
-                async with client.stream(
-                    "POST",
-                    DINO_EMBEDDINGS_ROUTE,
-                    content=body,
-                    headers=headers,
-                    timeout=timeout,
-                ) as response:
-                    if response.status_code == 200:
-                        return await _read_success(response, settings.max_response_bytes)
-                    code = await _read_error_code(response)
-                    if response.status_code not in _RETRYABLE_STATUSES:
-                        raise DinoIdentityClientError(code)
-                    last_code = code
+                # The httpx timeouts are per phase and per chunk; this bounds the attempt as
+                # a whole, so a peer that trickles its body cannot outlive the deadline.
+                async with asyncio.timeout(remaining) as scope:
+                    async with client.stream(
+                        "POST",
+                        DINO_EMBEDDINGS_ROUTE,
+                        content=body,
+                        headers=headers,
+                        timeout=timeout,
+                    ) as response:
+                        if response.status_code == 200:
+                            return await _read_success(response, settings.max_response_bytes)
+                        code = await _read_error_code(response)
+                        if response.status_code not in _RETRYABLE_STATUSES:
+                            raise DinoIdentityClientError(code)
+                        last_code = code
             except DinoIdentityClientError:
                 raise
+            except TimeoutError:
+                if scope.expired():
+                    raise DinoIdentityClientError("deadline_exceeded") from None
+                last_code = "dino_unavailable"
             except (httpx.TimeoutException, httpx.TransportError):
                 last_code = "dino_unavailable"
         raise DinoIdentityClientError(last_code)
+
+
+def dino_identity_client_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    read_service_key: Callable[[str], str] | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> DinoIdentityClient | None:
+    """Build the identity-metric client from ``generation_pipeline.acceptance.dino``.
+
+    ``None`` when the profile declares no client (the metric is then ``not_configured``).
+    The service key is read from ``dino.api_key_file`` through the project's strict
+    secret loader and handed straight to the client (never logged or echoed); the CA
+    bundle from ``dino.tls_ca_bundle_file`` is resolved, contained in the project root and
+    preflighted. A key or bundle that cannot be used is a fixed setup error, never a
+    silent fallback to the default trust store or to an unauthenticated call.
+    ``read_service_key`` and ``transport`` are injection points for tests.
+    """
+
+    pipeline = resolved.settings.generation_pipeline
+    dino = None if pipeline is None else pipeline.acceptance.dino
+    if dino is None:
+        return None
+    try:
+        if read_service_key is None:
+            loader = project_service_secret_loader(resolved)
+            key = loader.load(dino.api_key_file).value
+        else:
+            key = read_service_key(dino.api_key_file)
+    except (SecretLoadError, ConfigurationError):
+        raise DinoIdentityClientError("service_key_unavailable") from None
+    authorization = dino_bearer_authorization(key)
+    try:
+        ca_bundle = resolve_ca_bundle(
+            resolved.project_paths,
+            dino.tls_ca_bundle_file,
+            forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
+        )
+    except (OutboundTlsError, ConfigurationError):
+        raise DinoIdentityClientError("tls_ca_bundle_unavailable") from None
+    return DinoIdentityClient(
+        dino, authorization=authorization, ca_bundle=ca_bundle, transport=transport
+    )
 
 
 def _request_body(model: str, images: Sequence[DinoImage]) -> bytes:
@@ -289,4 +362,5 @@ __all__ = [
     "DinoIdentityClientError",
     "DinoImage",
     "dino_bearer_authorization",
+    "dino_identity_client_from_settings",
 ]

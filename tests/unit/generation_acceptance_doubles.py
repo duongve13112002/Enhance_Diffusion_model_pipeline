@@ -49,9 +49,13 @@ from image_correction.verification_contracts import (
 from image_correction.visual_verifier import (
     GenerationVerificationProvenance,
     GenerationVerificationReport,
+    GenerationVerificationRequest,
     VisualVerifier,
     VisualVerifierCall,
     VisualVerifierSettings,
+    generation_prompt_sha256,
+    generation_references_sha256,
+    generation_requirements_sha256,
 )
 
 JOB_ID = "gen-job-1"
@@ -236,6 +240,32 @@ def make_report(
         planner_provider_id="qwen",
         planner_model_id=planner_model,
     )
+    return report_for_request(
+        request,
+        statuses=statuses,
+        damage=damage,
+        independence_scope=independence_scope,
+        planner_model=planner_model,
+        verifier_model=verifier_model,
+    )
+
+
+def report_for_request(
+    request: GenerationVerificationRequest,
+    *,
+    statuses: Mapping[str, str] | None = None,
+    damage: str = "no other damage",
+    independence_scope: str = "trust_all",
+    planner_model: str = "qwen-planner",
+    verifier_model: str = "qwen-model",
+) -> GenerationVerificationReport:
+    """The report an honest verifier returns for exactly ``request`` (whatever it contains).
+
+    The provenance digests are computed from the request's own rows and prompt, the way
+    ``verify_generation_live`` does; a test builds a request with other rows or another
+    prompt to produce a report that judged something else.
+    """
+
     reply: dict[str, Any] = {}
     for index, item in enumerate(request.requirements):
         key = f"r{index}"
@@ -260,7 +290,7 @@ def make_report(
         provenance=GenerationVerificationProvenance(
             independence_scope=independence_scope,  # type: ignore[arg-type]
             relation=_relation(planner_model, verifier_model),
-            request_id=candidate_request_id(job_id, candidate.index),
+            request_id=request.request_id,
             verifier_provider_id="qwen",
             verifier_model_id=verifier_model,
             planner_provider_id="qwen",
@@ -268,8 +298,21 @@ def make_report(
             evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
             prompt_revision=GEN_OBSERVATION_VERIFY_REVISION,
             prompt_sha256="a" * 64,
-            ledger_sha256=ledger.sha256,
-            candidate_sha256=candidate.image.descriptor.sha256,
+            ledger_sha256=request.ledger_sha256,
+            requirements_sha256=generation_requirements_sha256(
+                (item.requirement_id, item.kind.value, item.text) for item in request.requirements
+            ),
+            original_prompt_sha256=generation_prompt_sha256(request.original_prompt),
+            references_sha256=generation_references_sha256(
+                (
+                    item.reference_id,
+                    item.image.descriptor.sha256,
+                    item.role_description,
+                    item.requirement_ids,
+                )
+                for item in request.references
+            ),
+            candidate_sha256=request.candidate.descriptor.sha256,
         ),
     )
 
@@ -279,10 +322,13 @@ def _relation(planner_model: str, verifier_model: str) -> Any:
 
 
 def identity_evidence(
+    candidate: GenerationCandidate,
     references: Sequence[GenerationReferenceItem],
     verdicts: Mapping[str, tuple[str, str]] | None = None,
+    *,
+    job_id: str = JOB_ID,
 ) -> IdentityEvidence:
-    """Identity entries in reference order; default ``match``/``consistent``."""
+    """Identity entries of ``candidate`` in reference order; default ``match``/``consistent``."""
 
     values = verdicts or {}
     return IdentityEvidence(
@@ -291,12 +337,15 @@ def identity_evidence(
                 keyword_id=item.keyword_id,
                 verdict=values.get(item.keyword_id, ("match", "consistent"))[0],  # type: ignore[arg-type]
                 consistency=values.get(item.keyword_id, ("match", "consistent"))[1],  # type: ignore[arg-type]
+                reference_sha256=item.image.descriptor.sha256,
             )
             for item in references
         ),
         template_sha256="b" * 64,
         response_sha256s=(),
         calls=1,
+        candidate_sha256=hashlib.sha256(candidate.image.data).hexdigest(),
+        owner_run_id=candidate_request_id(job_id, candidate.index),
     )
 
 
