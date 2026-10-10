@@ -4,13 +4,19 @@ Fail-closed invariants (allowlists, not denylists):
 
 1. Nothing leaves the host unless ``policy.allow_cloud`` is true and the registry entry is
    enabled: construction refuses with ``cloud_not_allowed`` / ``generator_disabled``.
-2. Every provider call first reserves a slot in the generator's own durable ledger; an
-   exhausted ``max_calls_total`` or ``max_calls_per_job`` fails the whole request with
-   ``cloud_budget_exhausted`` before the call and never falls back to another generator.
+2. All ``n`` provider-call slots are reserved in one atomic ledger transaction before anything is
+   sent; an exhausted ``max_calls_total`` or ``max_calls_per_job`` fails the whole request with
+   ``cloud_budget_exhausted`` before any call and never falls back to another generator. After
+   the first failed call no further call starts (reserved slots stay counted). The budget is a
+   per-job cap plus a durable total (the ledger stores no timestamps, so there is no per-day
+   window).
 3. A retrieved reference is sent only when ``cloud_references`` is ``rights_checked`` and its
-   frozen rights grant cloud transfer (``may_send_to_cloud``), outlast the call and stay inside
-   the configured count and byte bounds. Every offered reference gets exactly one recorded
-   outcome (sent or withheld, with its hash) in the delivery lineage.
+   frozen rights grant cloud transfer (``may_send_to_cloud``) and use as a model input
+   (``USE_AS_EDITOR_INPUT``, the right local generation requires), outlast the call and stay
+   inside the configured count and byte bounds. The rights are judged again immediately
+   before every provider attempt (each queued call and each retry); a reference whose rights
+   ended in the meantime stops the request. Every offered reference gets exactly one recorded
+   outcome (sent or withheld, with its hash) in the delivery lineage, also on failure.
 4. The prompt must stay consistent with the images the model sees: a prompt that names an
    image index beyond the images actually sent, or any index while a reference was withheld,
    is refused (indexes would point at the wrong picture).
@@ -26,9 +32,10 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import json
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -41,7 +48,9 @@ from httpx import NetworkError, TimeoutException
 
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
+    GeminiCallAlreadyReservedError,
     GeminiCallLedger,
+    GeminiCallLedgerError,
     GeminiCallReservation,
     GeminiCallRole,
 )
@@ -90,13 +99,21 @@ MAX_PROMPT_CHARACTERS = 65_536
 class GeminiGeneratorError(RuntimeError):
     """A fixed, payload-free refusal or failure of the Gemini generator.
 
-    ``reason`` is a fixed code (never provider text); ``status`` is ``refused`` before any
-    provider call and ``failed`` after the first reservation.
+    ``reason`` is a fixed code (never provider text). ``status`` is ``refused`` only when no
+    provider request was started and ``failed`` once any request was. ``record`` (set when
+    slots were reserved) holds counts, reference hashes and rights ids only, so a failed
+    request still names every reference that left the machine.
     """
 
-    def __init__(self, reason: str, *, status: Literal["refused", "failed"] = "refused") -> None:
+    def __init__(
+        self,
+        reason: str,
+        *,
+        status: Literal["refused", "failed"] = "refused",
+        record: Mapping[str, Any] | None = None,
+    ) -> None:
         super().__init__(reason)
-        self.reason, self.status = reason, status
+        self.reason, self.status, self.record = reason, status, record
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +139,15 @@ class GeminiReference:
             or not isinstance(self.rights, AutoBundleRights)
         ):
             raise GeminiGeneratorError("gemini_reference_invalid")
+
+
+@dataclass(slots=True)
+class _Dispatch:
+    """Shared state of one request's calls: the stop flag, first failure and send count."""
+
+    stop: asyncio.Event
+    dispatched: int = 0
+    failure: GeminiGeneratorError | None = None
 
 
 class GeminiGenerator:
@@ -194,13 +220,19 @@ class GeminiGenerator:
             raise GeminiGeneratorError("gemini_ledger_policy_unavailable")
         if not resolved.settings.policy.allow_cloud:
             raise GeminiGeneratorError("cloud_not_allowed")
-        ledger = GeminiCallLedger(
-            resolved.project_paths.root,
-            generator.call_ledger_path,
-            sqlite_policy=planner.sqlite_policy,
-            busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
-            generation_limit=generator.max_calls_total,
-        )
+        try:
+            ledger = GeminiCallLedger(
+                resolved.project_paths.root,
+                generator.call_ledger_path,
+                sqlite_policy=planner.sqlite_policy,
+                busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
+                generation_limit=generator.max_calls_total,
+            )
+        except GeminiBudgetExhaustedError:
+            # The configured ceiling is below what the durable ledger already recorded.
+            raise GeminiGeneratorError("gemini_ledger_budget_below_usage") from None
+        except GeminiCallLedgerError:
+            raise GeminiGeneratorError("gemini_ledger_unavailable") from None
         return cls(
             generator,
             secret_loader or SecretLoader(resolved.project_paths),
@@ -259,6 +291,10 @@ class GeminiGenerator:
         )
         if RightsAction.SEND_TO_CLOUD not in rights.granted_actions:
             return "cloud_rights_not_granted"
+        # Transfer alone is not model-input use: the same right local generation requires.
+        # ``CREATE_DERIVATIVE`` is not part of the approved set (decision 240a).
+        if RightsAction.USE_AS_EDITOR_INPUT not in rights.granted_actions:
+            return "model_input_rights_not_granted"
         if not may_send_to_cloud(policy, require_retention=self._settings.require_cloud_retention):
             return "cloud_retention_not_granted"
         # ``AutoBundleRights`` only holds timezone-aware expiries (it refuses a naive one).
@@ -292,6 +328,7 @@ class GeminiGenerator:
             or _JOB_ID_PATTERN.fullmatch(job_id) is None
             or type(n) is not int
             or n < 1
+            or not _is_utf8_encodable(prompt)
         ):
             raise GeminiGeneratorError("gemini_request_invalid")
         if n > settings.max_calls_per_job:
@@ -318,21 +355,49 @@ class GeminiGenerator:
             loaded = self._secret_loader.load(settings.api_key_file)
         except SecretLoadError:
             raise GeminiGeneratorError("gemini_credential_unavailable") from None
+        lineage = _lineage(settings.cloud_references, len(references), sent, withheld)
+        try:
+            # Every slot is reserved before anything is sent, so exhaustion (also from a
+            # concurrent job) is found while nothing has left the machine.
+            reservations = await self._ledger.reserve_batch(
+                GeminiCallRole.GENERATION,
+                [f"gemini-generation:{job_id}:{index}" for index in range(n)],
+            )
+        except GeminiBudgetExhaustedError:
+            raise GeminiGeneratorError("cloud_budget_exhausted") from None
+        except GeminiCallAlreadyReservedError:
+            raise GeminiGeneratorError("gemini_call_already_attempted") from None
         blocks = _input_blocks(prompt, sent)
-        results = await asyncio.gather(
-            *(
-                self._one_call(loaded.value, blocks, f"gemini-generation:{job_id}:{index}")
-                for index in range(n)
-            ),
-            return_exceptions=True,
-        )
-        for outcome in results:
-            if isinstance(outcome, BaseException):
+        dispatch = _Dispatch(stop=asyncio.Event())
+        try:
+            results = await asyncio.gather(
+                *(
+                    self._one_call(loaded.value, blocks, reservation, sent, dispatch)
+                    for reservation in reservations
+                ),
+                return_exceptions=True,
+            )
+        except asyncio.CancelledError as cancelled:
+            # A cancellation cannot carry a payload; the note keeps the egress record.
+            cancelled.add_note(
+                "gemini_generation_record "
+                + json.dumps(_record(lineage, len(reservations), dispatch), sort_keys=True)
+            )
+            raise
+        failure = dispatch.failure
+        if failure is None:
+            for outcome in results:
                 if isinstance(outcome, asyncio.CancelledError):
                     raise outcome
-                if isinstance(outcome, GeminiGeneratorError):
-                    raise outcome
-                raise GeminiGeneratorError("gemini_request_failed", status="failed")
+                if isinstance(outcome, BaseException) or outcome is None:
+                    failure = GeminiGeneratorError("gemini_request_failed")
+                    break
+        if failure is not None:
+            raise GeminiGeneratorError(
+                failure.reason,
+                status="failed" if dispatch.dispatched else "refused",
+                record=_record(lineage, len(reservations), dispatch),
+            ) from None
         calls = [cast(tuple[bytes, str | None], outcome) for outcome in results]
         images = tuple(image for image, _ in calls)
         digests = tuple(hashlib.sha256(image).hexdigest() for image in images)
@@ -354,44 +419,49 @@ class GeminiGenerator:
             "prompt_enhancement": None,
             "cloud": {
                 "provider_response_ids": tuple(response_id for _, response_id in calls),
-                "cloud_references": {
-                    "policy": settings.cloud_references,
-                    "offered": len(references),
-                    "sent": tuple(
-                        {
-                            "reference_id": item.reference_id,
-                            "sha256": item.sha256,
-                            "media_type": item.media_type,
-                            "byte_count": len(item.data),
-                            "rights_policy_id": item.rights.policy_id,
-                            "rights_version_id": item.rights.version_id,
-                            "rights_payload_sha256": item.rights.payload_sha256,
-                        }
-                        for item in sent
-                    ),
-                    "withheld": withheld,
-                },
+                "cloud_references": lineage,
             },
         }
 
+    def _rights_live(self, sent: Sequence[GeminiReference]) -> bool:
+        """Judge the frozen rights again at the moment of a send (clock-based expiry)."""
+
+        horizon = self._clock() + timedelta(seconds=self._settings.request_timeout_seconds)
+        return all(self._withhold_reason(item, horizon) is None for item in sent)
+
     async def _one_call(
-        self, api_key: str, blocks: list[dict[str, Any]], logical_call_id: str
-    ) -> tuple[bytes, str | None]:
-        """One logical provider call: reserve, claim, dispatch, settle (never twice)."""
+        self,
+        api_key: str,
+        blocks: list[dict[str, Any]],
+        reservation: GeminiCallReservation,
+        sent: Sequence[GeminiReference],
+        dispatch: _Dispatch,
+    ) -> tuple[bytes, str | None] | None:
+        """One reserved logical call: claim, dispatch, settle (never twice).
+
+        Returns ``None`` when an earlier failure stopped the request before this call started.
+        """
 
         settings = self._settings
         async with self._semaphore:
-            reservation: GeminiCallReservation | None = None
             claimed = False
             outcome = "failed"
             try:
-                reservation = await self._ledger.reserve(GeminiCallRole.GENERATION, logical_call_id)
                 for attempt_index in range(settings.max_transport_attempts):
-                    claimed = await self._ledger.claim_transport_attempt(
+                    # Checked after the semaphore wait and before each attempt, so a queued
+                    # call or a retry never starts after a failure or after rights ended.
+                    if dispatch.stop.is_set():
+                        return None
+                    if sent and not self._rights_live(sent):
+                        raise GeminiGeneratorError("gemini_reference_rights_expired")
+                    got = await self._ledger.claim_transport_attempt(
                         reservation, max_attempts=settings.max_transport_attempts
                     )
+                    if not got:
+                        raise GeminiGeneratorError("gemini_call_already_attempted")
                     if not claimed:
-                        raise GeminiGeneratorError("gemini_call_already_attempted", status="failed")
+                        dispatch.dispatched += 1
+                    claimed = True
                     client: _GeminiClient | None = None
                     try:
                         client = self._client_factory(
@@ -428,24 +498,38 @@ class GeminiGenerator:
                         if client is not None:
                             await _close_client(client)
                 raise GeminiGeneratorError("gemini_request_failed", status="failed")
-            except GeminiBudgetExhaustedError:
-                raise GeminiGeneratorError("cloud_budget_exhausted") from None
+            except GeminiGeneratorError as stopped:
+                self._fail(dispatch, stopped)
+                raise
             except GeminiClientCleanupError:
-                raise GeminiGeneratorError(
-                    "gemini_client_cleanup_unverified", status="failed"
-                ) from None
+                cleanup = GeminiGeneratorError("gemini_client_cleanup_unverified", status="failed")
+                self._fail(dispatch, cleanup)
+                raise cleanup from None
             except (TimeoutError, TimeoutException):
                 outcome = "timed_out"
-                raise GeminiGeneratorError("gemini_timeout_ambiguous", status="failed") from None
+                timeout = GeminiGeneratorError("gemini_timeout_ambiguous", status="failed")
+                self._fail(dispatch, timeout)
+                raise timeout from None
             except NetworkError:
-                raise GeminiGeneratorError("gemini_connection_failed", status="failed") from None
+                network = GeminiGeneratorError("gemini_connection_failed", status="failed")
+                self._fail(dispatch, network)
+                raise network from None
             except asyncio.CancelledError:
                 outcome = "cancelled"
+                dispatch.stop.set()
                 raise
             finally:
-                if reservation is not None and claimed:
+                if claimed:
                     settlement = asyncio.create_task(self._ledger.settle(reservation, outcome))
                     await wait_non_abandonable_task(settlement)
+
+    @staticmethod
+    def _fail(dispatch: _Dispatch, error: GeminiGeneratorError) -> None:
+        """Record the first failure and stop every call that has not started."""
+
+        if dispatch.failure is None:
+            dispatch.failure = error
+        dispatch.stop.set()
 
     def _interaction_arguments(self, blocks: list[dict[str, Any]]) -> dict[str, Any]:
         """Keyword arguments of ``client.aio.interactions.create`` (google-genai 2.23.0)."""
@@ -525,3 +609,48 @@ def _input_blocks(prompt: str, references: Sequence[GeminiReference]) -> list[di
     ]
     blocks.append({"type": "text", "text": prompt})
     return blocks
+
+
+def _is_utf8_encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _lineage(
+    policy: str,
+    offered: int,
+    sent: Sequence[GeminiReference],
+    withheld: Sequence[dict[str, str]],
+) -> dict[str, Any]:
+    """Hashes, ids and counts only: which offered references were sent or withheld."""
+
+    return {
+        "policy": policy,
+        "offered": offered,
+        "sent": tuple(
+            {
+                "reference_id": item.reference_id,
+                "sha256": item.sha256,
+                "media_type": item.media_type,
+                "byte_count": len(item.data),
+                "rights_policy_id": item.rights.policy_id,
+                "rights_version_id": item.rights.version_id,
+                "rights_payload_sha256": item.rights.payload_sha256,
+            }
+            for item in sent
+        ),
+        "withheld": tuple(withheld),
+    }
+
+
+def _record(lineage: dict[str, Any], reserved: int, dispatch: _Dispatch) -> dict[str, Any]:
+    """Egress record of a request that did not deliver: payload-free, hashes and counts."""
+
+    return {
+        "cloud_references": lineage,
+        "reserved_calls": reserved,
+        "dispatched_calls": dispatch.dispatched,
+    }

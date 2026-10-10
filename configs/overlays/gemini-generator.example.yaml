@@ -12,9 +12,18 @@
 #
 # cloud_references (Q2, decision 227b): `forbidden` sends the prompt only and records every
 # offered reference as withheld. `rights_checked` sends only references whose frozen rights
-# grant cloud transfer (and a retention grant when require_cloud_retention is true) and
-# which outlast the call; each sent or withheld reference is hashed in the delivery lineage.
-# Retrieval itself must also run for the cloud destination before such a reference can exist.
+# grant cloud transfer (send_to_cloud) and model-input use (use_as_editor_input, the same
+# right local generation requires), plus a retention grant when require_cloud_retention is
+# true. The rights are judged again before every provider attempt (each queued call and each
+# retry) and must outlast request_timeout_seconds; a reference whose rights ended stops the
+# request. Each sent or withheld reference is hashed in the delivery lineage, also when the
+# request fails. Retrieval itself must also run for the cloud destination before such a
+# reference can exist.
+#
+# Budget: max_calls_per_job caps one request and max_calls_total is a durable ceiling for the
+# life of the ledger file. There is no per-day window (the ledger stores no timestamps). All
+# slots of a request are reserved atomically before anything is sent; after the first failed
+# call no further call starts, and reserved but unsent slots stay counted (fail closed).
 policy:
   allow_cloud: true
 generation_pipeline:
@@ -29,7 +38,7 @@ generation_pipeline:
       aspect_ratio: null  # null lets the provider choose; or e.g. "1:1", "16:9".
       thinking_level: minimal
       max_calls_per_job: 4  # One call per image, so this bounds n for one request.
-      max_calls_total: 20  # Durable ceiling over the life of the ledger file.
+      max_calls_total: 20  # Durable ceiling over the life of the ledger file (no daily window).
       call_ledger_path: ./.tmp/gemini-generation-call-ledger.sqlite3
       max_transport_attempts: 1  # 1 = no retry; 2-3 retry only an explicit HTTP 429.
       max_concurrent_requests: 2

@@ -5,8 +5,11 @@ Fail-closed invariants under test (allowlists, not denylists):
 * Nothing is sent without ``policy.allow_cloud`` and an enabled registry entry, and an
   exhausted call budget fails the request without any other generator being tried.
 * A reference is sent only in ``rights_checked`` mode and only when its frozen rights grant
-  cloud transfer, outlast the call and stay inside the configured bounds; every offered
-  reference gets one recorded outcome with its hash.
+  cloud transfer and model-input use, outlast every send (each queued call and each retry)
+  and stay inside the configured bounds; every offered reference gets one recorded outcome
+  with its hash, also when the request fails.
+* All ``n`` budget slots are reserved atomically before anything is sent, and the first
+  failed call stops every call that has not started.
 * A prompt never names an image the model does not see.
 
 Doubles are labelled: ``FakeInteractions`` stands in for the Gemini transport and
@@ -21,9 +24,11 @@ import copy
 import dataclasses
 import hashlib
 import io
-from collections.abc import Generator
+import json
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -46,6 +51,8 @@ from image_correction.config import (
 )
 from image_correction.gemini_call_ledger import (
     GEMINI_GENERATION_CALL_SAFETY_MAXIMUM,
+    GeminiBudgetExhaustedError,
+    GeminiCallAlreadyReservedError,
     GeminiCallLedger,
     GeminiCallLedgerError,
     GeminiCallRole,
@@ -456,6 +463,7 @@ def build(
     loader: FakeSecretLoader | None = None,
     allow_cloud: bool = True,
     now: datetime = NOW,
+    clock: Callable[[], datetime] | None = None,
     **changes: Any,
 ) -> tuple[GeminiGenerator, FakeClientFactory, FakeSecretLoader, GeminiCallLedger]:
     settings = gemini_settings(**changes)
@@ -473,7 +481,7 @@ def build(
         ledger,
         allow_cloud=allow_cloud,
         client_factory=factory,
-        clock=lambda: now,
+        clock=clock or (lambda: now),
     )
     return generator, factory, actual_loader, ledger
 
@@ -613,8 +621,9 @@ async def test_generation_limit_is_bounded_and_off_by_default(ledger_path: Path)
         ("a cat", "job", True),
         ("a cat", "job", 1.0),
         (None, "job", 1),
+        ("a cat \ud800", "job", 1),  # A lone surrogate cannot be encoded for the wire.
     ],
-    ids=[f"case{n}" for n in range(10)],
+    ids=[f"case{n}" for n in range(11)],
 )
 async def test_invalid_requests_are_refused_before_any_work(
     ledger_path: Path, prompt: Any, job_id: Any, n: Any
@@ -683,8 +692,10 @@ async def test_concurrent_jobs_cannot_overspend_the_total(ledger_path: Path) -> 
         return_exceptions=True,
     )
     failures = [item for item in outcomes if isinstance(item, GeminiGeneratorError)]
-    assert len(failures) >= 1 and all(f.reason == "cloud_budget_exhausted" for f in failures)
-    assert len(transport.calls) <= 3 and await ledger.used(GeminiCallRole.GENERATION) <= 3
+    # The loser is refused as a whole: "refused" means nothing of it was sent or spent.
+    assert len(failures) == 1 and failures[0].reason == "cloud_budget_exhausted"
+    assert failures[0].status == "refused" and failures[0].record is None
+    assert len(transport.calls) == 2 and await ledger.used(GeminiCallRole.GENERATION) == 2
 
 
 async def test_a_resubmitted_job_id_never_pays_twice(ledger_path: Path) -> None:
@@ -693,6 +704,12 @@ async def test_a_resubmitted_job_id_never_pays_twice(ledger_path: Path) -> None:
     with pytest.raises(GeminiGeneratorError) as again:
         await generator.generate("a cat", job_id="job-10")
     assert again.value.reason == "gemini_call_already_attempted"
+    assert len(factory.transport.calls) == 1 and await ledger.used(GeminiCallRole.GENERATION) == 1
+    # A larger n under the same job id must not reserve or send the extra indexes either.
+    with pytest.raises(GeminiGeneratorError) as larger:
+        await generator.generate("a cat", job_id="job-10", n=2)
+    assert larger.value.reason == "gemini_call_already_attempted"
+    assert larger.value.status == "refused"
     assert len(factory.transport.calls) == 1 and await ledger.used(GeminiCallRole.GENERATION) == 1
 
 
@@ -723,6 +740,12 @@ async def test_rights_checked_sends_only_references_with_cloud_rights(ledger_pat
     ok = reference("ref-ok")
     no_grant = reference("ref-nogrant", color="green", granted=frozenset({RightsAction.STORE}))
     no_retention = reference("ref-noret", color="white", retention=None)
+    transfer_only = reference(
+        "ref-transfer", color="magenta", granted=frozenset({RightsAction.SEND_TO_CLOUD})
+    )
+    no_transfer = reference(
+        "ref-notransfer", color="yellow", granted=frozenset({RightsAction.USE_AS_EDITOR_INPUT})
+    )
     expired = reference("ref-expired", color="black", expires_at=NOW - timedelta(days=1))
     ends_mid_call = reference("ref-short", color="gray", expires_at=NOW + timedelta(seconds=10))
     durable = reference("ref-durable", color="cyan", expires_at=NOW + timedelta(days=30))
@@ -732,7 +755,16 @@ async def test_rights_checked_sends_only_references_with_cloud_rights(ledger_pat
     result = await generator.generate(
         "a mug",
         job_id="job-r1",
-        references=(ok, no_grant, no_retention, expired, ends_mid_call, durable),
+        references=(
+            ok,
+            no_grant,
+            no_retention,
+            transfer_only,
+            no_transfer,
+            expired,
+            ends_mid_call,
+            durable,
+        ),
     )
     (call,) = factory.transport.calls
     assert call["input"] == [
@@ -749,7 +781,7 @@ async def test_rights_checked_sends_only_references_with_cloud_rights(ledger_pat
         {"type": "text", "text": "a mug"},
     ]
     lineage = result["cloud"]["cloud_references"]
-    assert lineage["policy"] == "rights_checked" and lineage["offered"] == 6
+    assert lineage["policy"] == "rights_checked" and lineage["offered"] == 8
     assert [item["reference_id"] for item in lineage["sent"]] == ["ref-ok", "ref-durable"]
     assert lineage["sent"][0] == {
         "reference_id": "ref-ok",
@@ -763,6 +795,9 @@ async def test_rights_checked_sends_only_references_with_cloud_rights(ledger_pat
     assert {item["reference_id"]: item["reason"] for item in lineage["withheld"]} == {
         "ref-nogrant": "cloud_rights_not_granted",
         "ref-noret": "cloud_retention_not_granted",
+        # Cloud transfer without model-input use (e.g. verification-only) is not enough.
+        "ref-transfer": "model_input_rights_not_granted",
+        "ref-notransfer": "cloud_rights_not_granted",
         "ref-expired": "rights_expiring",
         "ref-short": "rights_expiring",
     }
@@ -834,6 +869,25 @@ async def test_reference_count_and_byte_bounds_refuse_before_any_call(ledger_pat
             await generator.generate("a mug", job_id="job-c2", references=refs[:2])
         assert heavy.value.reason == "gemini_reference_bytes_exceeded"
         assert not factory.transport.calls and loader.calls == 0
+
+
+async def test_a_reference_exactly_at_the_byte_limits_is_accepted(ledger_path: Path) -> None:
+    refs = (reference("ref-a"), reference("ref-b", color="green"))
+    largest, total = max(len(item.data) for item in refs), sum(len(item.data) for item in refs)
+    generator, factory, _, _ = build(
+        ledger_path=ledger_path,
+        cloud_references="rights_checked",
+        max_reference_images=2,
+        max_reference_image_bytes=largest,
+        max_total_reference_bytes=total,
+    )
+    result = await generator.generate("a mug", job_id="job-c3", references=refs)
+    assert len(result["cloud"]["cloud_references"]["sent"]) == 2
+    assert [block["type"] for block in factory.transport.calls[0]["input"]] == [
+        "image",
+        "image",
+        "text",
+    ]
 
 
 async def test_forbidden_mode_ignores_reference_limits_because_nothing_is_sent(
@@ -987,15 +1041,24 @@ async def test_credential_failure_is_redacted_and_spends_nothing(ledger_path: Pa
 
 async def test_cancellation_settles_the_ledger_and_never_resends(ledger_path: Path) -> None:
     transport = FakeInteractions(delay=5.0)
-    generator, factory, _, ledger = build(transport, ledger_path=ledger_path)
-    task = asyncio.create_task(generator.generate("a cat", job_id="job-z1"))
+    generator, factory, _, ledger = build(
+        transport, ledger_path=ledger_path, cloud_references="rights_checked"
+    )
+    ref = reference("ref-ok")
+    task = asyncio.create_task(generator.generate("a cat", job_id="job-z1", references=(ref,)))
     for _ in range(100):
         if transport.calls:
             break
         await asyncio.sleep(0.01)
     task.cancel()
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError) as cancelled:
         await task
+    # The cancellation still says which reference left the machine (hashes and counts only).
+    (note,) = cancelled.value.__notes__
+    assert note.startswith("gemini_generation_record ")
+    recorded = json.loads(note.removeprefix("gemini_generation_record "))
+    assert [item["sha256"] for item in recorded["cloud_references"]["sent"]] == [ref.sha256]
+    assert recorded["reserved_calls"] == 1 and recorded["dispatched_calls"] == 1
     assert len(transport.calls) == 1 and all(client.closed for client in factory.clients)
     assert await ledger.used(GeminiCallRole.GENERATION) == 1
     with pytest.raises(GeminiGeneratorError) as again:
@@ -1071,6 +1134,7 @@ def test_partition_sends_only_references_that_pass_every_gate(
         rule = item.rights
         assert mode == "rights_checked"
         assert RightsAction.SEND_TO_CLOUD in rule.granted_actions
+        assert RightsAction.USE_AS_EDITOR_INPUT in rule.granted_actions
         assert not require_retention or rule.cloud_retention_allowed is True
         assert rule.expires_at is None or (
             rule.expires_at.tzinfo is not None and rule.expires_at > horizon
@@ -1083,3 +1147,305 @@ def test_partition_sends_only_references_that_pass_every_gate(
 def _no_ambient_debug(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
     monkeypatch.delenv("GOOGLE_GENAI_DEBUG", raising=False)
     yield
+
+
+# Rights at the moment of every send, atomic reservation, first failure stops the request ----
+
+
+class ClockedInteractions(FakeInteractions):
+    """Transport double that advances the simulated clock by ``step`` seconds per request."""
+
+    def __init__(self, tick: list[float], step: float, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.tick, self.step = tick, step
+
+    async def create(self, **kwargs: Any) -> object:
+        try:
+            return await super().create(**kwargs)
+        finally:
+            self.tick[0] += self.step
+
+
+def moving_clock(tick: list[float]) -> Callable[[], datetime]:
+    return lambda: NOW + timedelta(seconds=tick[0])
+
+
+async def test_rights_are_judged_again_before_each_queued_call(ledger_path: Path) -> None:
+    tick = [0.0]
+    transport = ClockedInteractions(tick, 30.0)
+    # The first two sends are inside the rights (horizon NOW+180+30k); the third is not.
+    ref = reference("ref-short", expires_at=NOW + timedelta(seconds=230))
+    generator, _, _, ledger = build(
+        transport,
+        ledger_path=ledger_path,
+        clock=moving_clock(tick),
+        cloud_references="rights_checked",
+        max_concurrent_requests=1,
+        max_calls_per_job=3,
+    )
+    with pytest.raises(GeminiGeneratorError) as stopped:
+        await generator.generate("a mug", job_id="job-e1", n=3, references=(ref,))
+    assert stopped.value.reason == "gemini_reference_rights_expired"
+    assert stopped.value.status == "failed"  # Two requests carried the reference already.
+    assert len(transport.calls) == 2
+    record = stopped.value.record
+    assert record is not None and record["dispatched_calls"] == 2 and record["reserved_calls"] == 3
+    assert [item["sha256"] for item in record["cloud_references"]["sent"]] == [ref.sha256]
+    assert await ledger.used(GeminiCallRole.GENERATION) == 3  # Reserved slots stay counted.
+
+
+async def test_rights_are_judged_again_before_a_retry(ledger_path: Path) -> None:
+    tick = [0.0]
+    limited = genai_errors.APIError(429, {"status": "RESOURCE_EXHAUSTED", "message": DUMMY_KEY})
+    transport = ClockedInteractions(tick, 100.0, script=[limited, interaction()])
+    ref = reference("ref-short", expires_at=NOW + timedelta(seconds=230))
+    generator, _, _, ledger = build(
+        transport,
+        ledger_path=ledger_path,
+        clock=moving_clock(tick),
+        cloud_references="rights_checked",
+        max_transport_attempts=2,
+    )
+    with pytest.raises(GeminiGeneratorError) as stopped:
+        await generator.generate("a mug", job_id="job-e2", references=(ref,))
+    assert stopped.value.reason == "gemini_reference_rights_expired"
+    assert len(transport.calls) == 1 and stopped.value.status == "failed"
+    assert await ledger.used(GeminiCallRole.GENERATION) == 1
+
+
+async def test_rights_that_end_before_the_first_send_refuse_with_nothing_sent(
+    ledger_path: Path,
+) -> None:
+    ticks = iter([0.0])  # Only the partition sees the rights as live.
+
+    def clock() -> datetime:
+        return NOW + timedelta(seconds=next(ticks, 3600.0))
+
+    ref = reference("ref-short", expires_at=NOW + timedelta(seconds=600))
+    generator, factory, _, _ = build(
+        ledger_path=ledger_path, clock=clock, cloud_references="rights_checked"
+    )
+    with pytest.raises(GeminiGeneratorError) as stopped:
+        await generator.generate("a mug", job_id="job-e3", references=(ref,))
+    assert stopped.value.reason == "gemini_reference_rights_expired"
+    assert stopped.value.status == "refused" and not factory.transport.calls
+    record = stopped.value.record
+    assert record is not None and record["dispatched_calls"] == 0 and record["reserved_calls"] == 1
+    assert [item["sha256"] for item in record["cloud_references"]["sent"]] == [ref.sha256]
+
+
+async def test_rights_without_an_expiry_never_stop_a_request(ledger_path: Path) -> None:
+    tick = [0.0]
+    transport = ClockedInteractions(tick, 1_000_000.0)
+    generator, _, _, _ = build(
+        transport,
+        ledger_path=ledger_path,
+        clock=moving_clock(tick),
+        cloud_references="rights_checked",
+        max_concurrent_requests=1,
+        max_calls_per_job=3,
+    )
+    result = await generator.generate("a mug", job_id="job-e4", n=3, references=(reference("r"),))
+    assert len(result["images"]) == 3
+
+
+async def test_the_first_failure_stops_every_call_that_has_not_started(
+    ledger_path: Path,
+) -> None:
+    broken = genai_errors.APIError(500, {"status": "INTERNAL", "message": DUMMY_KEY})
+    transport = FakeInteractions(script=[broken, interaction(), interaction(), interaction()])
+    ref = reference("ref-ok")
+    generator, _, _, ledger = build(
+        transport,
+        ledger_path=ledger_path,
+        cloud_references="rights_checked",
+        max_concurrent_requests=1,
+        max_calls_per_job=4,
+    )
+    with pytest.raises(GeminiGeneratorError) as failed:
+        await generator.generate("a mug", job_id="job-f2", n=4, references=(ref,))
+    assert failed.value.reason == "gemini_provider_unavailable" and failed.value.status == "failed"
+    assert len(transport.calls) == 1  # No further paid call after the failure.
+    assert await ledger.used(GeminiCallRole.GENERATION) == 4  # Slots stay counted (fail closed).
+    record = failed.value.record
+    assert record is not None and record["dispatched_calls"] == 1 and record["reserved_calls"] == 4
+    assert record["cloud_references"]["sent"][0]["sha256"] == ref.sha256
+    assert record["cloud_references"]["offered"] == 1
+    assert DUMMY_KEY not in json.dumps(record)
+    # The same job id can never be sent again, including the indexes that were skipped.
+    with pytest.raises(GeminiGeneratorError) as again:
+        await generator.generate("a mug", job_id="job-f2", n=4)
+    assert again.value.reason == "gemini_call_already_attempted" and len(transport.calls) == 1
+
+
+async def test_a_failure_with_calls_in_flight_still_records_the_request(ledger_path: Path) -> None:
+    broken = genai_errors.APIError(500, {"status": "INTERNAL", "message": "x"})
+    transport = FakeInteractions(script=[broken, interaction()], overlap=2)
+    generator, _, _, ledger = build(
+        transport, ledger_path=ledger_path, max_concurrent_requests=2, max_calls_per_job=2
+    )
+    with pytest.raises(GeminiGeneratorError) as failed:
+        await generator.generate("a mug", job_id="job-f3", n=2)
+    assert failed.value.status == "failed" and failed.value.record is not None
+    assert failed.value.record["dispatched_calls"] == 2 and len(transport.calls) == 2
+    assert await ledger.used(GeminiCallRole.GENERATION) == 2
+
+
+async def test_budget_exhaustion_is_found_before_anything_is_sent(ledger_path: Path) -> None:
+    # The pre-check passes, then a concurrent writer takes the slots: the atomic batch
+    # reservation refuses the whole request while nothing has been dispatched.
+    generator, factory, _, ledger = build(
+        ledger_path=ledger_path, max_calls_per_job=2, max_calls_total=2
+    )
+    original = ledger.used
+
+    async def used_then_race(role: GeminiCallRole) -> int:
+        count = await original(role)
+        await ledger.reserve(role, "rival-call")
+        return count
+
+    ledger.used = used_then_race  # type: ignore[method-assign]
+    with pytest.raises(GeminiGeneratorError) as refused:
+        await generator.generate("a mug", job_id="job-g1", n=2)
+    assert refused.value.reason == "cloud_budget_exhausted" and refused.value.status == "refused"
+    assert not factory.transport.calls
+    assert await original(GeminiCallRole.GENERATION) == 1  # Only the rival's slot exists.
+
+
+# Production construction path -----------------------------------------------------------
+
+
+def resolved_for(project_tmp: Path, **changes: Any) -> Any:
+    raw = overlaid()
+    block = gemini_block(raw)
+    block["call_ledger_path"] = (
+        "./" + (project_tmp / "from-resolved.sqlite3").relative_to(ROOT).as_posix()
+    )
+    block.update(changes)
+    return resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+
+
+async def test_from_resolved_builds_the_registered_generator_with_the_configured_budget(
+    project_tmp: Path,
+) -> None:
+    resolved = resolved_for(project_tmp, max_calls_total=7, max_calls_per_job=3)
+    transport = FakeInteractions()
+    generator = GeminiGenerator.from_resolved(
+        resolved,
+        generator_id="gemini",
+        secret_loader=FakeSecretLoader(),  # type: ignore[arg-type]
+        client_factory=FakeClientFactory(transport),
+    )
+    # The ledger ceiling is the configured total, so a larger request is refused up front.
+    assert generator._ledger.limit_for(GeminiCallRole.GENERATION) == 7
+    with pytest.raises(GeminiGeneratorError) as refused:
+        await generator.generate("a mug", job_id="job-h1", n=4)
+    assert refused.value.reason == "cloud_budget_exhausted" and not transport.calls
+    result = await generator.generate("a mug", job_id="job-h2", n=3)
+    assert len(result["images"]) == 3 and len(transport.calls) == 3
+
+
+async def test_from_resolved_refuses_without_cloud_policy_other_kind_or_planner(
+    project_tmp: Path,
+) -> None:
+    resolved = resolved_for(project_tmp)
+    no_cloud = dataclasses.replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"policy": resolved.settings.policy.model_copy(update={"allow_cloud": False})}
+        ),
+    )
+    with pytest.raises(GeminiGeneratorError) as refused:
+        GeminiGenerator.from_resolved(no_cloud, generator_id="gemini")
+    assert refused.value.reason == "cloud_not_allowed"
+    pipeline = resolved.settings.generation_pipeline
+    assert pipeline is not None
+    # Labelled double: an enabled entry of another kind than Gemini.
+    other = SimpleNamespace(enabled=True, kind="openai_images")
+    with_other = dataclasses.replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={
+                "generation_pipeline": pipeline.model_copy(
+                    update={"generators": {**pipeline.generators, "other": other}}
+                )
+            }
+        ),
+    )
+    with pytest.raises(GeminiGeneratorError) as wrong_kind:
+        GeminiGenerator.from_resolved(with_other, generator_id="other")
+    assert wrong_kind.value.reason == "generator_kind_mismatch"
+    no_planner = dataclasses.replace(
+        resolved, settings=resolved.settings.model_copy(update={"requirement_planner": None})
+    )
+    with pytest.raises(GeminiGeneratorError) as unavailable:
+        GeminiGenerator.from_resolved(no_planner, generator_id="gemini")
+    assert unavailable.value.reason == "gemini_ledger_policy_unavailable"
+    with pytest.raises(GeminiGeneratorError) as unconfigured:
+        GeminiGenerator.from_resolved(object(), generator_id="gemini")
+    assert unconfigured.value.reason == "generation_not_configured"
+
+
+async def test_a_ceiling_below_the_durable_usage_is_a_precise_budget_error(
+    project_tmp: Path,
+) -> None:
+    first = GeminiGenerator.from_resolved(
+        resolved_for(project_tmp, max_calls_total=3, max_calls_per_job=3),
+        generator_id="gemini",
+        secret_loader=FakeSecretLoader(),  # type: ignore[arg-type]
+        client_factory=FakeClientFactory(FakeInteractions()),
+    )
+    await first.generate("a mug", job_id="job-i1", n=3)
+    lowered = resolved_for(project_tmp, max_calls_total=2, max_calls_per_job=2)
+    with pytest.raises(GeminiGeneratorError) as error:
+        GeminiGenerator.from_resolved(lowered, generator_id="gemini")
+    assert error.value.reason == "gemini_ledger_budget_below_usage"
+    assert error.value.status == "refused"
+
+
+# Atomic batch reservation in the ledger -------------------------------------------------
+
+
+async def test_ledger_batch_reserves_every_slot_or_none(ledger_path: Path) -> None:
+    ledger = GeminiCallLedger(
+        ROOT, ledger_path, sqlite_policy=TEST_SQLITE_POLICY, generation_limit=5
+    )
+    role = GeminiCallRole.GENERATION
+    first = await ledger.reserve_batch(role, ["a", "b", "c"])
+    assert [item.sequence_number for item in first] == [1, 2, 3]
+    assert all(item.created and item.state == "reserved" for item in first)
+    with pytest.raises(GeminiBudgetExhaustedError):
+        await ledger.reserve_batch(role, ["d", "e", "f"])  # Needs 3, only 2 left.
+    assert await ledger.used(role) == 3  # Nothing of the refused batch was written.
+    with pytest.raises(GeminiCallAlreadyReservedError):
+        await ledger.reserve_batch(role, ["d", "b"])  # One known id refuses the whole batch.
+    assert await ledger.used(role) == 3
+    for bad in ([], ["x", "x"]):
+        with pytest.raises(ValueError, match="distinct"):
+            await ledger.reserve_batch(role, bad)
+    exact = await ledger.reserve_batch(role, ["d", "e"])  # Exactly the remaining slots.
+    assert [item.sequence_number for item in exact] == [4, 5]
+    with pytest.raises(GeminiBudgetExhaustedError):
+        await ledger.reserve_batch(role, ["f"])
+
+
+async def test_ledger_batches_cannot_overspend_when_racing(ledger_path: Path) -> None:
+    ledger = GeminiCallLedger(
+        ROOT, ledger_path, sqlite_policy=TEST_SQLITE_POLICY, generation_limit=3
+    )
+    outcomes = await asyncio.gather(
+        ledger.reserve_batch(GeminiCallRole.GENERATION, ["a1", "a2"]),
+        ledger.reserve_batch(GeminiCallRole.GENERATION, ["b1", "b2"]),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(item, GeminiBudgetExhaustedError) for item in outcomes) == 1
+    assert await ledger.used(GeminiCallRole.GENERATION) == 2
+
+
+async def test_a_lowered_ceiling_is_a_budget_error_in_the_ledger(ledger_path: Path) -> None:
+    ledger = GeminiCallLedger(
+        ROOT, ledger_path, sqlite_policy=TEST_SQLITE_POLICY, generation_limit=3
+    )
+    await ledger.reserve_batch(GeminiCallRole.GENERATION, ["a", "b", "c"])
+    with pytest.raises(GeminiBudgetExhaustedError, match="exceeds configured limit"):
+        GeminiCallLedger(ROOT, ledger_path, sqlite_policy=TEST_SQLITE_POLICY, generation_limit=2)

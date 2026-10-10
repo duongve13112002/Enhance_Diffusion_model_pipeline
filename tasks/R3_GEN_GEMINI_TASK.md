@@ -112,3 +112,74 @@ No literal in the changed path is classified `defect`.
 - **What was already done:** see Completion report.
 - **What the next agent must do:** review (Opus `opus-qa-high`); the PM answers the pending question (`max_calls_per_day` vs `max_calls_total`), updates docs at acceptance and schedules requalification for the changed hash scopes. GEN-PIPELINE wires `GeminiGenerator`.
 - **What must not be repeated:** the SDK source verification, the pre-existing failure check on an exported `HEAD`, and the closure test run.
+
+
+---
+
+# Attempt 2 (Sonnet 5.5, effort high): fixes for the Opus a1 review F1-F3 and P3-1..P3-4
+
+Review: [R3_GEN_GEMINI_A1_REVIEW_CLAUDE.md](R3_GEN_GEMINI_A1_REVIEW_CLAUDE.md). Worktree head = a1 `4237240` plus the review commit `65a7c8c`. No live Gemini call, no key read; `git add` only by the PM.
+
+## Configuration impact (a2)
+
+- No new setting. Changed behaviour of existing settings: `cloud_references: rights_checked` now also needs the `use_as_editor_input` grant; `max_calls_total` / `max_calls_per_job` are reserved atomically per request; `request_timeout_seconds` is the rights margin at every send.
+- Files: `src/image_correction/gemini_generator.py`, `src/image_correction/gemini_call_ledger.py` (new `reserve_batch`, `GeminiCallAlreadyReservedError`; a lowered ceiling now raises the existing `GeminiBudgetExhaustedError` subclass), `configs/overlays/gemini-generator.example.yaml` (comments only; the overlay still equals `tests/config_factories.py::gemini_generator_payload`), `tests/unit/test_gemini_generator.py`.
+
+## PM decisions applied (pending user review)
+
+- **F1:** `CREATE_DERIVATIVE` is not required (not in the approved set `index_text` / `use_as_editor_input`, decision 240a); the required pair is `SEND_TO_CLOUD` plus `USE_AS_EDITOR_INPUT`.
+- **Budget shape:** keep `max_calls_per_job` plus `max_calls_total` (no per-day window; the ledger has no timestamps). Stated in the module docstring and the overlay comment.
+
+## Fixes by bug class (decision 130)
+
+| Finding | Class and root cause | Fix | Sibling sweep (probed) |
+|---|---|---|---|
+| F1 (P2) | Authorization allowlist gap: the transfer right was checked, the use right was not | `_withhold_reason` also requires `USE_AS_EDITOR_INPUT` (reason `model_input_rights_not_granted`); the Hypothesis property asserts it | `SEND_TO_CLOUD`, retention and expiry gates unchanged and still tested; a use-only reference (no transfer) is `cloud_rights_not_granted`; `PUBLISH_OUTPUT` / `CREATE_DERIVATIVE` are out of the approved set |
+| F2 (P2) | Time-of-check versus time-of-use on rights: one horizon computed once per request | `_rights_live` re-runs the same `_withhold_reason` gate on the sent references with the current clock after the semaphore wait and before every attempt (queued call and retry), before the ledger claim; a failure stops the request with `gemini_reference_rights_expired` | queued calls (test), 429 retry (test), first send after the partition (test, status `refused`), rights without expiry never stop a request (test); the roster cannot be re-partitioned mid-request, so a re-check failure fails the request instead of withholding |
+| F3 (P2) | Partial failure of `n` paid calls: per-call reservation, no stop, wrong status, no record | `GeminiCallLedger.reserve_batch` reserves all `n` slots in one `BEGIN IMMEDIATE` transaction (all or nothing; a known id or too few slots writes nothing); a shared `_Dispatch` stop flag is set by the first failure and checked before every attempt; `status` is `failed` only when a provider request was started, else `refused`; `GeminiGeneratorError.record` carries `cloud_references` lineage, `reserved_calls`, `dispatched_calls` (hashes and counts only) | race of two jobs (exactly one refused, no call), resubmitted `job_id` with a larger `n` (refused as a whole, nothing reserved), failure with calls in flight, cancellation (the `CancelledError` carries the record as a note `gemini_generation_record <json>`), 429 retry stays one logical call |
+| P3-1 | Input validation: lone surrogate passed the check | prompt must be UTF-8 encodable (`gemini_request_invalid`) before the reservation | other string inputs already pattern-checked (`job_id`, reference id) |
+| P3-2 | Untested production path | `from_resolved` tests: success with the configured ceiling, `cloud_not_allowed`, other-kind entry (labelled `SimpleNamespace` double), no planner, not configured | mutant M8 (drop `generation_limit`) killed |
+| P3-3 | Untested boundary | a reference exactly at the per-image and total byte limits is accepted | mutant M10 killed |
+| P3-4 | Raw ledger error | construction maps a ceiling below the durable usage to `gemini_ledger_budget_below_usage` and other ledger faults to `gemini_ledger_unavailable` | `GeminiCallLedger` now raises `GeminiBudgetExhaustedError` (a `GeminiCallLedgerError` subclass, same message) for that case; the planner tests still match |
+
+## Configuration audit (rows changed in a2)
+
+| Value or behavior | Config path | Validation | Example | Override or failure test | Class |
+|---|---|---|---|---|---|
+| Reference model-input right | `generation_pipeline.generators.<id>.cloud_references` (`rights_checked`) | allowlist of frozen grants | overlay comment | `test_rights_checked_sends_only_references_with_cloud_rights` (transfer-only and use-only withheld), Hypothesis property | configurable (the required pair is a safety invariant) |
+| Per-job and total budget | `...max_calls_per_job`, `...max_calls_total` | unchanged; now reserved atomically | overlay | `test_ledger_batch_reserves_every_slot_or_none`, `test_ledger_batches_cannot_overspend_when_racing`, `test_budget_exhaustion_is_found_before_anything_is_sent`, `test_concurrent_jobs_cannot_overspend_the_total` | configurable |
+| Rights margin | `...request_timeout_seconds` | unchanged; applied at every send | overlay | `test_rights_are_judged_again_before_each_queued_call`, `..._before_a_retry` | configurable |
+| Lowered ceiling | `...max_calls_total` below usage | ledger check at construction | n/a | `test_a_ceiling_below_the_durable_usage_is_a_precise_budget_error`, `test_a_lowered_ceiling_is_a_budget_error_in_the_ledger` | configurable |
+| New fixed codes and strings | none | `gemini_reference_rights_expired`, `model_input_rights_not_granted`, `gemini_ledger_budget_below_usage`, `gemini_ledger_unavailable`, note prefix `gemini_generation_record` | n/a | asserted in the tests above | protocol-bound |
+
+No retained literal in the changed path is classified `defect`.
+
+## Checks
+
+| Check | Result |
+|---|---|
+| `ruff check src tests/unit/test_gemini_generator.py tests/config_factories.py` | `All checks passed!` |
+| `ruff format --check` (generator, ledger, test file) | `3 files already formatted` |
+| `mypy` on `gemini_generator.py` and `gemini_call_ledger.py` | `Success: no issues found in 2 source files` |
+| `test_gemini_generator.py` (slot limiter, `-n 2`) | `192 passed` (a1: 177; +15 tests) |
+| Delta neighbours: `test_gemini_call_ledger`, `test_generation_registry`, `test_image_generation`, `test_auto_reference_off_golden` | with the file above: `476 passed, 1 skipped` (symlink test, host) |
+| Ledger users: editor, flash-lite planner, requirement provider/planner, sqlite merge and P2 fix1, smoke | `254 passed` |
+| Mutants (copied tree, `test_gemini_generator.py -x -n 2`) | 10 of 10 killed: M1 model-input right dropped; M2 rights re-check removed; M3 stop flag ignored; M4 status always `failed`; M5 batch off by one; M6 existing-id check inverted; M7 surrogate check off; M8 `from_resolved` drops `generation_limit`; M9 rights horizon without the timeout; M10 byte limit `>` to `>=` |
+
+`not_run`: live Gemini call; GPU; Windows+Ubuntu CI and the full suite (CI is canonical); the Hypothesis `explore` profile (the reviewer ran it on a1; the property only gained one assertion); the 16 a1 mutants (their targets are unchanged apart from the gates re-checked by M1-M10); `test_auto_reference_authority` and `test_auto_reference_use_guard` (known hang).
+
+## Residuals and notes
+
+- **Reserved but unsent slots stay counted** after a failure (fail closed); the same `job_id` can never be sent again, so a caller retries with a new `job_id` and a new budget charge.
+- **The rights re-check runs before the ledger claim**, a few milliseconds before the transport call; the `request_timeout_seconds` margin covers that gap and the call itself.
+- **Cancellation** records the egress as an exception note (a `CancelledError` cannot carry a payload); callers that need it must read `__notes__`.
+- **Binding of references to bundle entries** (reviewer note) stays a GEN-PIPELINE duty: build `GeminiReference` only from frozen bundle entries with `entry.blob.blob_id == sha256`. `rights_checked` still cannot be fed end to end until retrieval supports a cloud destination.
+- **Docs** (README for configs, N078 3.6/4, `implementation-notes.md`) are still due at acceptance (lean delivery).
+- Cleanup: scratch `.tmp/gen-gemini-a2` removed; nothing left running.
+
+## Handoff (a2)
+
+- **Current status:** code, tests and the overlay comment complete on the worktree; unstaged.
+- **What was already done:** F1-F3 and P3-1..P3-4 fixed as classes, 15 new tests, 10 mutants killed.
+- **What the next agent must do:** delta re-review of the changed lines only (decision 112): `gemini_generator.py` dispatch path, `reserve_batch` in `gemini_call_ledger.py`, the new tests; the PM answers the two pending decisions and stages.
+- **What must not be repeated:** the SDK source verification, the a1 pre-existing-failure check, the a1 mutants.
