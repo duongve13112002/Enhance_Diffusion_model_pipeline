@@ -110,7 +110,7 @@ from .model_artifacts import (
     relocate_artifact_manifest,
     relocate_manifest_for_files,
 )
-from .paths import ProjectPaths
+from .paths import ProjectPathError, ProjectPaths
 from .qwen21_acquisition import Qwen21AcquisitionError, acquire_qwen21_package
 from .qwen21_artifacts import Qwen21Component, Qwen21PackageError, Qwen21PackageSettings
 from .qwen21_qualification import (
@@ -566,7 +566,7 @@ def _doctor(project_root: Path, config_path: Path) -> int:
         )
         if environment != expected_environment:
             raise ConfigurationError("doctor must run from the project virtual environment")
-    except ConfigurationError:
+    except (ConfigurationError, ProjectPathError):
         print(json.dumps({"status": "failed", "reason": "configuration_or_environment"}))
         return 2
 

@@ -9,6 +9,7 @@ the listener mode checks (Opus QA P3-1, P3-2).
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -183,7 +184,7 @@ def _report(
         "implementation_sha256": implementation_sha256(kind.implementation_files),
         "route_id": route_id,
         "binding": binding.model_dump(mode="json"),
-        "listener": listener.model_dump(mode="json"),
+        "listener": listener.edit_evidence_projection(),
         "service_id": listener.service.service_id,
         "service_base_url": validate_base_url(listener.base_url, allow_remote_endpoint=True),
         # A copy: a test that changes the report must not change the evidence with it.
@@ -813,3 +814,32 @@ def test_composition_derives_no_exemption_for_a_relabelled_unserved_flux_binding
     )
     assert config.served_by_managed_flux_listener is False
     assert config.requires_prompt_token_guard is True
+
+
+def test_served_report_refuses_changed_bound_field_and_accepts_changed_excluded_policy(
+    project_root: Path, project_tmp: Path, editor: EditorSettings
+) -> None:
+    binding, listener = _route(editor, FLUX_ROUTE)
+    evidence = _evidence_payload(binding, listener)
+
+    # 1. Base passing report matches.
+    report = _report(editor, evidence, project_root=project_root)
+    path, bound = _bind(project_tmp, report, evidence)
+    assert _validate(project_root, editor, path, bound)
+
+    # 2. Changed bound field in the recorded listener must be refused.
+    report_bound_changed = copy.deepcopy(report)
+    assert "source_max_side" in report_bound_changed["listener"]
+    report_bound_changed["listener"]["source_max_side"] = 1024
+    path_bound, bound_ref = _bind(project_tmp / "bound", report_bound_changed, evidence)
+    with pytest.raises(ServedReportError, match="it was recorded with other listener settings"):
+        _validate(project_root, editor, path_bound, bound_ref)
+
+    # 3. Excluded policy changes (flux_global_edit, images_generations, reference_generation)
+    # in recorded report must be accepted without affecting Edit evidence comparison.
+    report_excluded_changed = copy.deepcopy(report)
+    report_excluded_changed["listener"]["flux_global_edit"] = {"mode": "disabled"}
+    report_excluded_changed["listener"]["images_generations"] = {"mode": "disabled"}
+    report_excluded_changed["listener"]["reference_generation"] = {"enabled": False}
+    path_excluded, bound_ex = _bind(project_tmp / "excluded", report_excluded_changed, evidence)
+    assert _validate(project_root, editor, path_excluded, bound_ex)

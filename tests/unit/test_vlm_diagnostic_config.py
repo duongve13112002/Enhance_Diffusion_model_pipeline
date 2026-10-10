@@ -178,7 +178,7 @@ def test_enabled_block_requires_the_vision_profile() -> None:
     payload = {
         "verification": verification_settings("model"),
         "profile": "diagnostic-without-vision",
-        "policy": {"allow_cloud": True},
+        "policy": {"allow_cloud": True, "preservation_mode": "strict"},
         "vlm_diagnostic": enabled_payload()["vlm_diagnostic"],
     }
     assert "requires the Qwen vision profile" in validation_message(payload)

@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Annotated, Any, ClassVar, Literal, Self, cast
+from typing import Annotated, Any, ClassVar, Final, Literal, Self, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -1925,13 +1925,15 @@ class SafetensorsEditorPackageSettings(FrozenConfigModel):
         return self
 
 
+EDIT_EVIDENCE_EXCLUDED_POLICIES: Final[frozenset[str]] = frozenset(
+    {"images_generations", "flux_global_edit", "reference_generation"}
+)
+
+
 class LocalEditorSettings(FrozenConfigModel):
     def edit_evidence_projection(self) -> dict[str, Any]:
         """Bind shared/native Edit settings, excluding independent operation policies."""
-        return self.model_dump(
-            mode="json",
-            exclude={"images_generations", "flux_global_edit", "reference_generation"},
-        )
+        return normalize_listener_evidence_projection(self)
 
     # Omission retains the existing GGUF route. New layouts have no implicit choices.
     safetensors_package: SafetensorsEditorPackageSettings | None = None
@@ -2860,6 +2862,22 @@ class LocalEditorSettings(FrozenConfigModel):
             if revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
                 raise ValueError("editor artifact revision must be immutable")
         return self
+
+
+def normalize_listener_evidence_projection(
+    listener: LocalEditorSettings | Mapping[str, Any],
+) -> dict[str, Any]:
+    """Project listener settings for Edit evidence, without the independent operation policies."""
+
+    if isinstance(listener, LocalEditorSettings):
+        return listener.model_dump(mode="json", exclude=set(EDIT_EVIDENCE_EXCLUDED_POLICIES))
+    if isinstance(listener, Mapping):
+        return {
+            key: value
+            for key, value in listener.items()
+            if key not in EDIT_EVIDENCE_EXCLUDED_POLICIES
+        }
+    raise ValueError(f"expected LocalEditorSettings or Mapping, got {type(listener).__name__}")
 
 
 # Per-request Images Edit extension fields the adapter knows how to send (protocol-bound).

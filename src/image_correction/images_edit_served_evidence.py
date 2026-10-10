@@ -62,6 +62,7 @@ from .config import (
     LocalEditorSettings,
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
+    normalize_listener_evidence_projection,
     project_service_secret_loader,
 )
 from .editor_contracts import EditorCapabilities
@@ -806,13 +807,10 @@ def validate_served_report(
     _require_current_runtime(report)
     _require_route_identity(report, editor, service_id, binding, test_mode=test_mode)
     recorded_listener = report.get("listener")
-    current_listener = listener.edit_evidence_projection()
-    if isinstance(recorded_listener, Mapping):
-        # Accept legacy full snapshots without letting their generation state bind Edit.
-        recorded_listener = dict(recorded_listener)
-        recorded_listener.pop("images_generations", None)
-        # R3 GEN-WIRE: the reference-generation listener block is generation state too.
-        recorded_listener.pop("reference_generation", None)
+    if not isinstance(recorded_listener, Mapping):
+        raise ServedReportError("it recorded no listener settings")
+    recorded_listener = normalize_listener_evidence_projection(recorded_listener)
+    current_listener = normalize_listener_evidence_projection(listener)
     if test_mode:
         recorded_listener = _without_security_paths(recorded_listener)
         current_listener = _without_security_paths(current_listener)

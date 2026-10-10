@@ -133,6 +133,11 @@ class FixtureProcess(EditorProcessAdapter):
         return [str(executable), "-c", _FIXTURE_PROGRAM, self.mode, str(generation)]
 
     def _start(self, *, deadline: float | None = None):
+        if not (self.config.project_root / ".venv").exists():
+            pytest.skip(
+                "needs the project-root .venv interpreter; a git worktree reuses the canonical "
+                ".venv read-only and has none of its own (AGENTS.md section 4)"
+            )
         process = super()._start(deadline=deadline)
         self.children.append(process)
         return process
@@ -527,9 +532,23 @@ def test_editor_process_config_rejects_invalid_startup_budget(project_root: Path
             replace(config, startup_timeout_seconds=invalid)
 
 
+@pytest.fixture
+def synthetic_project_root(project_tmp: Path) -> Path:
+    directory_name = "Scripts" if sys.platform == "win32" else "bin"
+    executable_name = "python.exe" if sys.platform == "win32" else "python"
+    executable = project_tmp / ".venv" / directory_name / executable_name
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    executable.write_bytes(b"test-only executable marker")
+    (project_tmp / ".venv" / "pyvenv.cfg").write_text(
+        "include-system-site-packages = false\n", encoding="utf-8"
+    )
+    return project_tmp
+
+
 def test_worker_environment_is_offline_project_local_and_credential_free(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    synthetic_project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    project_root = synthetic_project_root
     monkeypatch.setenv("HF_TOKEN", "dummy-test-token")
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-test-key")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
