@@ -13,6 +13,7 @@ Rules that agents most often break. Breaking one fails the handoff.
 9. **Configuration:** no hardcoded deployment or user choice; every new or changed setting is validated, in the relevant example or profile, and has an override and a refusal test; classify every retained literal.
 10. **Test concurrency (decision 197):** run every pytest, mutant or probe test command through the machine-wide slot limiter: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/pm-scripts/test_slot.py -- <absolute interpreter path> -m pytest ...` (absolute paths only). It allows at most 4 test commands at once (2 while a GPU job runs); never bypass it or run test commands in parallel outside it. Exception: a Codex sandbox cannot write the shared lock directory, so Codex agents run tests directly (one test command at a time, -n at most 2) and the PM enforces the limit by scheduling at most 4 test-running agents (2 during GPU jobs).
 11. **Economy (decision 244):** the final reply is at most about 10 short lines (result, checks, open questions; details live in the task file). Keep tool output small: `pytest -q`, tail or grep long logs, read files by the needed range, never paste whole files or diffs into the conversation.
+12. **Process safety:** stop only processes you started, by the PID you recorded; never kill by name or command-line match (a match can hit your own supervisor or another agent).
 
 One-line form for Gemini prompts (agy accepts one line without double quotes):
 
