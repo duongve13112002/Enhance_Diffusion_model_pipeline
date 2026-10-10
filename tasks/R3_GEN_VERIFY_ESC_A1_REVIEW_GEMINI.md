@@ -186,3 +186,237 @@ The 11 implementer mutants were analyzed and confirmed:
 
 ---
 **Final Recommendation:** Approve R3-GEN-VERIFY-ESC attempt 1 for integration into `main`. The PM may proceed with committing, updating documentation indices, and running integration sweeps.
+
+
+## Attempt 2 delta re-review (Gemini, verbatim from .tmp/agy-work/genverifyesc-a2-review-g/out/review.md)
+
+# Delta Re-Review Report: R3-GEN-VERIFY-ESC (Attempt 2)
+
+- **Reviewer:** Gemini (delta re-reviewer, effort: high)
+- **Task:** R3-GEN-VERIFY-ESC (R-243, "Nối vào sinh ảnh"), attempt 2
+- **Risk Profile:** High risk (paid Claude calls, automatic acceptance)
+- **Target File Modified:** [`out/review.md`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/out/review.md)
+- **Base Commit / Branch:** `d2b3d0f7` / `r3-gen-verifyesc-20261011` (worktree `r3-gen-verifyesc`)
+- **Diff Evaluated:** [`notes/delta.diff`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/notes/delta.diff) (Attempt 1 `0cf68195` to Attempt 2)
+
+---
+
+## 1. Executive Verdict
+
+### **Verdict: PASS**
+
+The changes introduced in Attempt 2 of R3-GEN-VERIFY-ESC resolve all findings (F1, F2, F3) from Attempt 1 without introducing regressions in correction behavior, cap enforcement, day-share budgets, or selection ordering. The high-risk trust boundary between local VLM verification and cloud-escalated Claude Haiku 5.5 remains strictly fail-closed.
+
+Key delta conclusions:
+1. **F1 Resolution Verified:**
+   - When any candidate passes locally (`any(item.passed for item in verdicts)`), [`_escalate`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1335-L1416) immediately records `failed=False` via [`record_local`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1362) and returns `None` before [`window_route`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1385) is evaluated. No Claude call is made, no day-share slot is reserved, and no window cooldown slot is consumed.
+   - The new predicate [`_fill_can_lift`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1319-L1333) screens candidates whose shortfalls cannot be overcome by Claude verification (`NOT_COMPLETED`, job cap reasons, settled identity failure or mismatch). This prevents wasting the single Claude call on unliftable candidates and prevents starving lower-ranked liftable candidates.
+   - It is proven mathematically and structurally that [`_fill_can_lift`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1319-L1333) never skips an escalation that Decision 248.1 requires, never conceals local failures from the failure-rate window, and that violated requirements remain unliftable under Decision 248.3.
+2. **F2 Resolution Verified:**
+   - The window accounting rule ("one outcome per job, `failed = any(attempted)`") is pinned by explicit boolean assertions in [`test_all_candidates_verify_locally_then_one_claude_call_for_the_top_failing_one`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L275-L309) and the new [`test_a_job_with_no_liftable_candidate_records_one_failed_outcome_when_any_failed`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L349-L360), killing reviewer mutant RM-A (`any` -> `all`).
+3. **F3 Resolution Verified:**
+   - A dedicated Hypothesis property test [`test_property_resolve_review_never_lifts_a_rejection_or_an_open_item`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L573-L606) validates that [`merge_verification_payloads`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L108-L248) with `resolve_review=True` never upgrades a `REJECT` or a `REVIEW` containing open uncertainties, killing mutants RM-C and RM-D.
+   - The docstring of [`merge_verification_payloads`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L114-L122) was updated to accurately state the strictness of `resolve_review`.
+4. **Zero Regressions:**
+   - Correction behavior is untouched (`resolve_review` defaults to `False`; no logic edits to [`verification_merge.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py)).
+   - Cap and day-share enforcement remains shared, atomic, and unspent on unneeded paths.
+   - Candidate selection ordering in [`rank_candidates`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1071-L1080) and [`_ordered`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1064-L1069) is fully preserved.
+
+---
+
+## 2. Per-Finding Table (Attempt 1 Findings F1–F3)
+
+| Finding | Original Severity | Status in Attempt 2 | Description & Fix Verification | Primary Evidence / Catching Test |
+|---|---|---|---|---|
+| **F1** | P2 (blocking) | **RESOLVED** | **Early return on local pass & unliftable candidate screening:**<br>1. If `any(item.passed for item in verdicts)`, [`_escalate`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1359-L1363) records `failed=False` and exits before `window_route`. Zero calls, zero reservations, zero window routes.<br>2. [`_fill_can_lift`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1319-L1333) filters candidates with `NOT_COMPLETED`, `cap_reasons`, settled `identity_failure`, or `identity_matches != identity_total`. Lower-ranked liftable candidates are not starved.<br>3. When no target is selected or references are blocked, [`_escalate`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1376-L1382) records `failed=any(attempted)` without routing. | [`test_a_local_pass_means_no_candidate_needs_claude`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L290-L314)<br>[`test_a_candidate_no_fill_can_lift_is_not_escalated`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L328-L347)<br>[`test_the_escalation_is_composed_only_for_a_job_that_allows_the_cloud`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_pipeline_runtime.py#L716-L730) |
+| **F2** | P3 | **RESOLVED** | **Window outcome boolean pinning:**<br>The 3-candidate test previously asserted only `row[:2]`. It now asserts `outcomes(store) == [(JOB_ID, "verification", 1)]`. Added [`test_a_job_with_no_liftable_candidate_records_one_failed_outcome_when_any_failed`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L349-L360) verifying mixed outcome evaluation where all candidates are unliftable. Mutant RM-A (`any` -> `all`) is cleanly killed. | [`test_all_candidates_verify_locally_then_one_claude_call_for_the_top_failing_one`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L308)<br>[`test_a_job_with_no_liftable_candidate_records_one_failed_outcome_when_any_failed`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L349-L360) |
+| **F3** | P3 | **RESOLVED** | **Hypothesis property test for `resolve_review` invariants:**<br>Added [`test_property_resolve_review_never_lifts_a_rejection_or_an_open_item`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L573-L606) sampling over real observation payloads, clean `REJECT`, clean `REVIEW`, and `REVIEW` with open uncertainties. Confirms `REJECT` is never lifted and uncertainties block `ACCEPT`. Mutants RM-C and RM-D are killed. Fixed docstring in [`merge_verification_payloads`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L114-L122). | [`test_property_resolve_review_never_lifts_a_rejection_or_an_open_item`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L573-L606)<br>[`verification_merge.py:114-122`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L114-L122) |
+
+---
+
+## 3. New Findings Table (P0–P3)
+
+| Severity | File:Line | Concrete Input | Observed vs Expected | Minimal Fix | Reproduced or Reasoned | Bug Class |
+|---|---|---|---|---|---|---|
+| *None* | N/A | N/A | No P0, P1, P2, or P3 defects found. | N/A | Reasoned & inspected | N/A |
+
+*Note on P0–P2 blocking threshold:* No blocking defects with a named wrong result exist in Attempt 2. Residual note N1 (final `request_id` referencing local evidence) remains documented as an intentional provenance architecture decision.
+
+---
+
+## 4. In-Depth Technical Verification & Proofs
+
+### 4.1 Proof: Decision 248.1 Escalation is Never Skipped for Liftable Candidates
+
+Decision 248.1 mandates: *"Phase 1 verifies all $n$ candidates locally. Phase 2 escalates at most one candidate: the top-ranked candidate whose local verification failed with a retryable VLM error or returned UNVERIFIABLE, provided it was not already locally violated."*
+
+We prove that [`_fill_can_lift`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1319-L1333) never skips a candidate that Claude could legitimately lift to a pass.
+
+In [`generation_acceptance.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1319-L1333):
+```python
+def _fill_can_lift(verdict: CandidateVerdict, local: _LocalResult) -> bool:
+    return not (
+        verdict.status is FinalResultStatus.NOT_COMPLETED
+        or verdict.cap_reasons
+        or local.identity_failure is not None
+        or (verdict.identity is not None and verdict.identity_matches != verdict.identity_total)
+    )
+```
+
+For a candidate to achieve [`PASSED_AUTOMATED_CHECKS`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1004) under [`judge_candidate`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L996-L1006) and [`_require_complete_pass`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L412-L432):
+- **Criterion 1 (No Job Caps):** `cap_reasons` must be empty ([`_require_complete_pass:420`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L420)). `cap_reasons` is an invariant property of the job/pipeline execution; Claude verification cannot alter `cap_reasons`. If `verdict.cap_reasons` is non-empty, the candidate cannot pass. Skipping it is necessary and correct.
+- **Criterion 2 (Settled Identity Shortfall):** Reference identity is strictly local ([`_judge_identity:1268`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1268)); Claude evaluates prompt requirements only and does not judge reference identity. If `local.identity_failure is not None` (e.g. `judge_missing` or `judgement_failed`), identity cannot be established. If `verdict.identity is not None and verdict.identity_matches != verdict.identity_total`, the local judge has already settled that reference identity failed. In both cases, [`_require_complete_pass:419`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L419) forbids a pass. Skipping it is necessary and correct.
+- **Criterion 3 (Not Locally Violated):** If `verdict.status is FinalResultStatus.NOT_COMPLETED`, the candidate failed a hard check ([`judge_candidate:987-989`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L987-L989)). As proven in Section 4.3 below, under Decision 248.3, Claude cannot upgrade a local violation. Skipping it is necessary and correct.
+- **Candidates with Unjudged Identity:** If local verification failed before identity could be evaluated (i.e. `local.report is None`), `_judge_identity` exited early ([`generation_acceptance.py:1272`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1272)), leaving `local.identity = None` and `local.identity_failure = None`. Consequently, `verdict.identity is not None` evaluates to `False`, and `_fill_can_lift` returns `True`. If escalated, [`accept_generation_candidates:1513-1522`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1513-L1522) immediately runs `_judge_identity` once Claude provides the report.
+
+Thus, [`_fill_can_lift`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1319-L1333) never excludes any candidate that could legitimately be lifted to a pass.
+
+---
+
+### 4.2 Proof: Local Failures are Never Hidden from the Failure-Rate Window
+
+The failure-rate window trigger tracks the operational failure rate of the local VLM ([`claude_visual_transport.py:219-236`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/claude_visual_transport.py#L219-L236)).
+
+We inspect all execution branches in [`_escalate`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1335-L1416):
+
+1. **Preflight Failure Only (`not attempted`):**
+   `local_failed` returns `None` for admission/preflight errors (e.g. untrusted prompt, invalid format). These are not VLM inference failures. No outcome is recorded. Correct.
+2. **Local Pass Exists (`any(item.passed for item in verdicts)`):**
+   A candidate passed automated checks locally. The local VLM succeeded in evaluating the job. [`_escalate:1362`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1362) calls `record_local(job_id, failed=False)`. Correct.
+3. **No Target / Unliftable / Blocked Reference (`target is None or target.request is None or blocked`):**
+   No Claude call can be dispatched. Line 1378 executes:
+   ```python
+   await escalation.record_local(job_id, failed=any(attempted))
+   ```
+   If any candidate experienced a local VLM failure (timeout, unavailable, invalid JSON, or `UNVERIFIABLE`), `attempted` contains `True`, so `failed=True` is recorded in `claude_escalation_outcomes`. The local VLM failure is accurately reported to the window ledger.
+4. **Window Routed (`window_route(job_id) is not None`):**
+   Under Decision 236 F3 and [`ClaudeCallLedger.record_local_outcome`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/claude_call_ledger.py#L562-L565), window-routed jobs record no local outcome to avoid distorting cooldown statistics.
+5. **Per-Request Escalation (`not window_routed`):**
+   Line 1388 executes:
+   ```python
+   await escalation.record_local(job_id, failed=True)
+   ```
+   Even if `escalation.per_request` is disabled, the local failure is persisted before exiting.
+
+Therefore, local VLM failures are never hidden from the window ledger across any execution path.
+
+---
+
+### 4.3 Proof: Violated Requirement is Truly Unliftable Under 248.3
+
+Decision 248.3 establishes that the stricter verdict wins in all disagreements between local and cloud verifiers.
+
+In [`verification_merge.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L41-L45):
+```python
+_REQUIREMENT_RANK = {
+    RequirementStatus.SATISFIED: 0,
+    RequirementStatus.UNVERIFIABLE: 1,
+    RequirementStatus.VIOLATED: 2,
+}
+```
+
+In [`_choose`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L88-L96):
+```python
+def _choose(local: Any, claude: Any, rank: Mapping[Any, int]) -> tuple[bool, bool, bool]:
+    if rank[local] == 1:
+        judged = rank[claude] != 1
+        return judged, judged, False
+    take_claude = rank[claude] > rank[local]
+    return take_claude, False, {rank[local], rank[claude]} == {0, 2}
+```
+
+Assume local verification produced `RequirementStatus.VIOLATED` (`rank[local] == 2`):
+1. `rank[local] == 1` is `False`.
+2. `take_claude = rank[claude] > 2` is `False` for any valid `RequirementStatus` because the maximum rank is 2.
+3. In [`merge_verification_payloads:144`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L144), `chosen = other if take else item` selects `item` (the local `VIOLATED` check).
+4. In [`resolve_review:225`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L225), `all(item.status is RequirementStatus.SATISFIED for item in checks)` evaluates to `False`. The recommendation cannot become `ACCEPT`.
+5. In [`judge_candidate:944-947`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L944-L947), `violated > 0` appends `"mandatory_requirement_failed"` to `hard`, setting `status = FinalResultStatus.NOT_COMPLETED`.
+6. In [`_require_complete_pass:418`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L418), `self.violated_count` raises `GenerationAcceptanceError("verdict_pass_incomplete")`.
+
+Hence, a local violation is strictly and mathematically unliftable by Claude.
+
+---
+
+### 4.4 Proof: F2 Outcome Pinning and Mutant RM-A Kill
+
+In Attempt 1, reviewer mutant RM-A substituted `failed=any(attempted)` with `failed=all(attempted)`. It survived because multi-candidate tests asserted only `row[:2]`.
+
+In Attempt 2:
+1. In [`test_all_candidates_verify_locally_then_one_claude_call_for_the_top_failing_one:308`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L308):
+   Candidates 0 and 1 have `r0: UNCLEAR` (`failed = True`), while candidate 2 has `r0: MISSING` (`failed = False`).
+   `attempted = [True, True, False]`.
+   `any(attempted)` evaluates to `True` (`1`), whereas `all(attempted)` evaluates to `False` (`0`).
+   The assertion `assert outcomes(store) == [(JOB_ID, "verification", 1)]` fails under `all(attempted)`, killing RM-A.
+2. In [`test_a_job_with_no_liftable_candidate_records_one_failed_outcome_when_any_failed:359`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L359):
+   Candidate 0 has `UNCLEAR` (`True`), candidate 1 has `MISSING` (`False`), with `cap_reasons=("budget_reached",)`.
+   `attempted = [True, False]`.
+   The assertion `assert outcomes(store) == [(JOB_ID, "verification", 1)]` independently kills RM-A on the unliftable path.
+
+---
+
+### 4.5 Proof: F3 Property Test Coverage and Mutants RM-C / RM-D Kill
+
+In Attempt 1, reviewer mutant RM-C (`and not uncertainties` replaced by `and True`) survived because existing property tests only covered the label contract.
+
+In Attempt 2:
+[`test_property_resolve_review_never_lifts_a_rejection_or_an_open_item`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L573-L606) constructs payloads via [`_answer_pool`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L531-L570):
+1. **Killing RM-C (Uncertainties):**
+   `_answer_pool` explicitly generates `unclear = {**review, "uncertainties": ("the scene is unclear",)}`.
+   If RM-C were applied, `unclear` would be upgraded to `accept`. Line 601 asserts:
+   ```python
+   if chosen == "accept":
+       assert not payload.uncertainties
+   ```
+   This assertion fails because `payload.uncertainties == ["the scene is unclear"]`, killing RM-C.
+2. **Killing RM-D (Rejection):**
+   `_answer_pool` explicitly generates `reject = {"recommendation": VerificationRecommendation.REJECT}` with all checks `SATISFIED`.
+   If RM-D (`drop recommendation is REVIEW`) were applied, `reject` would be upgraded to `accept`. Line 598 asserts:
+   ```python
+   if "reject" in (local.recommendation.value, claude.recommendation.value):
+       assert chosen == "reject"
+   ```
+   This assertion fails, killing RM-D.
+
+---
+
+### 4.6 Non-Regression Verification: Correction, Cap, Day Share, and Selection Order
+
+1. **Correction Behavior:**
+   [`merge_verification_payloads`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L113) retains `resolve_review: bool = False` as default. Correction pipeline calls in [`visual_composition.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/visual_composition.py) omit `resolve_review`, preserving exact stricter-recommendation behavior. Zero runtime logic changes were made to [`verification_merge.py`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py).
+2. **Per-Job Cap (3 Calls) & Rolling Daily Share (10 Calls):**
+   Both limits are enforced in [`ClaudeCallLedger.reserve_escalation`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/claude_call_ledger.py#L295-L360) under SQLite `BEGIN IMMEDIATE`. When a job has a local pass or no liftable candidates, [`_escalate`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1335-L1416) exits before calling `escalation.verify`. No call reservations are created, preserving both caps.
+3. **Selection Order:**
+   [`_ordered`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1064-L1069) uses the total order defined in [`_ranking_key`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1037-L1061). Tier 0 (`PASSED_AUTOMATED_CHECKS`) strictly outranks all other tiers. Because a job with any local pass skips escalation entirely, an escalated result can never displace a local pass.
+
+---
+
+## 5. Comprehensive Coverage Table
+
+| Dimension | Primary Sources & Code Locations | Status | Verification Evidence / Catching Test |
+|---|---|---|---|
+| **1. Local Pass Early Return (F1)** | [`generation_acceptance.py:1359-1363`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1359-L1363) | CLEAN | [`test_a_local_pass_means_no_candidate_needs_claude`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L290-L314)<br>Records `failed=False`; zero Claude calls, zero reservations, zero window routes. |
+| **2. Unliftable Candidate Filter** | [`generation_acceptance.py:1319-1333`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1319-L1333) | CLEAN | [`test_a_candidate_no_fill_can_lift_is_not_escalated`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L328-L347)<br>Filters `NOT_COMPLETED`, `cap_reasons`, settled identity failures. |
+| **3. Decision 248.3 Stricter Verdict** | [`verification_merge.py:88-97`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L88-L97)<br>[`generation_acceptance.py:946-947`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L946-L947) | CLEAN | Proven in Section 4.3.<br>`_choose` preserves local `VIOLATED`, forcing `NOT_COMPLETED`. |
+| **4. Failure-Rate Window Accounting** | [`generation_acceptance.py:1378, 1388`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1378) | CLEAN | [`test_a_job_with_no_liftable_candidate_records_one_failed_outcome_when_any_failed`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L349-L360)<br>Local failures recorded accurately even when no call is made. |
+| **5. Partial-Failure Test Pinning (F2)** | [`test_generation_verification_escalation.py:308, 359`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L308) | CLEAN | Assertions check full tuples `[(JOB_ID, "verification", 1)]`. Mutant RM-A killed. |
+| **6. Hypothesis Property Test (F3)** | [`test_generation_verification_escalation.py:573-606`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L573-L606) | CLEAN | Property test runs over answer pool with `resolve_review=True`. Mutants RM-C and RM-D killed. |
+| **7. Correction Behavior Invariance** | [`verification_merge.py:113`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L113) | CLEAN | `resolve_review=False` default preserved. Zero runtime changes in correction path. |
+| **8. Shared Cap & Day Share Integrity** | [`claude_call_ledger.py:295-360`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/claude_call_ledger.py#L295-L360) | CLEAN | Unescalated paths create no ledger entries. Tested in [`test_a_local_pass_means_no_candidate_needs_claude:311`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L311). |
+| **9. Selection Ordering & Tier Preservation** | [`generation_acceptance.py:1037-1061`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1037-L1061) | CLEAN | Total order in `_ranking_key` maintained. Escalated results cannot displace local passes. |
+| **10. Automatic References Block Escalation** | [`generation_acceptance.py:1375-1382`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L1375-L1382) | CLEAN | [`test_automatic_references_block_the_escalation_and_the_candidate_stays_unverified`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/tests/unit/test_generation_verification_escalation.py#L713)<br>Exits before window routing; local failure recorded. |
+| **11. Disagreement Record Generation Binding** | [`verification_merge.py:332-368`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/verification_merge.py#L332-L368) | CLEAN | Schema `claude-generation-verification-disagreement-v1` omits `source_sha256`. |
+| **12. Import Closure & Profile Settings** | [`generation_acceptance.py:79`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_acceptance.py#L79)<br>[`generation_pipeline_runtime.py:607-609`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/src/image_correction/generation_pipeline_runtime.py#L607-L609) | CLEAN | Uses `typing.Protocol` for acceptance driver; lazy runtime imports. Hash scope tests untouched. |
+
+---
+
+## 6. Audit & Compliance Statement
+
+1. **Workspace Boundary:** All file inspections and edits were conducted strictly within `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\agy-work\genverifyesc-a2-review-g`.
+2. **Secrets Protection:** No paths in `.secrets/` were accessed, read, or cited.
+3. **Read Denials:** Zero read denials encountered across the 9 inspected files.
+4. **Command Execution:** In compliance with task instructions, no shell commands were executed.
+5. **Clean Exit:** No subagents, child processes, background workers, or sockets were spawned or left running.
+6. **Final File Modified:** Only [`out/review.md`](file:///D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/agy-work/genverifyesc-a2-review-g/out/review.md) was modified.
+
+---
+**Final Recommendation:** Approve R3-GEN-VERIFY-ESC attempt 2 for integration. All findings from attempt 1 are verified as fixed and tested.

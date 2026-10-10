@@ -67,3 +67,71 @@ Non-blocking notes:
 - Live Claude, GPU and network tests: not authorized.
 
 Scratch under `.tmp/review-genverifyesc/` was removed.
+
+## Attempt 2 delta re-review
+
+- **Scope:** diff `c6e00fd0..28b180c2`, which changes `_escalate`, adds `_fill_can_lift`, fixes the merge docstring and adds tests.
+- **Verdict: accept.** F1, F2 and F3 are fixed. The extra rule (only escalate a candidate a Claude fill could lift) never skips an escalation that 248.1 requires, and it does not hide window failures. No P0-P2 finding. One new P3 (cost only, not blocking) and two notes.
+
+| Finding | Status | Concrete scenario |
+|---|---|---|
+| F1 | **fixed** | `_escalate:1359-1363`: if any verdict passed, it records `failed=False` and returns before routing or reserving. `test_a_local_pass_means_no_candidate_needs_claude` covers pass index 0 and 1, for the per-request trigger and for a window pre-filled to trip: no Claude call, `escalation_counts` unchanged, no route row, outcome `0`. My mutant RM-E (short-circuit disabled) was **killed** (4 failed). |
+| F2 | **fixed** | The 3-candidate test now pins `outcomes == [(JOB_ID, "verification", 1)]`. A new no-liftable-candidate test pins `1` for an unclear candidate plus a missing one. Attempt 1's RM-A (`any` changed to `all`) is now caught by the 3-candidate assertion (reasoned: `attempted=[True, True, False]`). |
+| F3 | **fixed** | `test_property_resolve_review_never_lifts_a_rejection_or_an_open_item` draws from real observation payloads plus clean REVIEW, REVIEW-with-uncertainty and clean REJECT variants. My mutants were both **killed** by it: RM-C (`and not uncertainties` changed to `and True`) and RM-D (`is REVIEW` changed to `is not ACCEPT`, which would lift REJECT). The docstring now states the NOT_APPLICABLE and REJECT behaviour. |
+
+### Extra rule (`_fill_can_lift`, `generation_acceptance.py:1319-1332`)
+
+Does it ever skip a required escalation? **No.** I checked each excluded case against the code path that would follow an escalation:
+- **`NOT_COMPLETED`:** comes only from three hard reasons, `mandatory_requirement_failed`, `blocking_new_issue` and `reference_identity_mismatch` (`:946-982`).
+  - Under 248.3, `_choose` keeps a local VIOLATED whatever Claude answers (`rank[local] != 1`, so the maximum rank wins), and the merge unions local new issues.
+  - Identity stays local and is never re-judged when it is already set (`:1513`, condition `local.identity is None and local.identity_failure is None`).
+  - So all three survive any Claude reply. A violated requirement is truly unliftable.
+- **`cap_reasons`:** `_require_complete_pass` (`:412`) refuses any cap (`:420`).
+- **`identity_failure` set, or confirmed count below total:** the identity re-judge runs only when both fields are empty. A settled shortfall therefore remains, and `_require_complete_pass` refuses `identity_matches != identity_total` (`:419`).
+- **Local error:** the candidate still qualifies, because `identity_failure` is set only when a local report exists (`_judge_identity` returns early when `report is None`). Claude-alone after a local error (decision 236) is preserved.
+
+Does it change the window statistics in a way that hides failures? **No (reproduced by simulation).** Scratch probe on the real `ClaudeCallLedger` with `WINDOW` (10 jobs, 0.5 threshold, cooldown 10), a pre-tripped window, and deterministic job streams at several local failure rates. Each cell is failing jobs routed, with healthy jobs routed in brackets:
+
+| Failure pattern | a1 policy (route every job) | a2 policy (record healthy jobs, route failing ones) |
+|---|---|---|
+| `FH` (50%) | 25/50 [25] | 35/50 [0] |
+| `FFFHFHFHFH` (60%) | 30/60 [20] | 40/60 [0] |
+| `FHHFH` (40%) | 4/40 [6] | 10/40 [0] |
+| `FFFFFFHHHH` (60%) | 30/60 [20] | 40/60 [0] |
+
+- a2 routes at least as many failing jobs at every rate, and no cooldown slot goes to a healthy job.
+- Residual skew (note N3 below): healthy jobs now record outcomes during a cooldown while routed failing jobs record none, so the first post-cooldown window leans towards successes. In the runs above this did not delay routing. Every failing job that is not routed still records `failed=1` (`:1385-1390`), and no failure is dropped.
+- A passed job records `failed=False` even if its other candidates had local VLM failures. This follows the PM's F1 ruling: the window now measures "jobs that needed Claude", not the raw VLM failure rate.
+
+### New findings and notes
+
+| # | Sev | File:line | Input | Observed vs expected | Minimal fix | Evidence | Class |
+|---|---|---|---|---|---|---|---|
+| F4 | P3 (cost only, not blocking) | `src/image_correction/generation_acceptance.py:1326-1331` | One candidate whose local reply leaves `r0` unverifiable **and** answers damage `yes`, giving a local `new_issues` item of severity `uncertain`; per-request on | **Observed:** `_fill_can_lift` is True, so one Claude call is made. The merge unions local `new_issues` (`verification_merge.py:233-236`), `resolve_review` stays REVIEW, and the verdict ends `NEEDS_REVIEW` (`new_issue_reported`), so the call can never yield a pass. **Expected (per the predicate's own docstring):** an unliftable candidate is not escalated. Sibling: a local-error candidate with references but `judge=None` is escalated and then gets `judge_missing`; production always composes a judge, so this is a test-only path. | Add `or (local.report is not None and local.report.payload.new_issues)` to `_fill_can_lift`, plus a test. | reasoned (path above) | F1 class: the escalation trigger ignores an outcome that is already settled. Never a false pass. |
+| N3 | note | `generation_acceptance.py:1359-1390` | The window simulation above | Post-cooldown window samples include healthy jobs recorded during the cooldown but not the routed failing jobs; no failure is dropped and routing was not reduced | None needed. Record it with the window PM decision. | reproduced (simulation) | window statistics |
+| N4 | note (process, PM) | `tasks/R3_GEN_VERIFY_ESC_TASK.md`, Attempt 2 | The extra `_fill_can_lift` rule (cap, identity shortfall and violated requirement mean no call; such a job is not routed) | It is a product-semantics extension of 248.1 and is not logged as "PM decision pending user review" (the only pending entry there is the window note) | The PM logs it in `tasks/STATUS.md` at integration | reasoned | process (CLAUDE.md §2) |
+
+### Regressions in the changed lines: none
+
+- Correction: `ClaudeVisualEscalation`, `visual_composition._verify` and the `resolve_review=False` path are untouched. Only a docstring changed in `verification_merge.py`.
+- A passed job reaches neither `window_route` nor `escalation.verify`, so it makes no reservation and does not touch the cap or the day share (`escalation_counts` unchanged in the F1 test).
+- Selection: `rank_candidates` and `_ranking_key` are unchanged, and the target is still the first `_ordered` match.
+- Automatic-reference block (248.4): it still sets `blocked_automatic_reference` on the would-be target before any routing.
+- Runtime test: it now expects `["record_local:False"]` for a usable verdict, which matches the new order.
+
+### Commands (via `test_slot.py`, copied tree `src tests prompts configs contracts`, import origin asserted)
+
+- Baseline: `test_generation_verification_escalation.py` plus `test_generation_pipeline_runtime.py`, **91 passed**.
+- Mutants:
+  - RM-C (property test only): killed.
+  - RM-D (property test only): killed.
+  - RM-E (`if any(passed)` changed to `if False`): killed, 4 failed.
+  - RM-F (drop `cap_reasons` from `_fill_can_lift`): killed, 3 failed.
+- Window probe: the table above.
+- `not_run`:
+  - `ruff` and `mypy` (author ran them, no suspicion).
+  - Full suite (PM).
+  - `test_claude_escalation.py` and correction tests (no changed lines reach them).
+  - Live tests (not authorized).
+  - F4 as an executed probe (reasoned only).
+- Scratch `.tmp/rereview-genverifyesc/` removed.
