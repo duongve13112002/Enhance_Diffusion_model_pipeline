@@ -831,6 +831,7 @@ def test_served_report_refuses_changed_bound_field_and_accepts_changed_excluded_
     report_bound_changed = copy.deepcopy(report)
     assert "source_max_side" in report_bound_changed["listener"]
     report_bound_changed["listener"]["source_max_side"] = 1024
+    (project_tmp / "bound").mkdir()
     path_bound, bound_ref = _bind(project_tmp / "bound", report_bound_changed, evidence)
     with pytest.raises(ServedReportError, match="it was recorded with other listener settings"):
         _validate(project_root, editor, path_bound, bound_ref)
@@ -841,5 +842,6 @@ def test_served_report_refuses_changed_bound_field_and_accepts_changed_excluded_
     report_excluded_changed["listener"]["flux_global_edit"] = {"mode": "disabled"}
     report_excluded_changed["listener"]["images_generations"] = {"mode": "disabled"}
     report_excluded_changed["listener"]["reference_generation"] = {"enabled": False}
+    (project_tmp / "excluded").mkdir()
     path_excluded, bound_ex = _bind(project_tmp / "excluded", report_excluded_changed, evidence)
     assert _validate(project_root, editor, path_excluded, bound_ex)
