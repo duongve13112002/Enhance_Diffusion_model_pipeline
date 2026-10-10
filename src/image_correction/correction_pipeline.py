@@ -1565,6 +1565,13 @@ class CorrectionPipeline:
                     preservation_mode=work.requested_preservation_mode,
                     exact_pixel_evidence=work.requested_preservation_mode == "pixel_exact"
                     and (result.composite is not None or request.capabilities.supports_pixel_exact),
+                    # The gate demands structure exactly when the verifier was asked for it.
+                    require_global_structure=_requires_global_structure(
+                        request,
+                        None
+                        if work._reference_pass is None
+                        else work._reference_pass.whole_regions,
+                    ),
                     technical_report=technical,
                     visual_report=visual,
                 )
@@ -1914,6 +1921,15 @@ class CorrectionPipeline:
 
 def _is_global_edit(request: EditRequest) -> bool:
     return any(region.support_kind is RegionSupportKind.GLOBAL for region in request.regions)
+
+
+def _requires_global_structure(
+    request: EditRequest, whole_regions: tuple[RegionBinding, ...] | None
+) -> bool:
+    """Mirror the region scope the verification request carries (whole regions override)."""
+
+    regions = request.regions if whole_regions is None else whole_regions
+    return any(region.support_kind is RegionSupportKind.GLOBAL for region in regions)
 
 
 def _exceeds_resolution(request: EditRequest, max_resolution: int | None) -> bool:

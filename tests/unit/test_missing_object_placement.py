@@ -2858,7 +2858,9 @@ def test_every_correction_profile_declares_the_placement_key() -> None:
     profiles = [
         path
         for path in sorted((ROOT / "configs").rglob("*.yaml"))
-        if path.parent.name not in {"evaluation", "hosts"} and not path.name.endswith(".local.yaml")
+        # configs/overlays/ holds key fragments to apply to a profile, not profiles.
+        if path.parent.name not in {"evaluation", "hosts", "overlays"}
+        and not path.name.endswith(".local.yaml")
     ]
     checked = 0
     for path in profiles:
@@ -3025,7 +3027,10 @@ def test_null_placement_block_keeps_older_profile_dumps_unchanged() -> None:
 def _round_trip_profiles() -> list[str]:
     profiles = []
     for path in sorted((ROOT / "configs").rglob("*.yaml")):
-        if path.parent.name in {"evaluation", "hosts"} or path.name.endswith(".local.yaml"):
+        # configs/overlays/ holds key fragments to apply to a profile, not profiles.
+        if path.parent.name in {"evaluation", "hosts", "overlays"} or path.name.endswith(
+            ".local.yaml"
+        ):
             continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         # The registered non-composable SGLang example does not load at all.

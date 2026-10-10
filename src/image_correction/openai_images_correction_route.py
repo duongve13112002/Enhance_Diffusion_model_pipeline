@@ -429,6 +429,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 reviewed_plan=authorization.support_request.reviewed_plan,
                 authority=self._registry.resolve_authority(authorization),
                 allow_cloud=authorization.support_request.policy.allow_cloud,
+                escalation_job_id=context.job_id,
             )
             owned.own_cleanup(visual.close)
             pass_source: bytes | None = None

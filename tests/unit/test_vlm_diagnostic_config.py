@@ -85,7 +85,10 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
     profiles = [
         path
         for path in sorted((ROOT / "configs").rglob("*.yaml"))
-        if path.name not in skipped and not path.name.endswith(".local.yaml")
+        # configs/overlays/ holds key fragments to apply to a profile, not profiles.
+        if path.name not in skipped
+        and path.parent.name != "overlays"
+        and not path.name.endswith(".local.yaml")
     ]
     assert len(profiles) >= 25
     for path in profiles:

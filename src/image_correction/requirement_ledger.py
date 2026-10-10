@@ -146,9 +146,16 @@ class PlannerAttemptEvidence(LedgerModel):
     # Advisory planner-reply findings, recorded as counts so no prompt text is retained.
     unmatched_excerpt_count: StrictInt = Field(default=0, ge=0, le=MAX_LEDGER_REQUIREMENTS)
     uncovered_word_segment_count: StrictInt = Field(default=0, ge=0, le=MAX_LEDGER_REQUIREMENTS)
+    # Decision 236 label of an escalated attempt; omitted otherwise so old evidence
+    # serializes unchanged (the ledger digest excludes attempts in any case).
+    escalation_trigger: Literal["per_request", "failure_rate_window"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_schema_error_evidence(self) -> Self:
+        if self.escalation_trigger is not None and self.attempt is not PlannerAttemptKind.FALLBACK:
+            raise ValueError("an escalated planner attempt must be the fallback attempt")
         if not qwen_failure_code_matches_outcome(self.qwen_failure_code, self.outcome):
             raise ValueError("Qwen failure code does not match planner outcome")
         if (

@@ -298,8 +298,13 @@ class AsyncImageGenerationClient:
         original_ledger: Any = None,
         generator_prompt_budget: Any = None,
         original_prompt_format: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
+        escalation_job_id: str | None = None,
         **fields: Any,
     ) -> dict[str, Any]:
+        """``escalation_job_id`` is the generation job's id, shared by every escalating role.
+
+        An enhancer with Claude escalation (decision 236) refuses a call without it.
+        """
         self._validate_before_admission(prompt, enhanced_prompt, fields)
         deadline = asyncio.get_running_loop().time() + self._settings.request_timeout_seconds
         async with self._condition:
@@ -317,6 +322,7 @@ class AsyncImageGenerationClient:
                     original_ledger=original_ledger,
                     generator_prompt_budget=generator_prompt_budget,
                     original_prompt_format=original_prompt_format,
+                    escalation_job_id=escalation_job_id,
                     deadline=deadline,
                     **fields,
                 )
@@ -335,6 +341,7 @@ class AsyncImageGenerationClient:
         original_ledger: Any = None,
         generator_prompt_budget: Any = None,
         original_prompt_format: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
+        escalation_job_id: str | None = None,
         deadline: float,
         **fields: Any,
     ) -> dict[str, Any]:
@@ -351,6 +358,7 @@ class AsyncImageGenerationClient:
                 generator_limit=self._settings.request.max_prompt_tokens,
                 request_id=uuid4().hex,
                 original_format=original_prompt_format,
+                escalation_job_id=escalation_job_id,
             )
             enhanced_prompt = enhancement.enhanced_prompt
             enhancement_lineage = enhancement.lineage

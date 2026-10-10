@@ -39,6 +39,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.requirement_ledger import (
     LEDGER_CONTRACT_VERSION,
+    CoverageVerdict,
     ExtractionMethod,
     LedgerDiagnostic,
     LedgerStatus,
@@ -193,6 +194,9 @@ class RequirementPlanningInvocation(PlannerModel):
     original_prompt: PromptEnvelope
     enhanced_prompt: PromptEnvelope | None = None
     source_image: PlannerImage | None
+    # Decision 236 job whose escalation caps and window entry every role shares; a
+    # service with escalation refuses an invocation without one (never per-call ids).
+    escalation_job_id: RegistryId | None = None
 
     @model_validator(mode="after")
     def prompt_roles_are_fixed(self) -> Self:
@@ -295,6 +299,25 @@ class PlannerProvider(Protocol):
     ) -> PlannerProviderCompletion: ...
 
 
+class PlannerEscalation(Protocol):
+    """Decision 236 hook: one injected, budgeted Claude escalation for this service.
+
+    ``provider`` returns a FALLBACK-only Claude provider bound to the trigger label. The
+    hook owns admission (cloud policy, role switch, caps); the service owns when to ask.
+    """
+
+    @property
+    def per_request(self) -> bool: ...
+
+    async def window_route(self, job_id: str) -> Literal["failure_rate_window"] | None: ...
+
+    async def record_local(self, job_id: str, *, failed: bool) -> None: ...
+
+    def provider(
+        self, trigger: Literal["per_request", "failure_rate_window"]
+    ) -> PlannerProvider: ...
+
+
 class PlannerServiceDecision(StrEnum):
     COMPLETE = "complete"
     NEEDS_REVIEW = "needs_review"
@@ -348,7 +371,15 @@ class RequirementPlannerService:
         max_atomic_excerpt_units: int,
         min_blocking_uncovered_run_units: int,
         max_uncovered_unit_fraction: float,
+        escalation: PlannerEscalation | None = None,
     ) -> None:
+        if escalation is not None and (
+            fallback_enabled
+            or fallback is not None
+            or qwen.descriptor.provider_kind is not PlannerProviderKind.QWEN
+        ):
+            # Three attempt slots: local normal, local retry, one escalation.
+            raise ValueError("Claude escalation needs a local Qwen planner and no other fallback")
         if qwen.descriptor.provider_kind not in {
             PlannerProviderKind.QWEN,
             PlannerProviderKind.CLAUDE,
@@ -412,6 +443,7 @@ class RequirementPlannerService:
         self._qwen = qwen
         self._fallback = fallback
         self._fallback_enabled = fallback_enabled
+        self._escalation = escalation
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._max_admitted = max_concurrency + max_queue_size
         self._timeout_seconds = float(timeout_seconds)
@@ -452,6 +484,8 @@ class RequirementPlannerService:
         # show SOURCE never degrades to a text-only plan, and no slot or counter is touched.
         if self._include_source_image and invocation.source_image is None:
             raise PlannerSourceImageMissingError()
+        if self._escalation is not None and invocation.escalation_job_id is None:
+            raise ValueError("Claude escalation needs the job id that every role shares")
         with self._state_lock:
             if self._inflight >= self._max_admitted:
                 self._rejected += 1
@@ -558,6 +592,45 @@ class RequirementPlannerService:
                 fallback_used=False,
             )
 
+        # Decision 236: escalation only under the request's own cloud policy.
+        escalation = self._escalation if invocation.allow_cloud else None
+        # plan() refuses a missing job id whenever escalation is composed, so the
+        # request id only types the branch where no escalation runs.
+        job_id = invocation.escalation_job_id or invocation.request_id
+        window_trigger = None if escalation is None else await escalation.window_route(job_id)
+        escalated: RequirementLedger | None = None
+        if escalation is not None and window_trigger is not None:
+            provider = escalation.provider(window_trigger)
+            _, escalated, _, _ = await self._attempt(
+                provider=provider,
+                invocation=invocation,
+                attempt=PlannerAttemptKind.FALLBACK,
+                extraction_method=ExtractionMethod(provider.descriptor.provider_kind.value),
+                previous_content=None,
+                feedback=(),
+                attempts=attempts,
+                deadline=deadline,
+                work_deadline=work_deadline,
+                escalation_trigger=window_trigger,
+            )
+            if _trusted(escalated):
+                assert escalated is not None
+                return RequirementPlanningResult(
+                    ledger=escalated,
+                    decision=PlannerServiceDecision.COMPLETE,
+                    fallback_used=True,
+                )
+            # Claude could not settle a window-routed job: run the normal local path.
+        # Trigger (a) replaces an untrusted complete local ledger, so keep looking.
+        per_request = escalation is not None and window_trigger is None and escalation.per_request
+
+        def accept_local(candidate: RequirementLedger | None) -> bool:
+            return (
+                candidate is not None
+                and candidate.status is LedgerStatus.COMPLETE
+                and (_trusted(candidate) or not per_request)
+            )
+
         outcome, ledger, previous_content, feedback = await self._attempt(
             provider=self._qwen,
             invocation=invocation,
@@ -569,7 +642,10 @@ class RequirementPlannerService:
             deadline=deadline,
             work_deadline=work_deadline,
         )
-        if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
+        if accept_local(ledger):
+            assert ledger is not None
+            if escalation is not None and window_trigger is None:
+                await escalation.record_local(job_id, failed=not _trusted(ledger))
             return RequirementPlanningResult(
                 ledger=ledger,
                 decision=PlannerServiceDecision.COMPLETE,
@@ -600,7 +676,10 @@ class RequirementPlannerService:
             )
             if retry_ledger is not None:
                 ledger = retry_ledger
-            if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
+            if accept_local(ledger):
+                assert ledger is not None
+                if escalation is not None and window_trigger is None:
+                    await escalation.record_local(job_id, failed=not _trusted(ledger))
                 return RequirementPlanningResult(
                     ledger=ledger,
                     decision=PlannerServiceDecision.COMPLETE,
@@ -608,6 +687,45 @@ class RequirementPlannerService:
                 )
 
         fallback_used = False
+        # The bounded local attempt (one call plus at most one retry) failed. Only an
+        # allowlisted model failure enters the window or escalates; a refusal, a rate
+        # limit or a setup failure records nothing, as in verification (F5).
+        model_failure = outcome in _ESCALATION_TRIGGER_OUTCOMES or ledger is not None
+        if escalation is not None and window_trigger is None and model_failure:
+            await escalation.record_local(job_id, failed=True)
+            if per_request and asyncio.get_running_loop().time() < work_deadline:
+                fallback_used = True
+                provider = escalation.provider("per_request")
+                _, escalated, _, _ = await self._attempt(
+                    provider=provider,
+                    invocation=invocation,
+                    attempt=PlannerAttemptKind.FALLBACK,
+                    extraction_method=ExtractionMethod(provider.descriptor.provider_kind.value),
+                    previous_content=None,
+                    feedback=(),
+                    attempts=attempts,
+                    deadline=deadline,
+                    work_deadline=work_deadline,
+                    escalation_trigger="per_request",
+                )
+                # The same completeness rule as any local result; consumers still
+                # apply the trusted-coverage test, so schema validity never passes.
+                if escalated is not None and escalated.status is LedgerStatus.COMPLETE:
+                    return RequirementPlanningResult(
+                        ledger=escalated,
+                        decision=PlannerServiceDecision.COMPLETE,
+                        fallback_used=True,
+                    )
+                if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
+                    # Claude failed; the untrusted local ledger stands, as without
+                    # escalation, now bound to every attempt including Claude's.
+                    return RequirementPlanningResult(
+                        ledger=_with_attempts(ledger, tuple(attempts)),
+                        decision=PlannerServiceDecision.COMPLETE,
+                        fallback_used=True,
+                    )
+        if ledger is None and escalated is not None:
+            ledger = escalated
         if (
             outcome in _FALLBACK_TRIGGER_OUTCOMES
             and invocation.allow_cloud
@@ -661,12 +779,14 @@ class RequirementPlannerService:
         attempts: list[PlannerAttemptEvidence],
         deadline: float,
         work_deadline: float,
+        escalation_trigger: Literal["per_request", "failure_rate_window"] | None = None,
     ) -> tuple[
         PlannerAttemptOutcome,
         RequirementLedger | None,
         str | None,
         tuple[PlannerIssue, ...],
     ]:
+        # Every evidence record of an escalated attempt carries its trigger label.
         if asyncio.get_running_loop().time() >= work_deadline:
             outcome = PlannerAttemptOutcome.DEADLINE_EXCEEDED
             attempts.append(
@@ -677,6 +797,7 @@ class RequirementPlannerService:
                     attempt=attempt,
                     outcome=outcome,
                     response_sha256=None,
+                    escalation_trigger=escalation_trigger,
                 )
             )
             return outcome, None, previous_content, ()
@@ -710,6 +831,7 @@ class RequirementPlannerService:
                 outcome=error.outcome,
                 response_sha256=error.response_sha256,
                 qwen_failure_code=(error.qwen_failure_code if provider is self._qwen else None),
+                escalation_trigger=escalation_trigger,
             )
             attempts.append(evidence)
             return error.outcome, None, previous_content, ()
@@ -735,6 +857,7 @@ class RequirementPlannerService:
                     qwen_failure_code=(
                         PlannerQwenFailureCode.MODEL_MISMATCH if provider is self._qwen else None
                     ),
+                    escalation_trigger=escalation_trigger,
                 )
             )
             return outcome, None, completion.content, ()
@@ -780,6 +903,7 @@ class RequirementPlannerService:
                     schema_error_category=category,
                     schema_error_locations=locations,
                     schema_error_codes=codes,
+                    escalation_trigger=escalation_trigger,
                 )
             )
             return outcome, None, completion.content, ()
@@ -804,6 +928,7 @@ class RequirementPlannerService:
                 item.code in {"excerpt_not_found", "segment_invalid"} for item in issues
             ),
             uncovered_word_segment_count=sum(item.code == "words_uncovered" for item in issues),
+            escalation_trigger=escalation_trigger,
         )
         prospective_attempts = (*attempts, evidence)
         try:
@@ -843,6 +968,41 @@ _QWEN_REPAIR_OUTCOMES = frozenset(
     }
 )
 _FALLBACK_TRIGGER_OUTCOMES = _QWEN_RETRY_OUTCOMES
+# Decision 236 trigger (a) allowlist: response, schema and coverage failures of the
+# bounded local attempt (an untrusted complete ledger also escalates). A refusal or a
+# rate limit never escalates to another model.
+_ESCALATION_TRIGGER_OUTCOMES = frozenset(
+    {
+        *_QWEN_RETRY_OUTCOMES,
+        PlannerAttemptOutcome.PROVIDER_FAILURE,
+        PlannerAttemptOutcome.DEADLINE_EXCEEDED,
+    }
+)
+
+
+def _trusted(ledger: RequirementLedger | None) -> bool:
+    """The consumers' trust test (see ``is_trusted_generation_ledger``)."""
+
+    return (
+        ledger is not None
+        and ledger.status is LedgerStatus.COMPLETE
+        and ledger.coverage_verdict is CoverageVerdict.TRUSTED
+        and ledger.upgraded_from_version is None
+    )
+
+
+def _with_attempts(
+    ledger: RequirementLedger, attempts: tuple[PlannerAttemptEvidence, ...]
+) -> RequirementLedger:
+    """Rebind a ledger to the full attempt list; its digest excludes attempts."""
+
+    return RequirementLedger.model_validate(
+        {
+            **ledger.model_dump(mode="python", exclude={"planner_attempts"}),
+            "planner_attempts": attempts,
+        }
+    )
+
 
 _PLANNER_SYSTEM_TEXT = (
     "Extract every visual requirement stated in the user's image prompt. "

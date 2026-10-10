@@ -20,6 +20,7 @@ from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from tests.config_factories import verification_settings
 from tests.unit.claude_fixtures import ROOT, client, paths, profile, settings
+from tests.unit.test_claude_escalation import ESCALATION_LEAVES
 
 # Every leaf setting is inventoried. Protocol fixed values have refusal-only
 # overrides: accepting a non-default retry/attempt value would be a defect.
@@ -155,6 +156,8 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
             f"roles.{role}.enabled"
             for role in ("planner_primary", "planner_fallback", "audit", "verification")
         }
+        # Decision 236 leaves have their rows in test_claude_escalation.
+        | {f"escalation.{leaf}" for leaf in ESCALATION_LEAVES}
     )
     assert leaves(profile()) == covered
 

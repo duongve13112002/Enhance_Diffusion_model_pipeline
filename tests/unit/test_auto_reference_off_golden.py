@@ -62,6 +62,14 @@ The integration merge of KNOWLEDGE-EMBED-TEXT after SELECT-ACCEPT recomputes dev
 linux-h200 from the merged settings: both carry the INT keys and the new
 ``knowledge.index.text_projection`` block, which is in the digest; the other seven pins are
 unchanged (attribution: integration merge).
+R3-CLAUDE-ESCALATION (decision 236) adds the required, disabled ``claude.escalation`` block;
+only dev and linux-h200 carry a ``claude`` block, so only those two pins change (old/new:
+tasks/R3_CLAUDE_ESCALATION_TASK.md). Its attempt 2 (decisions 241, 242) sets the daily share
+to 10 and adds ``claude.escalation.disagreement_directory`` in the same two profiles; those
+two pins change again (old/new: the same task file, a2).
+The integration merge of CLAUDE-ESCALATION into INT recomputes dev and linux-h200 from the
+merged settings (both sides' keys); the other seven pins are unchanged (attribution:
+integration merge).
 """
 
 from __future__ import annotations
@@ -78,8 +86,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "de66a28982b7103f0f22d280bf48c1a84409b87dd87a55ca350aaf0604c6fd17",
-    "configs/linux-h200.yaml": "a78c099a808dba2a9f7872bd4626d4f8c4323b5c16c9ee72366d635bb0464d76",
+    "configs/dev.yaml": "07f18814a3a8a2937cbc90040b0cd601c0b6f76f71b49d97facb1a90c4a79563",
+    "configs/linux-h200.yaml": "7f0cb769e7fdf3c8b9c711b1dc4dd7608638d5caf7f02b093c594818db5f403a",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),

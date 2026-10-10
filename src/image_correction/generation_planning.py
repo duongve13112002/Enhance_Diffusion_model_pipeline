@@ -44,12 +44,16 @@ async def plan_generation_prompt(
     request_id: str,
     original_prompt: str,
     allow_cloud: bool,
+    escalation_job_id: str | None = None,
 ) -> RequirementLedger:
     """Plan one generation job from its original prompt, with one planner service call.
 
     The returned ledger may be untrusted (see :func:`is_trusted_generation_ledger`); the
     caller owns the ``ledger_untrusted`` cap and must skip retrieval and enhancement
     for such a ledger. This function never upgrades or hides that status.
+
+    ``escalation_job_id`` is the generation job's id, shared with the enhancer and
+    acceptance (decision 236); a service with Claude escalation refuses ``None``.
 
     Raises:
         PlannerSourceImageMissingError: the service is configured with
@@ -79,6 +83,7 @@ async def plan_generation_prompt(
         original_prompt=original,
         enhanced_prompt=None,
         source_image=None,
+        escalation_job_id=escalation_job_id,
     )
     ledger = (await service.plan(invocation)).ledger
     # A self-consistent ledger is not authority: it must name this exact prompt and carry

@@ -286,7 +286,19 @@ def test_a2_each_base_review_reason_survives_structure(
                 )
             }
         )
-    plain = apply_result_gate(value.model_copy(update={"require_global_structure": False}))
+    # The base decision: structure not required and no comparison present (a present
+    # comparison that reports a change is never ignored, even unrequired).
+    plain_input = value.model_copy(update={"require_global_structure": False})
+    if plain_input.visual_report is not None:
+        stripped = plain_input.visual_report.payload.model_copy(
+            update={"structural_comparison": None}
+        )
+        plain_input = plain_input.model_copy(
+            update={
+                "visual_report": plain_input.visual_report.model_copy(update={"payload": stripped})
+            }
+        )
+    plain = apply_result_gate(plain_input)
     assert plain.status is FinalResultStatus.NEEDS_REVIEW and reason in plain.reason_codes
     result = apply_result_gate(value)
     assert result.reason_codes[: len(plain.reason_codes)] == plain.reason_codes

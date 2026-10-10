@@ -31,7 +31,11 @@ from image_correction.auto_reference_synthesis import qwen_placement_transport
 from image_correction.claude_audit import ClaudeAuditService
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_client import ClaudeClientFactory
-from image_correction.claude_requirement_provider import ClaudeRequirementPlannerProvider
+from image_correction.claude_escalation import ClaudeEscalationController
+from image_correction.claude_requirement_provider import (
+    ClaudePlannerEscalation,
+    ClaudeRequirementPlannerProvider,
+)
 from image_correction.claude_runtime import claude_stage_client_from_settings
 from image_correction.config import (
     PlacementPlanningSettings,
@@ -293,6 +297,7 @@ def requirement_audit_runtime_from_settings(
     claude_ledger = None
     claude_client = None
     primary: PlannerProvider = qwen
+    planner_escalation: ClaudePlannerEscalation | None = None
     fallback_enabled = planner_settings.gemini_fallback.enabled
     if claude_settings is not None and claude_settings.enabled:
         claude_ledger = ClaudeCallLedger(resolved.project_paths, claude_settings.ledger)
@@ -307,6 +312,13 @@ def requirement_audit_runtime_from_settings(
         elif claude_settings.roles.planner_fallback.enabled:
             fallback = ClaudeRequirementPlannerProvider(claude_client)
             fallback_enabled = True
+        if claude_settings.escalation.allows("planner"):
+            # Decision 236; the profile validator already refused any other fallback.
+            planner_escalation = ClaudePlannerEscalation(
+                ClaudeEscalationController(
+                    claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
+                )
+            )
     planner = RequirementPlannerService(
         qwen=primary,
         fallback=fallback,
@@ -320,6 +332,7 @@ def requirement_audit_runtime_from_settings(
         max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units,
         min_blocking_uncovered_run_units=planner_settings.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
+        escalation=planner_escalation,
     )
     auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(
         paths=resolved.project_paths,
