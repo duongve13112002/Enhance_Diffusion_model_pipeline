@@ -906,7 +906,7 @@
     "bounded": false,
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
-    "byte_cap": "CorrectionTechnicalVerificationSettings.max_candidate_bytes (post-SDK image cap; no raw SDK JSON byte cap)"
+    "byte_cap": "GeminiGeneratorSettings.max_candidate_bytes (post-SDK image cap; no raw SDK JSON byte cap)"
   },
   {
     "file": "gemini_reference_smoke.py",
