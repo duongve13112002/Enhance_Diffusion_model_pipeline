@@ -123,6 +123,7 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     example = raw_example()
     expected = copy.deepcopy(dev)
     expected["profile"] = example["profile"]
+    expected["vlm_diagnostic"] = None  # every non-dev profile keeps it null
     for policy in (
         listener(expected)["images_generations"],
         client(expected)["request"],

@@ -61,7 +61,7 @@ Other checks: 38 of 39 `configs/*.yaml` and `configs/services/*.yaml` load with 
 Preconditions: B1 and B2 resolved; copy `configs/evaluation/r3-gen-8gb.local.yaml` from the worktree into the canonical `configs/evaluation/` (ignored by Git); at least 17.5 GB free RAM (the listener budgets 16 GB; R2 F3); no other GPU job. Prompts are R3-E2E `e2e-006` (count) and `e2e-027` (text on object).
 
 ```powershell
-$R = 'D:\Project_github\Enhance_Diffusion_model_pipeline'; Set-Location $R
+$R = (Resolve-Path .).Path  # run from the project root
 $env:PYTHONNOUSERSITE = '1'; $env:PYTHONDONTWRITEBYTECODE = '1'
 $py = "$R\.venv\Scripts\python.exe"; $cfg = 'configs/evaluation/r3-gen-8gb.local.yaml'; $run = 'runs/r3-ready-8gb'
 
