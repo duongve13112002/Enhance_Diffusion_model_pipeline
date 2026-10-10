@@ -55,10 +55,12 @@ from image_correction.visual_verifier import (
     VisualVerificationRequest,
     VisualVerifier,
     VisualVerifierCall,
+    VisualVerifierError,
     VisualVerifierSettings,
 )
 
 if TYPE_CHECKING:
+    from image_correction.claude_visual_transport import ClaudeVisualEscalation
     from image_correction.reviewed_authorizations import RegistryResolvedReview
 
 
@@ -428,13 +430,19 @@ class PipelineVisualVerifier:
         verifier: VisualVerifier,
         transport: VisualProviderTransport,
         allow_cloud: bool = False,
+        escalation: ClaudeVisualEscalation | None = None,
+        escalation_job_id: str | None = None,
     ) -> None:
+        if (escalation is None) != (escalation_job_id is None):
+            raise ValueError("Claude verification escalation needs exactly one job id")
         self._context = context
         self._reviewed_plan = reviewed_plan
         self._authority = authority
         self._verifier = verifier
         self._transport = transport
         self._allow_cloud = allow_cloud is True
+        self._escalation = escalation
+        self._escalation_job_id = escalation_job_id
 
     @property
     def evidence_store(self) -> VisualEvidenceStore:
@@ -503,20 +511,64 @@ class PipelineVisualVerifier:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(
-                self._verifier.verify_live(
-                    verification_request,
-                    **(
-                        {"deadline_monotonic": deadline_monotonic}
-                        if deadline_monotonic is not None
-                        else {}
-                    ),
-                )
-            )
+            return asyncio.run(self._verify(verification_request, deadline_monotonic))
         raise VisualCompositionError(
             "visual_sync_event_loop_active",
             "Synchronous visual verification must run in the pipeline worker thread.",
         )
+
+    async def _verify(
+        self, request: VisualVerificationRequest, deadline_monotonic: float | None
+    ) -> VerificationReport:
+        deadline = {} if deadline_monotonic is None else {"deadline_monotonic": deadline_monotonic}
+        escalation = self._escalation
+        job_id = self._escalation_job_id
+        if escalation is None or job_id is None:
+            return await self._verifier.verify_live(request, **deadline)
+        from image_correction.claude_visual_transport import local_verification_failed
+
+        if await escalation.window_route(job_id) is not None:
+            try:
+                return await escalation.verify(
+                    request,
+                    job_id=job_id,
+                    trigger="failure_rate_window",
+                    local_error=None,
+                    local_ran=False,
+                    deadline_monotonic=deadline_monotonic,
+                )
+            except VisualVerifierError:
+                # PM decision pending user review: a failed window-routed call runs local.
+                pass
+        report: VerificationReport | None = None
+        error: VisualVerifierError | None = None
+        try:
+            report = await self._verifier.verify_live(request, **deadline)
+        except VisualVerifierError as exc:
+            error = exc
+        failed = local_verification_failed(report, error)
+        if failed is None:
+            # Preflight and binding errors are not local VLM failures: never escalated.
+            assert error is not None
+            raise error
+        await escalation.record_local(job_id, failed=failed)
+        if failed and escalation.per_request:
+            try:
+                return await escalation.verify(
+                    request,
+                    job_id=job_id,
+                    trigger="per_request",
+                    local_error=error,
+                    local_ran=True,
+                    deadline_monotonic=deadline_monotonic,
+                )
+            except VisualVerifierError:
+                # The local result stands; Claude's failed call stays in the call ledger.
+                pass
+        if error is not None:
+            raise error
+        assert report is not None
+        return report
 
     def complete_inline(
         self,
@@ -737,11 +789,14 @@ def visual_pipeline_verifier_from_settings(
     managed_clients: ManagedQwenClientPool | None = None,
     evidence_store: VisualEvidenceStore | None = None,
     allow_cloud: bool = False,
+    escalation_job_id: str | None = None,
 ) -> PipelineVisualVerifier:
     """Compose the one verifier named by ``verification.provider_id``.
 
     Allowlist dispatch: ``claude-api`` or ``qwen``, nothing else. There is no implicit
     selection from the Claude role flags and no fallback to the other provider on any error.
+    The only cloud path from ``qwen`` is the explicit, labelled decision-236 escalation,
+    composed when the request allows cloud, a job id is given and the profile enables it.
     """
 
     provider_id = resolved.settings.verification.provider_id
@@ -789,12 +844,54 @@ def visual_pipeline_verifier_from_settings(
         owned_clients=owned_clients,
     )
     verifier = VisualVerifier(resolved.project_paths.root, qwen_settings, transport)
+    escalation = (
+        _verification_escalation(resolved, transport.evidence_store)
+        if allow_cloud is True and escalation_job_id is not None
+        else None
+    )
     return PipelineVisualVerifier(
         context=context,
         reviewed_plan=reviewed_plan,
         authority=authority,
         verifier=verifier,
         transport=transport,
+        escalation=escalation,
+        escalation_job_id=None if escalation is None else escalation_job_id,
+    )
+
+
+def _verification_escalation(
+    resolved: ResolvedRuntimeSettings, evidence_store: VisualEvidenceStore
+) -> ClaudeVisualEscalation | None:
+    """Decision 236 verification escalation, or ``None`` when the profile does not enable it."""
+
+    from image_correction.claude_escalation import escalation_controller_from_settings
+    from image_correction.claude_runtime import verified_claude_runtime_revision
+    from image_correction.claude_visual_transport import ClaudeVisualEscalation
+
+    controller = escalation_controller_from_settings(resolved, "verification")
+    claude = resolved.settings.claude
+    if controller is None or claude is None:
+        return None
+    selection = resolved.settings.verification
+    settings = VisualVerifierSettings(
+        independence_scope=selection.independence_scope,
+        verifier_provider_id="claude-api",
+        verifier_model_id=controller.model_id,
+        verifier_runtime_revision=verified_claude_runtime_revision(),
+        protocol=selection.protocol,
+        timeout_seconds=claude.request_timeout_seconds,
+        max_response_bytes=claude.max_response_bytes,
+        max_prompt_bytes=claude.max_prompt_bytes,
+        max_image_bytes=claude.max_total_image_bytes,
+        max_total_image_bytes=claude.max_total_image_bytes,
+        max_images=claude.max_images,
+    )
+    return ClaudeVisualEscalation(
+        controller,
+        project_root=resolved.project_paths.root,
+        settings=settings,
+        evidence_store=evidence_store,
     )
 
 

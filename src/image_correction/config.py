@@ -6171,6 +6171,18 @@ class RuntimeSettings(FrozenConfigModel):
             and planner.gemini_fallback.enabled
         ):
             raise ValueError("only one configured cloud planner fallback may be enabled")
+        escalation = claude.escalation
+        if escalation.allows("planner"):
+            # Decision 236: the escalation takes the planner's single fallback slot.
+            if planner is None:
+                raise ValueError("Claude planner escalation requires requirement_planner")
+            if claude.roles.allows("planner") or planner.gemini_fallback.enabled:
+                raise ValueError(
+                    "Claude planner escalation excludes the Claude planner roles and "
+                    "the Gemini planner fallback"
+                )
+        if escalation.allows("verification") and self.verification.provider_id != "qwen":
+            raise ValueError("Claude verification escalation requires the local Qwen verifier")
         gemini_paths = []
         if planner is not None:
             gemini_paths.append(planner.gemini_call_ledger_path)

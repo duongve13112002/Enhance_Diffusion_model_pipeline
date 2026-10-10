@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+from typing import Literal
 
 from image_correction.claude_call_ledger import ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
-from image_correction.claude_settings import CLAUDE_PROVIDER_ID, CLAUDE_RUNTIME_REVISION
+from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
+from image_correction.claude_settings import (
+    CLAUDE_PROVIDER_ID,
+    CLAUDE_RUNTIME_REVISION,
+    ClaudeEscalationTrigger,
+)
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -56,20 +62,6 @@ class ClaudeRequirementPlannerProvider:
         permitted = PlannerAttemptKind.NORMAL if primary else PlannerAttemptKind.FALLBACK
         if not invocation.allow_cloud or attempt is not permitted:
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
-        images: tuple[ClaudeImage, ...] = ()
-        source = require_prompt_source_image(invocation, prompt)
-        if source is not None:
-            images = (
-                ClaudeImage(
-                    "SOURCE",
-                    source.image_id,
-                    source.media_type,
-                    source.width,
-                    source.height,
-                    source.sha256,
-                    source.data,
-                ),
-            )
         request_identity = hashlib.sha256(invocation.request_id.encode()).hexdigest()
         request = ClaudeStageRequest(
             role="planner",
@@ -78,7 +70,7 @@ class ClaudeRequirementPlannerProvider:
             system_text=prompt.system_text,
             user_text=prompt.user_text,
             schema=prompt.response_schema,
-            images=images,
+            images=_source_images(invocation, prompt),
         )
         try:
             completion = await self._client.complete(
@@ -94,3 +86,95 @@ class ClaudeRequirementPlannerProvider:
             content=completion.content,
             sha256=completion.sha256,
         )
+
+
+def _source_images(
+    invocation: RequirementPlanningInvocation, prompt: RenderedPlannerPrompt
+) -> tuple[ClaudeImage, ...]:
+    source = require_prompt_source_image(invocation, prompt)
+    if source is None:
+        return ()
+    return (
+        ClaudeImage(
+            "SOURCE",
+            source.image_id,
+            source.media_type,
+            source.width,
+            source.height,
+            source.sha256,
+            source.data,
+        ),
+    )
+
+
+class ClaudeEscalationPlannerProvider:
+    """FALLBACK-only Claude planner bound to one decision-236 trigger label."""
+
+    def __init__(
+        self, controller: ClaudeEscalationController, trigger: ClaudeEscalationTrigger
+    ) -> None:
+        self._controller = controller
+        self._trigger = trigger
+        self.descriptor = claude_planner_descriptor(controller.model_id)
+
+    async def complete(
+        self,
+        *,
+        invocation: RequirementPlanningInvocation,
+        prompt: RenderedPlannerPrompt,
+        attempt: PlannerAttemptKind,
+        deadline: float | None = None,
+        work_deadline: float | None = None,
+    ) -> PlannerProviderCompletion:
+        if not invocation.allow_cloud or attempt is not PlannerAttemptKind.FALLBACK:
+            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+        request = ClaudeStageRequest(
+            role="planner",
+            call_id=escalation_call_id(
+                "claude-escalation-planner", invocation.request_id, self._trigger
+            ),
+            prompt_revision=prompt.prompt_revision,
+            system_text=prompt.system_text,
+            user_text=prompt.user_text,
+            schema=prompt.response_schema,
+            images=_source_images(invocation, prompt),
+        )
+        try:
+            completion = await self._controller.complete(
+                request,
+                RequirementPlannerPayload.model_validate,
+                job_id=invocation.request_id,
+                trigger=self._trigger,
+                deadline=work_deadline or deadline,
+            )
+        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError):
+            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+        return PlannerProviderCompletion(
+            provider_id=self.descriptor.provider_id,
+            model_id=self.descriptor.model_id,
+            content=completion.content,
+            sha256=completion.sha256,
+        )
+
+
+class ClaudePlannerEscalation:
+    """The planner's ``PlannerEscalation`` hook over the shared controller."""
+
+    def __init__(self, controller: ClaudeEscalationController) -> None:
+        if not controller.allows("planner"):
+            raise ClaudeSetupError("Claude planner escalation is not enabled by the profile")
+        self._controller = controller
+
+    @property
+    def per_request(self) -> bool:
+        return self._controller.per_request("planner")
+
+    async def window_route(self, job_id: str) -> Literal["failure_rate_window"] | None:
+        trigger = await self._controller.window_route(job_id, "planner")
+        return "failure_rate_window" if trigger == "failure_rate_window" else None
+
+    async def record_local(self, job_id: str, *, failed: bool) -> None:
+        await self._controller.record_local(job_id, "planner", failed=failed)
+
+    def provider(self, trigger: ClaudeEscalationTrigger) -> ClaudeEscalationPlannerProvider:
+        return ClaudeEscalationPlannerProvider(self._controller, trigger)

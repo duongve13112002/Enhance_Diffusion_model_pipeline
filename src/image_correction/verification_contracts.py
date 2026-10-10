@@ -333,6 +333,30 @@ def verification_trust(
     raise ValueError("verification independence scope is invalid")
 
 
+class VerificationEscalation(VerificationModel):
+    """Decision 236 label: why a Claude verification replaced the local verifier's.
+
+    The local raw evidence stays in the evidence store under ``local_evidence_request_id``
+    (absent when the window routed the job before any local call); the Claude report
+    binds only its own raw evidence, so the two are never merged into one verdict.
+    """
+
+    trigger: Literal["per_request", "failure_rate_window"]
+    local_outcome: Literal["error", "unverifiable", "not_run"]
+    local_error_code: RegistryId | None = None
+    local_evidence_request_id: RegistryId | None = None
+
+    @model_validator(mode="after")
+    def validate_local_record(self) -> Self:
+        if (self.local_outcome == "not_run") != (self.trigger == "failure_rate_window"):
+            raise ValueError("only a window-routed escalation skips the local verifier")
+        if (self.local_error_code is not None) != (self.local_outcome == "error"):
+            raise ValueError("a local error code belongs exactly to a local error")
+        if (self.local_evidence_request_id is None) != (self.local_outcome == "not_run"):
+            raise ValueError("a local attempt names its evidence request")
+        return self
+
+
 class VerificationProvenance(VerificationModel):
     """Trusted application metadata kept outside model-produced verifier JSON."""
 
@@ -353,6 +377,10 @@ class VerificationProvenance(VerificationModel):
     source_sha256: Sha256Digest
     candidate_sha256: Sha256Digest
     replay_reviewed: StrictBool = False
+    # Omitted unless escalated, so existing provenance serializes unchanged.
+    escalation: VerificationEscalation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -387,6 +415,11 @@ class VerificationProvenance(VerificationModel):
         }
         if is_replay != self.replay_reviewed:
             raise ValueError("replay evidence must have an explicit reviewed state")
+        if self.escalation is not None and (
+            provider_lineage_identity(self.verifier_provider_id) != "claude"
+            or self.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
+        ):
+            raise ValueError("only live Claude verification can carry an escalation label")
         return self
 
     @property

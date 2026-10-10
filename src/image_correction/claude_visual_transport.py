@@ -6,15 +6,35 @@ import asyncio
 import hashlib
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
+from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
+from image_correction.claude_settings import ClaudeEscalationTrigger
 from image_correction.qwen_client import InlineImageAttachment, OwnedRawResponse
-from image_correction.visual_verifier import VisualVerifierCall
+from image_correction.visual_verifier import (
+    VisualVerificationRequest,
+    VisualVerifier,
+    VisualVerifierCall,
+    VisualVerifierError,
+    VisualVerifierSettings,
+)
 
 if TYPE_CHECKING:
+    from image_correction.verification_contracts import VerificationReport
     from image_correction.visual_composition import VisualEvidenceStore
+
+
+@dataclass(frozen=True, slots=True)
+class ClaudeVisualEscalationBinding:
+    """Routes a transport's calls through the decision-236 escalation budget."""
+
+    controller: ClaudeEscalationController
+    job_id: str
+    trigger: ClaudeEscalationTrigger
 
 
 class ClaudeVisualVerifierTransport:
@@ -24,10 +44,14 @@ class ClaudeVisualVerifierTransport:
         evidence_store: VisualEvidenceStore | None = None,
         *,
         allow_cloud: bool = False,
+        escalation: ClaudeVisualEscalationBinding | None = None,
     ) -> None:
         from image_correction.visual_composition import VisualEvidenceStore
 
+        if escalation is not None and escalation.controller.client is not client:
+            raise ValueError("Claude visual escalation must use its controller's client")
         self._client = client
+        self._escalation = escalation
         self._allow_cloud = allow_cloud is True
         self._evidence = evidence_store or VisualEvidenceStore()
         self._closed = False
@@ -69,16 +93,29 @@ class ClaudeVisualVerifierTransport:
                 raise ValueError("Claude visual transport is closed")
             self._active[task] = asyncio.get_running_loop()
         try:
+            escalation = self._escalation
             request = ClaudeStageRequest(
                 "verification",
-                f"claude-verify:{hashlib.sha256(call.request_id.encode()).hexdigest()}",
+                (
+                    f"claude-verify:{hashlib.sha256(call.request_id.encode()).hexdigest()}"
+                    if escalation is None
+                    else escalation_call_id(
+                        "claude-escalation-verify", escalation.job_id, call.request_id
+                    )
+                ),
                 call.prompt_revision,
                 call.system_text,
                 call.user_text,
                 call.response_schema,
                 images,
             )
-            completed = await self._client.complete(request, dict)
+            completed = (
+                await self._client.complete(request, dict)
+                if escalation is None
+                else await escalation.controller.complete(
+                    request, dict, job_id=escalation.job_id, trigger=escalation.trigger
+                )
+            )
             response = OwnedRawResponse(
                 owner_run_id=call.request_id,
                 stage="verify",
@@ -114,6 +151,9 @@ class ClaudeVisualVerifierTransport:
     ) -> tuple[str, str]:
         if not self._allow_cloud:
             raise ValueError("Request policy forbids cloud verification")
+        if self._escalation is not None:
+            # Escalation covers the verification call only; identity judgments stay local.
+            raise ValueError("Claude escalation does not cover inline identity judgments")
         # Inline identity judgments with ordinary owned bytes share verification
         # accounting. Guarded automatic-reference objects refuse on .data access.
         attachments = tuple(
@@ -173,3 +213,131 @@ class ClaudeVisualVerifierTransport:
             self._closed = True
             for task, loop in self._active.items():
                 loop.call_soon_threadsafe(task.cancel)
+
+
+# Decision 236 trigger (a) allowlist: the local verifier answered nothing usable.
+# Input, prompt and binding errors are not local VLM failures and never escalate.
+_LOCAL_FAILURE_CODES = frozenset(
+    {
+        "visual_verifier_unavailable",
+        "visual_verifier_timeout",
+        "visual_json_invalid",
+        "visual_verifier_output_invalid",
+    }
+)
+
+
+def local_verification_failed(
+    report: VerificationReport | None, error: VisualVerifierError | None
+) -> bool | None:
+    """True for a local VLM failure, False for a usable verdict, None for a preflight error."""
+
+    from image_correction.audit_plan import RequirementStatus
+    from image_correction.verification_contracts import PreservationStatus
+
+    if error is not None:
+        return True if error.code in _LOCAL_FAILURE_CODES else None
+    if report is None:
+        return None
+    return any(
+        check.status is RequirementStatus.UNVERIFIABLE for check in report.payload.checks
+    ) or any(
+        check.status is PreservationStatus.UNVERIFIABLE
+        for check in report.payload.preservation_checks
+    )
+
+
+class ClaudeVisualEscalation:
+    """Decision 236 for verification: a separate, labelled Claude verification.
+
+    The Claude call uses its own request id, so the local raw evidence (kept under the
+    original id) and Claude's are separate records; the returned report binds only
+    Claude's evidence and names the local attempt in its escalation label.
+    """
+
+    def __init__(
+        self,
+        controller: ClaudeEscalationController,
+        *,
+        project_root: Path,
+        settings: VisualVerifierSettings,
+        evidence_store: VisualEvidenceStore,
+    ) -> None:
+        if not controller.allows("verification"):
+            raise ValueError("Claude verification escalation is not enabled by the profile")
+        if (
+            settings.verifier_provider_id != "claude-api"
+            or settings.verifier_model_id != controller.model_id
+        ):
+            raise ValueError("Claude escalation verifier identity mismatch")
+        self._controller = controller
+        self._root = project_root
+        self._settings = settings
+        self._evidence = evidence_store
+
+    @property
+    def per_request(self) -> bool:
+        return self._controller.per_request("verification")
+
+    async def window_route(self, job_id: str) -> ClaudeEscalationTrigger | None:
+        return await self._controller.window_route(job_id, "verification")
+
+    async def record_local(self, job_id: str, *, failed: bool) -> None:
+        await self._controller.record_local(job_id, "verification", failed=failed)
+
+    async def verify(
+        self,
+        request: VisualVerificationRequest,
+        *,
+        job_id: str,
+        trigger: ClaudeEscalationTrigger,
+        local_error: VisualVerifierError | None,
+        local_ran: bool,
+        deadline_monotonic: float | None = None,
+    ) -> VerificationReport:
+        from image_correction.verification_contracts import (
+            VerificationEscalation,
+            VerificationProvenance,
+            VerificationReport,
+        )
+
+        label = VerificationEscalation(
+            trigger=trigger,
+            local_outcome=(
+                "not_run" if not local_ran else "error" if local_error else "unverifiable"
+            ),
+            local_error_code=None if local_error is None else local_error.code,
+            local_evidence_request_id=request.request_id if local_ran else None,
+        )
+        fields = {name: getattr(request, name) for name in VisualVerificationRequest.model_fields}
+        claude_request = VisualVerificationRequest(
+            **(
+                fields
+                | {
+                    # Distinct evidence identity; the label links back to the local one.
+                    "request_id": "claude-escalation."
+                    + hashlib.sha256(request.request_id.encode()).hexdigest()[:40],
+                    "allow_cloud": True,
+                }
+            )
+        )
+        transport = ClaudeVisualVerifierTransport(
+            self._controller.client,
+            self._evidence,
+            allow_cloud=True,
+            escalation=ClaudeVisualEscalationBinding(self._controller, job_id, trigger),
+        )
+        try:
+            verifier = VisualVerifier(self._root, self._settings, transport)
+            report = await verifier.verify_live(
+                claude_request,
+                **(
+                    {} if deadline_monotonic is None else {"deadline_monotonic": deadline_monotonic}
+                ),
+            )
+        finally:
+            transport.close()
+        provenance = VerificationProvenance.model_validate(
+            report.provenance.model_dump(mode="python") | {"escalation": label}
+        )
+        return VerificationReport(payload=report.payload, provenance=provenance)

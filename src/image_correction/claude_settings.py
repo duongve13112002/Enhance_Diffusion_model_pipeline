@@ -28,8 +28,39 @@ CLAUDE_SDK_VERSION = "1.12.1"
 CLAUDE_RUNTIME_REVISION = "anthropic-1.12.1"
 # Protocol-bound canonical provider lineage, shared by every Claude role/model.
 CLAUDE_PROVIDER_ID = "claude-api"
+# Evaluation roles (decision 189): lifetime budgets bound into the ledger budget hash.
 ClaudeRole = Literal["planner", "audit", "verification"]
 CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
+# Escalation (decision 236). Safety-bound: the only admitted model and the user's caps;
+# raising a cap needs the user's instruction, never a profile edit alone.
+CLAUDE_ESCALATION_MODEL_ID = "claude-haiku-5-5"
+CLAUDE_ESCALATION_JOB_CEILING = 3
+CLAUDE_ESCALATION_DAY_CEILING = 20
+# Safety-bound: "per day" is a rolling 24 h window (PM decision pending user review).
+CLAUDE_ESCALATION_DAY_SECONDS = 86_400
+ClaudeEscalationRole = Literal["planner", "prompt_enhancement", "verification", "audit"]
+CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
+    "planner",
+    "prompt_enhancement",
+    "verification",
+    "audit",
+)
+# Roles the ledger may record for an escalation call; audit is refused (R-093, 202j).
+ClaudeCallRole = Literal["planner", "audit", "verification", "prompt_enhancement"]
+CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
+    "planner",
+    "prompt_enhancement",
+    "verification",
+)
+ClaudeEscalationTrigger = Literal["per_request", "failure_rate_window"]
+CLAUDE_ESCALATION_TRIGGERS: tuple[ClaudeEscalationTrigger, ...] = (
+    "per_request",
+    "failure_rate_window",
+)
+CLAUDE_AUDIT_ESCALATION_UNSUPPORTED = (
+    "claude-audit-escalation-unsupported: Claude audit is unsupported until a "
+    "provider-neutral audit receipt exists (R-093, decision 202j)"
+)
 
 
 class ClaudeConfigModel(BaseModel):
@@ -99,6 +130,76 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
         )
 
 
+class ClaudeEscalationRoles(ClaudeConfigModel):
+    planner: ClaudeRoleSwitch
+    prompt_enhancement: ClaudeRoleSwitch
+    verification: ClaudeRoleSwitch
+    audit: ClaudeRoleSwitch
+
+    @model_validator(mode="after")
+    def audit_refused(self) -> Self:
+        if self.audit.enabled:
+            raise ValueError(CLAUDE_AUDIT_ESCALATION_UNSUPPORTED)
+        return self
+
+
+class ClaudeEscalationWindow(ClaudeConfigModel):
+    """Trigger (b): route new jobs to Claude after a high local failure rate."""
+
+    enabled: StrictBool
+    # Bounded parser limits; the user's values are 10 jobs, 0.5 and 10 jobs.
+    window_jobs: StrictInt = Field(ge=2, le=100)
+    failure_threshold: StrictFloat = Field(gt=0.0, le=1.0)
+    cooldown_jobs: StrictInt = Field(ge=1, le=100)
+
+
+class ClaudeEscalationTriggers(ClaudeConfigModel):
+    per_request: ClaudeRoleSwitch
+    failure_rate_window: ClaudeEscalationWindow
+
+
+class ClaudeEscalationBudget(ClaudeConfigModel):
+    max_calls_per_job: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_JOB_CEILING)
+    max_calls_per_day: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_DAY_CEILING)
+    max_api_errors: StrictInt = Field(ge=1, le=CLAUDE_ERROR_CEILING)
+
+    @model_validator(mode="after")
+    def job_fits_day(self) -> Self:
+        if self.max_calls_per_job > self.max_calls_per_day:
+            raise ValueError("Claude escalation per-job cap cannot exceed the per-day cap")
+        return self
+
+
+class ClaudeEscalationSettings(ClaudeConfigModel):
+    """Explicit, labelled escalation to Claude Haiku 5.5 when the local VLM fails."""
+
+    enabled: StrictBool
+    model_id: Literal["claude-haiku-5-5"]
+    roles: ClaudeEscalationRoles
+    triggers: ClaudeEscalationTriggers
+    budget: ClaudeEscalationBudget
+
+    @model_validator(mode="after")
+    def explicit_route(self) -> Self:
+        if self.enabled:
+            if not any(
+                getattr(self.roles, role).enabled
+                for role in CLAUDE_ESCALATION_ROLES
+                if role != "audit"
+            ):
+                raise ValueError("enabled Claude escalation requires an explicit role")
+            if not (self.triggers.per_request.enabled or self.triggers.failure_rate_window.enabled):
+                raise ValueError("enabled Claude escalation requires an explicit trigger")
+        return self
+
+    def allows(self, role: str) -> bool:
+        """Whether this profile admits an escalation call for ``role`` (audit never)."""
+
+        if role not in CLAUDE_ESCALATION_CALL_ROLES:
+            return False
+        return self.enabled and bool(getattr(self.roles, role).enabled)
+
+
 def _under(value: str, directory: str) -> None:
     path = PurePosixPath(value.replace("\\", "/"))
     if (
@@ -138,6 +239,7 @@ class ClaudeSettings(ClaudeConfigModel):
     ledger: ClaudeLedgerSettings
     roles: ClaudeRoleSettings
     evidence_directory: str = Field(min_length=1, max_length=512)
+    escalation: ClaudeEscalationSettings
 
     @field_validator("sdk_max_retries", "max_attempts_per_call", mode="before")
     @classmethod
@@ -190,9 +292,14 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError("thinking budget applies only to enabled thinking")
         if self.thinking_mode in {"default", "disabled"} and self.thinking_display is not None:
             raise ValueError("thinking_display requires explicit adaptive or enabled thinking")
-        if self.roles.verification.enabled and self.max_images < 2:
+        escalation = self.escalation
+        if (
+            self.roles.verification.enabled or escalation.allows("verification")
+        ) and self.max_images < 2:
             raise ValueError("Claude verification requires room for SOURCE and CANDIDATE")
-        active = any(self.roles.allows(role) for role in CLAUDE_ROLES)
+        if escalation.enabled and self.model_id != escalation.model_id:
+            raise ValueError("Claude escalation requires claude.model_id claude-haiku-5-5")
+        active = any(self.roles.allows(role) for role in CLAUDE_ROLES) or escalation.enabled
         if active and not self.enabled:
             raise ValueError("Claude roles require claude.enabled")
         if self.enabled and not active:

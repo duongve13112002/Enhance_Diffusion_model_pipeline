@@ -39,7 +39,7 @@ from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError
 
@@ -66,6 +66,7 @@ from .vlm_prompts import PromptTemplateProvenance, VlmPromptRenderer
 from .vlm_selection import PromptEnhancementSettings, identity_digest
 
 if TYPE_CHECKING:
+    from .claude_escalation import ClaudeEscalationController
     from .config import GenerationEnhancementSettings
     from .qwen_client import InlineImageAttachment
 
@@ -515,6 +516,49 @@ def prompt_budget_refusal(
     return None
 
 
+# Per-attempt lineage fields; an escalation keeps one attempt's copy beside the other.
+_ATTEMPT_KEYS: Final = (
+    "calls",
+    "verification_calls",
+    "candidate_prompt_sha256",
+    "candidate_ledger_sha256",
+    "verification_prompt",
+    "enhancer_provider_id",
+    "enhancer_model_id",
+    "runtime_revision",
+    "rejection_class",
+    "image_index_tokens",
+)
+
+
+def _attempt_snapshot(lineage: dict[str, Any], reason: str) -> dict[str, Any]:
+    snapshot: dict[str, Any] = {key: lineage[key] for key in _ATTEMPT_KEYS if key in lineage}
+    snapshot["reason"] = reason
+    return snapshot
+
+
+def _restore_attempt(lineage: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    for key in _ATTEMPT_KEYS:
+        lineage.pop(key, None)
+    lineage.update({key: value for key, value in snapshot.items() if key != "reason"})
+
+
+def _escalation_label(
+    escalation: ClaudeEscalationController,
+    trigger: str,
+    prompt: str | None,
+    reason: str,
+) -> dict[str, Any]:
+    return {
+        "trigger": trigger,
+        "provider_id": escalation.provider_id,
+        "model_id": escalation.model_id,
+        "runtime_revision": escalation.runtime_revision,
+        "status": "accepted" if prompt is not None else "failed",
+        "reason": reason,
+    }
+
+
 class PromptEnhancer:
     """Separately budgeted calls inside one lease, with no repair and no model ownership."""
 
@@ -528,8 +572,15 @@ class PromptEnhancer:
         limits: LedgerExtractionLimits | None,
         cleanup_timeout_seconds: float,
         generation: GenerationEnhancementSettings | None = None,
+        escalation: ClaudeEscalationController | None = None,
     ) -> None:
         self.settings = PromptEnhancementSettings.model_validate(settings.model_dump())
+        # Decision 236: admitted only when the controller's role switch is on.
+        self._escalation = (
+            escalation
+            if escalation is not None and escalation.allows("prompt_enhancement")
+            else None
+        )
         self._generation: GenerationEnhancementSettings | None = None
         if generation is not None:
             from .config import GenerationEnhancementSettings
@@ -660,6 +711,8 @@ class PromptEnhancer:
                     yield client
 
             context = external_context
+        from .claude_escalation import escalation_controller_from_settings
+
         instance = cls(
             enhancement,
             client_context=context,
@@ -668,6 +721,7 @@ class PromptEnhancer:
             limits=limits,
             cleanup_timeout_seconds=cleanup,
             generation=generation,
+            escalation=escalation_controller_from_settings(resolved, "prompt_enhancement"),
         )
         instance._managed_clients = clients
         return instance
@@ -690,8 +744,12 @@ class PromptEnhancer:
         references: Sequence[InlineImageAttachment] = (),
         generator_family: str | None = None,
         compose: Callable[[str], str] | None = None,
+        escalation_job_id: str | None = None,
     ) -> EnhancementResult:
         """Resolve the prompt to generate from; a failure is a recorded plain-prompt fallback.
+
+        ``escalation_job_id`` names the job whose Claude escalation budget and failure
+        window this call shares (decision 236); it defaults to ``request_id``.
 
         ``references``, ``generator_family`` and ``compose`` belong to the generation
         pipeline and need ``GenerationEnhancementSettings``. ``references`` are the allocated
@@ -828,6 +886,66 @@ class PromptEnhancer:
             return result(self._setup_reason)
         if self._limits is None:
             return result("enhancer_planner_not_configured")
+        call_kwargs: dict[str, Any] = {
+            "original": original,
+            "supplied": supplied,
+            "ledger": ledger,
+            "budget": budget,
+            "generator_identity": generator_identity,
+            "generator_limit": generator_limit,
+            "request_id": request_id,
+            "original_format": original_format,
+            "system_text": system_text,
+            "references": sent_references,
+            "reference_count": len(supplied_references),
+            "compose": compose,
+        }
+        # Decision 236. Lineage top level always describes the attempt whose result is
+        # returned (the local one when every attempt failed); ``escalation`` keeps the other.
+        escalation = self._escalation
+        job_id = request_id if escalation_job_id is None else escalation_job_id
+        if escalation is not None and sent_references:
+            lineage["escalation_unavailable"] = "claude_references_unsupported"
+            escalation = None
+        initial = _attempt_snapshot(lineage, "")
+        window = (
+            None
+            if escalation is None
+            else await escalation.window_route(job_id, "prompt_enhancement")
+        )
+        if escalation is not None and window is not None:
+            prompt, reason = await self._escalated(escalation, window, job_id, call_kwargs, lineage)
+            label = _escalation_label(escalation, window, prompt, reason)
+            if prompt is not None:
+                lineage["escalation"] = label | {"local_attempt": None}
+                return result(reason, prompt)
+            # Claude could not settle a window-routed job: run the normal local path.
+            lineage["escalation"] = label | {"claude_attempt": _attempt_snapshot(lineage, reason)}
+            _restore_attempt(lineage, initial)
+        outcome = await self._local(call_kwargs, lineage)
+        if escalation is not None and window is None:
+            await escalation.record_local(job_id, "prompt_enhancement", failed=outcome[0] is None)
+            if outcome[0] is None and escalation.per_request("prompt_enhancement"):
+                local_attempt = _attempt_snapshot(lineage, outcome[1])
+                _restore_attempt(lineage, initial)
+                prompt, reason = await self._escalated(
+                    escalation, "per_request", job_id, call_kwargs, lineage
+                )
+                label = _escalation_label(escalation, "per_request", prompt, reason)
+                if prompt is not None:
+                    lineage["escalation"] = label | {"local_attempt": local_attempt}
+                    return result(reason, prompt)
+                claude_attempt = _attempt_snapshot(lineage, reason)
+                _restore_attempt(lineage, local_attempt)
+                lineage["escalation"] = label | {"claude_attempt": claude_attempt}
+        return result(outcome[1], outcome[0])
+
+    async def _local(
+        self, call_kwargs: dict[str, Any], lineage: dict[str, Any]
+    ) -> tuple[str | None, str]:
+        """The bounded local attempt; every failure becomes a fallback reason."""
+
+        assert self._context is not None
         loop = asyncio.get_running_loop()
         work_deadline = loop.time() + self.settings.timeout_seconds
         shutdown_deadline = work_deadline + self._cleanup_seconds
@@ -839,30 +957,59 @@ class PromptEnhancer:
                         async with asyncio.timeout_at(work_deadline):
                             outcome = await self._calls(
                                 client,
-                                original=original,
-                                supplied=supplied,
-                                ledger=ledger,
-                                budget=budget,
-                                generator_identity=generator_identity,
-                                generator_limit=generator_limit,
-                                request_id=request_id,
-                                original_format=original_format,
+                                **call_kwargs,
                                 work_deadline=work_deadline,
                                 lineage=lineage,
-                                system_text=system_text,
-                                references=sent_references,
-                                reference_count=len(supplied_references),
-                                compose=compose,
                             )
                     except TimeoutError:
                         outcome = (None, "timeout")
         except TimeoutError:
-            return result("timeout")
+            return None, "timeout"
         except ValidationError:
-            return result("invalid_output")
+            return None, "invalid_output"
         except Exception as error:
-            return result(self._failure_reason(error))
-        return result(outcome[1], outcome[0])
+            return None, self._failure_reason(error)
+        return outcome
+
+    async def _escalated(
+        self,
+        escalation: ClaudeEscalationController,
+        trigger: Literal["per_request", "failure_rate_window"],
+        job_id: str,
+        call_kwargs: dict[str, Any],
+        lineage: dict[str, Any],
+    ) -> tuple[str | None, str]:
+        """Run the same calls and checks through Claude; nothing is trusted for its source."""
+
+        from .claude_call_ledger import ClaudeLedgerError
+        from .claude_capabilities import ClaudeSetupError
+        from .claude_escalation import ClaudeEnhancementClient
+        from .requirement_planner import PlannerProviderError
+
+        lineage["enhancer_provider_id"] = escalation.provider_id
+        lineage["enhancer_model_id"] = escalation.model_id
+        lineage["runtime_revision"] = escalation.runtime_revision
+        work_deadline = asyncio.get_running_loop().time() + self.settings.timeout_seconds
+        client = ClaudeEnhancementClient(
+            escalation, job_id=job_id, trigger=trigger, deadline=work_deadline
+        )
+        try:
+            async with asyncio.timeout_at(work_deadline):
+                return await self._calls(
+                    client, **call_kwargs, work_deadline=work_deadline, lineage=lineage
+                )
+        except TimeoutError:
+            return None, "timeout"
+        except PlannerProviderError as error:
+            return None, f"claude_{error.outcome.value}"
+        except ClaudeSetupError:
+            return None, "claude_setup_refused"
+        except ClaudeLedgerError:
+            return None, "claude_ledger_refused"
+        except ValidationError:
+            return None, "invalid_output"
+        except Exception as error:
+            return None, self._failure_reason(error)
 
     def _budget_refusal(
         self,
@@ -1080,10 +1227,20 @@ class PromptEnhancer:
         _bound, issues = resolve_planner_payload(
             envelope, payload, max_atomic_excerpt_units=limits.max_atomic_excerpt_units
         )
+        # An escalation client names its own author; a local client is the Qwen role.
+        escalated = getattr(client, "planner_identity", None)
+        if escalated is not None:
+            provider_id, model_id, runtime_revision = escalated
+            method = ExtractionMethod.CLAUDE
+        else:
+            provider_id = QWEN_PLANNER_PROVIDER_ID
+            model_id = descriptor.get("model_id") or "enhancer-role"
+            runtime_revision = descriptor.get("runtime_revision")
+            method = ExtractionMethod.QWEN
         attempt = PlannerAttemptEvidence(
-            provider_id=QWEN_PLANNER_PROVIDER_ID,
-            model_id=descriptor.get("model_id") or "enhancer-role",
-            runtime_revision=descriptor.get("runtime_revision"),
+            provider_id=provider_id,
+            model_id=model_id,
+            runtime_revision=runtime_revision,
             attempt=PlannerAttemptKind.NORMAL,
             outcome=(
                 PlannerAttemptOutcome.INCOMPLETE_COVERAGE
@@ -1097,8 +1254,8 @@ class PromptEnhancer:
                 original=envelope,
                 enhanced=None,
                 payload=payload,
-                extraction_method=ExtractionMethod.QWEN,
-                provider_id=QWEN_PLANNER_PROVIDER_ID,
+                extraction_method=method,
+                provider_id=provider_id,
                 attempts=(attempt,),
                 max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
                 min_blocking_uncovered_run_units=limits.min_blocking_uncovered_run_units,

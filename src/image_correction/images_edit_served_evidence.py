@@ -361,6 +361,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "claude_call_ledger.py",
     "claude_capabilities.py",
     "claude_client.py",
+    "claude_escalation.py",
     "claude_requirement_provider.py",
     "claude_runtime.py",
     "claude_schema.py",

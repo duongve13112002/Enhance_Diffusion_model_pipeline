@@ -376,6 +376,7 @@ IMPLEMENTATION_FILES = (
     "claude_call_ledger.py",
     "claude_capabilities.py",
     "claude_client.py",
+    "claude_escalation.py",
     "claude_requirement_provider.py",
     "claude_runtime.py",
     "claude_schema.py",

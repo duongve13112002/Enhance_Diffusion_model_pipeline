@@ -1,30 +1,67 @@
-"""Durable single-attempt Claude budgets; in-flight/ambiguous calls consume spend."""
+"""Durable single-attempt Claude budgets; in-flight/ambiguous calls consume spend.
+
+One ledger holds two budgets, told apart by ``purpose``: the lifetime evaluation budget
+(decision 189) and the escalation budget (decision 236: per job and per rolling 24 h).
+Schema v2 adds the escalation columns and the failure-rate window tables; every v1 row
+reads as ``purpose='evaluation'`` and is never rewritten.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from image_correction.claude_settings import CLAUDE_ROLES, ClaudeLedgerSettings, ClaudeRole
+from image_correction.claude_settings import (
+    CLAUDE_ESCALATION_CALL_ROLES,
+    CLAUDE_ESCALATION_DAY_SECONDS,
+    CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_ROLES,
+    ClaudeCallRole,
+    ClaudeEscalationBudget,
+    ClaudeEscalationWindow,
+    ClaudeLedgerSettings,
+)
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver
 
 ClaudeCallState = Literal[
-    "reserved", "dispatch_started", "succeeded", "api_error", "ambiguous", "cancelled"
+    "reserved",
+    "dispatch_started",
+    "succeeded",
+    "api_error",
+    "ambiguous",
+    "cancelled",
+    "no_response",
 ]
+ClaudeCallPurpose = Literal["evaluation", "escalation"]
 # Protocol-bound states count conservatively across restarts without stealing active leases.
 _SPEND_STATES = ("reserved", "dispatch_started", "succeeded", "ambiguous")
 _ERROR_HELD_STATES = ("reserved", "dispatch_started", "api_error")
-_TERMINAL_STATES = frozenset({"succeeded", "api_error", "ambiguous", "cancelled"})
+_TERMINAL_STATES = frozenset({"succeeded", "api_error", "ambiguous", "cancelled", "no_response"})
+# ``no_response`` (decision 236): dispatched, but no status line arrived; escalation only.
+_EVALUATION_STATES = frozenset({*_SPEND_STATES, "api_error", "cancelled"})
+_ESCALATION_STATES = frozenset({*_EVALUATION_STATES, "no_response"})
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\Z")
+# Protocol-bound ledger schema revision written by this module's own migration.
+_SCHEMA_VERSION = "2"
+_V2_COLUMNS = (
+    ("purpose", "TEXT NOT NULL DEFAULT 'evaluation'"),
+    ("job_id", "TEXT"),
+    ("reserved_at", "REAL"),
+    ("settled_at", "REAL"),
+)
 
 
 class ClaudeLedgerError(RuntimeError):
@@ -40,15 +77,22 @@ class ClaudeBudgetExhaustedError(ClaudeLedgerError):
 class ClaudeReservation:
     call_id: str
     request_sha256: str
-    role: ClaudeRole
+    role: ClaudeCallRole
     commit_token: str
 
 
 class ClaudeCallLedger:
     """SQLite ACID reservations, with one connection per owned operation."""
 
-    def __init__(self, paths: ProjectPaths, settings: ClaudeLedgerSettings) -> None:
+    def __init__(
+        self,
+        paths: ProjectPaths,
+        settings: ClaudeLedgerSettings,
+        *,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self._paths = paths
+        self._clock = clock
         self._settings = ClaudeLedgerSettings.model_validate(settings.model_dump())
         self._sqlite = SqliteDriver(self._settings.sqlite_policy())
         self._path = paths.resolve(settings.path.replace("\\", "/"), approved_directories={"runs"})
@@ -85,7 +129,74 @@ class ClaudeCallLedger:
                 ).fetchone()
                 if row is None or row[0] != self._budget_hash():
                     raise ClaudeLedgerError()
+            self._migrate(connection)
         self._file_identity = self._identity(self._path)
+
+    @staticmethod
+    def _migrate(connection: SqliteConnection) -> None:
+        """Bring a v1 ledger to v2 inside the caller's IMMEDIATE transaction.
+
+        Additive only: new nullable or defaulted columns and new tables. A newer or
+        unknown schema revision refuses the ledger instead of guessing its meaning.
+        """
+
+        row = connection.execute(
+            "SELECT value FROM claude_ledger_meta WHERE key='schema_version'"
+        ).fetchone()
+        if row is not None:
+            if row[0] != _SCHEMA_VERSION:
+                raise ClaudeLedgerError()
+            return
+        present = {
+            str(item[1])
+            for item in connection.execute("PRAGMA table_info(claude_call_reservations)")
+        }
+        for name, declaration in _V2_COLUMNS:
+            if name not in present:
+                connection.execute(
+                    f"ALTER TABLE claude_call_reservations ADD COLUMN {name} {declaration}"
+                )
+        connection.execute("""CREATE TABLE IF NOT EXISTS claude_escalation_outcomes (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, role TEXT NOT NULL,
+            failed INTEGER NOT NULL, recorded_at REAL NOT NULL)""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS claude_escalation_cooldowns (
+            cooldown_id INTEGER PRIMARY KEY AUTOINCREMENT, started_at REAL NOT NULL,
+            outcome_floor_seq INTEGER NOT NULL, window_jobs INTEGER NOT NULL,
+            failed_jobs INTEGER NOT NULL, cooldown_jobs INTEGER NOT NULL)""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS claude_escalation_routes (
+            job_id TEXT PRIMARY KEY, cooldown_id INTEGER NOT NULL, routed_at REAL NOT NULL)""")
+        connection.execute(
+            "INSERT INTO claude_ledger_meta VALUES ('schema_version', ?)", (_SCHEMA_VERSION,)
+        )
+
+    def _now(self) -> float:
+        now = self._clock()
+        if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+            raise ClaudeLedgerError()
+        return float(now)
+
+    @staticmethod
+    def _check_rows(connection: SqliteConnection) -> list[tuple[str, str, str, str | None]]:
+        """Return every reservation, refusing any row outside the known vocabulary."""
+
+        rows = connection.execute(
+            "SELECT role, state, purpose, job_id FROM claude_call_reservations"
+        ).fetchall()
+        for role, state, purpose, job_id in rows:
+            if purpose == "evaluation":
+                valid = state in _EVALUATION_STATES and role in CLAUDE_ROLES
+            elif purpose == "escalation":
+                valid = (
+                    state in _ESCALATION_STATES
+                    and role in CLAUDE_ESCALATION_CALL_ROLES
+                    and isinstance(job_id, str)
+                    and _IDENTIFIER.fullmatch(job_id) is not None
+                )
+            else:
+                valid = False
+            if not valid:
+                raise ClaudeLedgerError()
+        return [(str(a), str(b), str(c), None if d is None else str(d)) for a, b, c, d in rows]
 
     def __repr__(self) -> str:
         return "ClaudeCallLedger(path=<project-local>, credentials=<none>)"
@@ -141,9 +252,11 @@ class ClaudeCallLedger:
         except (OSError, self._sqlite.Error):
             raise ClaudeLedgerError() from None
 
-    def reserve(self, call_id: str, request_sha256: str, role: ClaudeRole) -> ClaudeReservation:
+    def reserve(self, call_id: str, request_sha256: str, role: ClaudeCallRole) -> ClaudeReservation:
+        """Reserve one evaluation call against the lifetime budget (decision 189)."""
+
         if (
-            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", call_id)
+            not _IDENTIFIER.fullmatch(call_id)
             or not _DIGEST.fullmatch(request_sha256)
             or role not in CLAUDE_ROLES
         ):
@@ -155,13 +268,11 @@ class ClaudeCallLedger:
             if existing is not None:
                 # No duplicate caller can reacquire an existing transport authorization.
                 raise ClaudeLedgerError()
-            rows = connection.execute("SELECT role, state FROM claude_call_reservations").fetchall()
-            if any(
-                state not in (*_SPEND_STATES, "api_error", "cancelled")
-                or stored_role not in CLAUDE_ROLES
-                for stored_role, state in rows
-            ):
-                raise ClaudeLedgerError()
+            rows = [
+                (stored_role, state)
+                for stored_role, state, purpose, _ in self._check_rows(connection)
+                if purpose == "evaluation"
+            ]
             spent = sum(state in _SPEND_STATES for _, state in rows)
             errors_held = sum(state in _ERROR_HELD_STATES for _, state in rows)
             role_spent = sum(
@@ -178,6 +289,72 @@ class ClaudeCallLedger:
                 "INSERT INTO claude_call_reservations (call_id, request_sha256, role, "
                 "commit_token, state) VALUES (?, ?, ?, ?, 'reserved')",
                 (call_id, request_sha256, role, reservation.commit_token),
+            )
+            return reservation
+
+    def reserve_escalation(
+        self,
+        call_id: str,
+        request_sha256: str,
+        role: ClaudeCallRole,
+        job_id: str,
+        budget: ClaudeEscalationBudget,
+    ) -> ClaudeReservation:
+        """Reserve one escalation call against the per-job and rolling 24 h caps.
+
+        In-flight and ambiguous rows count toward both caps and in-flight rows toward
+        the API-error stop, so concurrent processes serialized by ``BEGIN IMMEDIATE``
+        can never jointly exceed a cap. ``no_response`` rows count toward none.
+        """
+
+        if (
+            not _IDENTIFIER.fullmatch(call_id)
+            or not _DIGEST.fullmatch(request_sha256)
+            or role not in CLAUDE_ESCALATION_CALL_ROLES
+            or not isinstance(job_id, str)
+            or not _IDENTIFIER.fullmatch(job_id)
+            or not isinstance(budget, ClaudeEscalationBudget)
+        ):
+            raise ClaudeLedgerError()
+        now = self._now()
+        since = now - CLAUDE_ESCALATION_DAY_SECONDS
+        with self._transaction() as connection:
+            existing = connection.execute(
+                "SELECT 1 FROM claude_call_reservations WHERE call_id=?", (call_id,)
+            ).fetchone()
+            if existing is not None:
+                raise ClaudeLedgerError()
+            self._check_rows(connection)
+            spend = ",".join("?" for _ in _SPEND_STATES)
+            held = ",".join("?" for _ in _ERROR_HELD_STATES)
+            job_spent = connection.execute(
+                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
+                f"AND job_id=? AND state IN ({spend})",
+                (job_id, *_SPEND_STATES),
+            ).fetchone()[0]
+            # A row stamped in the future (clock stepped back) stays inside the window.
+            day_spent = connection.execute(
+                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
+                f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({spend})",
+                (since, *_SPEND_STATES),
+            ).fetchone()[0]
+            errors_held = connection.execute(
+                "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
+                f"AND (reserved_at IS NULL OR reserved_at > ?) AND state IN ({held})",
+                (since, *_ERROR_HELD_STATES),
+            ).fetchone()[0]
+            if (
+                job_spent >= budget.max_calls_per_job
+                or day_spent >= budget.max_calls_per_day
+                or errors_held >= budget.max_api_errors
+            ):
+                raise ClaudeBudgetExhaustedError()
+            reservation = ClaudeReservation(call_id, request_sha256, role, uuid4().hex)
+            connection.execute(
+                "INSERT INTO claude_call_reservations (call_id, request_sha256, role, "
+                "commit_token, state, purpose, job_id, reserved_at) "
+                "VALUES (?, ?, ?, ?, 'reserved', 'escalation', ?, ?)",
+                (call_id, request_sha256, role, reservation.commit_token, job_id, now),
             )
             return reservation
 
@@ -222,15 +399,21 @@ class ClaudeCallLedger:
             "images",
             "prompt_sha256",
             "snapshot_sha256",
+            "escalation_trigger",
         }
         record = receipt or {}
-        if set(record).difference(allowed):
+        if (
+            set(record).difference(allowed)
+            or record.get("escalation_trigger", CLAUDE_ESCALATION_TRIGGERS[0])
+            not in CLAUDE_ESCALATION_TRIGGERS
+        ):
             raise ClaudeLedgerError()
         raw = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        now = self._now()
         with self._transaction() as connection:
             row = connection.execute(
-                "SELECT state, receipt_json FROM claude_call_reservations WHERE call_id=? AND "
-                "request_sha256=? AND role=? AND commit_token=?",
+                "SELECT state, receipt_json, purpose FROM claude_call_reservations WHERE "
+                "call_id=? AND request_sha256=? AND role=? AND commit_token=?",
                 (
                     reservation.call_id,
                     reservation.request_sha256,
@@ -240,22 +423,35 @@ class ClaudeCallLedger:
             ).fetchone()
             if row is None:
                 raise ClaudeLedgerError()
+            escalation = row[2] == "escalation"
+            if escalation != ("escalation_trigger" in record) or (
+                state == "no_response" and not escalation
+            ):
+                raise ClaudeLedgerError()
             if row[0] in _TERMINAL_STATES:
                 if row[0] != state or row[1] != raw:
                     raise ClaudeLedgerError()
                 return
-            if row[0] not in {"reserved", "dispatch_started"} or (
-                row[0] == "dispatch_started" and state == "cancelled"
+            # Only a dispatched escalation call can end without a response.
+            if (
+                row[0] not in {"reserved", "dispatch_started"}
+                or (row[0] == "dispatch_started" and state == "cancelled")
+                or (state == "no_response" and row[0] != "dispatch_started")
             ):
                 raise ClaudeLedgerError()
             connection.execute(
-                "UPDATE claude_call_reservations SET state=?, receipt_json=? WHERE call_id=?",
-                (state, raw, reservation.call_id),
+                "UPDATE claude_call_reservations SET state=?, receipt_json=?, settled_at=? "
+                "WHERE call_id=?",
+                (state, raw, now if escalation else None, reservation.call_id),
             )
 
     def counts(self) -> dict[str, int]:
+        """Evaluation-budget counts (decision 189); escalation rows are excluded."""
+
         with self._transaction() as connection:
-            rows = connection.execute("SELECT state FROM claude_call_reservations").fetchall()
+            rows = connection.execute(
+                "SELECT state FROM claude_call_reservations WHERE purpose='evaluation'"
+            ).fetchall()
         return {
             "successful": sum(state == "succeeded" for (state,) in rows),
             "ambiguous": sum(state == "ambiguous" for (state,) in rows),
@@ -265,10 +461,137 @@ class ClaudeCallLedger:
             "consumed_or_held": sum(state in _SPEND_STATES for (state,) in rows),
         }
 
+    def escalation_counts(self, job_id: str | None = None) -> dict[str, int]:
+        """Escalation counts inside the rolling 24 h window (and for one job if given)."""
+
+        if job_id is not None and not _IDENTIFIER.fullmatch(job_id):
+            raise ClaudeLedgerError()
+        since = self._now() - CLAUDE_ESCALATION_DAY_SECONDS
+        with self._transaction() as connection:
+            rows = connection.execute(
+                "SELECT state, job_id, reserved_at FROM claude_call_reservations "
+                "WHERE purpose='escalation'"
+            ).fetchall()
+        recent = [state for state, _, at in rows if at is None or at > since]
+        return {
+            "successful_24h": sum(state == "succeeded" for state in recent),
+            "consumed_or_held_24h": sum(state in _SPEND_STATES for state in recent),
+            "api_errors_24h": sum(state == "api_error" for state in recent),
+            "no_response_24h": sum(state == "no_response" for state in recent),
+            "in_flight": sum(state in {"reserved", "dispatch_started"} for state, _, _ in rows),
+            "job_consumed_or_held": sum(
+                state in _SPEND_STATES and owner == job_id for state, owner, _ in rows
+            ),
+        }
+
+    def route_escalation_job(self, job_id: str, window: ClaudeEscalationWindow) -> bool:
+        """Return whether trigger (b) routes this job to Claude; persists the decision.
+
+        One decision per job, so every role of a job routes the same way. A job that
+        already recorded a local outcome stays local. While a cooldown has free slots,
+        new jobs take them; after the cooldown, only outcomes recorded after its trip
+        count, so routing returns to local until a fresh window fails again.
+        """
+
+        if not isinstance(job_id, str) or not _IDENTIFIER.fullmatch(job_id):
+            raise ClaudeLedgerError()
+        if not isinstance(window, ClaudeEscalationWindow) or not window.enabled:
+            raise ClaudeLedgerError()
+        now = self._now()
+        with self._transaction() as connection:
+            if connection.execute(
+                "SELECT 1 FROM claude_escalation_routes WHERE job_id=?", (job_id,)
+            ).fetchone():
+                return True
+            if connection.execute(
+                "SELECT 1 FROM claude_escalation_outcomes WHERE job_id=?", (job_id,)
+            ).fetchone():
+                return False
+            current = connection.execute(
+                "SELECT cooldown_id, cooldown_jobs, outcome_floor_seq FROM "
+                "claude_escalation_cooldowns ORDER BY cooldown_id DESC LIMIT 1"
+            ).fetchone()
+            if current is not None:
+                taken = connection.execute(
+                    "SELECT COUNT(*) FROM claude_escalation_routes WHERE cooldown_id=?",
+                    (current[0],),
+                ).fetchone()[0]
+                if taken < current[1]:
+                    connection.execute(
+                        "INSERT INTO claude_escalation_routes VALUES (?, ?, ?)",
+                        (job_id, current[0], now),
+                    )
+                    return True
+            floor = 0 if current is None else int(current[2])
+            jobs = connection.execute(
+                "SELECT job_id, MAX(failed), MAX(seq) AS last FROM claude_escalation_outcomes "
+                "WHERE seq > ? GROUP BY job_id ORDER BY last DESC LIMIT ?",
+                (floor, window.window_jobs),
+            ).fetchall()
+            failed = sum(int(item[1]) for item in jobs)
+            if len(jobs) < window.window_jobs or Fraction(failed, len(jobs)) < Fraction(
+                window.failure_threshold
+            ):
+                return False
+            ceiling = connection.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM claude_escalation_outcomes"
+            ).fetchone()[0]
+            cursor = connection.execute(
+                "INSERT INTO claude_escalation_cooldowns (started_at, outcome_floor_seq, "
+                "window_jobs, failed_jobs, cooldown_jobs) VALUES (?, ?, ?, ?, ?)",
+                (now, ceiling, window.window_jobs, failed, window.cooldown_jobs),
+            )
+            connection.execute(
+                "INSERT INTO claude_escalation_routes VALUES (?, ?, ?)",
+                (job_id, cursor.lastrowid, now),
+            )
+            return True
+
+    def record_local_outcome(self, job_id: str, role: ClaudeCallRole, failed: bool) -> bool:
+        """Record one bounded local VLM outcome for the window; window-routed jobs skip."""
+
+        if (
+            not isinstance(job_id, str)
+            or not _IDENTIFIER.fullmatch(job_id)
+            or role not in CLAUDE_ESCALATION_CALL_ROLES
+            or type(failed) is not bool
+        ):
+            raise ClaudeLedgerError()
+        now = self._now()
+        with self._transaction() as connection:
+            if connection.execute(
+                "SELECT 1 FROM claude_escalation_routes WHERE job_id=?", (job_id,)
+            ).fetchone():
+                return False
+            connection.execute(
+                "INSERT INTO claude_escalation_outcomes (job_id, role, failed, recorded_at) "
+                "VALUES (?, ?, ?, ?)",
+                (job_id, role, int(failed), now),
+            )
+            return True
+
     async def areserve(
-        self, call_id: str, request_sha256: str, role: ClaudeRole
+        self, call_id: str, request_sha256: str, role: ClaudeCallRole
     ) -> ClaudeReservation:
         return await run_non_abandonable_thread(self.reserve, call_id, request_sha256, role)
+
+    async def areserve_escalation(
+        self,
+        call_id: str,
+        request_sha256: str,
+        role: ClaudeCallRole,
+        job_id: str,
+        budget: ClaudeEscalationBudget,
+    ) -> ClaudeReservation:
+        return await run_non_abandonable_thread(
+            self.reserve_escalation, call_id, request_sha256, role, job_id, budget
+        )
+
+    async def aroute_escalation_job(self, job_id: str, window: ClaudeEscalationWindow) -> bool:
+        return await run_non_abandonable_thread(self.route_escalation_job, job_id, window)
+
+    async def arecord_local_outcome(self, job_id: str, role: ClaudeCallRole, failed: bool) -> bool:
+        return await run_non_abandonable_thread(self.record_local_outcome, job_id, role, failed)
 
     async def adispatch(self, reservation: ClaudeReservation) -> None:
         await run_non_abandonable_thread(self.dispatch, reservation)

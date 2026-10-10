@@ -1,0 +1,46 @@
+# Decision 236 local overlay example: Claude Haiku 5.5 escalation VLM.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself.
+# Copy configs/dev.yaml (8 GB) or configs/linux-h200.yaml (Vast/H200) to an untracked
+# local profile and apply these keys to it. Committed profiles keep escalation off.
+#
+# Each enabled role escalates to Claude only when policy.allow_cloud is true, when
+# claude.enabled and claude.escalation.enabled are true, and when the role switch is on.
+# Every escalated result is labelled (claude-api, claude-haiku-5-5, trigger) and keeps
+# the local failure evidence; R-237 asks for a Qwen-only first live run.
+policy:
+  allow_cloud: true
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  escalation:
+    enabled: true
+    model_id: claude-haiku-5-5
+    roles:
+      planner:
+        enabled: true
+      prompt_enhancement:
+        enabled: true
+      verification:
+        enabled: true
+      # Refused at load until a provider-neutral audit receipt exists (R-093, 202j).
+      audit:
+        enabled: false
+    triggers:
+      # (a) after the bounded local attempt (one call plus at most one repair) fails.
+      per_request:
+        enabled: true
+      # (b) at least failure_threshold of the last window_jobs local jobs failed: the
+      # next cooldown_jobs new jobs use Claude, then routing returns to local.
+      failure_rate_window:
+        enabled: true
+        window_jobs: 10
+        failure_threshold: 0.5
+        cooldown_jobs: 10
+    # User caps (decision 236): raising one needs the user's instruction.
+    # Calls with no response count toward nothing; API errors count toward
+    # max_api_errors only; both caps and the error stop use a rolling 24 h window.
+    budget:
+      max_calls_per_job: 3
+      max_calls_per_day: 20
+      max_api_errors: 20

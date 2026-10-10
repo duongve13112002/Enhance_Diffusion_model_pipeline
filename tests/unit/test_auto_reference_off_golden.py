@@ -50,6 +50,9 @@ The integration merge of GEN-CONFIG after GEN-RETRIEVAL and ENHANCE-WIRING unifi
 ``generation_pipeline`` block (registry plus retrieval and enhancement sections); the block
 is in the digest whenever declared, so dev and linux-h200 are recomputed from the merged
 settings (attribution: integration merge).
+R3-CLAUDE-ESCALATION (decision 236) adds the required, disabled ``claude.escalation`` block;
+only dev and linux-h200 carry a ``claude`` block, so only those two pins change (old/new:
+tasks/R3_CLAUDE_ESCALATION_TASK.md).
 """
 
 from __future__ import annotations
@@ -66,8 +69,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "9e99585cb8badd85b1ec3f3dd532c316e2768990132834f0958b06dc36591152",
-    "configs/linux-h200.yaml": "fb65c2453a0b8fb110add16e3d344fa0242967dd4087725549e8949c26b27b68",
+    "configs/dev.yaml": "fe25204d80eef82360ba7f8748234b33227ddc95822294edbc0c1bf03ce14a9e",
+    "configs/linux-h200.yaml": "99a7bd6d2b40a14dbe9253a009b8ffbe4d66d9da621cebcdcdd2640dee215c78",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),
