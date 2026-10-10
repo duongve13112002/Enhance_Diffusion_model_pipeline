@@ -81,6 +81,11 @@ two pins change again (old/new: the same task file, a2).
 The integration merge of CLAUDE-ESCALATION into INT recomputes dev and linux-h200 from the
 merged settings (both sides' keys); the other seven pins are unchanged (attribution:
 integration merge).
+R3-GEN-ENHANCE-DEADLINE (decision 250b) replaces vlm.enhancement.timeout_seconds 60 with the
+static budget 300, declares vlm.enhancement.deadline_margin_seconds 30 and raises the
+linux-h200 generation enhancement stage deadline to 360; only dev and linux-h200 are pinned
+and carry these keys, so only those two pins change (old/new:
+tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md).
 """
 
 from __future__ import annotations
@@ -97,8 +102,8 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    "configs/dev.yaml": "686997086f3af9a097a697e12d926aa8e5fe65ecd9a70f486646c9e00957c84b",
-    "configs/linux-h200.yaml": "42a6dde6939501d769e65600190e9d710aa10687cf11dc11f2fc68f991630394",
+    "configs/dev.yaml": "28956ca639c1d95784dd31f788d6316c64082d92eab66c4dffb39656ca032220",
+    "configs/linux-h200.yaml": "01738865f52836658677dd61abc50b4be46867020e21a563b8e24d7dff244cd6",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),

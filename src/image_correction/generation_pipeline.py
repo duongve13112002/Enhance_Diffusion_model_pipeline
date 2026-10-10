@@ -65,8 +65,8 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol, TypeVar
@@ -130,6 +130,14 @@ CAP_VERIFICATION_TIMEOUT: Final = "verification_timeout"
 _CALLER_ENHANCED_MODES: Final = frozenset({"caller_supplied", "caller_or_vlm"})
 # Protocol-bound: bound of one reason code (the store's own pattern).
 _CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
+# Protocol-bound: the priority of a stage queued for a heavy slot (lower is admitted first).
+# The enhancer (a managed VLM that the generator cannot share a small GPU with) is admitted
+# before every queued stage and never waits behind a generation, which may hold the slot for
+# up to the generation stage deadline; a running stage is never pre-empted and equal priorities
+# stay first-in first-out. The ranks order stages, they are not deployment choices.
+_ENHANCEMENT_PRIORITY: Final = 0
+_DEFAULT_PRIORITY: Final = 1
+_HEAVY_PRIORITY: Final = {"enhancement": _ENHANCEMENT_PRIORITY}
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 # Protocol-bound: caps kept in the minimal terminal record of a persistence fallback (the
 # full record is what failed to fit) and the reason code of a job whose result cannot be
@@ -170,6 +178,60 @@ class GeneratorCallError(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code if _CODE.fullmatch(code) is not None else "generator_failed"
+
+
+class _PriorityGate:
+    """A counting gate that admits queued stages by (priority, arrival).
+
+    ``asyncio.Semaphore`` is first-in first-out, so an enhancement queued behind a long
+    generation waited for it. This gate keeps the semaphore's guarantees (bounded holders,
+    FIFO within one priority, a cancelled waiter never leaks or steals a slot) and admits the
+    lowest priority number first. It never pre-empts a holder.
+    """
+
+    def __init__(self, slots: int) -> None:
+        self._value = slots
+        self._waiters: list[tuple[int, int, asyncio.Future[None]]] = []
+        self._arrivals = 0
+
+    @asynccontextmanager
+    async def slot(self, priority: int) -> AsyncIterator[None]:
+        await self._acquire(priority)
+        try:
+            yield
+        finally:
+            self._release()
+
+    async def _acquire(self, priority: int) -> None:
+        if self._value > 0 and not self._waiters:
+            self._value -= 1
+            return
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._arrivals += 1
+        entry = (priority, self._arrivals, future)
+        self._waiters.append(entry)
+        try:
+            await future
+        except asyncio.CancelledError:
+            if future.done() and not future.cancelled():
+                # Granted at the same moment the waiter was cancelled: hand the slot on.
+                self._release()
+            elif entry in self._waiters:
+                self._waiters.remove(entry)
+            raise
+
+    def _release(self) -> None:
+        self._value += 1
+        while self._waiters and self._value > 0:
+            best = min(self._waiters, key=lambda item: (item[0], item[1]))
+            self._waiters.remove(best)
+            if best[2].done():
+                continue
+            self._value -= 1
+            best[2].set_result(None)
+
+    def waiting(self) -> int:
+        return len(self._waiters)
 
 
 class _DeadlineExceededError(Exception):
@@ -457,6 +519,18 @@ class GenerationStages(Protocol):
         references: tuple[GenerationReferenceRecord, ...],
         images: Mapping[str, bytes],
     ) -> PromptOutcome: ...
+
+    async def fallback_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        """The enhancement-off prompt (original text, code-owned roster, same budget check and
+        reference sending) for a job whose enhancement overran; it must not call the enhancer
+        and must cap the job with ``enhancement_timeout``."""
+        ...
 
     async def generate_call(
         self,
@@ -972,7 +1046,7 @@ class GenerationPipelineService:
         self._monotonic = monotonic
         self._sleep = sleep
         self._slots = asyncio.Semaphore(settings.admission.max_concurrent_jobs)
-        self._heavy = asyncio.Semaphore(settings.admission.max_concurrent_heavy_stages)
+        self._heavy = _PriorityGate(settings.admission.max_concurrent_heavy_stages)
         self._admit_lock = asyncio.Lock()
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._runs: dict[str, _Run] = {}
@@ -1419,7 +1493,7 @@ class GenerationPipelineService:
         try:
             async with asyncio.timeout(remaining) as job_scope:
                 if heavy:
-                    async with self._heavy:
+                    async with self._heavy.slot(_HEAVY_PRIORITY.get(name, _DEFAULT_PRIORITY)):
                         entry["started_at"] = self._monotonic()
                         return await self._within_stage(name, seconds, call)
                 entry["started_at"] = self._monotonic()
@@ -1567,17 +1641,27 @@ class GenerationPipelineService:
                     heavy=True,
                 )
             except _StageOverrunError:
-                # The composed prompt was never measured, so the roster cannot be trusted:
-                # plain text-only generation, capped. Whatever the enhancer may have seen
-                # is recorded as an enhancer-only duty (Q-2: over-recording is the safe
-                # legal error).
-                prompt = PromptOutcome(
-                    generator_prompt=submission.prompt,
-                    enhanced_prompt=None,
-                    send_references=False,
-                    cap_reasons=(CAP_ENHANCEMENT_TIMEOUT,),
-                    enhancer_saw=tuple(record.roster_index for record in references),
-                    lineage={"stage_overrun": CAP_ENHANCEMENT_TIMEOUT},
+                # The stage timer fired. Generate from the original prompt through exactly the
+                # enhancement-off path (code-owned roster, the same prompt-budget check, the
+                # same reference sending): the retrieved references are kept, and the job is
+                # capped, never plain ``completed`` (PM decision Q1, Q4). If that path refuses,
+                # its own refusal stands. The fallback runs under its own stage timer (the same
+                # ``enhancement_seconds``) inside the job deadline; an overrun there fails the
+                # job as ``enhancement_fallback_timeout``.
+                prompt = await self._stage(
+                    run,
+                    "enhancement_fallback",
+                    deadlines.enhancement_seconds,
+                    lambda: stages.fallback_prompt(context, plan, references, images),
+                    heavy=False,
+                )
+                prompt = replace(
+                    prompt,
+                    lineage={
+                        **prompt.lineage,
+                        "stage_overrun": CAP_ENHANCEMENT_TIMEOUT,
+                        "stage_deadline_seconds": deadlines.enhancement_seconds,
+                    },
                 )
         else:
             # An untrusted ledger skips the enhancer and the roster (plain text generation).
@@ -2272,7 +2356,7 @@ class GenerationPipelineService:
 
         async def call() -> CorrectionOutcome:
             async with asyncio.timeout(timeout_seconds):
-                async with self._heavy:
+                async with self._heavy.slot(_DEFAULT_PRIORITY):
                     return await corrector.correct(handoff)
 
         task = asyncio.ensure_future(call())

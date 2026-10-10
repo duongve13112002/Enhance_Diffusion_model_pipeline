@@ -2234,5 +2234,10 @@ vlm:
     calls_per_request: 1
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0
-    timeout_seconds: 60.0
+    # Static budget: managed startup (vision.startup_timeout_seconds, GPU wait included) +
+    # (calls + verification calls) * call_timeout_seconds + deadline_margin_seconds, and it plus
+    # requirement_planner.cleanup_timeout_seconds must fit generation_pipeline.deadlines.
+    # enhancement_seconds. 180 + 2 * 30 + 30 = 270 <= 300; 300 + 25 <= the stage deadline.
+    timeout_seconds: 300.0
+    deadline_margin_seconds: 30.0
     max_output_tokens: 2048

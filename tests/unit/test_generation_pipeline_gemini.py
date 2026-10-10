@@ -162,6 +162,16 @@ class HybridStages(ScriptedStages):
         await self._behave(self.on_prepare, context)
         return await self.production.prepare_prompt(context, plan, references, images)
 
+    async def fallback_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: Any,
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        self._log("fallback_prompt", context)
+        return await self.production.fallback_prompt(context, plan, references, images)
+
     async def generate_call(
         self, context: StageContext, call: GenerationCall, prompt: str, references: Sequence[bytes]
     ) -> GeneratedChunk:

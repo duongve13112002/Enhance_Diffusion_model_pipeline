@@ -64,6 +64,7 @@ from image_correction.generation_acceptance import (
 )
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
 from image_correction.generation_pipeline import (
+    CAP_ENHANCEMENT_TIMEOUT,
     GeneratedChunk,
     GenerationCorrector,
     GenerationPipelineService,
@@ -114,7 +115,12 @@ from image_correction.image_generation import (
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import AutoBundleRights
-from image_correction.prompt_enhancement import PromptEnhancer, prompt_budget_refusal
+from image_correction.prompt_enhancement import (
+    ENHANCEMENT_OVERRUN_REASONS,
+    ENHANCEMENT_TIMING_SINK,
+    PromptEnhancer,
+    prompt_budget_refusal,
+)
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.reference_generation import ReferenceGenerationClient
 from image_correction.requirement_ledger import PlannerAttemptOutcome
@@ -234,6 +240,8 @@ class ProductionGenerationStages:
         self._job_lock = threading.Lock()
         self._rights: dict[str, Mapping[str, AutoBundleRights]] = {}
         self._cloud_references: dict[str, tuple[GeminiReference, ...]] = {}
+        # The local enhancement attempt's timing, kept when the stage deadline cancels it.
+        self._enhancement_timing: dict[str, dict[str, Any]] = {}
 
     # --- facts -----------------------------------------------------------------------
 
@@ -516,6 +524,53 @@ class ProductionGenerationStages:
     ) -> PromptOutcome:
         """Resolve the candidate prompt (optional enhancement) and the code-owned roster."""
 
+        return await self._prepare_prompt(context, plan, references, images, enhance=True)
+
+    async def fallback_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        """The enhancement-off path, used when the enhancement stage overran its deadline.
+
+        The original prompt, the code-owned roster, the same prompt-budget check and the same
+        reference sending as a profile with enhancement off; a refusal or cap of that path
+        stands unchanged. The overrun cap and the local attempt's timing are added.
+        """
+
+        outcome = await self._prepare_prompt(context, plan, references, images, enhance=False)
+        lineage = dict(outcome.lineage)
+        if self._enhancer is not None:
+            # The real configured mode, not the ``off`` of the path taken; ``path`` says the
+            # enhancement was skipped because it overran.
+            lineage["mode"] = self._enhancer.mode
+            lineage["path"] = "enhancement_off_fallback"
+        with self._job_lock:
+            timing = self._enhancement_timing.pop(context.job_id, None)
+        if timing is not None and "timing" in timing:
+            lineage["timing"] = timing["timing"]
+        return PromptOutcome(
+            generator_prompt=outcome.generator_prompt,
+            enhanced_prompt=None,
+            send_references=outcome.send_references,
+            cap_reasons=(*outcome.cap_reasons, CAP_ENHANCEMENT_TIMEOUT),
+            # The cancelled enhancer may have looked at any roster image: over-recording is the
+            # safe legal error (Q-2).
+            enhancer_saw=tuple(record.roster_index for record in references),
+            lineage=lineage,
+        )
+
+    async def _prepare_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+        *,
+        enhance: bool,
+    ) -> PromptOutcome:
         submission = context.submission
         binding = self._binding(submission.generator_id)
         limit = binding.prompt_limit
@@ -551,7 +606,7 @@ class ProductionGenerationStages:
         lineage: dict[str, Any] = {"mode": "off"}
         saw: tuple[int, ...] = ()
         enhancer = self._enhancer
-        if enhancer is not None and enhancer.mode != "off":
+        if enhance and enhancer is not None and enhancer.mode != "off":
             attachments = tuple(
                 InlineImageAttachment(
                     label=item.subject,
@@ -564,21 +619,36 @@ class ProductionGenerationStages:
                 )
                 for item in (references if send else ())
             )
-            result = await enhancer.enhance(
-                submission.prompt,
-                supplied=submission.enhanced_prompt,
-                ledger=plan.ledger,
-                budget=budget,
-                generator_identity=binding.identity,
-                generator_limit=limit,
-                request_id=f"{context.job_id}-enh",
-                references=attachments,
-                generator_family=binding.family,
-                compose=compose if send else None,
-                escalation_job_id=context.job_id,
-            )
+            sink: dict[str, Any] = {}
+            with self._job_lock:
+                self._enhancement_timing[context.job_id] = sink
+            token = ENHANCEMENT_TIMING_SINK.set(sink)
+            try:
+                result = await enhancer.enhance(
+                    submission.prompt,
+                    supplied=submission.enhanced_prompt,
+                    ledger=plan.ledger,
+                    budget=budget,
+                    generator_identity=binding.identity,
+                    generator_limit=limit,
+                    request_id=f"{context.job_id}-enh",
+                    references=attachments,
+                    generator_family=binding.family,
+                    compose=compose if send else None,
+                    escalation_job_id=context.job_id,
+                )
+            finally:
+                ENHANCEMENT_TIMING_SINK.reset(token)
+            # Finished: the lineage carries the timing; only a cancelled call leaves the sink
+            # for ``fallback_prompt``.
+            with self._job_lock:
+                self._enhancement_timing.pop(context.job_id, None)
             enhanced = result.enhanced_prompt
             lineage = dict(result.lineage)
+            if enhanced is None and lineage.get("reason") in ENHANCEMENT_OVERRUN_REASONS:
+                # The enhancer ran out of time: the plain prompt is used, and the job is
+                # capped so it can never end as a plain completion.
+                caps.append(CAP_ENHANCEMENT_TIMEOUT)
             shown = lineage.get("reference_images")
             if isinstance(shown, list):
                 saw = tuple(range(1, len(shown) + 1))
@@ -803,6 +873,7 @@ class ProductionGenerationStages:
         with self._job_lock:
             self._rights.pop(job_id, None)
             self._cloud_references.pop(job_id, None)
+            self._enhancement_timing.pop(job_id, None)
         if self._enhancer is not None:
             await self._enhancer.close()
 

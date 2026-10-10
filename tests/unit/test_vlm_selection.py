@@ -159,7 +159,12 @@ def test_atk10_each_descriptor_key_is_required(field: str) -> None:
         VlmProviderDescriptor.model_validate(raw)
 
 
-@pytest.mark.parametrize("field", tuple(PromptEnhancementSettings.model_fields))
+# deadline_margin_seconds is optional while enhancement is off and required by the runtime
+# validator when it is on (GEN-ENHANCE-DEADLINE, tests/unit/test_r3_gen_enhance_deadline.py).
+@pytest.mark.parametrize(
+    "field",
+    tuple(name for name in PromptEnhancementSettings.model_fields if name != "deadline_margin_seconds"),
+)
 def test_atk10_each_enhancement_key_is_required(field: str) -> None:
     raw = settings().model_dump()
     raw.pop(field)
