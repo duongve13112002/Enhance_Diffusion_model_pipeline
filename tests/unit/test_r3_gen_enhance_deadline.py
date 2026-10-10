@@ -1,0 +1,864 @@
+"""R3-GEN-ENHANCE-DEADLINE (decision 250b): the enhancement stage deadline and its overrun path.
+
+Root cause pinned here with labelled doubles (no GPU, model or network): the enhancer's own
+window ``vlm.enhancement.timeout_seconds`` covered the GPU wait, the cold model load and both
+VLM calls together (and overrode ``vision.startup_timeout_seconds``), a startup deadline was
+classified as a server defect, an enhancer timeout added no cap, a stage overrun dropped the
+references, and a FIFO heavy slot queued the enhancer behind a generation. The tests cover the
+static budget validator, the supervisor and enhancer telemetry, the overrun path (original
+prompt, references kept, job capped) and the priority gate. Pre-mortem rows A1-A13 are mapped
+in tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import math
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+import image_correction.generation_pipeline as pipeline_module
+from image_correction.config import RuntimeSettings, UniqueKeySafeLoader, load_runtime_settings
+from image_correction.generation_jobs import GenerationJobState
+from image_correction.generation_pipeline import (
+    CAP_ENHANCEMENT_TIMEOUT,
+    PromptOutcome,
+    StageFailureError,
+)
+from image_correction.generation_pipeline_runtime import ProductionGenerationStages
+from image_correction.prompt_enhancement import (
+    ENHANCEMENT_OVERRUN_REASONS,
+    ENHANCEMENT_TIMING_SINK,
+    LEDGER_STAGE,
+    REWRITE_STAGE,
+    EnhancementResult,
+    _finite_seconds,
+)
+from image_correction.qwen_service import (
+    STARTUP_TIMING,
+    QwenServerSupervisor,
+    QwenServiceError,
+)
+from tests.unit.generation_pipeline_doubles import ScriptedStages, pipeline_settings
+from tests.unit.test_generation_enhancement import (
+    COLLAR_ITEMS,
+    COLLAR_TEXT,
+    GenHarness,
+    collar_script,
+)
+from tests.unit.test_generation_pipeline_attempt2 import with_deadlines
+from tests.unit.test_generation_pipeline_failures import dated, finished, retrieval_setup
+from tests.unit.test_generation_pipeline_runtime import (
+    FakeEnhancer,
+    context,
+    references_and_images,
+    stages,
+    tags_plan,
+)
+from tests.unit.test_prompt_enhancement_modes import enhancement_settings, reply, rewrite
+from tests.unit.test_qwen_service import (
+    FakeProcess,
+    project_paths,
+    service_config,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+State = GenerationJobState
+PROFILES = (
+    "configs/dev.yaml",
+    "configs/linux-h200.yaml",
+    "configs/evaluation/r3-gen-8gb.example.yaml",
+    "configs/qwen-image-2-1.example.yaml",
+    "configs/external-sglang-qwen-image-2-1.example.yaml",
+)
+
+
+def test_import_origin_is_this_worktree() -> None:
+    import image_correction
+
+    assert Path(image_correction.__file__).resolve().is_relative_to(ROOT / "src")
+
+
+# --- Q2: the deadline is static and derived from validated configuration -------------------
+
+
+def dev_payload() -> dict[str, Any]:
+    raw: dict[str, Any] = yaml.load(
+        (ROOT / "configs/dev.yaml").read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader
+    )
+    return raw
+
+
+def vlm_payload(**updates: Any) -> dict[str, Any]:
+    """Dev with the generation enhancement on the VLM and the given ``vlm.enhancement`` keys."""
+
+    raw = dev_payload()
+    raw["generation_pipeline"]["enhancement"]["mode"] = "vlm"
+    raw["vlm"]["enhancement"].update(updates)
+    return raw
+
+
+@pytest.mark.parametrize("name", PROFILES)
+def test_committed_profiles_declare_the_static_budget_and_it_fits(name: str) -> None:
+    settings_ = load_runtime_settings(name, ROOT).settings
+    assert settings_.vlm is not None and settings_.generation_pipeline is not None
+    enhancement = settings_.vlm.enhancement
+    assert enhancement.deadline_margin_seconds == 30.0
+    assert enhancement.timeout_seconds == 300.0
+    # The enhancer window, the teardown reserve and the margin all sit inside the stage.
+    assert settings_.generation_pipeline.deadlines.enhancement_seconds >= 325
+
+
+def test_the_committed_dev_budget_arithmetic_is_the_documented_one() -> None:
+    raw = dev_payload()
+    startup = raw["vision"]["startup_timeout_seconds"]
+    enhancement = raw["vlm"]["enhancement"]
+    calls = enhancement["calls_per_request"] + enhancement["verification_calls_per_request"]
+    required = startup + calls * enhancement["call_timeout_seconds"] + 30.0
+    assert required == 270.0 <= enhancement["timeout_seconds"] == 300.0
+    assert (
+        enhancement["timeout_seconds"] + raw["requirement_planner"]["cleanup_timeout_seconds"]
+        <= (raw["generation_pipeline"]["deadlines"]["enhancement_seconds"])
+    )
+
+
+def test_a_non_default_margin_and_budget_are_accepted_and_enter_the_dump() -> None:
+    resolved = RuntimeSettings.model_validate(
+        vlm_payload(deadline_margin_seconds=45.0, timeout_seconds=320.0)
+    )
+    assert resolved.vlm is not None
+    assert resolved.vlm.enhancement.deadline_margin_seconds == 45.0
+    dumped = resolved.model_dump(mode="json")["vlm"]["enhancement"]
+    assert dumped["deadline_margin_seconds"] == 45.0 and dumped["timeout_seconds"] == 320.0
+
+
+def test_a_smaller_startup_timeout_lowers_the_required_window() -> None:
+    raw = vlm_payload(timeout_seconds=200.0)
+    with pytest.raises(ValueError, match="needs at least 270 seconds"):
+        RuntimeSettings.model_validate(raw)
+    raw["vision"]["startup_timeout_seconds"] = 90.0  # 90 + 2 * 30 + 30 = 180
+    assert RuntimeSettings.model_validate(raw).vlm is not None
+
+
+def test_a_missing_margin_is_refused_when_the_vlm_enhances() -> None:
+    raw = vlm_payload()
+    del raw["vlm"]["enhancement"]["deadline_margin_seconds"]
+    with pytest.raises(ValueError, match="deadline_margin_seconds is required"):
+        RuntimeSettings.model_validate(raw)
+    # A verified caller prompt also calls the VLM.
+    raw["generation_pipeline"]["enhancement"].update(
+        {"mode": "caller_supplied", "verify_caller_supplied": True}
+    )
+    with pytest.raises(ValueError, match="deadline_margin_seconds is required"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_an_off_profile_needs_no_margin_and_its_dump_omits_the_key() -> None:
+    raw = dev_payload()
+    del raw["vlm"]["enhancement"]["deadline_margin_seconds"]
+    resolved = RuntimeSettings.model_validate(raw)
+    assert resolved.vlm is not None and resolved.vlm.enhancement.deadline_margin_seconds is None
+    assert "deadline_margin_seconds" not in resolved.model_dump(mode="json")["vlm"]["enhancement"]
+
+
+@pytest.mark.parametrize("margin", [0, -1.0, 600.5, math.inf, math.nan, "30", True])
+def test_an_invalid_margin_is_refused(margin: Any) -> None:
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(vlm_payload(deadline_margin_seconds=margin))
+
+
+def test_a_window_shorter_than_startup_calls_and_margin_is_refused() -> None:
+    # startup 180 + 2 calls * 30 + margin 30 = 270.
+    with pytest.raises(ValueError, match="needs at least 270 seconds"):
+        RuntimeSettings.model_validate(vlm_payload(timeout_seconds=269.0))
+    RuntimeSettings.model_validate(vlm_payload(timeout_seconds=270.0))
+    with pytest.raises(ValueError, match=r"needs at least 300\.5 seconds"):
+        RuntimeSettings.model_validate(vlm_payload(deadline_margin_seconds=60.5))
+
+
+def test_the_window_plus_cleanup_must_fit_the_stage_deadline() -> None:
+    raw = vlm_payload(timeout_seconds=575.0)
+    raw["generation_pipeline"]["deadlines"]["enhancement_seconds"] = 600
+    cleanup = raw["requirement_planner"]["cleanup_timeout_seconds"]
+    assert 575 + cleanup == 600
+    RuntimeSettings.model_validate(raw)
+    raw["vlm"]["enhancement"]["timeout_seconds"] = 576.0
+    with pytest.raises(ValueError, match=r"must fit generation_pipeline\.deadlines"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_an_enabled_claude_enhancement_window_must_fit_too() -> None:
+    raw = vlm_payload()
+    raw["policy"]["allow_cloud"] = True
+    raw["claude"]["enabled"] = True
+    raw["claude"]["escalation"]["enabled"] = True
+    raw["claude"]["escalation"]["roles"]["prompt_enhancement"]["enabled"] = True
+    raw["claude"]["escalation"]["triggers"]["per_request"]["enabled"] = True
+    # 300 + 25 + a second 300 s Claude window exceeds the 600 s stage.
+    with pytest.raises(ValueError, match="Claude escalation window"):
+        RuntimeSettings.model_validate(raw)
+    raw["generation_pipeline"]["deadlines"]["enhancement_seconds"] = 700
+    assert RuntimeSettings.model_validate(raw).claude is not None
+
+
+# --- root cause: one 60 s-style window covered the cold start and both calls ----------------
+
+
+def cold_start_harness(
+    load_seconds: float, call_seconds: float, *, timeout_seconds: float
+) -> GenHarness:
+    """The managed server's cold load happens when the lease is entered, as in production."""
+
+    harness = GenHarness(
+        {
+            REWRITE_STAGE: [(call_seconds, rewrite(COLLAR_TEXT))],
+            LEDGER_STAGE: [(call_seconds, reply(COLLAR_ITEMS))],
+        }
+    )
+    inner = harness.enhancer._context
+
+    @asynccontextmanager
+    async def cold(shutdown: float, work: float) -> AsyncIterator[Any]:
+        await asyncio.sleep(load_seconds)
+        async with inner(shutdown, work) as client:
+            yield client
+
+    harness.enhancer._context = cold
+    harness.enhancer.settings = enhancement_settings(
+        call_timeout_seconds=timeout_seconds / 2, timeout_seconds=timeout_seconds
+    )
+    return harness
+
+
+@pytest.mark.asyncio
+async def test_the_old_window_ran_out_during_the_cold_start_and_the_static_budget_does_not() -> (
+    None
+):
+    # Scaled 1:100 from the field values: load 40 s, two calls of 15 s, old window 60 s.
+    old = cold_start_harness(0.4, 0.15, timeout_seconds=0.6)
+    result = await old.run()
+    assert result.enhanced_prompt is None and result.lineage["reason"] == "timeout"
+    assert result.lineage["timing"]["timer_fired"] == "work_deadline"
+    # The statically derived window (startup + calls + margin) lets the same work finish.
+    static = cold_start_harness(0.4, 0.15, timeout_seconds=1.0)
+    accepted = await static.run()
+    assert accepted.enhanced_prompt == COLLAR_TEXT
+    timing = accepted.lineage["timing"]
+    assert timing["timer_fired"] == "none" and timing["reason"] not in ENHANCEMENT_OVERRUN_REASONS
+    assert timing["lease_acquire_seconds"] >= 0.39
+    assert timing["rewrite_call_seconds"] >= 0.14 and timing["ledger_call_seconds"] >= 0.14
+
+
+# --- supervisor telemetry and the shared startup budget -------------------------------------
+
+
+class ManualClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class SlowLeaseManager:
+    """Labelled double of the host GPU lease: acquiring costs ``wait`` clock seconds."""
+
+    def __init__(self, clock: ManualClock, wait: float) -> None:
+        self.clock = clock
+        self.wait = wait
+        self.deadlines: list[float | None] = []
+
+    def acquire(self, _gpu_ids: Any, *, deadline: float | None) -> Any:
+        self.deadlines.append(deadline)
+        self.clock.now += self.wait
+        return SimpleNamespace(release=lambda: None)
+
+
+def supervisor_with(
+    project_tmp: Path, clock: ManualClock, *, ready_after: float | None, lease_wait: float = 0.0
+) -> tuple[QwenServerSupervisor, SlowLeaseManager]:
+    config = service_config(project_tmp)
+    fake = FakeProcess()
+    spawned_at: list[float] = []
+
+    def factory(*_args: Any, **_kwargs: Any) -> FakeProcess:
+        spawned_at.append(clock.now)
+        return fake
+
+    def probe(_url: str, _alias: str, _timeout: float) -> bool:
+        return ready_after is not None and clock.now - spawned_at[0] >= ready_after
+
+    supervisor = QwenServerSupervisor(
+        project_paths(config),
+        config,
+        process_factory=factory,  # type: ignore[arg-type]
+        readiness_probe=probe,
+        clock=clock,
+        wait=lambda seconds: setattr(clock, "now", clock.now + seconds),
+    )
+    manager = SlowLeaseManager(clock, lease_wait)
+    if lease_wait:
+        supervisor._gpu_lease_request = (manager, (0,))  # type: ignore[assignment]
+    return supervisor, manager
+
+
+def test_the_supervisor_records_gpu_wait_and_model_load_seconds(project_tmp: Path) -> None:
+    clock = ManualClock()
+    supervisor, _ = supervisor_with(project_tmp, clock, ready_after=0.3, lease_wait=0.2)
+    sink: dict[str, Any] = {}
+    token = STARTUP_TIMING.set(sink)
+    try:
+        supervisor.start()
+    finally:
+        STARTUP_TIMING.reset(token)
+    assert sink["server_started"] is True and sink["startup_outcome"] == "ready"
+    assert sink["gpu_lease_wait_seconds"] == pytest.approx(0.2)
+    assert 0.3 <= sink["vlm_load_seconds"] <= 0.5
+    assert sink["startup_timeout_seconds"] == 1.0
+    assert sink["startup_bounded_by_work_deadline"] is False
+
+
+def test_the_gpu_wait_and_the_load_share_one_startup_budget(project_tmp: Path) -> None:
+    # configured startup 1.0 s: a 0.8 s lease wait leaves 0.2 s, so a 0.5 s load overruns.
+    clock = ManualClock()
+    supervisor, manager = supervisor_with(project_tmp, clock, ready_after=0.5, lease_wait=0.8)
+    sink: dict[str, Any] = {}
+    token = STARTUP_TIMING.set(sink)
+    try:
+        with pytest.raises(QwenServiceError, match="deadline"):
+            supervisor.start()
+    finally:
+        STARTUP_TIMING.reset(token)
+    assert manager.deadlines == [1.0]
+    assert sink["startup_outcome"] == "readiness_deadline_exceeded"
+    assert sink["gpu_lease_wait_seconds"] == pytest.approx(0.8)
+    assert sink["vlm_load_seconds"] <= 0.2 + 1e-9
+
+
+def test_a_caller_deadline_is_flagged_when_it_bounds_the_startup(project_tmp: Path) -> None:
+    clock = ManualClock()
+    supervisor, _ = supervisor_with(project_tmp, clock, ready_after=None)
+    sink: dict[str, Any] = {}
+    token = STARTUP_TIMING.set(sink)
+    try:
+        with pytest.raises(QwenServiceError):
+            supervisor.start(deadline=0.3)
+    finally:
+        STARTUP_TIMING.reset(token)
+    assert sink["startup_bounded_by_work_deadline"] is True
+    assert sink["startup_outcome"] == "readiness_deadline_exceeded"
+
+
+def test_without_a_sink_the_supervisor_records_nothing_and_still_starts(
+    project_tmp: Path,
+) -> None:
+    clock = ManualClock()
+    supervisor, _ = supervisor_with(project_tmp, clock, ready_after=0.0)
+    supervisor.start()
+    assert supervisor.running and STARTUP_TIMING.get() is None
+
+
+# --- enhancer telemetry and classification --------------------------------------------------
+
+
+def failing_context(
+    harness: GenHarness, record: dict[str, Any], error: BaseException | None = None
+) -> None:
+    @asynccontextmanager
+    async def context_(_shutdown: float, _work: float) -> AsyncIterator[Any]:
+        sink = STARTUP_TIMING.get()
+        assert sink is not None
+        sink.update(record)
+        if error is not None:
+            raise error
+        yield SimpleNamespace()
+
+    harness.enhancer._context = context_
+
+
+STARTUP_RECORD: dict[str, Any] = {
+    "server_started": True,
+    "startup_timeout_seconds": 180.0,
+    "gpu_lease_wait_seconds": 4.5,
+    "vlm_load_seconds": 175.5,
+}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "bounded", "timer"),
+    [
+        ("readiness_deadline_exceeded", False, "readiness_deadline_exceeded"),
+        ("gpu_lease_timeout", False, "gpu_lease_timeout"),
+        ("readiness_deadline_exceeded", True, "work_deadline"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_startup_deadline_is_a_timeout_with_the_timer_that_fired(
+    outcome: str, bounded: bool, timer: str
+) -> None:
+    harness = GenHarness(collar_script())
+    failing_context(
+        harness,
+        STARTUP_RECORD | {"startup_outcome": outcome, "startup_bounded_by_work_deadline": bounded},
+        QwenServiceError("Qwen service did not become ready before its deadline"),
+    )
+    result = await harness.run()
+    assert result.enhanced_prompt is None and result.lineage["reason"] == "timeout"
+    timing = result.lineage["timing"]
+    assert timing["timer_fired"] == timer and timing["startup_outcome"] == outcome
+    assert timing["gpu_lease_wait_seconds"] == 4.5 and timing["vlm_load_seconds"] == 175.5
+    configured = timing["configured"]
+    assert configured["timeout_seconds"] == 60.0 and configured["call_timeout_seconds"] == 30.0
+    assert configured["cleanup_seconds"] == 1.0 and configured["startup_timeout_seconds"] == 180.0
+    assert configured["deadline_margin_seconds"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_server_defect_stays_a_failure_not_a_timeout() -> None:
+    # Pre-mortem A11: the child exited before readiness (a crash, not a deadline).
+    harness = GenHarness(collar_script())
+    failing_context(
+        harness,
+        STARTUP_RECORD | {"startup_outcome": "child_exited_before_ready"},
+        QwenServiceError("Qwen service exited before readiness"),
+    )
+    result = await harness.run()
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] not in ENHANCEMENT_OVERRUN_REASONS
+    assert result.lineage["timing"]["timer_fired"] == "none"
+    assert result.lineage["timing"]["startup_outcome"] == "child_exited_before_ready"
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_runs_out_of_window_records_which_timer_and_the_call_seconds() -> None:
+    harness = GenHarness(
+        {REWRITE_STAGE: [rewrite(COLLAR_TEXT)], LEDGER_STAGE: [(1.0, reply(COLLAR_ITEMS))]}
+    )
+    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.05, timeout_seconds=0.1)
+    result = await harness.run()
+    timing = result.lineage["timing"]
+    assert result.lineage["reason"] == "timeout" and timing["timer_fired"] == "work_deadline"
+    assert timing["rewrite_call_seconds"] is not None and timing["rewrite_call_seconds"] >= 0
+    assert timing["ledger_call_seconds"] is not None and timing["ledger_call_seconds"] < 0.5
+    assert harness.entered == harness.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_an_attempt_cancelled_from_outside_still_fills_the_timing_sink() -> None:
+    # Pre-mortem A3: the stage timer cancels the enhancer during a cold load.
+    harness = GenHarness(collar_script())
+    inner = harness.enhancer._context
+
+    @asynccontextmanager
+    async def slow(shutdown: float, work: float) -> AsyncIterator[Any]:
+        STARTUP_TIMING.get().update(  # type: ignore[union-attr]
+            {"server_started": True, "startup_outcome": "ready"}
+        )
+        await asyncio.sleep(30)
+        async with inner(shutdown, work) as client:
+            yield client
+
+    harness.enhancer._context = slow
+    sink: dict[str, Any] = {}
+    token = ENHANCEMENT_TIMING_SINK.set(sink)
+    try:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await harness.run()
+    finally:
+        ENHANCEMENT_TIMING_SINK.reset(token)
+    assert sink["timing"]["timer_fired"] == "cancelled"
+    assert sink["timing"]["local_total_seconds"] >= 0.04
+    assert STARTUP_TIMING.get() is None
+
+
+@given(
+    st.one_of(
+        st.floats(allow_nan=True, allow_infinity=True),
+        st.integers(),
+        st.booleans(),
+        st.none(),
+        st.text(max_size=4),
+    )
+)
+@settings(max_examples=200)
+def test_property_telemetry_never_carries_nan_infinity_or_a_negative(value: Any) -> None:
+    # Pre-mortem A8: a faulty timer is dropped to null, never published.
+    seconds = _finite_seconds(value)
+    assert seconds is None or (math.isfinite(seconds) and seconds >= 0)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        assert (seconds is None) == (value < 0)
+
+
+def test_the_timing_record_of_a_failed_clock_read_is_null_not_nan() -> None:
+    assert _finite_seconds(math.nan) is None and _finite_seconds(-0.001) is None
+    assert _finite_seconds(math.inf) is None and _finite_seconds("1") is None
+    assert _finite_seconds(0) == 0.0 and _finite_seconds(2.5) == 2.5
+
+
+@pytest.mark.asyncio
+async def test_a_vietnamese_prompt_survives_the_overrun_unchanged() -> None:
+    # Pre-mortem A10: the original is never rewritten by the timing or fallback code.
+    original = "Sao lại timeout ta tui nghĩ support full á"
+    built, _, _ = stages(
+        enhancer=FakeEnhancer(result=EnhancementResult(None, {"reason": "timeout"}))
+    )
+    outcome = await built.prepare_prompt(context(original), tags_plan(), (), {})
+    assert outcome.generator_prompt == original
+    assert CAP_ENHANCEMENT_TIMEOUT in outcome.cap_reasons
+
+
+# --- Q4 and Q1: runtime stages cap an overrun and keep the references -----------------------
+
+
+@pytest.mark.parametrize("reason", sorted(ENHANCEMENT_OVERRUN_REASONS))
+@pytest.mark.asyncio
+async def test_an_enhancer_that_ran_out_of_time_caps_the_job_and_keeps_the_references(
+    reason: str,
+) -> None:
+    enhancer = FakeEnhancer(result=EnhancementResult(None, {"reason": reason}))
+    built, _, _ = stages(enhancer=enhancer)
+    records, images = references_and_images()
+    outcome = await built.prepare_prompt(context(), tags_plan(), records, images)
+    assert outcome.cap_reasons == (CAP_ENHANCEMENT_TIMEOUT,)
+    assert outcome.enhanced_prompt is None and outcome.send_references is True
+    assert outcome.generator_prompt.splitlines()[1:] == [
+        "Image 1 shows the hat1.",
+        "Image 2 shows the hat2.",
+    ]
+
+
+@pytest.mark.parametrize("reason", ["invalid_output", "enhancer_failed", "candidate_rejected"])
+@pytest.mark.asyncio
+async def test_other_fallback_reasons_add_no_timeout_cap(reason: str) -> None:
+    enhancer = FakeEnhancer(result=EnhancementResult(None, {"reason": reason}))
+    built, _, _ = stages(enhancer=enhancer)
+    outcome = await built.prepare_prompt(context(), tags_plan(), (), {})
+    assert CAP_ENHANCEMENT_TIMEOUT not in outcome.cap_reasons
+
+
+class HangingEnhancer(FakeEnhancer):
+    """Writes its timing like the real enhancer and then never returns."""
+
+    async def enhance(self, original: str, **kwargs: Any) -> EnhancementResult:
+        self.calls.append({"original": original, **kwargs})
+        sink = ENHANCEMENT_TIMING_SINK.get()
+        assert sink is not None
+        sink["timing"] = {"timer_fired": "cancelled", "vlm_load_seconds": 41.0}
+        await asyncio.sleep(60)
+        raise AssertionError("unreachable")
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_prompt_is_the_enhancement_off_path_with_the_cap_and_timing() -> None:
+    enhancer = HangingEnhancer()
+    built, _, _ = stages(enhancer=enhancer)
+    records, images = references_and_images()
+    task = asyncio.ensure_future(built.prepare_prompt(context(), tags_plan(), records, images))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    outcome = await built.fallback_prompt(context(), tags_plan(), records, images)
+    assert len(enhancer.calls) == 1  # the fallback never asks the enhancer again
+    assert outcome.enhanced_prompt is None and outcome.send_references is True
+    assert outcome.cap_reasons == (CAP_ENHANCEMENT_TIMEOUT,)
+    assert outcome.enhancer_saw == tuple(record.roster_index for record in records)
+    assert outcome.lineage["timing"] == {"timer_fired": "cancelled", "vlm_load_seconds": 41.0}
+    plain = await stages()[0].prepare_prompt(context(), tags_plan(), records, images)
+    assert outcome.generator_prompt == plain.generator_prompt  # the same bytes as enhancement off
+    assert outcome.lineage["prompt_budget"] == plain.lineage["prompt_budget"]
+    await built.release(context().job_id)
+
+
+@pytest.mark.asyncio
+async def test_a_roster_over_budget_keeps_its_own_refusal_and_adds_the_cap() -> None:
+    # Pre-mortem A7: the off path refuses the roster; no new drop rule is invented.
+    built, _, _ = stages(enhancer=FakeEnhancer())
+    records, images = references_and_images()
+    long_prompt = "word " * 511  # one word under the budget, the roster pushes it over
+    off = await built.prepare_prompt(
+        context(long_prompt), tags_plan(), records, images
+    )  # reference behaviour with the enhancer returning no candidate
+    outcome = await built.fallback_prompt(context(long_prompt), tags_plan(), records, images)
+    assert outcome.send_references is off.send_references is False
+    assert "roster_over_budget" in outcome.cap_reasons
+    assert outcome.cap_reasons[-1] == CAP_ENHANCEMENT_TIMEOUT
+    assert outcome.lineage["roster_refusal"] == off.lineage["roster_refusal"]
+
+
+@pytest.mark.asyncio
+async def test_release_drops_a_timing_sink_nobody_collected() -> None:
+    built, _, _ = stages(enhancer=HangingEnhancer())
+    task = asyncio.ensure_future(built.prepare_prompt(context(), tags_plan(), (), {}))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert built._enhancement_timing  # a cancelled attempt leaves its sink for the fallback
+    await built.release(context().job_id)
+    assert built._enhancement_timing == {}
+
+
+def test_the_runtime_stage_class_declares_the_fallback_of_the_protocol() -> None:
+    assert callable(ProductionGenerationStages.fallback_prompt)
+    assert "fallback_prompt" in pipeline_module.GenerationStages.__dict__
+
+
+# --- the orchestrator: overrun keeps references, refusals stand, nothing is plain completed --
+
+
+@pytest.mark.asyncio
+async def test_a_stage_overrun_fallback_refusal_fails_with_its_own_code(tmp_path: Path) -> None:
+    settings_, scripted, _ = retrieval_setup()
+    settings_ = with_deadlines(settings_, scripted, job_seconds=60)
+
+    async def slow(_context: Any) -> None:
+        await asyncio.sleep(10)
+
+    def refuse(_context: Any) -> None:
+        raise StageFailureError("prompt_over_budget")
+
+    scripted.on_prepare = slow
+    scripted.on_fallback = refuse
+    service, _, _ = dated(tmp_path, settings_, scripted)
+    job = await finished(service, n=1)
+    assert job.state is State.FAILED and job.reason_code == "prompt_over_budget"
+    assert scripted.calls.get("generate_args") is None
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_that_overruns_too_fails_closed(tmp_path: Path) -> None:
+    settings_, scripted, _ = retrieval_setup()
+    settings_ = with_deadlines(settings_, scripted, job_seconds=60)
+
+    async def slow(_context: Any) -> None:
+        await asyncio.sleep(10)
+
+    scripted.on_prepare = slow
+    scripted.on_fallback = slow
+    service, _, _ = dated(tmp_path, settings_, scripted)
+    job = await finished(service, n=1)
+    assert job.state is State.FAILED and job.reason_code == "enhancement_fallback_timeout"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_enhancer_internal_timeout_cap_is_never_a_plain_completion(
+    tmp_path: Path,
+) -> None:
+    settings_ = pipeline_settings()
+    scripted = ScriptedStages(settings_)
+    scripted.prompt_override = PromptOutcome(
+        generator_prompt="plain",
+        enhanced_prompt=None,
+        send_references=False,
+        cap_reasons=(CAP_ENHANCEMENT_TIMEOUT,),
+        enhancer_saw=(),
+        lineage={"reason": "timeout"},
+    )
+    service, _, _ = dated(tmp_path, settings_, scripted)
+    job = await finished(service, n=1)
+    assert job.state is State.COMPLETED_UNVERIFIED
+    assert CAP_ENHANCEMENT_TIMEOUT in job.record["caps"]
+    await service.aclose()
+
+
+# --- Q3: the enhancer is admitted before every queued stage and never pre-empts -------------
+
+
+async def order_of_admission(
+    gate: pipeline_module._PriorityGate, queued: list[tuple[str, int]]
+) -> list[str]:
+    started: list[str] = []
+
+    async def stage(name: str, priority: int) -> None:
+        async with gate.slot(priority):
+            started.append(name)
+            await asyncio.sleep(0)
+
+    async with gate.slot(pipeline_module._DEFAULT_PRIORITY):
+        tasks = [asyncio.ensure_future(stage(name, priority)) for name, priority in queued]
+        await asyncio.sleep(0.01)
+        assert gate.waiting() == len(queued)
+    await asyncio.gather(*tasks)
+    return started
+
+
+@pytest.mark.asyncio
+async def test_a_queued_enhancement_is_admitted_before_a_queued_generation() -> None:
+    gate = pipeline_module._PriorityGate(1)
+    started = await order_of_admission(
+        gate,
+        [("generation", 1), ("verification", 1), ("enhancement", 0), ("enhancement-2", 0)],
+    )
+    assert started == ["enhancement", "enhancement-2", "generation", "verification"]
+
+
+@pytest.mark.asyncio
+async def test_a_running_generation_is_never_pre_empted_by_an_enhancement() -> None:
+    gate = pipeline_module._PriorityGate(1)
+    events: list[str] = []
+    release = asyncio.Event()
+
+    async def generation() -> None:
+        async with gate.slot(pipeline_module._DEFAULT_PRIORITY):
+            events.append("generation:start")
+            await release.wait()
+            events.append("generation:end")
+
+    async def enhancement() -> None:
+        async with gate.slot(pipeline_module._ENHANCEMENT_PRIORITY):
+            events.append("enhancement:start")
+
+    running = asyncio.ensure_future(generation())
+    await asyncio.sleep(0.01)
+    waiting = asyncio.ensure_future(enhancement())
+    await asyncio.sleep(0.01)
+    assert events == ["generation:start"]
+    release.set()
+    await asyncio.gather(running, waiting)
+    assert events == ["generation:start", "generation:end", "enhancement:start"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_waiter_neither_leaks_nor_steals_a_slot() -> None:
+    gate = pipeline_module._PriorityGate(1)
+    holder = gate.slot(1)
+    await holder.__aenter__()
+    cancelled = asyncio.ensure_future(gate.slot(0).__aenter__())
+    survivor = asyncio.ensure_future(gate.slot(1).__aenter__())
+    await asyncio.sleep(0.01)
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+    assert gate.waiting() == 1
+    await holder.__aexit__(None, None, None)
+    await asyncio.wait_for(survivor, 1.0)
+    assert gate._value == 0
+    gate._release()
+    assert gate._value == 1 and gate.waiting() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_waiter_cancelled_after_the_grant_hands_the_slot_on() -> None:
+    gate = pipeline_module._PriorityGate(1)
+    holder = gate.slot(1)
+    await holder.__aenter__()
+    doomed = asyncio.ensure_future(gate.slot(0).__aenter__())
+    heir = asyncio.ensure_future(gate.slot(1).__aenter__())
+    await asyncio.sleep(0.01)
+    await holder.__aexit__(None, None, None)  # grants the slot to ``doomed``...
+    doomed.cancel()  # ...which is cancelled before it resumes
+    with pytest.raises(asyncio.CancelledError):
+        await doomed
+    await asyncio.wait_for(heir, 1.0)
+    assert gate._value == 0
+
+
+@pytest.mark.asyncio
+async def test_capacity_is_never_exceeded() -> None:
+    gate = pipeline_module._PriorityGate(2)
+    inside = {"now": 0, "peak": 0}
+
+    async def stage(priority: int) -> None:
+        async with gate.slot(priority):
+            inside["now"] += 1
+            inside["peak"] = max(inside["peak"], inside["now"])
+            await asyncio.sleep(0.01)
+            inside["now"] -= 1
+
+    await asyncio.gather(*(stage(index % 2) for index in range(10)))
+    assert inside["peak"] == 2 and gate._value == 2
+
+
+@given(st.lists(st.integers(min_value=0, max_value=3), min_size=1, max_size=12))
+@settings(max_examples=60, deadline=None)
+def test_property_admission_is_by_priority_then_arrival(priorities: list[int]) -> None:
+    async def scenario() -> list[int]:
+        gate = pipeline_module._PriorityGate(1)
+        granted: list[int] = []
+
+        async def stage(index: int, priority: int) -> None:
+            async with gate.slot(priority):
+                granted.append(index)
+
+        async with gate.slot(1):
+            tasks = [
+                asyncio.ensure_future(stage(index, priority))
+                for index, priority in enumerate(priorities)
+            ]
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        await asyncio.gather(*tasks)
+        return granted
+
+    expected = [
+        index for index, _ in sorted(enumerate(priorities), key=lambda item: (item[1], item[0]))
+    ]
+    assert asyncio.run(scenario()) == expected
+
+
+@pytest.mark.asyncio
+async def test_the_enhancer_stage_never_waits_behind_a_queued_generation_stage(
+    tmp_path: Path,
+) -> None:
+    """One heavy slot: stages are admitted by the orchestrator's own table (the real ``_stage``)."""
+
+    base = pipeline_settings()
+    settings_ = base.model_copy(
+        update={"admission": base.admission.model_copy(update={"max_concurrent_heavy_stages": 1})}
+    )
+    service, _, _ = dated(tmp_path, settings_, ScriptedStages(settings_))
+    run = SimpleNamespace(deadline_monotonic=time.monotonic() + 60, timeline=[])
+    started: list[str] = []
+    release = asyncio.Event()
+
+    async def hold(name: str) -> None:
+        started.append(name)
+        await release.wait()
+
+    async def quick(name: str) -> None:
+        started.append(name)
+
+    running = asyncio.ensure_future(
+        service._stage(run, "planning", 30, lambda: hold("planning"), heavy=True)  # type: ignore[arg-type]
+    )
+    await asyncio.sleep(0.01)
+    generation = asyncio.ensure_future(
+        service._stage(run, "generation", 30, lambda: quick("generation"), heavy=True)  # type: ignore[arg-type]
+    )
+    await asyncio.sleep(0.01)
+    enhancement = asyncio.ensure_future(
+        service._stage(run, "enhancement", 30, lambda: quick("enhancement"), heavy=True)  # type: ignore[arg-type]
+    )
+    await asyncio.sleep(0.01)
+    assert started == ["planning"]  # the running stage is not pre-empted
+    release.set()
+    await asyncio.gather(running, generation, enhancement)
+    assert started == ["planning", "enhancement", "generation"]
+    await service.aclose()
+
+
+def test_the_priority_table_ranks_only_the_enhancement_ahead() -> None:
+    assert pipeline_module._HEAVY_PRIORITY == {"enhancement": 0}
+    assert pipeline_module._ENHANCEMENT_PRIORITY < pipeline_module._DEFAULT_PRIORITY
+
+
+def test_the_profile_payload_helpers_do_not_alias_the_loaded_yaml() -> None:
+    first, second = vlm_payload(), vlm_payload()
+    first["vlm"]["enhancement"]["timeout_seconds"] = 1.0
+    assert second["vlm"]["enhancement"]["timeout_seconds"] == 300.0
+    assert copy.deepcopy(first) == first

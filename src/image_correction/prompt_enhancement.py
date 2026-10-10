@@ -32,11 +32,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import re
+import time
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
@@ -47,6 +50,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, va
 
 from .audit_plan import RequirementKind
 from .prompts import PromptFormat, PromptRole, build_prompt_envelope
+from .qwen_service import STARTUP_TIMING
 from .reference_prompt_compiler import prompt_image_indexes
 from .requirement_ledger import (
     QWEN_PLANNER_PROVIDER_ID,
@@ -247,8 +251,38 @@ _LOCAL_MODEL_FAILURE_REASONS = frozenset(
         "addition_bound_to_negated_entity",
     }
 )
+# Reasons that mean the enhancement ran out of time (the stage timer, the enhancer's own
+# work deadline, a startup or GPU-lease deadline, or a call bound). The pipeline caps a job
+# whose enhancement overran; it never reports it as a plain completion.
+ENHANCEMENT_OVERRUN_REASONS: Final = frozenset({"timeout", "refused_deadline_exceeded"})
+# Startup outcomes of the managed server that are deadline overruns, not server defects.
+_STARTUP_DEADLINE_OUTCOMES: Final = frozenset({"gpu_lease_timeout", "readiness_deadline_exceeded"})
+# A caller that must keep the local attempt's timing even when it cancels this call (the
+# generation stage deadline) sets a mutable mapping; ``_local`` fills it as it finishes.
+ENHANCEMENT_TIMING_SINK: ContextVar[dict[str, Any] | None] = ContextVar(
+    "enhancement_timing_sink", default=None
+)
 # (shutdown deadline, work deadline) in event-loop time, as the planner provider uses.
 EnhancerClientContext = Callable[[float, float], AbstractAsyncContextManager[Any]]
+
+
+async def _timed[T](timing: dict[str, Any] | None, key: str, call: Awaitable[T]) -> T:
+    """Await ``call`` and record its wall seconds under ``key`` even when it fails."""
+
+    began = time.monotonic()
+    try:
+        return await call
+    finally:
+        if timing is not None:
+            timing[key] = max(0.0, time.monotonic() - began)
+
+
+def _finite_seconds(value: Any) -> float | None:
+    """A recorded duration or ``None``: telemetry never carries NaN, infinity or a negative."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
 
 
 class EnhancementOutput(BaseModel):
@@ -998,12 +1032,20 @@ class PromptEnhancer:
 
         assert self._context is not None
         loop = asyncio.get_running_loop()
-        work_deadline = loop.time() + self.settings.timeout_seconds
+        began = loop.time()
+        work_deadline = began + self.settings.timeout_seconds
         shutdown_deadline = work_deadline + self._cleanup_seconds
         outcome: tuple[str | None, str] = (None, "enhancer_failed")
+        # The supervisor fills ``startup`` when this lease starts the server (GPU wait, load).
+        startup: dict[str, Any] = {}
+        timing: dict[str, Any] = {}
+        token = STARTUP_TIMING.set(startup)
+        timer = "none"
+        entered: float | None = None
         try:
             async with asyncio.timeout_at(shutdown_deadline):
                 async with self._context(shutdown_deadline, work_deadline) as client:
+                    entered = loop.time()
                     try:
                         async with asyncio.timeout_at(work_deadline):
                             outcome = await self._calls(
@@ -1011,15 +1053,61 @@ class PromptEnhancer:
                                 **call_kwargs,
                                 work_deadline=work_deadline,
                                 lineage=lineage,
+                                timing=timing,
                             )
                     except TimeoutError:
                         outcome = (None, "timeout")
+                        timer = "work_deadline"
         except TimeoutError:
-            return None, "timeout"
+            outcome, timer = (None, "timeout"), "shutdown_deadline"
+        except asyncio.CancelledError:
+            # The pipeline's stage timer (or a job cancel) ended the attempt from outside.
+            outcome, timer = (None, "timeout"), "cancelled"
+            raise
         except ValidationError:
-            return None, "invalid_output"
+            outcome = (None, "invalid_output")
         except Exception as error:
-            return None, self._failure_reason(error)
+            if startup.get("startup_outcome") in _STARTUP_DEADLINE_OUTCOMES:
+                # A startup or GPU-lease deadline is an overrun, not a server defect.
+                outcome = (None, "timeout")
+                timer = (
+                    "work_deadline"
+                    if startup.get("startup_bounded_by_work_deadline")
+                    else str(startup["startup_outcome"])
+                )
+            else:
+                outcome = (None, self._failure_reason(error))
+                if outcome[1] in ENHANCEMENT_OVERRUN_REASONS:
+                    timer = "call_deadline"
+        finally:
+            STARTUP_TIMING.reset(token)
+            record = {
+                "reason": outcome[1],
+                "timer_fired": timer,
+                "local_total_seconds": _finite_seconds(loop.time() - began),
+                "lease_acquire_seconds": _finite_seconds(
+                    None if entered is None else entered - began
+                ),
+                "server_started": bool(startup.get("server_started", False)),
+                "startup_outcome": startup.get("startup_outcome"),
+                "gpu_lease_wait_seconds": _finite_seconds(startup.get("gpu_lease_wait_seconds")),
+                "vlm_load_seconds": _finite_seconds(startup.get("vlm_load_seconds")),
+                "rewrite_call_seconds": _finite_seconds(timing.get("rewrite_call_seconds")),
+                "ledger_call_seconds": _finite_seconds(timing.get("ledger_call_seconds")),
+                "configured": {
+                    "timeout_seconds": self.settings.timeout_seconds,
+                    "call_timeout_seconds": self.settings.call_timeout_seconds,
+                    "deadline_margin_seconds": self.settings.deadline_margin_seconds,
+                    "cleanup_seconds": self._cleanup_seconds,
+                    "startup_timeout_seconds": _finite_seconds(
+                        startup.get("startup_timeout_seconds")
+                    ),
+                },
+            }
+            lineage["timing"] = record
+            sink = ENHANCEMENT_TIMING_SINK.get()
+            if sink is not None:
+                sink["timing"] = record
         return outcome
 
     async def _escalated(
@@ -1128,6 +1216,7 @@ class PromptEnhancer:
         references: Sequence[InlineImageAttachment],
         reference_count: int,
         compose: Callable[[str], str] | None,
+        timing: dict[str, Any] | None = None,
     ) -> tuple[str | None, str]:
         generation = self._generation
         candidate = supplied
@@ -1147,14 +1236,18 @@ class PromptEnhancer:
                     for order, item in enumerate(references, start=1)
                 ]
                 lineage["references_omitted"] = reference_count - len(references)
-            raw = await client.request_inline_completion(
-                system_text=system_text,
-                user_text=original,
-                images=tuple(references),
-                owner_run_id=request_id,
-                stage=REWRITE_STAGE,
-                response_schema=EnhancementOutput.model_json_schema(),
-                timeout_seconds=self._remaining(work_deadline),
+            raw = await _timed(
+                timing,
+                "rewrite_call_seconds",
+                client.request_inline_completion(
+                    system_text=system_text,
+                    user_text=original,
+                    images=tuple(references),
+                    owner_run_id=request_id,
+                    stage=REWRITE_STAGE,
+                    response_schema=EnhancementOutput.model_json_schema(),
+                    timeout_seconds=self._remaining(work_deadline),
+                ),
             )
             output = validate_json_bounded(
                 EnhancementOutput, raw.content, max_depth=MAX_STORED_JSON_DEPTH
@@ -1183,6 +1276,7 @@ class PromptEnhancer:
             request_id=request_id,
             work_deadline=work_deadline,
             lineage=lineage,
+            timing=timing,
         )
         if extracted is None:
             return None, reason
@@ -1221,6 +1315,7 @@ class PromptEnhancer:
         request_id: str,
         work_deadline: float,
         lineage: dict[str, Any],
+        timing: dict[str, Any] | None = None,
     ) -> tuple[RequirementLedger | None, str]:
         from .qwen_client import parse_single_json_object
         from .requirement_planner import render_requirement_planner_prompt_for_envelopes
@@ -1254,14 +1349,18 @@ class PromptEnhancer:
             "revision": rendered.prompt_revision,
             "sha256": rendered.sha256,
         }
-        raw = await client.request_inline_completion(
-            system_text=rendered.system_text,
-            user_text=rendered.user_text,
-            images=(),
-            owner_run_id=request_id,
-            stage=LEDGER_STAGE,
-            response_schema=rendered.response_schema,
-            timeout_seconds=self._remaining(work_deadline),
+        raw = await _timed(
+            timing,
+            "ledger_call_seconds",
+            client.request_inline_completion(
+                system_text=rendered.system_text,
+                user_text=rendered.user_text,
+                images=(),
+                owner_run_id=request_id,
+                stage=LEDGER_STAGE,
+                response_schema=rendered.response_schema,
+                timeout_seconds=self._remaining(work_deadline),
+            ),
         )
         try:
             payload = RequirementPlannerPayload.model_validate(

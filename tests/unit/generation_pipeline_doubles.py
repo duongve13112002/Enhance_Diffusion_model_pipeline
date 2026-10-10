@@ -116,6 +116,7 @@ class ScriptedStages:
         # Behaviours: a callable run at the start of a stage (to sleep, block or raise).
         self.on_plan: Callable[[StageContext], Any] | None = None
         self.on_prepare: Callable[[StageContext], Any] | None = None
+        self.on_fallback: Callable[[StageContext], Any] | None = None
         self.on_generate: Callable[[StageContext, GenerationCall], Any] | None = None
         self.on_accept: Callable[[StageContext], Any] | None = None
         self.on_retrieve: Callable[[StageContext], Any] | None = None
@@ -225,6 +226,28 @@ class ScriptedStages:
             enhanced_prompt=None,
             send_references=bool(references),
             cap_reasons=(),
+            enhancer_saw=(),
+            lineage={"double": True},
+        )
+
+    async def fallback_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        """Test double of the enhancement-off path used after an enhancement overrun."""
+        self._log("fallback_prompt", context)
+        await self._behave(self.on_fallback, context)
+        roster = "".join(
+            f"\nImage {item.roster_index} shows the {item.subject}." for item in references
+        )
+        return PromptOutcome(
+            generator_prompt=context.submission.prompt + roster,
+            enhanced_prompt=None,
+            send_references=bool(references),
+            cap_reasons=("enhancement_timeout",),
             enhancer_saw=(),
             lineage={"double": True},
         )

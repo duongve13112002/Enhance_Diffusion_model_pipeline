@@ -7566,6 +7566,73 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def validate_generation_enhancement_budget(self) -> RuntimeSettings:
+        """The enhancement budget is static and must fit the pipeline stage deadline.
+
+        When a generation profile lets the VLM write or check a prompt, the enhancer's own
+        deadline ``vlm.enhancement.timeout_seconds`` must cover the managed server startup
+        (GPU-lease wait and model load share ``vision.startup_timeout_seconds``), every call
+        and the declared ``deadline_margin_seconds``; and that deadline plus the teardown
+        reserve (and one Claude window when escalation covers prompt enhancement) must fit
+        ``deadlines.enhancement_seconds``. Nothing grows at run time; telemetry records the
+        measured values. PM decision pending user review.
+        """
+
+        pipeline = self.generation_pipeline
+        if pipeline is None or self.vlm is None:
+            return self
+        enhancement = pipeline.enhancement
+        if (
+            enhancement.mode not in {"vlm", "caller_or_vlm"}
+            and not enhancement.verify_caller_supplied
+        ):
+            return self
+        settings = self.vlm.enhancement
+        margin = settings.deadline_margin_seconds
+        if margin is None:
+            raise ValueError(
+                "vlm.enhancement.deadline_margin_seconds is required when "
+                "generation_pipeline.enhancement uses the VLM"
+            )
+        connection = self.vlm.descriptor("prompt_enhancer").connection
+        vision = (
+            self.vision
+            if connection == "vision"
+            else VisionSettings.model_validate(self.vlm.connections[connection])
+        )
+        startup = 0.0
+        if (
+            vision is not None
+            and vision.deployment_mode == "managed_local"
+            and vision.startup_timeout_seconds is not None
+        ):
+            startup = vision.startup_timeout_seconds
+        calls = settings.calls_per_request + settings.verification_calls_per_request
+        required = startup + calls * settings.call_timeout_seconds + margin
+        if settings.timeout_seconds < required:
+            raise ValueError(
+                "vlm.enhancement.timeout_seconds must cover the managed startup timeout, "
+                "every call and deadline_margin_seconds "
+                f"(needs at least {required:g} seconds)"
+            )
+        planner = self.requirement_planner
+        cleanup = 0.0 if planner is None else planner.cleanup_timeout_seconds
+        claude = self.claude
+        claude_window = (
+            settings.timeout_seconds
+            if claude is not None and claude.escalation.allows("prompt_enhancement")
+            else 0.0
+        )
+        total = settings.timeout_seconds + cleanup + claude_window
+        if total > pipeline.deadlines.enhancement_seconds:
+            raise ValueError(
+                "vlm.enhancement.timeout_seconds plus the cleanup reserve (and the Claude "
+                "escalation window) must fit generation_pipeline.deadlines.enhancement_seconds "
+                f"(needs {total:g} seconds)"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_vlm_diagnostic(self) -> RuntimeSettings:
         """Keep the paid diagnostic arm out of every production composition.
 

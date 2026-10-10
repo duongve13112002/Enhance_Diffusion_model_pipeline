@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -31,6 +32,11 @@ from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID
 from image_correction.paths import ProjectPaths
 
 from .owned_service_events import StartupReason, emit_failure
+
+# A caller that wants the startup telemetry of the lease it is about to take sets a mutable
+# mapping here; ``to_thread`` copies the context, so the supervisor thread fills the same
+# object. Nothing is recorded when no sink is set, so no signature or test double changes.
+STARTUP_TIMING: ContextVar[dict[str, Any] | None] = ContextVar("qwen_startup_timing", default=None)
 
 
 class QwenServiceError(RuntimeError):
@@ -392,8 +398,20 @@ class QwenServerSupervisor:
                 emit_failure("configuration", descendant=True)
                 raise
             startup_reason: StartupReason = "gpu_lease_failed"
+            # The GPU lease wait and the model load share one startup budget.
+            startup_began = self._clock()
+            startup_limit = startup_began + self._config.startup_timeout_seconds
+            # Extra clock reads only feed the telemetry sink; without one the clock sequence
+            # is exactly the readiness loop's.
+            timed = STARTUP_TIMING.get() is not None
+            lease_done: float | None = None
+            spawned: float | None = None
+            outcome = "ready"
             try:
-                self._acquire_gpu_lease(deadline)
+                self._acquire_gpu_lease(
+                    startup_limit if deadline is None else min(startup_limit, deadline)
+                )
+                lease_done = self._clock() if timed else None
                 startup_reason = "child_spawn_failed"
                 self._process = self._process_factory(
                     self._config.command(),
@@ -401,10 +419,10 @@ class QwenServerSupervisor:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+                spawned = self._clock() if timed else None
                 startup_reason = "model_load_failed"
-                configured_deadline = self._clock() + self._config.startup_timeout_seconds
                 effective_deadline = (
-                    configured_deadline if deadline is None else min(configured_deadline, deadline)
+                    startup_limit if deadline is None else min(startup_limit, deadline)
                 )
                 while self._clock() < effective_deadline:
                     if cancel_event is not None and cancel_event.is_set():
@@ -432,9 +450,46 @@ class QwenServerSupervisor:
                     startup_reason = "gpu_lease_timeout"
                 elif isinstance(error, GpuLeaseConflictError):
                     startup_reason = "gpu_lease_conflict"
+                outcome = startup_reason
                 emit_failure("model_load", descendant=True, reason=startup_reason)
                 self._stop_locked(deadline=shutdown_deadline)
                 raise
+            finally:
+                self._record_startup_timing(
+                    startup_began,
+                    lease_done,
+                    spawned,
+                    outcome,
+                    bounded_by_work_deadline=deadline is not None and deadline < startup_limit,
+                )
+
+    def _record_startup_timing(
+        self,
+        began: float,
+        lease_done: float | None,
+        spawned: float | None,
+        outcome: str,
+        *,
+        bounded_by_work_deadline: bool,
+    ) -> None:
+        sink = STARTUP_TIMING.get()
+        if sink is None:
+            return
+        ended = self._clock()
+        sink.update(
+            {
+                "server_started": True,
+                "startup_outcome": outcome,
+                "startup_timeout_seconds": self._config.startup_timeout_seconds,
+                "startup_bounded_by_work_deadline": bounded_by_work_deadline,
+                "gpu_lease_wait_seconds": (
+                    max(0.0, (lease_done if lease_done is not None else ended) - began)
+                    if self._gpu_lease_request is not None
+                    else 0.0
+                ),
+                "vlm_load_seconds": (max(0.0, ended - spawned) if spawned is not None else 0.0),
+            }
+        )
 
     def stop(self) -> None:
         """Terminate only the process created by this supervisor."""

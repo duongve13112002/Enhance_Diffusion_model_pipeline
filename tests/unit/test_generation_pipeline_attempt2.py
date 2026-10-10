@@ -141,9 +141,11 @@ async def test_a_client_timeout_in_retrieval_is_also_unavailable_not_a_failure(
 
 
 @pytest.mark.asyncio
-async def test_an_enhancement_overrun_falls_back_to_the_plain_text_prompt_capped(
+async def test_an_enhancement_overrun_generates_from_the_original_prompt_and_keeps_references(
     tmp_path: Path,
 ) -> None:
+    """R3-GEN-ENHANCE-DEADLINE (Q1, Q4): the enhancement-off path runs after an overrun."""
+
     settings, stages, _service = retrieval_setup()
     settings = with_deadlines(settings, stages, job_seconds=60)
 
@@ -157,9 +159,12 @@ async def test_an_enhancement_overrun_falls_back_to_the_plain_text_prompt_capped
     assert "enhancement_timeout" in job.record["caps"]
     assert "deadline_exceeded" not in job.record["caps"]
     prompt = stages.calls["generate_args"][0]
-    assert prompt[1] == stages.plan_text and prompt[2] == ()
-    assert job.record["prompt"]["send_references"] is False
-    assert job.record["prompt"]["lineage"] == {"stage_overrun": "enhancement_timeout"}
+    assert prompt[1].startswith(stages.plan_text) and prompt[2] != ()
+    assert job.record["prompt"]["send_references"] is True
+    lineage = job.record["prompt"]["lineage"]
+    assert lineage["stage_overrun"] == "enhancement_timeout"
+    assert lineage["stage_deadline_seconds"] == settings.deadlines.enhancement_seconds
+    assert len(stages.calls["fallback_prompt"]) == 1
     await service.aclose()
 
 

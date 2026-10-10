@@ -54,7 +54,10 @@ class SelectionModel(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def explicit(cls, value: Any) -> Any:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        # Only a setting without a default must be declared; an optional one (None while
+        # absent, omitted from profile dumps) keeps the other profiles' digests unchanged.
+        required = {name for name, field in cls.model_fields.items() if field.is_required()}
+        if isinstance(value, Mapping) and required.difference(value):
             raise ValueError("VLM selection must declare every setting explicitly")
         return value
 
@@ -217,6 +220,12 @@ class PromptEnhancementSettings(SelectionModel):
     # One call; the whole enhancement (all calls) must fit timeout_seconds.
     call_timeout_seconds: StrictFloat = Field(gt=0, le=600)
     timeout_seconds: StrictFloat = Field(gt=0, le=1800)
+    # Slack inside timeout_seconds beyond startup and the calls (cold-start jitter, scheduling).
+    # Required when a generation profile enhances with the VLM (RuntimeSettings validates the
+    # budget); absent in profiles that never use it, so their digests do not change.
+    deadline_margin_seconds: StrictFloat | None = Field(
+        default=None, gt=0, le=600, exclude_if=lambda value: value is None
+    )
     # Completion budget of every call of the enhancer role, ledger extraction included.
     max_output_tokens: StrictInt = Field(ge=1, le=65536)
 
