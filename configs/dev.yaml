@@ -1743,7 +1743,8 @@ correction:
     automatic_global_pass: completed_unverified_only
   candidate_policy:
     mode: ordered
-    ordered_service_ids: [qwen-image-images-edit, flux2-klein-images-edit, sdxl-images-edit]
+    # R-164 / decision 202e: the 8 GB dev profile tries FLUX.2 Klein first.
+    ordered_service_ids: [flux2-klein-images-edit, qwen-image-images-edit, sdxl-images-edit]
   technical_verification:
     flux2-klein-images-edit:
       max_candidate_bytes: 33554432
