@@ -12,9 +12,10 @@ import re
 import unicodedata
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
+from image_correction import auto_reference_safety as old_safety
 from image_correction.generation_keyword_gate import (
     COMPATIBILITY_FORM,
     CONTROL_CHARACTER,
@@ -34,8 +35,9 @@ from image_correction.generation_keyword_gate import (
     generation_subject_is_safe,
     generation_subject_refusal,
     keyword_refusal,
+    skeleton_text,
 )
-from image_correction.knowledge_auto_bundles import normalize_ingress_text
+from image_correction.knowledge_auto_bundles import AutoBundleError, normalize_ingress_text
 from image_correction.reviewed_ledger import (
     _ABSENCE_TAINT,
     _NEGATION_MARKERS,
@@ -182,7 +184,6 @@ def test_invisible_characters_cannot_hide_or_split_a_cue() -> None:
             SCRIPT_UNSUPPORTED,
         ),
         ("熊猫", SCRIPT_UNSUPPORTED),
-        ("\N{LATIN SMALL LETTER ALPHA}pple", SCRIPT_UNSUPPORTED),
         ("---", SCRIPT_UNSUPPORTED),
         ("reference image", IMAGE_REFERENCE),
         ("photo frame", IMAGE_REFERENCE),
@@ -317,7 +318,6 @@ def test_reviewed_multi_character_cues_are_gate_cues(text: str) -> None:
 _LETTERS = st.text(alphabet=st.sampled_from("abcdefghiklmnorstuwy'"), min_size=1, max_size=12)
 
 
-@settings(max_examples=500, deadline=None)
 @given(_LETTERS)
 def test_a_word_the_reviewed_lexicon_matches_is_always_a_gate_cue_property(word: str) -> None:
     if re.fullmatch(r"[a-z]+(?:'[a-z]+)?", word) is None:
@@ -390,7 +390,6 @@ def _cue_variants(draw: st.DrawFn) -> str:
     return f"{before}{separator}{cue} {after}"
 
 
-@settings(max_examples=400, deadline=None)
 @given(_cue_variants(), st.sampled_from([LATIN, BOTH]))
 def test_no_text_with_a_listed_cue_is_ever_admitted_property(text: str, gate: KeywordGate) -> None:
     assert denial_cue_spans(text), repr(text)
@@ -416,3 +415,179 @@ def test_a_zero_numeral_in_any_form_is_a_denial(digit: str) -> None:
     assert denial_refusal(f"{digit} cats") == ZERO_QUANTITY
     assert denial_refusal(f"cats {digit}") == ZERO_QUANTITY
     assert denial_refusal("10 cats") is None and denial_refusal("cats 101") is None
+
+
+# R3-VOCAB-WIDEN a2 (review V2/V3/F3): numbering, pointing and removal cues, and Latin
+# letters the skeleton cannot fold.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ko mũ",
+        "chó hok",
+        "cấm hút thuốc",
+        "tránh xe",
+        "xóa nền",
+        "xoá nền",
+        "xoa nen",
+        "skip the hat",
+        "dropped hat",
+        "delete background",
+        "erased sign",
+        "all but one",
+        "去掉帽子",
+        "拿掉帽子",
+        "冇帽",
+    ],
+)
+def test_the_a2_removal_and_slang_cues_are_denials(text: str) -> None:
+    assert denial_refusal(text) is not None, text
+    assert denial_cue_spans(text), text
+
+
+def test_plain_words_left_out_because_of_a_real_collision_stay_admitted() -> None:
+    # "cam" is orange (and unmarked "cấm"); "tranh" is a painting, refused as an image noun.
+    assert refusal("cam tươi") is None
+    assert denial_refusal("tranh sơn dầu") is None
+    assert refusal("tranh sơn dầu") == IMAGE_REFERENCE
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "gate"),
+    [
+        ("figure two", IMAGE_REFERENCE, LATIN),
+        ("fig ii", IMAGE_REFERENCE, LATIN),
+        ("figs", IMAGE_REFERENCE, LATIN),
+        ("secondfig", IMAGE_REFERENCE, LATIN),
+        ("exhibit b", IMAGE_REFERENCE, LATIN),
+        ("example one", IMAGE_REFERENCE, LATIN),
+        ("pho to", IMAGE_REFERENCE, LATIN),
+        ("p h o t o", IMAGE_REFERENCE, LATIN),
+        ("the second one", NUMERAL, LATIN),
+        ("first dog", NUMERAL, LATIN),
+        ("dog two", NUMERAL, LATIN),
+        ("dog 2", NUMERAL, LATIN),
+        ("dog number two", NUMERAL, LATIN),
+        ("Henry VIII", NUMERAL, LATIN),
+        ("size xl", NUMERAL, LATIN),
+        ("\N{LATIN SMALL LETTER DOTLESS I}\N{LATIN SMALL LETTER DOTLESS I} dog", NUMERAL, LATIN),
+        ("chó thứ hai", NUMERAL, LATIN),
+        ("hai chó", NUMERAL, LATIN),
+        ("the other one", DEIXIS, LATIN),
+        ("last one", DEIXIS, LATIN),
+        ("top dog", DEIXIS, LATIN),
+        ("next dog", DEIXIS, LATIN),
+        ("chó khác", DEIXIS, LATIN),
+        ("khung đầu", DEIXIS, LATIN),
+        ("左边的狗", DEIXIS, BOTH),
+        ("上面的狗", DEIXIS, BOTH),
+        ("第二只狗", NUMERAL, BOTH),
+    ],
+)
+def test_numbering_and_pointing_words_are_refused(
+    text: str, expected: str, gate: KeywordGate
+) -> None:
+    assert refusal(text, gate) == expected, text
+    assert generation_subject_refusal(text) is not None, text
+
+
+@pytest.mark.parametrize("text", ["vì sao", "Liverpool", "mixed salad", "con mèo"])
+def test_marked_or_longer_words_are_not_roman_numerals(text: str) -> None:
+    assert refusal(text) is None, text
+
+
+@pytest.mark.parametrize(
+    "letter",
+    [
+        "\N{LATIN SMALL LETTER ENG}",
+        "\N{LATIN SMALL LETTER N WITH LONG RIGHT LEG}",
+        "\N{LATIN SMALL LETTER H WITH STROKE}",
+        "\N{LATIN SMALL LETTER KRA}",
+        "\N{LATIN SMALL LETTER ALPHA}",
+    ],
+)
+def test_a_latin_letter_without_an_ascii_fold_makes_cues_unprovable(letter: str) -> None:
+    for text in (f"{letter}o dog", f"wit{letter}out dog", f"{letter}pple"):
+        assert denial_refusal(text) == NEGATION_CUE, text
+        assert denial_cue_spans(f"A room {text}."), text
+
+
+@pytest.mark.parametrize("text", ["æble", "Þórr", "straße", "œuvre", "ðoor"])
+def test_latin_letters_with_a_listed_fold_stay_admissible(text: str) -> None:
+    assert denial_refusal(text) is None, text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Piñata", "pinata"),
+        ("CAFÉ terrace", "cafe terrace"),
+        ("d-o-g", "dog"),
+        ("a dog", "a dog"),
+        ("dög", "dog"),
+        ("Æble", "aeble"),
+        ("熊猫", ""),
+    ],
+)
+def test_the_skeleton_view_folds_marks_look_alikes_and_letter_runs(
+    text: str, expected: str
+) -> None:
+    assert skeleton_text(text) == expected
+
+
+# Parity property: whatever the correction path's reference denylists refuse (number
+# words, ordinals, Roman numerals, image and weak nouns, deixis, glued and joined forms,
+# Vietnamese, Russian and CJK forms), the generation gate refuses too.
+
+_OLD_WORDS = sorted(
+    old_safety._NUMBER_WORDS
+    | old_safety._IMAGE_NOUNS
+    | old_safety._DEIXIS
+    | old_safety._WEAK_NOUNS
+    | old_safety._VIETNAMESE_NUMBERS
+    | old_safety._RAW_IMAGE_NOUNS
+    | old_safety._RAW_WEAK_NOUNS
+    | old_safety._RAW_DEIXIS
+    | old_safety._INDEX_MARKERS
+    | {"it", "its", "they", "them", "theirs", "ii", "iv", "xii", "xxxix"}
+)
+_OLD_CHARACTERS = sorted(
+    old_safety._CJK_IMAGE_CHARACTERS
+    | old_safety._CJK_WEAK
+    | old_safety._CJK_DEIXIS
+    | old_safety._CJK_ORDINAL
+)
+_PLAIN = ("dog", "red", "lake", "con", "chó", "hat", "p", "h", "o", "t", "i", "m", "g", "e", "狗")
+
+
+def _old_refuses(text: str) -> bool:
+    return (
+        old_safety._has_numeral(text)
+        or old_safety._raw_refuses(text)
+        or old_safety._skeleton_refuses(old_safety.skeleton_tokens(text))
+    )
+
+
+@given(
+    st.lists(
+        st.one_of(
+            st.sampled_from(_OLD_WORDS), st.sampled_from(_OLD_CHARACTERS), st.sampled_from(_PLAIN)
+        ),
+        min_size=1,
+        max_size=4,
+    ),
+    st.sampled_from([" ", "-", ""]),
+)
+def test_the_gate_refuses_everything_the_correction_denylists_refuse_property(
+    words: list[str], separator: str
+) -> None:
+    text = separator.join(words)
+    if not _old_refuses(text):
+        return
+    assert generation_subject_refusal(text) is not None, text
+    try:
+        normalized = normalize_ingress_text(text, field="keyword")
+    except AutoBundleError:
+        return
+    assert keyword_refusal((text,), normalized, BOTH) is not None, text

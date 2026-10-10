@@ -39,7 +39,7 @@ from image_correction.auto_reference_client import (
 from image_correction.auto_reference_keywords import KeywordCandidate, KeywordExtraction
 from image_correction.auto_reference_negation import ENGLISH_FUNCTION_WORDS
 from image_correction.config import GenerationRetrievalSettings, RequirementPlannerSettings
-from image_correction.generation_keyword_gate import KeywordGate
+from image_correction.generation_keyword_gate import KeywordGate, skeleton_text
 from image_correction.generation_keywords import (
     extract_generation_keywords,
     original_denied_texts,
@@ -442,13 +442,23 @@ def _negated_texts(
     denied = original_denied_texts(ledger, original=original, planner_settings=planner_settings)
     if denied is None:
         return None
-    texts = tuple(folded for text in denied if (folded := _fold(text)))
+    texts = tuple(view for text in denied for view in _views(text))
     words = frozenset(word for text in texts for word in _words(text))
     return words, texts
 
 
 def _fold(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def _views(text: str) -> tuple[str, ...]:
+    """The case-folded text and the gate's skeleton of it (marks, look-alikes, letter runs).
+
+    Both sides of the overlap test use both views, so "pinata" meets "piñata", "dög" meets
+    "dog" and "d-o-g" meets "dog" in either direction, while CJK text keeps its own view.
+    """
+
+    return tuple(view for view in (_fold(text), skeleton_text(text)) if view)
 
 
 def _words(folded: str) -> frozenset[str]:
@@ -465,9 +475,10 @@ def _overlaps_negated(query: str, negated: tuple[frozenset[str], tuple[str, ...]
     """Fail-closed overlap test (optional extras may be over-excluded, never admitted)."""
 
     words, texts = negated
-    folded = _fold(query)
-    return any(_word_overlaps(word, words) for word in _words(folded)) or any(
-        text in folded or folded in text for text in texts
+    return any(
+        any(_word_overlaps(word, words) for word in _words(view))
+        or any(text in view or view in text for text in texts)
+        for view in _views(query)
     )
 
 

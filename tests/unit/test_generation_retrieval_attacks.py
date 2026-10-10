@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 import tests.unit.test_generation_references as references_tests
@@ -32,7 +32,11 @@ import tests.unit.test_generation_retrieval as retrieval_tests
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_keywords import extract_reference_keywords
 from image_correction.auto_reference_safety import subject_is_safe
-from image_correction.generation_keyword_gate import KeywordGate, generation_subject_is_safe
+from image_correction.generation_keyword_gate import (
+    KeywordGate,
+    generation_subject_is_safe,
+    skeleton_text,
+)
 from image_correction.generation_keywords import (
     extract_generation_keywords,
     generation_negative_scope,
@@ -400,6 +404,15 @@ def test_attack_idn_03_unbound_pronoun_keyword_refused(text: str) -> None:
     assert [item.status for item in keyword_set.keywords] == ["query_unsupported"]
 
 
+def test_v2_numbering_and_relative_keywords_never_reach_the_roster() -> None:
+    # a1 review F2/F-02..F-04: these reached "Image 1 shows the other one." in a1.
+    texts = ("the other one", "fig ii", "the second one", "dog two", "top dog", "exhibit b")
+    keyword_set = _keyword_set(", ".join(f"entity:{text}" for text in texts))
+    assert [item.status for item in keyword_set.keywords] == ["query_unsupported"] * len(texts)
+    assert keyword_set.cap_reasons == ("query_unsupported",)
+    assert not any(generation_subject_is_safe(text) for text in texts)
+
+
 def test_attack_idn_04_cross_requirement_binding_swap_refused() -> None:
     # The GEN-RETRIEVAL F3 rows refuse a reference bound to another keyword's requirement.
     test = references_tests.test_the_bundle_refuses_inconsistent_fields
@@ -458,7 +471,10 @@ def test_attack_clr_02_enhanced_requirement_id_collision_prevented() -> None:
 
 
 def test_attack_clr_03_caller_keyword_flooding_does_not_displace_original() -> None:
-    caller = ", ".join(f"entity:object {chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(50))
+    # Consonant-only names: the flood must not depend on which short words the gate refuses.
+    letters = "bcdfghjkmnpqrstwz"
+    names = [first + second for first in letters for second in letters][:50]
+    caller = ", ".join(f"entity:object {name}" for name in names)
     keyword_set = _keyword_set(
         "entity:astronaut, entity:horse", enhanced_tags=caller, source_settings=None
     )
@@ -679,7 +695,6 @@ def _reachable(ledger: RequirementLedger) -> set[str]:
     return seen
 
 
-@settings(max_examples=120, deadline=None)
 @given(_graphs())
 def test_no_entity_in_the_negative_scope_is_ever_admitted_property(
     graph: tuple[list[str], list[Item]],
@@ -701,9 +716,26 @@ def test_no_entity_in_the_negative_scope_is_ever_admitted_property(
     assert {by_id[item] for item in paths} <= set(denied)
 
 
-@settings(max_examples=80, deadline=None)
+def _plain(text: str) -> str:
+    return "".join(
+        character
+        for character in unicodedata.normalize("NFD", text)
+        if not unicodedata.combining(character)
+    )
+
+
+def _marked(text: str) -> str:
+    """The first vowel gets a diaeresis (precomposed): "dog" -> "dög"."""
+
+    for position, character in enumerate(text):
+        if character in "aeiou":
+            marked = unicodedata.normalize("NFC", character + "\N{COMBINING DIAERESIS}")
+            return text[:position] + marked + text[position + 1 :]
+    return text
+
+
 @given(
-    st.sampled_from(("dog", "hat", "kettle", "rocket")),
+    st.sampled_from(("dog", "hat", "kettle", "rocket", "piñata", "café", "jalapeño", "pinata")),
     st.sampled_from(
         (
             "negative:{n}",
@@ -714,17 +746,111 @@ def test_no_entity_in_the_negative_scope_is_ever_admitted_property(
             "entity:{n}-free",
         )
     ),
-    st.sampled_from(("{n}", "red {n}", "{n}s", "{N}")),
+    st.sampled_from(
+        ("{n}", "red {n}", "{n}s", "{N}", "{p}", "red {p}", "{m}", "{M}", "{d}", "{nfd}")
+    ),
 )
 def test_a_denied_tags_object_never_returns_through_the_caller_property(
     noun: str, form: str, caller_form: str
 ) -> None:
-    keyword_set = _keyword_set(
-        f"entity:lamp, {form.format(n=noun)}",
-        enhanced_tags=f"entity:{caller_form.format(n=noun, N=noun.upper())}, entity:bench",
+    # A letter-by-letter tag over the 4-unit atomic excerpt bound leaves the caller ledger
+    # untrusted, so no caller keyword exists to test.
+    assume(caller_form != "{d}" or len(noun) <= 4)
+    caller = caller_form.format(
+        n=noun,
+        N=noun.upper(),
+        p=_plain(noun),
+        m=_marked(_plain(noun)),
+        M=_marked(_plain(noun)).upper(),
+        d="-".join(_plain(noun)),
+        nfd=unicodedata.normalize("NFD", noun),
     )
-    assert all(noun not in query for query in _queries(keyword_set))
+    keyword_set = _keyword_set(
+        f"entity:lamp, {form.format(n=noun)}", enhanced_tags=f"entity:{caller}, entity:bench"
+    )
+    # Compared on the gate's skeleton: no spelling of the denied object comes back.
+    stem = skeleton_text(noun)
+    assert all(stem not in skeleton_text(query) for query in _queries(keyword_set)), caller
     assert "bench" in _queries(keyword_set, source="caller_enhanced")
+
+
+# V1 (a1 review F1/F-01): accent and look-alike variants of a denied object, both ways.
+
+
+@pytest.mark.parametrize(
+    ("denied", "caller"),
+    [
+        ("piñata", "colorful pinata"),
+        ("pinata", "colorful piñata"),
+        ("café", "cafe terrace"),
+        ("cafe", "café terrace"),
+        ("jalapeño", "jalapeno slices"),
+        ("jalapeno", "jalapeño slices"),
+        ("dog", "dög"),
+        ("dog", "DÖG"),
+        ("dog", "d-o-g"),
+        ("dog", unicodedata.normalize("NFD", "dóg")),
+    ],
+)
+def test_v1_an_accent_variant_of_a_denied_object_is_excluded(denied: str, caller: str) -> None:
+    keyword_set = _keyword_set(
+        f"entity:party table, negative:{denied}", enhanced_tags=f"entity:{caller}, entity:balloons"
+    )
+    assert _queries(keyword_set, source="caller_enhanced") == ["balloons"]
+    assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in _reasons(keyword_set)
+
+
+def test_v1_a_prose_denial_blocks_the_unaccented_caller_spelling() -> None:
+    original, ledger = _prose(
+        "A birthday party with no piñata.",
+        [
+            ("entity", "A birthday party", []),
+            ("negative", "with no piñata", [2]),
+            ("entity", "piñata", []),
+        ],
+    )
+    caller = _tags("entity:colorful pinata, entity:balloons", "c")
+    keyword_set = _set(original, ledger, caller=caller)
+    assert _queries(keyword_set, source="caller_enhanced") == ["balloons"]
+
+
+# F5 (a1 review): the NEGATIVE-span overlap denial and the joined-query denial reason.
+
+
+def test_a_requirement_overlapping_a_negative_span_is_denied_to_the_caller() -> None:
+    # "A room with" overlaps the NEGATIVE "with no dog" without being on its path, and
+    # the cue is accounted for (so the sentence is not denied wholesale): only the
+    # overlap rule denies it.
+    original, ledger = _prose(
+        "A room with no dog.",
+        [
+            ("entity", "A room with", []),
+            ("negative", "with no dog", [2]),
+            ("entity", "dog", []),
+        ],
+    )
+    denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
+    assert denied is not None and "A room with" in denied
+    keyword_set = _set(original, ledger, caller=_tags("entity:room, entity:bird", "c"))
+    assert _queries(keyword_set, source="caller_enhanced") == ["bird"]
+
+
+def test_a_cue_formed_only_by_the_joined_query_excludes_with_the_denial_reason() -> None:
+    # "other" and "than" are separate spans with a word between them, so the sentence has
+    # no "other than" bigram; the merged query "fruit other than kiwi" has one.
+    original, ledger = _prose(
+        "Fruit other big than kiwi.",
+        [
+            ("entity", "Fruit other", []),
+            ("relation", "big", None),
+            ("attribute", "than kiwi", [0]),
+        ],
+    )
+    extraction = extract_generation_keywords(
+        ledger, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=4
+    )
+    assert extraction.candidates == ()
+    assert [item.reason for item in extraction.excluded] == ["negation_scope_unproven"]
 
 
 # Unchanged correction path: the correction extractor and editor subject check keep the

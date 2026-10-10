@@ -14,9 +14,12 @@ roster subject):
 2. Structure: no control, format, private-use, unassigned or default-ignorable
    character; the normalized text is stable under NFKC, non-empty and within the
    configured length; its letters belong to exactly one admitted script family and to
-   the letter ranges whose cues are listed (Latin up to Vietnamese, CJK ideographs).
-3. Reference safety: no image noun, index marker, numeral or deictic word that could name
-   or point at a supplied image.
+   the letter ranges whose cues are listed (Latin up to Vietnamese, CJK ideographs). A
+   Latin letter that does not fold to an ASCII letter ("ŋ") makes a cue unprovable and
+   refuses as a denial.
+3. Reference safety: no image noun, index marker, numeral, number word, ordinal, Roman
+   numeral or deictic, relative or position word that could name, number or point at a
+   supplied image (a superset of the ``auto_reference_safety`` denylists).
 
 The cue lists are safety-bound literals, not deployment choices. Provenance: the English,
 Vietnamese and Chinese cues are a superset of the reviewed-ledger lexicon
@@ -46,7 +49,7 @@ from image_correction.auto_reference_negation import (
 from image_correction.auto_reference_safety import skeleton_tokens
 from image_correction.editor_contracts import MAX_REFERENCE_SUBJECT
 from image_correction.knowledge_auto_bundles import letter_script_families
-from image_correction.knowledge_unicode import is_default_ignorable
+from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
 
 KeywordScript = Literal["latin", "han"]
 KEYWORD_SCRIPTS: Final = frozenset(get_args(KeywordScript))
@@ -88,6 +91,10 @@ _ENGLISH_NEGATION = _words(
     "neg exclusion exclusions unwanted undesired unless absent absence",
     "isnt arent wasnt werent dont doesnt didnt wont cant couldnt shouldnt wouldnt",
     "havent hasnt hadnt mustnt neednt aint",
+    # Removal verbs (R3-VOCAB-WIDEN a2, review F4/F-05); "drops" also over-refuses
+    # "water drops" and "drop earrings".
+    "skip skips skipped skipping drop drops dropped dropping delete deletes deleted",
+    "deleting deletion erase erases erased erasing",
 )
 # Safety-bound: zero-quantity words of English and the covered languages (skeleton forms).
 _ZERO_WORDS = _words(
@@ -109,52 +116,161 @@ _NEGATION_STEMS = (
 _PRIVATIVE_SUFFIXES = ("less", "free")
 # Safety-bound: two-word exclusion cues (skeleton tokens in order).
 _CUE_BIGRAMS = frozenset(
-    {("other", "than"), ("apart", "from"), ("aside", "from"), ("save", "for"), ("but", "for")}
+    {
+        ("other", "than"),
+        ("apart", "from"),
+        ("aside", "from"),
+        ("save", "for"),
+        ("but", "for"),
+        ("all", "but"),
+    }
 )
 # Safety-bound: Vietnamese negation, exclusion and absence cues with their marks (NFC,
-# case-folded), matched exactly on a Vietnamese syllable.
+# case-folded), matched exactly on a Vietnamese syllable. "cấm" (forbid), "tránh"
+# (avoid) and "xóa"/"xoá" (delete, both tone placements) were added in a2.
 _VIETNAMESE_ACCENTED = _nfc(
-    ("không", "chẳng", "chưa", "đừng", "chớ", "chả", "vắng", "thiếu")
+    (
+        "không",
+        "chẳng",
+        "chưa",
+        "đừng",
+        "chớ",
+        "chả",
+        "vắng",
+        "thiếu",
+        "cấm",
+        "tránh",
+        "xóa",
+        "xoá",
+    )
 ) | frozenset(VIETNAMESE_EXCLUSIONS)
 # Safety-bound: the same Vietnamese cues written without marks, matched on an ASCII token
-# (and on the skeleton of a token that is not a Vietnamese syllable).
-_VIETNAMESE_PLAIN = _words("khong chang chua dung cho cha vang thieu tru ngoai bo khoi mien")
+# (and on the skeleton of a token that is not a Vietnamese syllable), plus the slang
+# negators "ko" and "hok". Left out on purpose because the plain spelling is a common
+# correctly spelled word: "cam" (orange; "cấm" unmarked), "tranh" (painting, refused as
+# an image noun instead; "tránh" unmarked), "k" (a single letter) and "hong" ("hồng").
+_VIETNAMESE_PLAIN = _words(
+    "khong chang chua dung cho cha vang thieu tru ngoai bo khoi mien ko hok xoa"
+)
 # Safety-bound: every ASCII cue of the other covered languages (de, es, fr, id, it, nl, pt).
 _FOREIGN_PLAIN: Final = frozenset(FOREIGN_NEGATORS) | _VIETNAMESE_PLAIN
 _ACCENTED_CUES: Final = frozenset(ACCENTED_NEGATORS) | _VIETNAMESE_ACCENTED
 # Safety-bound: Chinese cues of the reviewed lexicon plus the zero numeral words, matched
 # as substrings of a CJK run (CJK has no word spaces).
 _CJK_NEGATION = ("没有", "沒有", "不", "没", "沒", "别", "別", "无", "無", "非", "勿", "莫", "未")
-_CJK_NEGATION_MORE = ("免", "毋", "甭", "否", "缺", "禁", "除")
+# "去掉"/"拿掉" (take away) and the Cantonese "冇" (have not) were added in a2.
+_CJK_NEGATION_MORE = ("免", "毋", "甭", "否", "缺", "禁", "除", "去掉", "拿掉", "冇")
 _CJK_CUES: Final = (*_CJK_NEGATION, *_CJK_NEGATION_MORE)
 # Safety-bound: the "w/o" abbreviation of the reviewed lexicon (slash inside the cue).
 _SLASH_CUE = re.compile(r"(?<![a-z])w/o(?:ut)?(?![a-z])")
-# Safety-bound: nouns that can name or index a supplied image (skeleton forms, English
-# and the covered languages), after ``auto_reference_safety``.
+
+# Reference safety. The lists below are a superset of the denylist families of
+# ``auto_reference_safety`` (image nouns, weak nouns near deixis, deixis, number words
+# and ordinals, Roman numerals, glued and joined spellings, Vietnamese and CJK forms),
+# copied so that module stays byte-identical; a parity property test pins the superset.
+# Safety-bound: nouns that can name or index a supplied image (skeleton forms).
 _IMAGE_NOUNS = _words(
     "image images img imgs picture pictures pic pics photo photos photograph photographs",
-    "screenshot screenshots snapshot snapshots thumbnail thumbnails attachment attachments",
-    "attached upload uploads uploaded input inputs reference references ref refs",
-    "imagen imagenes foto fotos fotografia fotografias referencia referencias bild bilder",
-    "abbildung abbildungen referenz immagine immagini riferimento imagem imagens",
-    "afbeelding afbeeldingen plaatje gambar citra",
+    "figure figures fig figs input inputs reference references ref refs attachment",
+    "attachments attached upload uploads uploaded example examples snapshot snapshots",
+    "screenshot screenshots exhibit exhibits thumbnail thumbnails",
+    "imagen imagenes foto fotos fotografia fotografias figura figuras referencia",
+    "referencias bild bilder abbildung abbildungen referenz immagine immagini",
+    "riferimento imagem imagens afbeelding afbeeldingen plaatje gambar citra",
 )
-# Safety-bound: image nouns also refused glued to other letters ("image2" splits on the
-# digit; "secondimage" and "imagexii" do not).
+# Safety-bound: image nouns also refused glued to any other letters ("secondimage",
+# "imagexii"); every image noun is also refused glued to a number, an index marker, a
+# plural ending or a deictic word.
 _GLUED_IMAGE_NOUNS = ("image", "picture", "photo", "screenshot", "snapshot", "thumbnail", "upload")
-# Safety-bound: deictic and pronoun words that can point at a supplied image.
+_GLUED_INDEX_MARKERS = _words("no nr num number")
+# Safety-bound: deictic, relative and pronoun words that can point at a supplied image.
 _DEIXIS_WORDS = _words(
     "this that these those it its they them their theirs same aforementioned above below",
     "previous prior former latter preceding provided given supplied left right",
+    "top bottom upper lower middle center centre other another last next final both each",
+    "following earlier later attached uploaded",
 )
-# Safety-bound: Vietnamese image nouns and deixis with their marks (exact match).
-_VIETNAMESE_IMAGE = _nfc(("ảnh", "hình"))
-_VIETNAMESE_DEIXIS = _nfc(("này", "kia", "đó", "nó", "ấy"))
-# Safety-bound: CJK image and deixis characters (substring match).
-_CJK_IMAGE = frozenset("图圖照片像画畫")
-_CJK_DEIXIS = frozenset("这這那它此该該")
+# Safety-bound: nouns that point at an image only near a deictic word ("left panel").
+_WEAK_NOUNS = _words(
+    "frame frames panel panels shot shots view views file files sample samples slide",
+    "slides page pages version versions option options variant variants candidate",
+    "candidates render renders rendering renderings source sources original originals",
+    "copy copies layer layers tile tiles crop crops",
+)
+_WINDOW = 2
+# Safety-bound: number words and ordinals (skeleton forms) of English and the covered
+# languages; the article-like "one" forms of the other languages are left out.
+_NUMBER_WORDS = _words(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen",
+    "fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty",
+    "sixty seventy eighty ninety hundred thousand million dozen",
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth",
+    "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth",
+    "twentieth thirtieth fortieth fiftieth hundredth thousandth",
+    "uno dos tres cuatro cinco seis siete ocho nueve diez doce veinte cien",
+    "primero primera segundo segunda tercero tercera cuarto cuarta quinto quinta",
+    "eins zwei drei vier funf sechs sieben acht neun zehn zwolf zwanzig hundert",
+    "erste ersten erster zweite zweiten zweiter dritte dritten dritter vierte",
+    "deux trois quatre cinq sept huit neuf dix douze vingt",
+    "deuxieme troisieme quatrieme second seconde",
+    "tre quattro sei sette otto nove dieci dodici venti cento",
+    "primo prima secondo seconda terzo terza quarto quarta",
+    "dois duas quatro cinco sete oito dez vinte",
+    "primeiro primeira segundo segunda terceiro terceira",
+    "twee drie vijf zes zeven negen tien twaalf twintig honderd",
+    "eerste tweede derde vierde",
+    "satu dua tiga empat lima enam tujuh delapan sembilan sepuluh",
+    "pertama kedua ketiga keempat",
+)
+# Safety-bound: Roman numerals up to 89 (the reference limits stay below that), matched on
+# an unmarked token of two or more letters ("ii", "viii", "xl"; not "vì").
+_ROMAN = re.compile(r"(?:xl|l?x{0,3})(?:ix|iv|v?i{0,3})")
+# Safety-bound: Vietnamese image nouns, number words, ordinal marker, deixis and weak nouns
+# with their marks (exact match on the folded token). "tranh" (painting) is unmarked.
+_VIETNAMESE_IMAGE = _nfc(("ảnh", "hình", "tranh"))
+_VIETNAMESE_NUMBERS = _nfc(
+    (
+        "hai",
+        "ba",
+        "bốn",
+        "năm",
+        "sáu",
+        "bảy",
+        "bẩy",
+        "tám",
+        "chín",
+        "mười",
+        "mươi",
+        "trăm",
+        "nghìn",
+        "ngàn",
+        "nhì",
+        "thứ",
+    )
+)
+_VIETNAMESE_DEIXIS = _nfc(
+    ("này", "kia", "đó", "nó", "ấy", "trái", "phải", "khác", "cuối", "trước", "sau")
+)
+_VIETNAMESE_WEAK = _nfc(("khung", "bản", "tấm", "bức", "trang", "tệp"))
+_VIETNAMESE_WINDOW_DEIXIS = _VIETNAMESE_DEIXIS | _nfc(("đầu",))
+# Safety-bound: CJK image, ordinal and deixis characters (substring match). The position
+# characters refuse anywhere in a run ("上" also over-refuses "上海").
+_CJK_IMAGE = frozenset("图圖照片像画畫写寫")
+_CJK_ORDINAL = frozenset("第")
+_CJK_DEIXIS = frozenset("这這那它此该該左右前后後另上下")
 # Safety-bound: index markers that number an image.
 _INDEX_MARKERS = frozenset("#№")
+# Safety-bound: Latin letters inside the admitted ranges that fold to ASCII letters but do
+# not decompose under NFKD and are not confusables. Any other Latin letter whose skeleton
+# is not ASCII cannot be proven cue-free and refuses as a denial.
+_LATIN_FOLDS = str.maketrans(
+    {
+        "\N{LATIN SMALL LETTER AE}": "ae",
+        "\N{LATIN SMALL LIGATURE OE}": "oe",
+        "\N{LATIN SMALL LETTER ETH}": "d",
+        "\N{LATIN SMALL LETTER THORN}": "th",
+    }
+)
 # Apostrophe look-alikes folded to "'" (quotation marks, modifier letters, primes, accents).
 _APOSTROPHES = frozenset(
     "'`"
@@ -299,11 +415,57 @@ def _views(text: str) -> tuple[list[_Token], list[_Token]]:
 
 
 def _skeleton(folded: str) -> str:
-    return "".join(item for item in skeleton_tokens(folded) if item.isalpha())
+    return "".join(
+        item for item in skeleton_tokens(folded.translate(_LATIN_FOLDS)) if item.isalpha()
+    )
+
+
+def _unfoldable_latin(folded: str) -> bool:
+    """A Latin letter whose skeleton is not an ASCII letter ("ŋ", "ħ"): cues are unprovable."""
+
+    return any(
+        character.isalpha()
+        and letter_script_family(character) == "LATIN"
+        and not _skeleton(character)
+        for character in folded
+    )
+
+
+def skeleton_text(text: str) -> str:
+    """``text`` folded like the gate's cue matching: NFKC, case, marks, confusables.
+
+    Words are the ASCII skeleton tokens; a run of single letters is joined ("d-o-g" reads
+    as "dog"). Used to compare a caller keyword with what the original prompt denies.
+    """
+
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    words: list[str] = []
+    run: list[str] = []
+
+    def flush() -> None:
+        if len(run) > 1:
+            words.append("".join(run))
+        else:
+            words.extend(run)
+        run.clear()
+
+    for item in skeleton_tokens(_fold(text).translate(_LATIN_FOLDS)):
+        if item == "#":
+            continue
+        if len(item) == 1 and item.isalpha():
+            run.append(item)
+            continue
+        flush()
+        words.append(item)
+    flush()
+    return " ".join(words)
 
 
 def _word_denial(token: _Token) -> str | None:
     folded, skeleton = token.folded, token.skeleton
+    if _unfoldable_latin(folded):
+        return NEGATION_CUE
     # English cues refuse in every spelling variant, including a Vietnamese syllable
     # whose skeleton is "no" or "not" (documented over-refusal).
     if skeleton in _ZERO_WORDS:
@@ -413,26 +575,101 @@ def _script_refusal(text: str, scripts: frozenset[str]) -> str | None:
     return None
 
 
+def _is_roman(skeleton: str, folded: str) -> bool:
+    """A Roman numeral spelled without diacritics (dotless-i look-alikes still count)."""
+
+    marked = (
+        any(unicodedata.combining(character) for character in unicodedata.normalize("NFD", folded))
+        or "\N{LATIN SMALL LETTER D WITH STROKE}" in folded
+    )
+    return len(skeleton) >= 2 and not marked and _ROMAN.fullmatch(skeleton) is not None
+
+
+def _number_like(skeleton: str) -> bool:
+    return skeleton in _NUMBER_WORDS or _is_roman(skeleton, skeleton)
+
+
+def _glued_image_noun(skeleton: str) -> bool:
+    """``secondimage``, ``imagexii``, ``figno``, ``leftphoto``, ``figs`` (glued forms)."""
+
+    for noun in _GLUED_IMAGE_NOUNS:
+        if skeleton != noun and (skeleton.startswith(noun) or skeleton.endswith(noun)):
+            return True
+    for noun in _IMAGE_NOUNS:
+        if skeleton.startswith(noun) and skeleton != noun:
+            rest = skeleton[len(noun) :]
+            if rest in {"s", "es"} or _number_like(rest) or rest in _GLUED_INDEX_MARKERS:
+                return True
+        if skeleton.endswith(noun) and skeleton != noun:
+            head = skeleton[: -len(noun)]
+            if _number_like(head) or head in _DEIXIS_WORDS:
+                return True
+    return False
+
+
+def _cjk_reference(folded: str) -> str | None:
+    if any(character in _CJK_IMAGE for character in folded):
+        return IMAGE_REFERENCE
+    if any(character in _CJK_DEIXIS for character in folded):
+        return DEIXIS
+    if any(character in _CJK_ORDINAL for character in folded):
+        return NUMERAL
+    return None
+
+
+def _word_reference(token: _Token) -> str | None:
+    skeleton, folded = token.skeleton, token.folded
+    if skeleton in _IMAGE_NOUNS or folded in _VIETNAMESE_IMAGE or _glued_image_noun(skeleton):
+        return IMAGE_REFERENCE
+    if skeleton in _DEIXIS_WORDS or folded in _VIETNAMESE_DEIXIS:
+        return DEIXIS
+    if skeleton in _NUMBER_WORDS or folded in _VIETNAMESE_NUMBERS or _is_roman(skeleton, folded):
+        return NUMERAL
+    return None
+
+
+def _joined_reference(words: Sequence[_Token]) -> str | None:
+    """Weak nouns near deixis, split spellings ("pho to") and single-letter runs."""
+
+    for position, token in enumerate(words):
+        if token.skeleton in _WEAK_NOUNS or token.folded in _VIETNAMESE_WEAK:
+            nearby = words[max(0, position - _WINDOW) : position + 1 + _WINDOW]
+            if any(
+                item.skeleton in _DEIXIS_WORDS or item.folded in _VIETNAMESE_WINDOW_DEIXIS
+                for item in nearby
+            ):
+                return DEIXIS
+    skeletons = [token.skeleton for token in words]
+    for size in (2, 3):
+        for start in range(len(skeletons) - size + 1):
+            joined = "".join(skeletons[start : start + size])
+            if joined in _IMAGE_NOUNS or _glued_image_noun(joined):
+                return IMAGE_REFERENCE
+    run: list[str] = []
+    for skeleton in [*skeletons, ""]:
+        if len(skeleton) == 1:
+            run.append(skeleton)
+            continue
+        joined = "".join(run)
+        if len(run) >= 2 and any(noun in joined for noun in _IMAGE_NOUNS):
+            return IMAGE_REFERENCE
+        run = []
+    return None
+
+
 def _reference_refusal(text: str) -> str | None:
     if any(character in _INDEX_MARKERS for character in text):
         return IMAGE_REFERENCE
-    for token in _tokens(text):
-        if token.kind == "cjk":
-            if any(character in _CJK_IMAGE for character in token.folded):
-                return IMAGE_REFERENCE
-            if any(character in _CJK_DEIXIS for character in token.folded):
-                return DEIXIS
-            continue
-        skeleton = token.skeleton
-        if skeleton in _IMAGE_NOUNS or token.folded in _VIETNAMESE_IMAGE:
-            return IMAGE_REFERENCE
-        if any(
-            skeleton != noun and (skeleton.startswith(noun) or skeleton.endswith(noun))
-            for noun in _GLUED_IMAGE_NOUNS
-        ):
-            return IMAGE_REFERENCE
-        if skeleton in _DEIXIS_WORDS or token.folded in _VIETNAMESE_DEIXIS:
-            return DEIXIS
+    tokens = _tokens(text)
+    for token in tokens:
+        found = _cjk_reference(token.folded) if token.kind == "cjk" else _word_reference(token)
+        if found is not None:
+            return found
+    joined = _joined_reference([token for token in tokens if token.kind == "word"])
+    if joined is not None:
+        return joined
+    # Any other numeral (digits in every script, circled and fullwidth forms) can index an
+    # image; "dog 2" and "dog two" refuse alike.
     if any(unicodedata.numeric(character, None) is not None for character in text):
         return NUMERAL
     return None
@@ -527,4 +764,5 @@ __all__ = [
     "generation_subject_is_safe",
     "generation_subject_refusal",
     "keyword_refusal",
+    "skeleton_text",
 ]

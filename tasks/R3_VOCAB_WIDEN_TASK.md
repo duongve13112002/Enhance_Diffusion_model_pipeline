@@ -172,3 +172,128 @@ Committed profiles keep `mode: "off"`, so the block stays out of the dump and no
 
 - **Symptom:** the Write/Edit tools decode `\uXXXX` in their arguments, so escaped confusables and invisible characters land in files as literal characters (RUF001, unreadable tests).
 - **Prevention:** write `\N{NAME}` or `chr(0x...)` in Python sources, and check the bytes with `grep`/`od` after writing.
+
+## Attempt a2 (fixes the PM-triaged list from both a1 reviews)
+
+Changed files:
+- `src/image_correction/generation_keyword_gate.py`
+- `src/image_correction/generation_retrieval.py`
+- `tests/unit/test_generation_keyword_gate.py`
+- `tests/unit/test_generation_retrieval_attacks.py`
+
+`generation_keywords.py`, `config.py`, the profiles and `auto_reference_safety.py` are byte-identical to `fe1c035`.
+
+### Fix table
+
+| ID | Class and root cause | Fix | Tests |
+| --- | --- | --- | --- |
+| V1 (P1) | **Comparison under different folding.** The caller overlap compared `_fold` views only, so `pinata` against a denied `piñata` (and the reverse) missed. | `_views(text)` gives `_fold` plus the new public `gate.skeleton_text` (NFKC, casefold, mark stripping, `_CONFUSABLES`, `_LATIN_FOLDS`, joined single-letter runs). The denial side and the caller side now both use both views, for tags and prose alike. | `test_v1_an_accent_variant_of_a_denied_object_is_excluded` (10 rows, both directions: piñata, café, jalapeño, dög, DÖG, `d-o-g`, NFD); `test_v1_a_prose_denial_blocks_the_unaccented_caller_spelling` ("A birthday party with no piñata."). The caller property now draws accented nouns and ten caller forms (plain, marked, NFD, upper, letter-spaced) and asserts on `skeleton_text`. |
+| V2 (P1) | **Denylist parity.** Families that the old `subject_is_safe` refused were absent from the new allowlist gate. | Ported as safety-bound lists, with `auto_reference_safety.py` unchanged:<br>• number words (English and 7 languages)<br>• Roman numerals 2..89, unmarked only<br>• image nouns: fig/figs/figure/figures/exhibit/example/figura, plus glued forms and index markers<br>• deixis: other/another/last/next/final/top/bottom/upper/lower/middle/center/both/each/following/earlier/later/attached/uploaded<br>• weak nouns within ±2 of a deixis word<br>• joined 2-3 token and single-letter-run spellings<br>• Vietnamese numbers, deixis and weak nouns (khung bản tấm bức trang tệp)<br>• CJK image characters, ordinal `第`, and the position characters 左右前后後另上下, now standalone<br>`dog two` and `dog 2` are both NUMERAL. | `test_numbering_and_pointing_words_are_refused` (27 rows; each also checks the subject is refused); `test_marked_or_longer_words_are_not_roman_numerals`; parity property `test_the_gate_refuses_everything_the_correction_denylists_refuse_property` (whatever old `_has_numeral`, `_raw_refuses` or `_skeleton_refuses` refuses, the gate refuses); `test_v2_numbering_and_relative_keywords_never_reach_the_roster` |
+| V3 (P2) | **Lexicon completeness.** | Added:<br>• English: skip, drop, delete, erase (all inflections), `all but`<br>• Vietnamese: cấm, tránh, xóa/xoá, ko, hok, xoa<br>• Chinese: 去掉, 拿掉, 冇<br>• `tranh` as a Vietnamese image noun<br>Non-ASCII is written as `\N{}`. | `test_the_a2_removal_and_slang_cues_are_denials`; `test_plain_words_left_out_because_of_a_real_collision_stay_admitted` |
+| F3 (P3) | **Unfoldable Latin look-alike.** | `_LATIN_FOLDS` maps æ→ae, œ→oe, ð→d, þ→th. Any other admitted Latin letter whose skeleton is empty (ŋ, ħ, ĸ, ƞ, ɑ, ...) makes cue absence unprovable, so `_word_denial` refuses it as NEGATION_CUE. This also flags clause segments. | `test_a_latin_letter_without_an_ascii_fold_makes_cues_unprovable`; `test_latin_letters_with_a_listed_fold_stay_admissible`; `test_the_skeleton_view_folds_marks_look_alikes_and_letter_runs` |
+| F5 (P3) | Missing tests for the NEGATIVE-span denial and the joined-query cue reason. | Tests only. | `test_a_requirement_overlapping_a_negative_span_is_denied_to_the_caller` (kills MR3); `test_a_cue_formed_only_by_the_joined_query_excludes_with_the_denial_reason` (kills MR2) |
+| F6 (P3) | Per-test `max_examples` overrides. | Both `@settings(max_examples=...)` decorators were removed, so the `ci`/`explore` profiles now govern. | Explore run: 5 properties passed |
+
+Other test edits:
+- The `ɑpple` SCRIPT_UNSUPPORTED row was removed. The letter now refuses as NEGATION_CUE and is covered by the F3 test.
+- The CLR-03 flood test now uses consonant-only names, because `object ba` is now NUMERAL (Vietnamese "three").
+
+**Side effect on R1/R2:** none. V1 changes only the caller overlap. R2 (contradictory tags) lives in original extraction, and R1 (cross-sentence negation) is cross-segment. Both stay residuals.
+
+### Sibling sweeps
+
+- **V1:** checked precomposed and decomposed marks in both directions, case, letter-spaced and hyphenated runs, plurals and glued affixes. All are covered by the view pair and the property.
+  - Cyrillic and fullwidth caller forms are refused by the gate before the overlap.
+  - Not covered: synonyms (out of scope).
+  - Opus note N1 (`_IGNORED_WORDS` holds nouns such as `can`, `show`) is untriaged and unchanged.
+- **V2:** every family in `auto_reference_safety` was enumerated and ported, and the parity property guards future drift. The Roman range was widened from the old list to 2..89.
+- **V3:** the following were left out on purpose because of a real collision or because the evidence is too weak:
+  - `cam` (orange)
+  - `tranh` as a cue (it is the image noun "painting")
+  - `k`
+  - `hong`/`hông` (pink, hip)
+  - `hide`
+  - `fewer`
+  - the misspellings khóng/khòng/chẵng
+  - `空` (sky, empty)
+  - the `un-`/`anti-` prefixes
+  - `nary`
+  - glued `nodog`
+
+  The gate comment records the Vietnamese exclusions.
+
+### Mutants (changed lines only; copied tree, focused tests, `-n 2`, `-X faulthandler`; script `.tmp/vocab-a2/mutants.py`)
+
+| Mutant | Result |
+| --- | --- |
+| MA1 skeleton view dropped (V1) | killed, 12 failed |
+| MA2 unfoldable Latin ignored (F3) | killed, 5 |
+| MA3 number words dropped | killed, 6 |
+| MA4 Roman numerals dropped | killed, 3 |
+| MA5 joined spellings and weak window dropped | killed, 3 |
+| MA6 letter runs not joined | killed, 2 |
+| MA7 CJK position characters dropped | killed, 3 |
+| MA8 glued head forms dropped | killed, 1 |
+| MR2 replay (reviewer): denial reason mapping dropped | killed, 1 |
+| MR3 replay (reviewer): NEGATIVE-span overlap denial dropped | killed, 1 |
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Delta suite (same 12 files as a1), `-n 2` | 961 passed, 1 skipped |
+| Gate and attack files rerun on the final bytes | 338 passed |
+| Hypothesis `explore` profile, the 5 properties | 5 passed |
+| `ruff format --check` (4 changed files) | `4 files already formatted` |
+| `ruff check` | `All checks passed!` |
+| `mypy` (configured `src/image_correction`) | `Success: no issues found in 234 source files` |
+
+### Coverage (same double and ledgers as a1; `.tmp/vocab/coverage-after-a2.json`)
+
+| Measure | a1 | a2 |
+| --- | --- | --- |
+| Prompts with requested keywords | 44 | 44 |
+| Prompts capped | 29 | 41 (query_unsupported 23, ledger_untrusted 8, negation_scope_unproven 8, dropped_subject_unresolved 2) |
+| Keyword statuses | request 175 (173 usable), limit 108, query_unsupported 15 | request 171 (169 usable), limit 91, query_unsupported 36 |
+| `needs_reference` prompts with a usable keyword | 11 / 12 | 11 / 12 (e2e-042) |
+| PM queries sharing a word | 28 / 35 | 27 / 35 |
+
+### New over-blocks (each fails closed and drops only a reference keyword)
+
+- **Count phrases with number words:** e2e-003, 006, 007, 008, 009, 010, 011, 021, 033, 048, 052.
+- **Other relative and numbering words:**
+  - `each` (e2e-007, 008)
+  - `top` (e2e-021, 049)
+  - `other` (e2e-034)
+  - `following` (e2e-055)
+  - `figs` and `the fruit` (e2e-052)
+
+  None of these prompts needs a reference.
+- **Probes:**
+  - Henry VIII, size XL, Li, Formula One, top hat, first aid, "one dog"
+  - figs (the fruit), example, water drops, drop earrings
+  - Vietnamese `ba`/`năm`/`hai`/`thứ`/`sau`/`phải`
+  - 上海, cạnh tranh
+- **Unfoldable Latin letters:** 126 of the 706 code points in the admitted Latin ranges. Examples: H/h with stroke, kra, eng, T/t and b with stroke, hooked and IPA-like letters in U+0180-U+024F. They refuse as a denial.
+
+### Configuration audit delta
+
+None. No setting, schema, profile or example changed. Every new literal is a safety-bound list or regex in `generation_keyword_gate.py`, with its provenance in the module docstring:
+- the cue, number, Roman, image, deixis and weak-noun lists, plus the Vietnamese and CJK lists;
+- `_WINDOW = 2`;
+- `_LATIN_FOLDS`.
+
+`_views` in `generation_retrieval.py` adds no literal.
+
+### Hash scopes (a1 `fe1c035` vs. a2, 18 scopes)
+
+- **Changed:** `reviewed_placement` and `wp8.implementation_closure`. Members are unchanged; only content changed.
+- **Unchanged:** the other 16.
+- **Pins:** `git grep -F` for both old digests finds no tracked pin.
+
+### not_run
+
+- **Full suite, Windows/Ubuntu CI:** held for the R3 batch merge.
+- **GPU, live planner and knowledge-service tests:** this is a CPU-only task. Coverage uses the labelled double.
+- **Mutants on unchanged lines:** decision 110.
+- **PM questions Q1-Q3:** the conservative choices are unchanged.
