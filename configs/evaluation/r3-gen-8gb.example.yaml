@@ -738,7 +738,7 @@ editor:
       weellm_cache_to_ram: false
       weellm_vram_budget_gb: 6.0
       weellm_vram_reserve_gb: 1.0
-      weellm_ram_budget_gb: 16.0
+      weellm_ram_budget_gb: 8.0  # 8 GB run (decision 239): measured child peak RSS 3.15 GB; 16 GB blocked admission while other work held RAM.
       minimum_host_ram_gb: 4.0
       minimum_device_vram_gb: 1.0
       maximum_ram_fraction: 0.85
