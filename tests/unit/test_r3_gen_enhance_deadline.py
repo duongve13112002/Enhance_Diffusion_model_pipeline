@@ -1208,3 +1208,62 @@ async def test_a_work_deadline_timeout_keeps_its_reason_when_the_teardown_hangs_
     assert result.lineage["reason"] == "timeout"
     assert result.lineage["timing"]["timer_fired"] == "work_deadline"
     assert spy.recorded == [True] and spy.paid_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_work_deadline_timeout_keeps_its_label_when_the_cleanup_overruns_its_reserve() -> (
+    None
+):
+    harness = GenHarness(collar_script())
+    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.2, timeout_seconds=0.4)
+    harness.enhancer._cleanup_seconds = 0.05
+    spy = escalating(harness)
+    hanging_call(harness)
+    cleanup_overrun(harness)
+    result = await harness.run()
+    assert result.lineage["reason"] == "timeout"
+    assert result.lineage["timing"]["timer_fired"] == "work_deadline"
+    assert spy.recorded == [True] and spy.paid_calls == 1
+
+
+# --- N1: the shared startup budget is on inside the enhancer's start and off after it --------
+
+
+def observing_context(harness: GenHarness, seen: list[bool], error: BaseException | None) -> None:
+    inner = harness.enhancer._context
+
+    @asynccontextmanager
+    async def observed(shutdown: float, work: float) -> AsyncIterator[Any]:
+        # The supervisor starts on a worker thread: the flag must cross ``to_thread``.
+        seen.append(await asyncio.to_thread(SHARED_STARTUP_BUDGET.get))
+        if error is not None:
+            raise error
+        async with inner(shutdown, work) as client:
+            yield client
+
+    harness.enhancer._context = observed
+
+
+@pytest.mark.parametrize("mode", ["success", "failure", "timeout", "cancel"])
+@pytest.mark.asyncio
+async def test_the_enhancer_shares_the_startup_budget_only_while_it_runs(mode: str) -> None:
+    harness = GenHarness(collar_script())
+    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.2, timeout_seconds=0.4)
+    seen: list[bool] = []
+    observing_context(
+        harness,
+        seen,
+        QwenServiceError("Qwen service exited before readiness") if mode == "failure" else None,
+    )
+    if mode == "timeout":
+        hanging_call(harness)
+    assert SHARED_STARTUP_BUDGET.get() is False
+    if mode == "cancel":
+        harness.script[REWRITE_STAGE] = [(30.0, rewrite(COLLAR_TEXT))]
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await harness.run()
+    else:
+        await harness.run()
+    assert seen == [True]
+    assert SHARED_STARTUP_BUDGET.get() is False

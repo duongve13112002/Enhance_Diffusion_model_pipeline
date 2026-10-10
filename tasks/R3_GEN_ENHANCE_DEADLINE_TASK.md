@@ -168,3 +168,12 @@ Existing rows from attempt 1 (`vlm.enhancement.timeout_seconds`, `deadline_margi
 - What was already done: see the rulings table; tests in `tests/unit/test_r3_gen_enhance_deadline.py`.
 - What the next agent must do: re-review only the delta (the `_local` branches, the supervisor flag, the fallback lineage); update docs and notes once at acceptance.
 - What must not be repeated: do not add the infrastructure reasons to `_LOCAL_MODEL_FAILURE_REASONS`; do not let a non-enhancer caller set `SHARED_STARTUP_BUDGET`; do not widen evidence scopes.
+
+# Attempt 3 (two P3 items from the Opus a2 re-review)
+
+- N1: `test_the_enhancer_shares_the_startup_budget_only_while_it_runs` (success, failure, timeout, cancel). The flag read through `to_thread` inside the enhancer's start is `True`; after every exit it is `False`.
+- N2: in `_local`, a work-deadline outcome is no longer relabelled by a later cleanup error (`elif timer == "work_deadline": pass` before the failure-reason branch). Test: `test_a_work_deadline_timeout_keeps_its_label_when_the_cleanup_overruns_its_reserve` (reason `timeout`, timer `work_deadline`, still counted and escalated).
+- Checks: deadline file 94 passed. `ruff format --check`: `2 files already formatted`; `ruff check`: `All checks passed!`.
+- Mutants (copied allowlist tree, deadline file): m3 reset removed KILLED (4 failed), m4 flag never set KILLED (4 failed), N2 guard removed KILLED (1 failed).
+- not_run: other test files, mypy, full suite (nothing outside `_local` changed).
+- Handoff: changes unstaged; nothing else touched; do not weaken the guard or the flag reset.

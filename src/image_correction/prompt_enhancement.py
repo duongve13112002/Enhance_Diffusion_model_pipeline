@@ -1092,6 +1092,10 @@ class PromptEnhancer:
                     if startup.get("startup_bounded_by_work_deadline")
                     else str(startup["startup_outcome"])
                 )
+            elif timer == "work_deadline":
+                # The work deadline already decided the outcome; a later teardown error
+                # (cleanup past its reserve) does not relabel it.
+                pass
             else:
                 outcome = (None, self._failure_reason(error))
                 if outcome[1] == "refused_deadline_exceeded" and entered is None:
