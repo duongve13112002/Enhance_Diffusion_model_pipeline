@@ -542,6 +542,11 @@ class ProductionGenerationStages:
 
         outcome = await self._prepare_prompt(context, plan, references, images, enhance=False)
         lineage = dict(outcome.lineage)
+        if self._enhancer is not None:
+            # The real configured mode, not the ``off`` of the path taken; ``path`` says the
+            # enhancement was skipped because it overran.
+            lineage["mode"] = self._enhancer.mode
+            lineage["path"] = "enhancement_off_fallback"
         with self._job_lock:
             timing = self._enhancement_timing.pop(context.job_id, None)
         if timing is not None and "timing" in timing:

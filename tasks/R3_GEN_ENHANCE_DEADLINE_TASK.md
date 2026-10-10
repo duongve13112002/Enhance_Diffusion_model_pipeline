@@ -97,3 +97,74 @@ Profile digests changed (old -> new in `test_auto_reference_off_golden.py`): dev
 - What was already done: root cause, static budget validator and profiles, telemetry, classification and cap, references-kept fallback path, priority gate, new tests and updated doubles and digests.
 - What the next agent must do: review (two reviewers: lifecycle and evidence binding); at integration update README/docs/`implementation-notes.md`/`LESSONS_LEARNED.md` once; run the 8 GB host to record real `vlm_load_seconds` and confirm 300 s is sufficient or raise it through configuration.
 - What must not be repeated: do not make the deadline grow at run time; do not drop references on overrun; do not add a second drop rule; do not widen evidence scopes (`test_evidence_hash_scopes.py` is unchanged); do not re-run the full suite in a worktree.
+
+# Attempt 2 (fixes from the two A1 reviews, PM-deduplicated)
+
+## Rulings applied
+
+| Item | Fix | Where |
+| --- | --- | --- |
+| F1 (P2) startup and lease deadlines counted as local model failures (paid Claude call) | New infrastructure reasons `enhancer_startup_timeout` (GPU lease, readiness, lease pre-check, outer deadline before the lease was entered) and `enhancer_shutdown_timeout` (client cleanup past its reserve, outer deadline after the calls). Both are in `ENHANCEMENT_OVERRUN_REASONS` (job capped, original-prompt fallback, references kept) and NOT in `_LOCAL_MODEL_FAILURE_REASONS` (no escalation, no failure-window count). A work-deadline `timeout` keeps its reason even if the teardown also overruns | `prompt_enhancement.py` `_local` |
+| R1 correction startup window shrank | `SHARED_STARTUP_BUDGET` ContextVar (default False) is set only by the enhancer `_local`. Default path = original lease deadline plus a fresh post-spawn readiness window, same clock-read sequence. `validate_generation_enhancement_budget` is unchanged (it assumes the shared budget, which only the enhancer uses) | `qwen_service.py` `start` |
+| F2 | Same-tick cancel-then-release gate test | tests |
+| F3 | Fallback comment now names the second `enhancement_seconds` stage timer and `enhancement_fallback_timeout` | `generation_pipeline.py` |
+| F4 | Fallback lineage records the configured mode and `path: "enhancement_off_fallback"` | `generation_pipeline_runtime.py` `fallback_prompt` |
+| F5 | `timer_fired` is `lease_deadline` (lease pre-check, never entered) or `cleanup_deadline` (calls done, teardown past reserve) | `_local` |
+| F6 | Each committed profile is flipped to `vlm` in-test and validated; a one-second-short window and stage deadline are refused | tests |
+
+## Sibling sweep: reasons the enhancement path can return
+
+Escalation and window counting use `_LOCAL_MODEL_FAILURE_REASONS` only (`prompt_enhancement.py` `enhance`). Pinned by `test_only_a_model_failure_is_recorded_and_escalated` (one row per line below).
+
+| Reason (timer) | Class | Capped | Counted / escalates |
+| --- | --- | --- | --- |
+| `timeout` (`work_deadline`) | model | yes | yes (unchanged) |
+| `refused_deadline_exceeded` (`call_deadline`) | model: the call bound | yes | yes (unchanged) |
+| `enhancer_startup_timeout` (`gpu_lease_timeout`, `readiness_deadline_exceeded`, `lease_deadline`, `shutdown_deadline` before entry) | infrastructure | yes | no |
+| `enhancer_shutdown_timeout` (`cleanup_deadline`, `shutdown_deadline` after entry) | infrastructure | yes | no |
+| `enhancer_failed` (child exit, `gpu_lease_conflict`, other) | not in the allowlist | no | no |
+| `refused_overloaded` (backpressure) | not in the allowlist | no | no |
+| cancellation (stage timer, job cancel) | re-raised, never returned | n/a | no (`test_a_cancelled_attempt_is_never_recorded_as_a_model_failure`) |
+
+The planner and verification paths were not edited; their supervisor use keeps the original semantics (R1), and their `record_local` sites (`requirement_planner.py` 648/682/695, `generation_acceptance.py` 1362-1388, `visual_composition.py` 559, the Claude wrappers) never read an enhancer reason. The only consumer of the enhancer reason outside the enhancer is the cap at `generation_pipeline_runtime.py` (`ENHANCEMENT_OVERRUN_REASONS`).
+
+## Configuration audit (attempt 2)
+
+No setting added or changed; profiles and pinned digests unchanged (no digest recompute needed). Retained literals in the changed path:
+
+| Literal | Class |
+| --- | --- |
+| `enhancer_startup_timeout`, `enhancer_shutdown_timeout`, `enhancement_off_fallback`, the new `timer_fired` labels | protocol-bound (lineage and telemetry vocabulary) |
+| `SHARED_STARTUP_BUDGET` default `False` | protocol-bound internal flag (not a deployment choice; the enhancer is the only setter) |
+| Test-only literals (0.4 s windows, scripted clocks) | test-only |
+
+Existing rows from attempt 1 (`vlm.enhancement.timeout_seconds`, `deadline_margin_seconds`, stage deadline) keep their override and refusal tests; F6 adds the per-profile ones.
+
+## Checks
+
+| Check | Result |
+| --- | --- |
+| New file | 89 passed |
+| Delta suite: new file, `test_auto_reference_off_golden`, `test_b3_cluster_smoke`, `test_claude_escalation`, `test_evidence_hash_scopes` (unchanged), `test_generation_enhancement`, all `test_generation_pipeline*`, `test_gpu_lease`, `test_json_depth`, `test_prompt_enhancement_modes`, `test_qwen_service`, `test_r3_gen_8gb_profile`, `test_requirement_planner`, `test_wp12_service_boundary`, `test_wp12_service_profiles`, `test_wp12_vlm`; `-n 2` | 1673 passed, 3 skipped (platform), 1 teardown error (run before the last added test). The error is `test_gpu_lease.py::test_sam_service_keeps_the_lease_when_unload_fails` (WinError 32 in fixture cleanup, test body passes). The same error occurs on a pristine `767efdef` tree, so it predates this task (untouched files) |
+| `ruff format --check` on the 11 changed `.py` files | `11 files already formatted` |
+| `ruff check` on the same files | `All checks passed!` |
+| `mypy` (project config) | `Success: no issues found in 252 source files` |
+| Mutants (copied allowlist tree, new file only) | 9 of 9 killed: gate skip-guard removed (the Opus m2 survivor; killed by the F2 test), startup reason added to the model-failure set, `SHARED_STARTUP_BUDGET` default True, shared budget ignored in readiness, startup reason not capped, work-deadline outcome overwritten by the shutdown reason (first survived, killed after adding `test_a_work_deadline_timeout_keeps_its_reason_when_the_teardown_hangs_too`), cleanup branch dead, fallback mode not recorded, lease pre-check branch dead |
+
+## Residuals (record only)
+
+- R2: with correction `after_generation`, a capped generation can still end `completed` when the bound correction fully passes. This is consistent with decision 253.
+- R3: `_PriorityGate` orders only this process's heavy stages; it does not order the cross-process host GPU lease.
+- R4: the root cause is shown by code reading and CPU doubles; the 8 GB end-to-end run will measure real GPU-wait and load seconds.
+- The planner and verification startup deadlines keep their pre-task classification (out of scope, R1).
+
+## not_run
+
+- GPU, model, network, paid calls; the 8 GB measurement; full suite and CI (Ubuntu CI is canonical); Hypothesis `explore` profile; docs, README, `implementation-notes.md` and `LESSONS_LEARNED.md` updates (accepted attempt or PM, decision 113).
+
+## Handoff (attempt 2)
+
+- Current status: F1, R1, F2-F6 fixed, R2-R4 recorded; changes left unstaged for the PM to commit.
+- What was already done: see the rulings table; tests in `tests/unit/test_r3_gen_enhance_deadline.py`.
+- What the next agent must do: re-review only the delta (the `_local` branches, the supervisor flag, the fallback lineage); update docs and notes once at acceptance.
+- What must not be repeated: do not add the infrastructure reasons to `_LOCAL_MODEL_FAILURE_REASONS`; do not let a non-enhancer caller set `SHARED_STARTUP_BUDGET`; do not widen evidence scopes.

@@ -38,14 +38,19 @@ from image_correction.generation_pipeline import (
 )
 from image_correction.generation_pipeline_runtime import ProductionGenerationStages
 from image_correction.prompt_enhancement import (
+    _LOCAL_MODEL_FAILURE_REASONS,
     ENHANCEMENT_OVERRUN_REASONS,
     ENHANCEMENT_TIMING_SINK,
+    ENHANCER_SHUTDOWN_TIMEOUT,
+    ENHANCER_STARTUP_TIMEOUT,
     LEDGER_STAGE,
     REWRITE_STAGE,
     EnhancementResult,
     _finite_seconds,
 )
+from image_correction.qwen_client import QwenClientError
 from image_correction.qwen_service import (
+    SHARED_STARTUP_BUDGET,
     STARTUP_TIMING,
     QwenServerSupervisor,
     QwenServiceError,
@@ -335,15 +340,61 @@ def test_the_gpu_wait_and_the_load_share_one_startup_budget(project_tmp: Path) -
     supervisor, manager = supervisor_with(project_tmp, clock, ready_after=0.5, lease_wait=0.8)
     sink: dict[str, Any] = {}
     token = STARTUP_TIMING.set(sink)
+    shared = SHARED_STARTUP_BUDGET.set(True)
     try:
         with pytest.raises(QwenServiceError, match="deadline"):
             supervisor.start()
     finally:
+        SHARED_STARTUP_BUDGET.reset(shared)
         STARTUP_TIMING.reset(token)
     assert manager.deadlines == [1.0]
     assert sink["startup_outcome"] == "readiness_deadline_exceeded"
     assert sink["gpu_lease_wait_seconds"] == pytest.approx(0.8)
     assert sink["vlm_load_seconds"] <= 0.2 + 1e-9
+
+
+def test_correction_keeps_the_original_lease_wait_and_a_fresh_load_window(
+    project_tmp: Path,
+) -> None:
+    # R1: without the enhancer's flag the 0.8 s lease wait does not shrink the 1.0 s load window.
+    clock = ManualClock()
+    supervisor, manager = supervisor_with(project_tmp, clock, ready_after=0.5, lease_wait=0.8)
+    assert SHARED_STARTUP_BUDGET.get() is False
+    supervisor.start()
+    # The lease wait alone is bounded by one startup window from its own start, as before.
+    assert supervisor.running and manager.deadlines == [1.0]
+
+
+def test_correction_hands_the_caller_deadline_to_the_lease_unchanged(project_tmp: Path) -> None:
+    clock = ManualClock()
+    supervisor, manager = supervisor_with(project_tmp, clock, ready_after=0.0, lease_wait=0.1)
+    supervisor.start(deadline=0.4)
+    assert manager.deadlines == [0.4]
+
+
+def test_correction_startup_window_is_pinned_to_its_configured_value(project_tmp: Path) -> None:
+    # The load window is the configured startup timeout counted from the spawn, with or
+    # without a telemetry sink; a load just inside it is ready, one just outside it is not.
+    for sink_on in (False, True):
+        inside = ManualClock()
+        supervisor, _ = supervisor_with(project_tmp, inside, ready_after=0.9, lease_wait=0.6)
+        token = STARTUP_TIMING.set({}) if sink_on else None
+        try:
+            supervisor.start()
+        finally:
+            if token is not None:
+                STARTUP_TIMING.reset(token)
+        assert supervisor.running
+        outside = ManualClock()
+        supervisor, _ = supervisor_with(project_tmp, outside, ready_after=None, lease_wait=0.6)
+        token = STARTUP_TIMING.set({}) if sink_on else None
+        try:
+            with pytest.raises(QwenServiceError, match="deadline"):
+                supervisor.start()
+        finally:
+            if token is not None:
+                STARTUP_TIMING.reset(token)
+        assert outside.now == pytest.approx(0.6 + 1.0, abs=0.35)  # lease wait + the full window
 
 
 def test_a_caller_deadline_is_flagged_when_it_bounds_the_startup(project_tmp: Path) -> None:
@@ -404,7 +455,7 @@ STARTUP_RECORD: dict[str, Any] = {
     ],
 )
 @pytest.mark.asyncio
-async def test_a_startup_deadline_is_a_timeout_with_the_timer_that_fired(
+async def test_a_startup_deadline_is_a_startup_timeout_with_the_timer_that_fired(
     outcome: str, bounded: bool, timer: str
 ) -> None:
     harness = GenHarness(collar_script())
@@ -414,7 +465,8 @@ async def test_a_startup_deadline_is_a_timeout_with_the_timer_that_fired(
         QwenServiceError("Qwen service did not become ready before its deadline"),
     )
     result = await harness.run()
-    assert result.enhanced_prompt is None and result.lineage["reason"] == "timeout"
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == ENHANCER_STARTUP_TIMEOUT
     timing = result.lineage["timing"]
     assert timing["timer_fired"] == timer and timing["startup_outcome"] == outcome
     assert timing["gpu_lease_wait_seconds"] == 4.5 and timing["vlm_load_seconds"] == 175.5
@@ -576,9 +628,13 @@ async def test_the_fallback_prompt_is_the_enhancement_off_path_with_the_cap_and_
     assert outcome.cap_reasons == (CAP_ENHANCEMENT_TIMEOUT,)
     assert outcome.enhancer_saw == tuple(record.roster_index for record in records)
     assert outcome.lineage["timing"] == {"timer_fired": "cancelled", "vlm_load_seconds": 41.0}
+    # F4: the real configured mode, not the ``off`` of the path taken, plus the fallback marker.
+    assert outcome.lineage["mode"] == enhancer.mode == "caller_or_vlm"
+    assert outcome.lineage["path"] == "enhancement_off_fallback"
     plain = await stages()[0].prepare_prompt(context(), tags_plan(), records, images)
     assert outcome.generator_prompt == plain.generator_prompt  # the same bytes as enhancement off
     assert outcome.lineage["prompt_budget"] == plain.lineage["prompt_budget"]
+    assert "path" not in plain.lineage
     await built.release(context().job_id)
 
 
@@ -862,3 +918,293 @@ def test_the_profile_payload_helpers_do_not_alias_the_loaded_yaml() -> None:
     first["vlm"]["enhancement"]["timeout_seconds"] = 1.0
     assert second["vlm"]["enhancement"]["timeout_seconds"] == 300.0
     assert copy.deepcopy(first) == first
+
+
+# --- F1: an infrastructure deadline is never a local model failure ---------------------------
+
+
+class EscalationSpy:
+    """Labelled double of the Claude escalation controller: records what the enhancer asks."""
+
+    provider_id = "claude-api"
+    model_id = "claude-haiku-5-5"
+    runtime_revision = "c" * 40
+
+    def __init__(self) -> None:
+        self.recorded: list[bool] = []
+        self.paid_calls = 0
+
+    async def window_route(self, _job_id: str, _role: str) -> None:
+        return None
+
+    async def record_local(self, _job_id: str, _role: str, *, failed: bool) -> None:
+        self.recorded.append(failed)
+
+    def per_request(self, _role: str) -> bool:
+        return True
+
+
+def escalating(harness: GenHarness) -> EscalationSpy:
+    spy = EscalationSpy()
+    harness.enhancer._escalation = spy  # type: ignore[assignment]
+    enhance = harness.enhancer.enhance
+
+    async def with_job(*args: Any, **kwargs: Any) -> EnhancementResult:
+        return await enhance(*args, escalation_job_id="job-1", **kwargs)
+
+    harness.enhancer.enhance = with_job  # type: ignore[method-assign]
+
+    async def paid(*_args: Any, **_kwargs: Any) -> tuple[None, str]:
+        spy.paid_calls += 1
+        return None, "claude_unavailable"
+
+    harness.enhancer._escalated = paid  # type: ignore[method-assign]
+    return spy
+
+
+def hanging_startup(harness: GenHarness) -> None:
+    @asynccontextmanager
+    async def never_starts(_shutdown: float, _work: float) -> AsyncIterator[Any]:
+        await asyncio.sleep(30)
+        yield SimpleNamespace()
+
+    harness.enhancer._context = never_starts
+
+
+def hanging_teardown(harness: GenHarness) -> None:
+    inner = harness.enhancer._context
+
+    @asynccontextmanager
+    async def never_stops(shutdown: float, work: float) -> AsyncIterator[Any]:
+        async with inner(shutdown, work) as client:
+            yield client
+        await asyncio.sleep(30)
+
+    harness.enhancer._context = never_stops
+
+
+def cleanup_overrun(harness: GenHarness) -> None:
+    inner = harness.enhancer._context
+
+    @asynccontextmanager
+    async def late(shutdown: float, work: float) -> AsyncIterator[Any]:
+        async with inner(shutdown, work) as client:
+            yield client
+        raise QwenClientError("deadline_exceeded", "the cleanup ran past its reserve")
+
+    harness.enhancer._context = late
+
+
+def lease_pre_check(harness: GenHarness) -> None:
+    failing_context(harness, {}, QwenClientError("deadline_exceeded", "no time left for the lease"))
+
+
+def startup_overrun(outcome: str) -> Any:
+    def arrange(harness: GenHarness) -> None:
+        failing_context(
+            harness,
+            STARTUP_RECORD
+            | {"startup_outcome": outcome, "startup_bounded_by_work_deadline": False},
+            QwenServiceError("Qwen service did not become ready before its deadline"),
+        )
+
+    return arrange
+
+
+def child_exit(harness: GenHarness) -> None:
+    failing_context(
+        harness,
+        STARTUP_RECORD | {"startup_outcome": "child_exited_before_ready"},
+        QwenServiceError("Qwen service exited before readiness"),
+    )
+
+
+def lease_conflict(harness: GenHarness) -> None:
+    failing_context(harness, {}, QwenServiceError("gpu_lease_conflict"))
+
+
+def overloaded(harness: GenHarness) -> None:
+    failing_context(harness, {}, QwenClientError("overloaded", "backpressure"))
+
+
+def hanging_call(harness: GenHarness) -> None:
+    harness.script[REWRITE_STAGE] = [(30.0, rewrite(COLLAR_TEXT))]
+
+
+def call_deadline(harness: GenHarness) -> None:
+    harness.script[REWRITE_STAGE] = [QwenClientError("deadline_exceeded", "call bound")]
+
+
+OVERRUN_EXPECTED = {
+    "timeout",
+    "refused_deadline_exceeded",
+    ENHANCER_STARTUP_TIMEOUT,
+    ENHANCER_SHUTDOWN_TIMEOUT,
+}
+# (arrangement, reason, timer, counted as a local model failure): the sweep table of attempt 2.
+SWEEP = [
+    (startup_overrun("gpu_lease_timeout"), ENHANCER_STARTUP_TIMEOUT, "gpu_lease_timeout", False),
+    (
+        startup_overrun("readiness_deadline_exceeded"),
+        ENHANCER_STARTUP_TIMEOUT,
+        "readiness_deadline_exceeded",
+        False,
+    ),
+    (lease_pre_check, ENHANCER_STARTUP_TIMEOUT, "lease_deadline", False),
+    (hanging_startup, ENHANCER_STARTUP_TIMEOUT, "shutdown_deadline", False),
+    (hanging_teardown, ENHANCER_SHUTDOWN_TIMEOUT, "shutdown_deadline", False),
+    (cleanup_overrun, ENHANCER_SHUTDOWN_TIMEOUT, "cleanup_deadline", False),
+    (child_exit, "enhancer_failed", "none", False),
+    (lease_conflict, "enhancer_failed", "none", False),
+    (overloaded, "refused_overloaded", "none", False),
+    (hanging_call, "timeout", "work_deadline", True),
+    (call_deadline, "refused_deadline_exceeded", "call_deadline", True),
+]
+
+
+@pytest.mark.parametrize(("arrange", "reason", "timer", "counted"), SWEEP)
+@pytest.mark.asyncio
+async def test_only_a_model_failure_is_recorded_and_escalated(
+    arrange: Any, reason: str, timer: str, counted: bool
+) -> None:
+    harness = GenHarness(collar_script())
+    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.2, timeout_seconds=0.4)
+    harness.enhancer._cleanup_seconds = 0.05
+    spy = escalating(harness)
+    arrange(harness)
+    result = await harness.run()
+    assert result.enhanced_prompt is None and result.lineage["reason"] == reason
+    assert result.lineage["timing"]["timer_fired"] == timer
+    assert spy.recorded == ([True] if counted else [])
+    assert spy.paid_calls == (1 if counted else 0)
+    # The cap set (read by the runtime) holds exactly the overrun reasons, counted or not.
+    assert (reason in ENHANCEMENT_OVERRUN_REASONS) == (reason in OVERRUN_EXPECTED)
+
+
+def test_the_infrastructure_reasons_are_overruns_but_never_model_failures() -> None:
+    infrastructure = {ENHANCER_STARTUP_TIMEOUT, ENHANCER_SHUTDOWN_TIMEOUT}
+    assert infrastructure <= ENHANCEMENT_OVERRUN_REASONS
+    assert not infrastructure & _LOCAL_MODEL_FAILURE_REASONS
+    assert {"timeout", "refused_deadline_exceeded"} <= _LOCAL_MODEL_FAILURE_REASONS
+    assert ENHANCEMENT_OVERRUN_REASONS == OVERRUN_EXPECTED
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_attempt_is_never_recorded_as_a_model_failure() -> None:
+    harness = GenHarness(collar_script())
+    spy = escalating(harness)
+    hanging_startup(harness)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await harness.run()
+    assert spy.recorded == [] and spy.paid_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_a_successful_attempt_after_a_slow_start_is_recorded_as_a_success() -> None:
+    harness = cold_start_harness(0.1, 0.05, timeout_seconds=1.0)
+    spy = escalating(harness)
+    result = await harness.run()
+    assert result.enhanced_prompt == COLLAR_TEXT
+    assert spy.recorded == [False] and spy.paid_calls == 0
+
+
+# --- F2: the gate survives a waiter cancelled in the tick of a release ----------------------
+
+
+@pytest.mark.asyncio
+async def test_a_waiter_cancelled_in_the_tick_of_the_release_neither_leaks_nor_crashes() -> None:
+    gate = pipeline_module._PriorityGate(1)
+    granted: list[str] = []
+
+    async def stage(name: str, priority: int) -> None:
+        async with gate.slot(priority):
+            granted.append(name)
+
+    async with gate.slot(1):
+        first = asyncio.ensure_future(stage("first", 0))
+        second = asyncio.ensure_future(stage("second", 1))
+        await asyncio.sleep(0)
+        first.cancel()  # its future is cancelled now...
+    # ...and the holder left in the same tick: the release must skip the dead waiter.
+    await asyncio.wait_for(second, 1.0)
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert granted == ["second"]
+    assert gate._value == 1 and gate.waiting() == 0
+
+
+# --- F5: lease-level deadline errors are labelled as such ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_lease_pre_check_deadline_is_not_labelled_a_call_deadline() -> None:
+    harness = GenHarness(collar_script())
+    lease_pre_check(harness)
+    timing = (await harness.run()).lineage["timing"]
+    assert timing["timer_fired"] == "lease_deadline"
+    assert timing["lease_acquire_seconds"] is None  # the lease was never entered
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_past_its_reserve_is_labelled_a_cleanup_deadline() -> None:
+    harness = GenHarness(collar_script())
+    cleanup_overrun(harness)
+    result = await harness.run()
+    assert result.lineage["reason"] == ENHANCER_SHUTDOWN_TIMEOUT
+    timing = result.lineage["timing"]
+    assert timing["timer_fired"] == "cleanup_deadline"
+    assert timing["rewrite_call_seconds"] is not None  # the calls had finished
+
+
+# --- F6: the committed profiles still fit when the VLM enhancement is switched on -----------
+
+
+def profile_payload(name: str) -> dict[str, Any]:
+    raw: dict[str, Any] = yaml.load(
+        (ROOT / name).read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader
+    )
+    return raw
+
+
+@pytest.mark.parametrize("name", PROFILES)
+def test_every_committed_profile_fits_the_budget_with_the_vlm_enhancement_on(name: str) -> None:
+    raw = profile_payload(name)
+    assert raw["generation_pipeline"]["enhancement"]["mode"] == "off"
+    raw["generation_pipeline"]["enhancement"]["mode"] = "vlm"
+    resolved = RuntimeSettings.model_validate(raw)
+    assert resolved.generation_pipeline is not None
+    assert resolved.generation_pipeline.enhancement.mode == "vlm"
+
+
+@pytest.mark.parametrize("name", PROFILES)
+def test_a_committed_profile_with_the_vlm_enhancement_on_refuses_a_short_window(name: str) -> None:
+    raw = profile_payload(name)
+    raw["generation_pipeline"]["enhancement"]["mode"] = "vlm"
+    required = raw["vision"]["startup_timeout_seconds"] + 2 * 30.0 + 30.0
+    raw["vlm"]["enhancement"]["timeout_seconds"] = required - 1.0
+    with pytest.raises(ValueError, match="needs at least"):
+        RuntimeSettings.model_validate(raw)
+    raw = profile_payload(name)
+    raw["generation_pipeline"]["enhancement"]["mode"] = "vlm"
+    cleanup = raw["requirement_planner"]["cleanup_timeout_seconds"]
+    window = raw["vlm"]["enhancement"]["timeout_seconds"]
+    raw["generation_pipeline"]["deadlines"]["enhancement_seconds"] = int(window + cleanup - 1)
+    with pytest.raises(ValueError, match=r"must fit generation_pipeline\.deadlines"):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.asyncio
+async def test_a_work_deadline_timeout_keeps_its_reason_when_the_teardown_hangs_too() -> None:
+    # The model ran out of time first (a model failure); the later teardown overrun does not
+    # rewrite that into an infrastructure reason.
+    harness = GenHarness(collar_script())
+    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.2, timeout_seconds=0.4)
+    harness.enhancer._cleanup_seconds = 0.05
+    spy = escalating(harness)
+    hanging_call(harness)
+    hanging_teardown(harness)
+    result = await harness.run()
+    assert result.lineage["reason"] == "timeout"
+    assert result.lineage["timing"]["timer_fired"] == "work_deadline"
+    assert spy.recorded == [True] and spy.paid_calls == 1

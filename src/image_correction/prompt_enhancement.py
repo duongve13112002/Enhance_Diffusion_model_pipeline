@@ -50,7 +50,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, va
 
 from .audit_plan import RequirementKind
 from .prompts import PromptFormat, PromptRole, build_prompt_envelope
-from .qwen_service import STARTUP_TIMING
+from .qwen_service import SHARED_STARTUP_BUDGET, STARTUP_TIMING
 from .reference_prompt_compiler import prompt_image_indexes
 from .requirement_ledger import (
     QWEN_PLANNER_PROVIDER_ID,
@@ -251,10 +251,19 @@ _LOCAL_MODEL_FAILURE_REASONS = frozenset(
         "addition_bound_to_negated_entity",
     }
 )
+# Infrastructure deadlines of the local attempt: the managed server did not start, or the GPU
+# lease was not granted, in time, or the client teardown overran. The local model never
+# answered badly, so they are NOT in ``_LOCAL_MODEL_FAILURE_REASONS``: they neither enter the
+# failure-rate window nor trigger a paid Claude call (decision 236: backpressure and setup
+# record nothing). They still cap the job and take the original-prompt fallback.
+ENHANCER_STARTUP_TIMEOUT: Final = "enhancer_startup_timeout"
+ENHANCER_SHUTDOWN_TIMEOUT: Final = "enhancer_shutdown_timeout"
 # Reasons that mean the enhancement ran out of time (the stage timer, the enhancer's own
 # work deadline, a startup or GPU-lease deadline, or a call bound). The pipeline caps a job
 # whose enhancement overran; it never reports it as a plain completion.
-ENHANCEMENT_OVERRUN_REASONS: Final = frozenset({"timeout", "refused_deadline_exceeded"})
+ENHANCEMENT_OVERRUN_REASONS: Final = frozenset(
+    {"timeout", "refused_deadline_exceeded", ENHANCER_STARTUP_TIMEOUT, ENHANCER_SHUTDOWN_TIMEOUT}
+)
 # Startup outcomes of the managed server that are deadline overruns, not server defects.
 _STARTUP_DEADLINE_OUTCOMES: Final = frozenset({"gpu_lease_timeout", "readiness_deadline_exceeded"})
 # A caller that must keep the local attempt's timing even when it cancels this call (the
@@ -1040,8 +1049,10 @@ class PromptEnhancer:
         startup: dict[str, Any] = {}
         timing: dict[str, Any] = {}
         token = STARTUP_TIMING.set(startup)
+        shared_token = SHARED_STARTUP_BUDGET.set(True)
         timer = "none"
         entered: float | None = None
+        calls_done = False
         try:
             async with asyncio.timeout_at(shutdown_deadline):
                 async with self._context(shutdown_deadline, work_deadline) as client:
@@ -1055,21 +1066,27 @@ class PromptEnhancer:
                                 lineage=lineage,
                                 timing=timing,
                             )
+                            calls_done = True
                     except TimeoutError:
                         outcome = (None, "timeout")
                         timer = "work_deadline"
         except TimeoutError:
-            outcome, timer = (None, "timeout"), "shutdown_deadline"
+            # A work-deadline timeout already decided the outcome (the model ran out of
+            # time); only an otherwise unexplained overrun is the infrastructure's.
+            if timer != "work_deadline":
+                reason = ENHANCER_STARTUP_TIMEOUT if entered is None else ENHANCER_SHUTDOWN_TIMEOUT
+                outcome, timer = (None, reason), "shutdown_deadline"
         except asyncio.CancelledError:
             # The pipeline's stage timer (or a job cancel) ended the attempt from outside.
-            outcome, timer = (None, "timeout"), "cancelled"
+            outcome, timer = (None, "cancelled"), "cancelled"
             raise
         except ValidationError:
             outcome = (None, "invalid_output")
         except Exception as error:
             if startup.get("startup_outcome") in _STARTUP_DEADLINE_OUTCOMES:
-                # A startup or GPU-lease deadline is an overrun, not a server defect.
-                outcome = (None, "timeout")
+                # A startup or GPU-lease deadline is an overrun, not a server defect and not
+                # a local model failure.
+                outcome = (None, ENHANCER_STARTUP_TIMEOUT)
                 timer = (
                     "work_deadline"
                     if startup.get("startup_bounded_by_work_deadline")
@@ -1077,10 +1094,17 @@ class PromptEnhancer:
                 )
             else:
                 outcome = (None, self._failure_reason(error))
-                if outcome[1] in ENHANCEMENT_OVERRUN_REASONS:
+                if outcome[1] == "refused_deadline_exceeded" and entered is None:
+                    # The lease pre-check found no time left: no call ran.
+                    outcome, timer = (None, ENHANCER_STARTUP_TIMEOUT), "lease_deadline"
+                elif outcome[1] == "refused_deadline_exceeded" and calls_done:
+                    # The calls returned; the client teardown overran its reserve.
+                    outcome, timer = (None, ENHANCER_SHUTDOWN_TIMEOUT), "cleanup_deadline"
+                elif outcome[1] in ENHANCEMENT_OVERRUN_REASONS:
                     timer = "call_deadline"
         finally:
             STARTUP_TIMING.reset(token)
+            SHARED_STARTUP_BUDGET.reset(shared_token)
             record = {
                 "reason": outcome[1],
                 "timer_fired": timer,

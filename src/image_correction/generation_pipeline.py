@@ -1645,7 +1645,9 @@ class GenerationPipelineService:
                 # enhancement-off path (code-owned roster, the same prompt-budget check, the
                 # same reference sending): the retrieved references are kept, and the job is
                 # capped, never plain ``completed`` (PM decision Q1, Q4). If that path refuses,
-                # its own refusal stands; the fallback is bounded by the job deadline only.
+                # its own refusal stands. The fallback runs under its own stage timer (the same
+                # ``enhancement_seconds``) inside the job deadline; an overrun there fails the
+                # job as ``enhancement_fallback_timeout``.
                 prompt = await self._stage(
                     run,
                     "enhancement_fallback",

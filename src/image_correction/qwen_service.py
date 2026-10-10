@@ -37,6 +37,11 @@ from .owned_service_events import StartupReason, emit_failure
 # mapping here; ``to_thread`` copies the context, so the supervisor thread fills the same
 # object. Nothing is recorded when no sink is set, so no signature or test double changes.
 STARTUP_TIMING: ContextVar[dict[str, Any] | None] = ContextVar("qwen_startup_timing", default=None)
+# Only the prompt-enhancement attempt sets this: its GPU-lease wait and model load then share
+# one ``startup_timeout_seconds`` budget, which is what its static deadline is validated
+# against. Every other caller (correction planner and verifier) keeps the original semantics:
+# the lease wait and a fresh model-load window.
+SHARED_STARTUP_BUDGET: ContextVar[bool] = ContextVar("qwen_shared_startup_budget", default=False)
 
 
 class QwenServiceError(RuntimeError):
@@ -398,18 +403,27 @@ class QwenServerSupervisor:
                 emit_failure("configuration", descendant=True)
                 raise
             startup_reason: StartupReason = "gpu_lease_failed"
-            # The GPU lease wait and the model load share one startup budget.
-            startup_began = self._clock()
-            startup_limit = startup_began + self._config.startup_timeout_seconds
-            # Extra clock reads only feed the telemetry sink; without one the clock sequence
-            # is exactly the readiness loop's.
+            # Extra clock reads only feed the telemetry sink or the shared enhancement budget;
+            # otherwise the clock sequence is exactly the original lease and readiness loop's.
+            shared = SHARED_STARTUP_BUDGET.get()
             timed = STARTUP_TIMING.get() is not None
+            startup_began = self._clock() if shared or timed else None
+            startup_limit = (
+                None
+                if startup_began is None
+                else startup_began + self._config.startup_timeout_seconds
+            )
+            lease_limit = startup_limit if shared else None
             lease_done: float | None = None
             spawned: float | None = None
             outcome = "ready"
             try:
                 self._acquire_gpu_lease(
-                    startup_limit if deadline is None else min(startup_limit, deadline)
+                    deadline
+                    if lease_limit is None
+                    else lease_limit
+                    if deadline is None
+                    else min(lease_limit, deadline)
                 )
                 lease_done = self._clock() if timed else None
                 startup_reason = "child_spawn_failed"
@@ -421,8 +435,13 @@ class QwenServerSupervisor:
                 )
                 spawned = self._clock() if timed else None
                 startup_reason = "model_load_failed"
+                configured_deadline = (
+                    startup_limit
+                    if startup_limit is not None and shared
+                    else self._clock() + self._config.startup_timeout_seconds
+                )
                 effective_deadline = (
-                    startup_limit if deadline is None else min(startup_limit, deadline)
+                    configured_deadline if deadline is None else min(configured_deadline, deadline)
                 )
                 while self._clock() < effective_deadline:
                     if cancel_event is not None and cancel_event.is_set():
@@ -460,12 +479,16 @@ class QwenServerSupervisor:
                     lease_done,
                     spawned,
                     outcome,
-                    bounded_by_work_deadline=deadline is not None and deadline < startup_limit,
+                    bounded_by_work_deadline=(
+                        deadline is not None
+                        and startup_limit is not None
+                        and deadline < startup_limit
+                    ),
                 )
 
     def _record_startup_timing(
         self,
-        began: float,
+        began: float | None,
         lease_done: float | None,
         spawned: float | None,
         outcome: str,
@@ -473,7 +496,7 @@ class QwenServerSupervisor:
         bounded_by_work_deadline: bool,
     ) -> None:
         sink = STARTUP_TIMING.get()
-        if sink is None:
+        if sink is None or began is None:
             return
         ended = self._clock()
         sink.update(
