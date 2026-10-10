@@ -1,4 +1,4 @@
-﻿# PM Dispatch Policy (models, ladder, review routing, Gemini, Claude-light and Claude-scarce modes)
+# PM Dispatch Policy (models, ladder, review routing, Gemini, Claude-light and Claude-scarce modes)
 
 Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section 13; both files point here. These rules were section 13 subsections in release 0.21 and moved here unchanged in substance so that implementers and reviewers do not load PM-only dispatch rules every turn. The PM reads this file at session start and before every assignment. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md).
 
@@ -41,9 +41,9 @@ The user's words: "giờ dùng hoàn toàn claude code CIL nha"; "bạn sẽ tư
 - **Cache reuse (measured 2026-10-10, CLI 2.1.296):** the CLI writes a 1-hour prompt cache. A resumed turn read 16.9K cached tokens and wrote 0.6K; a new session rewrote about 13.6K. So:
   - The PM sends an idle worker its next message within the hour: fix rounds, delta re-reviews, follow-up questions and the next task in the same area go to the same session before a new session starts.
   - An implementer session never reviews its own change; reviewer sessions stay separate from implementer sessions, so review independence holds.
-  - Retire a session when its context passes about 150K tokens, when the next task is unrelated, or after 60 idle minutes (the cache is gone).
+  - Retire a session when the next task is unrelated or after 60 idle minutes (the cache is gone); never mid-task to save context. Workers auto-compact near 200K after a checkpoint nudge at about 170K (decision 251; a 150K trial runs per decision 252).
   - No keep-alive pings unless a known task follows within the hour.
-- **Slots:** at most 4 busy CLI workers plus 1 Gemini job (decision 233); test slots are unchanged.
+- **Slots:** at most 4 busy CLI workers plus 1 Gemini job (decision 233); test slots are unchanged. A limit, not a target (user rule, 2026-10-10, said twice): start a parallel task only when it is in the plan, its brief is ready and it shares no hotspot file or `config.py` block with running work; never spawn agents to fill slots. Usage economy and production quality outrank throughput.
 - **Tiers by difficulty (decision 233, supersedes the Sonnet-first rule of decision 213 for new tasks):**
 
 | Task | Implementer |
