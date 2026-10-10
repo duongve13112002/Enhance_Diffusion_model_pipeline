@@ -142,6 +142,8 @@ class GenerationKeyword:
     subject: str | None
     stated_attributes: tuple[str, ...] = ()
     facets: tuple[tuple[str, str], ...] = ()
+    # R-239: number-word skeletons the trusted ledger sense waived inside ``subject``.
+    waived_numbers: frozenset[str] = frozenset()
 
     @property
     def mandatory(self) -> bool:
@@ -502,8 +504,11 @@ def allocate_generation_references(
         if not all(transfer_text_is_safe(text) for text in binding.allowed_transfers):
             return "dropped_unsafe_transfer_text"
         # The open-vocabulary subject gate (R3-VOCAB-WIDEN): no denial cue, image noun,
-        # deixis, numeral or control character, one script, the editor subject bound.
-        if keyword.subject is None or not generation_subject_is_safe(keyword.subject):
+        # deixis, numeral or control character, one script, the editor subject bound; a
+        # number word lifts only where the keyword's ledger sense waived it (R-239).
+        if keyword.subject is None or not generation_subject_is_safe(
+            keyword.subject, waived_numbers=keyword.waived_numbers
+        ):
             return "dropped_subject_unresolved"
         display = " ".join(keyword.subject.split())
         subject = display.casefold()

@@ -36,11 +36,12 @@ from image_correction.auto_reference_client import (
     AutoReferenceKnowledgeClient,
     RetrievedBundle,
 )
-from image_correction.auto_reference_keywords import KeywordCandidate, KeywordExtraction
+from image_correction.auto_reference_keywords import KeywordCandidate
 from image_correction.auto_reference_negation import ENGLISH_FUNCTION_WORDS
 from image_correction.config import GenerationRetrievalSettings, RequirementPlannerSettings
 from image_correction.generation_keyword_gate import KeywordGate, skeleton_text
 from image_correction.generation_keywords import (
+    GenerationKeywordExtraction,
     extract_generation_keywords,
     original_denied_texts,
 )
@@ -226,6 +227,7 @@ def _candidate_keyword(
     *,
     keyword_id: str,
     source: GenerationKeywordSource,
+    waived_numbers: frozenset[str] = frozenset(),
 ) -> GenerationKeyword:
     if source == "original":
         requirement_id = candidate.requirement_id
@@ -246,6 +248,7 @@ def _candidate_keyword(
         subject=_subject(ledger, candidate.requirement_id),
         stated_attributes=candidate.stated_attributes,
         facets=candidate.facets,
+        waived_numbers=waived_numbers,
     )
 
 
@@ -307,7 +310,11 @@ def build_generation_keyword_set(
     for candidate in base.candidates:
         keywords.append(
             _candidate_keyword(
-                candidate, ledger, keyword_id=f"G{len(keywords) + 1}", source="original"
+                candidate,
+                ledger,
+                keyword_id=f"G{len(keywords) + 1}",
+                source="original",
+                waived_numbers=base.waived_numbers.get(candidate.requirement_id, frozenset()),
             )
         )
     used_source: EnhancedKeywordsSource = "none"
@@ -362,7 +369,7 @@ def build_generation_keyword_set(
 
 def _admit_caller_keywords(
     plan_ledger: RequirementLedger,
-    extra: KeywordExtraction,
+    extra: GenerationKeywordExtraction,
     negated: tuple[frozenset[str], tuple[str, ...]],
     keywords: list[GenerationKeyword],
     excluded: list[GenerationExcludedRecord],
@@ -407,6 +414,7 @@ def _admit_caller_keywords(
             plan_ledger,
             keyword_id=f"G{len(keywords) + 1}",
             source="caller_enhanced",
+            waived_numbers=extra.waived_numbers.get(candidate.requirement_id, frozenset()),
         )
         if keyword.status == "request":
             if used >= k:
