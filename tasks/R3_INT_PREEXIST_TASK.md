@@ -62,6 +62,7 @@ Developer and QA `sonnet-preexist3` (Claude Sonnet 5.5, medium). Branch `r3-int-
 | Value | Configuration path | Validation | Example/profile | Override or failure test | Literal class |
 |---|---|---|---|---|---|
 | `EDIT_EVIDENCE_PROJECTION_CONTEXT = "edit_evidence_projection"` | none (Pydantic context key, not a setting) | exact equality in two validators | n/a | the two new `test_config.py` tests, `enforces_b3_report` | protocol-bound |
+| `_RECEIPT_OPTIONAL_VALUES` (`wp8_live_io.py`: `effective_preservation_mode` {semantic, pixel_exact}, `preservation_mode_source` {request, deployment_default}, `candidate_review_mode` {automatic, always_review, policy_selectable}) | none (server wire schema, not a setting) | membership and `isinstance(str)` check in `parse_job_receipt` | n/a | `test_parity_constants_equal_the_server_code` (names and values vs server `Literal`s), `test_job_receipt_parser_accepts_the_optional_mode_fields`, non-string refusal tests | protocol-bound (PM row at integration, Gemini F1) |
 
 No deployment setting, profile or example changed.
 
@@ -86,7 +87,7 @@ Run on a copied tree (allowlist `src tests prompts configs contracts scripts tas
 | M5 | config: projection still requires the excluded policies | `test_config.py` | killed |
 | M6 | config: projection skips the missing-setting refusal | `test_config.py` | killed |
 | M7 | config: projection branch always on | `test_config.py` | killed |
-| M8 | config: after-validator skips whenever the context is set | `test_config.py` | killed |
+| M8 | config: after-validator skips whenever the context is set | `test_config.py` | ~~killed~~ survived (corrected in attempt 2) |
 | M9 | served evidence: drop `context=` | `test_b3_tls_qualifier.py -k enforces_b3_report` | killed (first attempt errored on a requirements file missing from the copy, a harness gap; rerun after copying it) |
 | M10 | config: after-validator never skips | `test_config.py` | killed |
 
@@ -104,3 +105,49 @@ GPU, live and full-suite runs; mutants beyond the ten; requalification itself (P
 - **What was already done:** the fix, the tests, the ten mutants, the flake check.
 - **What the next agent must do:** requalify the touched scopes once after code freeze.
 - **What must not be repeated:** the three B3 runs and the mutants; do not reintroduce xfails or defaults for the excluded policies.
+
+## Attempt 2 (test gaps from both reviews; tests only, no production change)
+
+### Changes
+
+| Item | Tests added | Where |
+|---|---|---|
+| A. A present policy under `EDIT_EVIDENCE_PROJECTION_CONTEXT` | `test_projection_context_refuses_one_present_flux_policy[images_generations]` and `[flux_global_edit]` assert "managed FLUX requires explicit FLUX generation and global edit objects"; `test_projection_context_refuses_an_enabled_reference_generation_alone` asserts "reference generation requires an enabled generation" (a disabled `reference_generation` is not coupled to the other two, so it is not refused); `test_projection_context_outcome_follows_the_policy_coupling` (Hypothesis, derandomized, all 8 present/absent combinations): accepted exactly when generation and global edit are both present or both absent, the parsed policies are present exactly as given, and with all three present the result equals full validation without the context | `tests/unit/test_config.py` |
+| B. wp8 `isinstance` guard | `test_job_receipt_parser_refuses_a_non_string_optional_mode`: for each of the 3 optional fields, list, dict, int, `None`, bool and empty string are refused with `WP8LiveError` naming the field | `tests/unit/test_wp8_live_io.py` |
+| C. Parity of values | `test_parity_constants_equal_the_server_code` now also compares each `_RECEIPT_OPTIONAL_VALUES` set with the `Literal` values of the matching `CorrectionJobReceipt` field | `tests/unit/test_wp8_live_io.py` |
+
+### Commands
+
+Through `test_slot.py`, `PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH` and `-o pythonpath` = worktree `src`, basetemp/TEMP/TMP under `.tmp/pre2`.
+
+- `pytest -q tests/unit/test_config.py tests/unit/test_wp8_live_io.py -k "projection or receipt or parity"`: 46 passed.
+- `ruff format` / `ruff check` on both test files: unchanged / All checks passed.
+
+### Mutant ledger (corrected)
+
+Copied tree (allowlist plus pyproject and requirements), focused tests, `-x`.
+
+| # | Mutant | Focused tests | Result |
+|---|---|---|---|
+| M8 (survived the attempt-1 tests) | after-validator skips whenever the context is set | `test_config.py -k projection` | killed now |
+| R1 (Opus) | `gen is None and global_edit is None` -> `or` | `test_config.py -k projection` | killed now |
+| R2 (Opus) | drop the `isinstance(..., str)` guard | `test_wp8_live_io.py` | killed now |
+| N1 | skip the coupling when only generation is absent | `test_config.py -k projection` | killed |
+| N2 | skip the coupling when only global edit is absent | `test_config.py -k projection` | killed |
+| N3 | `isinstance` guard also accepts `list` | `test_wp8_live_io.py` | killed |
+| N4 | drop `semantic` from the allowed effective modes | `test_wp8_live_io.py` | killed |
+| N5 | add `env` to the allowed preservation sources | `test_wp8_live_io.py` | killed |
+
+Correction to the turn-2 ledger: M8 was recorded as killed, but the turn-2 tests contained no case with a present policy under the context, so M8 survived them. The other turn-2 entries stand.
+
+### Handoff
+
+- **Current status:** items A, B, C done; changes unstaged.
+- **What was already done:** the tests above, the mutant re-runs.
+- **What the next agent must do:** the PM adds the `_RECEIPT_OPTIONAL_VALUES` audit row and the requalification note wording at integration, then requalifies once after code freeze.
+- **What must not be repeated:** the eight mutants; the flake stays `not reproduced (3 runs)`.
+- **not_run:** full suite, B3 file (no production or B3 test change in this attempt), GPU and live runs.
+
+## PM integration note
+
+- The B3 fix changes `config.py` and `images_edit_served_evidence.py` content, so every evidence scope that hashes them (the five qualified top scopes plus the `config.py`-hashing embedding and Gemini smoke scopes) is requalified in the final GPU batch (decision 252). Scope membership is unchanged.
