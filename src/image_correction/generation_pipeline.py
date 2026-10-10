@@ -50,8 +50,10 @@ them. The stage is durable in the job row (``correcting``); an interrupted one e
 (``correction_interrupted``, the interrupt policy) on every path: a crash (recovery), a graceful
 ``aclose`` and a restart alike, and never in the generation verdict's own terminal state. Every
 path that concludes a job (automatic selection, a manual ``select``, the selection timer) is
-registered in ``_concluding``, so ``cancel`` and ``aclose`` own the correction task whichever
-path started it. Resume is GEN-RESUME.
+registered in ``_concluding``: ``cancel`` and ``aclose`` then only set a flag, cancel the
+correction task if it exists and wait for the conclusion's single terminal write, so a stop or
+cancel landing before the correction task exists (while ``correcting`` is written) takes effect
+when the stage registers its task. Resume is GEN-RESUME.
 """
 
 from __future__ import annotations
@@ -1013,14 +1015,19 @@ class GenerationPipelineService:
         ``correction_interrupted`` and keeps the generation result in its record; the
         corrector is then drained so no correction keeps running after this returns. A
         manual-selection wait is left open exactly as a crash would leave it: no work runs
-        for it, so the next start restores it (decision 245).
+        for it, so the next start restores it (decision 245). The owner task of a concluding
+        job is not cancelled: it unwinds through the flag and writes its own terminal.
         """
 
         self._closing = True
         for run in self._runs.values():
             run.shutdown = True
-        for task in list(self._tasks.values()):
-            task.cancel()
+        for job_id, task in list(self._tasks.items()):
+            # A concluding job owns its terminal write: its owner task is never cancelled
+            # mid-conclusion (that would lose the correction record or the reason code); the
+            # flag above and the correction task cancelled below are enough.
+            if job_id not in self._concluding:
+                task.cancel()
         for run in list(self._runs.values()):
             if run.correction_task is not None:
                 run.correction_task.cancel()
@@ -1183,16 +1190,15 @@ class GenerationPipelineService:
             if pending.timer is not None:
                 pending.timer.cancel()
             await self._finalize_incident(pending.run, failure=None, cancelled=True)
-        elif run is not None and run.correction_task is not None:
-            # During the correction stage a cancel stops the correction only: the generation
-            # result is already decided and is delivered beside the cancelled correction.
+        elif run is not None and job_id in self._concluding:
+            # A concluding job (its correction stage included, also the window before the
+            # correction task exists) owns its terminal write: the cancel sets the flag the
+            # stage checks, stops the correction task if there is one and waits below. The
+            # generation result is already decided and is delivered beside the cancelled
+            # correction; the owner task is never cancelled mid-conclusion.
             run.cancel.set()
-            correction_task = run.correction_task
-            correction_task.cancel()
-            await asyncio.wait({correction_task})
-            owner = self._tasks.get(job_id)
-            if owner is not None:
-                await asyncio.wait({owner})
+            if run.correction_task is not None:
+                run.correction_task.cancel()
         elif run is not None:
             run.cancel.set()
             task = self._tasks.get(job_id)
@@ -1204,6 +1210,9 @@ class GenerationPipelineService:
         concluding = self._concluding.get(job_id)
         if concluding is not None:
             await concluding.wait()
+        owner = self._tasks.get(job_id)
+        if owner is not None:
+            await asyncio.wait({owner})
         return await self.get(actor_id, job_id)
 
     async def select(self, actor_id: str, job_id: str, choice: object) -> GenerationJob:
@@ -2140,7 +2149,8 @@ class GenerationPipelineService:
         run.correction_task = task
         try:
             try:
-                if run.shutdown:
+                # A stop or cancel that landed while the ``correcting`` row was written.
+                if run.shutdown or run.cancel.is_set():
                     task.cancel()
                 await asyncio.wait({task})
             except asyncio.CancelledError:

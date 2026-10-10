@@ -203,3 +203,35 @@ Live generate-then-correct (real services, GPU); Windows+Ubuntu CI; the full sui
 - **What was already done:** all F1-F8 fixes with tests, 14/14 mutants killed, affected regression green, ruff and mypy clean, docs and this section updated, `.tmp/gc` cleaned.
 - **What the next agent must do:** re-review only the delta (lifecycle registry, `aclose` order, shutdown mapping, adapter `abandon`/`aclose`, dispatcher `wait_job_idle`); the PM integrates and reads CI once; GEN-RESUME must keep the `correction_interrupted` mapping and the `correction_job_id` link.
 - **What must not be repeated:** do not re-add a report-digest fallback; do not let any path write a terminal other than through `_terminal_for_verdict` / the shutdown override in the one conclusion; do not start a correction outside `_conclude` (it must stay registered); do not rerun the full suite in the worktree.
+
+## Attempt 3 (delta re-review: D1)
+
+### Ruling fixed, as a bug class
+
+| Finding | Bug class and root cause | Fix | Sibling sweep |
+|---|---|---|---|
+| D1 (P2, reproduced): cancel or graceful stop landing while the `correcting` row is written, before `run.correction_task` exists | Lifecycle ownership: a flag checked before an await was not re-checked after it, and `cancel()`/`aclose()` cancelled the owner task at an arbitrary await inside the single-writer conclusion (manual+cancel: correction still ran and the job `completed`; auto+cancel: terminal record left correction `running`; auto+stop: `failed`/`interrupted` instead of `correction_interrupted`) | A job registered in `_concluding` never has its owner task cancelled: `cancel()` sets `run.cancel`, cancels the correction task if it exists, and waits for the conclusion (then for the owner task to unwind); `aclose()` skips owner tasks of concluding jobs (flag, correction task, wait for conclusions). `_run_correction` checks `run.shutdown or run.cancel.is_set()` right after registering the task, so a flag set in the window cancels the task before the corrector is ever called | Await points between the pre-stage checks (`run.shutdown`, `run.cancel`) and the task registration: only the `_advance(CORRECTING)` write (the build of the handoff and the reads precede the checks; `ensure_future` and the registration are synchronous). Start paths: automatic, manual `select()`, selection timer (no owner task, never cancelled by either call). Other owner-cancel sources: the job deadline wraps stage calls and never reaches `_conclude`; restored waits skip correction. A flag set before the stage (reads, early returns such as `skipped`/`refused`) now lets the conclusion write the generation verdict's terminal instead of an owner-cancel mapping (the verdict is already decided; the cancel is recorded in `cancel_requested`) |
+
+Configuration audit: no setting added or changed; no new literal.
+Pre-mortem rows touched: LIFE-01 (cancel in the window), LIFE-02 (stop in the window: no corrector call, release runs, corrector closed).
+
+### Tests
+
+- `test_generation_correction_lifecycle.py` (51 cases): new `test_a_cancel_or_stop_in_the_window_before_the_correction_task_exists_takes_effect` over {auto, manual, timer} x {cancel, shutdown} x three `correct_when` modes (18). It parks the `correcting` write (deterministic window), asserts the request waits for the conclusion and never cancels the owner, the corrector is never called, the correction record is never `running` (cancel: `cancelled`, generation terminal, `cancel_requested`, runner task gone at the reply; stop: `failed`/`correction_interrupted`, no `pass_proof`/`deliverable`), and the registries are empty. Opus's four probes (manual and automatic x cancel and stop) are the (`always`, pass) and (`always`, fail) cells of this test; `.tmp/rv-claude-report/test_probe_review_claude_a2.py` is deleted.
+- Regression (`-n 2`): all `test_generation*.py` plus `test_evidence_hash_scopes.py` (unchanged) 2527 passed; after the last test edit lifecycle, stage, hash-scopes and attempt3 files 214 passed.
+- `ruff format --check` ("2 files already formatted"), `ruff check` ("All checks passed!"), `mypy` ("Success: no issues found in 250 source files").
+
+### Mutants (6, copied allowlist tree, focused tests)
+
+B1 aclose cancels a concluding owner task, B2 cancel takes the old owner-cancel branch, B3 stage re-checks shutdown only, B4 stage re-checks cancel only, B5 concluding cancel leaves the correction task: all KILLED. B6 cancel does not wait for the owner task: SURVIVED the first run; the added "runner task gone at the reply" assertion still does not kill it because the stage doubles' `release` returns instantly, so the owner has unwound by the time the waiter resumes (equivalent under the doubles; kept because a real stage release takes time and the old code also waited). 5 of 6 killed, 1 equivalent.
+
+### not_run
+
+Live generate-then-correct (services, GPU); Windows+Ubuntu CI; the full suite (CI is canonical); a real database write timing for the window (the window is widened by a parked double); the Hypothesis `explore` profile.
+
+### Handoff labels
+
+- **Current status:** attempt 3 done, unstaged in `r3-gen-correct2`; last review round of the chain.
+- **What was already done:** D1 class fix (owner task never cancelled mid-conclusion; flags re-checked after the `correcting` write), window tests on all paths, 5/6 mutants killed (B6 equivalent), regression, ruff and mypy clean, probe file deleted.
+- **What the next agent must do:** the PM stages and commits; integrate and read CI once; GEN-RESUME keeps the `correction_interrupted` mapping and the link.
+- **What must not be repeated:** do not cancel the owner task of a concluding job; do not check a stop or cancel flag only before an await; do not rerun the full suite in the worktree.
