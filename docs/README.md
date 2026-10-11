@@ -31,6 +31,7 @@ Release 0.14 specifies the image-correction system and includes the delivered Sp
 | [deployment-containers.md](deployment-containers.md) | R2 WP12-C per-service Dockerfiles, example compose file, base-image pins and known capability limits. Build/run itself stays `not_run`. |
 | [generation-pipeline.md](generation-pipeline.md) | Generation job stage machine, terminals, resume, enhancement deadline, Gemini route, Claude verification escalation. |
 | [migration-and-open-decisions.md](migration-and-open-decisions.md) | Changes from earlier handoffs and unresolved choices. |
+| [agent-workflow.md](agent-workflow.md) | Agent team overview: roles, lifecycle, tool map, guard hooks, hard rules. |
 | [sources.md](sources.md) | Inherited primary-source register; not a new API certification. |
 | [note/README.md](note/README.md) | Research-note manager: purpose, usage, evidence and status. |
 
