@@ -3,7 +3,7 @@
 Built 2026-10-09 by an independent requirements audit; decisions through 202. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md) (row = decision number). Gaps and user questions: [REQUIREMENTS_GAP_AUDIT_2026-10-09.md](REQUIREMENTS_GAP_AUDIT_2026-10-09.md). The PM checks this register before every brief and updates a row when its status changes.
 
 - Status values: `met` (evidence path), `in-progress` (task), `planned` (task), `missing` (no task), `superseded (N)`.
-- `INT` = `.tmp/worktrees/r3-integration` at `1173d30` (R3 integration line, not pushed). `main` = `0858dae`. "s10" = CLAUDE.md section 10. Rxx = invariant in [docs/architecture.md](../docs/architecture.md#invariants).
+- `INT` = the R3 integration line (batch branch `r3-batch-20261011`; originally `.tmp/worktrees/r3-integration`). Status cells that cite `INT` file:line were recorded at `1173d30` and may have moved; `main` carries no R3 code. "s10" = CLAUDE.md section 10. Rxx = invariant in [docs/architecture.md](../docs/architecture.md#invariants).
 - `met` means implemented and accepted in its stated scope (CPU/contract unless the evidence says live). It never means quality-qualified.
 
 ## Capability parity matrix (decisions 185, 188a, 200b)
@@ -87,8 +87,8 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-075 | False-pass rate at most 5% on R3-E2E (auto-passed results the user labels not usable). | 192, 195 | planned | R3-AUTO-MODE / R3-E2E |
 | R-076 | Keep the Qwen self-check verifier only if the one-sided 95% Clopper-Pearson upper bound of the false-pass rate is at most 5% (k=0 needs N >= 59); else switch to Haiku by committed configuration (not a per-job cascade). | 191a, 198a | planned | R3-VERIFIER-SELECT |
 | R-077 | Verifier independence setting `trust_all` / `model` / `provider`, `trust_all` default; evidence records the planner-verifier relation. | 196 | met (INT `src/image_correction/config.py:5514`) | - |
-| R-078 | DINO is a production service; family and variant selectable; DINOv3 compared with DINOv2. | 190d, 191d | met on branch `r3-dino-service`; INT merge pending | R3 batch merge |
-| R-079 | DINO standalone service profiles; `max_batch_size: 1` only with 2 or more effective workers. | 198c | met on branch; INT merge pending | R3 batch merge |
+| R-078 | DINO is a production service; family and variant selectable; DINOv3 compared with DINOv2. | 190d, 191d | met; merged into the R3 integration line (`6a246acc`) | R3 batch merge |
+| R-079 | DINO standalone service profiles; `max_batch_size: 1` only with 2 or more effective workers. | 198c | met; merged into the R3 integration line (`6a246acc`) | R3 batch merge |
 
 ## VLM and cloud providers
 

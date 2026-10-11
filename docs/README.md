@@ -1,6 +1,6 @@
 # System Design Index
 
-[DINO service](note/N065-dino-service.md): standalone image embeddings, deployment/API, local artifact trust and queue-drain lifecycle. Attempt 1 CPU/source scope; independent review and GPU/evaluation pending.
+[DINO service](note/N065-dino-service.md): standalone image embeddings, deployment/API, local artifact trust and queue-drain lifecycle. Attempt 1 CPU/source scope, merged into the R3 batch branch; GPU/evaluation `not_run`.
 
 Planner decision 106.3 adds the [payload v3 / wire v4 binding contract](../contracts/REQUIREMENT_PLANNER.md) and [prompt V11 guidance](../prompts/vlm/requirement-planner.md). [N044](note/N044-wp13-phase-c-atomic-decomposition.md) distinguishes this CPU/source extension from historical live prompt evaluations. See the [task report](../tasks/R2_PLANNER_BINDING_TASK.md) for validation and affected stale hash scopes.
 

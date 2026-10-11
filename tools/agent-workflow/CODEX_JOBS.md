@@ -14,7 +14,7 @@ Policy limits come from [PM_POLICY](../../tasks/PM_POLICY.md); this page adds no
 
 - `pm-supervisor.ps1` reads the registry and reports events. It finds the plugin's `codex-companion.mjs` via `-Companion`, `$env:CODEX_COMPANION`, or the newest version in the user's Claude plugin cache (read-only lookup); without it Codex jobs report `status_unavailable`.
 - Quota: check `rate_limits` in the newest rollout before large batches; on a limit substitute per decision 136; when a reviewer is out of quota, decision 243 applies (PM_POLICY "Quota").
-- Concurrency: at most 4 agents plus one Gemini job (PM_POLICY).
+- Concurrency: see PM_POLICY (Concurrency).
 
 ## Cancel
 
