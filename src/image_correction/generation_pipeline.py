@@ -536,6 +536,11 @@ class GenerationCorrector(Protocol):
         still exists and runs (idempotent; never raises for a missing or finished job)."""
         ...
 
+    async def result_bytes(self, correction_job: str, sha256: str) -> tuple[bytes, str]:
+        """Bytes (re-hashed by the store) and media type of the corrected image that
+        ``correction_job`` stored under ``sha256``; raises when no such artifact exists."""
+        ...
+
     async def aclose(self) -> None:
         """Cancel every correction job this corrector started and wait until none runs."""
         ...
@@ -1542,6 +1547,41 @@ class GenerationPipelineService:
                 error.code, 410 if "purged" in error.code else 404
             ) from None
         return data, artifact.media_type
+
+    async def deliverable_bytes(self, actor_id: str, job_id: str) -> tuple[bytes, str]:
+        """Bytes and media type of the image the job delivers: the corrected image when the
+        record names a correction as the deliverable, otherwise the selected candidate.
+
+        The record's digest is the only authority: bytes whose digest differs are refused,
+        so a client never receives an image the job did not declare."""
+
+        job = await self.get(actor_id, job_id)
+        if job.state not in _RESULT_STATES:
+            raise GenerationPipelineError("job_has_no_result", 409)
+        deliverable = job.record.get("deliverable")
+        if not isinstance(deliverable, Mapping):
+            raise GenerationPipelineError("job_has_no_deliverable", 409)
+        digest = deliverable.get("sha256")
+        index = deliverable.get("candidate_index")
+        if not isinstance(digest, str) or type(index) is not int:
+            raise GenerationPipelineError("job_has_no_deliverable", 409)
+        if deliverable.get("kind") == "generation":
+            return await self.candidate_bytes(actor_id, job_id, index)
+        correction_job_id = deliverable.get("correction_job_id")
+        if (
+            deliverable.get("kind") != "correction"
+            or self._corrector is None
+            or not isinstance(correction_job_id, str)
+        ):
+            raise GenerationPipelineError("job_has_no_deliverable", 409)
+        try:
+            data, media_type = await self._corrector.result_bytes(correction_job_id, digest)
+        except Exception as error:
+            logger.error("generation job %s deliverable failed: %s", job_id, type(error).__name__)
+            raise GenerationPipelineError("deliverable_unavailable", 410) from None
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise GenerationPipelineError("deliverable_digest_mismatch", 500)
+        return data, media_type
 
     # --- runner ----------------------------------------------------------------------
 

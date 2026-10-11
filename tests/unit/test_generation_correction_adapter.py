@@ -102,7 +102,9 @@ class FakeStore:
         self.blobs[artifact_id] = data
         digest = sha or hashlib.sha256(data).hexdigest()
         self.artifacts.setdefault(job_id, []).append(
-            SimpleNamespace(artifact_id=artifact_id, kind=kind, sha256=digest)
+            SimpleNamespace(
+                artifact_id=artifact_id, kind=kind, sha256=digest, media_type="image/png"
+            )
         )
 
 
@@ -657,7 +659,8 @@ def test_the_entry_builds_the_adapter_over_the_apps_own_dispatcher_and_store() -
     built = _corrector(entry_context(settings(), state))
     assert isinstance(built, InProcessGenerationCorrector)
     assert built._output_root == "runs/gen/jobs"
-    assert built._store is store and built._dispatcher is state.correction_dispatcher
+    assert built._store is store  # type: ignore[comparison-overlap]
+    assert built._dispatcher is state.correction_dispatcher
 
 
 def test_the_entry_fails_closed_when_the_correction_service_is_not_mounted() -> None:
@@ -772,3 +775,45 @@ def test_the_link_to_the_child_is_the_reserved_id() -> None:
     corrector = adapter(FakeDispatcher(FakeStore(), final=None), FakeStore())
     assert corrector.job_id_for(GEN_JOB) == correction_job_id(GEN_JOB)
     assert IN_PROCESS_JOB_ID.fullmatch(corrector.job_id_for(GEN_JOB))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", [CorrectionArtifactKind.COMPOSITE_CANDIDATE, CorrectionArtifactKind.RAW_CANDIDATE]
+)
+async def test_result_bytes_serves_the_artifact_the_record_names_by_digest(
+    kind: CorrectionArtifactKind,
+) -> None:
+    store = FakeStore()
+    job = correction_job_id(GEN_JOB)
+    store.add(job, CorrectionArtifactKind.SOURCE_IMAGE, b"source")
+    store.add(job, kind, b"corrected")
+    corrector = adapter(FakeDispatcher(store, final=None), store)
+    data, media_type = await corrector.result_bytes(job, hashlib.sha256(b"corrected").hexdigest())
+    assert (data, media_type) == (b"corrected", "image/png")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("digest_of", [b"source", b"other"])
+async def test_result_bytes_refuses_a_digest_that_is_not_a_result_artifact(
+    digest_of: bytes,
+) -> None:
+    store = FakeStore()
+    job = correction_job_id(GEN_JOB)
+    store.add(job, CorrectionArtifactKind.SOURCE_IMAGE, b"source")
+    store.add(job, CorrectionArtifactKind.RAW_CANDIDATE, b"corrected")
+    corrector = adapter(FakeDispatcher(store, final=None), store)
+    with pytest.raises(GenerationCorrectionError) as caught:
+        await corrector.result_bytes(job, hashlib.sha256(digest_of).hexdigest())
+    assert caught.value.code == "correction_result_missing"
+
+
+@pytest.mark.asyncio
+async def test_result_bytes_refuses_another_jobs_artifact() -> None:
+    store = FakeStore()
+    store.add("gen-other-correction", CorrectionArtifactKind.RAW_CANDIDATE, b"corrected")
+    corrector = adapter(FakeDispatcher(store, final=None), store)
+    with pytest.raises(GenerationCorrectionError):
+        await corrector.result_bytes(
+            correction_job_id(GEN_JOB), hashlib.sha256(b"corrected").hexdigest()
+        )

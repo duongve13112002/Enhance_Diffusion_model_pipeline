@@ -15,7 +15,7 @@ import argparse
 import asyncio
 import json
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Final
 
 from .cli import (
     _require_project_environment,
@@ -34,6 +34,10 @@ from .correction_production import (
 
 if TYPE_CHECKING:
     from .generation_pipeline import GenerationCorrector
+
+
+# Protocol-bound: the version of the generation-jobs HTTP contract this build serves.
+GENERATION_CONTRACT: Final = "generation-jobs/1"
 
 
 def _corrector(context: ProductionAppContext) -> GenerationCorrector | None:
@@ -58,6 +62,25 @@ def _corrector(context: ProductionAppContext) -> GenerationCorrector | None:
         settings=correction,
         output_root=generation_correction_output_root(pipeline.store.artifact_root),
     )
+
+
+def _identity(context: ProductionAppContext) -> dict[str, Any]:
+    """The service identity a client records beside its evidence: which listener and runtime
+    profile produced a job, and which correction route the pipeline is wired to."""
+
+    settings = context.resolved.settings
+    pipeline = settings.generation_pipeline
+    correction = None if pipeline is None else pipeline.correction
+    listener = settings.correction
+    return {
+        "contract": GENERATION_CONTRACT,
+        "service_id": None if listener is None else listener.service.service_id,
+        "config_sha256": context.config_sha256,
+        "correction_mode": None if correction is None else correction.mode,
+        "correction_provider_profile_id": (
+            None if correction is None else correction.provider_profile_id
+        ),
+    }
 
 
 def mount_generation_pipeline(context: ProductionAppContext) -> None:
@@ -92,6 +115,7 @@ def mount_generation_pipeline(context: ProductionAppContext) -> None:
         service=service,
         limits=limits,
         authorize_request=correction_request_authorizer(limits, context.trusted_gateway_authorizer),
+        identity=_identity(context),
     )
 
 

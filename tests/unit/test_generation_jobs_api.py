@@ -23,7 +23,11 @@ from image_correction.correction_jobs_api import (
     CorrectionAuthenticationError,
     CorrectionJobsApiLimits,
 )
-from image_correction.generation_jobs_api import ROUTE_PREFIX, mount_generation_routes
+from image_correction.generation_jobs_api import (
+    ROUTE_PREFIX,
+    SERVICE_INFO_PATH,
+    mount_generation_routes,
+)
 from image_correction.generation_pipeline import GenerationPipelineService, GenerationSubmission
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service, pipeline_settings
@@ -65,7 +69,11 @@ def build_app(
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     mount_generation_routes(
-        app, service=service, limits=api_limits or limits(), authorize_request=actor_from_header
+        app,
+        service=service,
+        limits=api_limits or limits(),
+        authorize_request=actor_from_header,
+        identity={"contract": "generation-jobs/1"},
     )
     return app
 
@@ -221,6 +229,8 @@ async def test_authentication_failures_map_to_fixed_codes_without_work(tmp_path:
         denied = await post(client, {"prompt": PROMPT_TAGS}, headers={"x-test-actor": "forbidden"})
         assert (denied.status_code, denied.json()) == (403, {"error": "generation_forbidden"})
         assert (await client.get(f"{ROUTE_PREFIX}/gen-{'0' * 24}")).status_code == 401
+        assert (await client.get(f"{ROUTE_PREFIX}/gen-{'0' * 24}/deliverable")).status_code == 401
+        assert (await client.get(SERVICE_INFO_PATH)).status_code == 401
     assert stages.events == [] and store.count_open() == 0
     await service.aclose()
 
@@ -237,6 +247,8 @@ async def test_a_foreign_unknown_or_malformed_job_id_is_a_404(tmp_path: Path) ->
             ("POST", f"{ROUTE_PREFIX}/{job_id}/cancel"),
             ("POST", f"{ROUTE_PREFIX}/{job_id}/select"),
             ("GET", f"{ROUTE_PREFIX}/{job_id}/candidates/0"),
+            ("GET", f"{ROUTE_PREFIX}/{job_id}/deliverable"),
+            ("GET", f"{ROUTE_PREFIX}/gen-{'1' * 24}/deliverable"),
             ("GET", f"{ROUTE_PREFIX}/gen-{'1' * 24}"),
             ("GET", f"{ROUTE_PREFIX}/GEN-{'A' * 24}"),
         ):
@@ -500,4 +512,45 @@ async def test_only_the_documented_methods_are_routed(tmp_path: Path) -> None:
         assert (await client.get(f"{ROUTE_PREFIX}/..%2fetc")).status_code == 404
         assert (await client.get("/openapi.json")).status_code == 404
     assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_service_info_is_the_mounted_identity_for_an_authenticated_caller(
+    tmp_path: Path,
+) -> None:
+    service, _, _ = make_service(tmp_path)
+    async with client_for(build_app(service)) as client:
+        response = await client.get(SERVICE_INFO_PATH)
+        assert (response.status_code, response.json()) == (200, {"contract": "generation-jobs/1"})
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_deliverable_exists_only_for_a_finished_job_that_declares_one(
+    tmp_path: Path,
+) -> None:
+    stages = ScriptedStages(pipeline_settings())
+    entered = asyncio.Event()
+
+    async def slow(_context: Any, _call: Any) -> None:
+        entered.set()
+        await asyncio.sleep(30)
+
+    stages.on_generate = slow
+    service, _, _ = make_service(tmp_path, stages)
+    async with client_for(build_app(service)) as client:
+        job_id = (await post(client, {"prompt": PROMPT_TAGS})).json()["job_id"]
+        await asyncio.wait_for(entered.wait(), 5)
+        running = await client.get(f"{ROUTE_PREFIX}/{job_id}/deliverable")
+        assert (running.status_code, running.json()) == (409, {"error": "job_has_no_result"})
+        await client.post(f"{ROUTE_PREFIX}/{job_id}/cancel")
+        await service.wait_idle()
+    await service.aclose()
+    service, _, _ = make_service(tmp_path / "off")
+    async with client_for(build_app(service)) as client:
+        job_id = (await post(client, {"prompt": PROMPT_TAGS})).json()["job_id"]
+        await service.wait_idle()
+        off = await client.get(f"{ROUTE_PREFIX}/{job_id}/deliverable")
+        assert (off.status_code, off.json()) == (409, {"error": "job_has_no_deliverable"})
     await service.aclose()
