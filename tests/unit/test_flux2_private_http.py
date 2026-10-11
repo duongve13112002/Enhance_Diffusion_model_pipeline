@@ -35,6 +35,7 @@ from image_correction.flux2_private_http import (
     validate_flux_http_report,
 )
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
+from tests.support.module_view import ModuleView
 
 REFERENCE_PROFILE = "configs/r1-private-flux-evaluation.example.yaml"
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
@@ -2850,8 +2851,8 @@ def test_settled_service_info_waits_for_bounded_idle_teardown(
         clock[0] += seconds
 
     monkeypatch.setattr(module, "_service_info", service_info)
-    monkeypatch.setattr(module.time, "sleep", sleep)
-    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module, "time", ModuleView(module.time, sleep=sleep))
+    monkeypatch.setattr(module, "time", ModuleView(module.time, monotonic=lambda: clock[0]))
     settled = module._settled_service_info(
         "http://127.0.0.1:8101/v1",
         2,

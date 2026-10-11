@@ -18,6 +18,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction import placement_authority as placement_authority_module
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, PlacementPlanData
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
@@ -58,6 +59,7 @@ from image_correction.support_assembly import (
     policy_sha256,
 )
 from image_correction.technical_verifier import TechnicalVerificationReport
+from tests.support.module_view import ModuleView
 from tests.unit.reviewed_placement_fixtures import persist_placement_fixture
 from tests.unit.test_audit_plan import valid_plan, validation_context
 from tests.unit.test_deterministic_composite import _strategy
@@ -184,7 +186,11 @@ def test_plan_geometry_and_instruction_substitution_refuses() -> None:
 def test_expiry_is_rechecked_at_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = placement_payload()
     token = fixture_authority(payload)
-    monkeypatch.setattr("image_correction.placement_authority.time.monotonic", lambda: float("inf"))
+    monkeypatch.setattr(
+        placement_authority_module,
+        "time",
+        ModuleView(placement_authority_module.time, monotonic=lambda: float("inf")),
+    )
     with pytest.raises(ValidationError, match="placement approval"):
         AuditPlan.validate_payload(payload, context=validation_context(), placement_authority=token)
 
