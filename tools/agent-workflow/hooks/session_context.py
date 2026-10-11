@@ -4,6 +4,8 @@ Runs on `startup`, `resume` and `compact` (configured by the settings matcher). 
 documented SessionStart JSON output (`hookSpecificOutput.additionalContext`) with:
 - the PM continuation note sections whose heading starts with one of `INJECT_HEADINGS` (bounded by `MAX_INJECT_CHARS`),
   so the agreements reach the context even if the PM forgets to read the note after a compaction;
+- a compact index of the newest decisions in `tasks/DECISIONS_INDEX.md` (`--decisions N`, default 8, 0 turns it off), with
+  the `recall.py search` command for details; a missing or malformed index file just leaves the index out;
 - every live document over its character budget in `doc_budgets.json` (project files, the PM continuation note and the
   PM memory directory next to the session transcript).
 Sessions that are cli_worker workers (recorded session id, or the worker-only auto-memory switch) are skipped.
@@ -12,8 +14,10 @@ Standard library only (runs with `python -B -I`); never blocks, always exits 0.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -25,6 +29,13 @@ INJECT_HEADINGS = ("## USER AGREEMENTS", "## NOW")
 # Bound on injected text: the note sections are meant to be short; a longer one is cut and flagged.
 MAX_INJECT_CHARS = 8000
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+DECISIONS_REL = "tasks/DECISIONS_INDEX.md"
+DEFAULT_DECISIONS = 8
+MAX_DECISIONS = 50  # a larger index is no longer "compact"
+DECISION_TEXT_CHARS = 100
+DECISION_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
+# The project .venv interpreter (CLAUDE.md section 4); its path differs by OS, so it is named, not spelled.
+RECALL_COMMAND = '<.venv python> -B -I tools/agent-workflow/recall.py search "<query>"'
 
 
 def load_json(path: Path) -> object:
@@ -75,6 +86,43 @@ def note_sections(text: str) -> str:
     return joined
 
 
+def decision_index(text: str, count: int) -> str:
+    """One line per newest decision row (`| N | date | rule | ... |`): number, date, first characters of the rule."""
+    rows: list[tuple[int, str, str, str]] = []
+    for line in text.split("\n"):
+        match = DECISION_ROW.match(line.strip())
+        if match:
+            rows.append(
+                (int(match[1]), match[2], match[3], " ".join(match[4].replace("**", "").split()))
+            )
+    rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    out = []
+    for number, suffix, date, rule in rows[: max(count, 0)]:
+        clipped = (
+            rule
+            if len(rule) <= DECISION_TEXT_CHARS
+            else rule[:DECISION_TEXT_CHARS].rstrip() + "..."
+        )
+        out.append(f"- {number}{suffix} ({date}): {clipped}")
+    if not out:
+        return ""
+    return (
+        f"Newest decisions (index of {DECISIONS_REL}; details: `{RECALL_COMMAND}`):\n"
+        + "\n".join(out)
+    )
+
+
+def parse_options(argv: list[str]) -> int:
+    """Return the decision-index size; an invalid option must never fail the hook, so it falls back to the default."""
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--decisions", type=int, default=DEFAULT_DECISIONS)
+    try:
+        count = int(parser.parse_known_args(argv)[0].decisions)
+    except SystemExit:
+        return DEFAULT_DECISIONS
+    return min(max(count, 0), MAX_DECISIONS)
+
+
 def over_budget(memory_dir: Path | None) -> list[str]:
     spec = load_json(BUDGETS)
     if not isinstance(spec, dict):
@@ -106,7 +154,8 @@ def over_budget(memory_dir: Path | None) -> list[str]:
     return found
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    decisions = parse_options(argv or [])
     try:
         event = json.loads(read_event() or "{}")
     except ValueError:
@@ -136,6 +185,15 @@ def main() -> int:
         parts.append(
             f"Session start ({source}). The PM continuation note has no agreements or NOW section."
         )
+    if decisions:
+        try:
+            index = decision_index(
+                (ROOT / DECISIONS_REL).read_text(encoding="utf-8-sig", errors="replace"), decisions
+            )
+        except Exception:  # missing or unreadable index: the agreements and budgets still go out
+            index = ""
+        if index:
+            parts.append(index)
     try:
         budgets = over_budget(memory_dir)
     except (
@@ -160,4 +218,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

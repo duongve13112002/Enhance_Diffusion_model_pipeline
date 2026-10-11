@@ -42,9 +42,11 @@ def hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return module
 
 
-def run(hook, monkeypatch: pytest.MonkeyPatch, capsys, event: object) -> str:
+def run(
+    hook, monkeypatch: pytest.MonkeyPatch, capsys, event: object, argv: tuple[str, ...] = ()
+) -> str:
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
-    assert hook.main() == 0
+    assert hook.main(list(argv)) == 0
     out = capsys.readouterr().out
     if not out:
         return ""
@@ -104,3 +106,57 @@ def test_missing_note_and_bad_input_still_exit_zero(hook, monkeypatch, capsys) -
     assert "has no agreements or NOW section" in text
     monkeypatch.setattr("sys.stdin", io.StringIO("[1"))
     assert hook.main() == 0
+
+
+DECISIONS = (
+    "# Decisions Index\n\n| Id | Date | Rule | Where |\n|---|---|---|---|\n"
+    "| 9 | 2026-01-09 | nine **bold** rule | x |\n"
+    "| 10 | 2026-01-10 | ten rule " + "long " * 40 + "| x |\n"
+    "| 10a | 2026-01-11 | ten-a rule | x |\n"
+    "| 2 | 2026-01-02 | two rule | x |\n| not a row | text |\n"
+)
+
+
+def write_decisions(hook, text: str = DECISIONS) -> None:
+    (hook.ROOT / "tasks").mkdir(exist_ok=True)
+    (hook.ROOT / "tasks" / "DECISIONS_INDEX.md").write_text(text, encoding="utf-8")
+
+
+def test_decision_index_lists_newest_rows_clipped(hook, monkeypatch, capsys) -> None:
+    write_decisions(hook)
+    text = run(
+        hook, monkeypatch, capsys, {"session_id": "s-pm", "source": "startup"}, ("--decisions", "3")
+    )
+    lines = [line for line in text.split("\n") if line.startswith("- 1") or line.startswith("- 9")]
+    assert [line.split(" ")[1] for line in lines] == ["10a", "10", "9"]
+    assert "- 2 (" not in text and "recall.py search" in text
+    assert "nine bold rule" in text and "..." in lines[1] and len(lines[1]) < 140
+    assert "- ask before CI" in text  # agreements unchanged
+
+
+def test_decision_index_default_size_and_off_switch(hook, monkeypatch, capsys) -> None:
+    rows = "".join(f"| {n} | 2026-01-01 | rule {n} | x |\n" for n in range(1, 21))
+    write_decisions(hook, rows)
+    event = {"session_id": "s-pm", "source": "startup"}
+    text = run(hook, monkeypatch, capsys, event)
+    assert text.count("\n- 20 (") == 1 and "- 13 (" in text and "- 12 (" not in text
+    assert "Newest decisions" not in run(hook, monkeypatch, capsys, event, ("--decisions", "0"))
+
+
+@pytest.mark.parametrize(
+    "argv", [("--decisions", "abc"), ("--decisions",), ("--decisions", "-5"), ("--bogus",)]
+)
+def test_bad_decision_option_never_fails_the_hook(hook, monkeypatch, capsys, argv) -> None:
+    write_decisions(hook)
+    text = run(hook, monkeypatch, capsys, {"session_id": "s-pm", "source": "startup"}, argv)
+    assert "Session start" in text
+
+
+@pytest.mark.parametrize(
+    "content", [None, "", "no table here\n| x | y |\n", "| 1 | not-a-date | r |\n", "�\x00|"]
+)
+def test_missing_or_malformed_decision_index_is_omitted(hook, monkeypatch, capsys, content) -> None:
+    if content is not None:
+        write_decisions(hook, content)
+    text = run(hook, monkeypatch, capsys, {"session_id": "s-pm", "source": "startup"})
+    assert "Newest decisions" not in text and "- ask before CI" in text
