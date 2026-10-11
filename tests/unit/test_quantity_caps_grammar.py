@@ -87,7 +87,9 @@ def test_every_cardinal_in_every_accepted_form_parses_to_its_value(n: int, data:
 @given(st.integers(2, COUNT_GRAMMAR_MAX), st.data())
 def test_every_ordinal_in_every_accepted_form_parses_to_its_value(n: int, data: Any) -> None:
     form = data.draw(st.sampled_from(ordinal_forms(n)))
-    lead = data.draw(st.sampled_from(ORDINAL_LEADS))
+    # The article spelling ("a hundredth") already carries its article: no second lead.
+    leads = ("",) if form.startswith(("a ", "an ")) else ORDINAL_LEADS
+    lead = data.draw(st.sampled_from(leads))
     assert trusted_count(f"{lead}{form} mug", NOUN, ordinal=True) == n
     # An ordinal is never a cardinal count, and a cardinal is never read as an ordinal.
     assert trusted_count(f"{lead}{form} mug", NOUN) is None
@@ -559,6 +561,21 @@ def test_a_hundred_cups_with_seventy_visible_names_the_reply_bound(listed: int) 
     assert outcome.accepted() == ()
     assert outcome.review_reason_codes() == (PlacementCode.REPLY_BOUNDS.value,)
     assert outcome.detail_for(1) == "visible_count 70; one reply lists at most 64 existing boxes"
+
+
+def test_sixty_five_visible_and_listed_cups_is_one_past_the_reply_bound() -> None:
+    # Boundary of the box bound: 65 listed and stated is refused, though 65 + 35 = 100.
+    prompt, count = cups_prompt(100)
+    ledger, verdict_tuple, proposals = count_case(count_ledger(prompt, count))
+    reply = count_reply(
+        required_total=100,
+        existing_boxes=stacked(MAX_EXISTING_INSTANCES + 1, y0=0),
+        visible_count=MAX_EXISTING_INSTANCES + 1,
+        new_boxes=stacked(35, y0=520),
+    )
+    outcome = decide(ledger, verdict_tuple, proposals, reply)
+    assert outcome.accepted() == ()
+    assert outcome.review_reason_codes() == (PlacementCode.REPLY_BOUNDS.value,)
 
 
 def test_an_honest_sixty_four_visible_cups_still_add_the_rest() -> None:
