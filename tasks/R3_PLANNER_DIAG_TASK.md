@@ -9,7 +9,7 @@ Agent `sonnet-plannerdiag` (AI Engineer, Sonnet 5.5, effort high), branch `r3-pl
 3. **Code defect, separate and fixed:** `_planner_identity` required a `SUCCEEDED` attempt, so an untrusted-but-produced ledger failed the job as `planner_identity_missing` before it could reach the designed `ledger_untrusted` cap path. The docs say that case is plain text generation with a cap, never a hard failure.
 4. **Fix:** an `incomplete_coverage` attempt now names the planner; the bounded attempt outcomes and the stage failure reason are persisted in the job record. No gate is relaxed (the job still ends `completed_unverified`, cap `ledger_untrusted`, never a pass).
 5. **The model-capability part is NOT fixed** (nothing may be relaxed): 1 of 5 prompts passes, only on the repair call. Options for the PM are in section 7.
-6. One open question for the PM (section 6): a planner sequence that produced no ledger-bearing reply at all stays fail-closed.
+6. One open question for the user (section 6): a planner sequence with no ledger-bearing reply still returns a needs-review plan built from the prompt, but no model produced it, so it has no planner identity and stays fail-closed.
 
 ## 1. Research evidence
 
@@ -52,7 +52,7 @@ Why the old run said `planner_identity_missing`: the ledger of those four has at
 
 | File | Change |
 |---|---|
-| `src/image_correction/generation_pipeline_runtime.py` | `_planner_identity`: last `SUCCEEDED` attempt, else last `INCOMPLETE_COVERAGE` attempt (the only non-success outcome that yields a ledger), else `StageFailureError("planner_identity_missing", planner_evidence(ledger))`. `plan()` returns the evidence in `PlanOutcome.evidence` |
+| `src/image_correction/generation_pipeline_runtime.py` | `_planner_identity` (a1 rule, superseded by attempt 2, section 13): last `SUCCEEDED` attempt, else last `INCOMPLETE_COVERAGE` attempt, else `StageFailureError("planner_identity_missing", planner_evidence(ledger))`. `plan()` returns the evidence in `PlanOutcome.evidence` |
 | `src/image_correction/generation_planning.py` | New `planner_evidence(ledger)`: status, coverage verdict, trusted flag, requirement count, diagnostic codes (<= 8), per attempt (<= 8): kind, outcome, provider/model id, reply digest, unmatched/uncovered counts, Qwen failure code, schema error category/codes, escalation trigger. No prompt, reply or diagnostic message text |
 | `src/image_correction/generation_pipeline.py` | `StageFailureError(code, evidence=None)` (copied); `PlanOutcome.evidence`; job record gets `planner_evidence` after a plan, and `failure_evidence` when a stage fails with evidence |
 
@@ -68,7 +68,7 @@ None. The fix adds no setting: it changes which recorded attempt names the plann
 |---|---|---|---|---|---|
 | `MAX_EVIDENCE_ATTEMPTS = 8` | none | slice bound | none | `test_planner_evidence_is_bounded` | protocol-bound (planner sequence is at most 3 attempts) |
 | `MAX_EVIDENCE_DIAGNOSTICS = 8` | none | slice bound | none | `test_planner_evidence_is_bounded` | protocol-bound |
-| outcome priority (SUCCEEDED, INCOMPLETE_COVERAGE) | none | enum identity | none | runtime property and parametrized tests | safety-bound (only a ledger-producing outcome names a planner) |
+| ledger-bearing outcomes (SUCCEEDED, INCOMPLETE_COVERAGE) | none | enum identity | none | runtime parametrized tests and property (rewritten in attempt 2) | safety-bound (only a ledger-producing outcome names a planner) |
 | record keys `planner_evidence`, `failure_evidence` | none | mapping | none | failures tests | protocol-bound (job record schema keys) |
 | test literals (`qwen`, `qwen-planner-N`, digests) | none | none | none | none | test-only |
 
@@ -85,9 +85,9 @@ No for an untrusted ledger. Quotations:
 - The orchestrator and the existing test `test_ft01_untrusted_ledger_skips_retrieval_and_enhancer_and_caps` implement exactly that; the runtime stage was the only place that contradicted it.
 - `docs/generation-pipeline.md` does not mention `ledger_untrusted`; it states that every prompt goes through the planner (R-244). Decision 246 concerns resume, not planner failure.
 
-## 6. Question for the PM (docs are ambiguous; kept conservative)
+## 6. Question for the user (docs are ambiguous; kept conservative)
 
-N078 says "untrusted / incomplete". When the planner produced **no ledger-bearing reply** (two schema failures, provider failure, deadline), should the job also continue as untrusted plain generation (cap `ledger_untrusted`), or fail? I kept it fail-closed (`planner_identity_missing`, now with `failure_evidence`) as the conservative, reversible choice, because no ledger exists to cap and the code path would need a synthesized ledger (a new semantics decision). Not observed in the e2e run.
+N078 says "untrusted / incomplete". When the planner returned **no ledger-bearing reply** (two schema failures, provider failure, deadline), `requirement_planner.py:757-768` still returns a `needs_review` ledger built from the prompt's structured base (`_review_ledger(structured, attempts, "trusted_ledger_incomplete")`), so a ledger and a cap path exist. What is missing is a **model identity**: no attempt produced that ledger, and `record["planner"]` / the verdict binding assume a model did. Should the job continue as untrusted plain generation (cap `ledger_untrusted`) under a defined identity label (for example the structured extractor), or fail? Kept fail-closed (`planner_identity_missing`, with `failure_evidence`) as the conservative, reversible choice; it can never false-pass. Not observed in the e2e run.
 
 ## 7. Options if the 2B decomposition failure must be reduced (no gate relaxed; none measured)
 
@@ -121,7 +121,7 @@ New tests (all CPU, doubles labelled by `attempts_ledger`/`PLANNER_EVIDENCE`):
 - `requirement_planner.py`, prompts and `tests/fixtures/r3_depth_inventory.json` are untouched (no parser added). **No qualification report is staled.**
 - The e2e run `runs/r3-e2e-8gb/20261011-055522/` was produced before this change: its `planning` / `planner_identity_missing` result is stale for the changed path and must be re-run, not reused.
 
-## 10. Mutants (copied allowlist tree under `.tmp/plannerdiag/mut/tree`: `src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks` + `pyproject.toml`; focused tests, `-n 2`, slot limiter)
+## 10. Mutants of attempt 1 (rule replaced in attempt 2; M1-M4 not replayed) (copied allowlist tree under `.tmp/plannerdiag/mut/tree`: `src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks` + `pyproject.toml`; focused tests, `-n 2`, slot limiter)
 
 | Mutant | Result | Killed by |
 |---|---|---|
@@ -153,9 +153,41 @@ New tests (all CPU, doubles labelled by `attempts_ledger`/`PLANNER_EVIDENCE`):
 
 `git status` also lists `tools/agent-workflow/TASK_WFTOOLS3.md` as modified (CRLF/embedded carriage-return content). I did not edit it; do not stage it with this change.
 
+## 13. Attempt 2 (agent `sonnet-plannerdiag2`, Sonnet 5.5, effort high): fix of the full a1 review list
+
+Review: `tasks/R3_PLANNER_DIAG_A1_REVIEW_CLAUDE.md` (F1 P2, F2-F4 P3). No live run, no Claude/Gemini call, no git write.
+
+**F1 fixed (class: identity derived from attempt order instead of from the producer).**
+
+- `requirement_planner.py` (not edited) stamps every provider-authored requirement with `source.provider_id` = the `provider_id` of the attempt whose reply built the ledger (`ledger_from_planner_payload(provider_id=provider.descriptor.provider_id)`, `_attempt` ~line 921); structured requirements carry `None`. A kept local ledger after a failed Claude escalation (`~690-712`) or a window-routed Claude attempt that precedes local ones therefore keeps the local id on its requirements while the last/succeeded attempt may be Claude's.
+- New rule (`generation_pipeline_runtime._planner_identity`): candidates are ledger-bearing attempts (`SUCCEEDED`, `INCOMPLETE_COVERAGE`) whose `provider_id` equals the single provider that authored the requirements. Exactly one `(provider, model)` among them is returned. Fail closed (`planner_identity_missing` plus evidence) when: no ledger-bearing attempt matches; the requirements name more than one provider (spliced); the matches carry more than one `(provider, model)`; or no requirement is provider-authored and the ledger-bearing attempts do not share one identity (a lone candidate is accepted, which keeps the structured-base ledger plus one attempt valid).
+- `planner_evidence` gains `requirement_provider_ids` (sorted, bounded) so a refusal shows which producer the requirements named.
+
+**Class sweep (sibling forms, each a tracked test):** per-request Claude incomplete over a local needs-review ledger; per-request Claude incomplete over an untrusted complete local ledger; per-request Claude incomplete after two local schema failures (Claude produced the ledger, so Claude is named); window-routed Claude `SUCCEEDED` but untrusted followed by two local incomplete attempts (local named); trusted window-routed Claude (Claude named); plain local trusted / incomplete twice / repaired; plain local with no reply (fails closed); spliced producers; one provider with two models; no authored requirement with two candidates; the structured shortcut with no attempts. These use the real `RequirementPlannerService` over the labelled doubles of `test_claude_escalation.py` (`tests/unit/test_generation_planner_identity.py`) and synthetic ledgers (`produced_ledger`) for the combinations the planner cannot reach.
+
+**Tests replaced:** the a1 test `test_a_succeeded_attempt_wins_over_an_incomplete_one_in_either_order` and the outcome-priority Hypothesis property are removed. New: `test_the_planner_identity_is_the_attempt_that_produced_the_ledger` (12 cases) and the Hypothesis property `test_the_planner_identity_is_never_an_attempt_that_did_not_produce_the_ledger` (invariant: the returned identity is a ledger-bearing attempt of the provider that authored the requirements, else the call fails closed). The a1 mutants M1-M4 targeted the replaced rule and are not replayed.
+
+**P3 fixed:** the docstring cites `docs/note/N078-generation-pipeline-design.md` (stage 1 and failure table); section 6 and result line 6 restated (the planner returns a needs-review ledger built from the prompt at `requirement_planner.py:757-768`; the missing piece is a model identity); the test helper `attempts_ledger` ("trusted") is now `produced_ledger`, documented as a structured-base ledger with labelled synthetic attempts.
+
+**Configuration impact / audit:** none. No setting; `requirement_provider_ids` reuses `MAX_EVIDENCE_ATTEMPTS` (protocol-bound); `_LEDGER_BEARING_OUTCOMES` is safety-bound (only outcomes that return a ledger); test literals `qwen`, `claude-api`, model ids are test-only.
+
+**Checks (worktree `.venv`, `PYTHONNOUSERSITE=1`, slot limiter, `-n 2`; import origin asserted in the worktree `src`):**
+
+| Check | Result |
+|---|---|
+| Focused: `test_generation_planner_identity.py`, `test_generation_pipeline_runtime.py` | 69 passed |
+| a1 regression set plus `test_generation_planner*.py`, `test_claude_escalation.py` | 1167 passed, 1 failed: `test_generation_jobs_api.py::test_a_timed_out_submit_still_owns_its_job` (0.1 s vs 0.4 s timing test, load-dependent); the file alone passed twice (36 passed each). Unrelated to the planner path |
+| flake8, `ruff check` | clean (4 changed files) |
+| `ruff format --check` | `4 files already formatted` |
+| mypy `--platform win32` / `--platform linux` on the 2 changed `src` files | `Success: no issues found in 2 source files` (both) |
+
+**Mutants (copied allowlist tree, three focused files, 110 tests, baseline green; 9 of 9 killed):** M1 any candidate regardless of producer (the a1 behaviour), M2 several producers accepted, M3 ambiguous identities accepted, M5 `SCHEMA_FAILURE` ledger-bearing, M6 `INCOMPLETE_COVERAGE` not ledger-bearing, M7 structured requirements count as a producer, M8 failure without evidence, M9 evidence drops `requirement_provider_ids`, M10 no-producer ledger filters every candidate. A tenth mutant (first instead of last matching candidate) survived because it is equivalent (the rule requires exactly one candidate identity); the redundant choice was removed from the code. Results file `.tmp/plannerdiag2/mutant_results.json` kept (small).
+
+**not_run:** full suite (CI canonical); Hypothesis `explore` profile; Linux pytest; live runs; docs once at acceptance. Evidence-hashed files: `requirement_planner.py` untouched, the changed files are in no source-hash list, so no qualification report is staled.
+
 ## Handoff
 
-- **Current status:** diagnosis complete and reproduced; code fix and tests done and green; mutants in section 10; waiting for review. Profile E untouched (ignored, local).
+- **Current status:** attempt 2 done (section 13): F1 and the three P3 items fixed, tests green, mutants 9 of 9 killed; waiting for the delta re-review. Profile E untouched (ignored, local).
 - **What was already done:** live reproduction (5 prompts), root-cause class and sweep, runtime fix (`_planner_identity`), persisted `planner_evidence` / `failure_evidence`, 9 new test functions (13 cases), lint/type checks, mutants, live-run teardown confirmed.
 - **What the next agent must do:** review the three `src` files and the tests; PM decides section 6 (no-ledger planner outcomes) and which section 7 option to pursue; re-run the 8 GB e2e (jobs now end `completed_unverified` with `ledger_untrusted` where the 2B cannot decompose, not `planning` failures); update docs/notes once at acceptance; stage only this change (not `TASK_WFTOOLS3.md`).
 - **What must not be repeated:** the live planner runs (the table in section 2 is the evidence); a bigger repair budget with the same seed (identical reply four times); treating `planner_identity_missing` as a planner fault; relaxing the 4-word atomic rule or passing an untrusted ledger.

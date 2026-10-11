@@ -151,6 +151,13 @@ def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
         "coverage_verdict": ledger.coverage_verdict.value,
         "trusted": is_trusted_generation_ledger(ledger),
         "requirement_count": len(ledger.requirements),
+        "requirement_provider_ids": sorted(
+            {
+                item.source.provider_id
+                for item in ledger.requirements
+                if item.source.provider_id is not None
+            }
+        )[:MAX_EVIDENCE_ATTEMPTS],
         "diagnostic_codes": [item.code for item in ledger.diagnostics[:MAX_EVIDENCE_DIAGNOSTICS]],
         "attempts": attempts,
     }
