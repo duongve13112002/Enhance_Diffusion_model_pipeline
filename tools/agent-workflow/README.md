@@ -16,16 +16,18 @@ under `<root>/.tmp/` (`pm-state/`, `cli-jobs/`, `agy-work/`). Run them from the 
 | `cli_worker.py` | Start, continue (`send`), list (`status`) and `retire` persistent `claude -p` workers; tool allowlist, deny rules, guard hooks, cache TTL | Windows, Linux (`killpg` branch untested) |
 | `hooks/process_guard.py` | PreToolUse hook A: blocks stopping processes by name or pattern | stdlib, both |
 | `hooks/ctx_nudge.py` | PostToolUse hooks B (context nudge) and D (loop warning); `--role worker\|pm` | stdlib, both |
-| `hooks/precompact_snapshot.py` | PM PreCompact hook: appends a state snapshot to the continuation note | stdlib, both |
+| `hooks/precompact_snapshot.py` | PM PreCompact hook: replaces the previous snapshot in the continuation note with a new one | stdlib, both |
+| `hooks/session_context.py` | PM SessionStart hook: re-injects the agreements sections of the continuation note and reports live documents over their character budget | stdlib, both |
 | `context_audit.py` | Read-only report of what a worker session loads and what it costs | both |
 | `workflow_metrics.py` | Per-worker token, cost, cache-miss and guard metrics from transcripts (evaluation baseline) | both |
 | `cache_check.py`, `usage_breakdown.py` | Prompt-cache hit rate and misses; token totals per model (workers vs one PM transcript) | both |
+| `purge_tmp.py` | PM disk cleanup: `archive-remove <worktree>...`, `purge-children <dir> <glob>...`, `purge-older <dir> <hours>`; refuses paths outside `<root>/.tmp`, never touches `.secrets`, keeps trees that hold a candidate-manifest file | both |
 | `test_slot.py` | Machine-wide limiter for test commands (max 4, 2 during GPU jobs; limit in `.tmp/pm-state/test-slots/max`) | both |
 | `int_delta_tests.ps1` | Run delta tests of an integration worktree through `test_slot.py` | PowerShell 5.1 or 7 |
-| `pm-supervisor.ps1` | One line per agent-job event (Codex, Gemini, Claude); `-Companion` or `$env:CODEX_COMPANION` locates the Codex plugin script | PowerShell |
+| `pm-supervisor.ps1` | One line per agent-job event (Codex, Gemini, Claude) and per CLI-worker event (`dead_launcher`, `stalled`, `finished`); `-Companion` or `$env:CODEX_COMPANION` locates the Codex plugin script | PowerShell |
 | `gemini-ws.ps1`, `gemini-launch.ps1` | Build a Gemini workspace from a committed head; validate a one-line prompt before `scripts/agy-runner/invoke-job.ps1` | PowerShell |
 
-Not moved (still `.tmp/pm-scripts`, session-specific or ad hoc): task scripts, review prompts, scout and checker templates, `verify_any.py`.
+Not moved (still `.tmp/pm-scripts`, session-specific or ad hoc): task scripts, review prompts, scout and checker templates, `verify_any.py`. Every tool that also exists there is older in `.tmp/pm-scripts`; use the tracked one.
 
 ## Starting workers
 
@@ -33,7 +35,7 @@ Not moved (still `.tmp/pm-scripts`, session-specific or ad hoc): task scripts, r
 python -B tools/agent-workflow/cli_worker.py start --name w1 --model sonnet --effort high --cwd <worktree> \
     --message-file <brief> --cache-ttl 1h --label "TASK a1"        # run with the shell tool's background mode
 python -B tools/agent-workflow/cli_worker.py send --name w1 --message-file <msg> [--effort xhigh]
-python -B tools/agent-workflow/cli_worker.py status
+python -B tools/agent-workflow/cli_worker.py status [--all] [--json]
 python -B tools/agent-workflow/cli_worker.py retire --name w1
 ```
 
@@ -45,6 +47,8 @@ python -B tools/agent-workflow/cli_worker.py retire --name w1
 | `--autocompact-window N\|off` | `230000` | Auto-compact window of this worker only (100000-1000000), passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the child environment; `off` leaves Claude Code's own window. See [Context policy](#context-policy) |
 | `--loop-warning N` | `5` | Hook D window; `0` disables |
 | `--mcp default\|minimal` | `default` | `minimal` adds `--strict-mcp-config` with an empty server list (no MCP tools or instructions; see Evaluation) |
+
+`status` hides retired workers (a note counts them); `--all` lists them and `--json` prints machine-readable rows. A `busy` row reads the tail of the live log (`LOG_TAIL_BYTES`, bounded) for `ctx=`, the log name and its age, and shows whether the launcher process is alive. `send` to a `busy` worker is refused unless its launcher process is gone (crash, closed terminal): then it prints a WARNING and resumes the session. A launcher that dies on an exception marks the worker `error <ExcType>` instead of leaving it `busy`; a worker name started again after `retire` continues the log numbering, so older logs are never overwritten. The registry is written atomically (temp file plus retried `os.replace`) and a lock older than 30 s is broken.
 
 Flags are stored in the registry entry (`.tmp/pm-state/cli-workers.json`) and apply to every turn of that worker; `send` never changes them (a changed window can change the cache prefix). The `cwd` must be inside the root.
 Developers who want a hand-run worker use the same commands; the registry, logs (`.tmp/cli-jobs/<name>/NNN.jsonl`) and results (`NNN.result.md`) are shared with the PM.
@@ -69,11 +73,12 @@ User decision 2026-10-10: workers compact near 200K tokens, and a nudge at 170K 
 | B. Context nudge | PostToolUse `*` | One `[ctx-nudge]` line per threshold per session (asks for a task-file checkpoint); never compacts | `.tmp/pm-state/ctx-nudge/<session>.json` |
 | D. Loop warning | PostToolUse `*` | `[loop-warning]` after N identical consecutive tool calls (name and input, ignoring `description`), repeated at each multiple of N; warns only | same state file |
 
-- The hooks run as `python -B -I <script>` (project `.venv`, stdlib only) through `--settings`; set `AGENT_WORKFLOW_STATE_DIR` to move their state (used by the tests).
+- The hooks run as `python -B -I <script>` (project `.venv`, stdlib only) through `--settings`; `-I` ignores `PYTHONUTF8`, so each hook reads stdin as UTF-8 bytes (BOM tolerated) and a non-object event or `tool_input` passes instead of raising; set `AGENT_WORKFLOW_STATE_DIR` to move their state (used by the tests).
+- Hook evidence per session: a worker started in a worktree loads the worktree's own hook settings; a worker whose `cwd` is the canonical checkout also loads `.claude/settings.local.json`, so the process guard can log twice for it (the second entry is harmless). `ctx-nudge/pm-<session>.json` marks the PM role, `ctx-nudge/<session>.json` the worker role.
 - Context size comes from the last assistant `usage` in the transcript (Claude Code gives hooks no token count); the transcript is written asynchronously, so the figure can lag by one call.
 - Hook output is not echoed in the `stream-json` log, except a block, which appears as a tool result containing `BLOCKED by process_guard`.
 - **Rollback:** new workers: `--process-guard off --ctx-nudge off --loop-warning 0 --autocompact-window off`. Everywhere: make `hook_settings()` in `cli_worker.py` return `SETTINGS` unchanged. Workers started before the hooks existed have no `hooks` entry and are unaffected.
-- **PM session hooks (user-approved 2026-10-10):** machine-local `.claude/settings.local.json` (git-ignored, absolute `.venv` interpreter path) wires hook A for every interactive session in the canonical checkout, plus a PreCompact hook, `hooks/precompact_snapshot.py`, that appends an `AUTO SNAPSHOT` section (trigger, `git status --short --branch`, busy cli workers, Gemini jobs without a result) to `.tmp/pm-state/pm-continuation.md`; sessions recorded as cli workers are skipped and the hook always exits 0. Template: the `hooks` block of `hook_settings()` with `PreCompact` added; rollback: delete the file. **Context nudge and loop warning for the PM (user, 2026-10-10; differs from workers):** add this entry to the `PostToolUse` list of `.claude/settings.local.json` (use your absolute `.venv` interpreter and script path; the PM sets this file, not the repository):
+- **PM session hooks (user-approved 2026-10-10):** machine-local `.claude/settings.local.json` (git-ignored, absolute `.venv` interpreter path) wires hook A for every interactive session in the canonical checkout, plus a PreCompact hook, `hooks/precompact_snapshot.py`, that appends an `AUTO SNAPSHOT` section (trigger, `git status --short --branch`, busy cli workers, Gemini jobs without a result) to `.tmp/pm-state/pm-continuation.md`; sessions recorded as cli workers, and any process with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (set only for workers; a worker rooted in the PM checkout loads this hook too), are skipped and the hook always exits 0. The note is read with BOM tolerance and written atomically; if `os.replace` stays blocked (the PM has the note open in an editor) the snapshot is written in place instead. Template: the `hooks` block of `hook_settings()` with `PreCompact` added; rollback: delete the file. **Context nudge and loop warning for the PM (user, 2026-10-10; differs from workers):** add this entry to the `PostToolUse` list of `.claude/settings.local.json` (use your absolute `.venv` interpreter and script path; the PM sets this file, not the repository):
 
 ```json
 {"matcher": "*", "hooks": [{"type": "command", "timeout": 30,
@@ -126,3 +131,7 @@ It removes the allowlisted research connectors (Context7, Hugging Face search, C
 
 `python -B <slot limiter> -- <venv python> -m pytest -q -n 2 -p no:cacheprovider --basetemp <dir> tools/agent-workflow/tests` (see `tests/` for the current count: guard classifier and hook exit codes, nudge and loop rules, context audit, command building, metrics).
 Lint and types: `ruff format --check tools/agent-workflow`, `ruff check tools/agent-workflow` (local `ruff.toml` extends the project rules without the line-length rule) and `mypy` on the scripts. Not part of CI.
+
+## Supervisor
+
+`pm-supervisor.ps1 [-MaxMinutes 25] [-PollSeconds 60] [-StallMinutes 30] [-CliStallMinutes 60] [-ExitOnEvent] [-Python <path>] [-Companion <path>]` prints one line per event and exits 0 when `-MaxMinutes` elapsed or, with `-ExitOnEvent`, after the first event. Agent jobs come from `.tmp/pm-state/agents.json`; CLI workers come from `cli_worker.py status --all --json`, run through the project `.venv` interpreter (`-Python` overrides it) with a 45 s bound. Events: `dead_launcher` (busy, launcher process gone), `stalled` (busy, log idle for `-CliStallMinutes`; `0` disables), `finished` (busy to idle or error). A persistent fault (`cli_watch_unavailable`, `cli_status_timeout`, `cli_status_failed`, `cli_status_unreadable`) is reported once, not every poll. Tests need PowerShell (`tests/test_pm_supervisor.py` skips without it).

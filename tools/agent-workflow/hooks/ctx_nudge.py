@@ -18,6 +18,7 @@ to 4 and suggests waiting for the supervisor, and the state file is prefixed `pm
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -73,19 +74,46 @@ def context_tokens(transcript: Path) -> int | None:
             continue
         usage = message.get("usage")
         if isinstance(usage, dict):
-            return sum(
-                int(usage.get(k) or 0)
-                for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-            )
+            try:
+                return sum(
+                    int(usage.get(k) or 0)
+                    for k in (
+                        "input_tokens",
+                        "cache_read_input_tokens",
+                        "cache_creation_input_tokens",
+                    )
+                )
+            except (TypeError, ValueError):
+                continue  # a malformed usage block must not silence the hook: try the previous message
     return None
 
 
 def load_state(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    # A hand-edited or damaged file must degrade to "nothing fired yet", not crash the hook.
+    if not isinstance(data.get("fired"), int):
+        data.pop("fired", None)
+    if not isinstance(data.get("recent"), list):
+        data.pop("recent", None)
+    return data
+
+
+def save_state(path: Path, state: dict[str, Any]) -> None:
+    """Replace the state file atomically: parallel tool calls run several hook processes of one session, and a
+    truncated file would be read back as empty, re-firing every threshold."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def call_digest(event: dict[str, Any]) -> str:
@@ -167,6 +195,15 @@ def loop_lines(
     return []
 
 
+def read_event() -> str:
+    """Hook JSON from stdin as UTF-8. `python -I` ignores PYTHONUTF8, so the text layer would use the locale code
+    page and mangle or reject non-ASCII paths; a test double without a byte layer falls back to `read()`."""
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None:
+        return sys.stdin.read()
+    return stream.read().decode("utf-8-sig", errors="replace")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--thresholds", default="off")
@@ -178,7 +215,7 @@ def main() -> int:
     a = ap.parse_args()
     try:
         thresholds = parse_thresholds(a.thresholds)
-        event = json.loads(sys.stdin.read())
+        event = json.loads(read_event())
     except ValueError:
         return 0
     if not isinstance(event, dict) or not event.get("session_id"):
@@ -203,11 +240,7 @@ def main() -> int:
             a.compaction_near,
         )
     lines += loop_lines(loop_window, call_digest(event), state, str(event.get("tool_name")), a.role)
-    try:
-        state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(state), encoding="utf-8")
-    except OSError:
-        pass
+    save_state(state_file, state)
     if lines:
         sys.stdout.write(
             json.dumps(
