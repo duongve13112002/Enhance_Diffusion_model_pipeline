@@ -108,9 +108,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # Re-pinned for f3724b38 (R3-GPU-BATCH run 1 evidence rebind in dev.yaml): the previous
     # digest c0d681ec... is exactly the pre-rebind file; the new value is runtime_config_sha256.
     "configs/dev.yaml": "15de59d2e57bd943d24db99f72f0d8e97cbb9251e02ad91ab59cb864987b1a31",
-    # Re-pinned for R3-H200-PROFILE: two unqualified Images Edit routes plus reference limit 10;
-    # the previous digest 676c0444... is the pre-profile file.
-    "configs/linux-h200.yaml": "a7385a29d692279354a4c805db3e8cbd9353d86db7be451e689826cbcbc69076",
+    # Re-pinned for R3-H200-PROFILE a2: one unqualified Klein Images Edit route on GPU [0] and
+    # Qwen generator reference cap 4; a1 digest a7385a29... (676c0444... is the pre-profile file).
+    "configs/linux-h200.yaml": "fda71d15b4637c47cafd6900a31fa986f1a644d3e0bb17d53afd9870b14099b1",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),

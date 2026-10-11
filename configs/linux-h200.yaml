@@ -223,62 +223,15 @@ editor:
       backend_extension_policy: forbid
       capability_evidence_path: ./runs/capability-evidence/sdxl-images-edit.json
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-    # R3-H200-PROFILE (R-134, R-167, R-180): H200 image-model routes, declared but NOT
-    # qualified. Each is evaluation-only (see editor.services), absent from
-    # correction.candidate_policy, and its all-zero evidence digest fails composition closed
-    # until an H200 live qualification writes real evidence. Hosts are placeholders.
-    qwen-image-2.1-images-edit:
-      protocol: openai_images_edit
-      protocol_revision: openai-3.13.0
-      endpoint_route: /images/edits
-      base_url: https://qwen-image-edit.example.invalid:8443/v1
-      tls_ca_bundle_file: null
-      allow_remote_endpoint: true
-      service_api_key_file: ./.secrets/qwen-image-edit-images.api-key
-      data_boundary: self_hosted
-      model: qwen-image-2.1
-      model_variant: qwen-image-2.1
-      model_license_acknowledgement: null
-      provider_id: self-hosted-sglang-diffusion
-      runtime_id: sglang-diffusion
-      runtime_revision: sglang:0.5.21
-      mask_encoding: none
-      extension_fields: [seed]
-      prompt_projection: qwen_image_indexed_v1
-      reference_tag_style: picture_n
-      qwen_prompt_contract:
-        processor_repository: Qwen/Qwen-Image-2.1
-        processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
-        processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
-        processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
-        algorithm_revision: qwen21-raw-template-rope-sglang-v1
-        max_prompt_tokens: 2048
-        condition_resolution: null
-      source_size_multiple: 32
-      reference_max_aspect_error: 0.02
-      production_qualification: none
-      output_format: png
-      fixed_output_width: null
-      fixed_output_height: null
-      # Declared H200 target (R-180), not a qualified limit: the model card allows up to
-      # 10 references, the runtime caps are unconfirmed (N030). Live evidence must prove it.
-      max_reference_images: 10
-      reference_max_pixels: null
-      max_raw_reference_pixels: null
-      prompt_tokenizer_path: ./models/external/qwen-image-2.1-diffusers/processor
-      max_concurrent_requests: 2
-      request_timeout_seconds: 480.0
-      max_input_image_bytes: 16777216
-      max_total_input_bytes: 67108864
-      max_input_pixels: 16777216
-      max_response_bytes: 25165824
-      max_candidate_bytes: 16777216
-      max_output_pixels: 16777216
-      max_prompt_characters: 16384
-      transport_retries: 0
-      backend_extension_policy: forbid
-      capability_evidence_path: ./runs/linux-h200-qwen-image/capability_evidence.json
-      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    # R3-H200-PROFILE (R-134, R-167, R-180): the H200 Klein route is declared but NOT
+    # qualified. It is evaluation-only (see editor.services), absent from
+    # correction.candidate_policy, and its all-zero evidence digest only matches the
+    # placeholder: no evidence file hashes to it, so evidence verification refuses the route
+    # until an H200 live qualification writes real evidence. The host is a placeholder.
+    # No Qwen-Image-2.1 Images Edit route is committed: it must share the Qwen generator's
+    # single service, and no inspected Qwen prompt mapping exists for that generator's
+    # runtime (qwen_prompt_contract.py); the operator selects the runtime explicitly
+    # (configs/external-sglang-qwen-image-2-1.example.yaml shows the only expressible one).
     # Klein 9B is selected by overriding model_variant to flux2-klein-9b together with
     # model_license_acknowledgement: flux-non-commercial-license (13a); the committed
     # profile never acknowledges a licence on the operator's behalf.
@@ -634,9 +587,8 @@ editor:
       worker_startup_timeout_seconds: 300.0
       gpu_ids:
       - 0
-      - 1
-      gpu_count: 2
-      max_gpu_workers: 2
+      gpu_count: 1
+      max_gpu_workers: 1
       max_cpu_workers: 1
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
@@ -692,7 +644,7 @@ editor:
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
-      resource_domain: gpu-0-1-flux2
+      resource_domain: gpu-0-flux2
     sdxl:
       protocol: project_editor_v1
       backend: sdxl_inpainting
@@ -717,18 +669,6 @@ editor:
       production_eligible: true
       evaluation_only: false
       resource_domain: gpu-0-editors
-    qwen-image-2.1-images-edit:
-      protocol: openai_images_edit
-      backend: external
-      model_id: qwen-image-2.1
-      base_url: null
-      tls_ca_bundle_file: null
-      allow_remote_endpoint: false
-      service_api_key_file: null
-      enabled: true
-      production_eligible: false
-      evaluation_only: true
-      resource_domain: remote-qwen-image
     flux2-klein-4b-images-edit:
       protocol: openai_images_edit
       backend: external
@@ -1227,11 +1167,12 @@ generation_pipeline:
         max_response_bytes: 67108864
         max_candidate_bytes: 16777216
         # R3 GEN-WIRE: reference-conditioned generation on the Images Edit endpoint. Off until the
-        # endpoint is qualified; record that endpoint's own limit (the Qwen-Image-2.1 model card
-        # documents ten input images) before enabling.
+        # endpoint is qualified. The cap is the runtime's documented one, not the model card's:
+        # the vLLM-Omni models page lists up to 4 condition images for Qwen-Image-2.1 (N081;
+        # the card says 10, the SGLang cookbook shows 2). Raise it only from a qualified endpoint.
         reference_generation:
           enabled: false
-          max_reference_images: 10
+          max_reference_images: 4
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 167772160

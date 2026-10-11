@@ -94,3 +94,98 @@ A first mutant pass was invalid (copied tree lacked `tests/fixture_cleanup.py`, 
 - **What was already done:** routes and services, reference limits, endpoint-identity validator, 30 tests, golden pin, 9 mutants (all killed), lint/mypy clean, `.tmp/h200` removed.
 - **What the next agent must do:** review the delta; at integration update `docs/editors.md`, `implementation-notes.md`, lessons (mutant-tree rule: copy every test support module and check baseline green first); run H200 live qualification later and only then change `production_qualification`, digests and `ordered_service_ids`; handle pending decisions above.
 - **What must not be repeated:** do not re-research the Qwen/Klein/27B sources (N081); do not widen the endpoint validator beyond identity conflicts (dev.yaml shares endpoints legitimately); do not run the full suite in the worktree; do not register Qwen3.5-27B BF16 without a pinned file closure.
+
+# Attempt 2 (`sonnet-h200b2`, Claude Sonnet 5.5, effort high)
+
+Requirements: R-030, R-111, R-132, R-134, R-167, R-169. State: READY FOR DELTA REVIEW (CPU part; no git writes). Attempt-1 text above is history; where it disagrees (Qwen route in Design, audit and Q1; "zero digest fails composition closed"; Qwen cap 10; Klein service GPUs `[0,1]`), this section wins.
+
+## Configuration impact
+
+`configs/linux-h200.yaml` (Qwen edit route and service removed, Klein service GPU list, Qwen generator reference cap), new validators in `src/image_correction/config.py`, tests, `configs/README.md`.
+
+## Research evidence
+
+| Source / version | Raw or summary | Finding | Evidence class |
+|---|---|---|---|
+| [N081](../docs/note/N081-h200-primary-sources.md) (fetched 2026-10-09, reused, no network) | summary | Reference caps: Qwen-Image-2.1 card 10, vLLM-Omni models page "up to 4 condition images", SGLang cookbook 2; Klein on vLLM-Omni takes 4 images including the source (route cap 3). SGLang's `_get_max_edit_input_images` value is not shown, so the smallest documented SGLang value is 2. | documented (not re-verified here) |
+| `qwen_prompt_contract.py` `require_supported_qwen_prompt_mapping`, `config.py` generator prompt-budget check (R-245) | raw code read | Only the WeeLLM pinned pair and `sglang-diffusion` `sglang:0.5.21` have a Qwen edit prompt mapping; a `vllm_omni` Qwen generator cannot be enabled (`generator_prompt_budget_unsupported`). | source-verified |
+| `docs/gpu-execution.md`, all tracked profiles (CPU scan) | raw + experiment | `service_profile: null` profiles are one host sharing its GPUs; standalone service profiles are independent hosts. No tracked single-host profile selects sections outside `execution.gpu_ids`. | source-verified, experiment |
+| `urllib.parse.urlsplit` / `ipaddress` behaviour | experiment (CPU) | `urlsplit().hostname` already lower-cases (so a `casefold` mutant is equivalent); IPv4-mapped IPv6 loopback needs `ipv4_mapped`. | experiment |
+
+## Findings
+
+| # | Sev | Verdict | Evidence |
+|---|---|---|---|
+| 1 | P1 | **Rejected as specified; route removed** | The PM-specified `vllm_omni` Qwen edit route cannot load (no vLLM-Omni Qwen prompt mapping) and the same-service Qwen generator cannot be enabled (R-245); N081 confirms no vLLM-Omni tag serving Qwen-Image-2.1. Choosing a runtime is a user decision, so the profile declares no Qwen edit route (`test_profile_loads_and_declares_only_the_klein_h200_image_route`, `test_qwen_vllm_omni_generator_cannot_be_enabled_so_no_qwen_edit_route_is_declared`). The expressible shape stays `configs/external-sglang-qwen-image-2-1.example.yaml`. Logged as PM decision pending user review. |
+| 2 | P1/P2 | Fixed by removal and sibling | The route's cap 10 is gone with the route. Sibling: Qwen generator `reference_generation.max_reference_images` 10 -> 4 (vLLM-Omni documented value, N081). Profile total stays 10; Klein cap 3. If a Qwen edit route is added later: 4 for vLLM-Omni, 2 (smallest documented) for SGLang. |
+| 3 | P2 | Fixed | Same host: single-host profiles share GPUs, so `RuntimeSettings.validate_managed_gpu_sections_fit_the_host` requires segmentation, `editor.local`, `editor.local_services` and managed `knowledge.embedding` GPU ids to be a subset of `execution.gpu_ids`; standalone service profiles are exempt. Profile `flux2-klein` service is `[0]`, count 1, workers 1, domain `gpu-0-flux2` (was `[0,1]`, which silently exceeded the one-GPU host). No GPU count is assumed. Tests below. |
+| 4 | P2 | Fixed | `canonical_service_endpoint` (scheme/host case, trailing dot, default ports, trailing slashes, loopback aliases incl. IPv4-mapped) keys `validate_openai_images_route_endpoints_are_distinct`; new `RuntimeSettings.validate_image_service_endpoints_are_distinct` adds enabled `generation_pipeline.generators` clients by `served_model_key` (provider/runtime vocabularies differ between schemas). Same model on one service is accepted, different models refused, disabled generators claim nothing. Hypothesis properties over URL spellings, loopback aliases, ports/hosts. |
+| 5 | P2 | Fixed | Audit rows below. Override tests: `generation_pipeline.retrieval.total_reference_limit` (loads at 6, 0 and 65 refused), `correction.references.total_reference_limit`, Klein route cap/timeout/concurrency/byte limits (parametrized halving, 0 refused). |
+| 6 | P2 | **Validator rejected; guard test added; wording corrected** | The base `sdxl-images-edit` route (pre-existing) claims `production_qualification: live_endpoint` with an all-zero digest, so a schema refusal would make the committed profile unloadable. `test_zero_digest_live_endpoint_claim_is_only_the_base_sdxl_placeholder` pins the set to `{sdxl-images-edit}`. Corrected claim: the Klein route is `production_qualification: none`; its zero digest matches no evidence file, so run-time evidence verification refuses it. The schema does not refuse it. Logged as PM decision pending user review. |
+
+Bug class: unvalidated service identity across route types (endpoint, GPU host, evidence digest). Siblings probed: editor routes, `editor.services`, generator clients, segmentation, `editor.local`, `editor.local_services`, managed embedding, `vision` (already exact-match), `execution`, generator evidence fields (all disabled/null). All tracked profiles still load (scan: same 7 unrelated pre-existing skips).
+
+## Configuration audit
+
+| Item | Config path | Validation | Profile / example | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Klein route identity, runtime pin, tokenizer contract | `editor.openai_images_routes.flux2-klein-4b-images-edit.*` | route/service model match, licence gate, endpoint identity | `linux-h200.yaml`, 9B example | identity, licence (+Hypothesis), key/https tests | artifact-bound |
+| Klein `max_reference_images` 3 | same | 0-64 | `linux-h200.yaml` | override 2 loads, 65 refused | protocol-bound (vLLM-Omni 4 incl. source) |
+| Klein `request_timeout_seconds`, `max_concurrent_requests` | same | `gt 0`, `1..1024` | `linux-h200.yaml` | override loads, 0 refused | configurable |
+| Klein byte/char limits (`max_input_image_bytes`, `max_total_input_bytes`, `max_response_bytes`, `max_candidate_bytes`, `max_prompt_characters`) | same | `ge 1`, total >= per-image | `linux-h200.yaml` | each halved loads, 0 refused | configurable |
+| Klein `base_url` / key file | same | https, remote key, canonical endpoint identity | placeholder host | spelling, port, host, same-identity tests | configurable |
+| Klein service flags, `resource_domain` | `editor.services.flux2-klein-4b-images-edit` | production needs live qualification | `evaluation_only: true`, `production_eligible: false`, `remote-flux2-klein` | `test_production_eligibility_without_live_qualification_is_refused` | safety-bound |
+| Klein evidence digest / qualification | route `capability_evidence_sha256`, `production_qualification` | existing | zero digest, `none` | zero-digest guard test | artifact-bound placeholder |
+| Klein managed topology | `editor.local_services.flux2-klein.gpu_ids/gpu_count/max_gpu_workers`, `service.resource_domain` | subset of `execution.gpu_ids`, concurrency admits workers | `[0]`, 1, 1, `gpu-0-flux2` | per-section refusals, multi-GPU follow, Hypothesis subset, standalone exemption | configurable |
+| Qwen edit route | removed | n/a | none | no-route test; Qwen vLLM-Omni generator not enableable | n/a |
+| Qwen generator reference cap | `generation_pipeline.generators.qwen-image-2.1.client.reference_generation.max_reference_images` | 0-64 | 4 (N081), generator disabled | pinned by profile test | protocol-bound |
+| Reference totals | `correction.references.total_reference_limit`, `generation_pipeline.retrieval.total_reference_limit` | range, per-keyword <= total | 10 | 6 loads, 65 refused, 0 refused (retrieval) | configurable |
+| GPU topology | `execution.*`, `vision.server_gpu_devices`, sections above | agree / subset | one GPU | multi-GPU, mismatch, Hypothesis | configurable |
+
+No retained literal in the changed path is classified `defect`.
+
+## Tests and commands
+
+All through `tools/agent-workflow/test_slot.py`, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `-o pythonpath=<worktree>/src`, `-n 2`, basetemp under `.tmp/h200b2/`.
+
+- `tests/unit/test_h200_profile.py`: 61 passed (Hypothesis properties: GPU topology, GPU subset, acknowledgement, URL spellings, loopback aliases, ports/hosts).
+- Neighbours (`test_config`, `test_generation_registry`, `test_editor_route_profiles`, `test_external_openai_services`, `test_generation_pipeline_config`, `test_automatic_config`, `test_config_preservation`, `test_b3_correction_setup`, `test_generation_correction_config`): 674 passed.
+- Golden pins, stale list before changing: `[configs/dev.yaml]` fails on base (`15de59d2...` pinned vs `7374f49e...`); not caused by this task, not touched. `[configs/linux-h200.yaml]` stale because this task changed the profile; re-pinned only that one: `a7385a29...` -> `fda71d15b4637c47cafd6900a31fa986f1a644d3e0bb17d53afd9870b14099b1`. All other pins pass.
+- Lint once on the changed files: `ruff check` -> `All checks passed!`; `ruff format --check` -> `2 files already formatted` (`config.py`, `test_h200_profile.py`; golden test file separately `1 file already formatted`); `flake8` no output; `mypy` -> `Success: no issues found in 2 source files`.
+
+## Mutants (scratch copy `.tmp/h200b2/mut`, baseline green; `test_h200_profile` + `test_generation_registry`)
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | path trailing slash kept | KILLED |
+| M2 | no loopback aliasing | KILLED |
+| M3 | https default port 80 | KILLED |
+| M4 | section never refused (subset) | KILLED |
+| M5 | managed embedding not checked | KILLED |
+| M6 | standalone profile not exempt | SURVIVED first; added `test_standalone_service_profile_is_exempt_from_the_host_gpu_subset`; KILLED on rerun |
+| M7 | models never differ across kinds | KILLED |
+| M8 | disabled generators claim an endpoint | KILLED |
+| M9 | host `casefold` dropped | equivalent (`urlsplit().hostname` lower-cases); no test |
+| M10 | Klein service on two GPUs (YAML) | KILLED |
+
+## not_run
+
+- Full suite (CI is canonical; worktrees never run it), Windows/Ubuntu CI.
+- H200 live qualification of the Klein route, real reference caps, any Qwen edit route (needs the user's runtime choice and a prompt mapping), multi-GPU live dispatch.
+- Repair of the pre-existing `dev.yaml` golden pin (separate task).
+- Qwen3.5-27B BF16 registration (unchanged from attempt 1).
+
+## PM decisions pending user review
+
+1. **Qwen-Image-2.1 edit runtime/route:** none committed. User chooses vLLM-Omni or SGLang (caps 4 / 2, card 10); a Qwen edit prompt mapping must exist for that runtime first.
+2. **Zero-digest `live_endpoint` schema refusal:** deferred because the pre-existing `sdxl-images-edit` placeholder would stop loading; PM decides real evidence or `production_qualification: none` for it, then adds the validator.
+3. Klein service GPUs `[0,1]` -> `[0]` (one selected H200); scaling means changing `execution.gpu_ids` and every managed section together (validator enforces).
+4. Qwen generator reference cap 10 -> 4 follows the vLLM-Omni documentation; revisit at qualification.
+5. `dev.yaml` golden pin failure remains (pre-existing).
+
+## Handoff
+
+- **Current status:** all six findings handled (1 and 6 deliberately differ from the PM text, evidence above); focused tests, lint, mypy green; ready for delta review.
+- **What was already done:** validators and endpoint canonicalisation, profile edits, 61 profile tests, golden re-pin (linux-h200 only), `configs/README.md`, 10 mutants, scratch removed.
+- **What the next agent must do:** review the delta only (six findings, changed lines). At integration update `docs/editors.md`, `implementation-notes.md` and lessons (Windows Python text-mode writes make CRLF in LF files: use `newline=""`/bytes or `sed -i 's/\r$//'`; mutant trees need every test support module). Resolve pending decisions 1-2.
+- **What must not be repeated:** do not re-add a Qwen edit route or guess its runtime; do not add the zero-digest schema validator before the sdxl placeholder is resolved; do not re-research N081; do not run the full suite in the worktree.

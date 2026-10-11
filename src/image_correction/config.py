@@ -2976,6 +2976,49 @@ OPENAI_IMAGES_RESTRICTED_LICENSES = MappingProxyType(
 EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES: frozenset[str] = frozenset({"third_party"})
 
 
+_DEFAULT_URL_PORTS = MappingProxyType({"http": 80, "https": 443})
+_LOOPBACK_ENDPOINT_HOST = "loopback"
+
+
+def canonical_service_endpoint(base_url: str) -> tuple[str, int, str]:
+    """Return the ``(host, port, path)`` identity of the server a base URL reaches.
+
+    Spelling must not change the answer: scheme and host case, a trailing dot, an omitted
+    default port, a trailing slash and every loopback alias (``localhost``, ``127.0.0.0/8``,
+    ``::1``, an IPv4-mapped ``::ffff:127.0.0.1``) name one server. The scheme is dropped
+    because one host and port speaks one scheme.
+    """
+
+    parts = urlsplit(base_url)
+    scheme = parts.scheme.casefold()
+    host = (parts.hostname or "").rstrip(".").casefold()
+    port = parts.port if parts.port is not None else _DEFAULT_URL_PORTS.get(scheme)
+    if not host or port is None:
+        raise ValueError("base_url needs a host and a known port")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if host == "localhost" or (address is not None and address.is_loopback):
+        host = _LOOPBACK_ENDPOINT_HOST
+    elif address is not None:
+        host = address.compressed
+    return host, port, parts.path.rstrip("/")
+
+
+def served_model_key(model: str) -> str:
+    """Compare served model names across the generator and editor schemas.
+
+    A generator names ``Qwen/Qwen-Image-2.1`` where an editor names ``qwen-image-2.1``; the
+    provider and runtime labels use different vocabularies in the two schemas, so only the
+    model name is comparable across them.
+    """
+
+    return model.casefold().rsplit("/", 1)[-1]
+
+
 class OpenAIImagesEditorSettings(FrozenConfigModel):
     """Evidence-bound external OpenAI Images Edit service settings."""
 
@@ -3649,16 +3692,15 @@ class EditorSettings(FrozenConfigModel):
 
         from image_correction.qwen_client import validate_base_url
 
-        served: dict[tuple[str, str], tuple[str, str, str, str, str]] = {}
+        served: dict[tuple[str, int, str, str], tuple[str, str, str, str, str]] = {}
         for route_id, route in self.services.items():
             images = self.openai_images_for_route(route_id)
             if not route.enabled or route.protocol != "openai_images_edit" or images is None:
                 continue
+            validate_base_url(images.base_url, allow_remote_endpoint=images.allow_remote_endpoint)
             endpoint = (
-                validate_base_url(
-                    images.base_url, allow_remote_endpoint=images.allow_remote_endpoint
-                ),
-                images.endpoint_route,
+                *canonical_service_endpoint(images.base_url),
+                "/" + images.endpoint_route.strip("/"),
             )
             identity = (
                 images.model,
@@ -7753,6 +7795,85 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("correction media types exceed what the knowledge service serves")
             if references.max_keywords > auto.max_keywords:
                 raise ValueError("correction keyword bound exceeds the knowledge keyword bound")
+        return self
+
+    @model_validator(mode="after")
+    def validate_managed_gpu_sections_fit_the_host(self) -> RuntimeSettings:
+        """A single-host profile's managed GPU sections stay inside ``execution.gpu_ids``.
+
+        Managed sections of one profile share the host's GPUs through host leases
+        (``docs/gpu-execution.md``), so a section naming a GPU the host topology does not
+        select would start on hardware the dispatcher never plans for, or fail on a smaller
+        host (R-132). A standalone service profile runs on its own host and is exempt; the
+        managed VLM is bound to the exact list by ``validate_managed_qwen_topology``.
+        """
+
+        if self.service_profile is not None:
+            return self
+        host = set(self.execution.gpu_ids)
+        sections: list[tuple[str, tuple[int, ...]]] = []
+        segmentation = self.segmentation
+        if (
+            segmentation is not None
+            and segmentation.deployment_mode == "managed_local"
+            and segmentation.gpu_ids is not None
+        ):
+            sections.append(("segmentation", segmentation.gpu_ids))
+        for name, local in (
+            ("editor.local", self.editor.local),
+            *self.editor.local_services.items(),
+        ):
+            if local is not None and local.deployment_mode == "managed_local" and local.gpu_ids:
+                sections.append((name, local.gpu_ids))
+        if self.knowledge is not None and self.knowledge.embedding.provider == "managed_local":
+            sections.append(("knowledge.embedding", self.knowledge.embedding.cuda_device_indices()))
+        for name, ids in sections:
+            if not host.issuperset(ids):
+                raise ValueError(
+                    f"{name} selects GPUs {sorted(set(ids) - host)} outside execution.gpu_ids"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def validate_image_service_endpoints_are_distinct(self) -> RuntimeSettings:
+        """One image service endpoint serves one model across generators and editor routes.
+
+        A generator and an editor route of the same model may share a service (Images
+        Generations and Images Edit of one server); a different model behind the same
+        canonical host, port and path is a copy-paste hazard that would send one model's
+        requests to another's server (R3-H200-PROFILE). A disabled generator is not bound
+        to its listener, so it claims nothing until it is enabled.
+        """
+
+        from image_correction.generation_registry import GeneratorSettings
+
+        owners: dict[tuple[str, int, str], tuple[str, str]] = {}
+
+        def claim(owner: str, base_url: str, model: str) -> None:
+            endpoint = canonical_service_endpoint(base_url)
+            first_owner, first_model = owners.setdefault(endpoint, (owner, served_model_key(model)))
+            if first_model != served_model_key(model):
+                raise ValueError(
+                    f"{owner} and {first_owner} share one image service endpoint but "
+                    "name different models"
+                )
+
+        for route_id, route in self.editor.services.items():
+            images = self.editor.openai_images_for_route(route_id)
+            if route.enabled and route.protocol == "openai_images_edit" and images is not None:
+                claim(f"editor route {route_id}", images.base_url, images.model)
+        if self.generation_pipeline is not None:
+            for generator_id, generator in self.generation_pipeline.generators.items():
+                if (
+                    isinstance(generator, GeneratorSettings)
+                    and generator.client is not None
+                    and generator.enabled
+                ):
+                    claim(
+                        f"generator {generator_id}",
+                        generator.client.base_url,
+                        generator.client.identity["model"],
+                    )
         return self
 
     @model_validator(mode="after")
