@@ -122,8 +122,9 @@ def nudge_lines(
             f"[ctx-nudge] Context is about {tokens // 1000}K tokens (threshold {thresholds[crossed - 1] // 1000}K): "
             f"rewrite your authoritative snapshot in {PM_NOTE} now (decisions, running workers and Gemini jobs, "
             "pending user questions, next steps). "
-            f"Compaction runs near {near // 1000}K and the PreCompact hook only appends a mechanical snapshot "
-            "(git status, busy workers, Gemini jobs), so decisions and open questions not written there may be lost. "
+            f"Compaction runs near {near // 1000}K and the PreCompact hook only writes a mechanical snapshot "
+            "(git status, busy workers, Gemini jobs), so decisions and open questions not written there may be lost; "
+            "keep them under the USER AGREEMENTS and NOW headings, which the SessionStart hook re-injects. "
             "Then continue. Nothing was compacted."
         ]
     compaction = (
