@@ -3638,6 +3638,40 @@ class EditorSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def validate_openai_images_route_endpoints_are_distinct(self) -> EditorSettings:
+        """One Images Edit endpoint serves one model identity.
+
+        R3-H200-PROFILE: an H200 profile declares a Qwen and a FLUX route side by side, and
+        a copied ``base_url`` would send one model's requests to the other's server while
+        each binding still passed its own identity checks. Routes may share an endpoint
+        (alternative request profiles of one model) only with the same served identity.
+        """
+
+        from image_correction.qwen_client import validate_base_url
+
+        served: dict[tuple[str, str], tuple[str, str, str, str, str]] = {}
+        for route_id, route in self.services.items():
+            images = self.openai_images_for_route(route_id)
+            if not route.enabled or route.protocol != "openai_images_edit" or images is None:
+                continue
+            endpoint = (
+                validate_base_url(
+                    images.base_url, allow_remote_endpoint=images.allow_remote_endpoint
+                ),
+                images.endpoint_route,
+            )
+            identity = (
+                images.model,
+                images.model_variant,
+                images.provider_id,
+                images.runtime_id,
+                images.runtime_revision,
+            )
+            if served.setdefault(endpoint, identity) != identity:
+                raise ValueError("an OpenAI Images endpoint cannot serve two model identities")
+        return self
+
+    @model_validator(mode="after")
     def validate_managed_images_edit_bindings(self) -> EditorSettings:
         """An Images Edit binding to a managed ``editor-serve`` must fit what it serves.
 

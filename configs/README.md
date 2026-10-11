@@ -426,3 +426,13 @@ Managed Images Edit responses disclose the observed policy and compute/cast meta
 `x_torch_execution_precision`. Managed embedding run identities require `allow_tf32`
 even when false; older missing-field identities are unqualified. Both false and true
 identity digests need fresh threshold and role evidence.
+
+## H200 profile: image routes, VLM, references and GPUs (R3-H200-PROFILE)
+
+CPU-only content; nothing below is a live H200 qualification (`not_run`, see [N081](../docs/note/N081-h200-primary-sources.md)).
+
+- **Routes** `qwen-image-2.1-images-edit` (SGLang Diffusion contract, declared cap 10 references) and `flux2-klein-4b-images-edit` (vLLM-Omni contract, cap 3) sit in `editor.openai_images_routes` and `editor.services`. Both are `evaluation_only`, `production_qualification: none`, absent from `correction.candidate_policy`, with all-zero evidence digests; hosts are `example.invalid` placeholders. Replace the host, key file and runtime pin, then qualify the exact endpoint before moving a route into the ordered list. One endpoint serves one model identity (config refuses two identities on one `base_url`).
+- **Klein 9B** is selected on the Klein route by `model_variant: flux2-klein-9b`, `model: flux.2-klein-9b`, the service `model_id` to match, and `model_license_acknowledgement: flux-non-commercial-license` (13a). The committed profile never acknowledges a licence; a missing or different value fails the load. No 9B tokenizer manifest is approved, so composition stays fail-closed.
+- **References:** `correction.references.total_reference_limit` and `generation_pipeline.retrieval.total_reference_limit` are 10; the per-route cap is still `min(policy, route, total)`, so the Klein route bounds at 3 and any route at its qualified cap.
+- **VLM:** only registered identities load (`APPROVED_VLM_GGUF_IDENTITIES`: `qwen35-2b`, `qwen38-27b`). Selecting `qwen38-27b` edits `vision`, `verification.model_id` and the `vlm.providers` descriptor together (`tests/unit/test_h200_profile.py`). Qwen3.5-27B BF16 (vLLM/SGLang) has no registered identity and is refused until its file closure is pinned.
+- **GPUs:** `execution.gpu_ids`, `gpu_count` and `max_gpu_workers` must agree, and the managed VLM must name the same devices (`vision.server_strategy: replicated`, `server_gpu_devices: [CUDA0, CUDA1, ...]`); any mismatch is refused instead of ignoring a selected GPU.
