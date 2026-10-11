@@ -20,6 +20,7 @@ from typing import Any, cast
 import pytest
 
 import image_correction
+from image_correction import vast_host
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
 
@@ -33,6 +34,7 @@ ENTRY_SCRIPTS = [
     "run_plan.sh",
     "serve_sglang.sh",
     "serve_vllm.sh",
+    "serve_vlm.sh",
     "make_bundle.sh",
     "unpack_bundle.sh",
 ]
@@ -100,7 +102,7 @@ def test_scripts_are_lf_only_and_start_with_the_bash_shebang(script: Path) -> No
 def test_entry_scripts_fail_fast_and_support_a_dry_run(name: str) -> None:
     text = _text(name)
     assert "set -euo pipefail" in text
-    if name not in {"serve_sglang.sh", "serve_vllm.sh"}:
+    if name not in {"serve_sglang.sh", "serve_vllm.sh", "serve_vlm.sh"}:
         assert "--dry-run" in text
     assert 'source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/' in text
 
@@ -108,6 +110,29 @@ def test_entry_scripts_fail_fast_and_support_a_dry_run(name: str) -> None:
 def test_gitattributes_forces_lf_for_shell_scripts() -> None:
     lines = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
     assert "*.sh text eol=lf" in lines
+
+
+def test_every_shell_script_in_the_repository_resolves_to_lf_and_is_lf_on_disk() -> None:
+    # The host runs these under bash: one CRLF byte breaks a shebang or a here-document.
+    scripts = sorted(
+        path
+        for base in (ROOT / "scripts", ROOT / "tools", ROOT / "tests")
+        if base.is_dir()
+        for path in base.rglob("*.sh")
+    )
+    assert scripts, "no shell script found"
+    relative = [path.relative_to(ROOT).as_posix() for path in scripts]
+    attrs = subprocess.run(
+        ["git", "-C", str(ROOT), "check-attr", "text", "eol", "--", *relative],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert len(attrs) == 2 * len(relative)
+    for line in attrs:
+        assert line.endswith(("text: set", "eol: lf")), line
+    for path in scripts:
+        assert b"\r" not in path.read_bytes(), path
 
 
 def test_scripts_never_read_or_print_secret_files() -> None:
@@ -124,8 +149,8 @@ def test_scripts_never_read_or_print_secret_files() -> None:
         for line in script.read_text(encoding="utf-8").splitlines():
             if "huggingface.token" in line and not line.lstrip().startswith("#"):
                 harmless = (
-                    r"-f \"|store-token|scp -P|requires_credentials|printf|warn |log |die "
-                    r"|unpack_bundle|TOKEN_FILE="
+                    r"-f \"|store-token|vast_remote_session stage|requires_credentials|printf"
+                    r"|warn |log |die |unpack_bundle|TOKEN_FILE="
                 )
                 assert re.search(harmless, line), line
     # The only .secrets content a script handles is the key it generates itself, mode 0600.
@@ -423,17 +448,27 @@ def test_transfer_scripts_dry_run(tmp_path: Path) -> None:
     bundle = _run_script(tmp_path, "make_bundle.sh", "some-branch", "--dry-run")
     assert bundle.returncode == 0, bundle.stderr
     assert "git -C" in bundle.stdout and "bundle verify" in bundle.stdout
-    assert "scp -P PORT" in bundle.stdout and "image-correction-some-branch.bundle" in bundle.stdout
-    assert "Bundle head commit:" in bundle.stdout and "sha256sum -c" in bundle.stdout
-    assert "--hf-token-stdin" in bundle.stdout and "--expect-commit" in bundle.stdout
-    assert "scp -P PORT .secrets" not in bundle.stdout
+    assert "image-correction-some-branch.bundle" in bundle.stdout
+    assert "Bundle head commit:" in bundle.stdout and "status --porcelain" in bundle.stdout
+    assert "vast_remote_session stage --confirm-live --host" in bundle.stdout
+    assert "--expect-commit" in bundle.stdout
+    assert "scp " not in bundle.stdout and " < " not in bundle.stdout
     outside = _run_script(tmp_path, "make_bundle.sh", "b", "/tmp/elsewhere", "--dry-run")
     assert outside.returncode != 0 and "inside the project root" in outside.stderr
     missing = _run_script(tmp_path, "make_bundle.sh", "--dry-run")
     assert missing.returncode != 0
-    unpack = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run")
+    head = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    unpack = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run", "--expect-commit", head)
     assert unpack.returncode == 0, unpack.stderr
     assert "SAM 3 (gated) steps will be not_run" in unpack.stdout
+    # PM decision: the commit check is mandatory, never a warning.
+    absent = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run")
+    assert absent.returncode != 0 and "--expect-commit is required" in absent.stderr
     assert "Next:" in unpack.stdout
     bad = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run", "--hf-token", "/no/such/token")
     assert bad.returncode != 0
@@ -443,3 +478,128 @@ def test_transfer_scripts_dry_run(tmp_path: Path) -> None:
     assert wrong.returncode != 0 and "not the expected commit" in wrong.stderr
     short = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run", "--expect-commit", "abc")
     assert short.returncode != 0
+
+
+# --------------------------------------------------------------------------------------
+# Hold-mode credential preflight: the real serve_common.sh against a staged host tree
+# --------------------------------------------------------------------------------------
+
+PLACEHOLDER_TEXT = "tracked placeholder, not a secret\n"
+HOLD_KEYS = (".secrets/qwen-service.api-key", ".secrets/sglang-diffusion-images.api-key")
+
+
+def _staged_host(tmp_path: Path) -> Path:
+    """A host tree as `stage` leaves it: kit scripts, profiles, the stdlib helper, the tracked
+    placeholder with its manifest entry, the HF token and both pushed session keys."""
+
+    import hashlib
+
+    host = tmp_path / "host"
+    (host / "scripts/vast").mkdir(parents=True)
+    for script in SCRIPT_DIR.glob("*.sh"):
+        shutil.copyfile(script, host / "scripts/vast" / script.name)
+    (host / "configs/vast").mkdir(parents=True)
+    for profile in (ROOT / "configs/vast").glob("*.json"):
+        shutil.copyfile(profile, host / "configs/vast" / profile.name)
+    package = host / "src/image_correction"
+    package.mkdir(parents=True)
+    for name in ("__init__.py", "vast_host.py"):
+        shutil.copyfile(ROOT / "src/image_correction" / name, package / name)
+    secrets = host / ".secrets"
+    secrets.mkdir()
+    (secrets / "README.md").write_bytes(PLACEHOLDER_TEXT.encode())
+    entry = {
+        "path": ".secrets/README.md",
+        "bytes": len(PLACEHOLDER_TEXT),
+        "sha256": hashlib.sha256(PLACEHOLDER_TEXT.encode()).hexdigest(),
+    }
+    (host / "MANIFEST.json").write_text(json.dumps({"files": [entry]}), encoding="utf-8")
+    (secrets / "huggingface.token").write_text("hf-dummy\n", encoding="utf-8")
+    for key in HOLD_KEYS:
+        (host / key).write_text("session-key-dummy\n", encoding="utf-8")
+    return host
+
+
+_HOLD_HARNESS = """set -euo pipefail
+source "$1/scripts/vast/serve_common.sh"
+take_runtime_lock() { echo REACHED_RUNTIME_LOCK; exit 0; }
+SV_HOLD=1 SV_HOLD_SECONDS=60 SV_DEADLINE_MINUTES=5 SV_KEY_PROVIDED=1 SV_RUNTIME=probe
+SV_KEY_REL="$(remote_get services.sglang.key_file)"
+cd "$1"
+serve_lifecycle
+"""
+
+
+def _hold_preflight(tmp_path: Path, host: Path) -> subprocess.CompletedProcess[str]:
+    assert BASH is not None
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir(exist_ok=True)
+    env = _dry_env(shim_dir)
+    for name in list(env):
+        if name.upper().startswith(vast_host.FOREIGN_ENV_PREFIXES) or (
+            name.upper() in vast_host.HF_ENV_NAMES
+        ):
+            del env[name]
+    env.pop("REMOTE_PROFILE", None)
+    return subprocess.run(
+        [BASH, "-c", _HOLD_HARNESS, "hold-harness", str(host.as_posix())],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+@needs_bash
+def test_hold_preflight_accepts_the_staged_host_with_both_pushed_keys(tmp_path: Path) -> None:
+    # F1 and F2: the cloned README placeholder and the other service's pushed key are expected.
+    done = _hold_preflight(tmp_path, _staged_host(tmp_path))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "REACHED_RUNTIME_LOCK" in done.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "tamper",
+    ["third_key", "edited_placeholder", "unlisted_note", "missing_manifest"],
+)
+def test_hold_preflight_refuses_anything_beyond_the_expected_set(
+    tmp_path: Path, tamper: str
+) -> None:
+    host = _staged_host(tmp_path)
+    secrets = host / ".secrets"
+    if tamper == "third_key":
+        (secrets / "extra-service.api-key").write_text("x\n", encoding="utf-8")
+    elif tamper == "edited_placeholder":
+        (secrets / "README.md").write_text("edited after the release\n", encoding="utf-8")
+    elif tamper == "unlisted_note":
+        (secrets / "NOTES.md").write_text("not in the manifest\n", encoding="utf-8")
+    else:
+        (host / "MANIFEST.json").unlink()
+    done = _hold_preflight(tmp_path, host)
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert "REACHED_RUNTIME_LOCK" not in done.stdout
+    report = json.loads(done.stdout.splitlines()[-1])
+    assert report["status"] == "failed"
+    assert [item["name"] for item in report["findings"]] != []
+
+
+def test_make_bundle_prints_a_stage_command_the_real_parser_accepts_as_live() -> None:
+    # The printed one-liner must carry --confirm-live (stage refuses to contact a host without it).
+    from image_correction import vast_remote_session
+
+    line = next(
+        row for row in _text("make_bundle.sh").splitlines() if "vast_remote_session stage" in row
+    )
+    words = line.split("vast_remote_session stage", 1)[1].strip().rstrip('\\" ').split()
+    words = [
+        {"HOST": "198.51.100.7", "PORT": "2222", "SHA256:...": "SHA256:" + "A" * 43}.get(word, word)
+        for word in words
+    ]
+    words = [word.replace("${BUNDLE_REL}", "b.bundle").replace("${BRANCH}", "br") for word in words]
+    words = [word.replace("${HEAD_SHA}", "0" * 40) for word in words]
+    args = vast_remote_session.build_parser().parse_args(["stage", *words])
+    assert args.confirm_live is True
+    assert args.expect_commit == "0" * 40

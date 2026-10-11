@@ -280,6 +280,9 @@ vast_host_cmd() {
 # One host profile value by dotted key, or one list element per line.
 host_get() { vast_host_capture get --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" "$1"; }
 host_get_lines() { vast_host_capture get --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --lines "$1"; }
+# Option (b) remote-service profile (service ids, proxy ports, identities, service key files).
+REMOTE_PROFILE="${REMOTE_PROFILE:-configs/vast/l40s-remote.json}"
+remote_get() { vast_host_capture json-get --project-root "${ROOT}" --file "${REMOTE_PROFILE}" "$1"; }
 host_flag_true() { case "$(host_get "$1")" in true|True) return 0 ;; *) return 1 ;; esac; }
 
 # The rental deadline guard: refuse a step whose profile estimate exceeds the remaining time.

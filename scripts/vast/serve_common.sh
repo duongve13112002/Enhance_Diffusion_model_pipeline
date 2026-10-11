@@ -22,6 +22,8 @@
 #   SV_SERVER_PORT   port the server process listens on
 #   SV_MODEL_NAME    model name sent in probe requests
 #   SV_MANIFEST      primary snapshot manifest (verified offline before any GPU work)
+#   SV_VERIFY_CMD    optional offline verification command (array) replacing the SV_MANIFEST check;
+#                    it prints one JSON document
 #   SV_VERIFY_EXTRA  extra manifests to verify offline (array, may be empty)
 #   SV_PACKAGES      space separated package names recorded with their versions
 #   SV_KEY_REL       service key file below .secrets/
@@ -33,6 +35,15 @@
 #   SV_LABELS        key=value labels for the record (array, may be empty)
 #   SV_EDIT_IMAGE    source image of the edit probe, relative to the project root
 #   SV_PROBE         1 to run the generation and the edit probe
+# Option (b) hold mode (a rented host driven from a local orchestrator through an SSH tunnel):
+#   SV_HOLD          1 to keep the verified service up after the probes until a stop file
+#                    appears, the server or proxy dies, or the hold deadline passes
+#   SV_KEY_PROVIDED  1 when the orchestrator pushed the service key over SSH stdin (the key must
+#                    exist and is never generated); mandatory together with a hold
+#   SV_HOLD_SECONDS, SV_DEADLINE_MINUTES  mandatory positive integers in hold mode; the hold ends
+#                    after the smaller of the two (there is no default deadline)
+#   SV_SERVICE_ID, SV_PROVIDER, SV_MODEL_IDENTITY, SV_RUNTIME_VERSION_CMD  identity written to the
+#                    ready record (the version is observed by running the command, not assumed)
 # shellcheck shell=bash
 
 # shellcheck source=scripts/vast/common.sh
@@ -46,6 +57,9 @@ LC_KEY_REL=""
 LC_LOG_RELS=()
 LC_GRACE=""
 LC_CLEANED=0
+LC_READY_REL=""
+HOLD_REASON="not_held"
+SV_VERIFY_CMD=()
 
 # One heavy runtime at a time: a second launcher fails fast instead of queueing on the GPU.
 take_runtime_lock() {
@@ -58,6 +72,15 @@ take_runtime_lock() {
 # Create a fresh service key (mode 0600) below .secrets/; the value is never printed.
 new_service_key() {
   local keyfile="$1"
+  if [ "${SV_KEY_PROVIDED:-0}" = "1" ]; then
+    # Option (b): the key was pushed over SSH stdin; a missing key must not become a new one.
+    if [ "${DRY_RUN}" = "1" ]; then
+      printf '+ require the pushed key file %q\n' "${keyfile}"
+      return 0
+    fi
+    [ -s "${keyfile}" ] || die "SV_KEY_PROVIDED is set but ${keyfile} is missing or empty"
+    return 0
+  fi
   if [ "${DRY_RUN}" = "1" ]; then
     printf '+ (umask 077; generate a fresh key into %q)\n' "${keyfile}"
     return 0
@@ -105,6 +128,9 @@ lc_stop_processes() {
   if [ -n "${LC_RUNTIME}" ] && [ "${DRY_RUN}" != "1" ]; then
     rm -f "${ROOT}/.tmp/vast/${LC_RUNTIME}.pid" "${ROOT}/.tmp/vast/${LC_RUNTIME}-proxy.pid"
   fi
+  if [ -n "${LC_READY_REL}" ] && [ "${DRY_RUN}" != "1" ]; then
+    rm -f "${ROOT}/${LC_READY_REL}"
+  fi
   LC_PID=0
   LC_PROXY_PID=0
 }
@@ -128,6 +154,74 @@ lc_install_traps() {
   trap lc_cleanup EXIT
   trap 'lc_cleanup; exit 130' INT
   trap 'lc_cleanup; exit 143' TERM
+}
+
+# Hold mode needs a positive integer for the hold seconds and the session deadline minutes: an
+# unset or malformed value aborts before any GPU work (the profile's 360 is never a fallback).
+hold_require_limits() {
+  local name
+  for name in SV_HOLD_SECONDS SV_DEADLINE_MINUTES; do
+    case "${!name:-}" in
+      ''|*[!0-9]*|0) die "hold mode needs ${name} as a positive integer (no default deadline)" ;;
+    esac
+  done
+  [ "${SV_KEY_PROVIDED:-0}" = "1" ] || die "hold mode needs SV_KEY_PROVIDED=1 (the orchestrator pushes the key)"
+}
+
+# Seconds the hold may last: the smaller of the hold limit and the remaining session time.
+hold_budget_seconds() {
+  local by_minutes=$((SV_DEADLINE_MINUTES * 60))
+  if [ "${SV_HOLD_SECONDS}" -lt "${by_minutes}" ]; then
+    printf '%s\n' "${SV_HOLD_SECONDS}"
+  else
+    printf '%s\n' "${by_minutes}"
+  fi
+}
+
+# Publish the ready record, then wait for a stop file, a dead server or proxy, or the deadline.
+# Sets HOLD_REASON. The record carries the observed runtime version and the key digest.
+lc_hold() {
+  local stop_rel="$1" budget end version
+  if [ "${DRY_RUN}" = "1" ]; then
+    printf '+ vast_host write-ready --file %q ; hold until %q appears or the deadline passes\n' \
+      "${LC_READY_REL}" "${stop_rel}"
+    HOLD_REASON="dry_run"
+    return 0
+  fi
+  budget="$(hold_budget_seconds)"
+  end=$(($(date +%s) + budget))
+  version="$("${SV_RUNTIME_VERSION_CMD[@]}" | tr -d '\r' | head -n 1)"
+  if [ -z "${version}" ]; then
+    HOLD_REASON="version_unreadable"
+    return 0
+  fi
+  if ! vast_host_cmd write-ready --project-root "${ROOT}" --file "${LC_READY_REL}" \
+    --key-file "${SV_KEY_REL}" --service-id "${SV_SERVICE_ID}" --provider "${SV_PROVIDER}" \
+    --runtime "${SV_RUNTIME}" --model "${SV_MODEL_IDENTITY}" --runtime-version "${version}" \
+    --port "${SV_PORT}" --pid "${LC_PID}" --hold-deadline-epoch "${end}"; then
+    HOLD_REASON="ready_record_failed"
+    return 0
+  fi
+  rm -f "${ROOT}/${stop_rel}"
+  log "${SV_RUNTIME}: held on 127.0.0.1:${SV_PORT} for at most ${budget}s (stop file ${stop_rel})"
+  HOLD_REASON="deadline"
+  while [ "$(date +%s)" -lt "${end}" ]; do
+    if [ -e "${ROOT}/${stop_rel}" ]; then
+      HOLD_REASON="stop_file"
+      break
+    fi
+    if ! group_alive "${LC_PID}"; then
+      HOLD_REASON="server_died"
+      break
+    fi
+    if [ "${SV_KEY_MODE}" = "proxy" ] && ! group_alive "${LC_PROXY_PID}"; then
+      HOLD_REASON="proxy_died"
+      break
+    fi
+    # protocol-bound: one-second poll of the stop file and of the server and proxy groups.
+    sleep 1
+  done
+  rm -f "${ROOT}/${stop_rel}"
 }
 
 # Decide the VRAM-cap check from the watcher report. It sets the caller's `peak` and `cap_check`
@@ -164,6 +258,14 @@ serve_lifecycle() {
   LC_KEY_REL="${SV_KEY_REL}"
   LC_LOG_RELS=("${out_rel}/server.log" "${out_rel}/proxy.log" "${out_rel}/watch.json")
   make_dirs "${out}"
+  if [ "${SV_HOLD:-0}" = "1" ]; then
+    hold_require_limits
+    LC_READY_REL=".tmp/vast/ready/${SV_RUNTIME}.json"
+    # Decision 217: only the HF token, the tracked placeholders and the session service keys may
+    # exist on this host. The orchestrator pushes every service key before any hold starts, so the
+    # expected set is the whole remote profile's key list, not this service's key alone.
+    vast_host_cmd foreign-credentials --project-root "${ROOT}" --profile "${REMOTE_PROFILE}"
+  fi
   take_runtime_lock
   lc_install_traps
 
@@ -176,8 +278,16 @@ serve_lifecycle() {
     help_requires "${out}/runtime-help.txt" "${required[@]}"
   fi
 
-  # Offline verification of the snapshot and the extra artifacts (hash-checked file lists).
-  if [ "${DRY_RUN}" = "1" ]; then
+  # Offline verification of the snapshot and the extra artifacts (hash-checked file lists). A
+  # runtime whose artifacts are not one project manifest (the VLM: GGUF, projector and a
+  # source-built server) names its own offline verification command in SV_VERIFY_CMD.
+  if [ "${#SV_VERIFY_CMD[@]}" -gt 0 ]; then
+    if [ "${DRY_RUN}" = "1" ]; then
+      printf '+ %q ... > %q\n' "${SV_VERIFY_CMD[0]}" "${out_rel}/snapshot-verify.json"
+    else
+      "${SV_VERIFY_CMD[@]}" >"${out}/snapshot-verify.json"
+    fi
+  elif [ "${DRY_RUN}" = "1" ]; then
     printf '+ vast_host acquire-manifest --manifest %q > %q\n' "${SV_MANIFEST}" "${out_rel}/snapshot-verify.json"
   else
     "${py}" -B -m image_correction.vast_host acquire-manifest --project-root "${ROOT}" \
@@ -208,7 +318,8 @@ serve_lifecycle() {
   if [ "${DRY_RUN}" != "1" ]; then printf '%s\n' "${LC_PID}" >"${ROOT}/.tmp/vast/${SV_RUNTIME}.pid"; fi
   if [ "${SV_KEY_MODE}" = "proxy" ]; then
     start_group "${out}/proxy.log" "${py}" -B -m image_correction.vast_host serve-proxy \
-      --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --api-key-file "${SV_KEY_REL}"
+      --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --api-key-file "${SV_KEY_REL}" \
+      --listen-port "${SV_PORT}" --upstream-port "${SV_SERVER_PORT}"
     LC_PROXY_PID="${STARTED_PID}"
     if [ "${DRY_RUN}" != "1" ]; then printf '%s\n' "${LC_PROXY_PID}" >"${ROOT}/.tmp/vast/${SV_RUNTIME}-proxy.pid"; fi
   fi
@@ -255,6 +366,18 @@ serve_lifecycle() {
     fi
   fi
 
+  if [ "${SV_HOLD:-0}" = "1" ] && [ "${auth}" = "ok" ] \
+    && { [ "${SV_PROBE}" != "1" ] || { [ "${gen}" = ok ] && [ "${edit}" = ok ]; }; }; then
+    lc_hold ".tmp/vast/hold/${SV_RUNTIME}.stop"
+    case "${HOLD_REASON}" in
+      stop_file|deadline|dry_run) ;;
+      *)
+        warn "${SV_RUNTIME}: the hold ended early (${HOLD_REASON})"
+        labels+=(--label "hold_end=${HOLD_REASON}")
+        ;;
+    esac
+  fi
+
   lc_stop_processes
   if vast_host_cmd gpu-free --project-root "${ROOT}" --host-profile "${HOST_PROFILE}"; then
     released="true"
@@ -284,6 +407,11 @@ serve_lifecycle() {
     code=3
   fi
   if [ "${SV_PROBE}" = "1" ] && { [ "${gen}" != ok ] || [ "${edit}" != ok ]; }; then code=3; fi
+  case "${HOLD_REASON}" in
+    not_held|stop_file|deadline|dry_run) ;;
+    *) code=3 ;;
+  esac
+  if [ "${SV_HOLD:-0}" = "1" ] && [ "${HOLD_REASON}" = "not_held" ]; then code=3; fi
   log "${SV_RUNTIME}: health=${health} bind=${bind} auth=${auth} generation=${gen} edit=${edit} released=${released} peak_mib=${peak} (record in ${out_rel})"
   return "${code}"
 }

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # PM machine side of the transfer: create a verified git bundle of one committed branch and
-# print the exact copy commands, the bundle head commit and the host-side verification. The
-# bundle holds committed content only (no .venv, models, runs, .secrets or any untracked
-# file), so nothing private can travel inside it.
+# print the bundle head commit and the `stage` command that sends it over the pinned SSH
+# connection. The bundle holds committed content only (no .venv, models, runs, .secrets or any
+# untracked file), so nothing private can travel inside it. A working tree with uncommitted or
+# untracked changes is refused: the host would run a commit that differs from what was tested.
 #
 # Usage: scripts/vast/make_bundle.sh <branch> [output-dir]      (default output .tmp/vast-transfer)
 #        [--dry-run]
@@ -16,7 +17,7 @@ OUT_DIR="${ROOT}/.tmp/vast-transfer"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
-    -h|--help) sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)
       if [ -z "${BRANCH}" ]; then BRANCH="$1"; else OUT_DIR="$1"; fi
       ;;
@@ -29,6 +30,13 @@ case "${OUT_DIR}" in
   *) die "the output directory must stay inside the project root" ;;
 esac
 
+if [ "${DRY_RUN}" = "1" ]; then
+  printf '+ git -C %s status --porcelain --untracked-files=all  (must print nothing)\n' "${ROOT}"
+else
+  dirty="$(git -C "${ROOT}" status --porcelain --untracked-files=all)"
+  [ -z "${dirty}" ] || die "the working tree is not clean; commit or remove the changes first"
+fi
+
 BUNDLE_NAME="image-correction-${BRANCH//\//-}.bundle"
 BUNDLE="${OUT_DIR}/${BUNDLE_NAME}"
 make_dirs "${OUT_DIR}"
@@ -40,14 +48,9 @@ else
   HEAD_SHA="$(git -C "${ROOT}" rev-parse --verify "${BRANCH}^{commit}")"
   (cd "${OUT_DIR}" && sha256sum "${BUNDLE_NAME}" | tee "${BUNDLE_NAME}.sha256")
 fi
+BUNDLE_REL="${BUNDLE#"${ROOT}"/}"
 printf '%s\n' \
   "Bundle head commit: ${HEAD_SHA}" \
-  "Next, from this machine (replace HOST and PORT):" \
-  "  scp -P PORT \"${BUNDLE}\" \"${BUNDLE}.sha256\" root@HOST:/workspace/" \
-  "  scp -P PORT -r runs/vast-inputs root@HOST:/workspace/inputs   # plan inputs named in the host profile" \
-  "On the host:" \
-  "  cd /workspace && sha256sum -c ${BUNDLE_NAME}.sha256" \
-  "  git clone /workspace/${BUNDLE_NAME} -b ${BRANCH} image-correction" \
-  "From this machine, one command unpacks the inputs, verifies the commit and passes the token on stdin" \
-  "(gated SAM 3 only; the token is never copied as a file by scp, never an argument, never logged):" \
-  "  ssh -p PORT root@HOST 'cd /workspace/image-correction && bash scripts/vast/unpack_bundle.sh --inputs /workspace/inputs --expect-commit ${HEAD_SHA} --hf-token-stdin' < .secrets/huggingface.token"
+  "Next, from this machine, in one line (works in PowerShell and bash; replace HOST, PORT, the key file and the fingerprint from the Vast console):" \
+  "  python -m image_correction.vast_remote_session stage --confirm-live --host HOST --port PORT --user root --identity-file .secrets/vast-ssh-key --host-key-fingerprint SHA256:... --bundle ${BUNDLE_REL} --branch ${BRANCH} --expect-commit ${HEAD_SHA} --inputs-dir runs/vast-inputs --hf-token-file .secrets/huggingface.token" \
+  "stage uploads the bundle and its checksum over the pinned connection, verifies the checksum, clones the branch, copies the plan inputs and runs unpack_bundle.sh --expect-commit with the token on stdin (gated SAM 3 only; never an argument, never logged)."
