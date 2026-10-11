@@ -1257,7 +1257,9 @@ async def test_a_work_deadline_timeout_keeps_its_label_when_the_cleanup_overruns
     None
 ):
     harness = GenHarness(collar_script())
-    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.2, timeout_seconds=0.4)
+    # Wide margins: with 0.2/0.4 s a loaded Windows runner let the outer window lapse
+    # during the cleanup, so the shutdown timer fired instead of the work deadline.
+    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.5, timeout_seconds=3.0)
     harness.enhancer._cleanup_seconds = 0.05
     spy = escalating(harness)
     hanging_call(harness)
@@ -1302,9 +1304,15 @@ async def test_the_enhancer_shares_the_startup_budget_only_while_it_runs(mode: s
     assert SHARED_STARTUP_BUDGET.get() is False
     if mode == "cancel":
         harness.script[REWRITE_STAGE] = [(30.0, rewrite(COLLAR_TEXT))]
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.05):
-                await harness.run()
+        # Cancel only once the enhancer has started (a fixed 0.05 s timer could fire
+        # before the start on a loaded runner, and the check would observe nothing).
+        task = asyncio.create_task(harness.run())
+        async with asyncio.timeout(10.0):
+            while not seen:
+                await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
     else:
         await harness.run()
     assert seen == [True]
