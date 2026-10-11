@@ -521,7 +521,10 @@ def _models_with_weight(root: Path) -> Path:
     return keep
 
 
-@pytest.mark.parametrize("target", ["runs/C:w.bin", "runs/x:stream", "runs/a/C:", "C:runs"])
+@pytest.mark.parametrize(
+    "target",
+    ["runs/C:w.bin", "runs/x:stream", "runs/a/C:", "C:runs", "runs/.. ", "runs/a.", "runs/a /b"],
+)
 def test_scr_scrub_refuses_drive_and_stream_parts(tmp_path: Path, target: str) -> None:
     (tmp_path / "runs").mkdir()
     with pytest.raises(vh.VastHostError, match="scrub is limited"):

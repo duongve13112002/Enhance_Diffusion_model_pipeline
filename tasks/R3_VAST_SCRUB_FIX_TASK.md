@@ -30,17 +30,19 @@ Both reviewers RETURNED it:
 - **Sibling sweep:** every other recursive delete in `src/` is `shutil.rmtree`, which does not follow symlinks or junctions (Python 3.8+), on code-owned staging paths. `b3_cluster_smoke` walks with `followlinks=False` only to inspect before `rmtree`. No other site has the class.
 - **Residual (P3, accepted):** a time-of-check/time-of-use race between validation and deletion. The Vast host is single-tenant and destroyed after use (Opus F5).
 
+## Round 2
+
+Opus ([re-review](R3_VAST_SCRUB_FIX_REREVIEW_CLAUDE.md)) and Gemini ([re-review](R3_VAST_SCRUB_FIX_REREVIEW_GEMINI.md)) ACCEPT; every round-1 finding fixed as a class. PM fixed the Opus P3 notes: N1 (a part ending in a dot or space is refused), N2 (iterative post-order removal, no recursion limit). N3 (an `OSError` mid-tree loses the counts; same as before) stays a residual.
+
 ## Checks
 
-- Focused `test_vast_host_remote.py` passes.
-- ruff, ruff format and mypy are clean on `vast_host.py`.
-- Linux symlink branches run in Ubuntu CI.
+- Focused `test_vast_host_remote.py`: 173 passed, 0 skipped (junctions on Windows); ruff, ruff format, mypy clean on `vast_host.py`. Linux symlink branches run in Ubuntu CI (run 8).
 
 `not_run`: a live scrub on a Vast host (none rented).
 
 ## Handoff
 
-- **Current status:** attempt 2 is committed on `r3-batch-20261011`; the round-2 delta re-review is pending.
-- **What was already done:** the class fix and the tests above.
-- **What the next agent must do:** re-review only the delta from `b602535e`.
-- **What must not be repeated:** re-probing the round-1 forms that the new tests already cover.
+- **Current status:** accepted after round 2; merged on `r3-batch-20261011`.
+- **What was already done:** class fix, residual fixes, tests, reviews.
+- **What the next agent must do:** nothing; residuals F5 (TOCTOU) and N3 stay accepted.
+- **What must not be repeated:** the round-1 and round-2 probes; the tests cover them.

@@ -3768,7 +3768,10 @@ def scrub_paths(
         if (
             not parts
             or parts[0] not in SCRUB_ROOTS
-            or any(part in ("", ".", "..") or ":" in part for part in parts)
+            # Windows strips a trailing dot or space, so such a part is never a plain name.
+            or any(
+                part in ("", ".", "..") or ":" in part or part[-1:] in (".", " ") for part in parts
+            )
         ):
             raise VastHostError(f"scrub is limited to {SCRUB_ROOTS}")
         target = base.joinpath(*parts)
@@ -3818,12 +3821,23 @@ def _remove_without_following(path: Path, counts: dict[str, int]) -> None:
         path.unlink()
         counts["removed_files"] += 1
         return
-    with os.scandir(path) as entries:
-        children = [Path(entry.path) for entry in entries]
-    for child in children:
-        _remove_without_following(child, counts)
-    path.rmdir()
-    counts["removed_dirs"] += 1
+    # Iterative post-order walk (no recursion limit): a directory is removed after its
+    # entries; a link or junction entry is removed itself and never entered.
+    stack: list[tuple[Path, bool]] = [(path, False)]
+    while stack:
+        current, expanded = stack.pop()
+        if expanded:
+            current.rmdir()
+            counts["removed_dirs"] += 1
+            continue
+        stack.append((current, True))
+        with os.scandir(current) as entries:
+            children = [Path(entry.path) for entry in entries]
+        for child in children:
+            if _is_link(child) or not child.is_dir():
+                _remove_without_following(child, counts)
+            else:
+                stack.append((child, False))
 
 
 def _cmd_scrub(args: argparse.Namespace) -> int:
