@@ -814,6 +814,11 @@ def _correction_consumer(
         # eligible route; the sentinel stops after the diagnostic report preflight.
         source["services"][old_route] = raw["editor"]["services"][old_route]
         source["openai_images_routes"][old_route] = raw["editor"]["openai_images_routes"][old_route]
+        unrelated = source["openai_images_routes"][old_route]
+        if unrelated["base_url"] == binding["base_url"]:
+            # Decision 271: one OpenAI Images endpoint serves one model identity, so the
+            # unrelated route needs its own endpoint.
+            unrelated["base_url"] = unrelated["base_url"].replace(":8443/", ":8444/")
     else:
         correction["candidate_policy"]["ordered_service_ids"] = [route_id]
     for field in ("preservation", "technical_verification"):

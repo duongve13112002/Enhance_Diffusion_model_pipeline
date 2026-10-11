@@ -212,7 +212,9 @@ else:
     raise AssertionError('reconstruction dispatched')
 """
     result = subprocess.run(
-        [str(Path(sys.executable).resolve()), "-B", "-c", program],
+        # Unresolved: on Linux the venv interpreter is a symlink, and resolving it starts the
+        # base interpreter without the venv's site-packages.
+        [sys.executable, "-B", "-c", program],
         env=source_environment(),
         capture_output=True,
         text=True,
