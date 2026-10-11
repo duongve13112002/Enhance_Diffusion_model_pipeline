@@ -211,7 +211,6 @@ class CuratorImportProfile(_ProfileModel):
     domain: KnowledgeDomain
     concept_kind: ConceptKind
     asset_roles: tuple[ReferenceRole, ...] = Field(min_length=1)
-    assertion_status: AssertionStatus
     selector: str = Field(min_length=1, max_length=4_096)
     source_title_template: str = Field(min_length=1, max_length=512)
     applicability_facet: str = Field(min_length=1, max_length=128)
@@ -228,13 +227,6 @@ class CuratorImportProfile(_ProfileModel):
     licenses: dict[str, LicenseRule] = Field(min_length=1)
     publishers: dict[str, PublisherRule]
     default_publisher: PublisherRule | None = None
-
-    @field_validator("assertion_status")
-    @classmethod
-    def validate_status(cls, value: AssertionStatus) -> AssertionStatus:
-        if value is AssertionStatus.UNVERIFIED:
-            raise ValueError("the index refuses unverified assertions, so imports may not use it")
-        return value
 
     @field_validator("refused_identity_patterns")
     @classmethod
@@ -924,7 +916,7 @@ def _asset_payloads(
                     authority_tier=publisher.authority_tier,
                     extraction_activity_id=activity_id,
                     asserted_by=profile.importer_id,
-                    status=profile.assertion_status,
+                    status=AssertionStatus.UNVERIFIED,
                     version_id=f"{assertion_id}-ref-v1",
                     sha256=sha,
                 )
@@ -1074,7 +1066,7 @@ def _neutral_payload(
             payload.assertion,
             reviewed_by=None,
             reviewed_at=None,
-            status=profile.assertion_status,
+            status=AssertionStatus.UNVERIFIED,
         )
         return AssertionPayload(assertion=assertion)
     if isinstance(payload, ProvenanceActivityPayload):
@@ -1476,8 +1468,8 @@ def _preflight(
                             f"{record.record_id} has the bytes of existing asset {other}",
                         ).as_json()
                     )
-        elif current.payload_sha256 == record.payload_sha256:
-            heads[record.record_id] = record.payload_sha256
+        elif current.payload_sha256 == record.payload_sha256 or _is_approval_of(current, record):
+            heads[record.record_id] = current.payload_sha256
         else:
             heads[record.record_id] = current.payload_sha256
             conflicts.append(
@@ -1493,6 +1485,26 @@ def _preflight(
         conflicts
     )
     return heads
+
+
+def _is_approval_of(current: KnowledgeRecord, planned: KnowledgeRecord) -> bool:
+    """Whether an approved assertion differs from the planned draft only by its approval stamp."""
+
+    if not (
+        isinstance(current.payload, AssertionPayload)
+        and isinstance(planned.payload, AssertionPayload)
+        and current.review.state is ReviewState.APPROVED
+        and current.payload.assertion.status is AssertionStatus.USER_APPROVED
+    ):
+        return False
+    stamp = {
+        "status": planned.payload.assertion.status,
+        "reviewed_by": None,
+        "reviewed_at": None,
+        "version_id": planned.payload.assertion.version_id,
+        "revision_of": planned.payload.assertion.revision_of,
+    }
+    return current.payload.assertion.model_copy(update=stamp) == planned.payload.assertion
 
 
 def _base_report(planned: PlannedImport, *, command: str, commit: bool) -> dict[str, Any]:

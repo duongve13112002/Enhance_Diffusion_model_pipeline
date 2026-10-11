@@ -169,7 +169,7 @@ def test_profile_rejects_cloud_grant_and_overlapping_identities(project_root: Pa
     with pytest.raises(ValidationError):
         CuratorImportProfile.model_validate({**base, "curator_ids": [base["importer_id"]]})
     with pytest.raises(ValidationError):
-        CuratorImportProfile.model_validate({**base, "assertion_status": "unverified"})
+        CuratorImportProfile.model_validate({**base, "assertion_status": "user_approved"})
     with pytest.raises(ValidationError):
         CuratorImportProfile.model_validate({**base, "unexpected": 1})
 
@@ -1010,7 +1010,7 @@ def test_reimport_rewrites_agent_provenance_and_assertion_review(
         if isinstance(payload, AssertionPayload):
             assert payload.assertion.reviewed_by is None
             assert payload.assertion.reviewed_at is None
-            assert payload.assertion.status is profile.assertion_status
+            assert payload.assertion.status is AssertionStatus.UNVERIFIED
 
 
 def test_reimport_of_unknown_licence_is_an_issue_and_cloud_grants_are_replaced(

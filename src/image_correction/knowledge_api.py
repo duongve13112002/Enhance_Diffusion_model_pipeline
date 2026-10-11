@@ -100,7 +100,12 @@ from image_correction.knowledge_store import (
 )
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_retrieval import RequirementRetrievalResult
-from image_correction.references import ReferenceRole, RightsPolicy
+from image_correction.references import (
+    AssertionStatus,
+    ReferenceAssertion,
+    ReferenceRole,
+    RightsPolicy,
+)
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.sqlite_driver import SqliteSetupError
 
@@ -1358,7 +1363,11 @@ def create_knowledge_app(
                 else KnowledgeLifecycleState.REJECTED
             )
             revised = _revised_record(
-                current, current.payload, actor_id, review, lifecycle=lifecycle
+                current,
+                _payload_after_review(current, review),
+                actor_id,
+                review,
+                lifecycle=lifecycle,
             )
             result = await _run_owned_thread(
                 store.create_version,
@@ -1891,6 +1900,36 @@ async def _open_conflict(store: KnowledgeStore, record_id: str, if_match: str) -
     if current.lifecycle_state is not KnowledgeLifecycleState.DRAFT:
         raise KnowledgeApiError(409, "conflict_closed", "Conflict is already closed.")
     return current
+
+
+def _payload_after_review(current: KnowledgeRecord, review: ReviewDecision) -> KnowledgePayload:
+    """An imported assertion becomes user_approved only through a human approval decision.
+
+    A changed reference payload needs a new nested version identity, derived from the reviewed
+    version so a retried decision reuses it.
+    """
+
+    payload = current.payload
+    if (
+        review.state is not ReviewState.APPROVED
+        or not isinstance(payload, AssertionPayload)
+        or payload.assertion.status is not AssertionStatus.UNVERIFIED
+    ):
+        return payload
+    assertion = payload.assertion
+    digest = hashlib.sha256(current.version_id.encode("utf-8")).hexdigest()[:16]
+    return AssertionPayload(
+        assertion=ReferenceAssertion.model_validate(
+            {
+                **assertion.model_dump(mode="python"),
+                "status": AssertionStatus.USER_APPROVED,
+                "reviewed_by": review.reviewed_by,
+                "reviewed_at": review.reviewed_at,
+                "version_id": f"{assertion.assertion_id[:96]}-ref-{digest}",
+                "revision_of": assertion.version_id,
+            }
+        )
+    )
 
 
 def _revised_record(

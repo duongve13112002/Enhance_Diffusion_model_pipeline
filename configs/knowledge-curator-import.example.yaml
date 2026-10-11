@@ -18,9 +18,6 @@ knowledge_curator_import:
   concept_kind: concept
   asset_roles:
     - illustration
-  # unverified is refused by the index and the approval route keeps the payload unchanged, so
-  # imports carry user_approved; only a curator's record approval makes them eligible.
-  assertion_status: user_approved
   selector: whole-image
   source_title_template: "Reference image: {concept}"
   applicability_facet: depiction_context

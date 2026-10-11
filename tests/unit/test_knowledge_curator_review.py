@@ -22,6 +22,7 @@ from image_correction.knowledge_contracts import (
     KnowledgeLifecycleState,
     KnowledgeRecordKind,
     ReviewState,
+    knowledge_payload_sha256,
 )
 from image_correction.knowledge_curator_cli import EXIT_OK, EXIT_REFUSED, _main, main
 from image_correction.knowledge_curator_import import CuratorImportError, CuratorImportProfile
@@ -44,7 +45,7 @@ from image_correction.knowledge_store import KnowledgeStore
 from image_correction.openai_embeddings import EmbeddingBatchResult
 from image_correction.paths import ProjectPaths
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
-from image_correction.references import BindingDecision, RightsAction
+from image_correction.references import AssertionStatus, BindingDecision, RightsAction
 from image_correction.requirement_ledger import build_structured_requirement_ledger
 from tests.knowledge_curator_support import (
     CHEAP_PIN_COST,
@@ -670,6 +671,40 @@ def test_decide_records_the_cli_audit_marker_and_never_the_pin(
     assert approved
     assert {record.review.reason for record in approved} == {f"{CLI_DECISION_MARKER}: looks right"}
     assert {record.review.reviewed_by for record in approved} == {CURATOR}
+
+
+def _assertions(root: Path) -> list[Any]:
+    return [
+        record
+        for record in _store(root).list_current(500, require_complete=True)
+        if record.kind is KnowledgeRecordKind.ASSERTION
+    ]
+
+
+def test_imported_assertions_stay_unverified_until_a_human_approves_them(
+    curator_project: Path,
+) -> None:
+    _import_two(curator_project)
+    before = _assertions(curator_project)
+    assert before
+    for record in before:
+        assertion = record.payload.assertion
+        assert (assertion.status, assertion.reviewed_by) == (AssertionStatus.UNVERIFIED, None)
+    code = _cli(curator_project, *_decide_args(curator_project, CURATOR, "--approve"))
+    assert code == EXIT_OK
+    approved = [r for r in _assertions(curator_project) if r.review.state is ReviewState.APPROVED]
+    assert approved
+    for record in approved:
+        assertion = record.payload.assertion
+        assert assertion.status is AssertionStatus.USER_APPROVED
+        assert assertion.reviewed_by == CURATOR
+        assert assertion.reviewed_at == record.review.reviewed_at
+        assert record.payload_sha256 == knowledge_payload_sha256(record.payload)
+    untouched = [
+        r for r in _assertions(curator_project) if r.review.state is not ReviewState.APPROVED
+    ]
+    assert untouched
+    assert all(r.payload.assertion.status is AssertionStatus.UNVERIFIED for r in untouched)
 
 
 def test_reject_needs_the_curators_own_reason_before_any_pin_prompt(curator_project: Path) -> None:
