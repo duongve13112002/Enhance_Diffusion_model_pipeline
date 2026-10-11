@@ -261,6 +261,75 @@ def test_offline_verification_rejects_incomplete_or_changed_snapshot(
         )
 
 
+def _write_marker_without_weights_variant(directory: Path, manifest: ArtifactManifest) -> Path:
+    # The pre-R3-PREC marker shape: every field except the variant identity.
+    marker = directory / model_artifacts._MANIFEST_FILENAME
+    stale = {key: value for key, value in manifest.as_dict().items() if key != "weights_variant"}
+    marker.write_text(json.dumps(stale), encoding="utf-8")
+    return marker
+
+
+def test_stale_marker_over_exact_files_is_rewritten_offline_after_full_reverification(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _root(project_tmp, "sdxl-stale-marker")
+    paths = ProjectPaths(root)
+    manifest, payloads = _fixture_manifest()
+    _patch_manifest(monkeypatch, manifest)
+    directory = _install_fixture(root, manifest, payloads)
+    marker = _write_marker_without_weights_variant(directory, manifest)
+    verify_arguments = {
+        "weights_variant": "fp16",
+        "manifest_path": SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+        "manifest_sha256": manifest.sha256,
+    }
+    with pytest.raises(SdxlArtifactError):
+        verify_sdxl_inpaint_snapshot(paths, **verify_arguments)
+    downloader = RecordingDownloader({})
+
+    result = bootstrap_sdxl_inpaint_snapshot(paths, allow_download=False, downloader=downloader)
+
+    assert not downloader.requests
+    assert not result.downloaded
+    assert json.loads(marker.read_text(encoding="utf-8")) == manifest.as_dict()
+    verified = verify_sdxl_inpaint_snapshot(paths, **verify_arguments)
+    assert verified == directory
+
+
+@pytest.mark.parametrize("allow_download", [False, True])
+def test_stale_marker_over_changed_files_is_never_rewritten_or_replaced(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_download: bool,
+) -> None:
+    root = _root(project_tmp, f"sdxl-stale-marker-changed-{allow_download}")
+    paths = ProjectPaths(root)
+    manifest, payloads = _fixture_manifest()
+    _patch_manifest(monkeypatch, manifest)
+    directory = _install_fixture(root, manifest, payloads)
+    marker = _write_marker_without_weights_variant(directory, manifest)
+    stale_text = marker.read_text(encoding="utf-8")
+    # Same length, different bytes: only the sha256 comparison can detect it.
+    original = (directory / "model_index.json").read_bytes()
+    tampered = bytes([original[0] ^ 1]) + original[1:]
+    (directory / "model_index.json").write_bytes(tampered)
+    downloader = RecordingDownloader(payloads)
+
+    with pytest.raises(ArtifactBootstrapError if allow_download else ArtifactDownloadDisabledError):
+        bootstrap_sdxl_inpaint_snapshot(
+            paths,
+            allow_download=allow_download,
+            downloader=downloader,
+            stale_lock_seconds=3600.0 if allow_download else None,
+            lock_timeout_seconds=30.0 if allow_download else None,
+        )
+
+    assert not downloader.requests
+    assert marker.read_text(encoding="utf-8") == stale_text
+    assert (directory / "model_index.json").read_bytes() == tampered
+
+
 def test_manifest_rejects_full_precision_or_changed_file_selection(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
