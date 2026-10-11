@@ -6,7 +6,7 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 ## Active note register
 
-N065: [DINO service](N065-dino-service.md) — standalone API, owned settings/diagnostics, pinned artifacts, configurable precision, bounded admission and drain lifecycle. Usage: R3 DINO service. Verification: bounded follow-up CPU/source checks, evidence-scope isolation; PM acceptance pending; GPU/evaluation not_run.
+N065: [DINO service](N065-dino-service.md) — standalone API, owned settings/diagnostics, pinned artifacts, configurable precision, bounded admission and drain lifecycle. Usage: R3 DINO service. Verification: bounded follow-up CPU/source checks, evidence-scope isolation; merged into the R3 batch branch; GPU/evaluation not_run.
 
 - [R3 semantic default](R3-semantic-default.md): explicit preservation/permission profiles, GL allowlist, M6 AUTO-MODE contract, bound R8 raw-global acceptance and G-03 structural auto-pass/unverified evidence. Used by correction configuration, planning/support and candidate gates. Windows CPU/source gates, configuration, properties, mutants and hash closures validated; independent/live qualification pending.
 - [R3 automatic ADD](R3-auto-add.md): automatic placement selection for ADD cases (count cap, area/aspect/protected-overlap/region limits), `automatic_placement` record, `completed_unverified` ending and static offline review page. Used by correction configuration, planning settle, the automatic mint and the runtime observer. CPU/source tests validated; live VLM, GPU and hosted SAM not run; hash-scoped reports stale until requalification.

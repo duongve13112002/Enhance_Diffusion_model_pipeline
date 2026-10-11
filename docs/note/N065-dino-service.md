@@ -1,6 +1,6 @@
 # N065 DINO service
 
-Purpose: standalone DINOv2/v3 service for decisions 179, 181, 190d and 194b. Usage and full audit: [task report](../../tasks/R3_DINO_SERVICE_TASK.md). Verification: attempt 1 bounded follow-up CPU/source checks; detailed tests and copied-tree mutant results are in the task report; PM acceptance pending. Real weights, Windows/Linux CUDA release, quality and eight-variant GPU evaluation `not_run`.
+Purpose: standalone DINOv2/v3 service for decisions 179, 181, 190d and 194b. Usage and full audit: [task report](../../tasks/R3_DINO_SERVICE_TASK.md). Verification: attempt 1 bounded follow-up CPU/source checks; detailed tests and copied-tree mutant results are in the task report; Merged into the R3 batch branch. Real weights, Windows/Linux CUDA release, quality and eight-variant GPU evaluation `not_run`.
 
 The service mirrors `managed_embeddings.py` (lazy admission/batch windows), `embedding_server.py` (bounded ASGI capture), `embedding_gemma2_backend.py` (per-device executor), `gpu_lease.py` (host-local OS locks), `service_boundary.py` (receiver key/TLS) and `owned_service_events.py` (listener ownership). It runs independently; a client transmits image bytes, never shared paths. This attempt does not connect the N4 pilot or the knowledge embedding client to DINO, or migrate frozen preservation evidence.
 
