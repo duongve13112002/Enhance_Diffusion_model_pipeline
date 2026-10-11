@@ -13,9 +13,9 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 
 | Item | R-IDs / decision | State | Link |
 |---|---|---|---|
-| CI run 5 (38146275185, `28db4dd4`) | 259, 277 | Running (Ubuntu + Windows, 2 shards each): verifies the run-4 fixes (`cfa4c973`) and the CI sweep; the next run waits for the planner and Vast merges | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
-| R3-PLANNER-CONTRACT a2 (`9ade41a5`) | 265, 276; R-206, R-244 | Delta re-reviews running (Opus, Gemini; round 2 of 2); then merge and a live re-measure | `R3_PLANNER_CONTRACT_TASK.md` (worktree `r3-planimpl`) |
-| Vast (b) kit a1 (`b385b7e5`) | 262, 265, 271, 274, 275 | First reviews running (Opus, Gemini; high-risk: SSH trust, lifecycle) | `R3_VAST_B_TASK.md` (worktree `r3-vastb`) |
+| CI run 5 (38146275185, `28db4dd4`) | 259, 277 | Running (Ubuntu + Windows, 2 shards each); a closed depth-inventory failure found locally is already fixed (`4e3eece2`); CI run 6 after the Vast and quantity-caps merges | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
+| Vast (b) kit a2 (`3ab89534`) | 262, 265, 271, 274, 275 | Delta re-reviews running (Opus, Gemini; round 2 of 2) after a2 fixed F1-F4 and Gemini P1/P3 | `R3_VAST_B_TASK.md` (worktree `r3-vastb`) |
+| R3-QUANTITY-CAPS phase 2 a1 | 278; R-190, R-193..R-195 | Implementing (Sonnet): remove the AUTO-ADD count caps, count grammar 1..999, named limits; Gemini pre-mortem done | `R3_QUANTITY_CAPS_TASK.md` (worktree `r3-qcaps`) |
 | Workflow ideas from claude-mem (decision 272) | 272 | Queued after the R3 items: decision digest at SessionStart, FTS5 note search, LLM-free tool journal, secret filtering in hook writes, quota-aware skipping; pushed to GitHub when done | `.tmp/claude-mem-research/report.md` |
 | Requalification window, 8 GB GPU (user: "Ok nha bạn cứ chạy") | 260, 275 | After the planner and AUTO-ADD merges: F2 label patch, regenerate hash-scoped reports once, import the 285 drafts (the user approves), e2e, Qwen 1536 retry, correction-on e2e (R-165) | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
 | Reference e2e arm B | 257, R-029, R-234 | `not_run`: references approved 2026-10-11 (Basenji 3, hoopoe 2, Nyckelharpa 2); needs the index build and activation in the requalification window | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
@@ -43,6 +43,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 | R3-H200-PROFILE a2 + decision 271 | Merged c868781e: GPU subset validator, canonical endpoint identity, Qwen-Image-2.1 generation and edit on one SGLang service | [R3_ADVISOR_AB_REPORT](R3_ADVISOR_AB_REPORT.md) |
 | R3-PRES-REPORT | Merged 30d60eaf: metric v2 (`report` mode; `gate` needs a calibration manifest), label kit; Opus N1 (sub-fraction tiles unscored) fixed by the PM in a3 after two review rounds: every tile with usable exterior pixels is scored for flags | `R3_PRES_REPORT_TASK.md` |
 | R3-WORKFLOW-DOCS (decision 272) | Merged 736cb9ba: `docs/agent-workflow.md`, Codex jobs page, hook settings template, closed workflow reviews archived | `R3_WORKFLOW_DOCS_TASK.md` |
+| R3-PLANNER-CONTRACT | Merged `12e52988` (a3; PM delta review after round 2): strict repair for every provider (276), long items need a same-kind repaired item in their span; N3 and N5 recorded residuals; planner-hashed evidence stale until the requalification window | `R3_PLANNER_CONTRACT_TASK.md` |
 | R3-AUTO-ADD + ADD-REVIEW-PAGE | Merged `1db6c8ba` (Opus and Gemini ACCEPT a2; PM residual fixes N1 and P3-A/B/C): counts only from trusted text, closed ordinals, offline review page | `R3_AUTO_ADD_TASK.md` |
 | R3-CI-SWEEP, R3-DOC-AUDIT | Merged `87619a1a` and `dab1923b`; the PM applied the audit's proposals and U1-U3 (task file, PM resolution) | `R3_CI_SWEEP_TASK.md`, `R3_DOC_AUDIT_TASK.md` |
 
