@@ -338,6 +338,41 @@ def _remove_project_tmp(path: Path) -> None:
         shutil.rmtree(path)
 
 
+# Filesystem functions that directory ownership checks and `shutil.rmtree` call (POSIX
+# rmtree opens directories with `dir_fd`). Captured at import so fixture teardown never
+# runs through a double a test installed on the shared `os` module.
+_TEARDOWN_OS_FUNCTIONS = {
+    name: getattr(os, name)
+    for name in (
+        "open",
+        "close",
+        "scandir",
+        "stat",
+        "lstat",
+        "fstat",
+        "rmdir",
+        "unlink",
+        "replace",
+        "rename",
+        "chmod",
+    )
+}
+
+
+@contextlib.contextmanager
+def _real_os_functions() -> Generator[None, None, None]:
+    """Run teardown with the real `os` functions, then restore whatever the test set."""
+
+    active = {name: getattr(os, name) for name in _TEARDOWN_OS_FUNCTIONS}
+    for name, function in _TEARDOWN_OS_FUNCTIONS.items():
+        setattr(os, name, function)
+    try:
+        yield
+    finally:
+        for name, function in active.items():
+            setattr(os, name, function)
+
+
 @contextlib.contextmanager
 def _project_tmp_scope(project_root: Path, node_id: str) -> Generator[Path, None, None]:
     """Own one per-test scratch directory and remove it when the scope ends."""
@@ -347,23 +382,29 @@ def _project_tmp_scope(project_root: Path, node_id: str) -> Generator[Path, None
     try:
         yield owned.directory
     finally:
-        owned.cleanup()
-        if owned.directory.exists():
-            # Strict teardown: OwnedFixtureDirectory reports failures as warnings, so a
-            # leaked handle would otherwise pass silently. Retry once only while the tree
-            # and its ancestors keep their recorded identity, so the OS refusal (WinError
-            # 32 for an open handle) fails the test; a replaced tree is never removed here.
-            owned_now = os.path.samestat(
-                owned.identity, os.stat(owned.directory, follow_symlinks=False)
-            ) and all(
-                os.path.samestat(expected, os.stat(path, follow_symlinks=False))
-                for path, expected in owned.ancestors
-            )
-            if not owned_now:
-                raise RuntimeError(
-                    f"Fixture directory lost its recorded ownership: {owned.directory}"
-                )
-            _remove_project_tmp(owned.directory)
+        with _real_os_functions():
+            _cleanup_owned_tmp(owned)
+
+
+def _cleanup_owned_tmp(owned: OwnedFixtureDirectory) -> None:
+    """Remove one owned fixture directory with strict ownership checks."""
+
+    owned.cleanup()
+    if not owned.directory.exists():
+        return
+    # Strict teardown: OwnedFixtureDirectory reports failures as warnings, so a leaked
+    # handle would otherwise pass silently. Retry once only while the tree and its
+    # ancestors keep their recorded identity, so the OS refusal (WinError 32 for an open
+    # handle) fails the test; a replaced tree is never removed here.
+    owned_now = os.path.samestat(
+        owned.identity, os.stat(owned.directory, follow_symlinks=False)
+    ) and all(
+        os.path.samestat(expected, os.stat(path, follow_symlinks=False))
+        for path, expected in owned.ancestors
+    )
+    if not owned_now:
+        raise RuntimeError(f"Fixture directory lost its recorded ownership: {owned.directory}")
+    _remove_project_tmp(owned.directory)
 
 
 @pytest.fixture

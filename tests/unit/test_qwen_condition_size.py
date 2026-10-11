@@ -533,6 +533,14 @@ def comparison_fixture(
         lambda _: SimpleNamespace(model_dump=lambda **_: {"label": "mock_contract"}),
     )
     monkeypatch.setattr(module, "_files_sha256", lambda _: {"double": "f" * 64})
+    # The private-eval runtime distribution is not installed in the CPU CI environment;
+    # the report only records its version, so a labelled double version stands in for it.
+    real_version = importlib.metadata.version
+    monkeypatch.setattr(
+        module.importlib.metadata,
+        "version",
+        lambda name: "0.0.0+test-double" if name == "weellm" else real_version(name),
+    )
     monkeypatch.setattr(
         module,
         "_gpu_sample",

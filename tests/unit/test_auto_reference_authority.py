@@ -219,7 +219,8 @@ else:
         timeout=30,
         check=False,
     )
-    assert result.returncode == 0, result.stderr
+    # CI prints one line per failure (--tb=line); put the exception line first.
+    assert result.returncode == 0, " | ".join(reversed(result.stderr.strip().splitlines()[-4:]))
     assert result.stdout.strip() == "refused without live registry"
 
 
