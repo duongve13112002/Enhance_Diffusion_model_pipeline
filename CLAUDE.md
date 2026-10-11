@@ -117,7 +117,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 
 ## 13. Project management and multi-agent policy
 
-Dispatch details (models, tiers, review routing, `agy`, Claude-scarce mode, effort, skills) are in [tasks/PM_POLICY.md](tasks/PM_POLICY.md) (PM reads it at session start). Follow its tier/attempt budgets (never skip a tier) and review rules (fresh reviewers never weaker than the implementer; two for high-risk work: security, evidence binding, authorization, GPU/process lifecycle, architecture). End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183). Default: Sonnet-first with Claude Code CLI workers (decisions 213, 232, 233).
+Dispatch details (models, tiers, review routing, `agy`, Claude-scarce mode, effort, skills) are in [tasks/PM_POLICY.md](tasks/PM_POLICY.md) (PM reads it at session start). Follow its tier/attempt budgets (never skip a tier) and review rules (fresh reviewers never weaker than the implementer; two for high-risk work: security, evidence binding, authorization, GPU/process lifecycle, architecture). End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183). Default: Claude Code CLI workers by difficulty (decisions 232, 233; Codex ended, 209).
 
 ### Role and state
 

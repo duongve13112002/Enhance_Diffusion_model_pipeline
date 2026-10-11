@@ -122,3 +122,12 @@ R23 `tasks/LESSONS_LEARNED.md:61` / `tools/agent-workflow/` (F24): name `tools/a
 - `docs/note/` file contents (index only): the index rows were not compared with each note's own status.
 - Whether `contracts/DATA_MODEL.md:9` and `docs/architecture.md:33` ("raw-format envelope ... is a proposal for the next reviewed schema") are stale after wire schema 0.6: schema 0.6 carries knowledge snapshot identity (`contracts.py:155,261`), not the raw-bytes envelope, so left unchanged.
 - Hypothesis, mutation and unit tests: not applicable (documentation only).
+
+## PM resolution (2026-10-11)
+
+- Applied on the batch branch: R1-R19, R21 (R20: row 124 lives in the frozen archive, so decision 277's row records that the 124 push cadence is replaced), R23 (canonical `tools/agent-workflow/purge_tmp.py`; the stale October 1 copy under `.tmp/pm-scripts` deleted), R22 (IDs kept; the index says to cite the three shared IDs by file name, because tasks and decisions cite the IDs).
+- F18: every remaining "PM decision(s) pending user review" label in Markdown whose line was last changed before 2026-10-07 now reads "approved, decision 159" (decisions 152 and 159 approved all earlier PM decisions). YAML comments were left unchanged because profiles sit in evidence hash scopes; labels dated 2026-10-07 or later stay pending.
+- U1 (PM decision, syncs the rules to recorded decisions; no new rule): CLAUDE.md/AGENTS.md section 13 and PM_POLICY now say Claude Code CLI workers by difficulty (232, 233) and that Codex ended (209); 213's Sonnet-first rule is superseded per PM_POLICY.
+- U2 (PM decision, from the records): 233 (4 CLI workers plus 1 Gemini job) is the worker cap; 197's 8 agents is the looser overall cap; 124's push cadence is replaced by 159, 258-260 and 277.
+- U3 (PM decision): no change. README's "Documentation release" is the product documentation release with its own "What changed" history; CLAUDE.md, PM_POLICY and DECISIONS_INDEX carry rules-file revisions. Unifying them would rewrite release history for no reader benefit.
+- F16 (REQUIREMENTS status column, about 245 rows): a separate refresh task after the planner and Vast merges, before the R3 merge to `main`.

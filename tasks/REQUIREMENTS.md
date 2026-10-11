@@ -138,7 +138,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | R-152 | R3 code is pushed once at the R3 batch merge, then CI once. | 166, 175b | planned | PM |
 | R-153 | Every brief ends with the agent brief footer. | 183 | met | - |
 | R-154 | Lean live files and size budgets. | 165 | met | - |
-| R-155 | At most 8 agents; at most 4 test commands (2 during GPU jobs). | 197 | met by limiter; Codex exception enforced by scheduling (PM pending) | PM |
+| R-155 | At most 8 agents; at most 4 test commands (2 during GPU jobs). | 197 | met by limiter; agent slots per 233; Codex exception void since 209 | PM |
 | R-156 | High-risk reviews use a Claude second reviewer (Opus, Sonnet) instead of Gemini. | 176c | not verified by this audit (note N-04 in the gap audit) | PM |
 
 ## Decision 202 (2026-10-09, user answers to the gap audit)

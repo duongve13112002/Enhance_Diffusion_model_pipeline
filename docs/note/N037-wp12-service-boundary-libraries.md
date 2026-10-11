@@ -31,7 +31,7 @@ Modules that use these findings:
 - At trace level, the server logs the last four characters of a single key (lines 175-178).
 - A key given as a command-line argument can be seen in process listings.
 - TLS exists only when the binary is built with `CPPHTTPLIB_OPENSSL_SUPPORT`. Otherwise a configured certificate makes start-up fail with "built without SSL support" (lines 117-121). The managed runtime pins a prebuilt release binary whose TLS build flag is not declared in the pinned manifest.
-- **Decision (PM decision pending user review):** `llama-server` stays on loopback and never receives an API key. The network service is the project `vlm-serve` gateway. The gateway owns the constant-time key check, TLS, bounded admission, byte bounds, deadlines and GPU leases, and forwards only non-streaming `POST /v1/chat/completions`.
+- **Decision (PM decision approved, decision 159):** `llama-server` stays on loopback and never receives an API key. The network service is the project `vlm-serve` gateway. The gateway owns the constant-time key check, TLS, bounded admission, byte bounds, deadlines and GPU leases, and forwards only non-streaming `POST /v1/chat/completions`.
 
 **uvicorn 0.52.4 TLS:**
 - `ssl_certfile` and `ssl_keyfile` produce an `SSLContext(ssl_version)` with `load_cert_chain`. The default `ssl_version` is `PROTOCOL_TLS_SERVER` and the default `ssl_cert_reqs` is `CERT_NONE`, so client certificates are not requested.
@@ -69,7 +69,7 @@ Modules that use these findings:
 
 ## Decision impact and tradeoffs
 
-**PM decisions pending user review:**
+**PM decisions approved, decision 159:**
 - the VLM gateway replaces direct `llama-server` exposure;
 - proxy mode is loopback-only;
 - health routes are public (`/health`, and `/health/live` for correction);

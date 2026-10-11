@@ -10,9 +10,9 @@ Live plan (updated 2026-10-09 from the register, gap G-02). The approved Sprint 
 
 ## R3 plan (active)
 
-Requirements: [REQUIREMENTS.md](REQUIREMENTS.md) (R-IDs; decisions through 206). Every item runs on its own worktree branch and merges into the `r3-integration-20261008` branch after its required review (high-risk: two reviewers); R3 code reaches `main` once, at the batch merge with the user present (R-152, R-173).
+Requirements: [REQUIREMENTS.md](REQUIREMENTS.md) (R-IDs; decisions through 277). Every item runs on its own worktree branch and merges into the batch branch `r3-batch-20261011` after its required review (high-risk: two reviewers); R3 code reaches `main` once, at the batch merge pre-approved by decision 260 (branch CI green and GPU batch done; R-152, R-173).
 
-### Merged into `r3-integration`
+### Merged into the R3 batch branch (formerly `r3-integration`)
 
 R3-P bounded drift, A1 prompt compiler, A2 auto-retrieval route, A3 orchestration, E1-E3 EmbeddingGemma 2, R3-STORE-1, WeeLLM bump, R3-PREC precision (R-117), R3-DINO service (R-078, R-079). Their acceptance records are in the `tasks/R3_*` task files.
 
@@ -39,8 +39,8 @@ R3-P bounded drift, A1 prompt compiler, A2 auto-retrieval route, A3 orchestratio
 
 ## Delivery order
 
-1. Review and merge the running lines (residuals, semantic default, multipass, FLUX2-GEN) into `r3-integration`.
+1. Review and merge the running lines into the batch branch.
 2. 8 GB FLUX.2 GPU qualification (small batches, one model, cool-down); collector delta, reviewed download, Haiku about 50.
 3. R3-NATIVE-ONLY, R3-AUTO-MODE, R3-ADD-REVIEW-PAGE, R3-VERIFIER-SELECT, R3-GEN-CORRECT, R3-H200-PROFILE CPU part, R3-VLM-SELECT, R3-PRES-REPORT.
-4. Code freeze with the user present: local full suite once, native-root nodes, R3 batch merge into `main`, one push, one Windows plus Ubuntu CI run; fix or revert on `main` before any other push.
+4. Code freeze: local full suite once, native-root nodes, push the batch branch, CI loop to green (259, 260, 269, 277), then the pre-approved merge into `main` (260); fix or revert on the batch branch before the merge.
 5. GPU requalification batch (one heavy model at a time), A4/A5, then R3-E2E on 8 GB and the user's labels; H200 qualification separately.

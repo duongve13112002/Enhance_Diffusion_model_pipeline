@@ -58,7 +58,7 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each line is a pr
 
 ### Environment, storage and cleanup
 
-- Scratch cleanup (decision 109, CLAUDE.md section 6): the PM purges integrated worktrees with `.tmp/pm-scripts/purge_tmp.py` after green CI and checks free space; never delete a path a frozen `candidate-manifest*.json` lists; reviewers delete only directories they created (separate basetemp and TEMP per reviewer); never change ACLs, report locked directories.
+- Scratch cleanup (decision 109, CLAUDE.md section 6): the PM purges integrated worktrees with `tools/agent-workflow/purge_tmp.py` after green CI and checks space; never delete a path a frozen `candidate-manifest*.json` lists; reviewers delete only directories they created (separate basetemp and TEMP per reviewer); never change ACLs, report locked directories.
 - Inspect encoding before parsing Windows review artifacts (BOMs; `utf-8-sig`), preserve archived bytes, keep create-only archive operations idempotent. Bundle verification, stale-evidence inventories and PowerShell Python snippets belong in script files, not inline quoting.
 - Never run `git add`/`git commit` in the main checkout while a trial merge (`MERGE_HEAD`) is staged; run trial merges as one self-contained command ending in `git merge --abort`; a chained PowerShell command continuing after a failed `git worktree add` can merge into main, so check `$?` between steps.
 - One owner per shared resource: parallel agents use separate checkouts, basetemps and TEMP roots; do not run another agent's test file during a live run.

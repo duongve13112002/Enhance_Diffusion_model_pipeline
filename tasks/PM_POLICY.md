@@ -10,14 +10,14 @@ Release 0.24, 2026-10-11 (budget: `tools/agent-workflow/doc_budgets.json`, decis
 | Codex | GPT-6 Luna (`gpt-6-luna`), GPT-6.1 Sol (`gpt-6.1-sol`), GPT-6 Astra (`gpt-6-astra`) |
 | Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
 
-| Tier | Starting difficulty | With Codex (default) | Claude only |
+| Tier | Starting difficulty | With Codex (ended, 209) | Claude only |
 |---|---|---|---|
 | 1 | Easy or medium | Luna, Gemini or Haiku 5.5 (171), at most 2 attempts in total | Not used; start at tier 2 |
 | 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 first, then Gemini (not high-risk) or Sonnet 5.5 (high-risk), at most 4 attempts (2 by one model, then 2 by the other; 168) | Sonnet 5.5, at most 3 attempts |
 | 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 attempts | Opus 5.5, at most 4 attempts |
 | 4 | Only after tier 3 failed (costly) | Astra, at most 3 attempts, and Fable, at most 2 (128) | Fable 5.1, at most 2 attempts |
 
-- "With Codex" is the default; "Claude only" applies when Codex is unavailable. Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
+- "Claude only" applies: Codex ended (209); implementers by difficulty per 233. Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
 - **Who goes first:** tier 2 starts with Sol 6.1 (usage balance; the Codex sandbox denies `.secrets`), or Sonnet when the task needs Claude Code tools or the tier-1 failure points to the Codex environment. Gemini (134) shares the Luna slot in tier 1 and may take the Sol slot in tier 2, only on work that is not high-risk. Haiku 5.5 (171) shares the tier-1 slot: implementation only, never high-risk, never a reviewer. The PM alternates Gemini with Luna or Sol for usage balance. Tier 4: Astra first for code, web or execution work, Fable for reasoning or design; the first uses its whole budget first.
 - **Effort and skills:** the lowest effort that can credibly meet the gate, raised on evidence. Each Claude Code task uses a checked-in `.claude/agents/*.md` definition fixing `model` ID, `effort` and `skills` (add a new definition rather than reuse one with another effort). Preload `config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every task, review skills for QA.
 - Web fetches may summarize: quote upstream source only from a raw file read. Historical records keep the model names that ran; earlier GPT-5.6 and GPT-6 Luna evaluation artifacts are not relabelled.
