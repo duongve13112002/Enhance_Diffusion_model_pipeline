@@ -165,6 +165,12 @@ def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None
     text_mode_readers = set()
     for module, call in calls:
         keywords = {item.arg: item.value for item in call.keywords if item.arg}
+        if "input" in keywords and module == "vast_remote_session.py":
+            # Reviewed binary site (R3-VAST-B): ssh stdin carries per-session service keys as
+            # bytes, never path text, so no text mode and no codec may be set.
+            assert ast.unparse(keywords["input"]) == "stdin"
+            assert not {"text", "universal_newlines", "encoding"} & set(keywords)
+            continue
         if "input" in keywords:
             assert module in {"secrets.py", "b3_cluster_smoke.py", "knowledge_curator_pin.py"}, (
                 module

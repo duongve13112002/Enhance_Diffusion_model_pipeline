@@ -2330,6 +2330,26 @@
     "reason": "Leaf parser of the stdlib-only Vast host helper; it takes the exact text just guarded by _nesting_exceeds, because the bare rental host cannot import the project json_depth module."
   },
   {
+    "file": "vast_remote_session.py",
+    "function": "_last_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(lines[-1], max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Vast host helper output over ssh is wire data: request depth ceiling; a refused line is treated like a malformed one."
+  },
+  {
+    "file": "vast_remote_session.py",
+    "function": "sample_gpu",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(lines[-1], max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Vast host helper output over ssh is wire data: request depth ceiling; a refused line is treated like a malformed one."
+  },
+  {
     "file": "vlm_diagnostic.py",
     "function": "__post_init__",
     "parser": "loads_bounded",

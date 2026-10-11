@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.vast_host import (
     FOREIGN_ENV_PREFIXES,
     MIB,
@@ -121,7 +122,8 @@ def _last_json(text: str) -> dict[str, Any]:
     if not lines:
         return {}
     try:
-        value = json.loads(lines[-1])
+        # Host output is wire data: a too-deep line is refused like a malformed one.
+        value = loads_bounded(lines[-1], max_depth=MAX_REQUEST_JSON_DEPTH)
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
@@ -1108,7 +1110,7 @@ class VastSession:
         if code != 0 or not lines:
             return None
         try:
-            data = json.loads(lines[-1])
+            data = loads_bounded(lines[-1], max_depth=MAX_REQUEST_JSON_DEPTH)
             used, total = data["used_mib"], data["total_mib"]
             pids = frozenset(data["compute_pids"])
         except (KeyError, TypeError, ValueError):
