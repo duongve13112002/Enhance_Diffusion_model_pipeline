@@ -61,8 +61,13 @@ class _AssetsLoadedError(Exception):
 class RecordingRuntime:
     def __init__(self) -> None:
         self.cloud_flags: list[bool] = []
-        # F4: an ordinary reviewed plan has no frozen placement proposal for its job.
-        self.store = SimpleNamespace(get_job=self._job, placement_for_child=lambda _job_id: None)
+        # F4: an ordinary reviewed plan has no frozen placement proposal for its job, and
+        # (AUTO-ADD) no automatic placement artifact either.
+        self.store = SimpleNamespace(
+            get_job=self._job,
+            placement_for_child=lambda _job_id: None,
+            artifacts_for_job=lambda _job_id: (),
+        )
 
     @staticmethod
     def _job(job_id: str) -> Any:

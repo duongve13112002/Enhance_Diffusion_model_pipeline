@@ -547,6 +547,8 @@ def test_caller_bound_nondefault_profile_override(
     if path.startswith("requirement_planner"):
         # Placement planning otherwise requires the earlier 180 s planner budget.
         raw["placement_planning"]["enabled"] = False
+        # Automatic ADD (R-193) requires placement planning, so it goes off with it.
+        raw["correction"]["review"]["automatic_add"]["enabled"] = False
     if path == "correction.service.support_timeout_seconds":
         raw["segmentation"]["request_deadline_seconds"] = value
     profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
