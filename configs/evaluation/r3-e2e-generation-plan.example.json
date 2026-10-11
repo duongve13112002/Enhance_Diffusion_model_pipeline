@@ -1,0 +1,53 @@
+{
+  "schema": "r3-e2e-generation-plan/1",
+  "registered_set": "R3-E2E registered set (60 prompts); cases cite the registered case ids and copy the registered prompt verbatim",
+  "output_root": "runs/r3-e2e-8gb",
+  "job_deadline_seconds": 3600,
+  "run_deadline_seconds": 14400,
+  "cancel_grace_seconds": 120,
+  "poll_interval_seconds": 5,
+  "inter_job_cooldown_seconds": 60,
+  "gemini_success_budget": 5,
+  "cases": [
+    {
+      "case_id": "e2e-001",
+      "prompt": "A wooden study desk with an open leather notebook, a brass fountain pen beside it, and a porcelain tea saucer beneath a steaming ceramic mug.",
+      "n": 2,
+      "generator_id": null,
+      "seed": null,
+      "allow_cloud": false
+    },
+    {
+      "case_id": "e2e-006",
+      "prompt": "A shallow ceramic bowl resting on a dining table containing exactly three green apples.",
+      "n": 2,
+      "generator_id": null,
+      "seed": null,
+      "allow_cloud": false
+    },
+    {
+      "case_id": "e2e-022",
+      "prompt": "A scenic park bench on a paved path under maple trees with fallen leaves on a bright autumn afternoon, with no people, no pedestrians, and no animals anywhere in the scene.",
+      "n": 2,
+      "generator_id": null,
+      "seed": null,
+      "allow_cloud": false
+    },
+    {
+      "case_id": "e2e-027",
+      "prompt": "A vintage wooden building with a hanging timber signboard that clearly displays the single word 'BAKERY' in legible carved capital letters.",
+      "n": 2,
+      "generator_id": null,
+      "seed": null,
+      "allow_cloud": false
+    },
+    {
+      "case_id": "e2e-033",
+      "prompt": "A basketball player in mid-air performing a one-handed slam dunk into the rim of an indoor court hoop.",
+      "n": 2,
+      "generator_id": null,
+      "seed": null,
+      "allow_cloud": false
+    }
+  ]
+}

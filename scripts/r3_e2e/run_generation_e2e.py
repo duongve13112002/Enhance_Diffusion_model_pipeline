@@ -1,0 +1,953 @@
+"""R3-E2E generation driver: run a configured prompt list through the real generation service.
+
+The driver starts the generation pipeline service in this process from a validated runtime
+profile (``--config``), submits each case of a plan file (``--plan``) once and in order, waits
+for the job to reach a terminal state under bounded deadlines, and writes one evidence folder
+per case under ``runs/``. It is the evaluation harness for the final 8 GB batch; the HTTP
+service (``correction-serve``) is not started here, so a profile that asks for
+``correction.mode: after_generation`` is refused (the pipeline needs the correction
+application for it) instead of silently running generation alone.
+
+Rules the driver keeps:
+
+* Nothing is retried. Each case gets one idempotency key and one submission; a paid call is
+  never repeated by this script.
+* The hosted-image budget counts successful Gemini image calls across the whole run (failed
+  calls are not counted). A case that may call the cloud is skipped when the remaining budget
+  cannot cover its worst case (``n`` images), and the run stops if a job overspends.
+* The pipeline's verdict (``completed``, ``completed_unverified``, ...) is recorded as it is.
+  Whether an image is good enough is judged by the user on the registered R3-E2E criteria; no
+  file written here says that a result is quality-accepted.
+* The service, its managed model servers and the requirement runtime are closed on every
+  exit path (success, refusal, deadline, interrupt).
+
+Exit codes: 0 every case ended ``completed``; 1 the run finished but some case did not end
+``completed`` or was skipped; 2 a refused or failed setup (a JSON line names the reason).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import math
+import os
+import platform
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final, Protocol
+
+from image_correction.config import (
+    ConfigurationError,
+    ResolvedRuntimeSettings,
+    load_runtime_settings,
+)
+from image_correction.generation_jobs import GenerationJob
+from image_correction.generation_pipeline import (
+    GenerationPipelineError,
+    GenerationSubmission,
+    StageFailureError,
+)
+from image_correction.paths import ProjectPathError, ProjectPaths
+
+PLAN_SCHEMA: Final = "r3-e2e-generation-plan/1"
+# Single local operator, as in ``generation-run``: the job store scopes by actor.
+ACTOR_ID: Final = "r3-e2e-driver"
+# Protocol-bound parser limits: a plan, a prompt or a case count outside these is not a plan.
+MAX_PLAN_BYTES: Final = 1_048_576
+MAX_CASES: Final = 100
+MAX_PROMPT_CHARACTERS: Final = 65_536
+MAX_IMAGES_PER_CASE: Final = 16
+MAX_SEED: Final = 2_147_483_647
+MAX_DEADLINE_SECONDS: Final = 7 * 86_400
+MAX_BUDGET: Final = 1_000
+_CASE_ID: Final = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_RUN_ID: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_PLAN_KEYS: Final = frozenset(
+    {
+        "schema",
+        "registered_set",
+        "output_root",
+        "job_deadline_seconds",
+        "run_deadline_seconds",
+        "cancel_grace_seconds",
+        "poll_interval_seconds",
+        "inter_job_cooldown_seconds",
+        "gemini_success_budget",
+        "cases",
+    }
+)
+_CASE_KEYS: Final = frozenset({"case_id", "prompt", "n", "generator_id", "seed", "allow_cloud"})
+_MEDIA_EXTENSIONS: Final = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+_TIMING_FIELDS: Final = (
+    "vlm_load_seconds",
+    "gpu_lease_wait_seconds",
+    "rewrite_call_seconds",
+    "local_total_seconds",
+)
+_GPU_PROBE_TIMEOUT_SECONDS: Final = 15.0
+
+
+class E2EError(RuntimeError):
+    """A setup or input refusal of the driver, with a fixed ``code``."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class CaseSpec:
+    case_id: str
+    prompt: str
+    n: int | None
+    generator_id: str | None
+    seed: int | None
+    allow_cloud: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RunPlan:
+    registered_set: str
+    output_root: str
+    job_deadline_seconds: float
+    run_deadline_seconds: float
+    cancel_grace_seconds: float
+    poll_interval_seconds: float
+    inter_job_cooldown_seconds: float
+    gemini_success_budget: int
+    cases: tuple[CaseSpec, ...]
+
+
+class GenerationServiceLike(Protocol):
+    """The slice of ``GenerationPipelineService`` the driver calls (doubles implement it)."""
+
+    async def submit(
+        self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
+    ) -> tuple[GenerationJob, bool]: ...
+
+    async def get(self, actor_id: str, job_id: str) -> GenerationJob: ...
+
+    async def cancel(self, actor_id: str, job_id: str) -> GenerationJob: ...
+
+    async def candidate_bytes(
+        self, actor_id: str, job_id: str, index: int
+    ) -> tuple[bytes, str]: ...
+
+
+class CallCounter(Protocol):
+    """Read-only Claude call counts: the whole ledger and one job's escalation calls."""
+
+    def snapshot(self) -> Mapping[str, int]: ...
+
+    def job(self, job_id: str) -> Mapping[str, int]: ...
+
+
+Clock = Callable[[], float]
+Sleep = Callable[[float], Awaitable[None]]
+Now = Callable[[], datetime]
+
+
+# --- plan ------------------------------------------------------------------------------
+
+
+def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise E2EError("plan_duplicate_key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_name: str) -> Any:
+    raise E2EError("plan_not_json")
+
+
+def _number(value: object, code: str, *, low: float, high: float, allow_low: bool) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise E2EError(code)
+    number = float(value)
+    if (
+        not math.isfinite(number)
+        or number > high
+        or number < low
+        or (number == low and not allow_low)
+    ):
+        raise E2EError(code)
+    return number
+
+
+def _integer(value: object, code: str, *, low: int, high: int) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise E2EError(code)
+    return value
+
+
+def _optional_text(value: object, code: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > 128:
+        raise E2EError(code)
+    return value
+
+
+def _parse_case(raw: object) -> CaseSpec:
+    if not isinstance(raw, dict) or set(raw) != _CASE_KEYS:
+        raise E2EError("plan_case_keys_invalid")
+    case_id = raw["case_id"]
+    if not isinstance(case_id, str) or _CASE_ID.fullmatch(case_id) is None:
+        raise E2EError("plan_case_id_invalid")
+    prompt = raw["prompt"]
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARACTERS:
+        raise E2EError("plan_prompt_invalid")
+    n = raw["n"]
+    count = None if n is None else _integer(n, "plan_n_invalid", low=1, high=MAX_IMAGES_PER_CASE)
+    seed = raw["seed"]
+    seed_value = None if seed is None else _integer(seed, "plan_seed_invalid", low=0, high=MAX_SEED)
+    allow_cloud = raw["allow_cloud"]
+    if type(allow_cloud) is not bool:
+        raise E2EError("plan_allow_cloud_invalid")
+    if allow_cloud and count is None:
+        # The budget guard needs the worst case, so a cloud-capable case names its n.
+        raise E2EError("plan_cloud_case_needs_n")
+    return CaseSpec(
+        case_id=case_id,
+        prompt=prompt,
+        n=count,
+        generator_id=_optional_text(raw["generator_id"], "plan_generator_id_invalid"),
+        seed=seed_value,
+        allow_cloud=allow_cloud,
+    )
+
+
+def parse_plan(raw: object) -> RunPlan:
+    """Validate a decoded plan strictly: closed keys, exact types, no defaults."""
+
+    if not isinstance(raw, dict) or set(raw) != _PLAN_KEYS:
+        raise E2EError("plan_keys_invalid")
+    if raw["schema"] != PLAN_SCHEMA:
+        raise E2EError("plan_schema_unsupported")
+    registered_set = raw["registered_set"]
+    output_root = raw["output_root"]
+    if not isinstance(registered_set, str) or not registered_set.strip():
+        raise E2EError("plan_registered_set_invalid")
+    if not isinstance(output_root, str) or not output_root.strip():
+        raise E2EError("plan_output_root_invalid")
+    cases_raw = raw["cases"]
+    if not isinstance(cases_raw, list) or not 1 <= len(cases_raw) <= MAX_CASES:
+        raise E2EError("plan_cases_invalid")
+    cases = tuple(_parse_case(item) for item in cases_raw)
+    if len({case.case_id for case in cases}) != len(cases):
+        raise E2EError("plan_case_id_duplicate")
+    return RunPlan(
+        registered_set=registered_set,
+        output_root=output_root,
+        job_deadline_seconds=_number(
+            raw["job_deadline_seconds"],
+            "plan_job_deadline_invalid",
+            low=0.0,
+            high=MAX_DEADLINE_SECONDS,
+            allow_low=False,
+        ),
+        run_deadline_seconds=_number(
+            raw["run_deadline_seconds"],
+            "plan_run_deadline_invalid",
+            low=0.0,
+            high=MAX_DEADLINE_SECONDS,
+            allow_low=False,
+        ),
+        cancel_grace_seconds=_number(
+            raw["cancel_grace_seconds"],
+            "plan_cancel_grace_invalid",
+            low=0.0,
+            high=3_600.0,
+            allow_low=False,
+        ),
+        poll_interval_seconds=_number(
+            raw["poll_interval_seconds"],
+            "plan_poll_interval_invalid",
+            low=0.0,
+            high=60.0,
+            allow_low=False,
+        ),
+        inter_job_cooldown_seconds=_number(
+            raw["inter_job_cooldown_seconds"],
+            "plan_cooldown_invalid",
+            low=0.0,
+            high=3_600.0,
+            allow_low=True,
+        ),
+        gemini_success_budget=_integer(
+            raw["gemini_success_budget"], "plan_gemini_budget_invalid", low=0, high=MAX_BUDGET
+        ),
+        cases=cases,
+    )
+
+
+def read_plan(paths: ProjectPaths, plan_path: Path) -> tuple[RunPlan, str]:
+    """Read and validate a plan file under the project; return it with its SHA-256."""
+
+    try:
+        target = paths.resolve(
+            plan_path,
+            approved_directories={"configs", "data", "runs", ".tmp"},
+            require_exists=True,
+        )
+    except ProjectPathError:
+        raise E2EError("plan_path_refused") from None
+    with target.open("rb") as handle:
+        data = handle.read(MAX_PLAN_BYTES + 1)
+    if len(data) > MAX_PLAN_BYTES:
+        raise E2EError("plan_too_large")
+    if data.startswith(b"\xef\xbb\xbf"):
+        raise E2EError("plan_has_bom")
+    try:
+        decoded = json.loads(
+            data.decode("utf-8"),
+            object_pairs_hook=_reject_duplicates,
+            parse_constant=_reject_constant,
+        )
+    except UnicodeDecodeError:
+        raise E2EError("plan_not_utf8") from None
+    except json.JSONDecodeError:
+        raise E2EError("plan_not_json") from None
+    return parse_plan(decoded), hashlib.sha256(data).hexdigest()
+
+
+# --- evidence files --------------------------------------------------------------------
+
+
+def _json_bytes(document: object) -> bytes:
+    text = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+    return (text + "\n").encode("utf-8")
+
+
+def _write_new(path: Path, data: bytes) -> None:
+    # Exclusive create: evidence is never overwritten.
+    with path.open("xb") as handle:
+        handle.write(data)
+
+
+def _write_json(path: Path, document: object) -> None:
+    _write_new(path, _json_bytes(document))
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- per-job facts ---------------------------------------------------------------------
+
+
+def gemini_successes(record: Mapping[str, Any]) -> tuple[int, int]:
+    """``(successful image calls, unfinished or failed dispatches)`` the job record shows.
+
+    A call counts as successful when the provider returned a response id for it. A record
+    that cannot be read is a fail-closed error: a paid budget never rests on a guess.
+    """
+
+    entries = record.get("cloud_generation")
+    if entries is None:
+        return 0, 0
+    if not isinstance(entries, list):
+        raise E2EError("cloud_call_record_unreadable")
+    successes = 0
+    dispatched = 0
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise E2EError("cloud_call_record_unreadable")
+        ids = entry.get("provider_response_ids")
+        sent = entry.get("dispatched_calls")
+        if not isinstance(ids, list) or type(sent) is not int or sent < len(ids):
+            raise E2EError("cloud_call_record_unreadable")
+        successes += len(ids)
+        dispatched += sent
+    return successes, dispatched - successes
+
+
+def timing_document(record: Mapping[str, Any], wall_seconds: float) -> dict[str, Any]:
+    """The enhancement-stage timing of a job (decision 250b) beside the driver's own clock."""
+
+    prompt = record.get("prompt")
+    lineage = prompt.get("lineage") if isinstance(prompt, Mapping) else None
+    timing = lineage.get("timing") if isinstance(lineage, Mapping) else None
+    path = lineage.get("path") if isinstance(lineage, Mapping) else None
+    fields: dict[str, Any] = dict.fromkeys(_TIMING_FIELDS)
+    if isinstance(timing, Mapping):
+        fields = {name: timing.get(name) for name in _TIMING_FIELDS}
+    return {
+        "enhancement_lineage_path": path,
+        "enhancement_timing_present": isinstance(timing, Mapping),
+        **fields,
+        "enhancement_timing": dict(timing) if isinstance(timing, Mapping) else None,
+        "driver_wall_seconds": round(wall_seconds, 3),
+    }
+
+
+def job_document(job: GenerationJob) -> dict[str, Any]:
+    return {
+        "job_id": job.job_id,
+        "actor_id": job.actor_id,
+        "state": job.state.value,
+        "reason_code": job.reason_code,
+        "version": job.version,
+        "created_at": _iso(job.created_at),
+        "updated_at": _iso(job.updated_at),
+        "deadline_at": _iso(job.deadline_at),
+        "terminal_at": None if job.terminal_at is None else _iso(job.terminal_at),
+        "cancel_requested": job.cancel_requested,
+        "request_sha256": job.request_sha256,
+        "config_sha256": job.config_sha256,
+        "record": dict(job.record),
+    }
+
+
+# --- waiting ---------------------------------------------------------------------------
+
+
+async def _wait_for_terminal(
+    service: GenerationServiceLike,
+    job: GenerationJob,
+    *,
+    limit_seconds: float,
+    poll_seconds: float,
+    clock: Clock,
+    sleep: Sleep,
+) -> GenerationJob:
+    started = clock()
+    current = job
+    while not current.terminal:
+        left = limit_seconds - (clock() - started)
+        if left <= 0:
+            return current
+        await sleep(min(poll_seconds, left))
+        current = await service.get(ACTOR_ID, job.job_id)
+    return current
+
+
+async def _await_job(
+    service: GenerationServiceLike,
+    job: GenerationJob,
+    *,
+    limit_seconds: float,
+    plan: RunPlan,
+    clock: Clock,
+    sleep: Sleep,
+) -> tuple[GenerationJob, str]:
+    """Wait for ``job``; on the deadline cancel it once and grant a bounded grace period."""
+
+    settled = await _wait_for_terminal(
+        service,
+        job,
+        limit_seconds=limit_seconds,
+        poll_seconds=plan.poll_interval_seconds,
+        clock=clock,
+        sleep=sleep,
+    )
+    if settled.terminal:
+        return settled, "terminal"
+    try:
+        await service.cancel(ACTOR_ID, job.job_id)
+    except GenerationPipelineError as error:
+        if error.code != "job_already_terminal":
+            raise
+    settled = await _wait_for_terminal(
+        service,
+        settled,
+        limit_seconds=plan.cancel_grace_seconds,
+        poll_seconds=plan.poll_interval_seconds,
+        clock=clock,
+        sleep=sleep,
+    )
+    settled = await service.get(ACTOR_ID, job.job_id)
+    return settled, ("deadline_cancelled" if settled.terminal else "deadline_not_terminal")
+
+
+# --- the run ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Totals:
+    gemini_successes: int = 0
+    gemini_unfinished: int = 0
+    abort_code: str | None = None
+
+
+async def _claude_snapshot(counter: CallCounter | None) -> dict[str, Any]:
+    if counter is None:
+        return {"status": "not_configured"}
+    try:
+        return {"status": "ok", "counts": dict(await asyncio.to_thread(counter.snapshot))}
+    except Exception as error:
+        return {"status": "unreadable", "error_type": type(error).__name__}
+
+
+async def _claude_job(counter: CallCounter | None, job_id: str) -> dict[str, Any]:
+    if counter is None:
+        return {"status": "not_configured"}
+    try:
+        return {"status": "ok", "counts": dict(await asyncio.to_thread(counter.job, job_id))}
+    except Exception as error:
+        return {"status": "unreadable", "error_type": type(error).__name__}
+
+
+def _skipped(case: CaseSpec, status: str) -> dict[str, Any]:
+    return {
+        "case_id": case.case_id,
+        "status": status,
+        "state": None,
+        "job_id": None,
+        "reason_code": None,
+        "pipeline_passed": None,
+    }
+
+
+async def _write_candidates(
+    service: GenerationServiceLike, job: GenerationJob, case_dir: Path
+) -> dict[str, Any]:
+    produced = job.record.get("generation", {}).get("produced", 0)
+    count = produced if type(produced) is int else 0
+    result = job.record.get("result")
+    selected = result.get("selected_candidate") if isinstance(result, Mapping) else None
+    written: list[str] = []
+    deliverable: str | None = None
+    error_code: str | None = None
+    directory = case_dir / "candidates"
+    for index in range(count):
+        try:
+            data, media_type = await service.candidate_bytes(ACTOR_ID, job.job_id, index)
+        except GenerationPipelineError as error:
+            error_code = error.code
+            break
+        extension = _MEDIA_EXTENSIONS.get(media_type)
+        if extension is None:
+            error_code = "candidate_media_unsupported"
+            break
+        directory.mkdir(exist_ok=True)
+        _write_new(directory / f"candidate-{index}.{extension}", data)
+        written.append(f"candidates/candidate-{index}.{extension}")
+        if selected == index:
+            name = f"deliverable.{extension}"
+            _write_new(case_dir / name, data)
+            deliverable = name
+    return {"candidate_files": written, "deliverable_file": deliverable, "error": error_code}
+
+
+async def _run_case(
+    case: CaseSpec,
+    *,
+    service: GenerationServiceLike,
+    plan: RunPlan,
+    claude: CallCounter | None,
+    run_id: str,
+    run_dir: Path,
+    limit_seconds: float,
+    deadline_kind: str,
+    clock: Clock,
+    sleep: Sleep,
+    totals: _Totals,
+) -> dict[str, Any]:
+    case_dir = run_dir / case.case_id
+    case_dir.mkdir()
+    started = clock()
+    try:
+        job, _created = await service.submit(
+            actor_id=ACTOR_ID,
+            idempotency_key=f"{run_id}-{case.case_id}",
+            submission=GenerationSubmission(
+                prompt=case.prompt,
+                n=case.n,
+                generator_id=case.generator_id,
+                seed=case.seed,
+                allow_cloud=case.allow_cloud,
+            ),
+        )
+    except GenerationPipelineError as error:
+        row = _skipped(case, "submit_refused")
+        row["reason_code"] = error.code
+        _write_json(case_dir / "terminal.json", row)
+        return row
+    job, how = await _await_job(
+        service, job, limit_seconds=limit_seconds, plan=plan, clock=clock, sleep=sleep
+    )
+    wall = clock() - started
+    try:
+        successes, unfinished = gemini_successes(job.record)
+        call_record = "readable"
+    except E2EError as error:
+        # The evidence is still written; the paid budget is unknowable, so the run stops.
+        successes, unfinished = 0, 0
+        call_record = error.code
+        totals.abort_code = error.code
+    totals.gemini_successes += successes
+    totals.gemini_unfinished += unfinished
+    files = await _write_candidates(service, job, case_dir)
+    claude_job = await _claude_job(claude, job.job_id)
+    result = job.record.get("result")
+    status = job.state.value if how == "terminal" else f"{how}_{deadline_kind}"
+    row = {
+        "case_id": case.case_id,
+        "status": status,
+        "state": job.state.value,
+        "job_id": job.job_id,
+        "reason_code": job.reason_code,
+        # The pipeline's own pass decision, not a quality judgement.
+        "pipeline_passed": result.get("passed") if isinstance(result, Mapping) else None,
+        "caps": job.record.get("caps", []),
+        "generator_route": job.record.get("generator_route"),
+        "generation": job.record.get("generation"),
+        "result": result,
+        "driver_wall_seconds": round(wall, 3),
+        "gemini_successful_calls": successes,
+        "gemini_unfinished_or_failed_calls": unfinished,
+        "claude_job_escalation": claude_job,
+        **files,
+    }
+    _write_json(case_dir / "job.json", job_document(job))
+    _write_json(case_dir / "terminal.json", row)
+    _write_json(case_dir / "timing.json", timing_document(job.record, wall))
+    _write_json(
+        case_dir / "calls.json",
+        {
+            "gemini": {
+                "call_record": call_record,
+                "successful_calls": successes,
+                "unfinished_or_failed_calls": unfinished,
+                "cloud_generation": job.record.get("cloud_generation", []),
+            },
+            "claude": claude_job,
+        },
+    )
+    if totals.abort_code is None:
+        if how == "deadline_not_terminal":
+            # The job still runs, so a heavy slot may be held: do not start another model.
+            totals.abort_code = "job_not_terminal_after_cancel"
+        elif totals.gemini_successes > plan.gemini_success_budget:
+            totals.abort_code = "gemini_budget_exceeded"
+    return row
+
+
+async def run_plan(
+    plan: RunPlan,
+    *,
+    paths: ProjectPaths,
+    service: GenerationServiceLike,
+    claude: CallCounter | None,
+    run_id: str,
+    environment: Mapping[str, Any],
+    plan_sha256: str,
+    clock: Clock = time.monotonic,
+    sleep: Sleep = asyncio.sleep,
+    now: Now = lambda: datetime.now(UTC),
+) -> tuple[int, dict[str, Any]]:
+    """Run every case in order and write the evidence; return ``(exit_code, summary)``."""
+
+    if _RUN_ID.fullmatch(run_id) is None:
+        raise E2EError("run_id_invalid")
+    try:
+        root = paths.resolve(plan.output_root, approved_directories={"runs"})
+    except ProjectPathError:
+        raise E2EError("output_root_refused") from None
+    run_dir = root / run_id
+    try:
+        run_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        raise E2EError("run_directory_exists") from None
+    run_dir = paths.resolve(run_dir, approved_directories={"runs"}, require_exists=True)
+    started_at = now()
+    run_started = clock()
+    _write_json(run_dir / "environment.json", {**environment, "started_at": _iso(started_at)})
+    _write_json(
+        run_dir / "plan.json",
+        {"plan_sha256": plan_sha256, "plan": _plan_document(plan)},
+    )
+    claude_before = await _claude_snapshot(claude)
+    totals = _Totals()
+    rows: list[dict[str, Any]] = []
+    ran_any = False
+    for case in plan.cases:
+        skip: str | None = None
+        if totals.abort_code is not None:
+            skip = "skipped_after_abort"
+        elif case.allow_cloud and (
+            case.n is None or plan.gemini_success_budget - totals.gemini_successes < case.n
+        ):
+            skip = "skipped_gemini_budget"
+        elif plan.run_deadline_seconds - (clock() - run_started) <= 0:
+            skip = "skipped_run_deadline"
+        if skip is None and ran_any and plan.inter_job_cooldown_seconds > 0:
+            await sleep(plan.inter_job_cooldown_seconds)
+            if plan.run_deadline_seconds - (clock() - run_started) <= 0:
+                skip = "skipped_run_deadline"
+        if skip is not None:
+            row = _skipped(case, skip)
+            (run_dir / case.case_id).mkdir()
+            _write_json(run_dir / case.case_id / "terminal.json", row)
+            rows.append(row)
+            continue
+        remaining_run = plan.run_deadline_seconds - (clock() - run_started)
+        ran_any = True
+        rows.append(
+            await _run_case(
+                case,
+                service=service,
+                plan=plan,
+                claude=claude,
+                run_id=run_id,
+                run_dir=run_dir,
+                limit_seconds=min(plan.job_deadline_seconds, remaining_run),
+                deadline_kind="job" if remaining_run >= plan.job_deadline_seconds else "run",
+                clock=clock,
+                sleep=sleep,
+                totals=totals,
+            )
+        )
+    claude_after = await _claude_snapshot(claude)
+    completed = sum(1 for row in rows if row["status"] == "completed")
+    summary: dict[str, Any] = {
+        "run_id": run_id,
+        "registered_set": plan.registered_set,
+        "started_at": _iso(started_at),
+        "finished_at": _iso(now()),
+        "driver_wall_seconds": round(clock() - run_started, 3),
+        "abort_code": totals.abort_code,
+        "cases": rows,
+        "cases_total": len(rows),
+        "cases_completed": completed,
+        "gemini": {
+            "success_budget": plan.gemini_success_budget,
+            "successful_calls": totals.gemini_successes,
+            "remaining": max(0, plan.gemini_success_budget - totals.gemini_successes),
+            "unfinished_or_failed_calls_not_counted": totals.gemini_unfinished,
+        },
+        "claude": {"before": claude_before, "after": claude_after},
+        # The user judges the registered R3-E2E criteria; the driver never accepts quality.
+        "quality": {"judged": False, "judge": "user", "criteria": plan.registered_set},
+    }
+    _write_json(run_dir / "run-summary.json", summary)
+    summary["run_directory"] = run_dir.relative_to(paths.root).as_posix()
+    exit_code = 0 if completed == len(rows) and totals.abort_code is None else 1
+    return exit_code, summary
+
+
+def _plan_document(plan: RunPlan) -> dict[str, Any]:
+    return {
+        "schema": PLAN_SCHEMA,
+        "registered_set": plan.registered_set,
+        "output_root": plan.output_root,
+        "job_deadline_seconds": plan.job_deadline_seconds,
+        "run_deadline_seconds": plan.run_deadline_seconds,
+        "cancel_grace_seconds": plan.cancel_grace_seconds,
+        "poll_interval_seconds": plan.poll_interval_seconds,
+        "inter_job_cooldown_seconds": plan.inter_job_cooldown_seconds,
+        "gemini_success_budget": plan.gemini_success_budget,
+        "cases": [
+            {
+                "case_id": case.case_id,
+                "prompt": case.prompt,
+                "n": case.n,
+                "generator_id": case.generator_id,
+                "seed": case.seed,
+                "allow_cloud": case.allow_cloud,
+            }
+            for case in plan.cases
+        ],
+    }
+
+
+# --- production wiring -----------------------------------------------------------------
+
+
+def probe_gpu() -> list[str] | None:
+    """Best-effort ``nvidia-smi`` inventory (name, memory, driver); ``None`` when absent."""
+
+    try:
+        completed = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total,driver_version",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_GPU_PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+
+
+def environment_document(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    config_path: Path,
+    config_sha256: str,
+    runtime_config_sha256: str,
+    gpu: Sequence[str] | None,
+) -> dict[str, Any]:
+    import image_correction
+
+    return {
+        "python": sys.version,
+        "platform": platform.platform(),
+        "sys_prefix": Path(sys.prefix).as_posix(),
+        "image_correction_origin": Path(image_correction.__file__).resolve().as_posix(),
+        "project_root": resolved.project_paths.root.as_posix(),
+        "pythonnousersite": os.environ.get("PYTHONNOUSERSITE"),
+        "pythondontwritebytecode": os.environ.get("PYTHONDONTWRITEBYTECODE"),
+        "config": config_path.as_posix(),
+        "config_file_sha256": config_sha256,
+        "runtime_config_sha256": runtime_config_sha256,
+        "gpu": None if gpu is None else list(gpu),
+        "driver_pid": os.getpid(),
+    }
+
+
+class ClaudeLedgerCounter:
+    """``CallCounter`` over the project's Claude call ledger (read-only queries)."""
+
+    def __init__(self, ledger: Any) -> None:
+        self._ledger = ledger
+
+    def snapshot(self) -> Mapping[str, int]:
+        merged: dict[str, int] = dict(self._ledger.counts())
+        merged.update(
+            {f"escalation_{key}": value for key, value in self._ledger.escalation_counts().items()}
+        )
+        return merged
+
+    def job(self, job_id: str) -> Mapping[str, int]:
+        return dict(self._ledger.escalation_counts(job_id))
+
+
+def _require_project_environment(paths: ProjectPaths) -> None:
+    try:
+        expected = paths.resolve(".venv", approved_directories={".venv"}, require_exists=True)
+    except ProjectPathError:
+        raise E2EError("project_venv_missing") from None
+    if Path(sys.prefix).resolve() != expected:
+        raise E2EError("not_running_in_project_venv")
+
+
+async def run_live(
+    *,
+    project_root: Path,
+    config_path: Path,
+    plan_path: Path,
+    run_id: str,
+    require_venv: bool = True,
+) -> tuple[int, dict[str, Any]]:
+    """Start the real generation service, run the plan, and always close everything."""
+
+    resolved = load_runtime_settings(config_path, project_root)
+    paths = resolved.project_paths
+    if require_venv:
+        _require_project_environment(paths)
+    plan, plan_sha256 = read_plan(paths, plan_path)
+    pipeline = resolved.settings.generation_pipeline
+    if pipeline is None or not pipeline.enabled:
+        raise E2EError("generation_pipeline_disabled")
+    if pipeline.acceptance.selection != "automatic":
+        # A manual wait needs a live service; this process would end it as a restart does.
+        raise E2EError("manual_selection_needs_the_service")
+    # Imported late: these modules pull the model stacks, which a plan check never needs.
+    from image_correction.claude_call_ledger import ClaudeCallLedger
+    from image_correction.generation_pipeline_runtime import generation_service_from_runtime
+    from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+    from image_correction.reviewed_authorizations import runtime_config_sha256
+
+    resolved_config = paths.resolve(
+        config_path, approved_directories={"configs"}, require_exists=True
+    )
+    config_sha256 = hashlib.sha256(resolved_config.read_bytes()).hexdigest()
+    runtime_sha256 = runtime_config_sha256(resolved)
+    claude_settings = resolved.settings.claude
+    counter: CallCounter | None = None
+    if claude_settings is not None and claude_settings.enabled:
+        counter = ClaudeLedgerCounter(ClaudeCallLedger(paths, claude_settings.ledger))
+    environment = environment_document(
+        resolved,
+        config_path=resolved_config.relative_to(paths.root),
+        config_sha256=config_sha256,
+        runtime_config_sha256=runtime_sha256,
+        gpu=await asyncio.to_thread(probe_gpu),
+    )
+    runtime = requirement_audit_runtime_from_settings(resolved)
+    try:
+        try:
+            service = generation_service_from_runtime(
+                resolved, requirement_runtime=runtime, config_sha256=runtime_sha256
+            )
+        except StageFailureError as error:
+            # e.g. correction_not_wired: generate-then-correct needs the service process.
+            raise E2EError(error.code) from None
+        if service is None:
+            raise E2EError("generation_pipeline_disabled")
+        await service.start()
+        try:
+            return await run_plan(
+                plan,
+                paths=paths,
+                service=service,
+                claude=counter,
+                run_id=run_id,
+                environment=environment,
+                plan_sha256=plan_sha256,
+            )
+        finally:
+            await service.aclose()
+    finally:
+        runtime.close()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run the R3-E2E generation plan (live).")
+    parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True, help="runtime profile under configs/")
+    parser.add_argument("--plan", type=Path, required=True, help="generation plan JSON")
+    parser.add_argument("--run-id", default=None, help="evidence folder name (default: UTC stamp)")
+    parser.add_argument(
+        "--confirm-live",
+        action="store_true",
+        help="required: the run starts real model stages and may call paid services",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if not args.confirm_live:
+            raise E2EError("confirm_live_required")
+        run_id = args.run_id or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        code, summary = asyncio.run(
+            run_live(
+                project_root=args.project_root,
+                config_path=args.config,
+                plan_path=args.plan,
+                run_id=run_id,
+            )
+        )
+    except E2EError as error:
+        print(json.dumps({"status": "failed", "reason": error.code}))
+        return 2
+    except (ConfigurationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "generation_e2e_setup"}))
+        return 2
+    print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

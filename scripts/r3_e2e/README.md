@@ -114,3 +114,30 @@ one-sided 95% Clopper-Pearson lower bounds from each actual k/n; there are no fi
 not an exact binomial confidence statement. Zero denominators yield null rates,
 bounds and pass flags, displayed as `n/a (n=0)` / `not_evaluable`. Every targeted
 metric must be evaluable and meet its observed target for acceptance.
+
+## Generation driver (`run_generation_e2e.py`)
+
+Live harness for the final 8 GB batch: starts the real generation service in this
+process from a validated profile (`--config`), submits each case of a plan file
+(`--plan`, example `configs/evaluation/r3-e2e-generation-plan.example.json`) once and
+in order, and writes one evidence folder per case under `runs/<output_root>/<run-id>/`.
+Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it needs
+`--confirm-live` and the project `.venv`.
+
+- Plan: closed JSON keys, no source defaults (`output_root` under `runs/`, per-job and
+  run deadlines, cancel grace, poll interval, inter-job cooldown, `gemini_success_budget`,
+  and the cases with `case_id`, verbatim `prompt`, `n`, `generator_id`, `seed`,
+  `allow_cloud`). A cloud-capable case must name `n`.
+- Evidence per case: `job.json`, `terminal.json` (state, caps, result, candidate files),
+  `timing.json` (VLM load, GPU wait, rewrite call; decision 250b), `calls.json` (Gemini
+  and Claude counts), `candidates/`, `deliverable.<ext>`. Per run: `environment.json`,
+  `plan.json`, `run-summary.json`.
+- Nothing is retried. Gemini successes (provider response ids) count against the
+  budget; failures do not. A case that could overspend is skipped; an overspend stops the
+  run. A job that ignores the deadline cancel stops the run.
+- No file says a result is quality-accepted: `run-summary.json` records
+  `quality.judged: false`; the user judges the registered R3-E2E criteria.
+- Exit codes: 0 every case `completed`; 1 finished with other states or skips; 2 refused
+  or failed setup (JSON line with the reason). A profile with
+  `correction.mode: after_generation` is refused (`correction_not_wired`); that path needs
+  the `correction-serve` HTTP service.
