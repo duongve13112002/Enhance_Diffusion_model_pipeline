@@ -7,13 +7,23 @@
 # because the Monitor tool cannot spawn here); the completion notice is the wake-up.
 # -Companion: path of the Codex plugin's codex-companion.mjs; default $env:CODEX_COMPANION, else the newest
 # version under the user's Claude plugin cache (read-only lookup). Without it, codex jobs report status_unavailable.
-param([int]$MaxMinutes = 25, [int]$PollSeconds = 60, [int]$StallMinutes = 30, [switch]$ExitOnEvent, [string]$Companion = $env:CODEX_COMPANION)
+# CLI workers (tools/agent-workflow/cli_worker.py) are watched too, through `cli_worker.py status --json`, with the
+# project .venv interpreter (-Python overrides it). Events: dead_launcher (busy, launcher process gone), stalled (busy,
+# log idle for -CliStallMinutes; 0 disables), finished (was busy, now idle or error). Their registry needs no agents.json entry.
+param([int]$MaxMinutes = 25, [int]$PollSeconds = 60, [int]$StallMinutes = 30, [int]$CliStallMinutes = 60, [switch]$ExitOnEvent, [string]$Companion = $env:CODEX_COMPANION, [string]$Python = '')
 $script:events = 0
 $ErrorActionPreference = 'Continue'
 # Project root = two levels above this script (tools/agent-workflow/).
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $state = Join-Path $root '.tmp/pm-state'
 $reg = Join-Path $state 'agents.json'
+$cliWorker = Join-Path $PSScriptRoot 'cli_worker.py'
+if (-not $Python) {
+    $venvPython = Join-Path $root '.venv/Scripts/python.exe'
+    if (-not (Test-Path -LiteralPath $venvPython)) { $venvPython = Join-Path $root '.venv/bin/python' }
+    $Python = $venvPython
+}
+$cliBusy = @{}
 New-Item -ItemType Directory -Force -Path $state | Out-Null
 $companion = $Companion
 if (-not $companion) {
@@ -26,6 +36,8 @@ $reported = @{}
 $end = (Get-Date).AddMinutes($MaxMinutes)
 
 function Emit([string]$s) { [Console]::Out.WriteLine("$(Get-Date -Format HH:mm) $s"); [Console]::Out.Flush() }
+# A persistent fault is reported once, not on every poll.
+function EmitOnce([string]$s) { if (-not $reported.ContainsKey($s)) { $reported[$s] = $true; Emit $s } }
 
 function Get-CodexStatus($job) {
     # Bounded call: a hung `node status` must surface as an event, never block the loop.
@@ -43,11 +55,50 @@ function Get-CodexStatus($job) {
     return @{ state = 'status_unparsed' }
 }
 
-function Check-Once {
+function Get-CliRows {
+    # Bounded call: a hung status command must surface as an event, never block the loop. Returns $null on failure.
+    if (-not (Test-Path -LiteralPath $Python)) { EmitOnce "EVENT cli_watch_unavailable python not found: $Python"; return $null }
+    $out = Join-Path $state 'cli-status.out'
+    $p = Start-Process -FilePath $Python -ArgumentList @('-B', "`"$cliWorker`"", 'status', '--all', '--json') `
+        -RedirectStandardOutput $out -RedirectStandardError "$out.err" -NoNewWindow -PassThru
+    $null = $p.Handle  # Windows PowerShell 5.1: ExitCode reads $null for a -PassThru process unless the handle is cached
+    if (-not $p.WaitForExit(45000)) { try { $p.Kill() } catch {} ; EmitOnce 'EVENT cli_status_timeout'; return $null }
+    if ($p.ExitCode -ne 0) { EmitOnce "EVENT cli_status_failed exit=$($p.ExitCode)"; return $null }
+    try { return @(Get-Content -LiteralPath $out -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ }) } catch { EmitOnce "EVENT cli_status_unreadable $($_.Exception.Message)"; return $null }
+}
+
+function Check-Cli {
+    $rows = Get-CliRows
+    if ($null -eq $rows) { return @() }
+    $summary = @()
+    foreach ($w in $rows) {
+        $name = $w.name
+        if ($w.status -eq 'busy') {
+            $cliBusy[$name] = $w.label
+            $st = 'running'; $note = ''
+            if ($w.launcher_alive -eq $false) { $st = 'dead_launcher'; $note = if ($w.worker_alive -eq $true) { "launcher pid $($w.launcher_pid) is gone but worker pid $($w.worker_pid) still runs; send refuses until it ends" } else { "launcher pid $($w.launcher_pid) is gone; cli_worker.py send resumes it" } }
+            elseif ($CliStallMinutes -gt 0 -and $null -ne $w.log_idle_minutes -and $w.log_idle_minutes -ge $CliStallMinutes) { $st = 'stalled'; $note = "log idle $($w.log_idle_minutes)m" }
+            $summary += "$name=$st"
+            $key = "cli:${name}:$($w.current_log)|$st"
+            if ($st -ne 'running' -and -not $reported.ContainsKey($key)) {
+                $reported[$key] = $true
+                $script:events++
+                Emit "EVENT $st cli $name [$($w.label)] $note"
+            }
+        } elseif ($cliBusy.ContainsKey($name)) {
+            $cliBusy.Remove($name)
+            $script:events++
+            Emit "EVENT finished cli $name [$($w.label)] status=$($w.status)"
+        }
+    }
+    return $summary
+}
+
+function Check-Agents {
     $jobs = @()
     # PowerShell 5.1 emits a JSON array as one object; ForEach-Object unrolls it.
     if (-not (Test-Path -LiteralPath $reg)) { return @() }
-    try { $jobs = @(Get-Content $reg -Raw | ConvertFrom-Json | ForEach-Object { $_ }) } catch { Emit "REGISTRY_ERROR $($_.Exception.Message)"; return @() }
+    try { $jobs = @(Get-Content $reg -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ }) } catch { Emit "REGISTRY_ERROR $($_.Exception.Message)"; return @() }
     $summary = @()
     foreach ($j in $jobs) {
         $age = [int]((Get-Date) - [datetime]$j.started).TotalMinutes
@@ -75,7 +126,7 @@ function Check-Once {
             if (Test-Path (Join-Path $results "$($j.id).done")) {
                 $st = 'completed'
                 try {
-                    $r = Get-Content (Join-Path $results "$($j.id).json") -Raw | ConvertFrom-Json
+                    $r = Get-Content (Join-Path $results "$($j.id).json") -Raw -Encoding UTF8 | ConvertFrom-Json
                     if (-not $r.response) { $st = 'empty_response' }
                     if ($r.denied_actions) { $note = "denied=$(@($r.denied_actions).Count)" }
                 } catch { $st = 'result_unreadable' }
@@ -94,6 +145,8 @@ function Check-Once {
     return $summary
 }
 
+function Check-Once { return @(Check-Agents) + @(Check-Cli) }
+
 Emit "START supervisor ($MaxMinutes min)"
 while ((Get-Date) -lt $end) {
     $sum = Check-Once
@@ -101,7 +154,5 @@ while ((Get-Date) -lt $end) {
     Start-Sleep -Seconds $PollSeconds
 }
 $sum = Check-Once
-$codexRunning = @($sum | Where-Object { $_ -match '=running' }).Count
 Emit ("HEARTBEAT " + ($sum -join '; ') + " | re-arm supervisor, fill free slots from .tmp/pm-state/queue.md")
-
-
+exit 0

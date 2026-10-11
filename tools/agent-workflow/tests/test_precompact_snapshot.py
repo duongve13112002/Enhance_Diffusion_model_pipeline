@@ -23,6 +23,8 @@ def hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(module, "STATE", state)
     monkeypatch.setattr(module, "NOTE", state / "pm-continuation.md")
     monkeypatch.setattr(module, "git_status", lambda: ["## main...origin/main"])
+    # The suite may itself run inside a cli_worker, which sets the worker switch the hook skips on.
+    monkeypatch.delenv(module.WORKER_ENV_FLAG, raising=False)
     (state / "cli-workers.json").write_text(
         json.dumps(
             {

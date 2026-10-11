@@ -9,12 +9,13 @@ Usage (run through the PowerShell tool with run_in_background):
   python -B cli_worker.py start --name w1 --model sonnet --effort high --cwd <worktree> --message-file <brief> --cache-ttl 1h
   python -B cli_worker.py send  --name w1 --message-file <msg> [--effort xhigh] [--timeout-minutes 240]
   python -B cli_worker.py status
-  python -B cli_worker.py retire --name w1
+  python -B cli_worker.py retire --name w1 [--force]
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,13 @@ REGISTRY = ROOT / ".tmp" / "pm-state" / "cli-workers.json"
 LOCK = REGISTRY.with_suffix(".lock")
 JOBS = ROOT / ".tmp" / "cli-jobs"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Registry critical sections last milliseconds: a lock file older than this belongs to a launcher that died.
+STALE_LOCK_SECONDS = 30
+# `os.replace` onto a registry that a reader holds open fails on Windows (no delete sharing); readers hold it for milliseconds.
+REPLACE_ATTEMPTS = 40
+REPLACE_WAIT_SECONDS = 0.05
+# Tail of a live log read by `status`: the last assistant event is far smaller than this.
+LOG_TAIL_BYTES = 262144
 # The normal subagent tool set (decision 233), minus orchestration, scheduling, cross-session and publishing tools.
 TOOLS = (
     "Bash,Edit,Glob,Grep,Monitor,NotebookEdit,PowerShell,Read,ReportFindings,Skill,TaskStop,ToolSearch,"
@@ -203,20 +212,121 @@ def now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
+def pid_alive(pid: int) -> bool:
+    """Whether a process with this PID exists. Never `os.kill(pid, 0)` on Windows: there any signal value terminates it."""
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel32.CloseHandle(handle)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists but belongs to another user
+    return True
+
+
+def kill_tree(pid: int) -> None:
+    """Kill the process tree of a worker process this launcher started (by PID, never by name)."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+    else:
+        with contextlib.suppress(OSError):
+            os.killpg(pid, signal.SIGKILL)
+
+
 class RegistryLock:
+    """Exclusive registry lock: a file holding `<pid> <token>` of its owner.
+
+    A lock whose owner PID is alive is never broken (on POSIX `rename` succeeds on an open file, so age alone would
+    steal it from a stalled holder). A lock of a dead owner is broken at once; one without a readable owner (a crash
+    between create and write) is broken by age.
+    """
+
+    token = ""
+
     def __enter__(self) -> RegistryLock:
         LOCK.parent.mkdir(parents=True, exist_ok=True)
+        self.token = f"{os.getpid()} {uuid.uuid4().hex}"
         for _ in range(600):
             try:
                 self.fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                return self
             except FileExistsError:
+                self.break_stale()
                 time.sleep(0.1)
-        raise SystemExit("registry lock busy")
+                continue
+            try:
+                os.write(self.fd, self.token.encode("ascii"))
+            except BaseException:
+                os.close(self.fd)
+                LOCK.unlink(missing_ok=True)
+                raise
+            return self
+        raise SystemExit(f"registry lock busy (owner {lock_owner()}): {LOCK}")
+
+    @staticmethod
+    def break_stale() -> None:
+        """Remove the lock of a dead owner or an ownerless lock older than STALE_LOCK_SECONDS. The file is moved aside
+        first and compared with what was judged, so a lock another process created in between is put back."""
+        seen = lock_identity()
+        if seen is None:
+            return
+        pid, _token, ino, mtime_ns = seen
+        if pid is not None:
+            if pid_alive(pid):
+                return
+        elif time.time() - mtime_ns / 1e9 <= STALE_LOCK_SECONDS:
+            return
+        graveyard = LOCK.with_name(f"{LOCK.name}.stale-{os.getpid()}")
+        try:
+            os.replace(LOCK, graveyard)
+        except OSError:
+            return
+        try:
+            moved = os.stat(graveyard)
+            if (moved.st_ino, moved.st_mtime_ns) != (ino, mtime_ns):
+                # Not the lock that was judged: a fresh lock was created between the check and the move. Restore it
+                # without clobbering a newer one (`link` fails when LOCK exists again).
+                with contextlib.suppress(OSError):
+                    os.link(graveyard, LOCK)
+        finally:
+            graveyard.unlink(missing_ok=True)
 
     def __exit__(self, *exc: object) -> None:
         os.close(self.fd)
-        LOCK.unlink(missing_ok=True)
+        # Remove only our own lock: a breaker that misjudged must not make us delete its successor's lock.
+        owner = lock_identity()
+        if owner is not None and owner[1] == self.token:
+            LOCK.unlink(missing_ok=True)
+
+
+def lock_identity() -> tuple[int | None, str, int, int] | None:
+    """(owner pid or None, token, inode, mtime_ns) of the lock file, None when it does not exist."""
+    try:
+        info = LOCK.stat()
+        text = LOCK.read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        return None
+    head = text.split(" ", 1)[0]
+    return (
+        (int(head) if head.isdigit() and int(head) > 0 else None),
+        text,
+        info.st_ino,
+        info.st_mtime_ns,
+    )
+
+
+def lock_owner() -> str:
+    identity = lock_identity()
+    return "unknown" if identity is None else f"pid {identity[0]}" if identity[0] else "no pid"
 
 
 def load() -> dict[str, Any]:
@@ -227,8 +337,20 @@ def load() -> dict[str, Any]:
 
 
 def save(data: dict[str, Any]) -> None:
+    """Replace the registry atomically: hooks, `status` and the supervisor read it without the lock and must never see
+    a truncated file."""
     REGISTRY.parent.mkdir(parents=True, exist_ok=True)
-    REGISTRY.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    tmp = REGISTRY.with_name(f"{REGISTRY.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            os.replace(tmp, REGISTRY)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS - 1:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(REPLACE_WAIT_SECONDS)
 
 
 def child_env(ttl: str, autocompact_window: int | None = None) -> dict[str, str]:
@@ -311,66 +433,254 @@ def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[st
     return [*cmd, message]
 
 
+def context_of(usage: dict[str, Any]) -> int | None:
+    """Context size of one API call: uncached input plus cache reads plus cache writes; None for malformed counts."""
+    try:
+        return sum(
+            int(usage.get(k) or 0)
+            for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        )
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def stream_events(text: str) -> Iterator[dict[str, Any]]:
+    """JSON objects of a stream log, oldest first. Splits on LF only (`str.splitlines` also breaks a line at U+2028,
+    U+0085 and form feed, which a JSON line may hold raw) and skips damaged or non-object lines."""
+    for line in text.split("\n"):
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def assistant_usage(event: dict[str, Any]) -> dict[str, Any] | None:
+    message = event.get("message")
+    if event.get("type") != "assistant" or not isinstance(message, dict):
+        return None
+    usage = message.get("usage")
+    return usage if isinstance(usage, dict) else None
+
+
+def as_pid(value: object) -> int | None:
+    """A recorded PID, or None when absent or damaged."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    try:
+        pid = int(value)
+    except ValueError:
+        return None
+    return pid if pid > 0 else None
+
+
+def live_processes(entry: dict[str, Any]) -> list[str]:
+    """Recorded processes of a worker entry that still run: its launcher and its `claude` child (which outlives a
+    launcher that was killed without its process tree)."""
+    alive = []
+    for key in ("launcher_pid", "worker_pid"):
+        pid = as_pid(entry.get(key))
+        if pid is not None and pid_alive(pid):
+            alive.append(f"{key} {pid}")
+    return alive
+
+
+def next_log_number(job_dir: Path, turns: int) -> int:
+    """First unused log number: a worker name started again after `retire` must not overwrite its predecessor's logs."""
+    used = [int(p.stem) for p in job_dir.glob("[0-9][0-9][0-9].jsonl")]
+    return max(turns, max(used, default=0)) + 1
+
+
+def live_log(log: Path) -> dict[str, Any]:
+    """Size, idle time and current context of a running worker, read from the log file itself.
+
+    Directory listings of a file another process is writing show size 0 and a stale time on Windows; an open handle
+    (`fstat`, `seek`) is exact. Reads a bounded tail only.
+    """
+    try:
+        with log.open("rb") as fh:
+            size = fh.seek(0, 2)
+            mtime = os.fstat(fh.fileno()).st_mtime
+            fh.seek(max(0, size - LOG_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return {}
+    tokens = None
+    # The first line of the tail may be cut: it fails to parse and is skipped.
+    for event in reversed(list(stream_events(tail))):
+        usage = assistant_usage(event)
+        context = context_of(usage) if usage is not None else None
+        if context is not None:
+            tokens = context
+            break
+    return {
+        "log": log.name,
+        "log_bytes": size,
+        "log_idle_minutes": round(max(0.0, time.time() - mtime) / 60, 1),
+        "live_context_tokens": tokens,
+    }
+
+
+def update_entry(
+    name: str, session_id: str, changes: dict[str, Any], drop: tuple[str, ...] = ()
+) -> bool:
+    """Update a registry entry only while it still belongs to this session (it may have been retired and restarted)."""
+    with RegistryLock():
+        data = load()
+        entry = data.get(name)
+        if not isinstance(entry, dict) or entry.get("session_id") != session_id:
+            return False
+        entry.update(changes)
+        for key in drop:
+            entry.pop(key, None)
+        save(data)
+    return True
+
+
+def mark_error(name: str, status: str, session_id: str) -> None:
+    update_entry(name, session_id, {"status": status}, drop=("launcher_pid", "worker_pid"))
+
+
+def status_rows(include_retired: bool) -> list[dict[str, Any]]:
+    rows = []
+    for name, w in load().items():
+        if w.get("status") == "retired" and not include_retired:
+            continue
+        row: dict[str, Any] = {
+            "name": name,
+            "model": w.get("model"),
+            "effort": w.get("effort"),
+            "advisor": w.get("advisor"),
+            "status": w.get("status"),
+            "context_tokens": w.get("context_tokens"),
+            "window": w.get(
+                "autocompact_window", "unset"
+            ),  # unset: registered before the flag; null: off
+            "turns": w.get("turns", 0),
+            "label": w.get("label"),
+            "last_used": w.get("last_used"),
+        }
+        if w.get("status") == "busy":
+            pid = as_pid(w.get("launcher_pid"))
+            row["launcher_pid"] = pid
+            row["launcher_alive"] = pid_alive(pid) if pid else None
+            child = as_pid(w.get("worker_pid"))
+            row["worker_pid"] = child
+            row["worker_alive"] = pid_alive(child) if child else None
+            row["current_log"] = w.get("current_log")
+            if w.get("current_log"):
+                row.update(live_log(JOBS / name / w["current_log"]))
+        rows.append(row)
+    return rows
+
+
+def format_row(row: dict[str, Any]) -> str:
+    idle = ""
+    if row["last_used"] and row["status"] == "idle":
+        elapsed = dt.datetime.now() - dt.datetime.fromisoformat(row["last_used"])
+        idle = f"idle {int(elapsed.total_seconds() // 60)} min"
+    window = "off" if row["window"] is None else row["window"]
+    context = row["context_tokens"]
+    live = ""
+    if row["status"] == "busy":
+        if row.get("live_context_tokens") is not None:
+            context = f"{row['live_context_tokens']}(live)"
+        alive = {True: "alive", False: "DEAD", None: "unknown"}[row.get("launcher_alive")]
+        live = f" launcher={alive}"
+        if row.get("worker_alive") is not None:
+            live += f" worker={'alive' if row['worker_alive'] else 'DEAD'}"
+        if "log" in row:
+            live = (
+                f" log={row['log']} {row['log_bytes'] // 1024}KB "
+                f"active {row['log_idle_minutes']} min ago" + live
+            )
+    return (
+        f"{row['name']}: {row['model']}/{row['effort']}"
+        f"{'+advisor:' + row['advisor'] if row.get('advisor') else ''} {row['status']} {idle} ctx={context} "
+        f"window={window} turns={row['turns']} task={row['label']}{live}"
+    )
+
+
 def run_turn(
-    name: str, worker: dict[str, Any], message: str, resume: bool, timeout_minutes: int
+    name: str,
+    worker: dict[str, Any],
+    message: str,
+    resume: bool,
+    timeout_minutes: int,
+    log_number: int,
 ) -> int:
     job_dir = JOBS / name
     job_dir.mkdir(parents=True, exist_ok=True)
     turn = worker.get("turns", 0) + 1
-    log = job_dir / f"{turn:03d}.jsonl"
-    result_file = job_dir / f"{turn:03d}.result.md"
+    log = job_dir / f"{log_number:03d}.jsonl"
+    result_file = job_dir / f"{log_number:03d}.result.md"
     cmd = build_command(worker, message, resume)
     started = time.monotonic()
-    with log.open("w", encoding="utf-8") as out:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=worker["cwd"],
-            env=child_env(worker.get("cache_ttl", "1h"), worker.get("autocompact_window")),
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            start_new_session=os.name != "nt",
-        )
-        try:
-            rc = proc.wait(timeout=timeout_minutes * 60)
-        except subprocess.TimeoutExpired:
-            # Kill only this worker's own process tree (by the PID this launcher started).
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-            else:
-                os.killpg(proc.pid, signal.SIGKILL)
-            rc = -9
+    try:
+        with log.open("w", encoding="utf-8") as out:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=worker["cwd"],
+                env=child_env(worker.get("cache_ttl", "1h"), worker.get("autocompact_window")),
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=os.name != "nt",
+            )
+            # `send` must refuse while this child runs even if this launcher is killed without its tree.
+            update_entry(name, worker["session_id"], {"worker_pid": proc.pid})
+            try:
+                rc = proc.wait(timeout=timeout_minutes * 60)
+            except subprocess.TimeoutExpired:
+                kill_tree(
+                    proc.pid
+                )  # only this worker's own process tree, by the PID this launcher started
+                rc = -9
+            except BaseException:
+                kill_tree(
+                    proc.pid
+                )  # interrupted launcher: never leave the worker running unsupervised
+                raise
+    except BaseException as exc:
+        # A launcher that dies here (missing `claude`, Ctrl-C) must not leave the worker `busy` forever.
+        mark_error(name, f"error {type(exc).__name__}", worker["session_id"])
+        raise
     result, context, cost = None, None, None
     model_usage: dict[str, Any] = {}
     first_read = None
-    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            m = json.loads(line)
-        except ValueError:
-            continue
-        if m.get("type") == "assistant":
-            u = m["message"].get("usage") or {}
+    for m in stream_events(log.read_text(encoding="utf-8", errors="replace")):
+        usage = assistant_usage(m)
+        if usage is not None:
             if first_read is None:
-                first_read = u.get("cache_read_input_tokens") or 0
-            context = (
-                (u.get("input_tokens") or 0)
-                + (u.get("cache_read_input_tokens") or 0)
-                + (u.get("cache_creation_input_tokens") or 0)
-            )
+                first_read = usage.get("cache_read_input_tokens") or 0
+            counted = context_of(usage)
+            if counted is not None:
+                context = counted
         if m.get("type") == "result":
-            result = m.get("result")
-            cost = m.get("total_cost_usd")
+            if isinstance(m.get("result"), str):
+                result = m["result"]
+            if isinstance(m.get("total_cost_usd"), (int, float)):
+                cost = m["total_cost_usd"]
             model_usage = model_usage_summary(m)
     result_file.write_text(
         result or f"(no result event; exit code {rc}; see {log.name})", encoding="utf-8"
     )
     with RegistryLock():
         data = load()
-        w = data[name]
+        w = data.get(name)
+        if not isinstance(w, dict) or w.get("session_id") != worker["session_id"]:
+            # Retired (and maybe restarted under the same name) while this turn ran: the entry is not ours any more.
+            print(f"worker {name}: registry entry changed during the turn; result not recorded")
+            print(f"result file: {result_file}")
+            return 0 if rc == 0 else 1
         if resume and w.get("context_tokens"):
             # Resume cache check: the first call should read about the previous context.
             w["last_resume_cache"] = f"read {first_read} of {w['context_tokens']}"
             print(f"resume cache: first call read {first_read} of previous {w['context_tokens']}")
+        w.pop("launcher_pid", None)
+        w.pop("worker_pid", None)
+        w.pop("current_log", None)
         w.update(
             turns=turn,
             last_used=now(),
@@ -444,27 +754,56 @@ def main() -> int:
     m.add_argument("--effort", choices=EFFORTS)
     m.add_argument("--label", default="")
     m.add_argument("--timeout-minutes", type=int, default=300)
-    sub.add_parser("status")
+    st = sub.add_parser("status")
+    st.add_argument(
+        "--all", action="store_true", help="include retired workers (hidden by default)"
+    )
+    st.add_argument(
+        "--json", action="store_true", help="machine-readable rows (used by pm-supervisor.ps1)"
+    )
     r = sub.add_parser("retire")
     r.add_argument("--name", required=True)
+    r.add_argument(
+        "--force",
+        action="store_true",
+        help="retire a busy entry that recorded no PID (cannot be judged); never overrides a running process",
+    )
     a = ap.parse_args()
 
     if a.cmd == "status":
-        for name, w in load().items():
-            idle = ""
-            if w.get("last_used") and w.get("status") == "idle":
-                idle = f"idle {int((dt.datetime.now() - dt.datetime.fromisoformat(w['last_used'])).total_seconds() // 60)} min"
-            window = w.get(
-                "autocompact_window", "unset"
-            )  # unset: registered before the flag; off: stored as null
-            print(
-                f"{name}: {w['model']}/{w['effort']}{'+advisor:' + w['advisor'] if w.get('advisor') else ''} {w['status']} {idle} ctx={w.get('context_tokens')} window={'off' if window is None else window} turns={w.get('turns', 0)} task={w.get('label')}"
-            )
+        rows = status_rows(a.all)
+        if a.json:
+            print(json.dumps(rows))
+            return 0
+        for row in rows:
+            print(format_row(row))
+        hidden = 0 if a.all else sum(1 for w in load().values() if w.get("status") == "retired")
+        if hidden:
+            print(f"({hidden} retired workers hidden; --all lists them)")
         return 0
     if a.cmd == "retire":
         with RegistryLock():
             data = load()
-            data[a.name]["status"] = "retired"
+            entry = data.get(a.name)
+            if not isinstance(entry, dict):
+                raise SystemExit(f"worker {a.name} is not registered")
+            running = live_processes(entry)
+            if running:
+                raise SystemExit(
+                    f"worker {a.name} still runs ({', '.join(running)}); stop its process tree first"
+                )
+            if (
+                entry.get("status") == "busy"
+                and not as_pid(entry.get("launcher_pid"))
+                and not a.force
+            ):
+                raise SystemExit(
+                    f"worker {a.name} is busy and recorded no PID, so it cannot be judged; use --force once you "
+                    "verified that nothing runs"
+                )
+            entry["status"] = "retired"
+            for key in ("launcher_pid", "worker_pid", "current_log"):
+                entry.pop(key, None)
             save(data)
         return 0
 
@@ -472,8 +811,16 @@ def main() -> int:
     with RegistryLock():
         data = load()
         if a.cmd == "start":
-            if a.name in data and data[a.name]["status"] != "retired":
-                raise SystemExit(f"worker {a.name} exists; retire it first")
+            old = data.get(a.name)
+            if isinstance(old, dict):
+                if old.get("status") != "retired":
+                    raise SystemExit(f"worker {a.name} exists; retire it first")
+                running = live_processes(old)
+                if running:
+                    raise SystemExit(
+                        f"a process of the retired worker {a.name} still runs ({', '.join(running)}): "
+                        "the name cannot be reused until it ends"
+                    )
             cwd = Path(a.cwd).resolve()
             if not cwd.is_relative_to(ROOT):
                 raise SystemExit("cwd must be inside the project root")
@@ -504,8 +851,19 @@ def main() -> int:
             venv_python()  # fail at start, not at the first turn, when the interpreter for the hooks is missing
         else:
             w = data.get(a.name)
-            if not w or w["status"] in ("busy", "retired"):
+            if not w or w["status"] == "retired":
                 raise SystemExit(f"worker {a.name} is not available")
+            running = live_processes(w)
+            if running:
+                raise SystemExit(
+                    f"worker {a.name} is not available: {', '.join(running)} still runs"
+                )
+            if w["status"] == "busy":
+                pid = as_pid(w.get("launcher_pid"))
+                if not pid:
+                    raise SystemExit(f"worker {a.name} is not available")
+                # The launcher and its child are gone without recording the end of the turn: resumable.
+                print(f"WARNING: {a.name} was busy but its launcher (pid {pid}) is gone; resuming")
             if a.effort:
                 w["effort"] = a.effort
             ttl_minutes = 60 if w.get("cache_ttl", "1h") == "1h" else 5
@@ -521,10 +879,22 @@ def main() -> int:
                         f"resume rewrites about {w.get('context_tokens')} tokens"
                     )
         w = data[a.name]
-        w.update(status="busy", label=a.label or w.get("label", ""), last_used=now())
+        log_number = next_log_number(JOBS / a.name, w.get("turns", 0))
+        w.update(
+            status="busy",
+            label=a.label or w.get("label", ""),
+            last_used=now(),
+            launcher_pid=os.getpid(),
+            current_log=f"{log_number:03d}.jsonl",
+        )
         save(data)
     return run_turn(
-        a.name, dict(w), message, resume=a.cmd == "send", timeout_minutes=a.timeout_minutes
+        a.name,
+        dict(w),
+        message,
+        resume=a.cmd == "send",
+        timeout_minutes=a.timeout_minutes,
+        log_number=log_number,
     )
 
 

@@ -972,15 +972,28 @@ def _log(tool: str, command: str, reason: str) -> None:
         pass
 
 
+def read_event() -> str:
+    """Hook JSON from stdin as UTF-8. `python -I` ignores PYTHONUTF8, so the text layer would use the locale code
+    page and reject a command with a non-ASCII path, which the guard would then let through unchecked; a test double
+    without a byte layer falls back to `read()`."""
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None:
+        return sys.stdin.read()
+    return stream.read().decode("utf-8-sig", errors="replace")
+
+
 def main() -> int:
     try:
-        event = json.loads(sys.stdin.read())
+        event = json.loads(read_event())
     except ValueError:
+        return 0
+    if not isinstance(event, dict):
         return 0
     tool = event.get("tool_name")
     if tool not in GUARDED_TOOLS:
         return 0
-    command = (event.get("tool_input") or {}).get("command")
+    tool_input = event.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not isinstance(command, str):
         return 0
     reason = classify(command, tool)

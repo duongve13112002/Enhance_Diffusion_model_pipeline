@@ -1,0 +1,194 @@
+"""PowerShell-level tests of pm-supervisor.ps1's CLI worker watch (skipped when no PowerShell is installed).
+
+Each test builds a throw-away project tree holding copies of the supervisor and cli_worker.py, so the real registry
+(`.tmp/pm-state/cli-workers.json`) is never read or written.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parents[1]
+POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
+pytestmark = pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not installed")
+WAIT_SECONDS = 90
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Path:
+    tools = tmp_path / "tools" / "agent-workflow"
+    tools.mkdir(parents=True)
+    for name in ("pm-supervisor.ps1", "cli_worker.py"):
+        shutil.copy2(TOOLS / name, tools / name)
+    (tmp_path / ".tmp" / "pm-state").mkdir(parents=True)
+    return tmp_path
+
+
+def worker(**extra: object) -> dict:
+    base = {"model": "haiku", "effort": "low", "session_id": "s", "cwd": ".", "turns": 1}
+    return {**base, "label": "T1", "status": "idle", **extra}
+
+
+def write_registry(tree: Path, data: dict) -> None:
+    (tree / ".tmp" / "pm-state" / "cli-workers.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def start(
+    tree: Path,
+    *args: str,
+    max_minutes: str = "2",
+    poll: str = "1",
+    python: str = sys.executable,
+) -> subprocess.Popen[str]:
+    cmd = [
+        str(POWERSHELL),
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(tree / "tools" / "agent-workflow" / "pm-supervisor.ps1"),
+        "-MaxMinutes",
+        max_minutes,
+        "-PollSeconds",
+        poll,
+        "-Companion",
+        "none",
+        "-Python",
+        python,
+        *args,
+    ]
+    env = {**os.environ, "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", env=env
+    )
+
+
+def finish(proc: subprocess.Popen[str]) -> str:
+    try:
+        out, _ = proc.communicate(timeout=WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        proc.kill()  # the supervisor started by this test, by its own handle
+        proc.communicate()
+        raise
+    return out
+
+
+def dead_pid() -> int:
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def test_a_busy_worker_whose_launcher_died_is_reported(tree: Path) -> None:
+    write_registry(
+        tree, {"w1": worker(status="busy", launcher_pid=dead_pid(), current_log="001.jsonl")}
+    )
+    out = finish(start(tree, "-ExitOnEvent"))
+    assert "EVENT dead_launcher cli w1 [T1]" in out and "cli_worker.py send" in out
+
+
+def test_a_busy_worker_with_an_idle_log_is_reported_stalled_only_past_the_threshold(
+    tree: Path,
+) -> None:
+    jobs = tree / ".tmp" / "cli-jobs" / "w1"
+    jobs.mkdir(parents=True)
+    log = jobs / "001.jsonl"
+    log.write_text("{}\n", encoding="utf-8")
+    old = time.time() - 20 * 60
+    os.utime(log, (old, old))
+    write_registry(
+        tree, {"w1": worker(status="busy", launcher_pid=os.getpid(), current_log="001.jsonl")}
+    )
+    out = finish(start(tree, "-ExitOnEvent", "-CliStallMinutes", "10"))
+    assert "EVENT stalled cli w1 [T1] log idle" in out
+
+    # Non-default threshold above the idle time and the disabling value 0: no stall event, heartbeat only.
+    proc = start(tree, "-CliStallMinutes", "0", max_minutes="0")
+    out = finish(proc)
+    assert "stalled" not in out and "HEARTBEAT" in out and "w1=running" in out
+
+
+def test_a_worker_that_was_busy_and_is_now_idle_is_reported_finished(tree: Path) -> None:
+    write_registry(
+        tree, {"w1": worker(status="busy", launcher_pid=os.getpid(), current_log="001.jsonl")}
+    )
+    proc = start(tree, "-ExitOnEvent", poll="3")
+    marker = tree / ".tmp" / "pm-state" / "cli-status.out"
+    deadline = time.time() + WAIT_SECONDS
+    while time.time() < deadline and not (marker.exists() and marker.stat().st_size > 0):
+        time.sleep(0.2)
+    assert marker.exists() and marker.stat().st_size > 0, "first poll did not run"
+    write_registry(tree, {"w1": worker(status="idle")})
+    out = finish(proc)
+    assert "EVENT finished cli w1 [T1] status=idle" in out
+
+
+def test_retired_and_idle_workers_raise_no_event_and_the_run_ends_with_a_heartbeat(
+    tree: Path,
+) -> None:
+    write_registry(tree, {"a": worker(), "b": worker(status="retired")})
+    out = finish(start(tree, max_minutes="0"))
+    assert "EVENT" not in out and "HEARTBEAT" in out
+
+
+def test_an_unusable_interpreter_is_reported_once_and_the_supervisor_still_ends_cleanly(
+    tree: Path,
+) -> None:
+    write_registry(tree, {})
+    proc = start(tree, max_minutes="0", python=str(tree / "missing-python"))
+    out = finish(proc)
+    assert out.count("cli_watch_unavailable") == 1 and "HEARTBEAT" in out
+    assert proc.returncode == 0
+
+
+def test_a_dead_launcher_with_a_live_worker_process_says_send_refuses(tree: Path) -> None:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        write_registry(
+            tree,
+            {
+                "w1": worker(
+                    status="busy",
+                    launcher_pid=dead_pid(),
+                    worker_pid=child.pid,
+                    current_log="001.jsonl",
+                )
+            },
+        )
+        out = finish(start(tree, "-ExitOnEvent"))
+    finally:
+        child.kill()  # the process this test started, by its own handle
+        child.wait()
+    assert "EVENT dead_launcher cli w1 [T1]" in out
+    assert f"worker pid {child.pid} still runs; send refuses until it ends" in out
+    assert "send resumes it" not in out
+
+
+def test_a_gemini_result_with_non_ascii_text_is_read_as_utf8(tree: Path) -> None:
+    results = tree / ".tmp" / "agy-work" / "_results"
+    results.mkdir(parents=True)
+    (results / "g1.done").write_text("", encoding="utf-8")
+    (results / "g1.json").write_bytes(
+        json.dumps(
+            {"response": "Kết quả: Müller “ok”", "denied_actions": ["đ"]},
+            ensure_ascii=False,
+        ).encode("utf-8")  # no BOM, as the Gemini wrapper writes it
+    )
+    (tree / ".tmp" / "pm-state" / "agents.json").write_text(
+        json.dumps(
+            [{"kind": "gemini", "id": "g1", "label": "G", "started": "2026-10-11T10:00:00"}]
+        ),
+        encoding="utf-8",
+    )
+    write_registry(tree, {})
+    out = finish(start(tree, "-ExitOnEvent"))
+    assert "EVENT completed gemini g1 [G] denied=1" in out
+    assert "result_unreadable" not in out and "empty_response" not in out

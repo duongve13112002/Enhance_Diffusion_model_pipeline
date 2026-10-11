@@ -9,23 +9,31 @@ Standard library only (runs with `python -B -I`); never blocks compaction (alway
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-STATE = ROOT / ".tmp" / "pm-state"
+STATE = Path(os.environ.get("AGENT_WORKFLOW_STATE_DIR") or ROOT / ".tmp" / "pm-state")
 NOTE = STATE / "pm-continuation.md"
 # Bounded git call: a hung git must never delay compaction for long.
 GIT_TIMEOUT_SECONDS = 20
 GIT_STATUS_LINES = 15
 SNAPSHOT_HEADING = "## AUTO SNAPSHOT"
+# The PM may have the note open in an editor or a reader may hold it: `os.replace` onto it fails on Windows while
+# another process holds it without delete sharing, usually for milliseconds.
+REPLACE_ATTEMPTS = 40
+REPLACE_WAIT_SECONDS = 0.05
+# Set only for cli_worker workers (same switch as ctx_nudge and session_context).
+WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
 
 def load_json(path: Path) -> object:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
 
@@ -95,24 +103,54 @@ def without_snapshots(text: str) -> str:
     """Drop earlier AUTO SNAPSHOT sections (each runs to the next `## ` heading) so the note never grows per compaction."""
     kept: list[str] = []
     skipping = False
-    for line in text.splitlines():
+    for line in text.split(
+        "\n"
+    ):  # not splitlines(): that would also break the PM's text at U+2028, form feeds, ...
+        line = line.removesuffix("\r")
         if line.startswith("## "):
             skipping = line.startswith(SNAPSHOT_HEADING)
         if not skipping:
             kept.append(line)
-    return "\n".join(kept).rstrip("\n") + "\n" if kept else ""
+    joined = "\n".join(kept).rstrip("\n")
+    return joined + "\n" if joined else ""
 
 
 def write_note(snapshot: str) -> None:
-    old = NOTE.read_text(encoding="utf-8") if NOTE.exists() else ""
-    tmp = NOTE.with_name(NOTE.name + ".tmp")
-    tmp.write_text(without_snapshots(old) + snapshot, encoding="utf-8", newline="\n")
-    tmp.replace(NOTE)
+    # utf-8-sig drops an editor's BOM (it would hide the first heading); surrogateescape keeps stray bytes of the
+    # PM's text intact instead of failing the whole snapshot.
+    old = NOTE.read_text(encoding="utf-8-sig", errors="surrogateescape") if NOTE.exists() else ""
+    data = (without_snapshots(old) + snapshot).encode("utf-8", errors="surrogateescape")
+    tmp = NOTE.with_name(f"{NOTE.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        for attempt in range(REPLACE_ATTEMPTS):
+            try:
+                os.replace(tmp, NOTE)
+                return
+            except PermissionError:
+                if attempt < REPLACE_ATTEMPTS - 1:
+                    time.sleep(REPLACE_WAIT_SECONDS)
+        NOTE.write_bytes(
+            data
+        )  # replace stayed blocked: an in-place write still records the snapshot
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read_event() -> str:
+    """Hook JSON from stdin as UTF-8. `python -I` ignores PYTHONUTF8, so the text layer would use the locale code
+    page and mangle or reject non-ASCII paths; a test double without a byte layer falls back to `read()`."""
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None:
+        return sys.stdin.read()
+    return stream.read().decode("utf-8-sig", errors="replace")
 
 
 def main() -> int:
+    if os.environ.get(WORKER_ENV_FLAG) == "1":
+        return 0  # a worker rooted in the PM's checkout loads this hook too and must not write the PM's note
     try:
-        event = json.loads(sys.stdin.read() or "{}")
+        event = json.loads(read_event() or "{}")
     except ValueError:
         event = {}
     if not isinstance(event, dict):
@@ -124,8 +162,8 @@ def main() -> int:
     try:
         STATE.mkdir(parents=True, exist_ok=True)
         write_note(build_snapshot(event, workers))
-    except OSError as exc:
-        print(f"precompact_snapshot: cannot write {NOTE}: {exc}", file=sys.stderr)
+    except Exception as exc:  # never block compaction, whatever went wrong
+        print(f"precompact_snapshot: cannot write {NOTE}: {exc!r}", file=sys.stderr)
     return 0
 
 

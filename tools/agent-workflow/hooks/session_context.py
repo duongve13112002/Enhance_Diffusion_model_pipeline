@@ -29,9 +29,18 @@ WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
 def load_json(path: Path) -> object:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
+
+
+def read_event() -> str:
+    """Hook JSON from stdin as UTF-8. `python -I` ignores PYTHONUTF8, so the text layer would use the locale code
+    page and mangle or reject non-ASCII paths; a test double without a byte layer falls back to `read()`."""
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None:
+        return sys.stdin.read()
+    return stream.read().decode("utf-8-sig", errors="replace")
 
 
 def is_worker(session: object) -> bool:
@@ -50,7 +59,9 @@ def note_sections(text: str) -> str:
     """Return the sections whose `## ` heading starts with one of INJECT_HEADINGS, in note order."""
     out: list[str] = []
     keep = False
-    for line in text.splitlines():
+    for line in text.split(
+        "\n"
+    ):  # not splitlines(): a raw U+2028 in the PM's text must not start a fake heading
         if line.startswith("## "):
             keep = line.startswith(INJECT_HEADINGS)
         if keep:
@@ -70,12 +81,15 @@ def over_budget(memory_dir: Path | None) -> list[str]:
         return [f"budget file unreadable: {BUDGETS.name}"]
     found: list[str] = []
     targets: list[tuple[str, Path, int]] = []
-    for rel, limit in (spec.get("project") or {}).items():
-        targets.append((rel, ROOT / rel, int(limit)))
+    project = spec.get("project")
+    for rel, limit in project.items() if isinstance(project, dict) else ():
+        if isinstance(limit, int):
+            targets.append((rel, ROOT / rel, limit))
     note_limit = spec.get("pm_note")
     if isinstance(note_limit, int):
         targets.append((f".tmp/pm-state/{NOTE_NAME}", STATE / NOTE_NAME, note_limit))
-    memory = spec.get("memory") or {}
+    memory = spec.get("memory")
+    memory = memory if isinstance(memory, dict) else {}
     if memory_dir is not None and memory_dir.is_dir():
         index_limit, topic_limit = memory.get("index"), memory.get("topic")
         for path in sorted(memory_dir.glob("*.md")):
@@ -84,7 +98,7 @@ def over_budget(memory_dir: Path | None) -> list[str]:
                 targets.append((f"memory/{path.name}", path, limit))
     for label, path, limit in targets:
         try:
-            size = len(path.read_text(encoding="utf-8"))
+            size = len(path.read_text(encoding="utf-8-sig", errors="replace"))
         except OSError:
             continue
         if size > limit:
@@ -94,7 +108,7 @@ def over_budget(memory_dir: Path | None) -> list[str]:
 
 def main() -> int:
     try:
-        event = json.loads(sys.stdin.read() or "{}")
+        event = json.loads(read_event() or "{}")
     except ValueError:
         event = {}
     if not isinstance(event, dict) or is_worker(event.get("session_id")):
@@ -105,7 +119,11 @@ def main() -> int:
     )
     parts: list[str] = []
     try:
-        sections = note_sections((STATE / NOTE_NAME).read_text(encoding="utf-8"))
+        # utf-8-sig: an editor (Notepad, PowerShell 5.1 `Set-Content`) may have saved the note with a BOM, which
+        # would otherwise glue to the first heading; errors="replace": a stray byte must not drop the agreements.
+        sections = note_sections(
+            (STATE / NOTE_NAME).read_text(encoding="utf-8-sig", errors="replace")
+        )
     except OSError:
         sections = ""
     source = event.get("source", "?")
@@ -118,7 +136,12 @@ def main() -> int:
         parts.append(
             f"Session start ({source}). The PM continuation note has no agreements or NOW section."
         )
-    budgets = over_budget(memory_dir)
+    try:
+        budgets = over_budget(memory_dir)
+    except (
+        Exception
+    ) as exc:  # the agreements above must reach the session even if the budget check breaks
+        budgets = [f"budget check failed: {type(exc).__name__}"]
     if budgets:
         parts.append(
             "Live documents over their size budget (decision 165): " + "; ".join(budgets) + "."

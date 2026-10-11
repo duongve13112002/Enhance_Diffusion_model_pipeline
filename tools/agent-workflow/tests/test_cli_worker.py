@@ -231,10 +231,15 @@ def test_send_keeps_the_stored_window_and_legacy_workers_stay_unset(
     registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, turns = registry
+    # The suite also runs inside a worker, whose ambient environment already carries the variable.
+    monkeypatch.delenv(cw.AUTOCOMPACT_ENV, raising=False)
 
     def set_idle(**drop: bool) -> None:  # the stubbed turn does not move the worker out of `busy`
         data = json.loads((tmp_path / "cli-workers.json").read_text(encoding="utf-8"))
         data["w"]["status"] = "idle"
+        data["w"].pop(
+            "launcher_pid", None
+        )  # the stubbed turn leaves this test process's pid behind
         for key in drop:
             del data["w"][key]
         (tmp_path / "cli-workers.json").write_text(json.dumps(data), encoding="utf-8")
