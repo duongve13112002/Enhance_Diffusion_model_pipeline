@@ -589,7 +589,8 @@ def test_profiles_explicit_modes_missing_keys_and_h200_topology() -> None:
             assert (
                 global_edit_listener_projection(local.model_copy(update={key: value})) != original
             )
-    assert resolved.settings.editor.local_services["flux2-klein"].gpu_ids == (0, 1)
+    # The H200 profile selects one GPU everywhere (single-host subset rule, R3-H200-PROFILE).
+    assert resolved.settings.editor.local_services["flux2-klein"].gpu_ids == (0,)
 
 
 def test_global_reference_cap_above_legacy_native_limit_through_http(project_tmp: Path) -> None:
@@ -1121,6 +1122,8 @@ def test_h200_topology_budget_overrides_and_missing_keys(change: dict[str, Any])
         "flux2-klein"
     ]
     values = local.model_dump()
+    # The profile selects one GPU; a two-GPU listener is the fixture for the worker rule.
+    values.update(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2)
     values.update(change)
     changed = LocalEditorSettings.model_validate(values)
     for key, value in change.items():
@@ -1130,7 +1133,7 @@ def test_h200_topology_budget_overrides_and_missing_keys(change: dict[str, Any])
         with pytest.raises(ValidationError):
             LocalEditorSettings.model_validate(missing)
     inconsistent = local.model_dump()
-    inconsistent["max_gpu_workers"] = 1
+    inconsistent.update(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=1)
     with pytest.raises(ValidationError, match="one worker for every selected GPU"):
         LocalEditorSettings.model_validate(inconsistent)
 

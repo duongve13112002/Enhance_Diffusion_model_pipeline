@@ -393,7 +393,10 @@ def test_the_untraced_vllm_omni_qwen_route_is_refused_at_build(
 ) -> None:
     omni = yaml.safe_load((project_root / "configs" / "linux-h200.yaml").read_text("utf-8"))
     raw = omni["generation_pipeline"]["generators"]["qwen-image-2.1"]
-    assert raw["client"]["runtime"] == "vllm_omni" and "prompt_budget" not in raw
+    # The profile's Qwen service is external SGLang (decision 271); force the untraced runtime.
+    assert raw["client"]["runtime"] == "sglang_diffusion"
+    del raw["prompt_budget"]
+    raw["client"]["runtime"] = "vllm_omni"
     forced = GeneratorSettings.model_validate(raw).model_copy(
         update={"prompt_budget": enabled_generator(project_root, "qwen-image-2.1").prompt_budget}
     )
@@ -606,6 +609,10 @@ def test_the_vllm_omni_qwen_route_cannot_be_enabled_or_given_a_budget(project_ro
     raw = yaml.safe_load((project_root / "configs" / "linux-h200.yaml").read_text("utf-8"))
     block = raw["generation_pipeline"]
     entry = block["generators"]["qwen-image-2.1"]
+    # The profile's Qwen service is external SGLang (decision 271); force the untraced runtime.
+    assert entry["client"]["runtime"] == "sglang_diffusion"
+    del entry["prompt_budget"]
+    entry["client"]["runtime"] = "vllm_omni"
     entry["client"]["request"]["mode"] = "qualification"
     with pytest.raises(ValueError, match=PROMPT_BUDGET_UNSUPPORTED):
         GenerationPipelineSettings.model_validate(block)

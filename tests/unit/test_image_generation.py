@@ -1086,10 +1086,20 @@ def test_active_generation_in_loopback_destination_inventory() -> None:
         isinstance(item, GenerationClientSettings)
         for item in _loopback_outbound_destinations(parsed)
     )
-    # The vLLM-Omni Qwen slot has no traced prompt budget (R-245): it cannot be enabled.
+    # The vLLM-Omni Qwen runtime has no traced prompt budget (R-245): it cannot be enabled.
     generator_client(raw)["request"]["mode"] = "qualification"
+    generator_client(raw)["runtime"] = "vllm_omni"
     with pytest.raises(ValueError, match="generator_prompt_budget_unsupported"):
         RuntimeSettings.model_validate(raw)
+    # The profile's external SGLang Qwen service is traced: it enables and is then inventoried
+    # as an outbound destination (user decision 271).
+    generator_client(raw)["runtime"] = "sglang_diffusion"
+    remote = RuntimeSettings.model_validate(raw)
+    assert len(remote.enabled_generation_clients()) == 1
+    assert any(
+        isinstance(item, GenerationClientSettings)
+        for item in _loopback_outbound_destinations(remote)
+    )
     generator_client(raw)["request"]["mode"] = "disabled"
     generator_client(raw, "flux2-klein")["request"]["mode"] = "qualification"
     parsed = RuntimeSettings.model_validate(raw)
