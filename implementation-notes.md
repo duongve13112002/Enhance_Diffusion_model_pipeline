@@ -3062,3 +3062,7 @@ Decisions 227c, 253 (R-008, R-165, R-233): `generation_pipeline.correction` (`mo
 ## 2026-10-11 R3-GEN-PIPELINE accepted
 
 Decisions 227, 247 (R-165, R-219, R-221..R-223, R-244): durable SQLite job store with immutable terminals, `POST /v1/generation/jobs` with `Idempotency-Key`, `deadlines.*`, `store.*`, `admission.*` (including `max_concurrent_heavy_stages`), `acceptance.max_identity_*`; manual selection wait outside the job deadline and restored after a restart (decision 247); tag prompts go through the VLM planner. [Task](tasks/R3_GEN_PIPELINE_TASK.md); [docs](docs/generation-pipeline.md).
+
+## 2026-10-11 R3-AUTO-ADD and R3-ADD-REVIEW-PAGE attempt 1 (pending review)
+
+Decision 264 (R-163, R-193..R-195, R-190): `correction.review.automatic_add` (8 required keys); single job, `automatic_placement` artifact, registry automatic branch, no human attestation type; planner stop G02 settles terminal with fine-grained `automatic_add_*` reasons; delivered ADD ends `completed_unverified`; static review page written by a runtime observer. Deviations: ordinal and unquantified plural requests end terminal (C2 cannot total them); `max_added_instances` 2 to 3 in four profiles. A mint test found that the production mint of an automatic ADD would have been refused (no receipt on the bundle, no lineage); fixed by verifying the placement receipt from planning evidence. Hash-scoped reports stale (option (a)). Not run: live VLM, GPU, hosted SAM. [Task](tasks/R3_AUTO_ADD_TASK.md); [note](docs/note/R3-auto-add.md).

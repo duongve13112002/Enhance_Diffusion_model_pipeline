@@ -5100,6 +5100,41 @@ class CorrectionStoreSettings(SqliteSettings):
     recovery_policy: Literal["pause_incomplete"]
 
 
+class AutomaticAddSettings(FrozenConfigModel):
+    """R-193..R-195: automatic ADD placement without a human attestation.
+
+    Every value is declared explicitly. The count cap and the area bounds can only
+    narrow the ``placement_planning`` limits (cross-checked at profile load); the aspect
+    range is measured in pixels of the EXIF-normalized source.
+    """
+
+    enabled: StrictBool
+    # Instances of one added object that the automatic path may place (R-195).
+    max_placements: StrictInt = Field(ge=1, le=8)
+    # Footprint area of one selected box, as a fraction of the image area.
+    min_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
+    max_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
+    # Width over height of one selected box in source pixels.
+    min_aspect: StrictFloat = Field(gt=0.0, le=1.0)
+    max_aspect: StrictFloat = Field(ge=1.0, le=1_000.0)
+    review_page_enabled: StrictBool
+    # A bare file name below the job's run output directory.
+    review_page_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.html$")
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("automatic ADD profile must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def bounds_are_ordered(self) -> AutomaticAddSettings:
+        if self.min_area_fraction >= self.max_area_fraction:
+            raise ValueError("automatic ADD minimum area must be below the maximum")
+        return self
+
+
 class CorrectionReviewSettings(FrozenConfigModel):
     mode: Literal["always_review", "policy_selectable", "automatic"]
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
@@ -5118,9 +5153,15 @@ class CorrectionReviewSettings(FrozenConfigModel):
     automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
     )
+    # R-193..R-195: null keeps the automatic ADD terminal (G02) unchanged.
+    automatic_add: AutomaticAddSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_automatic_keys(self) -> CorrectionReviewSettings:
+        if self.automatic_add is not None and self.mode != "automatic":
+            raise ValueError("automatic_add review settings require review mode automatic")
         automatic_keys = (self.automatic_protected_evidence, self.automatic_global_pass)
         if self.mode == "automatic":
             if any(value is None for value in automatic_keys):
@@ -6902,6 +6943,22 @@ class RuntimeSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_placement_planning(self) -> RuntimeSettings:
         placement = self.placement_planning
+        automatic_add = None if self.correction is None else self.correction.review.automatic_add
+        if automatic_add is not None and automatic_add.enabled:
+            if placement is None or not placement.enabled:
+                raise ValueError("automatic ADD placement requires enabled placement planning")
+            if automatic_add.max_placements > placement.max_added_instances:
+                raise ValueError(
+                    "automatic ADD max_placements cannot exceed placement_planning "
+                    "max_added_instances"
+                )
+            if (
+                automatic_add.min_area_fraction < placement.min_box_area_fraction
+                or automatic_add.max_area_fraction > placement.max_box_area_fraction
+            ):
+                raise ValueError(
+                    "automatic ADD area bounds must stay inside the placement_planning bounds"
+                )
         # A declared placement_semantic_guard stays inert while placement is off: no
         # proposal exists for it to qualify, so disabling placement keeps the guard block.
         if placement is None or not placement.enabled:

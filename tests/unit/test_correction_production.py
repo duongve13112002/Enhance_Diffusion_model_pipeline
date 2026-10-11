@@ -249,6 +249,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
         settings=SimpleNamespace(
             generation_pipeline=None,
             correction=SimpleNamespace(
+                review=SimpleNamespace(automatic_add=None),
                 service=service,
                 candidate_policy=SimpleNamespace(ordered_service_ids=("sdxl",)),
             ),
@@ -288,6 +289,9 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
             assert callable(kwargs.pop("placement_publisher"))
             # R3-AUTO-MODE: the runtime also receives the automatic authorizer (G35 otherwise).
             assert callable(kwargs.pop("automatic_authorizer"))
+            # R3-AUTO-ADD: both hooks stay off while the profile declares no automatic ADD.
+            assert kwargs.pop("automatic_placement_acceptor") is None
+            assert kwargs.pop("terminal_observer") is None
             assert kwargs == {
                 "store": store,
                 "requirement_runtime": requirement_runtime,
@@ -400,6 +404,7 @@ def test_managed_editor_project_route_is_refused_before_any_store_opens(
         settings=SimpleNamespace(
             generation_pipeline=None,
             correction=SimpleNamespace(
+                review=SimpleNamespace(automatic_add=None),
                 service=SimpleNamespace(
                     enabled=True,
                     trusted_gateway_required=False,
@@ -699,6 +704,7 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
         settings=SimpleNamespace(
             generation_pipeline=None,
             correction=SimpleNamespace(
+                review=SimpleNamespace(automatic_add=None),
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),
@@ -838,6 +844,7 @@ def _pre_review_budget_check(
         settings=SimpleNamespace(
             generation_pipeline=None,
             correction=SimpleNamespace(
+                review=SimpleNamespace(automatic_add=None),
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),

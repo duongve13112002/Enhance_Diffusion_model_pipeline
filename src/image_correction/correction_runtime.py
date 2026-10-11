@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from image_correction.auto_reference_artifacts import store_replies
+from image_correction.automatic_placement import automatic_reason_for_codes
 from image_correction.automatic_review import (
     AUTOMATIC_ADD_PARENT_UNAVAILABLE,
     AUTOMATIC_AUTHORIZATION_REFUSED,
@@ -230,6 +231,9 @@ class DurableCorrectionRuntime:
         | None = None,
         automatic_authorizer: Callable[[DurableCorrectionJob], AutomaticAuthorizationResult]
         | None = None,
+        automatic_placement_acceptor: Callable[[DurableCorrectionJob, PreEditorOutcome], object]
+        | None = None,
+        terminal_observer: Callable[[DurableCorrectionJob], object] | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("correction runtime store is invalid")
@@ -245,6 +249,8 @@ class DurableCorrectionRuntime:
         self._settings = settings
         self._placement_publisher = placement_publisher
         self._automatic_authorizer = automatic_authorizer
+        self._automatic_placement_acceptor = automatic_placement_acceptor
+        self._terminal_observer = terminal_observer
         self._planning_slots = asyncio.Semaphore(settings.max_concurrent_jobs)
         self._admission_lock = threading.Lock()
         self._admitted = 0
@@ -1220,6 +1226,22 @@ class DurableCorrectionRuntime:
                 # The ADD parent needs a human F4 placement attestation that automatic
                 # mode never mints (decision 148), and its publisher needs a resting
                 # NEEDS_REVIEW parent; both would be a human exit, so it ends failed.
+                acceptor = self._automatic_placement_acceptor
+                if outcome.placement_proposal is not None and acceptor is not None:
+                    # R-193: the system selects the placement itself; a refusal is a
+                    # precise terminal reason (R-190), never a human exit.
+                    try:
+                        bundle = acceptor(current, outcome)
+                    except AutomaticRefusal as refusal:
+                        return settle_automatic_exit(
+                            self._store,
+                            job_id,
+                            gate_id=refusal.gate_id,
+                            reason_code=refusal.reason_code,
+                        )
+                    if not isinstance(bundle, CorrectionReviewBundle):
+                        raise CorrectionRuntimeError("automatic placement acceptor is invalid")
+                    return self._await_plan_review(job_id, bundle)
                 if outcome.placement_proposal is not None:
                     return settle_automatic_exit(
                         self._store,
@@ -1231,7 +1253,10 @@ class DurableCorrectionRuntime:
                     self._store,
                     job_id,
                     gate_id="G01",
-                    reason_code="planning_requires_review",
+                    reason_code=(
+                        (automatic_reason_for_codes(outcome.reason_codes) if acceptor else None)
+                        or "planning_requires_review"
+                    ),
                 )
             return self._store.transition(
                 job_id,
@@ -1246,11 +1271,16 @@ class DurableCorrectionRuntime:
                 expected_etag=current.etag,
                 reason_code="planning_review_bundle_missing",
             )
+        return self._await_plan_review(job_id, outcome.review_bundle)
+
+    def _await_plan_review(
+        self, job_id: str, bundle: CorrectionReviewBundle
+    ) -> DurableCorrectionJob:
         self._store.add_artifact(
             job_id,
             CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
             "application/json",
-            outcome.review_bundle.model_dump_json().encode("utf-8"),
+            bundle.model_dump_json().encode("utf-8"),
         )
         current = self._store.get_job(job_id)
         if current is None:
@@ -1491,6 +1521,27 @@ class DurableCorrectionRuntime:
     ) -> DurableCorrectionJob:
         """Delegate to configured candidates while preserving atomic pipelines."""
 
+        settled = await self._run_candidates(job_id, expected_etag=expected_etag)
+        if (
+            self._terminal_observer is not None
+            and settled.state is CorrectionJobState.COMPLETED_UNVERIFIED
+        ):
+            try:
+                self._terminal_observer(settled)
+            except Exception as error:
+                # An observer (the review page) never changes a settled job.
+                _LOGGER.error(
+                    "terminal_observer_failed",
+                    extra={"job_id": job_id, "exception_class": type(error).__name__},
+                )
+        return settled
+
+    async def _run_candidates(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+    ) -> DurableCorrectionJob:
         self._require_open()
         try:
             return await self._candidates.run_until_pause(job_id, expected_etag=expected_etag)

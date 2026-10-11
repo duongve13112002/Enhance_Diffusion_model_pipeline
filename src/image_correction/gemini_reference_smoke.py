@@ -187,6 +187,9 @@ IMPLEMENTATION_FILES = (
     "__init__.py",
     "audit_plan.py",
     "audit_service.py",
+    # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
+    "automatic_add_review_page.py",
+    "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",
     # R3-A3: correction-side automatic reference retrieval.

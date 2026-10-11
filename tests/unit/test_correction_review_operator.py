@@ -147,6 +147,7 @@ def _resolved(project_root: Path):
     review["mode"] = "always_review"
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
+    review.pop("automatic_add", None)
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
 
 

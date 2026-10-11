@@ -91,7 +91,9 @@ class StoredReviewProbe(CorrectionJobStore):
         return None
 
     def artifacts_for_job(self, job_id):
-        assert job_id == self.job.job_id
+        # Like the real store, an unknown job owns no artifacts (the automatic ADD probe asks).
+        if job_id != self.job.job_id:
+            return ()
         return tuple(self.records.values())
 
     def read_artifact(self, artifact_id):

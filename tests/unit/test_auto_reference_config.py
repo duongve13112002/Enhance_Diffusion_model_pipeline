@@ -338,6 +338,7 @@ def test_add_synthesis_needs_enabled_observation_first_placement() -> None:
     # Mismatch synthesis has its own switch and never needs placement.
     mismatch_only = copy.deepcopy(disabled)
     mismatch_only["correction"]["references"]["synthesize_absent_add"] = False
+    mismatch_only["correction"]["review"]["automatic_add"]["enabled"] = False
     RuntimeSettings.model_validate(mismatch_only)
 
 

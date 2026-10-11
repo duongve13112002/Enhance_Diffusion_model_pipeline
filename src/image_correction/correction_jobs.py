@@ -235,6 +235,9 @@ class CorrectionArtifactKind(StrEnum):
     # R3-AUTO-MODE: the false-pass record of an automatic job (terminal state, pass flag,
     # reason codes, verifier relation, candidate hash). Evidence only; it grants nothing.
     AUTOMATIC_DISPOSITION = "automatic_disposition"
+    # R-193..R-195: the automatic ADD selection (actor automatic-mode). Evidence only; it
+    # is never a human placement attestation and is resolved only by the registry.
+    AUTOMATIC_PLACEMENT = "automatic_placement"
 
 
 # Safety-bound: outputs derived from revoked reference bytes cannot remain available.

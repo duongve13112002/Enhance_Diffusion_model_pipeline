@@ -1645,6 +1645,7 @@ def test_correction_profile_consumes_non_default_service_and_store_overrides(
     # The automatic_* keys are forbidden outside automatic mode (R3-AUTO-MODE).
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
+    review.pop("automatic_add", None)
     execution["max_concurrent_requests"] = 3
 
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
@@ -1840,6 +1841,8 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
     if field == "audit_protocol":
         # Placement planning needs the observation-first audit, so it is disabled.
         payload["placement_planning"] = None
+        # Automatic ADD placement needs placement planning, so it is switched off too.
+        payload["correction"]["review"]["automatic_add"]["enabled"] = False
     configured = RuntimeSettings.model_validate(payload)
     assert configured.requirement_planner is not None
     assert getattr(configured.requirement_planner, field) == overrides[field]

@@ -200,6 +200,7 @@ def single_route(
     review["mode"] = "policy_selectable"
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
+    review.pop("automatic_add", None)
     for field in ("technical_verification", "preservation"):
         correction[field] = {route_id: correction[field][route_id]}
     # R-024/R-172: dev.yaml now runs the Qwen and FLUX routes native_only, but the WP8

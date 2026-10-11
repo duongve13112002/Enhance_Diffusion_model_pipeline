@@ -50,7 +50,8 @@ from image_correction.auto_reference_access import (
     dispatch_scope,
 )
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
-from image_correction.automatic_review import automatic_grant_expiry
+from image_correction.automatic_placement import VerifiedAutomaticPlacement
+from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID, automatic_grant_expiry
 from image_correction.config import (
     CorrectionReferenceSettings,
     ResolvedRuntimeSettings,
@@ -623,7 +624,7 @@ class ReviewedExecutionRegistry:
 
         publication = self._store.placement_for_child(child_job_id)
         if publication is None:
-            return None
+            return self._resolve_automatic_placement(child_job_id, actor_id=actor_id)
         from image_correction.config import ResolvedRuntimeSettings
         from image_correction.reviewed_placement import (
             resolve_attested_decision,
@@ -709,6 +710,229 @@ class ReviewedExecutionRegistry:
             editor_seed=proposal.editor_seed,
             _key=_PLACEMENT_RESOLUTION_KEY,
         )
+
+    def automatic_placement_facts(
+        self, job_id: str, *, actor_id: str
+    ) -> VerifiedAutomaticPlacement | None:
+        """The re-derived automatic ADD selection of a job, or None when it holds none."""
+        verified = self._verified_automatic(job_id, actor_id=actor_id)
+        return None if verified is None else verified[0]
+
+    def _verified_automatic(
+        self, job_id: str, *, actor_id: str
+    ) -> tuple[VerifiedAutomaticPlacement, CorrectionRequest | CorrectionRequestV06] | None:
+        """Re-derive an automatic ADD selection (R-193) only from stored evidence.
+
+        The same job holds one AUTOMATIC_PLACEMENT artifact and no F4 publication row. Its
+        bytes are never trusted: the request, the stored planning evidence and the live
+        configuration rebuild the expected record, which the stored bytes must equal.
+        """
+        from image_correction.automatic_placement import (
+            AUTOMATIC_PLACEMENT_MEDIA_TYPE,
+            AutomaticPlacementError,
+            verify_stored_record,
+        )
+
+        if not any(
+            item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+            for item in self._store.artifacts_for_job(job_id)
+        ):
+            return None
+        if not isinstance(self._resolved, ResolvedRuntimeSettings):
+            raise ReviewedAuthorizationError("placement resolution requires current settings")
+        settings = self._resolved.settings
+        correction = settings.correction
+        automatic_add = None if correction is None else correction.review.automatic_add
+        if (
+            correction is None
+            or correction.review.mode != "automatic"
+            or automatic_add is None
+            or not automatic_add.enabled
+            or settings.placement_planning is None
+        ):
+            raise ReviewedAuthorizationError("automatic placement is not enabled")
+        job = self._store.get_job(job_id)
+        if (
+            job is None
+            or job.actor_id != actor_id
+            or job.candidate_review_mode != "automatic"
+            or job.cancel_requested
+            or job.state
+            not in {
+                CorrectionJobState.SUBMITTED,
+                CorrectionJobState.QUEUED,
+                CorrectionJobState.PLANNING,
+                CorrectionJobState.AWAITING_PLAN_REVIEW,
+                CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+                CorrectionJobState.CANDIDATE_QUEUED,
+                CorrectionJobState.CANDIDATE_RUNNING,
+            }
+            or self._now() >= job.deadline_at
+        ):
+            raise ReviewedAuthorizationError("automatic placement job binding changed")
+        record_bytes, record_media_type = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+        )
+        planning_bytes, _ = self._artifact_bytes(job_id, CorrectionArtifactKind.PLANNING_EVIDENCE)
+        request = self._stored_request_without_references(job_id)
+        if record_media_type != AUTOMATIC_PLACEMENT_MEDIA_TYPE or (
+            job.request_sha256 != self._request_digest(job_id)
+        ):
+            raise ReviewedAuthorizationError("automatic placement artifact binding changed")
+        try:
+            verified = verify_stored_record(
+                record_bytes=record_bytes,
+                planning_evidence=planning_bytes,
+                request=request,
+                job_id=job_id,
+                job_actor_id=actor_id,
+                request_sha256=job.request_sha256,
+                planning=settings.placement_planning,
+                guard=settings.placement_semantic_guard,
+                limits=automatic_add,
+                config_sha256=self._config_sha256,
+                policy_sha256=policy_sha256(request.policy),
+            )
+        except (AutomaticPlacementError, ValueError, TypeError) as error:
+            raise ReviewedAuthorizationError("automatic placement binding changed") from error
+        if (
+            verified.record.service_id != correction.candidate_policy.ordered_service_ids[0]
+            or verified.record.editor_seed != correction.review.placement_editor_seed
+        ):
+            raise ReviewedAuthorizationError("automatic placement route binding changed")
+        return verified, request
+
+    def _resolve_automatic_placement(
+        self, job_id: str, *, actor_id: str
+    ) -> RegistryResolvedPlacement | None:
+        from image_correction.audit_plan import PlacementPlanData
+        from image_correction.automatic_placement import proposal_id_for
+
+        found = self._verified_automatic(job_id, actor_id=actor_id)
+        if found is None:
+            return None
+        verified, request = found
+        job = self._store.get_job(job_id)
+        assert job is not None
+        plan = PlacementPlanData.validate_payload(
+            verified.derived.plan_payload,
+            context=AuditPlanValidationContext(
+                original_prompt=request.original_prompt, policy=request.policy
+            ),
+        )
+        return RegistryResolvedPlacement(
+            job_id=job_id,
+            actor_id=actor_id,
+            proposal_id=proposal_id_for(job_id, verified.record_sha256),
+            proposal_sha256=verified.record_sha256,
+            config_sha256=self._config_sha256,
+            policy_sha256=policy_sha256(request.policy),
+            plan_sha256=verified.derived.plan_sha256,
+            edit_ids=frozenset(edit.id for edit in plan.edits),
+            region_ids=frozenset(
+                region.id for region in plan.regions if region.kind is RegionKind.PLACEMENT
+            ),
+            deadline_at=job.deadline_at,
+            evaluated_at=self._now(),
+            service_id=verified.record.service_id,
+            capability_id=verified.record.capability_id,
+            editor_seed=verified.record.editor_seed,
+            _key=_PLACEMENT_RESOLUTION_KEY,
+        )
+
+    def _validate_automatic_support(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        evidence: SupportAssemblyEvidence | None,
+    ) -> None:
+        """Bind the support recipe of an automatic ADD to the re-derived selection."""
+        from image_correction.automatic_placement import (
+            AutomaticPlacementError,
+            protected_mask_pngs,
+        )
+
+        found = self._verified_automatic(authorization.job_id, actor_id=authorization.actor_id)
+        correction = (
+            self._resolved.settings.correction
+            if isinstance(self._resolved, ResolvedRuntimeSettings)
+            else None
+        )
+        if found is None or correction is None or evidence is None:
+            raise ReviewedAuthorizationError("authorization placement support recipe changed")
+        verified, request = found
+        try:
+            masks = protected_mask_pngs(
+                verified.derived.protected_boxes,
+                width=request.source_size.width,
+                height=request.source_size.height,
+            )
+        except (AutomaticPlacementError, ValueError, TypeError) as error:
+            raise ReviewedAuthorizationError(
+                "authorization placement support recipe changed"
+            ) from error
+        if (
+            evidence.reviewed_by != AUTOMATIC_REVIEWER_ID
+            or evidence.protected_masks != masks
+            or not evidence.protected_evidence_complete
+            or evidence.accepted_candidates
+            or evidence.approved_global_region_ids
+            or authorization.support_request.max_image_pixels != correction.service.max_image_pixels
+        ):
+            raise ReviewedAuthorizationError("authorization placement support recipe changed")
+
+    def _request_digest(self, job_id: str) -> str:
+        request_bytes, _ = self._artifact_bytes(job_id, CorrectionArtifactKind.REQUEST)
+        source_bytes, _ = self._artifact_bytes(job_id, CorrectionArtifactKind.SOURCE_IMAGE)
+        reference_bytes, _ = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.REFERENCE_BUNDLE, required=False
+        )
+        return hashlib.sha256(
+            b"correction-request-v1\0"
+            + request_bytes
+            + b"\0"
+            + hashlib.sha256(source_bytes).digest()
+            + b"\0"
+            + hashlib.sha256(reference_bytes).digest()
+        ).hexdigest()
+
+    def _stored_request_without_references(
+        self, job_id: str
+    ) -> CorrectionRequest | CorrectionRequestV06:
+        """Parse the stored request of an automatic ADD job; references are refused."""
+        request_bytes, _ = self._artifact_bytes(job_id, CorrectionArtifactKind.REQUEST)
+        source_bytes, source_media_type = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.SOURCE_IMAGE
+        )
+        reference_bytes, _ = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.REFERENCE_BUNDLE, required=False
+        )
+        try:
+            if reference_bytes:
+                raise ValueError("automatic placement does not accept reference images")
+            raw = _strict_json(request_bytes)
+            request_type: type[CorrectionRequest | CorrectionRequestV06] = (
+                CorrectionRequestV06 if raw.get("schema_version") == "0.6" else CorrectionRequest
+            )
+            request = validate_json_bounded(
+                request_type,
+                request_bytes,
+                strict=True,
+                extra="forbid",
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            if request.request_id != job_id or request.explicit_reference_ids:
+                raise ValueError("stored request differs from the job")
+            validate_encoded_image_header(
+                source_bytes,
+                expected_sha256=request.source_sha256,
+                expected_width=request.source_size.width,
+                expected_height=request.source_size.height,
+                expected_media_type=source_media_type,
+                max_image_pixels=request.source_size.width * request.source_size.height,
+            )
+        except (ValueError, TypeError) as error:
+            raise ReviewedAuthorizationError("stored automatic request is invalid") from error
+        return request
 
     def _auto_reference_owner(
         self, authorization: ReviewedExecutionAuthorization, evidence: AutoReferenceEvidence | None
@@ -1158,15 +1382,25 @@ class ReviewedExecutionRegistry:
         placement = self.resolve_placement(authorization.job_id, actor_id=authorization.actor_id)
         if placement is not None:
             job = self._store.get_job(authorization.job_id)
-            dispatch = self._store.placement_dispatch(placement.proposal_id)
+            # An automatic selection has no F4 dispatch row; its claim is the job itself,
+            # which the re-derived authority already binds to this actor and request.
+            from image_correction.automatic_placement import AUTOMATIC_PROPOSAL_PREFIX
+
+            automatic = placement.proposal_id.startswith(AUTOMATIC_PROPOSAL_PREFIX)
+            dispatch = None if automatic else self._store.placement_dispatch(placement.proposal_id)
             if (
                 job is None
                 or job.state is not CorrectionJobState.CANDIDATE_RUNNING
                 or job.cancel_requested
                 or self._now() >= job.deadline_at
-                or dispatch is None
-                or dispatch.child_job_id != authorization.job_id
-                or dispatch.authorization_id != authorization.authorization_id
+                or (
+                    not automatic
+                    and (
+                        dispatch is None
+                        or dispatch.child_job_id != authorization.job_id
+                        or dispatch.authorization_id != authorization.authorization_id
+                    )
+                )
                 or placement.service_id != authorization.service_id
                 or placement.capability_id != authorization.capability_id
             ):
@@ -1501,7 +1735,13 @@ class ReviewedExecutionRegistry:
             or evidence.approved_placement_region_ids != placement_authority.region_ids
         ):
             raise ReviewedAuthorizationError("authorization placement scope changed")
-        if placement_authority is not None:
+        from image_correction.automatic_placement import AUTOMATIC_PROPOSAL_PREFIX
+
+        if placement_authority is not None and placement_authority.proposal_id.startswith(
+            AUTOMATIC_PROPOSAL_PREFIX
+        ):
+            self._validate_automatic_support(authorization, evidence)
+        elif placement_authority is not None:
             from image_correction.reviewed_placement import (
                 placement_support_masks,
                 validate_stored_proposal,
