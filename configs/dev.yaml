@@ -285,8 +285,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261006-122105/flux-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "07e107e32abfd7e9156861ede0b4ea1924c4488150534119710b52565038aae9"
+      capability_evidence_path: ./runs/r3-gpu/20261011-025305/flux-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "f1d230f1e2c8f64f908d60fd5674acd285561f6fb3313222ab77588f2aaf4597"
     qwen-image-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -462,8 +462,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261006-122105/qwen-2048-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "bb52e4fe3263a0c849b92ce282a6acbd6b1f0c01938a5befa6bf2a961a6beb06"
+      capability_evidence_path: ./runs/r3-gpu/20261011-025305/qwen-2048-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "2d3a3cbcdd2f4cd90d39f11999d7d60c460cf162c0073b7c105343a4d9bcc837"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -793,10 +793,10 @@ editor:
           private_key_file: null
           trusted_proxy_addresses: []
         server_header_enabled: false
-        capability_evidence_path: ./runs/r2-final/20261003-191432/flux-base/flux2-qualification.json
-        capability_evidence_sha256: c05afe3d54db1190189c615b63deb831db34dc69ee4a2631c0c7d456cc4acb12
-        concurrency_evidence_path: ./runs/r2-final/20261003-191432/flux-service/flux2-service-concurrency.json
-        concurrency_evidence_sha256: b6c7e82b19975dc454670a6ad73e9ef11702e2824ef47e4d101be6595b49b04d
+        capability_evidence_path: ./runs/r3-gpu/20261011-025305/flux-base-d/flux2-qualification.json
+        capability_evidence_sha256: 602b10ec0120c7cde88ab9a394ad901aed0f26a6fca1b7234d77cf6805153d5e
+        concurrency_evidence_path: ./runs/r3-gpu/20261011-025305/flux-service-d/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 7aa8cc4effa29fb24d62f27a4a17dfe2e2092c3134ebd8b02d1804e238bf0661
     qwen-image:
       backend: qwen_image_2_1
       qwen_prompt_contract:
@@ -992,10 +992,10 @@ editor:
           private_key_file: null
           trusted_proxy_addresses: []
         server_header_enabled: false
-        capability_evidence_path: ./runs/r2-final/20261005-071500/qwen-base-1536x1024/qwen21-qualification.json
-        capability_evidence_sha256: 6e2dc58fd1e9698ed9cabf4353718bd0009a9acaaa6dd6c3e61390b4876a2eec
-        concurrency_evidence_path: ./runs/r2-final/20261005-071500/qwen-service-1536x1024/qwen21-service-concurrency.json
-        concurrency_evidence_sha256: d9a5b1e4a913a71a288066720cf187b31174995d15681989ca6bf6ac7d7a6df6
+        capability_evidence_path: ./runs/r3-gpu/20261011-025305/qwen-base-1536x1024/qwen21-qualification.json
+        capability_evidence_sha256: dd54ed801b8c3d81b5802a6bc26e292c9b491c2ce367d86e3bb54e8809dd3a28
+        concurrency_evidence_path: ./runs/r3-gpu/20261011-025305/qwen-service-1536x1024/qwen21-service-concurrency.json
+        concurrency_evidence_sha256: c2c78f6f00e6bd3a014f3fdc61654114b8ad617ea0a855f281235c9d4b9a482f
     qwen-image-2048:
       backend: qwen_image_2_1
       qwen_prompt_contract:
@@ -1186,8 +1186,8 @@ editor:
         server_header_enabled: false
         # Capacity one binds its base report alone; nothing overlaps, so there is no
         # service-concurrency report (decision 56).
-        capability_evidence_path: ./runs/r2-final/20261005-071500/qwen-base-2048/qwen21-qualification.json
-        capability_evidence_sha256: "15f45a1eb6c707904dd8903fcb674f221e51ec8624fa451f41e1b53bd490abdc"
+        capability_evidence_path: ./runs/r3-gpu/20261011-025305/qwen-base-2048/qwen21-qualification.json
+        capability_evidence_sha256: "ec3e5b0916d4e347187cd11b1601fc6618693878a976d0e864e91133ebf7012a"
         concurrency_evidence_path: null
         concurrency_evidence_sha256: null
   services:
@@ -1203,10 +1203,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-final/20261006-122105/flux-http/flux2-http-qualification.json
-      http_evidence_sha256: d8a3a1de7b78beefdbd4df872cdf1aa8ac211b930ce0d623c2383432211cbe33
+      http_evidence_path: ./runs/r3-gpu/20261011-025305/flux-http/flux2-http-qualification.json
+      http_evidence_sha256: 9674e71bd050bc3d067f6ab8a1eb534599f47c61ba9326cdb0995ef8d5ad880b
       http_qualification:
-        output_directory: ./runs/r2-final/20261006-122105/flux-http
+        output_directory: ./runs/r3-gpu/20261011-025305/flux-http
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -1238,7 +1238,7 @@ editor:
       http_evidence_path: ./runs/r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json
       http_evidence_sha256: 233644a640b05f20712cf5aa358d158022fe773431b32fd44456dfe8a8832d65
       http_qualification:
-        output_directory: ./runs/r2-final/20261006-122105/qwen-http
+        output_directory: ./runs/r3-gpu/20261011-025305/qwen-http
         startup_timeout_seconds: 240.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
