@@ -55,6 +55,9 @@ def test_worker_result_depth_refuses_before_model_parser(monkeypatch: pytest.Mon
     )
     adapter = object.__new__(EditorProcessAdapter)
     adapter._generation = 1
+    # Result decoding reads the admission backend for the identity check; a neutral object is
+    # neither a FLUX.2 nor a Qwen backend, so only the depth guard can refuse.
+    adapter._admission = object()
     request = normalize_generation({"prompt": "p"}, settings())
     with pytest.raises(JsonDepthError):
         adapter._decode_generation_result(

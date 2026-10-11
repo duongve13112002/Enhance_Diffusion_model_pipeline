@@ -38,6 +38,7 @@ from image_correction.local_editor import (
     SdxlDiffusersBackend,
 )
 from image_correction.paths import ProjectPaths
+from tests.support.precision import precision_backends
 
 ROOT = Path(__file__).resolve().parents[2]
 QWEN_ROUTES = (
@@ -305,10 +306,8 @@ def injected_precision_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _torch() -> Any:
     return SimpleNamespace(
-        backends=SimpleNamespace(
-            cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
-            cudnn=SimpleNamespace(allow_tf32=True),
-        ),
+        backends=precision_backends(),
+        get_float32_matmul_precision=lambda: "highest",
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
         cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
@@ -342,11 +341,13 @@ def test_sdxl_sends_the_negative_prompt_only_when_configured(
 def test_sdxl_refuses_and_unloads_a_negative_prompt_the_encoder_would_truncate(
     project_tmp: Path,
 ) -> None:
+    # One torch double: the labelled owned process is bound to the first torch it sees.
+    torch = _torch()
     pipeline = _Pipeline(limit=4)
     backend = SdxlDiffusersBackend(
         backend_config(project_tmp, negative_prompt=NEGATIVE),
         pipeline_loader=lambda *_args, **_kwargs: pipeline,
-        torch_loader=_torch,
+        torch_loader=lambda: torch,
     )
 
     with pytest.raises(LocalEditorError, match="negative prompt exceeds") as caught:
@@ -358,7 +359,7 @@ def test_sdxl_refuses_and_unloads_a_negative_prompt_the_encoder_would_truncate(
     fitting = SdxlDiffusersBackend(
         replace(backend.config, negative_prompt="blurry"),
         pipeline_loader=lambda *_args, **_kwargs: _Pipeline(limit=4),
-        torch_loader=_torch,
+        torch_loader=lambda: torch,
     )
     assert fitting._load()[0].offloaded
     fitting.unload()

@@ -1713,7 +1713,13 @@ class GenerationPipelineService:
         proof of a hosted call), and a superseded run writes nothing.
         """
 
-        update = {**run.record, "caps_progress": sorted(run.caps)}
+        # Only call evidence and the request bindings: a cap or licence collected by a stage the
+        # restart re-runs belongs to that attempt, and a restored cap would taint the re-run.
+        update: dict[str, Any] = {
+            key: run.record[key]
+            for key in (*_CALL_EVIDENCE_KEYS, "request", "escalation_job_id")
+            if key in run.record
+        }
         try:
             await asyncio.shield(self._merge(run, update))
         except _SupersededError:

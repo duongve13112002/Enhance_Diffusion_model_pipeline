@@ -174,8 +174,9 @@ def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None
                 assert "encoding" not in keywords
                 assert "input" not in keywords
                 text_mode_readers.add(module)
-    # Output-only ASCII readers: `git rev-parse HEAD` and `nvidia-smi` CSV.
-    assert text_mode_readers == {"llama_build.py", "qwen_smoke.py"}
+    # Output-only ASCII readers: `git rev-parse HEAD`, `nvidia-smi` CSV and the Linux Vast host
+    # runner (fixed argv, stdin closed, `nvidia-smi` CSV and package-version JSON; no path text).
+    assert text_mode_readers == {"llama_build.py", "qwen_smoke.py", "vast_host.py"}
 
 
 def test_dacl_script_writes_only_the_protected_dacl(

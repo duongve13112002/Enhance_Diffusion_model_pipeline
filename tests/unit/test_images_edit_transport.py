@@ -20,7 +20,11 @@ from test_flux2_editor import (
 )
 from test_flux2_editor import backend_config as flux_backend_config
 from test_local_editor import backend_config as sdxl_backend_config
-from test_local_editor import make_request, png
+from test_local_editor import (
+    injected_snapshot_verifier,  # noqa: F401  (autouse fixture)
+    make_request,
+    png,
+)
 from test_qwen21_editor import backend as qwen_backend
 from test_qwen21_editor import qwen_config
 from test_qwen21_editor import request as qwen_request
@@ -43,6 +47,7 @@ from image_correction.qwen21_editor import (
     QWEN21_MAX_REFERENCE_IMAGES,
     QWEN21_PROMPT_RESERVED_TOKEN,
 )
+from tests.support.precision import precision_backends
 
 
 def with_transport(request: EditRequest, **fields: object) -> EditRequest:
@@ -70,6 +75,8 @@ class RecordingSdxlPipeline:
 def sdxl_backend(root: Path) -> tuple[SdxlDiffusersBackend, RecordingSdxlPipeline]:
     pipeline = RecordingSdxlPipeline()
     torch = SimpleNamespace(
+        backends=precision_backends(),
+        get_float32_matmul_precision=lambda: "highest",
         float16="torch.float16",
         Generator=FakeGenerator,
         cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
@@ -83,8 +90,6 @@ def sdxl_backend(root: Path) -> tuple[SdxlDiffusersBackend, RecordingSdxlPipelin
 
 
 def flux_backend(root: Path) -> tuple[Flux2KleinNativeMaskBackend, NativePipeline]:
-    from tests.support.precision import precision_backends
-
     pipeline = NativePipeline()
     torch = SimpleNamespace(
         backends=precision_backends(),

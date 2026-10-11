@@ -76,3 +76,34 @@ def configured_cudnn(torch: Any, enabled: bool) -> Iterator[None]:
         torch.backends.cudnn.allow_tf32 = original
         for name, value in saved.items():
             setattr(resources, name, value)
+
+
+@contextmanager
+def preserved_real_torch_precision() -> Iterator[None]:
+    """Restore the process-wide selectors of the REAL Torch after code that writes them.
+
+    A DINO backend load writes ``backends.cudnn.fp32_precision`` and the CUDA matmul
+    selector; left behind, they make every later owned-precision baseline check in the same
+    xdist worker refuse "non-neutral CUDA parents". Parents are restored before children
+    because writing a parent resets its children.
+    """
+    import torch
+
+    backends: Any = torch.backends  # the stubs omit the nested precision selectors
+    targets = (
+        (backends, "fp32_precision"),
+        (backends.cudnn, "fp32_precision"),
+        (backends.mkldnn, "fp32_precision"),
+        (backends.cuda.matmul, "fp32_precision"),
+        (backends.cudnn.conv, "fp32_precision"),
+        (backends.cudnn.rnn, "fp32_precision"),
+        (backends.mkldnn.matmul, "fp32_precision"),
+        (backends.mkldnn.conv, "fp32_precision"),
+        (backends.mkldnn.rnn, "fp32_precision"),
+    )
+    saved = [(owner, name, getattr(owner, name)) for owner, name in targets]
+    try:
+        yield
+    finally:
+        for owner, name, value in saved:
+            setattr(owner, name, value)

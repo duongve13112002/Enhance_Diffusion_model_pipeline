@@ -185,7 +185,12 @@ ROWS.update(
             "stage::test_curator_bundle_flag_prevents_all_automatic_retrieval_t6",
         ),
         "A1-T7-R1-F6": ("execution::test_forged_remove_binding_is_refused_on_durable_reload_t7",),
-        "A1-T8-R1-F7": ("off_golden::test_off_mode_profile_digests_equal_the_base_bytes",),
+        # The profile-digest test was renamed when explicit verifier trust joined the pinned
+        # digests (GEN-RESUME a1); its off-mode assertions are unchanged.
+        "A1-T8-R1-F7": (
+            "off_golden::test_off_mode_profile_digests_include_explicit_verifier_trust",
+            "off_golden::test_off_mode_gate_bytes_equal_the_base_bytes",
+        ),
         "A1-T9-R2-F4": ("artifacts::test_raw_reply_persistence_binds_stage_job_and_digest",),
         "A1-T10-R2-F5": ("config::test_client_url_refusals",),
         "A1-T11-R2-N5": ("artifacts::test_terminal_purge_keeps_metadata_and_other_artifacts",),

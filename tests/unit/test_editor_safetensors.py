@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 from contextlib import nullcontext
 from dataclasses import replace
@@ -859,9 +860,10 @@ def test_comment_examples_validate(project_root: Path) -> None:
         for block in text.split("# D3 ")[1:]:
             if "override for editor.local" not in block.splitlines()[0]:
                 continue
-            yaml_text = "\n".join(
-                line[2:] for line in block.splitlines()[1:] if line.startswith("# ")
-            )
+            # The override ends at the first line that is not a comment; later comment
+            # blocks in the same file (for example the generation registry) are not part of it.
+            body = itertools.takewhile(lambda line: line.startswith("#"), block.splitlines()[1:])
+            yaml_text = "\n".join(line[2:] for line in body if line.startswith("# "))
             override = yaml.safe_load(yaml_text)
             result = LocalEditorSettings.model_validate({**original, **override})
             assert result.safetensors_package is not None

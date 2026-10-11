@@ -115,6 +115,7 @@ def test_child_resource_and_report_semantic_gates(
         "runtime": payload["runtime"],
         "cases": payload["cases"],
         "calls": payload["calls"],
+        "precision_owner": payload["precision_owner"],
         "inference_complete": True,
     }
 
