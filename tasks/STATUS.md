@@ -48,7 +48,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 
 ## PM decisions pending user review (consolidated)
 
-- AUTO-ADD N1 (2026-10-11): an ordinal ("add a fourth mug") places exactly one object whatever n is; the placement cap bounds that one placement, not n (same result as "exactly 4 mugs").
+- Quantity caps (decision 278, 2026-10-11): user-requested quantities are never refused by a product cap (replaces the AUTO-ADD count cap of 273 and N1); audit of similar rules and removal in progress (R3-QUANTITY-CAPS).
 - ENHANCE-WIRING residual R4 (an unattached addition under a negation or count is still accepted by the additive check; final verification against the original ledger still blocks a false pass): kept as a residual.
 - Evidence produced before a code change is stale for the changed path; affected routes are requalified in the final GPU batch (SDXL rows 1-3 rebound in run 2; Qwen 1536 HTTP and Qwen refs/base routes remain).
 - CI sharding (269): files are balanced by size (shard 1 collects about 14.2K tests, shard 2 about 10.4K); rebalance from measured durations only if a shard nears its limit.
