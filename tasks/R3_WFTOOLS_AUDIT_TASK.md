@@ -199,3 +199,13 @@ M1 busy cwd inside target, M2 `runs` dropped, M3 registry fails open, M4 any nes
 **What the next agent (PM) must do:** review and commit. At merge keep canonical `--advisor` and `model_usage_summary` in `cli_worker.py` from `e5417055`; do not reimplement them. No CI-starting push without the user's go-ahead (decision 258). Record the residuals above and the pending placeholder decision in `tasks/STATUS.md`. Restart the supervisor so it runs the new code.
 
 **What must not be repeated:** do not re-audit unchanged files; no `os.kill(pid, 0)` on Windows; no real `purge_tmp.py` against the canonical `.tmp`; do not open `.secrets/`; do not re-run the mutants that are killed.
+
+## PM integration fix after the a2 delta re-review (Gemini RETURN, round 2 of 2)
+
+| Finding | Fix (`tools/agent-workflow/purge_tmp.py`) | Test |
+|---|---|---|
+| NF-01 P1 (data loss): purging inside a protected tree (`purge-older .tmp/pm-state 0`) deleted ledgers | `_protected_ancestor` checks the target and every ancestor up to the project root; `purge_children`/`purge_older` refuse a protected parent; `_refusal` checks ancestors before the link shortcut | `test_purging_inside_a_protected_tree_is_refused`, `test_a_link_inside_a_protected_tree_is_refused` |
+| NF-02 P2: `archive_remove` used `shutil.rmtree`; also found by the PM's new test: `_inside_project` resolved a junction worktree, so the command archived and deleted the tree behind the link | `_link_location` keeps a link's own (contained) location; removal goes through `_remove`; a tree left partially counts as refused | `test_archive_remove_removes_a_junction_worktree_as_a_link_only`, `test_archive_remove_counts_a_tree_left_partially` |
+| NF-03 P3: case-sensitive protected names on NTFS | names case-folded (stricter on POSIX, fail closed) | `test_a_case_variant_of_a_protected_name_at_depth_is_refused`, parametrised `PM-State`, `.Secrets` |
+
+Checks: `tools/agent-workflow/tests` 881 passed (`-n 2`); ruff check/format clean; mypy clean on `purge_tmp.py`. Mutants 6/6 killed (case fold, ancestor check, link location, parent refusal, partial count, ancestor-before-link). Sweep: every entry point (`archive-remove`, `purge-children`, `purge-older`) now resolves links without following them and checks ancestors. Two review rounds used; accepted by the PM with these fixes (decision 112 limit).

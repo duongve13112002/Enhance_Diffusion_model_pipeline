@@ -168,26 +168,48 @@ def _is_placeholder(path: str) -> bool:
 
 
 def _protected_name(parent: str, name: str) -> bool:
-    return name in PROTECTED_NAMES or (os.path.basename(parent), name) in PROTECTED_PAIRS
+    # Case-folded: NTFS is case-insensitive, so `PM-State` or `.Secrets` is the same directory (fail closed on POSIX).
+    folded = name.casefold()
+    return (
+        folded in PROTECTED_NAMES
+        or (os.path.basename(parent).casefold(), folded) in PROTECTED_PAIRS
+    )
+
+
+def _protected_ancestor(target: Path) -> Path | None:
+    """The target itself or the first directory between it and the project root that is protected: anything inside a
+    protected tree is protected too (purging `.tmp/pm-state` children would delete the ledgers)."""
+    for path in (target, *target.parents):
+        if path == PROJECT or PROJECT not in path.parents:
+            return None
+        if _protected_name(str(path.parent), path.name):
+            return path
+    return None
 
 
 def _find_protected(target: Path) -> Path | None:
-    """The first protected directory that deleting `target` would remove: the target itself or a nested one."""
-    if _protected_name(str(target.parent), target.name):
-        return target
+    """The first protected directory that deleting `target` would remove or touch: the target, an ancestor or a
+    nested one."""
+    ancestor = _protected_ancestor(target)
+    if ancestor is not None:
+        return ancestor
     for root, dirs, _files in _walk(target):
         for name in dirs:
             if not _protected_name(root, name):
                 continue
             nested = os.path.join(root, name)
-            if name in PLACEHOLDER_DIRS and _is_placeholder(nested):
+            if name.casefold() in PLACEHOLDER_DIRS and _is_placeholder(nested):
                 continue
             return Path(nested)
     return None
 
 
 def _refusal(target: Path, busy: list[Path]) -> str | None:
-    """Why `target` must not be deleted, or None. A link is never refused: removing it touches nothing behind it."""
+    """Why `target` must not be deleted, or None. A link outside protected trees is never refused: removing it touches
+    nothing behind it."""
+    ancestor = _protected_ancestor(target)
+    if ancestor is not None:
+        return f"protected tree {ancestor}"
     if _is_link(target):
         return None
     protected = _find_protected(target)
@@ -252,21 +274,41 @@ def _archive_reports(worktree: Path) -> int:
     return count
 
 
+def _link_location(path: Path) -> Path | None:
+    """For a link (junction included) named on the command line: its own location, contained in `.tmp`, so that it is
+    removed as a link. `Path.resolve` would follow it and make the command act on the tree behind it."""
+    absolute = Path(os.path.abspath(path))
+    if not _is_link(absolute):
+        return None
+    return _inside_project(absolute.parent, allow_tmp_root=True) / absolute.name
+
+
+def _refuse_protected_parent(parent: Path) -> None:
+    ancestor = _protected_ancestor(parent)
+    if ancestor is not None:
+        raise SystemExit(f"refusing: {parent} is inside protected tree {ancestor}")
+
+
 def archive_remove(paths: list[str]) -> int:
     """Archive reports, then delete each worktree; returns how many targets were refused."""
     busy = _busy_cwds()
     refused = 0
     for raw in paths:
-        worktree = _inside_project(Path(raw))
+        worktree = _link_location(Path(raw)) or _inside_project(Path(raw))
         reason = _refusal(worktree, busy)
         if reason:
             print(f"{worktree.name}: refused, {reason}")
             refused += 1
             continue
-        before = _size(worktree)
-        archived = _archive_reports(worktree)
-        shutil.rmtree(worktree, onerror=_on_error)
-        state = "left partially" if worktree.exists() else "removed"
+        is_link = _is_link(worktree)
+        before = 0 if is_link else _size(worktree)
+        archived = 0 if is_link else _archive_reports(worktree)
+        # Same removal path as the purge commands: a junction is removed as a link, never followed.
+        if _remove(str(worktree)):
+            state = "removed (link only)" if is_link else "removed"
+        else:
+            state = "left partially"
+            refused += 1
         print(f"{worktree.name}: archived {archived} reports, {state}, ~{before / 2**30:.2f} GB")
     return refused
 
@@ -274,6 +316,7 @@ def archive_remove(paths: list[str]) -> int:
 def purge_children(directory: str, patterns: list[str]) -> int:
     """Delete matching children of <directory>; returns how many matches were refused or kept."""
     parent = _inside_project(Path(directory), allow_tmp_root=True)
+    _refuse_protected_parent(parent)
     busy = _busy_cwds()
     protected = _protected_paths(parent)
     freed = kept = 0
@@ -306,6 +349,7 @@ def purge_children(directory: str, patterns: list[str]) -> int:
 def purge_older(directory: str, hours: float) -> int:
     """Delete every child of <directory> not modified within the last <hours>; returns how many old ones were kept."""
     parent = _inside_project(Path(directory))
+    _refuse_protected_parent(parent)
     cutoff = time.time() - hours * 3600
     busy = _busy_cwds()
     protected = _protected_paths(parent)

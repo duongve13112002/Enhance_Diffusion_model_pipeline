@@ -424,3 +424,67 @@ def test_remove_link_reports_success_only_when_the_entry_is_really_gone(
     assert pt._remove_link(str(stuck)) is False and stuck.exists()
     monkeypatch.undo()
     assert pt._remove_link(str(stuck)) is True and not stuck.exists()
+
+
+@pytest.mark.parametrize(
+    "name", ["pm-state", "pm-archive", "cli-jobs", "runs", "PM-State", ".Secrets"]
+)
+def test_purging_inside_a_protected_tree_is_refused(pt: ModuleType, name: str) -> None:
+    # Re-review NF-01/NF-03: the parent itself, any ancestor and case variants are protected.
+    tree = pt.PROJECT / ".tmp" / name
+    (tree / "sub").mkdir(parents=True)
+    (tree / "ledger.json").write_text("{}", encoding="utf-8")
+    (tree / "sub" / "state.json").write_text("{}", encoding="utf-8")
+    old = time.time() - 48 * 3600
+    for path in (tree / "ledger.json", tree / "sub"):
+        os.utime(path, (old, old))
+    with pytest.raises(SystemExit, match="protected tree"):
+        pt.purge_older(str(tree), 0)
+    with pytest.raises(SystemExit, match="protected tree"):
+        pt.purge_children(str(tree), ["*"])
+    with pytest.raises(SystemExit, match="protected tree"):
+        pt.purge_children(str(tree / "sub"), ["*"])
+    assert pt.archive_remove([str(tree / "sub")]) == 1
+    assert (tree / "ledger.json").exists() and (tree / "sub" / "state.json").exists()
+
+
+@pytest.mark.parametrize("name", ["Models", "RUNS", "Pm-Archive"])
+def test_a_case_variant_of_a_protected_name_at_depth_is_refused(pt: ModuleType, name: str) -> None:
+    wt = make_worktree(pt.PROJECT)
+    deep = wt / ".tmp" / "scratch" / name
+    deep.mkdir(parents=True)
+    (deep / "evidence.txt").write_text("keep", encoding="utf-8")
+    assert pt.archive_remove([str(wt)]) == 1
+    assert pt.purge_children(str(wt / ".tmp"), ["scratch"]) == 1
+    assert (deep / "evidence.txt").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS junctions")
+def test_archive_remove_removes_a_junction_worktree_as_a_link_only(pt: ModuleType) -> None:
+    # Re-review NF-02: archive-remove uses the same link-safe removal as the purge commands.
+    target = pt.PROJECT / ".tmp" / "real-tree"
+    (target / ".tmp").mkdir(parents=True)
+    (target / ".tmp" / "report.md").write_text("report", encoding="utf-8")
+    link = pt.PROJECT / ".tmp" / "worktrees" / "wt-link"
+    junction(link, target)
+    assert pt.archive_remove([str(link)]) == 0
+    assert not os.path.lexists(link)
+    assert (target / ".tmp" / "report.md").exists()  # never followed
+    assert not (pt.ARCHIVE / "wt-link").exists()  # nothing archived through the link
+
+
+def test_archive_remove_counts_a_tree_left_partially(pt: ModuleType) -> None:
+    wt = make_worktree(pt.PROJECT)
+    with mock.patch.object(pt, "_remove", return_value=False):
+        assert pt.archive_remove([str(wt)]) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS junctions")
+def test_a_link_inside_a_protected_tree_is_refused(pt: ModuleType) -> None:
+    target = pt.PROJECT / ".tmp" / "elsewhere"
+    target.mkdir()
+    state = pt.PROJECT / ".tmp" / "pm-state"
+    state.mkdir()
+    junction(state / "wt-link", target)
+    assert pt.archive_remove([str(state / "wt-link")]) == 1
+    assert os.path.lexists(state / "wt-link")
