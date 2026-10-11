@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import pairwise
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, NamedTuple, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, create_model
 
@@ -52,7 +52,6 @@ OBSERVATION_AUDIT_REVISION: Literal["OBSERVATION_AUDIT_V01"] = "OBSERVATION_AUDI
 MAX_EVIDENCE_CHARACTERS = 400
 MAX_INSTRUCTION_CHARACTERS = 400
 MAX_TARGET_CHARACTERS = 80
-MAX_PRESERVE_ITEMS = 6
 
 # Plain-language answers are easier for a small model than contract codes. Each
 # answer maps to exactly one (status, observation) pair the audit contract allows.
@@ -473,7 +472,11 @@ def preservation_goals(
     ledger: RequirementLedger,
     verdicts: tuple[ObservationVerdict, ...],
 ) -> tuple[str, ...]:
-    """Derive what must stay unchanged from the requirements the image already meets."""
+    """Derive what must stay unchanged from the requirements the image already meets.
+
+    Every satisfied requirement is kept: the ledger holds at most 512 and the plan field
+    takes 512, so nothing is dropped and no count is cut (R-195).
+    """
 
     satisfied = tuple(
         dict.fromkeys(
@@ -483,7 +486,7 @@ def preservation_goals(
             and requirement.kind is not RequirementKind.NEGATIVE
         )
     )
-    return satisfied[:MAX_PRESERVE_ITEMS] or (_DEFAULT_PRESERVE,)
+    return satisfied or (_DEFAULT_PRESERVE,)
 
 
 def _requirement_payload(
@@ -615,7 +618,9 @@ def assemble_audit_plan(
                     if placements is None
                     else placements.code_for(index)
                 )
-                reason = f"needs an object added ({code.value})"
+                detail = "" if placements is None else placements.detail_for(index)
+                suffix = f"; {detail}" if detail else ""
+                reason = f"needs an object added ({code.value}{suffix})"
             else:
                 reason = "has no safe automatic edit"
             open_questions.append(f"Requirement {ledger.requirements[index].id} {reason}.")
@@ -842,12 +847,24 @@ PLACEMENT_COORDINATE_SCALE = 1000
 # ``placement_planning.max_placements_per_audit`` (a unit test keeps them equal); the wire
 # bound ``MAX_PLACEMENT_GROUPS`` below is only the protocol ceiling of ``PlacementLimits``.
 MAX_AUTONOMOUS_PLACEMENT_GROUPS = 1
-# Protocol-bound wire limits. Configuration may lower the second, never raise it.
+# Protocol-bound wire limits. The reply schema carries at most ``MAX_REPLY_BOXES`` boxes in
+# any one list (existing, new or kept instances) so a reply stays a bounded JSON document a
+# VLM can emit; a requested total above ``MAX_EXISTING_INSTANCES + MAX_ADDED_INSTANCES``
+# cannot fit a reply and is refused as ``REPLY_BOUNDS``. This is a transport bound, not a
+# product limit on how many objects a user may ask for; configuration has no key for it.
+# ``visible_count`` is an observation, not a proposal, so it ranges up to the count grammar
+# (``COUNT_GRAMMAR_MAX``) and a count above the box bound is refused as ``REPLY_BOUNDS``
+# instead of being clamped (a clamped count would let the reply add the missing objects
+# twice). The parser reads box lists up to the same grammar bound so an over-long list is a
+# named refusal of ``validate_placement``, not a repairable schema failure.
 MAX_PLACEMENT_GROUPS = 8
-MAX_ADDED_INSTANCES = 8
-MAX_EXISTING_INSTANCES = 16
+# Protocol-bound: the count grammar reads cardinals and ordinals from 1 to this value.
+COUNT_GRAMMAR_MAX = 999
+MAX_REPLY_BOXES = 64
+MAX_ADDED_INSTANCES = MAX_REPLY_BOXES
+MAX_EXISTING_INSTANCES = MAX_REPLY_BOXES
 MAX_KEEP_ITEMS = 16
-MAX_KEEP_BOXES = 8
+MAX_KEEP_BOXES = MAX_REPLY_BOXES
 MAX_FORBIDDEN_ITEMS = 16
 MAX_SCENE_OBJECTS = 8
 MAX_ANCHOR_CHARACTERS = 80
@@ -875,51 +892,91 @@ Box = tuple[float, float, float, float]
 # never chooses an edit. Text it cannot resolve routes the object to review, so a prompt
 # outside this English vocabulary is reviewed rather than guessed.
 _WORD = re.compile(r"[^\W_]+")
+_UNIT_WORDS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+_TEEN_WORDS = (
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+)
+_TENS_WORDS = (
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+)
+_UNIT_VALUES: Mapping[str, int] = MappingProxyType(
+    {word: value for value, word in enumerate(_UNIT_WORDS, start=1)}
+)
+_TENS_VALUES: Mapping[str, int] = MappingProxyType(
+    {word: value for value, word in enumerate(_TENS_WORDS, start=2)}
+)
+# Single-token cardinals: one to nineteen and the tens. Longer numerals are spans of tokens.
 _NUMBER_WORDS: Mapping[str, int] = MappingProxyType(
     {
-        "one": 1,
-        "two": 2,
-        "three": 3,
-        "four": 4,
-        "five": 5,
-        "six": 6,
-        "seven": 7,
-        "eight": 8,
-        "nine": 9,
-        "ten": 10,
-        "eleven": 11,
-        "twelve": 12,
+        **_UNIT_VALUES,
+        **{word: 10 + value for value, word in enumerate(_TEEN_WORDS)},
+        **{word: 10 * value for word, value in _TENS_VALUES.items()},
     }
 )
-# Protocol-bound closed ordinal forms of the automatic ADD grammar ("a second mug",
-# "a 3rd mug"): the 2nd to the 12th, a final total over visible-plus-one. "first" is absent
-# on purpose, since "a first mug" does not tell whether a second one exists.
-_ORDINAL_WORDS: Mapping[str, int] = MappingProxyType(
+# Protocol-bound magnitude words beyond the hundreds. The grammar establishes 1 to 999; a
+# numeral that uses one of these (or a four-digit number) is only recognised as "beyond the
+# grammar" and never read into a number.
+_MAGNITUDE_WORDS = frozenset(
+    {"hundred", "thousand", "million", "billion", "trillion", "quadrillion"}
+)
+_BEYOND_WORDS = _MAGNITUDE_WORDS - {"hundred"}
+# The ordinal spellings of the same numerals ("thousandth", "1000th"): recognised as beyond
+# the grammar only, never read into a number.
+_BEYOND_ORDINAL_WORDS = frozenset(f"{word}th" for word in _BEYOND_WORDS)
+# Protocol-bound irregular ordinal stems: the cardinal word an ordinal word stands for.
+_ORDINAL_STEMS: Mapping[str, str] = MappingProxyType(
     {
-        "second": 2,
-        "third": 3,
-        "fourth": 4,
-        "fifth": 5,
-        "sixth": 6,
-        "seventh": 7,
-        "eighth": 8,
-        "ninth": 9,
-        "tenth": 10,
-        "eleventh": 11,
-        "twelfth": 12,
-        "2nd": 2,
-        "3rd": 3,
-        "4th": 4,
-        "5th": 5,
-        "6th": 6,
-        "7th": 7,
-        "8th": 8,
-        "9th": 9,
-        "10th": 10,
-        "11th": 11,
-        "12th": 12,
+        "first": "one",
+        "second": "two",
+        "third": "three",
+        "fifth": "five",
+        "eighth": "eight",
+        "ninth": "nine",
+        "twelfth": "twelve",
+        **{f"{word[:-1]}ieth": word for word in _TENS_WORDS},
+        **{
+            f"{word}th": word
+            for word in (*_UNIT_WORDS, *_TEEN_WORDS, "hundred")
+            if word not in {"one", "two", "three", "five", "eight", "nine", "twelve"}
+        },
     }
 )
+# Protocol-bound closed hyphenated numerals ("twenty-one", "twenty-first"): a tens word, a
+# hyphen and a unit word (or its ordinal). They read as the two tokens they join.
+_HYPHEN_NUMERALS = frozenset(
+    f"{tens}-{unit}"
+    for tens in _TENS_WORDS
+    for unit in (
+        *_UNIT_WORDS,
+        *(word for word in _ORDINAL_STEMS if _ORDINAL_STEMS[word] in _UNIT_WORDS),
+    )
+)
+_DIGIT_ORDINAL = re.compile(r"([1-9][0-9]{0,2})(st|nd|rd|th)")
+_NUMERAL_WORDS = frozenset(_NUMBER_WORDS) | _MAGNITUDE_WORDS | frozenset(_ORDINAL_STEMS)
+
+
+def _ordinal_suffix(number: int) -> str:
+    if number % 100 in (11, 12, 13):
+        return "th"
+    return {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+
+
 _FUNCTION_WORDS = frozenset(
     {
         "a",
@@ -956,75 +1013,47 @@ _PHRASE_STOP_WORDS = _FUNCTION_WORDS | _ANCHOR_STOP_WORDS | {"is", "are", "was",
 # A text carries a quantity when it has any numeric character (in any script) or one of
 # these words, which state or imply an amount. Such a text must hold exactly one count
 # in the closed grammar of ``_count_phrase``; anything else leaves the total unestablished.
-_QUANTITY_WORDS = frozenset(_NUMBER_WORDS) | frozenset(
-    {
-        "several",
-        "many",
-        "multiple",
-        "few",
-        "numerous",
-        "various",
-        "some",
-        "all",
-        "both",
-        "each",
-        "every",
-        "another",
-        "extra",
-        "additional",
-        "zero",
-        "none",
-        "half",
-        "pair",
-        "pairs",
-        "couple",
-        "set",
-        "sets",
-        "dozen",
-        "dozens",
-        "score",
-        "hundred",
-        "hundreds",
-        "thousand",
-        "thousands",
-        "million",
-        "millions",
-        "billion",
-        "billions",
-        "trillion",
-        "trillions",
-        "thirteen",
-        "fourteen",
-        "fifteen",
-        "sixteen",
-        "seventeen",
-        "eighteen",
-        "nineteen",
-        "twenty",
-        "thirty",
-        "forty",
-        "fifty",
-        "sixty",
-        "seventy",
-        "eighty",
-        "ninety",
-        "first",
-        "second",
-        "third",
-        "fourth",
-        "fifth",
-        "sixth",
-        "seventh",
-        "eighth",
-        "ninth",
-        "tenth",
-        "eleventh",
-        "twelfth",
-        "once",
-        "twice",
-        "double",
-        "triple",
-    }
+_QUANTITY_WORDS = (
+    _NUMERAL_WORDS
+    | frozenset(f"{word}th" for word in _MAGNITUDE_WORDS)
+    | frozenset(
+        {
+            "several",
+            "many",
+            "multiple",
+            "few",
+            "numerous",
+            "various",
+            "some",
+            "all",
+            "both",
+            "each",
+            "every",
+            "another",
+            "extra",
+            "additional",
+            "zero",
+            "none",
+            "half",
+            "pair",
+            "pairs",
+            "couple",
+            "set",
+            "sets",
+            "dozen",
+            "dozens",
+            "score",
+            "hundreds",
+            "thousands",
+            "millions",
+            "billions",
+            "trillions",
+            "once",
+            "twice",
+            "double",
+            "triple",
+        }
+    )
 )
 # Protocol-bound complete leads: plain totals or determiners bound separately by I4.
 # Holder/place verbs ("has", "with", "are", ...) cannot establish a scene total.
@@ -1055,8 +1084,10 @@ _COUNT_TAILS = frozenset({(), ("are", "present"), ("are", "playing", "together")
 _COUNT_LOCATION = ("on", "the")
 # English parser protocol: after NFKC/casefold, only ASCII words/digits, whitespace
 # and one final period. Modifier letters used as apostrophes are not noun letters.
-_COUNT_TEXT = re.compile(r"[a-z0-9\s]+\.?")
+_COUNT_TEXT = re.compile(r"[a-z0-9\s-]+\.?")
 _CARDINAL_DIGITS = re.compile(r"[1-9][0-9]{0,2}")
+_BEYOND_DIGITS = re.compile(r"[1-9][0-9]{3,}")
+_BEYOND_ORDINAL_DIGITS = re.compile(r"[1-9][0-9]{3,}(?:st|nd|rd|th)")
 # Protocol-bound nominal slots: one optional determiner and 1-5 ASCII letter tokens.
 # ``_NOMINAL_FUNCTION_WORDS`` is the parser's finite function-word vocabulary, drawn
 # from standard English inventories of the closed classes listed below. It is finite
@@ -1537,7 +1568,8 @@ class PlacementCode(StrEnum):
     BOX_INVALID = "placement_box_invalid"
     KEEP_EVIDENCE_MISSING = "placement_keep_evidence_missing"
     COUNT_INCONSISTENT = "placement_count_inconsistent"
-    COUNT_EXCEEDS_LIMIT = "placement_count_exceeds_limit"
+    COUNT_BEYOND_GRAMMAR = "placement_count_beyond_grammar"
+    REPLY_BOUNDS = "placement_reply_bounds"
     CONFLICTS_WITH_NEGATION = "placement_conflicts_with_negation"
     SIZE_OUT_OF_BOUNDS = "placement_size_out_of_bounds"
     TOUCHES_PROTECTED = "placement_touches_protected"
@@ -1632,7 +1664,6 @@ class PlacementLimits:
     """
 
     max_placements_per_audit: int
-    max_added_instances: int
     min_box_area_fraction: float
     max_box_area_fraction: float
     max_occlusion_fraction: float
@@ -1651,13 +1682,9 @@ class PlacementLimits:
             raise ValueError("placement semantic vetoes are invalid")
         if type(self.ordinal_requests) is not bool:
             raise ValueError("placement ordinal requests flag is invalid")
-        for name, upper in (
-            ("max_placements_per_audit", MAX_PLACEMENT_GROUPS),
-            ("max_added_instances", MAX_ADDED_INSTANCES),
-        ):
-            value = getattr(self, name)
-            if type(value) is not int or not 1 <= value <= upper:
-                raise ValueError(f"placement {name} is outside its protocol bound")
+        value = self.max_placements_per_audit
+        if type(value) is not int or not 1 <= value <= MAX_PLACEMENT_GROUPS:
+            raise ValueError("placement max_placements_per_audit is outside its protocol bound")
         if type(self.max_schema_repairs) is not int or not 0 <= self.max_schema_repairs <= 1:
             raise ValueError("placement allows at most one schema repair")
         if not (
@@ -1722,6 +1749,8 @@ class PlacementPlan:
 
     groups: tuple[PlacementGroup, ...]
     failures: Mapping[int, PlacementCode]
+    # Numbers behind a failure per requirement index, e.g. "2 kinds requested".
+    details: Mapping[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1760,6 +1789,8 @@ class PlacementDecision:
     new_boxes: tuple[Box, ...] = ()
     occludables: tuple[Box, ...] = ()
     protected: tuple[Box, ...] = ()
+    # Numbers behind a refusal ("3 requested, 1 pass the check"); never user text.
+    detail: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1768,9 +1799,17 @@ class PlacementOutcome:
 
     decisions: tuple[PlacementDecision, ...] = ()
     failures: Mapping[int, PlacementCode] = field(default_factory=dict)
+    details: Mapping[int, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "failures", MappingProxyType(dict(self.failures)))
+        object.__setattr__(self, "details", MappingProxyType(dict(self.details)))
+
+    def detail_for(self, index: int) -> str:
+        for item in self.decisions:
+            if index in item.group.indices and item.code is not None:
+                return item.detail
+        return self.details.get(index, "")
 
     def accepted(self) -> tuple[PlacementDecision, ...]:
         return tuple(item for item in self.decisions if item.code is None)
@@ -1840,10 +1879,11 @@ _IRREGULAR_COMPOUND_MIN_PREFIX = 3
 # I2, safety-bound. A text that decides an authorization may use only ASCII letters and
 # digits, single ASCII spaces and one final period. An apostrophe is accepted only in a
 # NEGATIVE contraction whose apostrophe-free spelling is a closed function word ("don't",
-# "don\u2019t"). Every other code point, including ASCII controls, DEL, a punctuation
+# "don\u2019t"). A hyphen is accepted only inside one closed numeral of ``_HYPHEN_NUMERALS``
+# ("twenty-one"). Every other code point, including ASCII controls, DEL, a punctuation
 # mark inside a word, a combining or format character and any non-ASCII letter, makes the
 # text uncertain, so the plan goes to review rather than trusting a lossy reading.
-_CLOSED_WORD = r"[A-Za-z0-9]+(?:['\u2019][A-Za-z]+)?"
+_CLOSED_WORD = r"[A-Za-z0-9]+(?:['\u2019][A-Za-z]+|-[A-Za-z]+)?"
 _CLOSED_TEXT = re.compile(rf"{_CLOSED_WORD}(?: {_CLOSED_WORD})*\.?")
 _APOSTROPHE = re.compile(r"['\u2019]")
 
@@ -1856,6 +1896,10 @@ def _closed_alphabet(text: str, *, contractions: bool = False) -> bool:
         if _CLOSED_TEXT.fullmatch(body) is None:
             return False
         for token in body.removesuffix(".").split(" "):
+            if "-" in token:
+                if token.casefold() not in _HYPHEN_NUMERALS:
+                    return False
+                continue
             joined = _APOSTROPHE.sub("", token)
             if joined != token and not (
                 contractions and joined.casefold() in _NOMINAL_FUNCTION_WORDS
@@ -2012,13 +2056,134 @@ def _certified_nominal(text: str) -> tuple[str, ...] | None:
 
 
 def _cardinal(token: str) -> int | None:
+    """One single-token cardinal: digits 1 to 999, a number word to nineteen, or a tens word."""
+
     if _CARDINAL_DIGITS.fullmatch(token) is not None:
         return int(token)
     return _NUMBER_WORDS.get(token.casefold())
 
 
-def _ordinal(token: str) -> int | None:
-    return _ORDINAL_WORDS.get(token.casefold())
+def _expand_hyphens(tokens: list[str]) -> list[str] | None:
+    """Read a closed hyphenated numeral as its two words; any other hyphen is outside."""
+
+    expanded: list[str] = []
+    for token in tokens:
+        if "-" not in token:
+            expanded.append(token)
+        elif token in _HYPHEN_NUMERALS:
+            expanded.extend(token.split("-"))
+        else:
+            return None
+    return expanded
+
+
+def _numeral_token(tokens: list[str], position: int) -> bool:
+    """Whether ``tokens[position]`` belongs to a numeral span.
+
+    A numeral span is contiguous: number words, digit tokens, a leading "a" before a magnitude
+    word ("a hundred") and an "and" that joins a magnitude word to the number after it
+    ("a hundred and one"). Every other word, "and" included, ends the span.
+    """
+
+    token = tokens[position]
+    before = tokens[position - 1] if position else ""
+    after = tokens[position + 1] if position + 1 < len(tokens) else ""
+    if token == "a":
+        return after in _MAGNITUDE_WORDS
+    if token == "and":
+        return before in _MAGNITUDE_WORDS and (
+            after in _NUMERAL_WORDS
+            or after.isdigit()
+            or _DIGIT_ORDINAL.fullmatch(after) is not None
+        )
+    return (
+        token in _NUMERAL_WORDS
+        or token in _BEYOND_WORDS
+        or token in _BEYOND_ORDINAL_WORDS
+        or token.isdigit()
+        or _DIGIT_ORDINAL.fullmatch(token) is not None
+        or _BEYOND_ORDINAL_DIGITS.fullmatch(token) is not None
+    )
+
+
+def _numeral_span(tokens: list[str]) -> tuple[int, int] | None:
+    """The only numeral span of the tokens; none, or more than one, yields None (I3)."""
+
+    spans: list[tuple[int, int]] = []
+    position = 0
+    while position < len(tokens):
+        if not _numeral_token(tokens, position):
+            position += 1
+            continue
+        start = position
+        while position < len(tokens) and _numeral_token(tokens, position):
+            position += 1
+        spans.append((start, position))
+    return spans[0] if len(spans) == 1 else None
+
+
+def _below_hundred(words: list[str]) -> int | None:
+    if len(words) == 1:
+        return _NUMBER_WORDS.get(words[0])
+    if len(words) == 2 and words[0] in _TENS_VALUES and words[1] in _UNIT_VALUES:
+        return 10 * _TENS_VALUES[words[0]] + _UNIT_VALUES[words[1]]
+    return None
+
+
+def _cardinal_words(words: list[str]) -> int | None:
+    """One to 999 from number words: "forty two", "one hundred and one", "a hundred".
+
+    Allowlist: an optional "<unit> hundred" or "a hundred" prefix (the hundreds), then an
+    optional "and", then at most one number below one hundred.
+    """
+
+    if "hundred" not in words:
+        return _below_hundred(words)
+    if len(words) < 2 or words[1] != "hundred":
+        return None
+    hundreds = 1 if words[0] == "a" else _UNIT_VALUES.get(words[0])
+    rest = words[2:]
+    if hundreds is None:
+        return None
+    if not rest:
+        return 100 * hundreds
+    if rest[0] == "and":
+        rest = rest[1:]
+    below = _below_hundred(rest) if rest else None
+    return None if below is None else 100 * hundreds + below
+
+
+def _numeral_value(words: list[str], *, ordinal: bool) -> int | None:
+    """The value of one numeral span in the closed cardinal or ordinal forms, else None."""
+
+    if len(words) == 1 and words[0].isdigit():
+        if ordinal or _CARDINAL_DIGITS.fullmatch(words[0]) is None:
+            return None
+        return int(words[0])
+    if len(words) == 1 and (matched := _DIGIT_ORDINAL.fullmatch(words[0])) is not None:
+        number = int(matched.group(1))
+        # Only the canonical suffix, and never "1st": "a first mug" does not say whether a
+        # second one exists.
+        if not ordinal or number < 2 or matched.group(2) != _ordinal_suffix(number):
+            return None
+        return number
+    if any(character.isdigit() for word in words for character in word):
+        return None
+    if not ordinal:
+        return _cardinal_words(words)
+    stem = _ORDINAL_STEMS.get(words[-1])
+    if stem is None:
+        return None
+    # Fail closed on a duration: "thirty-second" in "a thirty-second timer" is a length of
+    # time as often as the 32nd object, and no lexicon tells them apart. The digit form
+    # ("32nd") states the ordinal unambiguously and stays accepted.
+    if words[-1] == "second" and len(words) > 1 and words[-2] in _TENS_VALUES:
+        return None
+    cardinal_words = [*words[:-1], stem]
+    if cardinal_words == ["hundred"]:
+        return 100
+    total = _cardinal_words(cardinal_words)
+    return total if total is not None and total >= 2 else None
 
 
 def _count_phrase(
@@ -2026,48 +2191,54 @@ def _count_phrase(
 ) -> tuple[int, tuple[str, ...], tuple[str, ...]] | None:
     """Consume the entire normalized requirement under the closed count grammar.
 
-    Grammar: lead cardinal noun-phrase [tail] [period]. Leads and affirmative tails
+    Grammar: lead numeral noun-phrase [tail] [period]. Leads and affirmative tails
     are complete phrases; a location tail is only "on the" plus a ledger entity's
     exact noun phrase. Nothing after a recognized prefix or tail is ignored. Returns the
-    cardinal, the counted noun phrase and the location entity (empty without one).
-    ``ordinal`` swaps the cardinal for one closed ordinal ("a second mug") and the leads
+    count, the counted noun phrase and the location entity (empty without one).
+
+    The numeral is the one contiguous span of ``_numeral_span``, parsed as a whole
+    (``_numeral_value``): digits 1 to 999, or number words for 1 to 999 ("seventeen",
+    "twenty one", "twenty-one", "a hundred and one"). A second number anywhere ("five and
+    two mugs", "twenty mugs and one plate") leaves the total unestablished. ``ordinal``
+    swaps the cardinal for one closed ordinal ("a second mug", "a 21st mug") and the leads
     for ``_ORDINAL_LEADS``; every other rule is the same.
     """
 
-    raw_tokens = text.casefold().strip().removesuffix(".").split()
+    # An ordinal is plain ASCII in its raw spelling: casefolding alone turns the long s
+    # (U+017F) into "s" and the "fi" ligature (U+FB01) into "fi", so the check precedes
+    # every fold.
+    if ordinal and not text.isascii():
+        return None
+    raw_text = text.casefold().strip()
     text = unicodedata.normalize("NFKC", text).casefold().strip()
     if _COUNT_TEXT.fullmatch(text) is None:
         return None
-    tokens = text.removesuffix(".").split()
-    read = _ordinal if ordinal else _cardinal
-    found = [
-        (position, value)
-        for position, token in enumerate(tokens)
-        if (value := read(token)) is not None
-    ]
-    if len(found) != 1:
+    raw_tokens = _expand_hyphens(raw_text.removesuffix(".").split())
+    tokens = _expand_hyphens(text.removesuffix(".").split())
+    if raw_tokens is None or tokens is None or len(raw_tokens) != len(tokens):
         return None
-    ((position, value),) = found
-    if len(raw_tokens) != len(tokens):
+    span = _numeral_span(tokens)
+    if span is None:
         return None
-    raw_cardinal = raw_tokens[position]
+    start, end = span
+    value = _numeral_value(tokens[start:end], ordinal=ordinal)
+    if value is None:
+        return None
     # One compatibility numeric character remains an established cardinal. Multiple
-    # characters must be decimal digits: "2²" must never silently become "22". An ordinal
-    # is plain ASCII in its raw spelling too.
-    if ordinal:
-        if not raw_cardinal.isascii():
-            return None
-    elif any(character.isnumeric() for character in raw_cardinal) and not (
-        raw_cardinal.isdecimal() or len(raw_cardinal) == 1
+    # characters must be decimal digits: "2²" must never silently become "22".
+    if not ordinal and any(
+        any(character.isnumeric() for character in token)
+        and not (token.isdecimal() or len(token) == 1)
+        for token in raw_tokens[start:end]
     ):
         return None
-    if _carries_quantity(" ".join(raw_tokens[:position] + raw_tokens[position + 1 :])):
+    rest_raw = raw_tokens[:start] + raw_tokens[end:]
+    rest = tokens[:start] + tokens[end:]
+    if _carries_quantity(" ".join(rest_raw)) or _carries_quantity(" ".join(rest)):
         return None
-    if _carries_quantity(" ".join(tokens[:position] + tokens[position + 1 :])):
+    if tuple(tokens[:start]) not in (_ORDINAL_LEADS if ordinal else _COUNT_LEADS):
         return None
-    if tuple(tokens[:position]) not in (_ORDINAL_LEADS if ordinal else _COUNT_LEADS):
-        return None
-    following = tokens[position + 1 :]
+    following = tokens[end:]
     words = _noun_phrase(" ".join(following))
     # _noun_phrase skips determiners; this grammar does not allow them after a count.
     if _certified_nominal(" ".join(words)) != words or tuple(following[: len(words)]) != words:
@@ -2085,6 +2256,43 @@ def _count_phrase(
         ):
             return None
     return value, words, location
+
+
+def count_beyond_grammar(
+    text: str, target: str, entity_names: tuple[str, ...] = (), *, ordinal: bool = False
+) -> bool:
+    """Whether the text is a count of the target whose only fault is a numeral over 999.
+
+    The one numeral span holds a magnitude word above the hundreds ("a thousand") or a
+    number of four or more digits, and the text is a closed count of the target once that
+    span reads as a small number. ``ordinal`` also recognises the ordinal spellings
+    ("a thousandth mug", "a 1000th mug") and reads the substitute as an ordinal. This only
+    classifies the reason; no number is derived from it, so such a request routes to
+    review and is never planned.
+    """
+
+    normal = unicodedata.normalize("NFKC", text).casefold().strip()
+    if _COUNT_TEXT.fullmatch(normal) is None:
+        return False
+    tokens = _expand_hyphens(normal.removesuffix(".").split())
+    span = None if tokens is None else _numeral_span(tokens)
+    if tokens is None or span is None:
+        return False
+    start, end = span
+    if not any(
+        word in _BEYOND_WORDS
+        or _BEYOND_DIGITS.fullmatch(word) is not None
+        or (
+            ordinal
+            and (
+                word in _BEYOND_ORDINAL_WORDS or _BEYOND_ORDINAL_DIGITS.fullmatch(word) is not None
+            )
+        )
+        for word in tokens[start:end]
+    ):
+        return False
+    substitute = " ".join([*tokens[:start], "fifth" if ordinal else "five", *tokens[end:]])
+    return trusted_count(substitute, target, entity_names=entity_names, ordinal=ordinal) is not None
 
 
 def trusted_count(
@@ -2195,6 +2403,13 @@ def _relation_parts(text: str) -> tuple[PlacementRelation, str, str] | Placement
     if not name or re.fullmatch(ANCHOR_PATTERN, name) is None:
         return PlacementCode.RELATION_UNESTABLISHED
     return relation, name, text[:start]
+
+
+class _Refusal(NamedTuple):
+    """A binding refusal that names the numbers behind it; ``detail`` never holds user text."""
+
+    code: PlacementCode
+    detail: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -2520,7 +2735,7 @@ def _bind_group(
     *,
     vetoes: SemanticVetoTable,
     ordinal_requests: bool = False,
-) -> _Binding | PlacementCode:
+) -> _Binding | PlacementCode | _Refusal:
     """Bind the model-named target, count and relation to the trusted ledger text.
 
     An allowlist (decision 130): the binding succeeds only when every text that could
@@ -2647,6 +2862,15 @@ def _bind_group(
             counted = _count_phrase(item.text, entity_names, ordinal=True)
             ordinal_bound = ordinal_bound or value is not None
         if value is None or counted is None:
+            if count_beyond_grammar(item.text, target, entity_names) or (
+                ordinal_requests
+                and count_beyond_grammar(item.text, target, entity_names, ordinal=True)
+            ):
+                return _Refusal(
+                    PlacementCode.COUNT_BEYOND_GRAMMAR,
+                    f"the count grammar reads 1 to {COUNT_GRAMMAR_MAX}; a larger number was "
+                    "requested",
+                )
             return PlacementCode.COUNT_UNESTABLISHED
         if not _modifiers_certified(counted[1]) or not _modifiers_certified(counted[2]):
             return PlacementCode.MODIFIER_UNCERTIFIED
@@ -2658,6 +2882,14 @@ def _bind_group(
     if len(totals) > 1:
         return PlacementCode.COUNT_UNESTABLISHED
     total = totals.pop() if totals else 1
+    # No reply can carry more boxes than the protocol bounds, even when the scene shows
+    # ``MAX_EXISTING_INSTANCES``; an ordinal request adds exactly one.
+    reply_room = MAX_EXISTING_INSTANCES + (1 if ordinal_bound else MAX_ADDED_INSTANCES)
+    if total > reply_room:
+        return _Refusal(
+            PlacementCode.REPLY_BOUNDS,
+            f"{total} requested; one reply carries at most {reply_room} boxes in total",
+        )
     # H1: two source noun phrases ("a red cup", "a blue cup") are two objects, whatever
     # single target the model names for both; only a number change ("cat", "cats") merges.
     if any(not _same_nominal(phrase, phrases[0]) for phrase in phrases):
@@ -2794,6 +3026,7 @@ def _placement_groups(
     if not eligible:
         return PlacementPlan((), failures)
     blocked: PlacementCode | None = None
+    blocked_detail = ""
     if limits is None:
         blocked = PlacementCode.NOT_CONFIGURED
     elif policy.placement_approval != "approved_scope" and not (
@@ -2814,12 +3047,13 @@ def _placement_groups(
         if identity is None:
             identity = ("", unicodedata.normalize("NFKC", target).casefold())
         by_target.setdefault(identity, []).append(index)
+    kinds = f"one object kind per audit; {len(by_target)} kinds requested"
     if blocked is None and limits is not None and len(by_target) > limits.max_placements_per_audit:
-        blocked = PlacementCode.LIMIT_EXCEEDED
+        blocked, blocked_detail = PlacementCode.LIMIT_EXCEEDED, kinds
     # I1, safety-bound: an unproven relation between two groups (dice/die, dogs/animal)
     # cannot double a count when no plan carries more than one group.
     if blocked is None and len(by_target) > MAX_AUTONOMOUS_PLACEMENT_GROUPS:
-        blocked = PlacementCode.TARGET_AMBIGUOUS
+        blocked, blocked_detail = PlacementCode.TARGET_AMBIGUOUS, kinds
     forbidden = tuple(
         index
         for index, requirement in enumerate(ledger.requirements)
@@ -2839,7 +3073,7 @@ def _placement_groups(
         blocked = PlacementCode.CONTEXT_LIMIT_EXCEEDED
     if blocked is not None:
         failures.update(dict.fromkeys(eligible, blocked))
-        return PlacementPlan((), failures)
+        return PlacementPlan((), failures, dict.fromkeys(eligible, blocked_detail))
     (indices,) = by_target.values()
     target = proposals[indices[0]].target
     assert limits is not None  # ``blocked`` is set whenever placement is unconfigured.
@@ -2850,6 +3084,9 @@ def _placement_groups(
         vetoes=limits.semantic_vetoes,
         ordinal_requests=limits.ordinal_requests,
     )
+    if isinstance(bound, _Refusal):
+        failures.update(dict.fromkeys(indices, bound.code))
+        return PlacementPlan((), failures, dict.fromkeys(indices, bound.detail))
     if isinstance(bound, PlacementCode):
         failures.update(dict.fromkeys(indices, bound))
         return PlacementPlan((), failures)
@@ -2904,7 +3141,7 @@ def placement_schema(
             "maxItems": MAX_EXISTING_INSTANCES,
             "items": _box_schema(),
         },
-        "visible_count": {"type": "integer", "minimum": 0, "maximum": MAX_EXISTING_INSTANCES},
+        "visible_count": {"type": "integer", "minimum": 0, "maximum": COUNT_GRAMMAR_MAX},
     }
     if group.relation is not None:
         # The anchor's name and relation are fixed by the trusted requirement text.
@@ -2973,7 +3210,7 @@ def placement_schema(
         }
     properties["new_boxes"] = {
         "type": "array",
-        "maxItems": limits.max_added_instances,
+        "maxItems": MAX_ADDED_INSTANCES,
         "items": _box_schema(),
     }
     properties["status"] = {"type": "string", "enum": list(_PLACEMENT_STATUSES)}
@@ -3037,7 +3274,7 @@ def render_placement_prompt(
             {"key": _forbidden_key(position), "item": ledger.requirements[index].text}
             for position, index in enumerate(group.forbidden_indices)
         ],
-        "max_new_objects": limits.max_added_instances,
+        "max_new_objects": MAX_ADDED_INSTANCES,
         "image": source.as_json_value(1),
         "output_schema": schema,
     }
@@ -3071,10 +3308,10 @@ def _reply_model(
             ...,
         ),
         "existing_boxes": (
-            Annotated[list[_WireBox], Field(max_length=MAX_EXISTING_INSTANCES)],
+            Annotated[list[_WireBox], Field(max_length=COUNT_GRAMMAR_MAX)],
             ...,
         ),
-        "visible_count": (Annotated[StrictInt, Field(ge=0, le=MAX_EXISTING_INSTANCES)], ...),
+        "visible_count": (Annotated[StrictInt, Field(ge=0, le=COUNT_GRAMMAR_MAX)], ...),
     }
     if group.relation is not None:
         assert group.anchor_name is not None
@@ -3120,7 +3357,7 @@ def _reply_model(
         keys = tuple(_forbidden_key(position) for position in range(len(group.forbidden_indices)))
         fields["forbidden_conflict"] = (_literal(("none", *keys)), ...)
     fields["new_boxes"] = (
-        Annotated[list[_WireBox], Field(max_length=limits.max_added_instances)],
+        Annotated[list[_WireBox], Field(max_length=COUNT_GRAMMAR_MAX)],
         ...,
     )
     fields["status"] = (_literal(_PLACEMENT_STATUSES), ...)
@@ -3297,8 +3534,8 @@ def validate_placement(
 ) -> PlacementDecision:
     """Apply the deterministic placement checks in a fixed order; the first failure wins."""
 
-    def reject(code: PlacementCode) -> PlacementDecision:
-        return PlacementDecision(group=group, code=code)
+    def reject(code: PlacementCode, detail: str = "") -> PlacementDecision:
+        return PlacementDecision(group=group, code=code, detail=detail)
 
     # Rebinding repeats every trusted-text refusal, including lexical overlap against
     # every NEGATIVE in the ledger regardless of group.forbidden_indices and the
@@ -3312,6 +3549,8 @@ def validate_placement(
         vetoes=limits.semantic_vetoes,
         ordinal_requests=limits.ordinal_requests,
     )
+    if isinstance(bound, _Refusal):
+        return reject(bound.code, bound.detail)
     if isinstance(bound, PlacementCode):
         return reject(bound)
     if bound.total != group.required_total or bound.ordinal != group.ordinal:
@@ -3333,14 +3572,36 @@ def validate_placement(
     # No box for an object the verdict call saw is missing evidence, not proof of absence.
     if any(not reply.keep_boxes.get(index) for index in group.visible_keep_indices):
         return reject(PlacementCode.KEEP_EVIDENCE_MISSING)
+    # Reply bound, not a product limit: a reply lists at most MAX_EXISTING_INSTANCES existing
+    # boxes, so a larger visible count (or list) cannot be matched box by box. It is refused
+    # by name before ``to_add`` is derived, so the count is never clamped to the bound.
+    for name, listed in (
+        ("visible_count", reply.visible_count),
+        ("existing_boxes", len(reply.existing_boxes)),
+    ):
+        if listed > MAX_EXISTING_INSTANCES:
+            return reject(
+                PlacementCode.REPLY_BOUNDS,
+                f"{name} {listed}; one reply lists at most {MAX_EXISTING_INSTANCES} existing boxes",
+            )
     to_add = group.required_total - reply.visible_count
     if len(reply.existing_boxes) != reply.visible_count or to_add < 1:
         return reject(PlacementCode.COUNT_INCONSISTENT)
     # O1: "a second mug" adds exactly one, so exactly ``n - 1`` must already be visible.
     if group.ordinal and to_add != 1:
         return reject(PlacementCode.COUNT_INCONSISTENT)
-    if to_add > limits.max_added_instances:
-        return reject(PlacementCode.COUNT_EXCEEDS_LIMIT)
+    # Reply bound, not a product limit: the reply cannot carry more than MAX_ADDED_INSTANCES.
+    if to_add > MAX_ADDED_INSTANCES:
+        return reject(
+            PlacementCode.REPLY_BOUNDS,
+            f"{to_add} to add; one reply carries at most {MAX_ADDED_INSTANCES} new boxes",
+        )
+    if len(reply.new_boxes) > MAX_ADDED_INSTANCES:
+        return reject(
+            PlacementCode.REPLY_BOUNDS,
+            f"new_boxes {len(reply.new_boxes)}; one reply carries at most "
+            f"{MAX_ADDED_INSTANCES} new boxes",
+        )
     if len(reply.new_boxes) != to_add:
         return reject(PlacementCode.COUNT_INCONSISTENT)
     # Advisory: grouping already refused a target that a negation names.
@@ -3351,11 +3612,14 @@ def validate_placement(
         and (anchor.relation != group.relation or anchor.name != group.anchor_name)
     ):
         return reject(PlacementCode.RELATION_UNSATISFIED)
-    if any(
-        not limits.min_box_area_fraction <= _area(box) <= limits.max_box_area_fraction
+    fitting = sum(
+        limits.min_box_area_fraction <= _area(box) <= limits.max_box_area_fraction
         for box in reply.new_boxes
-    ):
-        return reject(PlacementCode.SIZE_OUT_OF_BOUNDS)
+    )
+    if fitting < to_add:
+        return reject(
+            PlacementCode.SIZE_OUT_OF_BOUNDS, _room_detail(to_add, fitting, "footprint-size")
+        )
     host_boxes = _verified_host_boxes(ledger, reply, anchor)
     protected = tuple(
         box
@@ -3363,8 +3627,11 @@ def validate_placement(
         for box in boxes
         if not (index == reply.anchor_keep_index and box in host_boxes)
     )
-    if any(_intersection(new, kept) > 0 for new in reply.new_boxes for kept in protected):
-        return reject(PlacementCode.TOUCHES_PROTECTED)
+    clear = sum(all(_intersection(new, kept) <= 0 for kept in protected) for new in reply.new_boxes)
+    if clear < to_add:
+        return reject(
+            PlacementCode.TOUCHES_PROTECTED, _room_detail(to_add, clear, "protected-region")
+        )
     if anchor is not None and not all(
         _relation_holds(anchor, box, limits) for box in reply.new_boxes
     ):
@@ -3376,7 +3643,12 @@ def validate_placement(
         *reply.scene_boxes,
     )
     if _occlusion_exceeded(occludables, reply.new_boxes, limits):
-        return reject(PlacementCode.OCCLUSION_EXCEEDED)
+        uncovering = sum(
+            not _occlusion_exceeded(occludables, (box,), limits) for box in reply.new_boxes
+        )
+        return reject(
+            PlacementCode.OCCLUSION_EXCEEDED, _room_detail(to_add, uncovering, "occlusion")
+        )
     if (
         anchor is not None
         and anchor.relation in _HOST_RELATIONS
@@ -3386,8 +3658,11 @@ def validate_placement(
     if reply.existing_boxes:
         mean = sum(_area(box) for box in reply.existing_boxes) / len(reply.existing_boxes)
         ratio = limits.max_instance_scale_ratio
-        if any(not mean / ratio <= _area(box) <= mean * ratio for box in reply.new_boxes):
-            return reject(PlacementCode.SCALE_IMPLAUSIBLE)
+        scaled = sum(mean / ratio <= _area(box) <= mean * ratio for box in reply.new_boxes)
+        if scaled < to_add:
+            return reject(
+                PlacementCode.SCALE_IMPLAUSIBLE, _room_detail(to_add, scaled, "instance-scale")
+            )
     return PlacementDecision(
         group=group,
         code=None,
@@ -3396,6 +3671,12 @@ def validate_placement(
         occludables=occludables,
         protected=protected,
     )
+
+
+def _room_detail(requested: int, fitting: int, check: str) -> str:
+    """The numbers of a geometry refusal: how many requested footprints pass one check."""
+
+    return f"{requested} requested, {fitting} pass the {check} check"
 
 
 def finalize_placements(
@@ -3419,7 +3700,7 @@ def finalize_placements(
             else item
             for item in decisions
         )
-    return PlacementOutcome(decisions=decisions, failures=plan.failures)
+    return PlacementOutcome(decisions=decisions, failures=plan.failures, details=plan.details)
 
 
 __all__ = [
@@ -3445,6 +3726,7 @@ __all__ = [
     "PlacementProposalEvidence",
     "PlacementReply",
     "assemble_audit_plan",
+    "count_beyond_grammar",
     "edit_schema",
     "finalize_placements",
     "ledger_ordinal",

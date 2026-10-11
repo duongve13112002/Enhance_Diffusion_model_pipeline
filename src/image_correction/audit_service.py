@@ -466,7 +466,7 @@ class QwenAuditService:
             blocked = dict(plan.failures)
             for group in plan.groups:
                 blocked.update(dict.fromkeys(group.indices, PlacementCode.NOT_PERMITTED))
-            return PlacementOutcome(failures=blocked), prompt, None
+            return PlacementOutcome(failures=blocked, details=plan.details), prompt, None
         decisions: list[PlacementDecision] = []
         reply_payloads: list[Mapping[str, Any]] = []
         # Repairs share the request's extra-call budget across every placement call.
@@ -557,6 +557,7 @@ class QwenAuditService:
                 for item in outcome.decisions
             ),
             failures=outcome.failures,
+            details=outcome.details,
         )
         return stopped, prompt, evidence
 

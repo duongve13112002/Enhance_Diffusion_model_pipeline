@@ -128,13 +128,25 @@ SERVER_ERROR_CODES = frozenset(
 OUTPUT_TYPES = {"png": "PNG", "jpeg": "JPEG", "webp": "WEBP"}
 
 
-class GenerationError(ValueError):
-    """Fixed, payload-free error safe to return through the Images API."""
+def limit_detail(field: str, requested: int, limit: int, *, what: str = "limit") -> str:
+    """Numbers of a limit refusal: ``field`` is a fixed name, never request text."""
 
-    def __init__(self, code: str, status: int = 400, *, param: str | None = None) -> None:
+    return f"{field}: {requested} requested, {what} {limit}"
+
+
+class GenerationError(ValueError):
+    """Fixed, payload-free error safe to return through the Images API.
+
+    ``detail`` carries the numbers behind a limit refusal (``limit_detail``); it never
+    holds request text.
+    """
+
+    def __init__(
+        self, code: str, status: int = 400, *, param: str | None = None, detail: str = ""
+    ) -> None:
         self.param = param if param in WIRE_FIELDS else None
         super().__init__(code if self.param is None else f"{code}: {self.param}")
-        self.code, self.status = code, status
+        self.code, self.status, self.detail = code, status, detail
 
 
 class GenerationModel(BaseModel):
@@ -400,42 +412,69 @@ def normalize_generation(
         raise GenerationError("unsupported_response_format")
     plain = raw.get("prompt")
     enhanced = raw.get("enhanced_prompt")
-    for text in (plain, enhanced, raw.get("negative_prompt", settings.negative_prompt)):
+    for field, text in (
+        ("prompt", plain),
+        ("enhanced_prompt", enhanced),
+        ("negative_prompt", raw.get("negative_prompt", settings.negative_prompt)),
+    ):
         if text is not None and (
             not isinstance(text, str)
             or not text.strip()
             or len(text) > settings.max_prompt_characters
             or "\x00" in text
         ):
-            raise GenerationError("invalid_prompt")
+            too_long = isinstance(text, str) and len(text) > settings.max_prompt_characters
+            raise GenerationError(
+                "invalid_prompt",
+                detail=limit_detail(
+                    field, len(text), settings.max_prompt_characters, what="character limit"
+                )
+                if too_long
+                else "",
+            )
     if plain is None:
         raise GenerationError("invalid_prompt")
     selected = enhanced if enhanced is not None else plain
     size = raw.get("size", settings.size)
     width, height = parse_size(size)
-    if (
-        any(
-            side % settings.geometry_divisor() or not settings.min_side <= side <= settings.max_side
-            for side in (width, height)
+    if width * height > settings.max_pixels:
+        raise GenerationError(
+            "size_geometry_unsupported",
+            detail=limit_detail("size", width * height, settings.max_pixels, what="pixel limit"),
         )
-        or width * height > settings.max_pixels
-    ):
-        raise GenerationError("size_geometry_unsupported")
+    for side in (width, height):
+        if side % settings.geometry_divisor() or not settings.min_side <= side <= settings.max_side:
+            raise GenerationError(
+                "size_geometry_unsupported",
+                detail=f"size: side {side} requested; each side is a multiple of "
+                f"{settings.geometry_divisor()} from {settings.min_side} to {settings.max_side}",
+            )
     steps, seed, n = (
         raw.get(key, getattr(settings, key)) for key in ("num_inference_steps", "seed", "n")
     )
-    for value, low, high in (
-        (steps, settings.min_steps, settings.max_steps),
-        (seed, settings.seed_minimum(), settings.max_seed),
-        (n, 1, settings.max_n),
+    for field, value, low, high in (
+        ("num_inference_steps", steps, settings.min_steps, settings.max_steps),
+        ("seed", seed, settings.seed_minimum(), settings.max_seed),
+        ("n", n, 1, settings.max_n),
     ):
         if type(value) is not int or not low <= value <= high:
-            raise GenerationError("inference_setting_out_of_bounds")
+            raise GenerationError(
+                "inference_setting_out_of_bounds",
+                detail=""
+                if type(value) is not int
+                else limit_detail(field, value, low if value < low else high, what="bound"),
+            )
     if seed + n - 1 > settings.max_seed:
-        raise GenerationError("inference_setting_out_of_bounds")
+        raise GenerationError(
+            "inference_setting_out_of_bounds",
+            detail=f"n: {n} requested from seed {seed}; the seeds end at {settings.max_seed}",
+        )
     cfg = raw.get("true_cfg_scale", settings.true_cfg_scale)
     if type(cfg) not in (int, float) or not settings.min_cfg <= cfg <= settings.max_cfg:
-        raise GenerationError("inference_setting_out_of_bounds")
+        raise GenerationError(
+            "inference_setting_out_of_bounds",
+            detail=f"true_cfg_scale: bound {settings.min_cfg} to {settings.max_cfg}",
+        )
     negative = raw.get("negative_prompt", settings.negative_prompt)
     if settings.guidance_policy() == "distilled" and (negative is not None or cfg != 1.0):
         raise GenerationError("runtime_field_unsupported")

@@ -1844,9 +1844,15 @@ class DurableCorrectionRuntime:
     ) -> None:
         policy = request.policy
         if policy.max_edit_rounds > self._settings.max_edit_rounds:
-            raise CorrectionRuntimeError("request edit rounds exceed deployment policy")
+            raise CorrectionRuntimeError(
+                f"request edit rounds exceed deployment policy: {policy.max_edit_rounds} "
+                f"requested, deployment allows {self._settings.max_edit_rounds}"
+            )
         if policy.max_extra_vlm_calls > self._settings.max_extra_vlm_calls:
-            raise CorrectionRuntimeError("request VLM calls exceed deployment policy")
+            raise CorrectionRuntimeError(
+                f"request VLM calls exceed deployment policy: {policy.max_extra_vlm_calls} "
+                f"requested, deployment allows {self._settings.max_extra_vlm_calls}"
+            )
         permission_pairs = (
             (policy.allow_cloud, self._settings.allow_cloud, "cloud"),
             (policy.allow_pose_change, self._settings.allow_pose_change, "pose"),

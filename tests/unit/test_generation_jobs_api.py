@@ -147,7 +147,11 @@ async def test_refused_bodies_create_no_job_and_call_no_stage(
     service, stages, store = make_service(tmp_path)
     async with client_for(build_app(service)) as client:
         response = await post(client, body)
-    assert (response.status_code, response.json()) == (status, {"error": code})
+    assert (response.status_code, response.json()["error"]) == (status, code)
+    if code == "n_exceeds_profile_limit":
+        assert response.json()["detail"] == "n: 99 requested, profile limit 4"
+    else:
+        assert set(response.json()) == {"error"}
     assert stages.events == [] and store.count_open() == 0
     await service.aclose()
 

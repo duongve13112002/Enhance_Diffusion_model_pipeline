@@ -82,7 +82,7 @@ class Minted:
         *,
         stopped_plan_sha256: str | None = None,
     ) -> None:
-        self.fx = placement_fixture("A3", max_added_instances=3)
+        self.fx = placement_fixture("A3")
         self.resolved = automatic_resolved(project_root, self.fx)
         self.config = runtime_config_sha256(self.resolved)
         capability = _capabilities()

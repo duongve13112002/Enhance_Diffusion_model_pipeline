@@ -27,6 +27,7 @@ from test_openai_images_editor import evidence as images_evidence
 from wp12_tls_material import loopback_server
 
 from image_correction.editor_contracts import (
+    MAX_TRANSPORT_PROMPT,
     EditorCapabilities,
     EditorResult,
     EditorResultStatus,
@@ -394,7 +395,13 @@ async def test_invalid_form_fields_are_rejected_before_the_service(
         response = await _post(app, data, files)
         assert response.status_code == status, response.text
         assert response.json()["error"]["code"] == code
-        assert response.json()["error"]["message"] == "Images Edit request failed."
+        expected = "Images Edit request failed."
+        if code == "n_unsupported":
+            expected = (
+                "Images Edit request failed: n: 2 requested; "
+                "this edit service returns 1 image per call"
+            )
+        assert response.json()["error"]["message"] == expected
         assert not record["batches"]
     finally:
         managed.close()
@@ -613,6 +620,26 @@ def test_route_masks_refuse_non_8_bit_and_apng_structure() -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_oversized_prompt_is_refused_naming_the_transport_limit() -> None:
+    # P2: the limit is the named transport bound; the body carries numbers, never the prompt.
+    app, managed = _sdxl_app(_record())
+    try:
+        text = "p" * (MAX_TRANSPORT_PROMPT + 1)
+        data, files = _form(fields={"prompt": text}, mask=_alpha_mask())
+        response = await _post(app, data, files)
+        assert response.status_code == 400
+        error = response.json()["error"]
+        assert error["code"] == "prompt_too_large"
+        assert error["message"] == (
+            "Images Edit request failed: prompt: "
+            f"{MAX_TRANSPORT_PROMPT + 1} requested, character limit {MAX_TRANSPORT_PROMPT}"
+        )
+        assert text not in response.text
+    finally:
+        managed.close()
+
+
+@pytest.mark.asyncio
 async def test_multipart_structure_is_strict() -> None:
     record = _record()
     app, managed = _sdxl_app(record)
@@ -642,6 +669,10 @@ async def test_multipart_structure_is_strict() -> None:
         )
         extra = await _post(app, data, files)
         assert extra.json()["error"]["code"] == "reference_limit_exceeded"
+        # R2: the refusal names the limit that stopped the upload.
+        assert extra.json()["error"]["message"] == (
+            "Images Edit request failed: images: more than 1 uploaded, upload limit 1"
+        )
         # A declared media type that differs from the bytes.
         data, files = _form(images=(("000-source.jpg", source, "image/jpeg"),), mask=_alpha_mask())
         mislabeled = await _post(app, data, files)

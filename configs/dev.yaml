@@ -1337,7 +1337,6 @@ requirement_planner:
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
-  max_added_instances: 3
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.2
@@ -1985,7 +1984,6 @@ correction:
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:
       enabled: true
-      max_placements: 3
       min_area_fraction: 0.002
       max_area_fraction: 0.25
       min_aspect: 0.25

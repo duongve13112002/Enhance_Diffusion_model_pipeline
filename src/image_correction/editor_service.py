@@ -1762,18 +1762,20 @@ def create_editor_app(
             ),
         )
 
-        def openai_error(status: int, code: str) -> Any:
-            return JSONResponse(openai_error_body(code, status=status), status_code=status)
+        def openai_error(status: int, code: str, detail: str = "") -> Any:
+            return JSONResponse(
+                openai_error_body(code, status=status, detail=detail), status_code=status
+            )
 
         async def reference_generation_response(
             upload: Any, deadline: float, *, enabled_block: ReferenceGenerationListenerSettings
         ) -> Any:
             """Serve one ``canvas=none`` upload; fixed error codes only."""
 
-            def refuse(status: int, code: str, param: str | None = None) -> Any:
+            def refuse(status: int, code: str, param: str | None = None, detail: str = "") -> Any:
                 if code not in SERVER_ERROR_CODES | REFERENCE_ERROR_CODES:
-                    status, code, param = 500, "runtime_failed", None
-                body = openai_error_body(code, status=status)
+                    status, code, param, detail = 500, "runtime_failed", None, ""
+                body = openai_error_body(code, status=status, detail=detail)
                 if param is not None:
                     body["error"]["param"] = param
                 return JSONResponse(body, status_code=status)
@@ -1814,7 +1816,7 @@ def create_editor_app(
                 )
                 return JSONResponse(body)
             except GenerationError as error:
-                return refuse(error.status, error.code, error.param)
+                return refuse(error.status, error.code, error.param, error.detail)
 
         @app.post(IMAGES_EDIT_PATH)
         async def images_edit_route(request: Request) -> Any:
@@ -1885,7 +1887,7 @@ def create_editor_app(
                     response = JSONResponse(body, status_code=200)
                 return response
             except ImagesEditInputError as error:
-                return openai_error(error.status, error.code)
+                return openai_error(error.status, error.code, error.detail)
             except Exception as error:
                 return openai_error(*_service_failure(error, invalid_status=400))
             finally:
@@ -1914,7 +1916,8 @@ def create_editor_app(
                 return JSONResponse(openai_error_body("unauthorized", status=401), status_code=401)
             except GenerationError as error:
                 return JSONResponse(
-                    openai_error_body(error.code, status=error.status), status_code=error.status
+                    openai_error_body(error.code, status=error.status, detail=error.detail),
+                    status_code=error.status,
                 )
 
         @app.post(GENERATIONS_PATH)
@@ -1923,10 +1926,10 @@ def create_editor_app(
                 asyncio.get_running_loop().time() + service.config.end_to_end_deadline_seconds
             )
 
-            def failure(status: int, code: str, param: str | None = None) -> Any:
+            def failure(status: int, code: str, param: str | None = None, detail: str = "") -> Any:
                 if code not in SERVER_ERROR_CODES:
-                    status, code, param = 500, "runtime_failed", None
-                body = openai_error_body(code, status=status)
+                    status, code, param, detail = 500, "runtime_failed", None, ""
+                body = openai_error_body(code, status=status, detail=detail)
                 if param is not None:
                     body["error"]["param"] = param
                 return JSONResponse(body, status_code=status)
@@ -1971,7 +1974,7 @@ def create_editor_app(
                     )
                     return JSONResponse(body)
             except GenerationError as error:
-                return failure(error.status, error.code, error.param)
+                return failure(error.status, error.code, error.param, error.detail)
             except Exception as error:
                 return failure(*_service_failure(error, invalid_status=400))
             finally:

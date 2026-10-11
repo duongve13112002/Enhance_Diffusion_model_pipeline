@@ -206,11 +206,10 @@ def test_g5_revalidates_all_negatives_even_with_forged_empty_forbidden_indices(
     assert decision.code is PlacementCode.CONFLICTS_WITH_NEGATION
 
 
-@pytest.mark.parametrize("cap,accepted", [(2, False), (3, True)])
-def test_three_additions_need_explicit_nondefault_cap(cap: int, accepted: bool) -> None:
+def test_three_additions_need_no_configured_count_limit() -> None:
     ledger = fixture.count_ledger("a intact table, three cups on the table", count="three cups")
     ledger, verdicts, proposals = fixture.count_case(ledger)
-    limits: PlacementLimits = replace(fixture.LIMITS, max_added_instances=cap)
+    limits: PlacementLimits = fixture.LIMITS
     (group,) = placement_proposal_groups(
         ledger=ledger,
         verdicts=verdicts,
@@ -218,20 +217,13 @@ def test_three_additions_need_explicit_nondefault_cap(cap: int, accepted: bool) 
         policy=fixture.approved(placement_approval="review_required"),
         limits=limits,
     ).groups
-    # The strict wire parser and semantic validator both enforce the configured cap.
     reply = fixture.count_reply(
         required_total=3,
         visible_count=0,
         existing_boxes=[],
         new_boxes=[[100, 480, 200, 580], [400, 480, 500, 580], [700, 480, 800, 580]],
     )
-    if not accepted:
-        with pytest.raises(ValidationError):
-            parse_placement_reply(ledger, group, limits, reply)
-    parsed = parse_placement_reply(ledger, group, replace(limits, max_added_instances=3), reply)
+    parsed = parse_placement_reply(ledger, group, limits, reply)
     decision = validate_placement(ledger, group, parsed, limits)
-    assert (decision.code is None) is accepted
-    if accepted:
-        assert len(decision.new_boxes) == 3
-    else:
-        assert decision.code is PlacementCode.COUNT_EXCEEDS_LIMIT
+    assert decision.code is None
+    assert len(decision.new_boxes) == 3

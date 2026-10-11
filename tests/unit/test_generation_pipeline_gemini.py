@@ -321,6 +321,8 @@ def test_the_character_budget_is_an_upper_bound_with_the_configured_factor(
     with pytest.raises(PromptBudgetError) as long:
         budget.check("a" * 101)
     assert long.value.code == PROMPT_TOO_LONG_CODE
+    # P3: the message carries the counted size and the limit.
+    assert str(long.value).endswith("303 counted, limit 300")
     assert budget.identity == gemini_generator_identity(harness.entry)
     assert budget.evidence()["tokens_per_character"] == 3 and budget.evidence()["limit"] == 300
 

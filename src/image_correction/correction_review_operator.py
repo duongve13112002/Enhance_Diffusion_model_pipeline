@@ -60,6 +60,7 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     SegmentationSettings,
     SupportPreviewSettings,
+    route_window,
 )
 from image_correction.contracts import (
     CorrectionRequest,
@@ -1326,9 +1327,9 @@ def _automatic_refusal(error: OperatorSupportRefusal) -> AutomaticRefusal:
 
 
 def automatic_route_bound(ordered: Sequence[str], max_edit_rounds: int) -> tuple[str, ...]:
-    """The ordered routes an automatic mint may ever cover: a bounded prefix, never more."""
+    """Every ordered route an automatic mint covers; a smaller round budget fails by name."""
 
-    return tuple(ordered[: max(0, min(len(ordered), max_edit_rounds))])
+    return route_window(ordered, max_edit_rounds)
 
 
 def register_automatic_plan(
@@ -1388,7 +1389,10 @@ def register_automatic_plan(
         raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED) from None
     placement_job = facts is not None
     ordered = correction.candidate_policy.ordered_service_ids
-    routes = automatic_route_bound(ordered, settings.execution.max_edit_rounds)
+    try:
+        routes = automatic_route_bound(ordered, settings.execution.max_edit_rounds)
+    except ValueError as error:
+        raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED, str(error)) from None
     if placement_job:
         # A placement job only ever runs route 0 (the same window as an F4 child).
         routes = routes[:1]
@@ -1903,7 +1907,11 @@ def _route_window(resolved: ResolvedRuntimeSettings, *, placement: bool) -> tupl
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
     ordered = correction.candidate_policy.ordered_service_ids
-    return ordered[: 1 if placement else resolved.settings.execution.max_edit_rounds]
+    try:
+        window = route_window(ordered, resolved.settings.execution.max_edit_rounds)
+    except ValueError as error:
+        raise OperatorReviewError(str(error)) from None
+    return window[:1] if placement else window
 
 
 def _first_eligible_service_id(

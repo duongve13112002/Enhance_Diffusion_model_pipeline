@@ -50,6 +50,7 @@ from image_correction.correction_jobs import (
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
+    MAX_ADDED_INSTANCES,
     PLACEMENT_COORDINATE_SCALE,
     EditProposal,
     ObservationVerdict,
@@ -87,7 +88,8 @@ _RECORD_DOMAIN: Final = b"image-correction/automatic-placement/v1\0"
 # Protocol-bound, fine-grained job reason codes (R-190 grammar ``^[a-z][a-z0-9_.:-]{0,127}$``).
 REASON_PROPOSAL_INVALID: Final = "automatic_add_proposal_invalid"
 REASON_COUNT_MISMATCH: Final = "automatic_add_count_mismatch"
-REASON_COUNT_ABOVE_CAP: Final = "automatic_add_count_above_cap"
+REASON_COUNT_BEYOND_GRAMMAR: Final = "automatic_add_count_beyond_grammar"
+REASON_REPLY_BOUNDS: Final = "automatic_add_reply_bounds"
 REASON_COUNT_UNQUANTIFIED: Final = "automatic_add_count_unquantified"
 REASON_COUNT_UNESTABLISHED: Final = "automatic_add_count_unestablished"
 REASON_ORDINAL_COUNT_MISMATCH: Final = "automatic_add_ordinal_count_mismatch"
@@ -104,7 +106,8 @@ AUTOMATIC_ADD_REASONS: Final = frozenset(
     {
         REASON_PROPOSAL_INVALID,
         REASON_COUNT_MISMATCH,
-        REASON_COUNT_ABOVE_CAP,
+        REASON_COUNT_BEYOND_GRAMMAR,
+        REASON_REPLY_BOUNDS,
         REASON_COUNT_UNQUANTIFIED,
         REASON_COUNT_UNESTABLISHED,
         REASON_ORDINAL_COUNT_MISMATCH,
@@ -127,7 +130,8 @@ _PLACEMENT_CODE_REASONS: Final[dict[str, str]] = {
     PlacementCode.BOX_INVALID.value: REASON_PROPOSAL_INVALID,
     PlacementCode.KEEP_EVIDENCE_MISSING.value: REASON_PROPOSAL_INVALID,
     PlacementCode.COUNT_UNESTABLISHED.value: REASON_COUNT_UNESTABLISHED,
-    PlacementCode.COUNT_EXCEEDS_LIMIT.value: REASON_COUNT_ABOVE_CAP,
+    PlacementCode.COUNT_BEYOND_GRAMMAR.value: REASON_COUNT_BEYOND_GRAMMAR,
+    PlacementCode.REPLY_BOUNDS.value: REASON_REPLY_BOUNDS,
     PlacementCode.COUNT_INCONSISTENT.value: REASON_COUNT_MISMATCH,
     PlacementCode.SIZE_OUT_OF_BOUNDS.value: REASON_AREA_OUT_OF_RANGE,
     PlacementCode.TOUCHES_PROTECTED.value: REASON_PROTECTED_OVERLAP,
@@ -140,11 +144,16 @@ _RecordBox = tuple[_Coordinate, _Coordinate, _Coordinate, _Coordinate]
 
 
 class AutomaticPlacementError(ValueError):
-    """A selection failed a fail-closed check; ``reason_code`` is a fixed constant."""
+    """A selection failed a fail-closed check; ``reason_code`` is a fixed constant.
 
-    def __init__(self, reason_code: str) -> None:
-        super().__init__(reason_code)
+    ``detail`` carries the numbers behind the refusal (requested, how many fit); it is
+    never user text and never part of the reason code.
+    """
+
+    def __init__(self, reason_code: str, detail: str = "") -> None:
+        super().__init__(f"{reason_code}: {detail}" if detail else reason_code)
         self.reason_code = reason_code
+        self.detail = detail
 
 
 def reason_for_placement_code(code: str) -> str:
@@ -179,7 +188,7 @@ class AutomaticPlacementRecord(_RecordData):
     policy_sha256: Sha256Digest
     ledger_sha256: Sha256Digest
     # Selected footprints on the 0..1000 wire grid, in plan order.
-    boxes: Annotated[tuple[_RecordBox, ...], Field(min_length=1, max_length=8)]
+    boxes: Annotated[tuple[_RecordBox, ...], Field(min_length=1, max_length=MAX_ADDED_INSTANCES)]
     host_region_id: RegistryId | None
     # The single route a placement job may run (ordered_service_ids[0]) and its frozen seed.
     service_id: RegistryId
@@ -332,8 +341,6 @@ def check_selection(
 
     if type(expected_count) is not int or expected_count < 1 or len(boxes) != expected_count:
         raise AutomaticPlacementError(REASON_COUNT_MISMATCH)
-    if len(boxes) > limits.max_placements:
-        raise AutomaticPlacementError(REASON_COUNT_ABOVE_CAP)
     scale = PLACEMENT_COORDINATE_SCALE
     for box in boxes:
         if (
@@ -344,14 +351,20 @@ def check_selection(
         ):
             raise AutomaticPlacementError(REASON_OUT_OF_IMAGE)
     pixels = tuple(_pixel_box(box, width, height) for box in boxes)
-    for box in boxes:
-        area = ((box[2] - box[0]) / scale) * ((box[3] - box[1]) / scale)
-        if not limits.min_area_fraction <= area <= limits.max_area_fraction:
-            raise AutomaticPlacementError(REASON_AREA_OUT_OF_RANGE)
-    for rectangle in pixels:
-        aspect = (rectangle[2] - rectangle[0]) / (rectangle[3] - rectangle[1])
-        if not limits.min_aspect <= aspect <= limits.max_aspect:
-            raise AutomaticPlacementError(REASON_ASPECT_OUT_OF_RANGE)
+    areas = [((box[2] - box[0]) / scale) * ((box[3] - box[1]) / scale) for box in boxes]
+    in_range = sum(limits.min_area_fraction <= area <= limits.max_area_fraction for area in areas)
+    if in_range < len(boxes):
+        raise AutomaticPlacementError(
+            REASON_AREA_OUT_OF_RANGE,
+            f"{len(boxes)} requested, {in_range} within the area bounds",
+        )
+    aspects = [(r[2] - r[0]) / (r[3] - r[1]) for r in pixels]
+    shaped = sum(limits.min_aspect <= aspect <= limits.max_aspect for aspect in aspects)
+    if shaped < len(boxes):
+        raise AutomaticPlacementError(
+            REASON_ASPECT_OUT_OF_RANGE,
+            f"{len(boxes)} requested, {shaped} within the aspect bounds",
+        )
     if any(
         _rectangles_intersect(pixels[i], pixels[j])
         for i in range(len(pixels))
@@ -447,10 +460,18 @@ def derive_selection(
         limits=placement_limit,
     )
     if len(grouped.groups) != 1 or grouped.failures:
-        unestablished = PlacementCode.COUNT_UNESTABLISHED in grouped.failures.values()
+        failed = set(grouped.failures.values())
+        # A named bound is reported as itself: it is a statement about the request, not a
+        # failure to read it.
+        for code in (PlacementCode.COUNT_BEYOND_GRAMMAR, PlacementCode.REPLY_BOUNDS):
+            if code in failed:
+                raise AutomaticPlacementError(
+                    reason_for_placement_code(code.value),
+                    next((text for text in grouped.details.values() if text), ""),
+                )
         raise AutomaticPlacementError(
             _text_reason(ledger, REASON_COUNT_UNESTABLISHED)
-            if unestablished
+            if PlacementCode.COUNT_UNESTABLISHED in failed
             else REASON_PROPOSAL_INVALID
         )
     group = grouped.groups[0]
@@ -460,15 +481,15 @@ def derive_selection(
         reply = parse_placement_reply(ledger, group, placement_limit, evidence.reply_payload)
     except (ValidationError, ValueError, TypeError) as error:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
-    # O1: "a second mug" is accepted only with exactly n - 1 visible. An ordinal adds
-    # exactly one object, so the placement cap bounds that one placement (in
-    # check_selection), not n: "a fourth mug" with three visible places one, like
-    # "exactly 4 mugs" does (PM decision pending user review, 2026-10-11).
+    # O1: "a second mug" is accepted only with exactly n - 1 visible, and then adds exactly
+    # one object: "a fourth mug" with three visible places one, like "exactly 4 mugs" does.
     if group.ordinal and reply.visible_count != group.required_total - 1:
         raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
     decision = validate_placement(ledger, group, reply, placement_limit)
     if decision.code is not None:
-        raise AutomaticPlacementError(reason_for_placement_code(decision.code.value))
+        raise AutomaticPlacementError(
+            reason_for_placement_code(decision.code.value), decision.detail
+        )
     outcome = finalize_placements(grouped, (decision,), placement_limit)
     if not outcome.accepted_by_index():
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
@@ -757,7 +778,7 @@ def accept_automatic_placement(
             limits=limits,
         )
     except AutomaticPlacementError as error:
-        raise AutomaticRefusal("G02", error.reason_code) from None
+        raise AutomaticRefusal("G02", error.reason_code, error.detail) from None
     except ValueError:
         raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID) from None
     record = build_record(

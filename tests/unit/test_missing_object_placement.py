@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import re
+from dataclasses import fields as dataclass_fields
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -140,7 +141,6 @@ COUNT_PROMPT = "a intact table, two cups on the table"
 
 LIMITS = PlacementLimits(
     max_placements_per_audit=2,
-    max_added_instances=2,
     min_box_area_fraction=0.002,
     max_box_area_fraction=0.25,
     max_occlusion_fraction=0.3,
@@ -395,7 +395,7 @@ def test_schema_and_prompt_bind_the_object_keep_items_scene_and_negations() -> N
     )
     assert schema["properties"]["scene_objects"]["maxItems"] == MAX_SCENE_OBJECTS
     assert schema["properties"]["forbidden_conflict"]["enum"] == ["none", "n0"]
-    assert schema["properties"]["new_boxes"]["maxItems"] == LIMITS.max_added_instances
+    assert schema["properties"]["new_boxes"]["maxItems"] == MAX_ADDED_INSTANCES
     prompt, rendered_schema = render_placement_prompt(
         ledger=ledger,
         verdicts=verdict_tuple,
@@ -452,9 +452,10 @@ def _manifest() -> Any:
         ("two pairs of cups", "cup", None),
         ("two sets of cups", "cup", None),
         ("a dozen cups", "cup", None),
-        ("twenty two cups", "cup", None),
-        ("twenty-two cups", "cup", None),
-        ("forty two cups", "cup", None),
+        # R-195: one contiguous numeral is one number, never its first word.
+        ("twenty two cups", "cup", 22),
+        ("twenty-two cups", "cup", 22),
+        ("forty two cups", "cup", 42),
         ("a stack of two cups", "cup", None),
         ("more than two cats", "cat", None),
         ("at least two cats", "cat", None),
@@ -924,22 +925,17 @@ def test_the_total_count_is_checked_against_the_trusted_number() -> None:
     )
     five = count_ledger("a intact table, five cups on the table", "five cups")
     over = count_reply(required_total=5, new_boxes=[[500, 480, 600, 580], [700, 480, 800, 580]])
-    assert codes_for(*count_case(five), over) == (PlacementCode.COUNT_EXCEEDS_LIMIT.value,)
+    assert codes_for(*count_case(five), over) == (PlacementCode.COUNT_INCONSISTENT.value,)
 
 
-def test_added_instance_limit_follows_configuration() -> None:
+def test_a_count_has_no_configured_added_instance_limit() -> None:
+    # R-195: three cups are planned under the same limits as two; only the transport bound
+    # of the reply (MAX_ADDED_INSTANCES) can stop a request, under its own named code.
     three = count_ledger("a intact table, three cups on the table", "three cups")
     ledger, verdict_tuple, proposals = count_case(three)
     reply = count_reply(required_total=3, new_boxes=[[500, 480, 600, 580], [700, 480, 800, 580]])
     assert codes_for(ledger, verdict_tuple, proposals, reply) == ()
-    single = replace(LIMITS, max_added_instances=1)
-    with pytest.raises(ValidationError):
-        # The grammar bound shrinks with the setting, so two boxes no longer parse.
-        decide(ledger, verdict_tuple, proposals, reply, single)
-    one_box = count_reply(required_total=3, new_boxes=[[500, 480, 600, 580]])
-    assert codes_for(ledger, verdict_tuple, proposals, one_box, single) == (
-        PlacementCode.COUNT_EXCEEDS_LIMIT.value,
-    )
+    assert "max_added_instances" not in {field.name for field in dataclass_fields(PlacementLimits)}
 
 
 @pytest.mark.parametrize(
@@ -1289,9 +1285,10 @@ def test_untrusted_counts_and_relations_route_to_review_before_any_call(
     assert not plan.groups and dict(plan.failures) == {1: code}
 
 
-@pytest.mark.parametrize("count", ["two pairs of cups", "twenty two cups"])
+@pytest.mark.parametrize("count", ["two pairs of cups", "twenty two cups and one plate"])
 def test_a_compound_quantity_never_becomes_the_trusted_total(count: str) -> None:
-    # Sol S1: both phrases once bound a total of 2 and authorized one added cup.
+    # Sol S1: "twenty two cups" once bound a total of 2 (it now reads 22 as one numeral); a
+    # second number anywhere still leaves the total unestablished.
     ledger = make_ledger(count, [("count", count)])
     plan = placement_groups(
         ledger=ledger,
@@ -1534,7 +1531,7 @@ def test_review_conflict_and_c02_c05_binding_probes_are_tracked(
         verdicts=verdicts(*(MISSING if i in indices else SAT for i in range(len(items)))),
         proposals={i: add(target) for i in indices},
         policy=approved(),
-        limits=replace(LIMITS, max_added_instances=3),
+        limits=LIMITS,
     )
     if expected is None:
         assert not plan.groups
@@ -1575,7 +1572,7 @@ def test_review_c02_c05_synthetic_edits_and_irregular_plural(case: str, target: 
     ledger = make_ledger(prompt, items, max_excerpt_units=16)
     answers = verdicts(SAT, MISSING, MISSING)
     proposals = {1: add(target), 2: add(target)}
-    limits = replace(LIMITS, max_added_instances=3)
+    limits = LIMITS
     plan = placement_groups(
         ledger=ledger, verdicts=answers, proposals=proposals, policy=approved(), limits=limits
     )
@@ -1721,7 +1718,7 @@ def test_closed_count_real_fixture_requirements_authorize_synthetic_placement(
     }
     if case_id == "C02":
         raw["keep"] = {"k0": {"item": items[1][1], "boxes": [[0, 800, 1000, 1000]]}}
-    outcome = decide(ledger, answers, proposals, raw, replace(LIMITS, max_added_instances=3))
+    outcome = decide(ledger, answers, proposals, raw, LIMITS)
     assert not outcome.review_reason_codes()
     audit = validate_plan(
         assemble_audit_plan(
@@ -2104,7 +2101,6 @@ def test_placement_limits_reject_values_outside_their_bounds() -> None:
     for changes in (
         {"max_placements_per_audit": 0},
         {"max_placements_per_audit": MAX_PLACEMENT_GROUPS + 1},
-        {"max_added_instances": True},
         {"max_schema_repairs": 2},
         {"min_box_area_fraction": 0.3},
         {"max_occlusion_fraction": math.nan},
@@ -2805,7 +2801,6 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     assert dev.placement_planning.model_dump() == {
         "enabled": True,
         "max_placements_per_audit": 1,
-        "max_added_instances": 3,
         "min_box_area_fraction": 0.002,
         "max_box_area_fraction": 0.25,
         "max_occlusion_fraction": 0.2,
@@ -2820,7 +2815,6 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     production = loaded["configs/linux-h200.yaml"]
     assert production.placement_planning == loaded[CORRECTION_PROFILE].placement_planning
     assert production.placement_planning is not None
-    assert production.placement_planning.max_added_instances == 3
     assert production.placement_planning.request_timeout_seconds == 60.0
     assert production.correction is not None and production.vision is not None
     assert 2 * production.placement_planning.request_timeout_seconds <= (
@@ -2835,7 +2829,6 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         RuntimeSettings.model_validate(too_slow)
     for field, value in (
         ("enabled", False),
-        ("max_added_instances", 2),
         ("min_box_area_fraction", 0.01),
         ("max_box_area_fraction", 0.4),
         ("max_occlusion_fraction", 0.1),
@@ -2966,7 +2959,6 @@ def test_c2r4_h2_every_tracked_profile_declares_one_placement_object() -> None:
     "field,value",
     [
         ("enabled", False),
-        ("max_added_instances", 5),
         ("min_box_area_fraction", 0.01),
         ("max_box_area_fraction", 0.4),
         ("max_occlusion_fraction", 0.1),
@@ -3133,7 +3125,7 @@ def test_configuration_bounds_match_the_protocol_limits() -> None:
     autonomous = observation_module.MAX_AUTONOMOUS_PLACEMENT_GROUPS
     assert upper("max_placements_per_audit") == autonomous == 1
     assert autonomous <= MAX_PLACEMENT_GROUPS
-    assert upper("max_added_instances") == MAX_ADDED_INSTANCES
+    assert "max_added_instances" not in fields
 
 
 def test_standalone_correction_profile_may_declare_placement_but_others_may_not() -> None:
@@ -3550,7 +3542,7 @@ def test_a9_identity_bearing_determiners_are_refused_not_merged(
     two identities are collapsed into one addition.
     """
     proposals = {index: add(target) for index, target in enumerate(targets)}
-    limits = replace(LIMITS, max_placements_per_audit=8, max_added_instances=8)
+    limits = replace(LIMITS, max_placements_per_audit=8)
     prompt, ledger, answers, plan = _plan(items, proposals, limits)
     assert dict(plan.failures) == dict.fromkeys(proposals, PlacementCode.TARGET_AMBIGUOUS)
     _refused_end_to_end(ledger, answers, proposals, plan, prompt, limits)
@@ -3651,7 +3643,7 @@ def test_a9_c05_singular_attribute_cannot_add_a_fourth_child(extra: str | None) 
     prompt = " ".join(text for _, text in items)
     ledger = make_ledger(prompt, items, max_excerpt_units=16)
     answers = verdicts(*(MISSING if index in proposals else SAT for index in range(len(items))))
-    limits = replace(LIMITS, max_added_instances=3)
+    limits = LIMITS
     plan = placement_groups(
         ledger=ledger, verdicts=answers, proposals=proposals, policy=approved(), limits=limits
     )
@@ -4334,7 +4326,7 @@ def test_c2r3_c05_children_spellings_merge_into_one_group() -> None:
         ("attribute", "Children are coherent."),
     ]
     proposals = {0: add("children"), 1: add("the children"), 2: add("Children")}
-    limits = replace(LIMITS, max_added_instances=3)
+    limits = LIMITS
     prompt, ledger, answers, plan = _plan(items, proposals, limits)
     (group,) = plan.groups
     assert group.indices == (0, 1, 2) and group.required_total == 3
@@ -4888,7 +4880,7 @@ _H_BASES: list[
         ],
         {0: "children", 1: "the children", 2: "Children"},
         3,
-        replace(LIMITS, max_added_instances=3),
+        LIMITS,
         (0, 1, 2),
     ),
 ]
@@ -5703,7 +5695,7 @@ def test_c2r5_two_requirements_merge_only_when_they_describe_one_object(
         verdicts=answers,
         proposals={0: add(target), 1: add(target)},
         policy=approved(),
-        limits=replace(LIMITS, max_added_instances=3),
+        limits=LIMITS,
     )
     near = (first["frame"], first["owner"], first["modifier"]) == (
         second["frame"],
@@ -5972,7 +5964,7 @@ def _n1_run(
                 )
             )
     proposals = {i: add(target) for i, target in targets.items()}
-    limits = replace(LIMITS, max_added_instances=3)
+    limits = LIMITS
     plan = placement_groups(
         ledger=ledger, verdicts=answers, proposals=proposals, policy=policy, limits=limits
     )

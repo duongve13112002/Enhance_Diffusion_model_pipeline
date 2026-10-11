@@ -202,10 +202,12 @@ _CALL_EVIDENCE_KEYS: Final = ("cloud_generation", "generator_errors")
 class GenerationPipelineError(RuntimeError):
     """A refusal or conflict with a fixed ``code`` and the HTTP status that carries it."""
 
-    def __init__(self, code: str, status: int = 400) -> None:
+    def __init__(self, code: str, status: int = 400, *, detail: str = "") -> None:
         super().__init__(code)
         self.code = code
         self.status = status
+        # Numbers behind a limit refusal (requested, limit); never request text.
+        self.detail = detail
 
 
 class StageFailureError(RuntimeError):
@@ -1321,7 +1323,7 @@ class GenerationPipelineService:
             if generator.kind == "gemini" and not submission.allow_cloud:
                 raise GenerationPipelineError("cloud_not_allowed", 403)
         except GenerationError as error:
-            raise GenerationPipelineError(error.code, error.status) from None
+            raise GenerationPipelineError(error.code, error.status, detail=error.detail) from None
         except GenerationPipelineError:
             raise
         except ValueError as error:

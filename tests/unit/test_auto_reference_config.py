@@ -183,7 +183,6 @@ def test_runtime_composes_the_stage_only_in_auto_mode_and_inertly() -> None:
     assert stage._synthesis.synthesize_absent_add is True
     placement = overridden.settings.placement_planning
     assert placement is not None and stage._placement_limits is not None
-    assert stage._placement_limits.max_added_instances == placement.max_added_instances
     assert stage._placement_limits.max_schema_repairs == placement.max_schema_repairs
     assert callable(stage._placement_transport)
 

@@ -1098,8 +1098,8 @@ def test_runtime_settings_reject_invalid_operational_overrides(
 @pytest.mark.parametrize(
     ("policy_override", "message"),
     [
-        ({"max_edit_rounds": 2}, "edit rounds"),
-        ({"max_extra_vlm_calls": 2}, "VLM calls"),
+        ({"max_edit_rounds": 2}, r"edit rounds .*: 2 requested, deployment allows [0-9]+"),
+        ({"max_extra_vlm_calls": 2}, r"VLM calls .*: 2 requested, deployment allows [0-9]+"),
         ({"allow_cloud": True}, "cloud permission"),
         ({"allow_pose_change": True}, "pose permission"),
         ({"allow_layout_change": True}, "layout permission"),

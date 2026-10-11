@@ -8,7 +8,7 @@ import ipaddress
 import math
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
@@ -5188,22 +5188,23 @@ class CorrectionStoreSettings(SqliteSettings):
 class AutomaticAddSettings(FrozenConfigModel):
     """R-193..R-195: automatic ADD placement without a human attestation.
 
-    Every value is declared explicitly. The count cap and the area bounds can only
-    narrow the ``placement_planning`` limits (cross-checked at profile load); the aspect
-    range is measured in pixels of the EXIF-normalized source.
+    Every value is declared explicitly. The area bounds can only narrow the
+    ``placement_planning`` limits (cross-checked at profile load); the aspect range is
+    measured in pixels of the EXIF-normalized source. There is no limit on how many objects
+    a request asks for (decision 278): the count grammar establishes 1 to 999, and only
+    feasibility (these area and aspect bounds, non-overlap, the protected regions) or a named
+    protocol bound of the VLM reply (64 boxes) can refuse a count.
     """
 
     enabled: StrictBool
-    # Instances of one added object that the automatic path may place (R-195).
-    max_placements: StrictInt = Field(ge=1, le=8)
     # Footprint area of one selected box, as a fraction of the image area.
     min_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
     max_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
     # Width over height of one selected box in source pixels.
     min_aspect: StrictFloat = Field(gt=0.0, le=1.0)
     max_aspect: StrictFloat = Field(ge=1.0, le=1_000.0)
-    # R-195: read "a second mug" (2nd..12th) as a final total n and add exactly one object
-    # when n - 1 are visible and n is within ``max_placements``; false keeps it terminal.
+    # R-195: read "a second mug" (2nd..999th) as a final total n and add exactly one object
+    # when n - 1 are visible; false keeps it terminal.
     ordinal_requests: StrictBool
     review_page_enabled: StrictBool
     # A bare file name below the job's run output directory.
@@ -6130,10 +6131,11 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
 class PlacementPlanningSettings(FrozenConfigModel):
     """Bounded Qwen placement of an object that a requirement adds (user decision 123).
 
-    The upper bound of ``max_added_instances`` is the protocol limit ``MAX_ADDED_INSTANCES``
-    in ``observation_audit``, and ``max_placements_per_audit`` is pinned to the safety
-    invariant ``MAX_AUTONOMOUS_PLACEMENT_GROUPS``; a unit test keeps both equal. Every
-    setting must be declared explicitly.
+    ``max_placements_per_audit`` is pinned to the safety invariant
+    ``MAX_AUTONOMOUS_PLACEMENT_GROUPS``; a unit test keeps both equal. How many instances of
+    one object a request adds has no setting (decision 278): the VLM reply protocol bound
+    ``MAX_ADDED_INSTANCES`` in ``observation_audit`` is the only limit besides feasibility.
+    Every setting must be declared explicitly.
     """
 
     enabled: StrictBool
@@ -6142,8 +6144,6 @@ class PlacementPlanningSettings(FrozenConfigModel):
     # that two texts name different objects), so 1 is the only accepted value and any
     # larger one fails at load. Two or more objects in a plan go to review.
     max_placements_per_audit: StrictInt = Field(ge=1, le=1)
-    # Instances of one object that a single placement may add (count requirements).
-    max_added_instances: StrictInt = Field(ge=1, le=8)
     # Footprint area of one added instance, as a fraction of the image area.
     min_box_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
     max_box_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
@@ -7067,11 +7067,6 @@ class RuntimeSettings(FrozenConfigModel):
         if automatic_add is not None and automatic_add.enabled:
             if placement is None or not placement.enabled:
                 raise ValueError("automatic ADD placement requires enabled placement planning")
-            if automatic_add.max_placements > placement.max_added_instances:
-                raise ValueError(
-                    "automatic ADD max_placements cannot exceed placement_planning "
-                    "max_added_instances"
-                )
             if (
                 automatic_add.min_area_fraction < placement.min_box_area_fraction
                 or automatic_add.max_area_fraction > placement.max_box_area_fraction
@@ -8146,6 +8141,22 @@ def project_service_secret_loader(resolved: ResolvedRuntimeSettings) -> SecretLo
     if expected != resolved.service_credential_root:
         raise ConfigurationError("service credential context does not match its profile")
     return SecretLoader(paths if expected is None else ProjectPaths(expected))
+
+
+def route_window(ordered: Sequence[str], max_edit_rounds: int) -> tuple[str, ...]:
+    """Every ordered candidate route, or a failure naming both numbers.
+
+    Configuration already requires ``execution.max_edit_rounds`` to cover the order, so a
+    shortfall means the two were built apart; a silent slice would run fewer routes than
+    the profile declares.
+    """
+
+    if len(ordered) > max_edit_rounds:
+        raise ValueError(
+            f"{len(ordered)} candidate routes are configured but "
+            f"execution.max_edit_rounds allows {max_edit_rounds}"
+        )
+    return tuple(ordered)
 
 
 def outbound_ca_forbidden_secret_root(resolved: object) -> Path | None:

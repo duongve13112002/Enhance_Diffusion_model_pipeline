@@ -225,7 +225,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 202. Pr
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
 | R-194 | Automatic ADD also supports un-hosted (open-background) placements: the proposal is bounded by the plan's approved edit region, the image bounds, validated geometry limits (area, aspect) and zero protected-mask overlap; outcome as R-193. | 216 | open | R3-AUTO-ADD |
-| R-195 | Automatic ADD supports counted, plural and ordinal requests ("add 3 apples", "add a second mug"): the VLM proposes exactly the requested number of non-overlapping placements, each validated as R-193/R-194, with the count capped by a validated configuration setting; a wrong number of proposals ends terminal (R-190); the result is `completed_unverified` (final count unverified), never passed; recorded as automatic selections, never as a plural attestation. | 216 | open | R3-AUTO-ADD |
+| R-195 | Automatic ADD supports counted, plural and ordinal requests ("add 3 apples", "add a second mug"): the VLM proposes exactly the requested number of non-overlapping placements, each validated as R-193/R-194, with no product limit on the count (decision 278): the count grammar reads 1 to 999 in digits and words, and only feasibility (area, aspect, non-overlap, protected regions) or a named protocol bound of the VLM reply (64 boxes, reason `automatic_add_reply_bounds`) can refuse it; a wrong number of proposals ends terminal (R-190); the result is `completed_unverified` (final count unverified), never passed; recorded as automatic selections, never as a plural attestation. | 216 | open | R3-AUTO-ADD |
 
 ## Decision 217 (2026-10-09)
 

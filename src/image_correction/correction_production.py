@@ -217,7 +217,10 @@ class CorrectionProductionComposition:
                 authorization.support_request,
             ):
                 raise CorrectionProductionError(
-                    "Qwen prompt budget is unsupported before authorization"
+                    _qwen_budget_refusal(
+                        authorization.support_request.reviewed_plan.plan,
+                        self.qwen_budget_routes[authorization.service_id],
+                    )
                 )
         except ReferencePromptError as error:
             raise CorrectionProductionError(error.code) from None
@@ -756,7 +759,10 @@ def _import_reviewed_authorization(
             )
         ):
             raise CorrectionProductionError(
-                "Qwen prompt budget is unsupported before authorization"
+                _qwen_budget_refusal(
+                    authorization.support_request.reviewed_plan.plan,
+                    qwen_budget_routes[authorization.service_id],
+                )
             )
     except ReferencePromptError as error:
         raise CorrectionProductionError(error.code) from None
@@ -789,6 +795,20 @@ def _flux_route_budget_fits(
         raise
     except (TypeError, ValueError, FluxPromptTokenizerError):
         return False
+
+
+def _qwen_budget_refusal(plan: AuditPlan, route: _QwenRouteBudget) -> str:
+    """Name the Qwen budget limit that failed: the reference count when it is the cause."""
+
+    requested = len(
+        dict.fromkeys(reference_id for edit in plan.edits for reference_id in edit.reference_ids)
+    )
+    if requested > route.max_reference_images:
+        return (
+            "Qwen prompt budget is unsupported before authorization: "
+            f"{requested} reference images requested, the route allows {route.max_reference_images}"
+        )
+    return "Qwen prompt budget is unsupported before authorization"
 
 
 def _qwen_route_budget_fits(

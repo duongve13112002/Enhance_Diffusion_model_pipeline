@@ -171,7 +171,11 @@ class GeneratorTokenizerBudget:
 
         bare, frame = self._measure(prompt)
         if bare > self._limit or (frame is not None and frame >= _QWEN_ROPE_POSITIONS):
-            raise PromptBudgetError(PROMPT_TOO_LONG_CODE, "the prompt exceeds the generator budget")
+            raise PromptBudgetError(
+                PROMPT_TOO_LONG_CODE,
+                f"the prompt exceeds the generator budget: {bare} tokens counted, "
+                f"limit {self._limit}, {_QWEN_ROPE_POSITIONS} positions",
+            )
         return bare
 
     def _measure(self, prompt: str) -> tuple[int, int | None]:
@@ -275,7 +279,10 @@ class GeminiCharacterBudget:
     def check(self, prompt: str) -> int:
         counted = self.count(prompt)
         if counted > self.limit:
-            raise PromptBudgetError(PROMPT_TOO_LONG_CODE, "the prompt exceeds the generator budget")
+            raise PromptBudgetError(
+                PROMPT_TOO_LONG_CODE,
+                f"the prompt exceeds the generator budget: {counted} counted, limit {self.limit}",
+            )
         return counted
 
     @staticmethod
