@@ -14,6 +14,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,7 +26,11 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from image_correction.config import ConfigurationError
-from image_correction.generation_jobs import GenerationJob, GenerationJobState
+from image_correction.generation_jobs import (
+    GenerationJob,
+    GenerationJobState,
+    GenerationJobStoreError,
+)
 from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationSubmission,
@@ -36,6 +41,9 @@ from image_correction.paths import ProjectPaths
 _REPOSITORY = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPOSITORY / "scripts" / "r3_e2e" / "run_generation_e2e.py"
 _PLAN_EXAMPLE = _REPOSITORY / "configs" / "evaluation" / "r3-e2e-generation-plan.example.json"
+_REFERENCE_PLAN_EXAMPLE = (
+    _REPOSITORY / "configs" / "evaluation" / "r3-e2e-generation-reference-plan.example.json"
+)
 _GEMINI_PLAN_EXAMPLE = (
     _REPOSITORY / "configs" / "evaluation" / "r3-e2e-gemini-smoke-plan.example.json"
 )
@@ -294,6 +302,10 @@ def test_example_plans_parse_and_cite_registered_cases() -> None:
     assert not any(case.allow_cloud for case in plan.cases)
     smoke = drv.parse_plan(_read(_GEMINI_PLAN_EXAMPLE))
     assert [(c.generator_id, c.allow_cloud, c.n) for c in smoke.cases] == [("gemini", True, 1)]
+    reference = drv.parse_plan(_read(_REFERENCE_PLAN_EXAMPLE))
+    assert [case.case_id for case in reference.cases] == ["e2e-041", "e2e-042", "e2e-044"]
+    assert reference.output_root != plan.output_root
+    assert not any(case.allow_cloud for case in reference.cases)
 
 
 def test_plan_non_default_values_reach_the_plan() -> None:
@@ -598,6 +610,98 @@ def test_job_that_ignores_cancel_aborts_the_run(tmp_path: Path) -> None:
     assert skipped["status"] == "skipped_after_abort"
 
 
+class _BlockingCancelService(FakeService):
+    """``cancel`` awaits a blocking runner and returns only after ``release`` seconds."""
+
+    def __init__(self, scripts: dict[str, FakeScript], release: float) -> None:
+        super().__init__(scripts)
+        self.release = release
+        self.cancel_finished = False
+
+    async def cancel(self, actor_id: str, job_id: str) -> GenerationJob:
+        self.cancels.append(job_id)
+        await asyncio.sleep(self.release)
+        self.cancel_finished = True
+        self._cancelled.add(job_id)
+        return self._view(job_id, self._polls[job_id])
+
+
+def test_blocking_cancel_is_bounded_by_the_cancel_grace_period(tmp_path: Path) -> None:
+    service = _BlockingCancelService(
+        {
+            "prompt a": FakeScript([_State.GENERATING]),
+            "prompt b": FakeScript([_State.COMPLETED]),
+        },
+        release=30.0,
+    )
+    plan = _plan_dict(job_deadline_seconds=20, cancel_grace_seconds=0.05)
+    started = time.monotonic()
+    code, summary, _clock = _run(tmp_path, plan, service)
+    assert time.monotonic() - started < 10.0
+    assert code == 1
+    assert service.cancels == ["job-1"]
+    assert not service.cancel_finished
+    assert summary["abort_code"] == "job_not_terminal_after_cancel"
+    assert [row["status"] for row in summary["cases"]] == [
+        "deadline_not_terminal_job",
+        "skipped_after_abort",
+    ]
+    assert len(service.submissions) == 1
+
+
+def test_cancel_that_returns_inside_the_grace_period_still_settles(tmp_path: Path) -> None:
+    service = _BlockingCancelService({"prompt a": FakeScript([_State.GENERATING])}, release=0.01)
+    plan = _plan_dict(
+        job_deadline_seconds=20,
+        cancel_grace_seconds=5,
+        cases=[_case_dict("e2e-a", "prompt a")],
+    )
+    code, summary, _clock = _run(tmp_path, plan, service)
+    assert code == 1
+    assert service.cancel_finished
+    assert summary["cases"][0]["status"] == "deadline_cancelled_job"
+    assert summary["abort_code"] is None
+
+
+def test_cancel_refusal_other_than_already_terminal_is_unexpected(tmp_path: Path) -> None:
+    class Refusing(FakeService):
+        async def cancel(self, actor_id: str, job_id: str) -> GenerationJob:
+            raise GenerationPipelineError("job_store_unavailable", 503)
+
+    service = Refusing({"prompt a": FakeScript([_State.GENERATING])})
+    plan = _plan_dict(job_deadline_seconds=20, cases=[_case_dict("e2e-a", "prompt a")])
+    with pytest.raises(GenerationPipelineError):
+        _run(tmp_path, plan, service)
+    summary = _read(tmp_path / "runs/e2e-test/run-1/run-summary.json")
+    assert summary["incomplete"] == {"error_class": "GenerationPipelineError"}
+    assert summary["abort_code"] == "unexpected_error"
+
+
+def test_unexpected_error_keeps_a_partial_summary_with_the_paid_totals(tmp_path: Path) -> None:
+    class FailsOnSecond(FakeService):
+        async def submit(
+            self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
+        ) -> tuple[GenerationJob, bool]:
+            if submission.prompt == "prompt b":
+                raise RuntimeError("store exploded")
+            return await super().submit(
+                actor_id=actor_id, idempotency_key=idempotency_key, submission=submission
+            )
+
+    service = FailsOnSecond(
+        {"prompt a": FakeScript([_State.COMPLETED], _cloud_record(["r1", "r2"]))}
+    )
+    plan = _plan_dict(cases=[_case_dict("e2e-a", "prompt a"), _case_dict("e2e-b", "prompt b")])
+    with pytest.raises(RuntimeError, match="store exploded"):
+        _run(tmp_path, plan, service)
+    summary = _read(tmp_path / "runs/e2e-test/run-1/run-summary.json")
+    assert summary["incomplete"] == {"error_class": "RuntimeError"}
+    assert summary["cases_total"] == 1
+    assert summary["cases_completed"] == 1
+    assert summary["gemini"]["successful_calls"] == 2
+    assert summary["claude"]["after"] == {"status": "not_read_after_error"}
+
+
 def test_run_deadline_bounds_the_job_and_skips_the_rest(tmp_path: Path) -> None:
     service = FakeService(
         {
@@ -781,6 +885,39 @@ def test_run_setup_refusals(tmp_path: Path, run_id: str, output_root: str, code:
         _run(tmp_path, _plan_dict(output_root=output_root), service, run_id=run_id)
     assert caught.value.code == code
     assert service.submissions == []
+
+
+def _key_plan(case_id: str) -> dict[str, Any]:
+    return _plan_dict(cases=[_case_dict(case_id, "prompt a")])
+
+
+def test_idempotency_key_of_128_characters_is_accepted(tmp_path: Path) -> None:
+    run_id = "r" * 64
+    case_id = "c" * 63
+    service = _completed_service("prompt a")
+    code, _summary, _clock = _run(tmp_path, _key_plan(case_id), service, run_id=run_id)
+    assert code == 0
+    key = service.submissions[0][1]
+    assert key == f"{run_id}-{case_id}"
+    assert len(key) == 128
+
+
+def test_idempotency_key_of_129_characters_is_refused_before_any_work(tmp_path: Path) -> None:
+    service = _completed_service("prompt a")
+    with pytest.raises(drv.E2EError) as caught:
+        _run(tmp_path, _key_plan("c" * 64), service, run_id="r" * 64)
+    assert caught.value.code == "idempotency_key_too_long"
+    assert service.submissions == []
+    assert not (tmp_path / "runs").exists()
+
+
+def test_the_longest_case_id_decides_the_key_length(tmp_path: Path) -> None:
+    plan = _plan_dict(
+        cases=[_case_dict("e2e-a", "prompt a"), _case_dict("c" * 64, "prompt b")],
+    )
+    with pytest.raises(drv.E2EError) as caught:
+        _run(tmp_path, plan, _completed_service("prompt a", "prompt b"), run_id="r" * 64)
+    assert caught.value.code == "idempotency_key_too_long"
 
 
 def test_existing_run_directory_is_refused_and_untouched(tmp_path: Path) -> None:
@@ -992,6 +1129,16 @@ def test_main_requires_confirm_live_and_reports_refusals(
     monkeypatch.setattr(drv, "run_live", misconfigured)
     assert drv.main([*base, "--confirm-live"]) == 2
     assert json.loads(capsys.readouterr().out)["reason"] == "generation_e2e_setup"
+
+    async def broken_store(**_kwargs: Any) -> Any:
+        raise GenerationJobStoreError("database is locked: C:/private/path")
+
+    monkeypatch.setattr(drv, "run_live", broken_store)
+    assert drv.main([*base, "--confirm-live"]) == 3
+    out = capsys.readouterr().out
+    assert json.loads(out) == {"status": "error", "error_class": "GenerationJobStoreError"}
+    assert "private" not in out
+    assert len(out.strip().splitlines()) == 1
 
 
 def test_main_returns_the_run_exit_code_and_a_default_run_id(

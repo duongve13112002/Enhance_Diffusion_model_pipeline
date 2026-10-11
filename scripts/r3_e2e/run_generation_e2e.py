@@ -22,7 +22,10 @@ Rules the driver keeps:
   exit path (success, refusal, deadline, interrupt).
 
 Exit codes: 0 every case ended ``completed``; 1 the run finished but some case did not end
-``completed`` or was skipped; 2 a refused or failed setup (a JSON line names the reason).
+``completed`` or was skipped; 2 a refused or failed setup (a JSON line names the reason);
+3 an unexpected runtime error (one JSON line ``{"status": "error", "error_class": ...}``; a
+run folder that already exists keeps a ``run-summary.json`` marked ``incomplete``). Exit 1 is
+never an error: it is a finished run whose cases the user reads.
 """
 
 from __future__ import annotations
@@ -68,6 +71,8 @@ MAX_IMAGES_PER_CASE: Final = 16
 MAX_SEED: Final = 2_147_483_647
 MAX_DEADLINE_SECONDS: Final = 7 * 86_400
 MAX_BUDGET: Final = 1_000
+# Protocol-bound: the job store's identifier limit (``generation_jobs._IDENTIFIER``).
+MAX_IDEMPOTENCY_KEY_CHARACTERS: Final = 128
 _CASE_ID: Final = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _RUN_ID: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _PLAN_KEYS: Final = frozenset(
@@ -413,6 +418,13 @@ def job_document(job: GenerationJob) -> dict[str, Any]:
 # --- waiting ---------------------------------------------------------------------------
 
 
+def _consume_outcome(task: asyncio.Future[Any]) -> None:
+    """Retrieve the result of an abandoned task so the loop logs no unretrieved exception."""
+
+    if not task.cancelled():
+        task.exception()
+
+
 async def _wait_for_terminal(
     service: GenerationServiceLike,
     job: GenerationJob,
@@ -454,8 +466,15 @@ async def _await_job(
     )
     if settled.terminal:
         return settled, "terminal"
+    # ``cancel`` awaits the runner, which may sit in a blocking model call: the grace period
+    # bounds the call itself, not only the polling after it. The shield keeps the cancel task
+    # alive on a timeout; the service close at the end of the run settles it.
+    cancel_task = asyncio.ensure_future(service.cancel(ACTOR_ID, job.job_id))
     try:
-        await service.cancel(ACTOR_ID, job.job_id)
+        await asyncio.wait_for(asyncio.shield(cancel_task), plan.cancel_grace_seconds)
+    except TimeoutError:
+        cancel_task.add_done_callback(_consume_outcome)
+        return await service.get(ACTOR_ID, job.job_id), "deadline_not_terminal"
     except GenerationPipelineError as error:
         if error.code != "job_already_terminal":
             raise
@@ -652,6 +671,11 @@ async def run_plan(
 
     if _RUN_ID.fullmatch(run_id) is None:
         raise E2EError("run_id_invalid")
+    longest_case = max(len(case.case_id) for case in plan.cases)
+    if len(run_id) + 1 + longest_case > MAX_IDEMPOTENCY_KEY_CHARACTERS:
+        # The key is ``<run_id>-<case_id>``; the job store refuses a longer one, which would
+        # otherwise surface as a refused submission after the first model start.
+        raise E2EError("idempotency_key_too_long")
     try:
         root = paths.resolve(plan.output_root, approved_directories={"runs"})
     except ProjectPathError:
@@ -672,6 +696,68 @@ async def run_plan(
     claude_before = await _claude_snapshot(claude)
     totals = _Totals()
     rows: list[dict[str, Any]] = []
+    started_text = _iso(started_at)
+    try:
+        await _run_cases(
+            plan,
+            service=service,
+            claude=claude,
+            run_id=run_id,
+            run_dir=run_dir,
+            run_started=run_started,
+            clock=clock,
+            sleep=sleep,
+            totals=totals,
+            rows=rows,
+        )
+    except BaseException as error:
+        # An unexpected error must not leave a folder that looks like a run that never
+        # happened: the rows so far and the paid-call totals are kept, marked incomplete.
+        partial = _summary(
+            plan,
+            run_id=run_id,
+            started=started_text,
+            finished=_iso(now()),
+            wall=clock() - run_started,
+            totals=totals,
+            rows=rows,
+            claude_before=claude_before,
+            claude_after={"status": "not_read_after_error"},
+        )
+        partial["abort_code"] = "unexpected_error"
+        partial["incomplete"] = {"error_class": type(error).__name__}
+        _write_json(run_dir / "run-summary.json", partial)
+        raise
+    summary = _summary(
+        plan,
+        run_id=run_id,
+        started=started_text,
+        finished=_iso(now()),
+        wall=clock() - run_started,
+        totals=totals,
+        rows=rows,
+        claude_before=claude_before,
+        claude_after=await _claude_snapshot(claude),
+    )
+    _write_json(run_dir / "run-summary.json", summary)
+    summary["run_directory"] = run_dir.relative_to(paths.root).as_posix()
+    exit_code = 0 if summary["cases_completed"] == len(rows) and totals.abort_code is None else 1
+    return exit_code, summary
+
+
+async def _run_cases(
+    plan: RunPlan,
+    *,
+    service: GenerationServiceLike,
+    claude: CallCounter | None,
+    run_id: str,
+    run_dir: Path,
+    run_started: float,
+    clock: Clock,
+    sleep: Sleep,
+    totals: _Totals,
+    rows: list[dict[str, Any]],
+) -> None:
     ran_any = False
     for case in plan.cases:
         skip: str | None = None
@@ -710,18 +796,30 @@ async def run_plan(
                 totals=totals,
             )
         )
-    claude_after = await _claude_snapshot(claude)
-    completed = sum(1 for row in rows if row["status"] == "completed")
-    summary: dict[str, Any] = {
+
+
+def _summary(
+    plan: RunPlan,
+    *,
+    run_id: str,
+    started: str,
+    finished: str,
+    wall: float,
+    totals: _Totals,
+    rows: list[dict[str, Any]],
+    claude_before: dict[str, Any],
+    claude_after: dict[str, Any],
+) -> dict[str, Any]:
+    return {
         "run_id": run_id,
         "registered_set": plan.registered_set,
-        "started_at": _iso(started_at),
-        "finished_at": _iso(now()),
-        "driver_wall_seconds": round(clock() - run_started, 3),
+        "started_at": started,
+        "finished_at": finished,
+        "driver_wall_seconds": round(wall, 3),
         "abort_code": totals.abort_code,
         "cases": rows,
         "cases_total": len(rows),
-        "cases_completed": completed,
+        "cases_completed": sum(1 for row in rows if row["status"] == "completed"),
         "gemini": {
             "success_budget": plan.gemini_success_budget,
             "successful_calls": totals.gemini_successes,
@@ -732,10 +830,6 @@ async def run_plan(
         # The user judges the registered R3-E2E criteria; the driver never accepts quality.
         "quality": {"judged": False, "judge": "user", "criteria": plan.registered_set},
     }
-    _write_json(run_dir / "run-summary.json", summary)
-    summary["run_directory"] = run_dir.relative_to(paths.root).as_posix()
-    exit_code = 0 if completed == len(rows) and totals.abort_code is None else 1
-    return exit_code, summary
 
 
 def _plan_document(plan: RunPlan) -> dict[str, Any]:
@@ -945,6 +1039,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ConfigurationError, OSError, ValueError):
         print(json.dumps({"status": "failed", "reason": "generation_e2e_setup"}))
         return 2
+    except RuntimeError as error:
+        # e.g. GenerationJobStoreError or GenerationPipelineError from the service: the class
+        # name only, as a message may carry a path or provider text.
+        print(json.dumps({"status": "error", "error_class": type(error).__name__}))
+        return 3
     print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
     return code
 

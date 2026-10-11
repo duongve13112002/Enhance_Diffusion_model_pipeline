@@ -138,6 +138,19 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
 - No file says a result is quality-accepted: `run-summary.json` records
   `quality.judged: false`; the user judges the registered R3-E2E criteria.
 - Exit codes: 0 every case `completed`; 1 finished with other states or skips; 2 refused
-  or failed setup (JSON line with the reason). A profile with
+  or failed setup (JSON line with the reason); 3 unexpected runtime error (one JSON line
+  with `error_class`; an existing run folder keeps a `run-summary.json` with
+  `abort_code: unexpected_error` and `incomplete`). Exit 1 is a finished run, never an
+  error. Plan examples: `r3-e2e-generation-plan.example.json` (text-only prompts) and
+  `r3-e2e-generation-reference-plan.example.json` (reference-concept prompts; needs the
+  reference switches and a retrieval index, see the runbook). A profile with
   `correction.mode: after_generation` is refused (`correction_not_wired`); that path needs
   the `correction-serve` HTTP service.
+
+## Evidence rebind helper (`rebind_evidence.py`)
+
+Rewrites one `*_evidence_path` / `*_evidence_sha256` pair in every named profile after a
+requalification (`--target PROFILE=COUNT` per profile, all-or-nothing, new report under
+`runs/`; `--output-dir OLD NEW COUNT` also redirects HTTP qualification output directories).
+Exit 0 rebound, 2 refused with nothing written. Used by
+[the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it loads no model.

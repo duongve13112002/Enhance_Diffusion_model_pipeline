@@ -1,0 +1,37 @@
+{
+  "schema": "r3-e2e-generation-plan/1",
+  "registered_set": "R3-E2E registered set (60 prompts); reference-concept cases cite registered case ids and copy the registered prompt verbatim",
+  "output_root": "runs/r3-e2e-8gb-reference",
+  "job_deadline_seconds": 3600,
+  "run_deadline_seconds": 14400,
+  "cancel_grace_seconds": 120,
+  "poll_interval_seconds": 5,
+  "inter_job_cooldown_seconds": 60,
+  "gemini_success_budget": 5,
+  "cases": [
+    {
+      "case_id": "e2e-041",
+      "prompt": "A purebred Basenji dog standing in profile on a manicured lawn, showing its wrinkled forehead skin, erect triangular pointed ears, sleek chestnut red coat with white chest, and tightly curled tail carried over the spine.",
+      "n": 2,
+      "generator_id": null,
+      "seed": null,
+      "allow_cloud": false
+    },
+    {
+      "case_id": "e2e-042",
+      "prompt": "An Eurasian hoopoe bird perched on a gnarled olive branch, actively raising and fanning its tall cinnamon-colored crest tipped with black, with its long slender downcurved bill and bold black-and-white zebra-striped wings.",
+      "n": 2,
+      "generator_id": null,
+      "seed": null,
+      "allow_cloud": false
+    },
+    {
+      "case_id": "e2e-044",
+      "prompt": "A traditional wooden Nyckelharpa musical instrument placed on an armchair, displaying its bowed acoustic body with sound holes, a row of chromatic rectangular wooden keys along the neck, and 16 strings.",
+      "n": 2,
+      "generator_id": null,
+      "seed": null,
+      "allow_cloud": false
+    }
+  ]
+}

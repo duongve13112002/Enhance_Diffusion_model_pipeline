@@ -102,3 +102,80 @@ All live steps (GPU, Gemini, WeeLLM, VLM, retrieval); every requalification of r
 - **What was already done:** requalification inventory with stale-scope probe, driver with budget, cancel, deadline and evidence guarantees, tests, 6 mutants (all killed), ruff and mypy clean.
 - **What the next agent must do:** `opus-qa-high` reviews the driver (budget and cancel paths first) and the runbook commands against the R2 chain. The PM then decides the open items (Gemini matrix versus the 5-call budget, WP8/placement, B1, B2), merges INT into canonical `main` locally, and runs the runbook; the user is needed only for the push.
 - **What must not be repeated:** the stale-scope probe and the R2 command research (use runbook section 0); the driver mutants (replay only if its lines change); any GPU or live call in review.
+
+## Attempt 2 (fixes the full `R3_GPU_PREP_A1_REVIEW_CLAUDE.md` list)
+
+- **Responsible role / model:** `sonnet-gpuprep`, Claude Sonnet 5.5, effort high (a1 review findings F1 P1, F2 P2, the P3 list, three PM decisions).
+- **Status:** complete, unstaged in the same worktree; no GPU, live model, Gemini or Claude call; no `src/` change; `tests/unit/test_evidence_hash_scopes.py` unchanged. Runbook section numbers in the a1 text above are superseded by the rewritten runbook.
+
+### Findings fixed
+
+| Finding | Fix |
+|---|---|
+| F1 (P1) 8 GB e2e could not produce FLUX images | Runbook section 7: the exact R3-READY `editor-serve` listener start, `/health` poll, owned-PID `taskkill`, port and VRAM release checks; the false "driver closes the generator" claim corrected (the driver closes only its own VLM); listener `reference_generation`/`images_generations` switch flipped with the client flag in the derived profile (section 4, exact-once flips); knowledge and embedding services for arm B with the curator-approval prerequisite stated, else `not_run`; residency statement with existing VRAM numbers (FLUX 6,110 MiB, VLM about 2,328 MiB) and a sampler; the stale FLUX service report rebound in D and E (section 5). |
+| F2 (P2) requalification chain | Per-row commands for rows 1, 2, 4, 5, 14; per-row old paths and stamps (D binds three stamps); `rebind_evidence.py` rebinds every profile that cites a report, with a directory mode for rows 6 and 10. |
+| P3 cancel not bounded | `_await_job` bounds the awaited `cancel` by `cancel_grace_seconds` (`wait_for` over a shielded task). |
+| P3 exit code | An unexpected `RuntimeError` returns 3 with a one-line `{"status":"error","error_class":...}`; the run keeps a partial `run-summary.json` (`abort_code: unexpected_error`, `incomplete`). Runbook, README and docstring document 0/1/2/3. |
+| P3 idempotency key | Refused up front when `<run_id>-<case_id>` exceeds 128 characters (`idempotency_key_too_long`). |
+| P3 runbook | B1 removed (pin kept, `served_runtime_identity()` check); B2 restated as the stale flux-service report; INT/branch layout; Gemini overlay `enabled: false` pitfall; "Two more successful calls remain" removed; ledger counts reservations incl. failures; E2E_PROMPTS.json sha256 bound; `ClaudeCallLedger` note. |
+| PM decisions | Runbook section 0: D1 Gemini `not_run` (5 calls unspent), D2 correction-on `not_run` plus the adapter follow-up, D3 git layout with exact commands (section 1). |
+
+### Class sweep (classes, not instances)
+
+| Class | Root cause | Siblings probed and fixed |
+|---|---|---|
+| In-process driver assumed to own separate processes | Runbook said the driver closes the generator; the FLUX client only connects | Checked every service the e2e touches: FLUX listener (separate, PM-started and stopped), managed VLM (owned in-process), knowledge and embedding services (separate, arm B), SAM (unused with correction off). |
+| Template presented as executable | R2 helpers hardcoded `runs\r2-final`, `configs/dev.yaml`, `.tmp\final-gpu-a` | `step.ps1` copy re-pointed with a no-match check; `rebind.py`/`setdir.py` replaced by a tracked, tested helper; per-row commands spelled out or tied to one named source. |
+| Deadline bounds polling but not the awaited call | `cancel` awaited the runner, which can sit in a model call | Re-read every `await service.*` in the driver: only `cancel` was unbounded. |
+| Exit-code taxonomy | One return code for setup refusal and runtime error | 0/1/2/3 defined, tested, documented. |
+| Composed identifier length | Key built from two independent fields | Other composed names: run directory is `run_id` and case files are `case_id`-named, both pattern-bound. |
+| Stale facts | Claims about prior state (B1, "main lacks INT", "two calls remain") | Each runbook fact re-derived from source or given with its source; no claim about the installed WeeLLM revision remains. |
+| Non-renewable budget presented as spendable | 5 calls assumed available | Ledger state and `docs/editors.md` checked; both Gemini paths `not_run` unless the user approves. |
+| Tool hardcoded to one profile | Rebind edited only `configs/dev.yaml` | `rebind_evidence.py` takes any profiles with per-profile expected counts, all or nothing, placeholder-aware. |
+
+### Research evidence (delta)
+
+| Question | Source | Read | Finding | Class |
+|---|---|---|---|---|
+| Old evidence per row and profile | `configs/dev.yaml`, `configs/evaluation/r3-gen-8gb.example.yaml` (text probe) | raw | Each old path occurs exactly once per profile; stamps `20261003-191432`, `20261005-071500`, `20261006-122105`; r3-ready paths for E rows 4-5; row 14 unbound | source-verified |
+| Step runner and chain arguments | canonical `runs/r2-final/*/tools/step.ps1`, `chain.ps1`, R2 logs | raw | Parameters, hardcoded paths, row ArgLines and timeouts as in the runbook | source-verified |
+| Profile flip anchors | the example profile, lines 633-639, 1626-1627, 1704-1708, 1747-1750, 1849 | raw | Each anchor is unique (the script throws otherwise) | source-verified |
+| Listener and flags | `tasks/R3_READY_8GB_TASK.md`, example profile | summary and raw | Start command, ports 8101/8092/8093, listener plus client reference switches | source-verified |
+| Gemini budget | `docs/editors.md` 51-52 and 79, `gemini_reference_smoke.py`, read-only ledger counts | raw | Non-renewable allocation, reservations counted, 3 completed `reference_evidence` calls | source-verified |
+| VRAM numbers | `docs/dev-8gb.md` line 15, R2 task files | summary | FLUX 6,110 MiB, VLM about 2,328 MiB; embedding unmeasured | documented |
+| Cross-process lease and combined residency; D accepting E-qualified FLUX reports | none | not applicable | Unverified; the batch measures, or the contingency reruns under D | assumption |
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Driver, rebind and evidence-scope tests (`-n 2`) | `190 passed in 94.27s` (rebind file: 15 tests incl. one Hypothesis property) |
+| `ruff format --check` (4 files) | `4 files already formatted` |
+| `ruff check` | `All checks passed!` |
+| `mypy --strict` (4 files) | `Success: no issues found in 4 source files` |
+| Mutants (copied tree, focused tests; a no-op control was detected) | 7/7 killed: cancel `wait_for` removed; key limit 128 to 129; exit 3 to 2; partial abort code dropped; rebind count check removed; placeholder comment kept; existing-new-dir check removed |
+
+### Configuration audit (delta)
+
+| Value | Configuration path | Validation | Example | Override/failure test | Class |
+|---|---|---|---|---|---|
+| Rebind inputs | CLI `--project-root --old --new --target PROFILE=COUNT`, `--output-dir OLD NEW` | runs prefix, no `..`/backslash, containment, exact counts, all or nothing | runbook section 5, `scripts/r3_e2e/README.md` | `tests/unit/test_r3_e2e_rebind_evidence.py` (count mismatch, escapes, outside root, CRLF, modes) | configurable |
+| `EVIDENCE_ROOT = "runs"` | module constant | enforced on every path | n/a | `test_new_report_paths_outside_the_evidence_tree_are_refused` | safety-bound (evidence tree) |
+| Placeholder digest `"0"*64` | module constant | only the placeholder drops its stale comment | n/a | `test_rebinds_every_named_profile_and_keeps_unrelated_pairs`, mutant M6 | protocol-bound |
+| Reference-prompt plan | `configs/evaluation/r3-e2e-generation-reference-plan.example.json` (same closed schema) | `parse_plan` | itself | `test_example_plans_parse_and_cite_registered_cases` | configurable (example values) |
+| `MAX_IDEMPOTENCY_KEY_CHARACTERS = 128` | module constant | refused before any submission | n/a | `idempotency_key_too_long` test, mutant M2 | protocol-bound (job store limit) |
+| Exit code 3 and partial summary | none | fixed | n/a | driver tests, mutants M3/M4 | protocol-bound |
+| Cancel bound | `cancel_grace_seconds` (existing key) | positive | both plans | `test_job_that_ignores_cancel_aborts_the_run`, mutant M1 | configurable |
+
+No literal in the changed path is a `defect`.
+
+### not_run
+
+Everything live (GPU, Gemini, WeeLLM, VLM, knowledge, embedding); all runbook rows; arm B (needs a curator-approved index); correction-on e2e; Gemini reference and generation smoke (D1); the full suite and CI (PM at the batch push); `check_evidence_composition.py` against the rebound profiles (after the chain).
+
+### Handoff
+
+- **Current status:** runbook rewritten, rebind helper, reference-prompt plan, driver P3 fixes, README, tests and this section are complete and unstaged. Scratch `.tmp/gpu-prep`, `.tmp/hypothesis`, `.tmp/tests` removed.
+- **What was already done:** every item of the a1 review list; class sweep; 190 tests, ruff, mypy and 7 mutants clean.
+- **What the next agent must do:** the PM commits attempt 2 on `r3-gpu-prep-20261011`, creates `r3-batch-20261011` (runbook section 1), and runs sections 3-7 with the user's decisions on D1-D3. A reviewer re-reviews only the delta: the runbook commands against the R2 chain and the three driver changes.
+- **What must not be repeated:** the stale-scope probe, the per-row evidence probe and the driver and helper mutants (replay only if their lines change); any GPU or live call in review.
