@@ -255,7 +255,10 @@ def test_one_source_never_lands_in_both_splits(tmp_path: Path) -> None:
     assert records[0]["source_path"] != records[1]["source_path"]
     config = _write_config(tmp_path, _config_data())
     files = write_sheet(tmp_path, config, ROUTE)
-    key = {item["row_id"]: item["split"] for item in json.loads(files.key_path.read_text())["rows"]}
+    key = {
+        item["row_id"]: item["split"]
+        for item in json.loads(files.key_path.read_text(encoding="utf-8"))["rows"]
+    }
     assert key["row-0"] == key["row-1"]
 
 
@@ -282,7 +285,7 @@ def test_unmeasurable_row_is_excluded_never_calibration_evidence(tmp_path: Path)
     )
     config = _write_config(tmp_path, _config_data())
     files = write_sheet(tmp_path, config, ROUTE)
-    key = json.loads(files.key_path.read_text())
+    key = json.loads(files.key_path.read_text(encoding="utf-8"))
     assert victim not in {item["row_id"] for item in key["rows"]}
     assert [item["row_id"] for item in key["excluded_rows"]] == [victim]
     assert key["excluded_rows"][0]["metric_state"] == "unverifiable"
@@ -301,7 +304,7 @@ def test_global_edit_row_is_excluded_never_calibration_evidence(tmp_path: Path) 
     _rewrite_index(tmp_path, records)
     config = _write_config(tmp_path, _config_data())
     files = write_sheet(tmp_path, config, ROUTE)
-    key = json.loads(files.key_path.read_text())
+    key = json.loads(files.key_path.read_text(encoding="utf-8"))
     assert victim not in {item["row_id"] for item in key["rows"]}
     assert key["excluded_rows"] == [
         {"row_id": victim, "metric_state": "not_applicable", "reason_code": "global_edit"}
@@ -333,7 +336,9 @@ def test_each_unmeasurable_kind_is_excluded(tmp_path: Path, kind: str) -> None:
         return
     files = write_sheet(tmp_path, config, ROUTE)
     assert victim in {item.row_id for item in files.excluded}
-    assert victim not in {item["row_id"] for item in json.loads(files.key_path.read_text())["rows"]}
+    assert victim not in {
+        item["row_id"] for item in json.loads(files.key_path.read_text(encoding="utf-8"))["rows"]
+    }
 
 
 def test_padding_with_unmeasurable_rows_cannot_lower_the_bound(tmp_path: Path) -> None:
@@ -378,9 +383,9 @@ def test_a_key_row_the_metric_did_not_measure_is_refused(
     root, config = project
     files = write_sheet(root, config, ROUTE)
     filled = _fill(files.sheet_path, files.key_path)
-    key = json.loads(files.key_path.read_text())
+    key = json.loads(files.key_path.read_text(encoding="utf-8"))
     key["rows"][0]["metric_state"] = "unverifiable"
-    files.key_path.write_text(json.dumps(key))
+    files.key_path.write_text(json.dumps(key), encoding="utf-8")
     with pytest.raises(LabelKitError, match="did not measure"):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=files.key_path)
 
@@ -411,7 +416,9 @@ def test_duplicate_candidate_digest_is_refused(tmp_path: Path) -> None:
 def test_duplicate_row_ids_in_the_index_are_refused(tmp_path: Path) -> None:
     records = _build_evidence(tmp_path)
     records[1]["row_id"] = records[0]["row_id"]
-    (tmp_path / "runs" / "evidence" / "index.json").write_text(json.dumps(records))
+    (tmp_path / "runs" / "evidence" / "index.json").write_text(
+        json.dumps(records), encoding="utf-8"
+    )
     config = _write_config(tmp_path, _config_data())
     with pytest.raises(LabelKitError, match="unique"):
         write_sheet(tmp_path, config, ROUTE)
@@ -424,7 +431,9 @@ def test_duplicate_row_ids_in_the_index_are_refused(tmp_path: Path) -> None:
 def test_evidence_outside_runs_is_refused(tmp_path: Path, source_path: str) -> None:
     records = _build_evidence(tmp_path)
     records[0]["source_path"] = source_path
-    (tmp_path / "runs" / "evidence" / "index.json").write_text(json.dumps(records))
+    (tmp_path / "runs" / "evidence" / "index.json").write_text(
+        json.dumps(records), encoding="utf-8"
+    )
     config = _write_config(tmp_path, _config_data())
     with pytest.raises(LabelKitError, match="approved project path"):
         write_sheet(tmp_path, config, ROUTE)
@@ -434,7 +443,7 @@ def test_private_data_directory_is_never_an_evidence_index(tmp_path: Path) -> No
     _build_evidence(tmp_path)
     private = tmp_path / "data" / "private"
     private.mkdir(parents=True)
-    (private / "index.json").write_text("[]")
+    (private / "index.json").write_text("[]", encoding="utf-8")
     data = _config_data()
     data["routes"][ROUTE]["evidence_index"] = "data/private/index.json"
     config = _write_config(tmp_path, data)
@@ -626,9 +635,9 @@ def test_key_for_another_route_is_refused(project: tuple[Path, LabelRoundConfig]
     root, config = project
     files = write_sheet(root, config, ROUTE)
     filled = _fill(files.sheet_path, files.key_path)
-    key = json.loads(files.key_path.read_text())
+    key = json.loads(files.key_path.read_text(encoding="utf-8"))
     key["route_id"] = "route-z"
-    files.key_path.write_text(json.dumps(key))
+    files.key_path.write_text(json.dumps(key), encoding="utf-8")
     with pytest.raises(LabelKitError, match="different route"):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=files.key_path)
 
@@ -637,7 +646,7 @@ def test_malformed_key_is_refused(project: tuple[Path, LabelRoundConfig]) -> Non
     root, config = project
     files = write_sheet(root, config, ROUTE)
     filled = _fill(files.sheet_path, files.key_path)
-    files.key_path.write_text("{not json")
+    files.key_path.write_text("{not json", encoding="utf-8")
     with pytest.raises(LabelKitError, match="label key is invalid"):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=files.key_path)
 
@@ -870,9 +879,9 @@ def test_every_bound_key_field_is_checked(
 ) -> None:
     root, config = project
     filled, key_path = _filled_round(root, config)
-    key = json.loads(key_path.read_text())
+    key = json.loads(key_path.read_text(encoding="utf-8"))
     key[field] = 12345 if field == "selection_seed" else "tampered"
-    key_path.write_text(json.dumps(key))
+    key_path.write_text(json.dumps(key), encoding="utf-8")
     with pytest.raises(LabelKitError, match=field):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
 
@@ -923,9 +932,9 @@ def test_swapped_candidate_with_a_matching_sheet_digest_still_fails_the_row_bind
         writer = csv.DictWriter(handle, fieldnames=list(SHEET_COLUMNS), lineterminator="\n")
         writer.writeheader()
         writer.writerows(blank_rows)
-    key = json.loads(key_path.read_text())
+    key = json.loads(key_path.read_text(encoding="utf-8"))
     key["sheet_sha256"] = hashlib.sha256(blanked.read_bytes()).hexdigest()
-    key_path.write_text(json.dumps(key))
+    key_path.write_text(json.dumps(key), encoding="utf-8")
     with pytest.raises(LabelKitError, match="sheet hashes differ from the label key"):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
 
@@ -950,16 +959,16 @@ def test_key_with_unknown_or_missing_fields_is_refused(
 ) -> None:
     root, config = project
     filled, key_path = _filled_round(root, config)
-    original = json.loads(key_path.read_text())
+    original = json.loads(key_path.read_text(encoding="utf-8"))
     missing = {k: v for k, v in original.items() if k != "parameters_sha256"}
-    key_path.write_text(json.dumps(missing))
+    key_path.write_text(json.dumps(missing), encoding="utf-8")
     with pytest.raises(LabelKitError, match="incomplete or unknown"):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
-    key_path.write_text(json.dumps({**original, "extra": 1}))
+    key_path.write_text(json.dumps({**original, "extra": 1}), encoding="utf-8")
     with pytest.raises(LabelKitError, match="incomplete or unknown"):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
     rows = [{k: v for k, v in item.items() if k != "candidate_sha256"} for item in original["rows"]]
-    key_path.write_text(json.dumps({**original, "rows": rows}))
+    key_path.write_text(json.dumps({**original, "rows": rows}), encoding="utf-8")
     with pytest.raises(LabelKitError, match="rows are incomplete"):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
 
@@ -970,9 +979,9 @@ def test_key_row_with_an_unknown_metric_decision_is_a_kit_error(
 ) -> None:
     root, config = project
     filled, key_path = _filled_round(root, config)
-    key = json.loads(key_path.read_text())
+    key = json.loads(key_path.read_text(encoding="utf-8"))
     key["rows"][0]["metric_decision"] = decision
-    key_path.write_text(json.dumps(key))
+    key_path.write_text(json.dumps(key), encoding="utf-8")
     with pytest.raises(LabelKitError):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
 
@@ -993,9 +1002,9 @@ def test_key_with_malformed_excluded_rows_is_refused(
 ) -> None:
     root, config = project
     filled, key_path = _filled_round(root, config)
-    key = json.loads(key_path.read_text())
+    key = json.loads(key_path.read_text(encoding="utf-8"))
     key["excluded_rows"] = excluded
-    key_path.write_text(json.dumps(key))
+    key_path.write_text(json.dumps(key), encoding="utf-8")
     with pytest.raises(LabelKitError, match="excluded rows are malformed"):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
 
