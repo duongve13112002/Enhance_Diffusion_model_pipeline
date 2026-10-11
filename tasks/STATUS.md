@@ -2,29 +2,31 @@
 
 Current state only (budget in characters: [doc_budgets.json](../tools/agent-workflow/doc_budgets.json), decision 263). One short row per active, blocked or pending item; no history. Closed history, verbatim: [archive/STATUS-to-20261011.md](archive/STATUS-to-20261011.md) (everything to the R3 code freeze, 2026-10-11), [archive/STATUS_R3_2026-10-08.md](archive/STATUS_R3_2026-10-08.md), [archive/STATUS_R3_2026-10-07.md](archive/STATUS_R3_2026-10-07.md), [archive/STATUS_R3_EARLY.md](archive/STATUS_R3_EARLY.md), [archive/STATUS_THROUGH_R2.md](archive/STATUS_THROUGH_R2.md). Decisions: [DECISIONS_INDEX.md](DECISIONS_INDEX.md). Snapshot: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). Live PM state (workers, supervisor): `.tmp/pm-state/pm-continuation.md`.
 
-## Current state (2026-10-11 ~19:00)
+## Current state (2026-10-11 ~17:50 local)
 
 - **Phase:** R3 `TESTING` and `REVIEWING` after code freeze (2026-10-11). Batch branch `r3-batch-20261011`; main = release 0.23 docs (untouched since 2026-10-07).
-- **Mode:** Sonnet-first with Claude Code CLI workers (decisions 213, 232, 233); user present.
-- **Merge rule (decision 260):** `r3-batch-20261011` -> main + push is pre-approved once branch CI is green AND the GPU batch is done. Anything that starts GitHub Actions needs the user's go-ahead (258); an approved CI run loops fix -> push -> redispatch until green (259).
-- **Plan audit 2026-10-11** (`.tmp/planaudit/PLAN_AUDIT_20261011.md`, Opus): 20 follows, 11 deviations, 6 gaps, 9 risks; no product deviation from the decision gates; the drift is plan bookkeeping, skipped step-3 items and brief hygiene.
+- **Mode:** Sonnet-first with Claude Code CLI workers (decisions 213, 232, 233); **user away**: the PM completes R3 per the completion list in `.tmp/pm-state/pm-continuation.md` and logs new choices below.
+- **Merge rule (decision 260):** `r3-batch-20261011` -> main + push is pre-approved once branch CI is green AND the GPU batch is done. Anything that starts GitHub Actions needs the user's go-ahead (258); an approved CI run loops fix -> push -> redispatch until green (259). Repo visibility: public only while a run must execute, then private (270).
+- **Plan audit 2026-10-11** (`.tmp/planaudit/PLAN_AUDIT_20261011.md`, Opus): 20 follows, 11 deviations, 6 gaps, 9 risks; no product deviation from the decision gates.
 
 ## Active, blocked and pending
 
 | Item | R-IDs / decision | State | Link |
 |---|---|---|---|
-| CI run 2 (Ubuntu + Windows; limits 120/90 min) | 258, 259, 261 | In progress on `r3-batch-20261011` (run 38124699782); run 1 (38113372201) cancelled on timeouts; fix loop approved | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
-| GPU batch run 2 (`sonnet-gpubatch2`) | 257 | Running: e2e arm A rerun, Gemini smoke (cap 5 successful calls), SDXL rows 1-3 | [R3_GPU_BATCH_TASK](R3_GPU_BATCH_TASK.md) |
-| Knowledge import (`sonnet-kimport`) | 238, 240, 257 | Running; high-risk, Opus review before merge; imports as drafts only, the curator approves | `R3_KNOWLEDGE_IMPORT_TASK.md` (worktree `r3-kimport`) |
-| Planner contract | 261, R-206, R-244 | Design done by `sonnet-plancontract`, result unread by the PM; design-only until the user approves the direction | `R3_PLANNER_CONTRACT_DESIGN.md` (worktree `r3-plancontract`) |
-| Native-root nodes (16) and native precision nodes (8) | R-095, R-170 | `not_run`; due at freeze, run before the R3 merge | [R3_INTEGRATION_TASK](R3_INTEGRATION_TASK.md) line 1400 |
-| Reference e2e arm B | 257, R-029 | `not_run`: needs the user's curator approvals (minimum Basenji 4, hoopoe 2, Nyckelharpa 3) and an activated index; no substitution with agent-approved images | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
+| CI run 3 (2 shards per OS + combined Ubuntu coverage gate) | 259, 261, 268, 269 | Running (38132808821) on `0f87214e`: CIFIX2 test fixes (no torchvision: lazy-import fix, 268), sharding (269), dev golden re-pin | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
+| Knowledge import a2 (`sonnet-kimport2`) | 238, 240, 257, 267; R-029, R-230, R-240 | Running: restricted `decide` with a user-set curator PIN, honest draft labels, R-230 licences; then Opus + Gemini delta review | `R3_KNOWLEDGE_IMPORT_TASK.md` (worktree `r3-kimport`) |
+| Workflow tooling audit a2 (`sonnet-wfaudit2`) | 109, 232, 233 | Running: Gemini F-01 P1 (purge could delete ledgers / busy trees) and F-02..F-08 + Sonnet R-01..R-05 | `R3_WFTOOLS_AUDIT_TASK.md` (worktree `r3-wfaudit`) |
+| R3-PRES-REPORT a1 (`sonnet-presreport`) | 169b, 184, 264; R-059, R-060 | Running after a Gemini pre-mortem; report mode only, gate needs a hash-bound calibration manifest | `R3_PRES_REPORT_TASK.md` (worktree `r3-presreport`) |
+| R3-H200-PROFILE a1 (A/B arm B kept) | 264, 266; R-030, R-111, R-132, R-134, R-167, R-169 | Gemini review running; A/B result in [R3_ADVISOR_AB_REPORT](R3_ADVISOR_AB_REPORT.md) | worktree `r3-h200-base` |
+| R3-ADD-REVIEW-PAGE, R3-AUTO-ADD | 264, 215, 216; R-163, R-193..R-195 | Queued: Gemini pre-mortem first | [REQUIREMENTS](REQUIREMENTS.md) |
+| Planner contract implementation | 265; R-206, R-244 | Queued: Gemini pre-mortem, then implementation and live re-measure (<= 10 Haiku calls on 5 e2e prompts + 2B local on 60) | [R3_PLANNER_CONTRACT_DESIGN](R3_PLANNER_CONTRACT_DESIGN.md) |
+| Native-root nodes (16) and native precision nodes (8) | R-095, R-170 | Freeze nodes 24/24 PASS (`.tmp/pm-freeze/freeze-run.log`) | [R3_INTEGRATION_TASK](R3_INTEGRATION_TASK.md) |
+| Reference e2e arm B | 257, R-029 | `not_run`: needs the user's PIN and curator approvals (minimum Basenji 4, hoopoe 2, Nyckelharpa 3) and an activated index | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
 | Correction-on e2e | R-165 | `not_run`: needs the HTTP adapter | [R3_GPU_BATCH_TASK](R3_GPU_BATCH_TASK.md) |
-| Vast option (b) kit | 262 | Not started: adapt `scripts/vast` for the SSH tunnel with service keys; add the e2e step before the rental. The tunnel is a non-loopback hop (CLAUDE.md section 8 requires HTTPS and service keys, or a recorded exception) | [N079](../docs/note/N079-vast-gpu-host.md) |
-| Planner re-test with a larger VLM on Vast | 261 | After the rental (L40S, user holds SAM 3 access): Qwen3.8-27B unsloth UD-Q2_K_XL + mmproj-F16, identity verified from the model card | [N079](../docs/note/N079-vast-gpu-host.md) |
-| Qwen 1536 HTTP images-edit | R2 requal | Unqualified on this host (the RAM admission refusal is correct); retry only with a fresh output directory per attempt and a wait above budget + tree + margin | [R3_REQUAL_DIAG_TASK](R3_REQUAL_DIAG_TASK.md) |
+| Vast option (b) kit | 262, 265 | Queued: SSH tunnel to loopback services with service keys (section 8 exception, decision 265) + e2e step | [N079](../docs/note/N079-vast-gpu-host.md) |
+| Planner re-test with a larger VLM on Vast | 261 | After the rental (L40S): Qwen3.8-27B unsloth UD-Q2_K_XL + mmproj-F16 | [N079](../docs/note/N079-vast-gpu-host.md) |
+| Qwen 1536 HTTP images-edit | R2 requal | Unqualified on this host; retry with a fresh output directory per attempt | [R3_REQUAL_DIAG_TASK](R3_REQUAL_DIAG_TASK.md) |
 | `.gitignore` F5 | plan | Lands with the R3 push | [IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md) |
-
 ## Done since the code freeze (details in the task files)
 
 | Item | Result | Link |
@@ -36,33 +38,20 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 | R3-CIFIX | 34 local failures fixed (3 stale pins/mirrors, 31 order-dependent); the CI-only error block (about 1641 E Windows, 1699 E Ubuntu) not reproduced: `not_run: needs CI log` | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
 | R3-HAIKU-PLANNER-DIAG | 10 Haiku 5.5 calls (cap 15; ledger 10/60): Haiku passes the atomic rule on 5 of 5 but yields no trusted ledger on the first reply (0 of 5); two contract/template defects plus a binding-compliance gap | [R3_HAIKU_PLANNER_DIAG_TASK](R3_HAIKU_PLANNER_DIAG_TASK.md) |
 | e2e run 2 (no references), user judgement | User: all 11 images pass ("Nói chung đạt hết nha"); the system marked them unverified (planner): the generator is fine, planner and verification are the gap | [R3_E2E_USER_JUDGEMENT](R3_E2E_USER_JUDGEMENT.md) |
-| Decisions 258-263 | CI go-ahead rules, merge pre-approval, planner/Haiku/Vast answers, CI limits, live-document budgets and PM hooks | [DECISIONS_INDEX](DECISIONS_INDEX.md) |
-
-## Plan step-3 items neither done nor deferred (plan audit gap)
-
-All four are **not started; the user decided to do all four after the app restart (decision 264).**
-
-| Item | R-IDs |
-|---|---|
-| R3-ADD-REVIEW-PAGE | R-163 |
-| R3-PRES-REPORT | R-059, R-060 |
-| R3-H200-PROFILE (CPU part) | R-030, R-111, R-132, R-134, R-167, R-169 |
-| R3-AUTO-ADD | R-193..R-195 (decisions 215, 216) |
-
-Also open from the audit: the IMPLEMENTATION_PLAN and the REQUIREMENTS status column are stale (R-164 and R-165 show contradicted/missing although delivered); many 2026-10-10/11 briefs lack the footer, Configuration impact or R-IDs (enforce on every `.msg.md`, delta sends included).
+| Decisions 258-270 | CI go-ahead rules, merge pre-approval, planner/Haiku/Vast answers, CI limits, document budgets, step-3 items, planner contract and SSH-tunnel exception, advisor pilot, curator PIN, CI torchvision/shards, repo visibility | [DECISIONS_INDEX](DECISIONS_INDEX.md) |
+| R3-DOCS-LEAN2 | Live docs leaner with no rule dropped (Gemini ACCEPT); budgets CLAUDE 27K, footer 4K, PM_POLICY 14.5K | `R3_DOCS_LEAN2_TASK.md` |
+| R3-CIFIX2 | CI run 2 classes fixed in tests (lazy Transformers alias scan, PYTHONPATH-free child env, UTF-8 IO guard, 4 POSIX-only fixes); merged 27086e68 | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
 
 ## PM decisions pending user review (consolidated)
 
-- Start the four step-3 items above after the restart (decision 264).
-- Planner contract direction (option (a), prompt/template change) once the design is read; no implementation before the user's go.
-- Vast SSH tunnel transport (decision 262): record an exception to CLAUDE.md section 8 (HTTPS and service keys on non-loopback hops) or design an alternative.
 - ENHANCE-WIRING residual R4 (an unattached addition under a negation or count is still accepted by the additive check; final verification against the original ledger still blocks a false pass): kept as a residual.
-- `cpu-ci.yml` comment still says "pending user review" for the CI limits (approved by 261); fix with the next CI-touching commit.
-- Evidence produced before a code change is stale for the changed path: the five qualified scope hashes differ from `9b2d54e`; affected routes are requalified in the final GPU batch (run 1 did part; SDXL, Qwen 1536 HTTP and Qwen refs/base routes remain).
-
+- Evidence produced before a code change is stale for the changed path; affected routes are requalified in the final GPU batch (SDXL rows 1-3 rebound in run 2; Qwen 1536 HTTP and Qwen refs/base routes remain).
+- CI sharding (269): files are balanced by size (shard 1 collects about 14.2K tests, shard 2 about 10.4K); rebalance from measured durations only if a shard nears its limit.
+- PRES-REPORT (user away): metric = N066 rank 1 (alignment-normalised tiled residual, CPU) pre-registered as a draft for user approval; calibration rows only from real user-labelled editor outputs (synthetic perturbations are sensitivity tests only); `gate` needs a hash-bound manifest meeting a one-sided 95 % Clopper-Pearson miss-rate bound <= 0.05 (198a style); profiles stay `off`/`report`; a global edit reports `not_applicable`.
+- Advisor (266): keep `--advisor` off by default; one paired run is not enough for a rule ([R3_ADVISOR_AB_REPORT](R3_ADVISOR_AB_REPORT.md)).
 ## User actions open
 
-- Approve or redirect the planner-contract design; answer the four step-3 items and the Vast tunnel question.
+- Set the curator PIN in your own terminal (set-pin, after the knowledge-import merge), then approve references; review the PRES-REPORT pre-registration draft and the decisions above.
 - Curator SPA: approve the imported references (minimum Basenji 4, hoopoe 2, Nyckelharpa 3) after `sonnet-kimport` lands.
 - App restart and `claude update`: the PM says "an toàn để restart" when running workers finish and their results are committed.
 - Later label rounds (184b, E2E); `takeown` of sandbox-locked dirs in old worktree `.tmp/` trees.
