@@ -55,6 +55,7 @@ def technical_report() -> object:
             max_candidate_bytes=100_000,
             max_image_pixels=100,
             support_mask_png=encode_binary_mask(support),
+            outside_support_mode="gate",
         )
     )
 

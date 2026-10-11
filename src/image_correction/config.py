@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import ipaddress
 import math
 import re
@@ -33,6 +34,7 @@ from pydantic import (
 
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import ClaudeSettings
+from .contracts import Sha256Digest
 from .deterministic_composite import (
     MAX_INNER_FEATHER_PX,
     MAX_MASK_DILATION_PX,
@@ -80,6 +82,13 @@ from .outbound_tls import (
     validate_ca_bundle_setting,
 )
 from .paths import APPROVED_PROJECT_DIRECTORIES, ProjectPathError, ProjectPaths
+from .preservation_calibration import (
+    CalibrationError,
+    load_manifest,
+    validate_gate_precondition,
+    verify_pre_registration,
+)
+from .preservation_metric import PreservationMetricParameters
 from .qwen_prompt_contract import (
     QwenPromptContract,
     require_supported_condition_transport,
@@ -5233,6 +5242,28 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
 MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
 
 
+class PreservationMetricCalibrationSettings(FrozenConfigModel):
+    """Hash-bound calibration evidence that a route's ``gate`` mode must present at load."""
+
+    manifest_path: StrictStr = Field(min_length=1, max_length=512)
+    manifest_sha256: Sha256Digest
+    # The manifest binds the pre-registration digest; load re-hashes this file against it.
+    pre_registration_path: StrictStr = Field(min_length=1, max_length=512)
+    max_miss_rate_upper_bound: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
+    confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
+
+
+class PreservationMetricSettings(FrozenConfigModel):
+    """Exterior-preservation metric (R-060): parameters and, for ``gate``, its calibration."""
+
+    parameters: PreservationMetricParameters
+    calibration: PreservationMetricCalibrationSettings | None = None
+
+
+def _omit_absent_metric(value: object) -> bool:
+    return value is None
+
+
 class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
     max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
     max_image_pixels: StrictInt = Field(ge=1, le=MAX_TECHNICAL_IMAGE_PIXELS)
@@ -5242,14 +5273,24 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
     fixed_canvas_width: StrictInt | None = Field(default=None, ge=1, le=16_384)
     fixed_canvas_height: StrictInt | None = Field(default=None, ge=1, le=16_384)
+    # Omitted from dumps while absent so profiles without the metric keep their digests.
+    preservation_metric: PreservationMetricSettings | None = Field(
+        default=None, exclude_if=_omit_absent_metric
+    )
 
     @model_validator(mode="after")
     def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
-        if self.outside_support_mode == "gate":
+        metric = self.preservation_metric
+        if self.outside_support_mode == "gate" and (metric is None or metric.calibration is None):
             raise ValueError(
-                "outside_support_mode: gate requires calibration; "
-                "no calibrated profile is available"
+                "outside_support_mode: gate requires calibration; configure "
+                "preservation_metric with a hash-bound calibration manifest"
             )
+        if metric is not None:
+            if self.outside_support_mode == "off":
+                raise ValueError("preservation_metric requires outside_support_mode report or gate")
+            if self.outside_support_mode == "report" and metric.calibration is not None:
+                raise ValueError("outside_support_mode report is uncalibrated; drop calibration")
         if not math.isfinite(
             self.max_outside_support_change_ratio + self.max_protected_change_ratio
         ):
@@ -8146,6 +8187,51 @@ def _require_enhancement_generation_support(
             raise ConfigurationError(message)
 
 
+def _verify_preservation_metrics(settings: RuntimeSettings, project_paths: ProjectPaths) -> None:
+    """Fail at load unless every configured metric can run and every ``gate`` is calibrated."""
+
+    correction = settings.correction
+    if correction is None:
+        return
+    for route, profile in correction.technical_verification.items():
+        metric = profile.preservation_metric
+        if metric is None:
+            continue
+        if importlib.util.find_spec("numpy") is None:
+            raise ConfigurationError(
+                f"correction.technical_verification.{route}.preservation_metric "
+                "requires numpy, which is not installed"
+            )
+        calibration = metric.calibration
+        if profile.outside_support_mode != "gate" or calibration is None:
+            continue
+        label = f"correction.technical_verification.{route}.preservation_metric.calibration"
+        try:
+            path = project_paths.resolve(
+                calibration.manifest_path,
+                approved_directories={"configs", "runs"},
+                require_exists=True,
+            )
+            manifest = load_manifest(path, expected_sha256=calibration.manifest_sha256)
+            verify_pre_registration(
+                project_paths.resolve(
+                    calibration.pre_registration_path,
+                    approved_directories={"docs", "configs", "runs"},
+                    require_exists=True,
+                ),
+                expected_sha256=manifest.pre_registration_sha256,
+            )
+            validate_gate_precondition(
+                manifest,
+                route_id=route,
+                parameters=metric.parameters,
+                max_miss_rate_upper_bound=calibration.max_miss_rate_upper_bound,
+                confidence=calibration.confidence,
+            )
+        except (ProjectPathError, CalibrationError) as error:
+            raise ConfigurationError(f"{label}: gate requires calibration; {error}") from error
+
+
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
@@ -8153,6 +8239,7 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    _verify_preservation_metrics(settings, project_paths)
     _require_enhancement_generation_support(settings, project_paths)
     if settings.vlm is not None:
 
@@ -8644,10 +8731,15 @@ def load_runtime_settings(
                             f"correction.technical_verification.{route}.{key} "
                             "is required explicitly"
                         )
-                if profile["outside_support_mode"] == "gate":
+                metric_block = profile.get("preservation_metric")
+                if profile["outside_support_mode"] == "gate" and not (
+                    isinstance(metric_block, dict)
+                    and isinstance(metric_block.get("calibration"), dict)
+                ):
                     raise ConfigurationError(
                         f"correction.technical_verification.{route}.outside_support_mode: "
-                        "gate requires calibration; no calibrated profile is available"
+                        "gate requires calibration; configure preservation_metric.calibration "
+                        "with a hash-bound manifest"
                     )
     # R2 WP12-A1: every YAML profile states whether it is a full single-host profile
     # (null) or one standalone service, and a full profile states its SAM 3 binding.

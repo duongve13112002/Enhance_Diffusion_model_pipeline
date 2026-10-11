@@ -23,6 +23,14 @@ from pydantic import (
 from image_correction.contracts import Sha256Digest
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.masking import MaskValidationError, validate_mask_png
+from image_correction.preservation_metric import (
+    PreservationMetricBinding,
+    PreservationMetricReport,
+    PreservationMetricState,
+    PreservationReasonCode,
+    build_preservation_report,
+    non_measured_report,
+)
 
 MAX_TECHNICAL_CHECKS = 32
 MAX_TECHNICAL_REASON = 2_048
@@ -123,17 +131,33 @@ class TechnicalVerificationRequest(TechnicalModel):
     support_mask_png: StrictBytes | None = Field(default=None, repr=False)
     protected_mask_png: StrictBytes | None = Field(default=None, repr=False)
     global_edit: StrictBool = False
-    # Trusted verifier API defaults to the strict mechanical check. Deployment
-    # profiles must supply a mode; uncalibrated deployment gates are refused.
-    outside_support_mode: Literal["off", "report", "gate"] = "gate"
+    # No default: every caller states the mode. Without ``preservation_metric`` a ``gate``
+    # run is the legacy zero-tolerance pixel-ratio check (the composite-final invariant);
+    # with it, ``gate`` is the calibrated metric and needs the bound manifest digest.
+    outside_support_mode: Literal["off", "report", "gate"]
     pixel_change_threshold: StrictInt = Field(default=0, ge=0, le=255)
     max_outside_support_change_ratio: UnitRatio = 0.0
     max_protected_change_ratio: UnitRatio = 0.0
+    preservation_metric: PreservationMetricBinding | None = None
 
     @model_validator(mode="after")
     def validate_canvas_bound(self) -> Self:
         if self.expected_width * self.expected_height > self.max_image_pixels:
             raise ValueError("expected canvas exceeds the configured pixel bound")
+        return self
+
+    @model_validator(mode="after")
+    def validate_metric_binding(self) -> Self:
+        binding = self.preservation_metric
+        if binding is None:
+            return self
+        manifest = binding.calibration_manifest_sha256
+        if self.outside_support_mode == "off":
+            raise ValueError("outside_support_mode 'off' computes nothing; drop the metric")
+        if self.outside_support_mode == "report" and manifest is not None:
+            raise ValueError("report mode is uncalibrated and cannot bind a calibration manifest")
+        if self.outside_support_mode == "gate" and manifest is None:
+            raise ValueError("gate mode with a metric requires the bound calibration manifest")
         return self
 
 
@@ -151,6 +175,10 @@ class TechnicalVerificationReport(TechnicalModel):
         tuple[TechnicalCheck, ...], Field(min_length=1, max_length=MAX_TECHNICAL_CHECKS)
     ]
     pixel_metrics: PixelChangeMetrics | None = None
+    # Omitted while absent so reports and digests of routes without the metric are unchanged.
+    preservation_report: PreservationMetricReport | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_unique_complete_checks(self) -> Self:
@@ -385,6 +413,20 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
             TechnicalCheckStatus.UNVERIFIABLE,
             "raw protected metrics require identical source and candidate pixel modes",
         )
+        mismatch_report = None
+        if request.preservation_metric is not None:
+            mismatch_report = non_measured_report(
+                binding=request.preservation_metric,
+                mode=request.outside_support_mode,
+                state=PreservationMetricState.UNVERIFIABLE,
+                reason=(
+                    PreservationReasonCode.CANVAS_MISMATCH
+                    if source_image.size != candidate_image.size
+                    else PreservationReasonCode.PIXEL_MODE_MISMATCH
+                ),
+                source_sha256=source_sha256,
+                candidate_sha256=candidate_sha256,
+            )
         return _build_report(
             TechnicalOutcome.NEEDS_REVIEW,
             source_sha256,
@@ -394,6 +436,7 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
             width=header.width,
             height=header.height,
             mode=candidate_image.mode,
+            preservation_report=mismatch_report,
         )
 
     changed_flags = _changed_pixel_flags(
@@ -431,7 +474,30 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
     }
     outcome = reuse_outcome
 
-    if request.outside_support_mode == "off" and not request.global_edit:
+    binding = request.preservation_metric
+    mode = request.outside_support_mode
+    preservation_report: PreservationMetricReport | None = None
+    support_mask_sha256 = (
+        hashlib.sha256(request.support_mask_png).hexdigest()
+        if request.support_mask_png is not None
+        else None
+    )
+
+    def run_metric(support_flags: bytes | None) -> PreservationMetricReport:
+        assert binding is not None
+        return build_preservation_report(
+            binding=binding,
+            mode=mode,
+            source=source_image,
+            candidate=candidate_image,
+            support_flags=support_flags,
+            support_mask_sha256=support_mask_sha256,
+            global_edit=request.global_edit,
+            source_sha256=source_sha256,
+            candidate_sha256=candidate_sha256,
+        )
+
+    if mode == "off" and not request.global_edit:
         record(
             TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
             TechnicalCheckStatus.NOT_APPLICABLE,
@@ -443,6 +509,8 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
             TechnicalCheckStatus.NOT_APPLICABLE,
             "outside-support leakage is not applicable to an approved global edit",
         )
+        if binding is not None:
+            preservation_report = run_metric(None)
     elif request.support_mask_png is None:
         record(
             TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
@@ -450,6 +518,8 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
             "a local edit requires a source-canvas support mask for leakage diagnostics",
         )
         outcome = _worse_outcome(outcome, TechnicalOutcome.NEEDS_REVIEW)
+        if binding is not None:
+            preservation_report = run_metric(None)
     else:
         try:
             support = validate_mask_png(
@@ -465,6 +535,16 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
                 "support mask is invalid for the canonical source canvas",
             )
             outcome = TechnicalOutcome.FAILED
+            if binding is not None:
+                preservation_report = non_measured_report(
+                    binding=binding,
+                    mode=mode,
+                    state=PreservationMetricState.UNVERIFIABLE,
+                    reason=PreservationReasonCode.SUPPORT_MASK_INVALID,
+                    source_sha256=source_sha256,
+                    candidate_sha256=candidate_sha256,
+                    support_mask_sha256=support_mask_sha256,
+                )
         else:
             outside_count = sum(
                 changed and not supported
@@ -480,12 +560,20 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
                     outside_count / changed_pixels if changed_pixels else 0.0
                 ),
             )
-            if request.outside_support_mode == "report":
+            if mode == "report":
                 record(
                     TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
                     TechnicalCheckStatus.NOT_APPLICABLE,
                     "outside-support ratio recorded as an uncalibrated diagnostic only",
                 )
+                if binding is not None:
+                    preservation_report = run_metric(support_flags)
+            elif binding is not None:
+                preservation_report = run_metric(support_flags)
+                status, reason, worst = _gate_check(preservation_report)
+                record(TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES, status, reason)
+                if worst is not None:
+                    outcome = _worse_outcome(outcome, worst)
             elif outside_ratio > request.max_outside_support_change_ratio:
                 record(
                     TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
@@ -561,6 +649,50 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
         height=header.height,
         mode=candidate_image.mode,
         metrics=metrics,
+        preservation_report=preservation_report,
+    )
+
+
+def _gate_check(
+    report: PreservationMetricReport,
+) -> tuple[TechnicalCheckStatus, str, TechnicalOutcome | None]:
+    """Map a gate-mode metric report to a check status; only the calibrated zone passes."""
+
+    state = report.state
+    if state is PreservationMetricState.WITHIN_CALIBRATED_BOUNDS:
+        return (
+            TechnicalCheckStatus.PASSED,
+            "exterior preservation metric is within the calibrated bounds",
+            None,
+        )
+    if state is PreservationMetricState.NEEDS_REVIEW_CALIBRATED:
+        return (
+            TechnicalCheckStatus.UNVERIFIABLE,
+            "exterior preservation metric is in the calibrated review zone",
+            TechnicalOutcome.NEEDS_REVIEW,
+        )
+    if state is PreservationMetricState.EXCEEDS_CALIBRATED_BOUNDS:
+        return (
+            TechnicalCheckStatus.FAILED,
+            "exterior preservation metric exceeds the calibrated bounds",
+            TechnicalOutcome.NOT_COMPLETED,
+        )
+    reason = report.reason_code.value if report.reason_code is not None else "unknown"
+    # Fail-closed allowlist: only a declared global edit is exempt; any other state that
+    # holds no measurement, an empty or covered exterior included, needs review.
+    if (
+        state is PreservationMetricState.NOT_APPLICABLE
+        and report.reason_code is PreservationReasonCode.GLOBAL_EDIT
+    ):
+        return (
+            TechnicalCheckStatus.NOT_APPLICABLE,
+            f"exterior preservation metric is not applicable: {reason}",
+            None,
+        )
+    return (
+        TechnicalCheckStatus.UNVERIFIABLE,
+        f"exterior preservation metric could not be measured: {reason}",
+        TechnicalOutcome.NEEDS_REVIEW,
     )
 
 
@@ -657,6 +789,7 @@ def _build_report(
     height: int | None = None,
     mode: str | None = None,
     metrics: PixelChangeMetrics | None = None,
+    preservation_report: PreservationMetricReport | None = None,
 ) -> TechnicalVerificationReport:
     return TechnicalVerificationReport(
         outcome=outcome,
@@ -668,4 +801,5 @@ def _build_report(
         candidate_mode=mode,
         checks=tuple(checks[check_id] for check_id in TechnicalCheckId),
         pixel_metrics=metrics,
+        preservation_report=preservation_report,
     )

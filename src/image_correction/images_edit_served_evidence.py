@@ -307,6 +307,9 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "sam3_client.py",
     "support_assembly.py",
     "support_preview.py",
+    # R3-PRES-REPORT: exterior-preservation metric and calibration manifest.
+    "preservation_calibration.py",
+    "preservation_metric.py",
     "technical_verifier.py",
     "structural_verification.py",
     "verification_contracts.py",

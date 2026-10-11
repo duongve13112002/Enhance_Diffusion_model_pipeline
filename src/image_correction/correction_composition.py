@@ -37,6 +37,7 @@ from image_correction.editor_contracts import (
     ImagePayload,
     RegionSupportKind,
 )
+from image_correction.preservation_metric import PreservationMetricBinding
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.reference_multipass import ReferencePassExecution, retarget_pass_source
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
@@ -68,10 +69,19 @@ class TechnicalVerificationProfile:
     fixed_canvas_width: int | None = None
     fixed_canvas_height: int | None = None
     protected_mask_png: bytes | None = None
+    preservation_metric: PreservationMetricBinding | None = None
 
     def __post_init__(self) -> None:
         if self.outside_support_mode not in {"off", "report", "gate"}:
             raise ValueError("outside-support verification mode is invalid")
+        if self.preservation_metric is not None:
+            if not isinstance(self.preservation_metric, PreservationMetricBinding):
+                raise TypeError("preservation metric binding is invalid")
+            manifest = self.preservation_metric.calibration_manifest_sha256
+            if self.outside_support_mode == "off" or (
+                (self.outside_support_mode == "gate") != (manifest is not None)
+            ):
+                raise ValueError("preservation metric binding disagrees with the verification mode")
         if type(self.max_candidate_bytes) is not int or not 0 < self.max_candidate_bytes <= (
             512 * 1024 * 1024
         ):
@@ -187,6 +197,7 @@ class PipelineTechnicalVerifier:
                 pixel_change_threshold=self._profile.pixel_change_threshold,
                 max_outside_support_change_ratio=(self._profile.max_outside_support_change_ratio),
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
+                preservation_metric=self._profile.preservation_metric,
             )
         )
 
@@ -285,6 +296,18 @@ def technical_profiles_from_runtime(
             pixel_change_threshold=profile.pixel_change_threshold,
             fixed_canvas_width=profile.fixed_canvas_width,
             fixed_canvas_height=profile.fixed_canvas_height,
+            preservation_metric=(
+                None
+                if profile.preservation_metric is None
+                else PreservationMetricBinding(
+                    parameters=profile.preservation_metric.parameters,
+                    calibration_manifest_sha256=(
+                        None
+                        if profile.preservation_metric.calibration is None
+                        else profile.preservation_metric.calibration.manifest_sha256
+                    ),
+                )
+            ),
         )
         for service_id, profile in correction.technical_verification.items()
     }
