@@ -822,7 +822,8 @@ def test_worker_text_branch_success_failure_and_unload(project_tmp: Path, monkey
 async def test_sdk_json_wire_and_bounded_response(tmp_path: Path) -> None:
     import openai
 
-    config = client_settings(runtime="vllm_omni")
+    # A loaded CI runner can spend over 1 s on the first real SDK request.
+    config = client_settings(runtime="vllm_omni", request_timeout_seconds=5.0)
     sent = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -1428,7 +1429,8 @@ async def test_keyed_sdk_refuses_pool_debug_without_logging_credential(
         calls.append(True)
         raise AssertionError("trace refusal must precede transport")
 
-    config = client_settings(runtime="vllm_omni")
+    # A loaded CI runner can spend over 1 s on the first real SDK request.
+    config = client_settings(runtime="vllm_omni", request_timeout_seconds=5.0)
     client = AsyncImageGenerationClient(config, tmp_path, lambda: key, transport=object())
     client._transport = None
     client._client = openai.AsyncOpenAI(

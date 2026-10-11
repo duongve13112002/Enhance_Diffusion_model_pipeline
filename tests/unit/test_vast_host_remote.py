@@ -449,9 +449,27 @@ def test_scr_scrub_empties_the_roots_and_removes_named_keys_only(tmp_path: Path)
 
 @pytest.mark.parametrize(
     "target",
-    ["models", ".secrets", ".venv", "src", ".", "../x", "/etc", "C:/x", ".tmpx", "runs/../models"],
+    [
+        "models",
+        ".secrets",
+        ".venv",
+        "src",
+        ".",
+        "../x",
+        "/etc",
+        "C:/x",
+        ".tmpx",
+        "runs/../models",
+        "runs/../models/w.bin",
+        "runs\\..\\models\\w.bin",
+        ".tmp/../models/w.bin",
+    ],
 )
 def test_scr_scrub_refuses_anything_outside_the_scrub_roots(tmp_path: Path, target: str) -> None:
+    # The scrub root exists, so a parent segment resolves on every platform (a missing
+    # root used to skip silently on Linux and to unlink the file on Windows).
+    (tmp_path / "runs").mkdir()
+    (tmp_path / ".tmp").mkdir()
     (tmp_path / "models").mkdir()
     (tmp_path / "models/w.bin").write_bytes(b"w")
     with pytest.raises(vh.VastHostError):
@@ -463,6 +481,36 @@ def test_scr_scrub_refuses_anything_outside_the_scrub_roots(tmp_path: Path, targ
 def test_scr_scrub_secret_names_must_be_plain_file_names(tmp_path: Path, name: str) -> None:
     with pytest.raises(vh.VastHostError, match="plain file name"):
         vh.scrub_paths(tmp_path, [], [name])
+
+
+@pytest.mark.parametrize("missing_root", [False, True])
+def test_scr_scrub_refuses_parent_segments_without_touching_the_target(
+    tmp_path: Path, missing_root: bool
+) -> None:
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/w.bin").write_bytes(b"w")
+    if not missing_root:
+        (tmp_path / "runs").mkdir()
+    with pytest.raises(vh.VastHostError, match="scrub is limited"):
+        vh.scrub_paths(tmp_path, ["runs/../models/w.bin"], [])
+    assert (tmp_path / "models/w.bin").is_file()
+
+
+def test_scr_scrub_refuses_a_file_behind_a_link_out_of_the_root(tmp_path: Path) -> None:
+    outside = tmp_path / "models/keep"
+    outside.mkdir(parents=True)
+    (outside / "w.bin").write_bytes(b"w")
+    (tmp_path / "runs").mkdir()
+    try:
+        os.symlink(outside, tmp_path / "runs/link", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available here")
+    with pytest.raises(vh.VastHostError, match="outside its scrub root"):
+        vh.scrub_paths(tmp_path, ["runs/link/w.bin"], [])
+    assert (outside / "w.bin").is_file()
+    # The link itself (last component) is still removable without touching its target.
+    vh.scrub_paths(tmp_path, ["runs/link"], [])
+    assert not (tmp_path / "runs/link").exists() and (outside / "w.bin").is_file()
 
 
 def test_scr_scrub_does_not_follow_links_out_of_the_roots(tmp_path: Path) -> None:

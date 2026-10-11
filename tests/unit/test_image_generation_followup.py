@@ -225,7 +225,8 @@ async def test_server_codes_preserve_exact_status(tmp_path: Path, code: str, sta
             ),
         )
 
-    config = client_settings(runtime="vllm_omni")
+    # A loaded CI runner can spend over 1 s on the first real SDK request.
+    config = client_settings(runtime="vllm_omni", request_timeout_seconds=5.0)
     client = AsyncImageGenerationClient(config, tmp_path, lambda: "dummy", transport=object())
     client._transport = None
     client._client = openai.AsyncOpenAI(

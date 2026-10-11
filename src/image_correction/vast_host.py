@@ -3763,9 +3763,19 @@ def scrub_paths(
     base = resolve_in_root(root, ".")
     for relative in relatives:
         parts = PurePosixPath(relative.replace("\\", "/")).parts
-        if not parts or parts[0] not in SCRUB_ROOTS:
+        if not parts or parts[0] not in SCRUB_ROOTS or ".." in parts:
             raise VastHostError(f"scrub is limited to {SCRUB_ROOTS}")
-        target = base / PurePosixPath(*parts)
+        # Validate before any existence check or unlink: the parent is resolved (links
+        # included) and must stay inside its scrub root; only the last component may be
+        # a link, which is then removed without touching its target.
+        if len(parts) > 1:
+            scrub_root = resolve_in_root(root, parts[0])
+            parent = resolve_in_root(root, "/".join(parts[:-1]))
+            if parent != scrub_root and not parent.is_relative_to(scrub_root):
+                raise VastHostError("scrub target resolves outside its scrub root")
+        else:
+            parent = base
+        target = parent / parts[-1]
         if not (target.exists() or target.is_symlink()):
             continue
         if target.is_symlink() or target.is_file():
