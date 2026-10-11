@@ -1,6 +1,6 @@
 # PM Dispatch Policy (models, ladder, review routing, Gemini, Claude-light and Claude-scarce modes)
 
-Release 0.22, 2026-10-07. Normative companion of `CLAUDE.md`/`AGENTS.md` section 13; both files point here. These rules were section 13 subsections in release 0.21 and moved here unchanged in substance so that implementers and reviewers do not load PM-only dispatch rules every turn. The PM reads this file at session start and before every assignment. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md).
+Release 0.23, 2026-10-11 (character budget in `tools/agent-workflow/doc_budgets.json`, decision 263). Normative companion of `CLAUDE.md`/`AGENTS.md` section 13; both files point here. These rules were section 13 subsections in release 0.21 and moved here unchanged in substance so that implementers and reviewers do not load PM-only dispatch rules every turn. The PM reads this file at session start and before every assignment. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md).
 
 ## Models and the implementation ladder (decisions 101, 128, 134)
 
@@ -82,61 +82,17 @@ Refines decision 209. **Why:** Sonnet and Haiku cost less quota, so more agents 
 - **Hazard pipeline per task:** (1) a Haiku scout writes a facts-only hazard map (callers, evidence-hashed files and digest scopes, affected tests and profiles, prior review findings and lessons for the touched modules; no judgments) from `.tmp/pm-scripts/haiku-scout-template.md`; (2) the PM writes the brief with a "Hazards" section built from the map and the Gemini pre-mortem, and keeps each task to one bug class or feature slice; (3) Sonnet implements and self-checks; (4) a Haiku checker runs the mechanical checklist `.tmp/pm-scripts/haiku-checker-template.md` (audit rows, literal classes, footer rules, cleanup, line endings). The Haiku checker is not a reviewer (decision 171).
 - **Reviews:** high-risk work gets a fresh `sonnet-qa-high` plus Gemini; Opus 5.5 (`opus-qa-high`) only when the two disagree on a P0-P2, when a P0/P1 is found, and once on the R3 batch merge candidate. Ordinary work gets one fresh reviewer (Gemini, or `sonnet-qa-high`). Delta-only re-reviews unchanged.
 
-## Claude+Gemini mode (decision 209; refined by decision 213, 2026-10-09; the default once the running Codex jobs finish)
+## Independent review routing, quota and PM economy
 
-The user's Codex subscription ends after the jobs running on 2026-10-09; no new Codex task starts. Supersedes Claude-minimal mode as the default.
-- **Slots:** at most 2 Claude agents and 1 Gemini job at a time (test slots unchanged).
-- **Implementation:** tier 2 is Sonnet 5.5 (`sonnet-implementer-*`, at most 3 attempts); tier 3 Opus 5.5 (`opus-implementer-high`/`-xhigh`, at most 4); tier 4 Fable 5.1 (at most 2). Gemini implements only easy or medium work that is not high-risk. Attempts already spent by Sol or Astra count toward tier 2.
-- **Reviews:** high-risk work gets a fresh Opus 5.5 (`opus-qa-high`) plus Gemini (cross-family) in its first round and on P0-P2 fixes; delta-only on re-review. Ordinary work gets one fresh reviewer, never weaker than the implementer (Gemini for Sonnet work that is not high-risk, else `sonnet-qa-high`). Gemini keeps pre-mortems. Opus 5.5 reviews the R3 batch merge candidate once.
-- **Advisory consultation:** Fable 5.1 (`fable-advisor-high`) replaces Astra.
-
-## Claude-minimal mode (decision 172, 2026-10-08; superseded as the default by decision 209)
-
-Codex carries most implementation and review, Gemini is always busy, Claude is used only when truly needed. **Why:** the user wants to save Claude quota; Codex has an extra reset available, so its weekly usage is not a constraint. Where this section differs from the ladder or from Claude-light mode, it wins.
-- **Tier 1:** Luna and Gemini alternate; Haiku 5.5 only when the task needs Claude Code tools.
-- **Tier 2:** Sol 6.1, then Gemini (work that is not high-risk) or Astra (high-risk work); Sonnet 5.5 only when Codex is unavailable.
-- **Tier 3:** Astra first (at most 2 attempts), then Opus 5.5. Tier 4 unchanged; Fable is the last resort.
-- **Reviews:** high-risk rounds get Sol 6.1 plus one Claude reviewer (Opus 5.5 `opus-qa-high` for hard high-risk work, Sonnet 5.5 `sonnet-qa-high` when the change is moderate; Haiku never reviews), used economically: one Claude reviewer per round, delta-only on re-review (decision 176c; Gemini missed reproduced P1s five times on A3). Gemini keeps pre-mortems and reviews of work that is not high-risk. Opus 5.5 also reviews once on the R3 batch merge candidate. Advisory consultation goes to Astra; Fable only for a pure reasoning question.
-- **Slots:** Codex 3 kept full, Gemini 1 kept busy; Claude subagents 0 by default, at most 1 when truly needed (the Haiku slot of decision 171 is inside this limit).
-- **PM economy:** the supervisor script does mechanical work (saving results, logs, scratch cleanup) and the PM wakes on events; heartbeat 45-60 minutes when all slots are busy; long diffs and logs are digested by a Luna or Gemini job (about one page) instead of read by the PM; Sol drafts the deduplicated triage list from two reviews and the PM approves it; lean turns, no rereading large files.
-- **Decision-170c research round:** Astra leads; Fable gives one advisory consultation; the PM synthesizes.
-
-## Claude-light mode (decision 168, 2026-10-07; superseded as the default by decision 172)
-
-Codex and Gemini carry most implementation and review; Claude subagents are the exception. **Why:** the user saw Opus and Sonnet doing most of the work while Codex and Gemini sat idle or produced reviews that did not count.
-- **Slots:** at most 4 agents at once with at most 1 Claude subagent (normally Codex up to 3), plus one Gemini job kept busy (implementation or review). Never leave Gemini idle when a fitting job is queued. A Haiku 5.5 tier-1 implementer does not count toward the 1-Claude-subagent limit: one extra Haiku slot, still inside the 4-agent total (decision 171).
-- **Gemini counts:** a Gemini review is a required cross-family review, never an "extra" one.
-- **Small fixes:** P3 and test-only fixes go to the PM or Gemini, each with one fresh cross-family reviewer.
-- **Quota:** check Codex (`rate_limits` in the newest rollout) and Gemini (job stderr) before large batches; on a limit, substitute per decision 136. Check the Claude plan (5-hour and weekly percent, `get_usage`) on every wake and pace worker count and effort to it.
-- **Reviewer out of quota (decision 243):** when Gemini or Codex is out of quota, one fresh Claude reviewer (never weaker than the implementer) is enough to proceed; never hold a task waiting for the reset. When quota returns, start the Gemini or Codex review as a supplementary check on already-accepted work; a finding it proves becomes a follow-up fix.
-
-## Independent review routing
-
-Under Claude-minimal mode (decision 172, with its review rules above) and Claude-light mode (decision 168) this table applies:
-
-| Implementer | Required review |
-|---|---|
-| Luna (easy or medium) | Gemini, or a fresh Sol 6.1 when moderately hard |
-| Gemini (easy or medium, never high-risk) | Sol 6.1 (cross-family) |
-| Haiku 5.5 (easy or medium, never high-risk) | Sol 6.1 or Gemini (cross-family) |
-| Sol 6.1 or Astra | Gemini (cross-family); for high-risk work, a fresh Sol 6.1 plus Gemini in every round and Opus 5.5 once, on the final integration candidate |
-| Sonnet 5.5 or Opus 5.5 | Sol 6.1 (cross-family); for high-risk work, Sol 6.1 plus Gemini in every round and a fresh Opus 5.5 once, on the final integration candidate |
-| Any model, Claude-only mode | A fresh Claude agent at least as strong as the implementer |
-
-The table below is the earlier default (before decision 168), kept for records and for when the user ends Claude-light mode:
+Superseded dispatch modes (Claude+Gemini, Claude-minimal, Claude-light) and the per-implementer review tables are archived verbatim in [archive/PM_POLICY-superseded-modes-to-20261011.md](archive/PM_POLICY-superseded-modes-to-20261011.md); the Sonnet-first mode and the CLI-worker rules above are current.
 
 Every delegated change is reviewed by fresh agents that did not write it; a reviewer is never weaker than the implementer, and a stronger model reviews Luna's work. High-risk work means security, evidence binding, authorization, GPU or process lifecycle, architecture.
 
-| Implementer | Required review |
-|---|---|
-| Luna (easy or medium) | Sonnet 5.5 (cross-family) |
-| Gemini (easy or medium, never high-risk) | Sonnet 5.5 (cross-family); Opus 5.5 when the task is moderately hard |
-| Sol 6.1 | Sonnet 5.5 (cross-family); for high-risk work, a fresh Sol 6.1 and Opus 5.5 |
-| Sonnet 5.5 or Opus 5.5 | Sol 6.1 (cross-family), plus a fresh Opus 5.5 for high-risk work |
-| Astra or Fable | As for the implementer's family |
-| Any model, Claude-only mode | A fresh Claude agent at least as strong as the implementer |
-
 Two reviewers only for high-risk work (its first review, P0-P2 fixes and final integration candidate); other work gets one fresh reviewer, cross-family where possible (decision 120). Use Astra or Fable as a reviewer only when truly necessary on a critical change.
+
+- **Quota:** check Codex (`rate_limits` in the newest rollout) and Gemini (job stderr) before large batches; on a limit, substitute per decision 136. Check the Claude plan (5-hour and weekly percent, `get_usage`) on every wake and pace worker count and effort to it.
+- **Reviewer out of quota (decision 243):** when Gemini or Codex is out of quota, one fresh Claude reviewer (never weaker than the implementer) is enough to proceed; never hold a task waiting for the reset. When quota returns, start the Gemini or Codex review as a supplementary check on already-accepted work; a finding it proves becomes a follow-up fix.
+- **PM economy:** the supervisor script does mechanical work (saving results, logs, scratch cleanup) and the PM wakes on events; heartbeat 45-60 minutes when all slots are busy; long diffs and logs are digested by a Luna or Gemini job (about one page) instead of read by the PM; Sol drafts the deduplicated triage list from two reviews and the PM approves it; lean turns, no rereading large files.
 
 ## Gemini through Antigravity `agy` (decisions 133, 134)
 
@@ -148,7 +104,7 @@ Two reviewers only for high-risk work (its first review, P0-P2 fixes and final i
 
 ## Claude-scarce mode (decision 135; applies while the user reports low Claude quota)
 
-Stricter than Claude-light mode: no Claude implementation at all.
+Stricter than the archived Claude-light mode: no Claude implementation at all.
 
 Claude subagents run only when truly necessary; Claude usage is reserved for the PM. Reviews: ordinary work, Gemini reviews Codex work and Sol 6.1 reviews Gemini work; high-risk work, a fresh Sol 6.1 plus Gemini, with Opus 5.5 reviewing only once, on the final integration candidate. Implementation by Codex and Gemini: a task that would go to a Claude rung moves to the next Codex rung (precedent: C2R Attempt 6 went to Astra); Fable stays unused; running Claude agents finish their current task. When the PM's own quota runs low it writes a full resume point in `tasks/STATUS.md` and stops, never handing the PM role to another model. The mode ends when the user says the quota has reset.
 
