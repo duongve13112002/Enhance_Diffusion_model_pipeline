@@ -94,3 +94,14 @@ def test_the_correction_tokenizer_dependencies_are_runtime_pins(project_root: Pa
     editor = _pins(project_root / "requirements-editor.txt")
     assert {"tokenizers", "jinja2", "markupsafe"} <= set(runtime)
     assert editor["tokenizers"] == runtime["tokenizers"]
+
+
+def test_numpy_is_a_runtime_pin_for_the_preservation_metric(project_root: Path) -> None:
+    runtime = _pins(project_root / "requirements.txt")
+    assert runtime["numpy"] == "2.5.3"
+    assert _pins(project_root / "requirements-dino.txt")["numpy"] == runtime["numpy"]
+    # The dev profile includes the runtime file, so it must not pin another numpy.
+    assert (
+        _pins(project_root / "requirements-dev.txt").get("numpy", runtime["numpy"])
+        == runtime["numpy"]
+    )

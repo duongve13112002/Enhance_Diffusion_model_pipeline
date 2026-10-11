@@ -12,6 +12,9 @@ httpx==0.28.1
 # requirements-editor.txt pins the same tokenizers version for the editor image.
 Jinja2==3.1.6
 MarkupSafe==3.0.3
+# R3-PRES-REPORT: the exterior-preservation metric (preservation_metric.py) imports numpy lazily
+# on the correction path; the version is the tested .venv version already pinned for DINO.
+numpy==2.5.3
 openai==3.13.0
 Pillow==12.3.0
 pydantic==2.13.5

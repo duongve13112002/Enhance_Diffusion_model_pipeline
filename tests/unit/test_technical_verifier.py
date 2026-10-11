@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+from typing import Literal
 
 import pytest
 from PIL import Image, ImageDraw
@@ -53,6 +54,7 @@ def request(
     claimed_media_type: str = "image/png",
     size: tuple[int, int] = (4, 3),
     max_candidate_bytes: int = 1_000_000,
+    outside_support_mode: Literal["off", "report", "gate"] = "gate",
 ) -> TechnicalVerificationRequest:
     source = png((0, 0, 0))
     value = changed_png() if candidate is None else candidate
@@ -69,6 +71,7 @@ def request(
         support_mask_png=support,
         protected_mask_png=protected,
         global_edit=global_edit,
+        outside_support_mode=outside_support_mode,
     )
 
 
