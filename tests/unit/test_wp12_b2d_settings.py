@@ -90,14 +90,15 @@ def test_a_relabelled_external_flux_binding_still_needs_its_tokenizer(
 def test_a_flux_binding_to_a_managed_listener_of_another_backend_needs_its_tokenizer() -> None:
     """A FLUX.2 Klein binding aimed at the managed Qwen listener is not exempt.
 
-    Since P3 the Qwen listener's prompt identity check refuses the foreign binding first.
+    Since decision 271 the endpoint identity check refuses the foreign binding first: one
+    OpenAI Images endpoint serves one model identity, so it never reaches the token guard.
     """
 
     payload = _raw(DEV)
     qwen_url = payload["editor"]["local_services"]["qwen-image"]["base_url"]
     payload["editor"]["openai_images_routes"][FLUX_ROUTE]["base_url"] = qwen_url
     with pytest.raises(
-        ValidationError, match="Qwen route prompt identity differs from its managed listener"
+        ValidationError, match="an OpenAI Images endpoint cannot serve two model identities"
     ):
         _validate(payload)
 
