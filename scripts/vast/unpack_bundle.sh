@@ -5,10 +5,12 @@
 # (--hf-token-stdin), so it never touches the host's disk anywhere else, an argument vector or
 # a log; this script never reads it back and never prints it.
 #
-# Usage: scripts/vast/unpack_bundle.sh [--inputs DIR] [--expect-commit SHA] [--hf-token-stdin]
+# Usage: scripts/vast/unpack_bundle.sh --expect-commit SHA [--inputs DIR] [--hf-token-stdin]
 #                                      [--dry-run]
-#   e.g. ssh -p PORT root@HOST 'cd /workspace/image-correction && \
-#        bash scripts/vast/unpack_bundle.sh --hf-token-stdin' < <local token file>
+# --expect-commit is mandatory (at least 12 lowercase hexadecimal digits): a checkout that is not
+# the bundle head is refused, never warned about. The operator normally runs this through
+# `python -m image_correction.vast_remote_session stage`, which feeds the token on stdin from a
+# local file without a shell redirect.
 set -euo pipefail
 
 # shellcheck source=scripts/vast/common.sh
@@ -23,29 +25,24 @@ while [ "$#" -gt 0 ]; do
     --inputs) INPUTS="${2:?--inputs needs a directory}"; shift ;;
     --hf-token-stdin) TOKEN_STDIN=1 ;;
     --expect-commit) EXPECT="${2:?--expect-commit needs a commit id}"; shift ;;
-    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
 done
 
 cd "${ROOT}"
-if [ -n "${EXPECT}" ]; then
-  case "${EXPECT}" in
-    *[!0-9a-f]*|'') die "--expect-commit must be a lowercase hexadecimal commit id" ;;
-  esac
-  [ "${#EXPECT}" -ge 12 ] || die "--expect-commit needs at least 12 hexadecimal digits"
-fi
+[ -n "${EXPECT}" ] || die "--expect-commit is required (the bundle head printed by make_bundle.sh)"
+case "${EXPECT}" in
+  *[!0-9a-f]*) die "--expect-commit must be a lowercase hexadecimal commit id" ;;
+esac
+[ "${#EXPECT}" -ge 12 ] || die "--expect-commit needs at least 12 hexadecimal digits"
 head_sha="$(current_commit)"
 log "checkout: ${head_sha}"
-if [ -n "${EXPECT}" ]; then
-  case "${head_sha}" in
-    "${EXPECT}"*) log "checkout matches the expected commit" ;;
-    *) die "checkout ${head_sha} is not the expected commit ${EXPECT}" ;;
-  esac
-else
-  warn "no --expect-commit: the checkout commit is not verified against the bundle head"
-fi
+case "${head_sha}" in
+  "${EXPECT}"*) log "checkout matches the expected commit" ;;
+  *) die "checkout ${head_sha} is not the expected commit ${EXPECT}" ;;
+esac
 make_dirs "${ROOT}/runs/vast-inputs" "${ROOT}/.secrets"
 if [ "${DRY_RUN}" != "1" ]; then chmod 700 "${ROOT}/.secrets"; fi
 if [ -n "${INPUTS}" ]; then

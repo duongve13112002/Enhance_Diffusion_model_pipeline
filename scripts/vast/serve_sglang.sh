@@ -9,6 +9,9 @@
 #                                      and the key, optionally probe generation and edit, stop
 #                                      every group, verify VRAM release, write a record
 #   serve_sglang.sh stop               stop leftover groups recorded under .tmp/vast/
+# Option (b) (rented host driven through an SSH tunnel): `run --probe --hold --key-provided
+# --hold-seconds N --deadline-minutes M` keeps the qualified service up after its probes until
+# .tmp/vast/hold/sglang.stop appears; the deadline arguments are mandatory (no default).
 # Options: --dry-run (print every command, run nothing), --host-profile PATH,
 #          --weights-format gguf|bf16 (overrides runtime_flags.sglang_weights_format; recorded)
 #
@@ -40,10 +43,18 @@ command_name="${1:-}"
 shift
 PROBE=0
 WEIGHTS_FORMAT=""
+HOLD=0
+KEY_PROVIDED=0
+HOLD_SECONDS=""
+DEADLINE_MIN=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
     --probe) PROBE=1 ;;
+    --hold) HOLD=1 ;;
+    --key-provided) KEY_PROVIDED=1 ;;
+    --hold-seconds) HOLD_SECONDS="${2:?--hold-seconds needs a positive integer}"; shift ;;
+    --deadline-minutes) DEADLINE_MIN="${2:?--deadline-minutes needs a positive integer}"; shift ;;
     --weights-format) WEIGHTS_FORMAT="${2:?--weights-format needs gguf or bf16}"; shift ;;
     --host-profile) set_host_profile "${2:?--host-profile needs a path}"; shift ;;
     *) die "unknown argument: $1" ;;
@@ -120,6 +131,21 @@ do_run() {
   SV_LABELS=("${labels[@]}")
   SV_EDIT_IMAGE="$(host_get inputs.source_image)"
   SV_PROBE="${PROBE}"
+  SV_HOLD="${HOLD}"
+  SV_KEY_PROVIDED="${KEY_PROVIDED}"
+  SV_HOLD_SECONDS="${HOLD_SECONDS}"
+  SV_DEADLINE_MINUTES="${DEADLINE_MIN}"
+  if [ "${HOLD}" = "1" ]; then
+    # Option (b): the identity the local orchestrator checks comes from the remote profile; the
+    # version is observed from the installed package.
+    [ "$(remote_get services.sglang.key_file)" = "${KEY_REL}" ] \
+      || die "the remote profile key file differs from ${KEY_REL}"
+    SV_SERVICE_ID="$(remote_get services.sglang.service_id)"
+    SV_PROVIDER="$(remote_get services.sglang.provider)"
+    SV_MODEL_IDENTITY="${model_id}"
+    SV_RUNTIME_VERSION_CMD=("${venv}/bin/python" -c
+      'import importlib.metadata as m; print("sglang-" + m.version("sglang"))')
+  fi
   serve_lifecycle
 }
 

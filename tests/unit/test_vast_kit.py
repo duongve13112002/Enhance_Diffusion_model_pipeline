@@ -33,6 +33,7 @@ ENTRY_SCRIPTS = [
     "run_plan.sh",
     "serve_sglang.sh",
     "serve_vllm.sh",
+    "serve_vlm.sh",
     "make_bundle.sh",
     "unpack_bundle.sh",
 ]
@@ -100,7 +101,7 @@ def test_scripts_are_lf_only_and_start_with_the_bash_shebang(script: Path) -> No
 def test_entry_scripts_fail_fast_and_support_a_dry_run(name: str) -> None:
     text = _text(name)
     assert "set -euo pipefail" in text
-    if name not in {"serve_sglang.sh", "serve_vllm.sh"}:
+    if name not in {"serve_sglang.sh", "serve_vllm.sh", "serve_vlm.sh"}:
         assert "--dry-run" in text
     assert 'source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/' in text
 
@@ -108,6 +109,29 @@ def test_entry_scripts_fail_fast_and_support_a_dry_run(name: str) -> None:
 def test_gitattributes_forces_lf_for_shell_scripts() -> None:
     lines = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
     assert "*.sh text eol=lf" in lines
+
+
+def test_every_shell_script_in_the_repository_resolves_to_lf_and_is_lf_on_disk() -> None:
+    # The host runs these under bash: one CRLF byte breaks a shebang or a here-document.
+    scripts = sorted(
+        path
+        for base in (ROOT / "scripts", ROOT / "tools", ROOT / "tests")
+        if base.is_dir()
+        for path in base.rglob("*.sh")
+    )
+    assert scripts, "no shell script found"
+    relative = [path.relative_to(ROOT).as_posix() for path in scripts]
+    attrs = subprocess.run(
+        ["git", "-C", str(ROOT), "check-attr", "text", "eol", "--", *relative],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert len(attrs) == 2 * len(relative)
+    for line in attrs:
+        assert line.endswith(("text: set", "eol: lf")), line
+    for path in scripts:
+        assert b"\r" not in path.read_bytes(), path
 
 
 def test_scripts_never_read_or_print_secret_files() -> None:
@@ -124,8 +148,8 @@ def test_scripts_never_read_or_print_secret_files() -> None:
         for line in script.read_text(encoding="utf-8").splitlines():
             if "huggingface.token" in line and not line.lstrip().startswith("#"):
                 harmless = (
-                    r"-f \"|store-token|scp -P|requires_credentials|printf|warn |log |die "
-                    r"|unpack_bundle|TOKEN_FILE="
+                    r"-f \"|store-token|vast_remote_session stage|requires_credentials|printf"
+                    r"|warn |log |die |unpack_bundle|TOKEN_FILE="
                 )
                 assert re.search(harmless, line), line
     # The only .secrets content a script handles is the key it generates itself, mode 0600.
@@ -423,17 +447,26 @@ def test_transfer_scripts_dry_run(tmp_path: Path) -> None:
     bundle = _run_script(tmp_path, "make_bundle.sh", "some-branch", "--dry-run")
     assert bundle.returncode == 0, bundle.stderr
     assert "git -C" in bundle.stdout and "bundle verify" in bundle.stdout
-    assert "scp -P PORT" in bundle.stdout and "image-correction-some-branch.bundle" in bundle.stdout
-    assert "Bundle head commit:" in bundle.stdout and "sha256sum -c" in bundle.stdout
-    assert "--hf-token-stdin" in bundle.stdout and "--expect-commit" in bundle.stdout
-    assert "scp -P PORT .secrets" not in bundle.stdout
+    assert "image-correction-some-branch.bundle" in bundle.stdout
+    assert "Bundle head commit:" in bundle.stdout and "status --porcelain" in bundle.stdout
+    assert "vast_remote_session stage" in bundle.stdout and "--expect-commit" in bundle.stdout
+    assert "scp " not in bundle.stdout and " < " not in bundle.stdout
     outside = _run_script(tmp_path, "make_bundle.sh", "b", "/tmp/elsewhere", "--dry-run")
     assert outside.returncode != 0 and "inside the project root" in outside.stderr
     missing = _run_script(tmp_path, "make_bundle.sh", "--dry-run")
     assert missing.returncode != 0
-    unpack = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run")
+    head = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    unpack = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run", "--expect-commit", head)
     assert unpack.returncode == 0, unpack.stderr
     assert "SAM 3 (gated) steps will be not_run" in unpack.stdout
+    # PM decision: the commit check is mandatory, never a warning.
+    absent = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run")
+    assert absent.returncode != 0 and "--expect-commit is required" in absent.stderr
     assert "Next:" in unpack.stdout
     bad = _run_script(tmp_path, "unpack_bundle.sh", "--dry-run", "--hf-token", "/no/such/token")
     assert bad.returncode != 0

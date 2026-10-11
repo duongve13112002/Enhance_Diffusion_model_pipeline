@@ -1,0 +1,167 @@
+{
+  "schema_version": "vast-remote-v2",
+  "notes": "Option (b): the orchestrator, generation pipeline API and Haiku escalation stay on the local machine; the VLM and the SGLang Diffusion service run on the rented L40S host, reached through one SSH tunnel with a service key per service. Warm pool: resident services (the VLM) may stay up beside at most one diffusion service; a fit is measured, never assumed. Nothing here is a credential: SSH hosts, ports, users and the identity file are command line arguments at run time, and the host key is pinned from two independent network paths (or a fingerprint the user supplies).",
+  "host_profile": "configs/vast/l40s-host.json",
+  "result_label": "vast-l40s",
+  "session": {
+    "target_minutes": 360,
+    "max_deadline_minutes": 480,
+    "evidence_dir": "runs/vast-remote",
+    "known_hosts_dir": ".tmp/vast-remote",
+    "profile_out": "configs/evaluation/vast-l40s-remote.local.yaml",
+    "max_pull_files": 200,
+    "max_pull_file_bytes": 268435456,
+    "stop_wait_seconds": 120,
+    "stage_timeout_seconds": 1800
+  },
+  "ssh": {
+    "executable": "ssh",
+    "keyscan_executable": "ssh-keyscan",
+    "endpoint_order": ["direct", "proxy"],
+    "host_key_type_preference": ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa"],
+    "connect_timeout_seconds": 15,
+    "keyscan_timeout_seconds": 20,
+    "server_alive_interval_seconds": 15,
+    "server_alive_count_max": 3,
+    "tunnel_ready_seconds": 30,
+    "remote_command_timeout_seconds": 120,
+    "remote_project_root": "/workspace/Enhance_Diffusion_model_pipeline",
+    "remote_python": ".venv/bin/python",
+    "reconnect_max_attempts": 3,
+    "reconnect_backoff_seconds": 5,
+    "watchdog_poll_seconds": 5
+  },
+  "services": {
+    "vlm": {
+      "service_id": "vast-vlm",
+      "provider": "self-hosted-llama-cpp",
+      "runtime": "llama_cpp",
+      "runtime_version": "b10883",
+      "model": "qwen38-27b",
+      "pool": "resident",
+      "hold_script": "scripts/vast/serve_vlm.sh",
+      "local_port": 18080,
+      "remote_proxy_port": 30021,
+      "upstream_port": 8080,
+      "key_file": ".secrets/qwen-service.api-key",
+      "ready_name": "vlm",
+      "start_timeout_seconds": 1500,
+      "request_timeout_seconds": 20
+    },
+    "sglang": {
+      "service_id": "vast-sglang",
+      "provider": "sglang_diffusion",
+      "runtime": "sglang_diffusion",
+      "runtime_version": "sglang-0.5.21",
+      "model": "Qwen-Image-2.1",
+      "pool": "diffusion",
+      "weights_formats": ["gguf", "bf16"],
+      "hold_script": "scripts/vast/serve_sglang.sh",
+      "local_port": 18081,
+      "remote_proxy_port": 30011,
+      "upstream_port": 30010,
+      "key_file": ".secrets/sglang-diffusion-images.api-key",
+      "ready_name": "sglang",
+      "start_timeout_seconds": 3000,
+      "request_timeout_seconds": 20
+    }
+  },
+  "residency": {
+    "idle_timeout_seconds": 600,
+    "unsupported": [
+      {"service": "sam3", "reason": "no tunnel hold script: SAM 3 has no versioned network service in this kit"},
+      {"service": "embedding-qwen3", "reason": "no tunnel hold script: the embedding service has no versioned network service in this kit"},
+      {"service": "sdxl-editor", "reason": "no tunnel hold script: the managed SDXL editor is started by the host run-plan, not held"},
+      {"service": "flux2-klein-managed", "reason": "no tunnel hold script: the managed FLUX.2 Klein route is started by the host run-plan, not held"},
+      {"service": "qwen-image-2-1-managed", "reason": "the managed WeeLLM route is not the approved Qwen-Image-2.1 service (decision 271)"}
+    ]
+  },
+  "reference_qualification": {
+    "counts": [2, 4, 10],
+    "field_names": ["image", "image[]"],
+    "image_size": "256x256",
+    "timeout_seconds": 900
+  },
+  "local_profile": {
+    "base_config": "configs/external-sglang-qwen-image-2-1.example.yaml",
+    "vision_config": "configs/external-qwen.example.yaml",
+    "generation_mode": "qualification",
+    "generation_request_timeout_seconds": 1200.0,
+    "vision_request_timeout_seconds": 300.0
+  },
+  "e2e": {
+    "plan_file": "configs/evaluation/r3-e2e-generation-plan.example.json",
+    "script": "scripts/r3_e2e/run_generation_e2e.py",
+    "run_timeout_minutes": 240,
+    "steps": [
+      {
+        "id": "vlm-qualify",
+        "kind": "remote_plan",
+        "remote_steps": ["plan-vlm-smoke"],
+        "requires_services": [],
+        "estimate_minutes": 12
+      },
+      {
+        "id": "sglang-solo",
+        "kind": "hold",
+        "service": "sglang",
+        "probe": true,
+        "requires_services": ["sglang"],
+        "estimate_minutes": 30
+      },
+      {
+        "id": "references-2",
+        "kind": "reference",
+        "service": "sglang",
+        "count": 2,
+        "requires_services": ["sglang"],
+        "estimate_minutes": 10
+      },
+      {
+        "id": "references-4",
+        "kind": "reference",
+        "service": "sglang",
+        "count": 4,
+        "requires_services": ["sglang"],
+        "estimate_minutes": 10
+      },
+      {
+        "id": "references-10",
+        "kind": "reference",
+        "service": "sglang",
+        "count": 10,
+        "requires_services": ["sglang"],
+        "estimate_minutes": 15
+      },
+      {
+        "id": "sglang-stop",
+        "kind": "stop",
+        "service": "sglang",
+        "requires_services": [],
+        "estimate_minutes": 3
+      },
+      {
+        "id": "vlm-hold",
+        "kind": "hold",
+        "service": "vlm",
+        "probe": false,
+        "requires_services": ["vlm"],
+        "estimate_minutes": 30
+      },
+      {
+        "id": "sglang-combo",
+        "kind": "hold",
+        "service": "sglang",
+        "probe": true,
+        "requires_services": ["sglang"],
+        "estimate_minutes": 30
+      },
+      {
+        "id": "e2e-generation",
+        "kind": "local_e2e",
+        "requires_services": ["sglang"],
+        "estimate_minutes": 120
+      }
+    ]
+  }
+}

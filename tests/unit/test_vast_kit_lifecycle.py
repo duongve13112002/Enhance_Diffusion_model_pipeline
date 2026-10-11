@@ -571,6 +571,63 @@ def test_unpack_bundle_refuses_a_checkout_that_is_not_the_expected_commit(mini: 
     assert ok.returncode == 0, ok.stderr
     bad = _script(mini, "unpack_bundle.sh", "--dry-run", "--expect-commit", "0" * 12)
     assert bad.returncode != 0 and "not the expected commit" in bad.stderr
+    # --expect-commit is mandatory, and a malformed or too short id is refused, never warned about.
+    for args in ([], ["--expect-commit", "abc"], ["--expect-commit", "ABCDEF0123456789"]):
+        refused = _script(mini, "unpack_bundle.sh", "--dry-run", *args)
+        assert refused.returncode != 0, args
+
+
+def _git(mini: Path, *args: str) -> str:
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is required")
+    done = subprocess.run(
+        [git, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=mini,
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull},
+    )
+    return done.stdout.strip()
+
+
+def test_make_bundle_refuses_a_dirty_tree_and_bundles_a_clean_one(mini: Path) -> None:
+    (mini / ".gitignore").write_bytes(b".tmp/\n.secrets/\nruns/\n")
+    _git(mini, "init", "-q", "-b", "main")
+    _git(mini, "add", "-A")
+    _git(mini, "commit", "-q", "-m", "x")
+    head = _git(mini, "rev-parse", "HEAD")
+
+    # Untracked file, then an unstaged edit of a tracked file, then a staged-only change.
+    stray = mini / "stray.txt"
+    stray.write_bytes(b"x\n")
+    untracked = _script(mini, "make_bundle.sh", "main")
+    assert untracked.returncode != 0 and "not clean" in untracked.stderr
+    stray.unlink()
+    tracked = mini / ".gitignore"
+    tracked.write_bytes(tracked.read_bytes() + b"extra/\n")
+    edited = _script(mini, "make_bundle.sh", "main")
+    assert edited.returncode != 0 and "not clean" in edited.stderr
+    _git(mini, "add", ".gitignore")
+    staged = _script(mini, "make_bundle.sh", "main")
+    assert staged.returncode != 0 and "not clean" in staged.stderr
+    assert not (mini / ".tmp/vast-transfer").exists()
+
+    _git(mini, "commit", "-q", "-m", "y")
+    head = _git(mini, "rev-parse", "HEAD")
+    clean = _script(mini, "make_bundle.sh", "main")
+    assert clean.returncode == 0, clean.stderr
+    assert f"Bundle head commit: {head}" in clean.stdout
+    assert f"--expect-commit {head}" in clean.stdout
+    bundle = mini / ".tmp/vast-transfer/image-correction-main.bundle"
+    assert bundle.is_file() and (bundle.parent / (bundle.name + ".sha256")).is_file()
+
+    # The dry run never gates on the tree (it only prints the check) and writes nothing.
+    stray.write_bytes(b"x\n")
+    dry = _script(mini, "make_bundle.sh", "main", "--dry-run")
+    assert dry.returncode == 0, dry.stderr
+    assert "status --porcelain" in dry.stdout
 
 
 # --------------------------------------------------------------------------------------

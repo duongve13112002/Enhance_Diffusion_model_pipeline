@@ -57,6 +57,11 @@ MAX_MANIFEST_BYTES = 4 * MIB
 MAX_TOOL_JSON_BYTES = 1 * MIB
 MAX_PROBE_RESPONSE_BYTES = 256 * MIB
 MAX_EDIT_IMAGE_BYTES = 32 * MIB
+# protocol-bound: multipart field names an Images Edit endpoint takes for its input images.
+IMAGE_FIELD_NAMES = ("image", "image[]")
+# safety-bound: a reference-count probe never sends more input images than this in one request.
+MAX_PROBE_INPUT_IMAGES = 16
+MAX_PROBE_IMAGE_SIDE = 2048
 # protocol-bound: poll tick of the bounded wait between SIGTERM and SIGKILL.
 STOP_POLL_SECONDS = 0.2
 # protocol-bound: process groups a serve script stops one after the other (the key proxy, then
@@ -1685,6 +1690,55 @@ def wait_gpu_free(
         sleep(profile.vram.watch_interval_seconds)
 
 
+# protocol-bound: nvidia-smi CSV query for the processes that hold GPU memory.
+NVIDIA_SMI_COMPUTE_APPS_QUERY = "pid,used_memory"
+_COMPUTE_APP_ROW = re.compile(r"^\s*(\d+)\s*,\s*(\d+)\s*$")
+
+
+def query_compute_apps(runner: CommandRunner = default_runner) -> tuple[int, ...]:
+    """Return the pids nvidia-smi lists as compute processes; an unreadable row is an error."""
+
+    code, output = runner(
+        [
+            "nvidia-smi",
+            f"--query-compute-apps={NVIDIA_SMI_COMPUTE_APPS_QUERY}",
+            "--format=csv,noheader,nounits",
+        ]
+    )
+    if code != 0:
+        raise VastHostError("nvidia-smi could not list the compute processes")
+    pids: list[int] = []
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        match = _COMPUTE_APP_ROW.match(line)
+        if match is None:
+            raise VastHostError("nvidia-smi listed a compute process row that cannot be parsed")
+        pids.append(int(match.group(1)))
+    return tuple(pids)
+
+
+def wait_gpu_released(
+    profile: HostProfile, runner: CommandRunner, *, sleep: Callable[[float], None] = time.sleep
+) -> tuple[bool, int, tuple[int, ...]]:
+    """Wait until memory is idle and no compute process remains; return (released, MiB, pids).
+
+    Idle memory alone does not prove the owning process is gone (a process can hold a context
+    with little memory), and a process list alone does not prove the memory came back, so a
+    release needs both.
+    """
+
+    deadline = time.monotonic() + profile.vram.release_wait_seconds
+    while True:
+        used = max(gpu.memory_used_mib for gpu in query_gpus(runner))
+        apps = query_compute_apps(runner)
+        if used <= profile.vram.idle_used_limit_mib and not apps:
+            return True, used, apps
+        if time.monotonic() >= deadline:
+            return False, used, apps
+        sleep(profile.vram.watch_interval_seconds)
+
+
 def format_command(command: Sequence[str], context: Mapping[str, str]) -> list[str]:
     """Fill ``{placeholder}`` tokens; an unknown placeholder is an error, never left in place."""
 
@@ -2221,8 +2275,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
 
 def _cmd_gpu_free(args: argparse.Namespace) -> int:
     profile = load_host_profile(Path(args.host_profile))
-    released, used = wait_gpu_free(profile, default_runner)
-    print(f"gpu_used_mib={used} released={str(released).lower()}")
+    released, used, apps = wait_gpu_released(profile, default_runner)
+    print(f"gpu_used_mib={used} released={str(released).lower()} compute_apps={len(apps)}")
     return 0 if released else 3
 
 
@@ -2481,14 +2535,18 @@ def probe_images(
     output_dir: Path,
     inference_steps: int,
     edit_image: bytes | None = None,
+    edit_images: Sequence[bytes] = (),
+    image_field: str = "image",
+    output_stem: str | None = None,
     max_response_bytes: int = MAX_PROBE_RESPONSE_BYTES,
 ) -> dict[str, Any]:
-    """POST one loopback Images Generations (or, with ``edit_image``, Images Edit) request.
+    """POST one loopback Images Generations (or, with images, Images Edit) request.
 
     The returned image is decoded and recorded. This is a smoke probe, not a capability
     qualification: it proves a decodable image came back from the served model, nothing
-    about edit quality, mask handling or request-field semantics. The edit form carries the
-    source as a real multipart ``image`` part (OpenAI Images Edit shape).
+    about edit quality, mask handling or request-field semantics. The edit form carries each
+    input as a real multipart part named ``image_field`` (``edit_image`` is one such part;
+    ``edit_images`` is the reference-count probe, one part per image).
     """
 
     import base64
@@ -2500,7 +2558,14 @@ def probe_images(
     parsed = urllib.parse.urlsplit(base_url)
     if parsed.scheme != "http" or not _is_loopback(parsed.hostname) or parsed.username:
         raise VastHostError("probe endpoint must be a plain loopback http URL")
-    if edit_image is None:
+    if image_field not in IMAGE_FIELD_NAMES:
+        raise VastHostError(f"the multipart image field must be one of {IMAGE_FIELD_NAMES}")
+    if edit_image is not None and edit_images:
+        raise VastHostError("give edit_image or edit_images, not both")
+    inputs = [edit_image] if edit_image is not None else list(edit_images)
+    if output_stem is not None and not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", output_stem):
+        raise VastHostError("the probe output stem is not a plain slug")
+    if not inputs:
         path = "/v1/images/generations"
         body = json.dumps(
             {
@@ -2525,7 +2590,10 @@ def probe_images(
                 ("response_format", "b64_json"),
                 ("num_inference_steps", str(inference_steps)),
             ],
-            [("image", "source.png", "image/png", edit_image)],
+            [
+                (image_field, f"input-{index}.png", "image/png", payload)
+                for index, payload in enumerate(inputs)
+            ],
             boundary=boundary,
         )
         headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
@@ -2560,12 +2628,14 @@ def probe_images(
     elif image.startswith(b"\xff\xd8\xff"):
         image_format = "jpeg"
     output_dir.mkdir(parents=True, exist_ok=True)
-    mode = "generation" if edit_image is None else "edit"
-    (
-        output_dir / f"probe-{mode}.{image_format if image_format != 'unknown' else 'bin'}"
-    ).write_bytes(image)
+    mode = "generation" if not inputs else "edit"
+    stem = output_stem or f"probe-{mode}"
+    (output_dir / f"{stem}.{image_format if image_format != 'unknown' else 'bin'}").write_bytes(
+        image
+    )
     return {
         "mode": mode,
+        "input_images": len(inputs),
         "status": "ok" if image_format != "unknown" else "failed",
         "reason": "ok" if image_format != "unknown" else "undecodable_image",
         "http_status": status,
@@ -2576,6 +2646,40 @@ def probe_images(
         "bytes": len(image),
         "sha256": hashlib.sha256(image).hexdigest(),
     }
+
+
+def synthetic_png(width: int, height: int, index: int) -> bytes:
+    """A deterministic RGB gradient PNG; ``index`` shifts the colours so inputs differ.
+
+    Used only by the reference-count probe: it needs distinct real image bytes, not content.
+    """
+
+    import struct
+    import zlib
+
+    for side in (width, height):
+        if (
+            isinstance(side, bool)
+            or not isinstance(side, int)
+            or not 1 <= side <= (MAX_PROBE_IMAGE_SIDE)
+        ):
+            raise VastHostError(f"a synthetic image side must be 1..{MAX_PROBE_IMAGE_SIDE}")
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            rows += bytes(((x * 255) // width, (y * 255) // height, (index * 53 + x + y) % 256))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(rows), 6))
+        + chunk(b"IEND", b"")
+    )
 
 
 def check_auth_enforced(
@@ -3279,6 +3383,62 @@ def _cmd_probe_images(args: argparse.Namespace) -> int:
     return 0 if result["status"] == "ok" else 3
 
 
+def _cmd_probe_references(args: argparse.Namespace) -> int:
+    """One Images Edit request with ``--count`` real input images; the result is a probe record."""
+
+    root = Path(args.project_root).resolve()
+    profile = load_host_profile(Path(args.host_profile))
+    output_dir = resolve_in_root(root, args.output_dir)
+    if not output_dir.is_relative_to(resolve_in_root(root, "runs")):
+        raise VastHostError("probe output must stay under runs/")
+    if not 1 <= args.count <= MAX_PROBE_INPUT_IMAGES:
+        raise VastHostError(f"--count must be 1..{MAX_PROBE_INPUT_IMAGES}")
+    match = re.fullmatch(r"([0-9]{2,4})x([0-9]{2,4})", args.image_size)
+    if match is None:
+        raise VastHostError("--image-size must look like 256x256")
+    width, height = int(match.group(1)), int(match.group(2))
+    key = _read_key_file(root, args.api_key_file)
+    result = probe_images(
+        base_url=args.base_url,
+        model=args.model,
+        prompt=profile.runtime_flags.probe_edit_prompt,
+        size=profile.runtime_flags.probe_size,
+        api_key=key,
+        timeout_seconds=float(args.timeout_seconds),
+        output_dir=output_dir,
+        inference_steps=profile.runtime_flags.probe_inference_steps,
+        edit_images=[synthetic_png(width, height, index) for index in range(args.count)],
+        image_field=args.field_name,
+        output_stem=f"reference-probe-{args.count}",
+    )
+    result["requested_count"] = args.count
+    result["field_name"] = args.field_name
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with (output_dir / f"reference-probe-{args.count}.json").open(
+        "w", encoding="utf-8", newline="\n"
+    ) as handle:
+        handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["status"] == "ok" else 3
+
+
+def _cmd_gpu_used(args: argparse.Namespace) -> int:
+    """Print the highest GPU memory in use, the smallest card size and the compute pids."""
+
+    gpus = query_gpus(default_runner)
+    print(
+        json.dumps(
+            {
+                "used_mib": max(gpu.memory_used_mib for gpu in gpus),
+                "total_mib": min(gpu.memory_total_mib for gpu in gpus),
+                "compute_pids": sorted(query_compute_apps(default_runner)),
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _read_bytes_capped(path: Path, max_bytes: int, label: str) -> bytes:
     try:
         with path.open("rb") as handle:
@@ -3382,6 +3542,203 @@ def _cmd_runtime_record(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------------------
+# Option (b) remote-side helpers: credential preflight, ready record, scrub, VLM command
+# ---------------------------------------------------------------------------------------
+
+# safety-bound (decision 217): the only provider credential that may exist on a rented host is
+# the Hugging Face token file. These prefixes name the other providers' credential variables;
+# the Hugging Face variables are refused too because the token is read from its file only.
+FOREIGN_ENV_PREFIXES = (
+    "ANTHROPIC",
+    "CLAUDE",
+    "GEMINI",
+    "GOOGLE_API",
+    "GOOGLE_GENAI",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "OPENAI",
+    "VAST_API",
+    "VASTAI",
+)
+HF_ENV_NAMES = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN")
+# safety-bound: value shapes of the Anthropic and Google API keys (checked in env and key files).
+FOREIGN_VALUE_PATTERN = re.compile(r"sk-ant-|AIza[0-9A-Za-z_-]{20,}")
+# safety-bound: the one credential file name a host may hold besides the session service keys.
+HF_TOKEN_NAME = "huggingface.token"
+_SECRET_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# safety-bound: top-level directories the scrub may empty (never models, venvs or source).
+SCRUB_ROOTS = (".tmp", "runs")
+
+
+def foreign_credential_findings(
+    root: Path, env: Mapping[str, str], allowed_secret_names: Collection[str]
+) -> list[dict[str, str]]:
+    """List credential findings (kind and name only, never a value) for one host."""
+
+    findings: list[dict[str, str]] = []
+    for name in sorted(env):
+        upper = name.upper()
+        if upper.startswith(FOREIGN_ENV_PREFIXES):
+            findings.append({"kind": "env_name", "name": name})
+        elif upper in HF_ENV_NAMES:
+            findings.append({"kind": "env_hf_token", "name": name})
+        elif FOREIGN_VALUE_PATTERN.search(env[name]):
+            findings.append({"kind": "env_value", "name": name})
+    allowed = {HF_TOKEN_NAME, *allowed_secret_names}
+    secrets_dir = resolve_in_root(root, ".secrets")
+    if not secrets_dir.is_dir():
+        return findings
+    for entry in sorted(secrets_dir.iterdir(), key=lambda item: item.name):
+        if entry.name not in allowed:
+            findings.append({"kind": "secret_file", "name": entry.name})
+            continue
+        if entry.is_symlink() or not entry.is_file():
+            findings.append({"kind": "secret_not_regular", "name": entry.name})
+            continue
+        try:
+            with entry.open("rb") as handle:
+                raw = handle.read(MAX_TOKEN_BYTES + 1)
+        except OSError:
+            findings.append({"kind": "secret_unreadable", "name": entry.name})
+            continue
+        if len(raw) > MAX_TOKEN_BYTES or FOREIGN_VALUE_PATTERN.search(
+            raw.decode("latin-1", errors="replace")
+        ):
+            findings.append({"kind": "secret_value", "name": entry.name})
+    return findings
+
+
+def _cmd_foreign_credentials(args: argparse.Namespace) -> int:
+    """Fail when the host holds any provider credential besides the Hugging Face token."""
+
+    root = Path(args.project_root).resolve()
+    for name in args.allow:
+        if name == HF_TOKEN_NAME or not _SECRET_NAME_PATTERN.fullmatch(name):
+            raise VastHostError("--allow needs a plain service key file name")
+    findings = foreign_credential_findings(root, os.environ, args.allow)
+    print(json.dumps({"status": "failed" if findings else "ok", "findings": findings}))
+    return 3 if findings else 0
+
+
+def write_ready_record(
+    root: Path, relative: str, fields: Mapping[str, object], key_file: str
+) -> dict[str, object]:
+    """Write the ready record of one held service, bound to the SHA-256 of its service key."""
+
+    target = resolve_in_root(root, relative)
+    if not target.is_relative_to(resolve_in_root(root, ".tmp")):
+        raise VastHostError("a ready record must stay under .tmp/")
+    key = _read_key_file(root, key_file)
+    record: dict[str, object] = dict(fields)
+    record["schema_version"] = "vast-ready-v1"
+    record["key_sha256"] = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".part")
+    with partial.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    os.replace(partial, target)
+    return record
+
+
+def _cmd_write_ready(args: argparse.Namespace) -> int:
+    root = Path(args.project_root).resolve()
+    fields: dict[str, object] = {
+        "service_id": args.service_id,
+        "provider": args.provider,
+        "runtime": args.runtime,
+        "model": args.model,
+        "runtime_version": args.runtime_version,
+        "port": args.port,
+        "pid": args.pid,
+        "hold_deadline_epoch": args.hold_deadline_epoch,
+    }
+    for name in ("service_id", "provider", "runtime", "model", "runtime_version"):
+        _text(fields[name], name, r"[A-Za-z0-9][A-Za-z0-9._:+/-]{0,127}")
+    _port(args.port, "port")
+    write_ready_record(root, args.file, fields, args.key_file)
+    print(f"ready record written: {args.file}")
+    return 0
+
+
+def scrub_paths(
+    root: Path, relatives: Sequence[str], secret_names: Sequence[str]
+) -> dict[str, int]:
+    """Remove the given trees below the scrub roots and the named files in ``.secrets/``."""
+
+    removed_files = 0
+    removed_dirs = 0
+    base = resolve_in_root(root, ".")
+    for relative in relatives:
+        parts = PurePosixPath(relative.replace("\\", "/")).parts
+        if not parts or parts[0] not in SCRUB_ROOTS:
+            raise VastHostError(f"scrub is limited to {SCRUB_ROOTS}")
+        target = base / PurePosixPath(*parts)
+        if not (target.exists() or target.is_symlink()):
+            continue
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+            removed_files += 1
+            continue
+        resolved = resolve_in_root(root, "/".join(parts))
+        # Bottom-up walk that never follows a link: a link is removed, its target is untouched.
+        for current, directories, files in os.walk(resolved, topdown=False, followlinks=False):
+            for name in files:
+                (Path(current) / name).unlink()
+                removed_files += 1
+            for name in directories:
+                path = Path(current) / name
+                if path.is_symlink():
+                    path.unlink()
+                    removed_files += 1
+                else:
+                    path.rmdir()
+                    removed_dirs += 1
+        resolved.rmdir()
+        removed_dirs += 1
+    secrets_dir = resolve_in_root(root, ".secrets")
+    for name in secret_names:
+        if not _SECRET_NAME_PATTERN.fullmatch(name):
+            raise VastHostError("a scrubbed secret must be a plain file name in .secrets/")
+        path = secrets_dir / name
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+            removed_files += 1
+    return {"removed_files": removed_files, "removed_dirs": removed_dirs}
+
+
+def _cmd_scrub(args: argparse.Namespace) -> int:
+    """Remove run state and session keys; destroying the instance is the real guarantee."""
+
+    root = Path(args.project_root).resolve()
+    print(json.dumps(scrub_paths(root, args.path, args.secret), sort_keys=True))
+    return 0
+
+
+def _cmd_vlm_command(args: argparse.Namespace) -> int:
+    """Print the managed VLM server argument vector (one token per line) or one field of it."""
+
+    from image_correction.config import load_runtime_settings
+    from image_correction.qwen_service import managed_qwen_server_config
+
+    resolved = load_runtime_settings(args.config, args.project_root)
+    try:
+        server = managed_qwen_server_config(resolved)
+    except ValueError as error:
+        raise VastHostError(f"the VLM server config is invalid: {error}") from error
+    if server.host != LOOPBACK_HOST:
+        raise VastHostError("the VLM server must listen on loopback")
+    if args.field == "port":
+        print(server.port)
+    elif args.field == "alias":
+        print(server.model_alias)
+    else:
+        for token in server.command():
+            if "\n" in token:
+                raise VastHostError("a VLM server argument contains a newline")
+            print(token)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the ``python -m image_correction.vast_host`` parser."""
 
@@ -3431,6 +3788,8 @@ def build_parser() -> argparse.ArgumentParser:
     free = sub.add_parser("gpu-free", help="Wait until GPU memory is released")
     common(free, gpu_inputs=False)
     free.set_defaults(func=_cmd_gpu_free)
+    used = sub.add_parser("gpu-used", help="Print GPU memory in use and the compute pids")
+    used.set_defaults(func=_cmd_gpu_used)
     watch = sub.add_parser("watch", help="Kill a process group that exceeds the VRAM cap")
     common(watch)
     watch.add_argument("--pid", required=True)
@@ -3500,6 +3859,19 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("--edit-image", default=None)
     probe.add_argument("--output-dir", required=True)
     probe.set_defaults(func=_cmd_probe_images)
+    refs = sub.add_parser(
+        "probe-references", help="Probe an Images Edit endpoint with N real input images"
+    )
+    common(refs, gpu_inputs=False)
+    refs.add_argument("--base-url", required=True)
+    refs.add_argument("--model", required=True)
+    refs.add_argument("--api-key-file", required=True)
+    refs.add_argument("--count", type=int, required=True)
+    refs.add_argument("--field-name", required=True, choices=IMAGE_FIELD_NAMES)
+    refs.add_argument("--image-size", required=True)
+    refs.add_argument("--timeout-seconds", type=float, required=True)
+    refs.add_argument("--output-dir", required=True)
+    refs.set_defaults(func=_cmd_probe_references)
     bind = sub.add_parser("verify-bind", help="Fail unless every port listens on loopback only")
     bind.add_argument("--port", action="append", type=int, required=True)
     bind.add_argument("--pgid", type=int, default=None)
@@ -3535,6 +3907,35 @@ def build_parser() -> argparse.ArgumentParser:
     record.add_argument("--verify-json", default=None)
     record.add_argument("--output", required=True)
     record.set_defaults(func=_cmd_runtime_record)
+    foreign = sub.add_parser(
+        "foreign-credentials", help="Fail when the host holds a credential besides the HF token"
+    )
+    foreign.add_argument("--project-root", default=".")
+    foreign.add_argument("--allow", action="append", default=[], help="A session service key name")
+    foreign.set_defaults(func=_cmd_foreign_credentials)
+    ready = sub.add_parser("write-ready", help="Write the ready record of one held service")
+    ready.add_argument("--project-root", default=".")
+    ready.add_argument("--file", required=True)
+    ready.add_argument("--key-file", required=True)
+    ready.add_argument("--service-id", required=True)
+    ready.add_argument("--provider", required=True)
+    ready.add_argument("--runtime", required=True)
+    ready.add_argument("--model", required=True)
+    ready.add_argument("--runtime-version", required=True)
+    ready.add_argument("--port", type=int, required=True)
+    ready.add_argument("--pid", type=int, required=True)
+    ready.add_argument("--hold-deadline-epoch", type=int, required=True)
+    ready.set_defaults(func=_cmd_write_ready)
+    scrub = sub.add_parser("scrub", help="Remove run state below .tmp/ and runs/ and session keys")
+    scrub.add_argument("--project-root", default=".")
+    scrub.add_argument("--path", action="append", default=[])
+    scrub.add_argument("--secret", action="append", default=[])
+    scrub.set_defaults(func=_cmd_scrub)
+    vlm = sub.add_parser("vlm-command", help="Print the managed VLM server command")
+    vlm.add_argument("--project-root", default=".")
+    vlm.add_argument("--config", default="configs/evaluation/vast-l40s.local.yaml")
+    vlm.add_argument("--field", choices=("argv", "port", "alias"), default="argv")
+    vlm.set_defaults(func=_cmd_vlm_command)
     return parser
 
 
