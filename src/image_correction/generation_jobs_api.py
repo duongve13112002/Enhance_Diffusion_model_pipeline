@@ -182,8 +182,9 @@ def _receipt_response(job: GenerationJob, status: int, limits: CorrectionJobsApi
     return _json_response(content, status, limits)
 
 
-def _error(status: int, code: str, limits: CorrectionJobsApiLimits) -> Response:
-    encoded = json.dumps({"error": code}, separators=(",", ":")).encode()
+def _error(status: int, code: str, limits: CorrectionJobsApiLimits, detail: str = "") -> Response:
+    body = {"error": code, "detail": detail} if detail else {"error": code}
+    encoded = json.dumps(body, separators=(",", ":")).encode()
     return Response(status_code=status, content=encoded, media_type="application/json")
 
 
@@ -228,7 +229,7 @@ def create_generation_jobs_router(
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except GenerationPipelineError as error:
-            return _error(error.status, error.code, limits)
+            return _error(error.status, error.code, limits, error.detail)
         except TimeoutError:
             return _error(408, "generation_request_timeout", limits)
         except Exception as error:

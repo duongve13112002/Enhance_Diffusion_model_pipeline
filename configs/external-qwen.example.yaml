@@ -165,7 +165,6 @@ policy:
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
-  max_added_instances: 2
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3

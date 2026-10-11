@@ -33,6 +33,7 @@ from .image_generation import (
     GenerationError,
     GenerationModel,
     GenerationSettings,
+    limit_detail,
 )
 from .image_generation_client import GenerationClientSettings
 
@@ -40,7 +41,8 @@ from .image_generation_client import GenerationClientSettings
 # the same grammar validates configuration keys and the id a request names.
 GENERATOR_ID_PATTERN = r"[a-z0-9][a-z0-9.-]{0,63}"
 # Protocol-bound parser sanity bound of ``n.default`` and ``n.max``. It is not a product
-# maximum: each profile sets its own limit below it.
+# maximum: each profile sets its own limit below it, and a request above that limit is
+# refused with both numbers (``ProductCountError``).
 PRODUCT_N_SANITY_BOUND = 64
 # Protocol-bound registry size bound (parser sanity, not a product limit).
 MAX_GENERATORS = 16
@@ -125,7 +127,11 @@ class ProductCountError(GenerationError):
     """A product ``n`` above the profile limit; carries the limit for the precise reason."""
 
     def __init__(self, requested: int, limit: int) -> None:
-        super().__init__("n_exceeds_profile_limit", 400)
+        super().__init__(
+            "n_exceeds_profile_limit",
+            400,
+            detail=limit_detail("n", requested, limit, what="profile limit"),
+        )
         self.requested, self.limit = requested, limit
 
 

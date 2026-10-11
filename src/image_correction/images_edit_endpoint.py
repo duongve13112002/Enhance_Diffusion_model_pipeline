@@ -53,6 +53,7 @@ from .editor_contracts import (
     RequirementBinding,
     RequirementDisposition,
 )
+from .image_generation import limit_detail
 from .image_headers import (
     read_encoded_image_header,
     read_png_structure,
@@ -108,10 +109,12 @@ _DO_NOT_TRANSFER = ("Anything the Images Edit prompt does not request.",)
 class ImagesEditInputError(ValueError):
     """One client-side Images Edit rejection with a fixed, non-sensitive code."""
 
-    def __init__(self, code: str, status: int = 400) -> None:
+    def __init__(self, code: str, status: int = 400, *, detail: str = "") -> None:
         super().__init__(code)
         self.code = code
         self.status = status
+        # Numbers behind a capability refusal; fixed names and integers, never input text.
+        self.detail = detail
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,7 +263,11 @@ async def read_images_edit_upload(request: Request, limits: ImagesEditLimits) ->
                     # ``image`` and ``image[]`` together would make the order ambiguous.
                     raise ImagesEditInputError("invalid_image_part")
                 if len(images) >= limits.max_images:
-                    raise ImagesEditInputError("reference_limit_exceeded")
+                    raise ImagesEditInputError(
+                        "reference_limit_exceeded",
+                        detail=f"images: more than {limits.max_images} uploaded, upload limit "
+                        f"{limits.max_images}",
+                    )
                 images.append((media, buffer))
             target, target_limit = buffer, limits.max_image_bytes
             return
@@ -354,7 +361,12 @@ def build_images_edit_request(
     if prompt is None or not prompt.strip() or "\x00" in prompt:
         raise ImagesEditInputError("prompt_required")
     if len(prompt) > MAX_TRANSPORT_PROMPT:
-        raise ImagesEditInputError("prompt_too_large")
+        raise ImagesEditInputError(
+            "prompt_too_large",
+            detail=limit_detail(
+                "prompt", len(prompt), MAX_TRANSPORT_PROMPT, what="character limit"
+            ),
+        )
     if fields.get("model") != capabilities.model_id:
         raise ImagesEditInputError("model_mismatch")
     for name, allowed in (
@@ -364,7 +376,9 @@ def build_images_edit_request(
         ("stream", "false"),
     ):
         if name in fields and fields[name] != allowed:
-            raise ImagesEditInputError(f"{name}_unsupported")
+            raise ImagesEditInputError(
+                f"{name}_unsupported", detail=_unsupported_detail(name, fields[name])
+            )
     for name in _EXTENSION_TEXT_FIELDS.intersection(fields):
         if name not in config.extension_fields:
             raise ImagesEditInputError("unsupported_field")
@@ -374,7 +388,15 @@ def build_images_edit_request(
     source_media, source_bytes = upload.images[0]
     references = upload.images[1:]
     if len(references) > capabilities.max_reference_images:
-        raise ImagesEditInputError("reference_limit_exceeded")
+        raise ImagesEditInputError(
+            "reference_limit_exceeded",
+            detail=limit_detail(
+                "reference images",
+                len(references),
+                capabilities.max_reference_images,
+                what="route limit",
+            ),
+        )
     source = _image_payload(
         source_bytes,
         media=source_media,
@@ -527,12 +549,26 @@ def result_failure_status(result: EditorResult) -> tuple[int, str]:
     return 500, code
 
 
-def openai_error_body(code: str, *, status: int) -> dict[str, Any]:
-    """Return the OpenAI error shape; the message never echoes request content."""
+def _unsupported_detail(name: str, value: str) -> str:
+    """Name the capability behind an unsupported field; only a short integer is echoed."""
+
+    if name == "n":
+        shown = f"{value} requested" if re.fullmatch(r"[0-9]{1,6}", value) else "a different value"
+        return f"n: {shown}; this edit service returns 1 image per call"
+    return ""
+
+
+def openai_error_body(code: str, *, status: int, detail: str = "") -> dict[str, Any]:
+    """Return the OpenAI error shape; the message never echoes request content.
+
+    ``detail`` is the numbers-only capability text of the refusal (limit and requested).
+    """
 
     return {
         "error": {
-            "message": "Images Edit request failed.",
+            "message": f"Images Edit request failed: {detail}"
+            if detail
+            else "Images Edit request failed.",
             "type": "invalid_request_error" if 400 <= status < 500 else "server_error",
             "param": None,
             "code": code,

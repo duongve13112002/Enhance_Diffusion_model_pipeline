@@ -127,3 +127,143 @@ Silent or misleading outcomes: A3, A4, A5, A6, A7, A8, A10, A11, A12, A13, A17, 
 - **What was already done:** swept `src/`, `configs/`, `contracts/` and `prompts/` for quantity rules in AUTO-ADD, count grammar, edit rounds, generation `n`, references, prompt/image size, planner ledger and cost budgets; probed the count grammar (cardinals and ordinals beyond twelve, hyphen compounds and 1000 return `None`); classified each row.
 - **What the next agent must do:** phase 2 (needs an explicit user command per CLAUDE.md section 10): implement the change list in section 2 in order; first answer Q2; write a Configuration impact for the removed keys; update R-195 and the docs listed; add the Hypothesis grammar properties; re-mint stale records per section 3; trace the "not traced" items in section 5 before editing them.
 - **What must not be repeated:** the sweep and the probe; relaxing feasibility checks (area, aspect, overlap, protected region) to make a count pass; treating `max_edit_rounds`, reference and cost budgets as product caps; replacing a removed cap with a larger hidden constant instead of a named, documented protocol bound.
+
+# Phase 2, attempt 1 (agent `sonnet-qcapsimpl`, Claude Sonnet 5.5, high effort; worktree `r3-qcaps` at `7f35cf3e`)
+
+Requirements: R-190, R-193, R-194, R-195 (amended), R-221, R-233, R-056, R-180, R-235 as cited in the phase-1 table. PM decisions Q1-Q4 applied as written in the brief.
+
+## P2.1 Fail-closed allowlist invariant (decision 130; stated before code)
+
+`trusted_count` / `_count_phrase` establish a count only when ALL hold; otherwise the result is `None` (never a default, never a clamp):
+
+1. **Alphabet.** The raw text and its NFKC form use ASCII letters, digits, single spaces and one final period. A hyphen is allowed only inside a closed numeral compound (`twenty-one` .. `ninety-nine`, `twenty-first` .. `ninety-ninth`); any other hyphen, and every non-ASCII dash or space-like character, leaves the text unestablished. Ordinals must be ASCII in the raw spelling; cardinal words may fold through NFKC as at HEAD, and several non-decimal numeric characters (`2²`) are refused (see P2.7).
+2. **One numeral.** The text holds exactly one contiguous numeral span and no other numeric character or quantity word. Cardinal spans: digits `[1-9][0-9]{0,2}`; words 1..19; a tens word alone or followed by one hyphen or one space and a units word 1..9; `[unit|a] hundred` followed optionally by `[and] <1..99 numeral>`. Ordinal spans (2..999): words second..nineteenth, tens-th, tens + units-th (hyphen or space), `[unit] hundredth`, `[unit] hundred [and] <ordinal 1..99>`; suffix forms `2nd`..`999th` with the correct suffix for the value. `and` is accepted only after `hundred` inside one span.
+3. **Position.** The tokens before the span are exactly one allowed lead (`_COUNT_LEADS`, or `_ORDINAL_LEADS` for ordinals), then one nominal phrase equal to the target, then one allowed tail.
+4. **Bound.** Values 1..999 (ordinal 2..999). A numeral that is well formed but above 999 (`1000`, `one thousand`, `a million`; `1,000` has a comma, which the alphabet excludes, so it stays `count_unestablished`) never establishes a count; it is classified `placement_count_beyond_grammar` -> `automatic_add_count_beyond_grammar`, which routes to review. This classification changes the reason only; it never yields a number.
+5. **Refusals of an accepted n.** After the grammar, the only reasons an accepted n can be refused are feasibility (`automatic_add_area_out_of_range`, `_aspect_out_of_range`, `_boxes_overlap`, `_protected_overlap`, `placement_size_out_of_bounds`, `_occlusion_exceeded`, `_scale_implausible`, `_touches_protected`, relation checks), the named capability limit (one kind per audit, `automatic_add_target_ambiguous`/`placement_limit_exceeded`), and the named protocol bound `automatic_add_reply_bounds` (reply carries at most 64 boxes; named field, requested and limit).
+
+## P2.2 Design decisions so far (progress note)
+
+- Code read: `observation_audit.py` grammar (`_NUMBER_WORDS`, `_ORDINAL_WORDS`, `_COUNT_TEXT`, `_count_phrase`, `_bind_group`, `validate_placement`, reply model and schema), `automatic_placement.py` (`check_selection`, `derive_selection`, record), `config.py` fields. Pre-mortem class 4 and 6 numbers checked against the code: current caps are 8 (`max_placements`, `max_added_instances`), `MAX_EXISTING_INSTANCES` 16, record boxes 8 (the pre-mortem agrees).
+- New `PlacementCode` members `COUNT_BEYOND_GRAMMAR` and `REPLY_BOUNDS` map by the default rule (`automatic_add_` + code minus `placement_`) to the two named reasons; both are added to `AUTOMATIC_ADD_REASONS`.
+- `_closed_alphabet` gains the closed hyphen numeral set only; `_QUANTITY_WORDS` gains every generated number word so an ordinal such as `thirteenth` is never read as an open-class modifier.
+
+## P2.3 Progress (context checkpoint 1)
+
+DONE in source: `observation_audit.py` (numeral tables generated from word lists; `_numeral_span` / `_numeral_value` / `_cardinal_words`; hyphen set in `_closed_alphabet`; `count_beyond_grammar`; `MAX_REPLY_BOXES = 64` for `MAX_ADDED_INSTANCES`, `MAX_EXISTING_INSTANCES`, `MAX_KEEP_BOXES`; `PlacementCode.COUNT_EXCEEDS_LIMIT` replaced by `COUNT_BEYOND_GRAMMAR` and `REPLY_BOUNDS`; `PlacementLimits.max_added_instances` removed; `_bind_group` returns `REPLY_BOUNDS` when the total cannot fit any reply: total > 64 + 64, or > 64 + 1 for an ordinal); `automatic_placement.py` (cap check, `REASON_COUNT_ABOVE_CAP` removed; two named reasons added; failure mapping reports the named bounds).
+TODO: `config.py` (two keys, docstrings, cross-check), `requirement_runtime.py:494`, five profiles + `configs/README.md`, the A13/E2/G/P/R named-limit messages, tests (update old, add pre-mortem and Hypothesis), docs (R-195, architecture, R3-auto-add, N056, N068, prompts/README), checks, mutants, final audit rows and stale scopes.
+
+## P2.4 Progress (context checkpoint 2)
+
+DONE: config keys and five profiles and `configs/README.md` (P2.3 TODO list); `wp8_grounding.py` wire codes; existing tests updated (`test_automatic_add_{config,selection,record,mint}`, `test_auto_reference_config`, `test_reviewed_placement_{planning,properties}`, `test_missing_object_placement`, `reviewed_placement_fixtures`); new `tests/unit/number_forms.py` (independent spelling oracle). `observation_audit.py`: `_Refusal(code, detail)`, `PlacementDecision.detail`, `PlacementPlan.details`, `PlacementOutcome.details/detail_for`, `COUNT_GRAMMAR_MAX = 999`, A10 "one object kind per audit; N kinds requested", A15 "R requested, k pass the <check> check" (`_room_detail`), open_questions text carries the detail.
+TODO (in order): `audit_service.py:469,552` pass `details`; `AutomaticPlacementError.detail` + `AutomaticRefusal.detail` (A15 in `check_selection`); A13 clamp (`observation_audit.py ~486`, `auto_reference_synthesis.py:447`); E2 clamps (`candidate_coordinator.py:1514,1518`, `correction_review_operator.py:1327,1905`); E1 `correction_runtime.py:1846`; G1/G4/G5/P2/P3/R2 named-limit messages; new tests (pre-mortem classes + Hypothesis); focused run; ruff/format/flake8/mypy; mutants; docs (task 9); Phase 2 section (audit rows, literal classes, stale scopes, not_run, labels); delete `.tmp/qcapsimpl`.
+Tip: a bash heredoc with python containing quotes fails in this tool; write the patch with the Write tool into `.tmp/qcapsimpl/` and run it.
+
+## P2.5 Progress (context checkpoint 3)
+
+DONE since P2.4: A13 clamp removed (`observation_audit.preservation_goals`, `auto_reference_synthesis`, `MAX_PRESERVE_ITEMS` deleted); E2 clamps replaced by `config.route_window` (raises `ValueError` "N candidate routes are configured but execution.max_edit_rounds allows M"; callers: `candidate_coordinator._eligible_routes` -> `CandidateCoordinatorError`, `correction_review_operator._route_window` -> `OperatorReviewError`, `automatic_route_bound` -> `AutomaticRefusal("G36", ..., detail)`); tests updated (`test_automatic_mint`, `test_candidate_coordinator`). E1 numbers in `correction_runtime._validate_request_policy`. G1/G5/G3: `GenerationError.detail` + `limit_detail()` (`image_generation.py`), `ProductCountError` detail, `GenerationPipelineError.detail`, jobs API body `{"error", "detail"}` only when a detail exists. G4/P2/R2: `ImagesEditInputError.detail`, `openai_error_body(detail=)`, editor_service passes it. P3: `generation_prompt_budget` messages carry counted and limit. R2 at `correction_production`: `_qwen_budget_refusal`. ruff check and format clean on changed files.
+TODO: fix 5 focused failures (jobs API `n_exceeds_profile_limit` body now has `detail`; images edit message for non-`n` fields must stay "Images Edit request failed." -> detail only for `n`), add tests for E1/G1/G4/G5/P2/P3/R2/E2/A13 messages, pre-mortem + Hypothesis tests (`tests/unit/test_quantity_caps_grammar.py`), full focused rerun, flake8, mypy, mutants (scratch copy under `.tmp/qcapsimpl/mut`), docs (task 9), Phase 2 section, delete `.tmp/qcapsimpl`.
+
+## P2.6 Progress (context checkpoint 4)
+
+DONE: new tests `tests/unit/test_quantity_caps_grammar.py` (Hypothesis `ci` properties: every cardinal 1..999 and ordinal 2..999 in every accepted form, oracle implication over random token lists, beyond-grammar naming, reply-bound property for n 1..999; pre-mortem classes 1-5 cases; A10/A15 details; 64-box schema bound) and `tests/unit/test_quantity_caps_messages.py` (E2 `route_window`, A13, G5, R2); message assertions added to `test_correction_runtime` (E1), `test_generation_registry` (G1), `test_generation_pipeline_gemini` (P3), `test_images_edit_endpoint` (G4, P2, R2 upload). Finding while testing: grouping fails with `REPLY_BOUNDS` above 128; with one visible object a reply may add at most 64, so n in 66..128 is `REPLY_BOUNDS` ("N to add; one reply carries at most 64 new boxes") unless the reply lists the visible objects.
+TODO: focused rerun; ruff/format/flake8/mypy once; mutants (scratch `.tmp/qcapsimpl/mut`); docs (task 9); Phase 2 section (audit rows, literal classes, stale scopes, not_run, labels); delete `.tmp/qcapsimpl`.
+
+## P2.7 Result (final for attempt 1)
+
+Status: change-list items 1-10 are implemented; focused checks pass (below). Nothing was committed or pushed (the brief does not ask for it). No full suite, no CI, no live model call was run.
+
+### Pre-mortem class to test map (`tests/unit/test_quantity_caps_grammar.py` = G, `test_quantity_caps_messages.py` = M)
+
+| Class | Tests |
+|---|---|
+| 1 Unicode and spelling | G: `test_unicode_space_folds_to_the_one_space_of_a_compound`, `test_malformed_or_foreign_numerals_never_establish_a_count`, `test_an_ordinal_is_plain_ascii_in_its_raw_spelling`, `test_text_outside_the_allowlist_never_yields_a_count` (property) |
+| 2 Negation and quantity | G: `test_negation_range_and_quantity_modifiers_never_establish_a_count`, `test_one_contiguous_numeral_is_one_count`; `test_missing_object_placement.py::test_a_compound_quantity_never_becomes_the_trusted_total` |
+| 3 Identity and binding | G: `test_a_count_of_another_noun_never_binds_to_the_target`, `test_two_object_kinds_are_refused_naming_the_capability_limit`; `test_automatic_add_record.py::test_a_stored_record_that_still_carries_a_removed_limit_is_refused` |
+| 4 Ordinal arithmetic | G: `test_ordinal_arithmetic_attacks_are_not_counted`, `test_the_ordinal_total_is_the_ordinal_and_adds_exactly_one`, `test_every_ordinal_in_every_accepted_form_parses_to_its_value` (property); O1 in the existing ordinal mismatch tests |
+| 5 Resource exhaustion | G: `test_an_accepted_count_is_only_ever_refused_by_a_named_bound` (property, n 1..999), `test_the_hundred_and_thirty_cups_request_names_the_reply_bound`, `test_the_largest_count_a_reply_can_carry_is_planned`, `test_a_reply_with_more_than_the_protocol_boxes_is_a_schema_failure`, `test_a_number_beyond_the_grammar_is_named_and_never_counted` |
+| 6 Protocol and evidence integrity | G: `test_the_protocol_bounds_are_named_constants_not_configuration`, `test_a_feasibility_refusal_names_how_many_footprints_pass_the_check`, `test_two_object_kinds_...`; M: G5 (n, prompt, size), E2, A13, R2 |
+| 7 False pass | G: `test_text_outside_the_allowlist_never_yields_a_count`, `test_beyond_grammar_is_only_a_well_formed_numeral_over_the_limit` (beyond-grammar never yields a number); a cardinal is never read as an ordinal (`test_every_ordinal_...`) |
+
+Hypothesis properties on the default `ci` profile: (1) every n in 1..999 in every accepted cardinal form parses to n, every ordinal 2..999 likewise; (2) text outside the allowlist never yields a count (oracle implication over random token lists); (3) for an accepted n the only refusals are feasibility or the named bounds (reply-bound property).
+
+### Correction to P2.1 item 1
+
+Raw-spelling ASCII applies to ordinals only. Cardinal words may fold through NFKC (fullwidth letters stay accepted as at HEAD, and one compatibility numeric character stays one cardinal); several non-decimal numeric characters ("2²") are refused. This keeps the pre-existing behaviour and is covered by the existing fullwidth tests.
+
+### PM override applied
+
+`twenty one mugs`, `twenty-one mugs`, `a hundred and one mugs` -> accepted (22/42/101 in tests). `twenty mugs and one plate`, `five and two mugs`, `two pairs of cups` stay unestablished. `tests/unit/test_missing_object_placement.py` expectations for "twenty two cups"/"twenty-two cups"/"forty two cups" changed from `None` to 22/22/42; the Sol S1 compound test now uses `twenty two cups and one plate`. The superseded refusals in `tasks/R3_QUANTITY_CAPS_PREMORTEM_GEMINI.md` were not edited (PM file).
+
+### Configuration audit
+
+| Setting / limit | Config path or constant | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| `review.automatic_add.max_placements` | REMOVED | `AutomaticAddSettings` is frozen and strict; an unknown key fails profile load | five profiles + `configs/README.md` updated | `test_automatic_add_config.py::test_a_removed_count_limit_is_refused_in_both_blocks` (key parametrised) | n/a (removed) |
+| `placement_planning.max_added_instances` | REMOVED | same (`PlacementPlanningSettings`) | five profiles | `test_automatic_add_config.py::test_a_removed_count_limit_is_refused_in_both_blocks` and `test_no_committed_profile_declares_a_removed_count_limit` | n/a (removed) |
+| `placement_planning.max_placements_per_audit` | KEPT, `ge=1 le=1` | `config.py` field | all profiles = 1 | existing config tests | safety-bound (I1: one ADD group) |
+| `automatic_add.min/max_area_fraction`, `min/max_aspect` | KEPT, config | `AutomaticAddSettings` ranges | profiles | existing non-default tests | configurable (feasibility) |
+| `automatic_add.ordinal_requests` | KEPT, config | `StrictBool` | profiles true | existing | configurable |
+| `execution.max_edit_rounds` vs route order (E2) | KEPT, config; clamp removed (`config.route_window`) | profile load already requires coverage | profiles | M: Hypothesis `route_window` | configurable |
+| dev generation `n.max` (G1) | KEPT, `ProductCountSettings.max` (`le=PRODUCT_N_SANITY_BOUND`; dev `configs/dev.yaml` `max: 4`) | `generation_registry` | dev 4, H200 8 | `test_generation_registry` (detail `n: 5 requested, profile limit 4`), M (G5) | configurable; named capability limit (Q3) |
+| Images Edit `n` = 1 (G4) | service capability | `images_edit_endpoint` | n/a | `test_images_edit_endpoint` message | protocol-bound (capability, Q4) |
+| reference images upload limit (R2) | route capability | `images_edit_endpoint` | n/a | `test_images_edit_endpoint` | protocol-bound |
+
+No new setting was added. Reason: every new bound is a protocol or feasibility bound with no deployment choice in it.
+
+### Retained literals in the changed path (classification)
+
+| Literal | Class |
+|---|---|
+| `COUNT_GRAMMAR_MAX = 999` (grammar reads 1..999) | protocol-bound (grammar; above it `automatic_add_count_beyond_grammar`) |
+| `MAX_REPLY_BOXES = 64` and `MAX_ADDED_INSTANCES`, `MAX_EXISTING_INSTANCES`, `MAX_KEEP_BOXES` (= 64) | protocol-bound (VLM reply schema, `automatic_add_reply_bounds`) |
+| `MAX_AUTONOMOUS_PLACEMENT_GROUPS = 1` | safety-bound (I1) |
+| ordinal adds exactly one, requires `visible_count == n - 1` | safety-bound (O1) |
+| `MAX_PLACEMENT_GROUPS = 8`, `MAX_SCENE_OBJECTS = 8`, `MAX_KEEP_ITEMS = 16` | protocol-bound (reply/payload schema, unchanged) |
+| 512 requirements/plan field, `PRODUCT_N_SANITY_BOUND = 64`, `MAX_TRANSPORT_PROMPT = 65_536` | protocol-bound (unchanged, now named in the message) |
+| `_DEFAULT_PRESERVE` text | protocol-bound (plan field default, unchanged) |
+| number words/ordinal stems, suffix table | protocol-bound (grammar vocabulary, generated, oracle independent in `number_forms.py`) |
+| test literals (`"twenty one mugs"`, 80x80 grids, counts) | test-only |
+| defect | none found |
+
+### Checks (each run once on the final bytes unless noted)
+
+- Focused batch 1 (`test_missing_object_placement`, `test_a3_synthesized_placement`, `test_reviewed_placement*`, `test_r3_semantic_attestation`, `test_wp8_grounding`, `test_automatic_*`, `test_native_only_routes`, `test_observation_audit`, `test_candidate_coordinator`): 4974 passed.
+- Focused batch 2 (`test_config*`, `test_auto_reference_config`, `test_correction_runtime`, `test_correction_production`, `test_correction_review_operator`, `test_editor_service*`, `test_generation_*`, `test_image_generation*`, `test_flux2_generation*`, `test_images_edit*`, the two new test files): 4486 passed, 2 starlette deprecation warnings.
+- After the last two source/test edits (a mypy rename in `observation_audit.py`, one added ordinal test): re-ran `test_missing_object_placement`, `test_observation_audit`, both new files and `test_automatic_add_selection`: 3865 passed.
+- `ruff check`: `All checks passed!`. `ruff format --check` (38 changed/new Python files): `38 files already formatted`. `flake8`: no output, rc 0. `mypy` (project config, `src/image_correction`): `Success: no issues found in 262 source files`. (mypy on `tests/` is not part of the project config and reports pre-existing errors; not changed.)
+- Windows only; Ubuntu CI not run.
+
+### Mutants (scratch copy `.tmp/qcapsimpl/mut`, each loaded, focused tests: both new files + `test_reviewed_placement_planning`, `test_automatic_add_selection`, `test_generation_registry`)
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | `COUNT_GRAMMAR_MAX` 999 -> 99 | killed (2 failed) |
+| M2 | `MAX_REPLY_BOXES` 64 -> 32 | killed (2) |
+| M3 | `total > reply_room` -> `>=` | killed (1) |
+| M4 | `to_add > MAX_ADDED_INSTANCES` -> `>=` | killed (1) |
+| M5 | `route_window` `>` -> `>=` | killed (1) |
+| M6 | A13 clamp restored (`satisfied[:8]`) | killed (1) |
+| M7 | `_room_detail` numbers swapped | killed (1) |
+| M8 | ordinal raw-ASCII check disabled | first SURVIVED; added `test_an_ordinal_is_plain_ascii_in_its_raw_spelling`; then killed (2) |
+| M9 | ordinal floor 2 -> 1 | killed (2) |
+| M10 | `limit_detail` field order swapped | killed (3) |
+
+### Stale evidence scopes (listed, not regenerated)
+
+All of section 3, plus: the reply schema `maxItems` (8 -> 64) and prompt payload `max_new_objects`; the `PlacementCode`/reason-code registration (new `automatic_add_count_beyond_grammar`, `automatic_add_reply_bounds`, removed `automatic_add_count_above_cap`); `AutomaticPlacementRecord` and `AutomaticAddSettings` hashes (field removed); `PlacementPlanningSettings` hash; config and policy hashes of dev, linux-h200, r3-gen-8gb.example, services/correction.example, external-qwen.example; `tasks/R3_AUTO_ADD_*` evidence reports; the jobs API error body now carries an optional `detail`.
+
+### not_run / not traced
+
+- Full suite, Ubuntu/Windows CI, any live VLM/GPU/hosted call, regeneration of evidence reports.
+- `detail` is not propagated through the cross-service `image_generation_client`; `qwen_client.py:805` and `openai_images_editor.py:1242` prompt-too-large messages were not changed or traced.
+- Phase-1 untraced items A17, L1, P4 (`max_image_bytes`, `max_image_pixels`), P5 on non-composite routes: not re-traced; no new silent clamp was found in the changed paths.
+- The real Qwen3.5-2B behaviour above 3 boxes (no model call allowed).
+- `implementation-notes.md`, `tasks/STATUS.md`, `PROJECT_CONTEXT.md`, `IMPLEMENTATION_PLAN.md`, `DECISIONS_INDEX.md`, `tasks/LESSONS_LEARNED.md` untouched by instruction (PM at integration).
+
+### Handoff
+
+- **Current status:** implementation, tests, docs and mutants complete in worktree `r3-qcaps` (uncommitted, 48 files changed plus 3 new test files). Ready for review; not integrated.
+- **What was already done:** everything in P2.3-P2.7; the PM override on compound numerals; named, quantitative messages for A10, A15, G1, G4, G5, P2, P3, R2, E1, E2; clamps A13 and E2 removed; docs of change-list item 9.
+- **What the next agent must do:** review the delta once (grammar `_numeral_span`/`_numeral_value`/`_count_phrase`, `_bind_group` reply room, `route_window` callers, `detail` plumbing); the PM runs CI once, regenerates stale evidence, updates `implementation-notes.md`, STATUS, DECISIONS_INDEX and LESSONS_LEARNED.
+- **What must not be repeated:** do not re-add a count cap or a clamp; do not run `ruff check --fix` on `test_quantity_caps_grammar.py` (it unescapes `\uXXXX`); do not rerun the focused batches on unchanged bytes; do not read `detail` as user text (it carries numbers only).

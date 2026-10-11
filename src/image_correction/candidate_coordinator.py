@@ -22,6 +22,7 @@ from image_correction.automatic_review import (
     record_automatic_pass,
     settle_automatic_exit,
 )
+from image_correction.config import route_window
 from image_correction.correction_jobs import (
     AutoReferenceRevokedError,
     CandidateAttemptRecord,
@@ -1515,7 +1516,13 @@ class CandidateCoordinator:
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
         if self._is_placement_job(job_id):
             return self._routes[:1]
-        return self._routes[: self._settings.max_edit_rounds]
+        try:
+            window = route_window(
+                [route.service_id for route in self._routes], self._settings.max_edit_rounds
+            )
+        except ValueError as error:
+            raise CandidateCoordinatorError(str(error)) from None
+        return self._routes[: len(window)]
 
     def _persist_candidate(
         self,

@@ -75,7 +75,6 @@ from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.knowledge_auto_bundles import AutoReferenceBundle
 from image_correction.observation_audit import (
     _DEFAULT_PRESERVE,
-    MAX_PRESERVE_ITEMS,
     EditProposal,
     ObservationVerdict,
     PlacementCode,
@@ -444,7 +443,7 @@ def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
         if item["status"] == RequirementStatus.SATISFIED.value
         and item["kind"] != RequirementKind.NEGATIVE.value
     ]
-    unique = list(dict.fromkeys(texts))[:MAX_PRESERVE_ITEMS]
+    unique = list(dict.fromkeys(texts))
     return unique or [_DEFAULT_PRESERVE]
 
 

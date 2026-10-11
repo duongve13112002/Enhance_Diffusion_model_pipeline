@@ -17,7 +17,6 @@ from image_correction.automatic_placement import (
     REASON_AREA_OUT_OF_RANGE,
     REASON_ASPECT_OUT_OF_RANGE,
     REASON_BOXES_OVERLAP,
-    REASON_COUNT_ABOVE_CAP,
     REASON_COUNT_MISMATCH,
     REASON_COUNT_UNESTABLISHED,
     REASON_COUNT_UNQUANTIFIED,
@@ -38,7 +37,6 @@ from tests.unit.reviewed_placement_fixtures import TEST_GUARD, PlacementFixture,
 
 LIMITS = AutomaticAddSettings(
     enabled=True,
-    max_placements=3,
     min_area_fraction=0.002,
     max_area_fraction=0.25,
     min_aspect=0.25,
@@ -105,16 +103,11 @@ def test_counted_plural_request_derives_exactly_the_requested_number() -> None:
     assert len(derived.boxes) == derived.expected_count == 3
 
 
-def test_count_cap_override_refuses_a_lower_cap() -> None:
+def test_counted_request_is_not_bounded_by_any_configured_count() -> None:
+    # R-195: no setting limits how many objects the user may ask for.
+    assert "max_placements" not in AutomaticAddSettings.model_fields
     fx = placement_fixture("C05")
-    assert reason_of(lambda: derive(fx, automatic=limits(max_placements=2))) == (
-        REASON_COUNT_ABOVE_CAP
-    )
-
-
-def test_count_cap_override_accepts_a_higher_cap_than_the_profile() -> None:
-    fx = placement_fixture("C05")
-    assert len(derive(fx, automatic=limits(max_placements=5)).boxes) == 3
+    assert len(derive(fx).boxes) == 3
 
 
 def test_area_fraction_override_changes_the_outcome() -> None:
@@ -207,9 +200,9 @@ def test_count_must_equal_the_expected_number(expected: int) -> None:
     assert reason_of(lambda: check(boxes, expected_count=expected)) == REASON_COUNT_MISMATCH
 
 
-def test_count_above_the_cap_is_a_distinct_reason() -> None:
+def test_a_count_the_user_asked_for_is_never_refused_for_its_size() -> None:
     boxes = tuple((i * 200, 0, i * 200 + 100, 100) for i in range(4))
-    assert reason_of(lambda: check(boxes)) == REASON_COUNT_ABOVE_CAP
+    check(boxes, width=1000, height=1000)
 
 
 def test_bool_count_is_refused() -> None:
@@ -249,7 +242,7 @@ def test_two_mugs_with_one_visible_adds_one_and_two_visible_is_refused() -> None
     from tests.unit import test_missing_object_placement as c2
 
     ledger = c2.make_ledger("two mugs", [("entity", "two mugs")], max_excerpt_units=16)
-    limits_c2 = replace(c2.LIMITS, max_placements_per_audit=1, max_added_instances=3)
+    limits_c2 = replace(c2.LIMITS, max_placements_per_audit=1)
     policy = c2.approved(placement_approval="review_required")
     groups = placement_proposal_groups(
         ledger=ledger,
@@ -471,9 +464,8 @@ def test_ordinal_with_zero_visible_is_terminal_with_a_specific_reason() -> None:
 
 
 @pytest.mark.parametrize("n", [4, 9, 12])
-def test_ordinal_beyond_the_cap_still_places_exactly_one(n: int) -> None:
-    # The cap bounds placements; an ordinal always places one (PM decision, N1).
-    assert LIMITS.max_placements < n
+def test_ordinal_always_places_exactly_one(n: int) -> None:
+    # An ordinal places one object whatever its number (PM decision, N1; R-195).
     derived = derive(placement_fixture("ORD", ordinal=n))
     assert derived.expected_count == len(derived.boxes) == 1
 
@@ -567,7 +559,7 @@ def test_count_binding_property(expected: int, supplied: int) -> None:
         assert error.reason_code in AUTOMATIC_ADD_REASONS
         return
     assert len(boxes) == expected
-    assert 1 <= expected <= LIMITS.max_placements
+    assert expected >= 1
 
 
 _ORDINAL_FORMS = {
@@ -636,7 +628,7 @@ def test_a_group_mixing_a_certified_singular_and_a_bare_plural_is_unestablished(
 
 @pytest.mark.parametrize(
     "text",
-    ["a first mug", "a thirteenth mug", "a 13th mug", "the second mug", "second mug", "a mug"],
+    ["a first mug", "a 13rd mug", "a 1st mug", "the second mug", "second mug", "a mug"],
 )
 def test_text_outside_the_closed_ordinal_set_is_not_an_ordinal(text: str) -> None:
     from image_correction.observation_audit import ledger_ordinal
@@ -695,7 +687,6 @@ def _c2_group(text: str, target: str, *, ordinal_requests: bool) -> tuple[Any, A
     limits_c2 = replace(
         c2.LIMITS,
         max_placements_per_audit=1,
-        max_added_instances=3,
         ordinal_requests=ordinal_requests,
     )
     grouped = placement_proposal_groups(

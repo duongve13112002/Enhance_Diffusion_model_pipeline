@@ -58,8 +58,7 @@ The H200 activation reuses the correction example's conservative values below. T
 | Setting | Validation / effect | `linux-h200.yaml` recommendation |
 |---|---|---|
 | `placement_planning.enabled` | Strict boolean; proposal call only when eligible | `true` |
-| `.max_placements_per_audit` | Exactly one ADD group, a safety bound; several footprints may belong to that group | `1` |
-| `.max_added_instances` | Integer 1–8; bounds trusted additions | `3` |
+| `.max_placements_per_audit` | Exactly one ADD group (one object kind), a safety bound; several footprints may belong to that group. How many instances a request adds has no setting (decision 278): the count grammar reads 1 to 999 and the VLM reply carries at most 64 boxes (protocol bound `automatic_add_reply_bounds`); area, aspect, overlap and protected regions decide the rest. `review.automatic_add.max_placements` and `placement_planning.max_added_instances` are removed and rejected | `1` |
 | `.min_box_area_fraction` / `.max_box_area_fraction` | Finite positive ordered bounds, maximum at most 1 | `0.002` / `0.25` |
 | `.max_occlusion_fraction` | Finite 0–1 union-occlusion cap | `0.3` |
 | `.min_host_contact_fraction` | Finite 0.1–1; applied to actual SAM host support | `0.2` |

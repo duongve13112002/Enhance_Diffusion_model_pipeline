@@ -163,16 +163,18 @@ class AutomaticRefusal(Exception):  # noqa: N818 - a disposition carrier, not a 
     """The automatic authorizer refused a plan before any candidate existed.
 
     ``gate_id`` selects the allowlist outcome (a terminal non-success or a hard refusal)
-    and ``reason_code`` is the precise, gate-specific job reason.
+    and ``reason_code`` is the precise, gate-specific job reason. ``detail`` holds the
+    numbers behind the refusal (never user text); it is not part of the reason code.
     """
 
-    def __init__(self, gate_id: str, reason_code: str) -> None:
-        super().__init__(reason_code)
+    def __init__(self, gate_id: str, reason_code: str, detail: str = "") -> None:
+        super().__init__(f"{reason_code}: {detail}" if detail else reason_code)
         gate = AUTOMATIC_GATES.get(gate_id)
         if gate is None or gate.outcome is GateOutcome.PROCEED:
             raise ValueError("automatic refusal gate is invalid")
         self.gate_id = gate_id
         self.reason_code = reason_code
+        self.detail = detail
 
 
 @dataclass(frozen=True, slots=True)

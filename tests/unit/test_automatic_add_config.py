@@ -23,7 +23,6 @@ PROFILES = (
 )
 FIELDS = (
     "enabled",
-    "max_placements",
     "min_area_fraction",
     "max_area_fraction",
     "min_aspect",
@@ -53,14 +52,11 @@ def test_committed_profiles_declare_every_automatic_add_value(path: str) -> None
     assert settings.correction is not None
     declared = settings.correction.review.automatic_add
     assert declared is not None and declared.enabled is True
-    assert declared.max_placements == 3
     assert (declared.min_area_fraction, declared.max_area_fraction) == (0.002, 0.25)
     assert (declared.min_aspect, declared.max_aspect) == (0.25, 4.0)
     assert declared.ordinal_requests is True
     assert declared.review_page_enabled is True
     assert declared.review_page_name == "add-review.html"
-    assert settings.placement_planning is not None
-    assert settings.placement_planning.max_added_instances >= declared.max_placements
 
 
 @pytest.mark.parametrize("field", FIELDS)
@@ -83,10 +79,6 @@ def test_an_unknown_value_is_refused() -> None:
     [
         ("enabled", "true"),
         ("enabled", 1),
-        ("max_placements", 0),
-        ("max_placements", 9),
-        ("max_placements", 2.0),
-        ("max_placements", True),
         ("min_area_fraction", 0.0),
         ("min_area_fraction", 1.0),
         ("min_area_fraction", "0.002"),
@@ -141,13 +133,24 @@ def test_enabled_automatic_add_requires_enabled_placement_planning() -> None:
     assert RuntimeSettings.model_validate(data).placement_planning is None
 
 
-def test_the_count_cap_cannot_exceed_the_planned_instance_limit() -> None:
+@pytest.mark.parametrize("key", ["max_placements", "max_added_instances", "max_count"])
+def test_a_removed_count_limit_is_refused_in_both_blocks(key: str) -> None:
+    # R-195: the user's quantity has no configuration ceiling, so no key may reintroduce one.
     data = payload()
-    data["placement_planning"]["max_added_instances"] = 2
-    with pytest.raises(ValueError, match="max_placements cannot exceed"):
+    automatic_add(data)[key] = 3
+    with pytest.raises(ValueError, match=key):
         RuntimeSettings.model_validate(data)
-    automatic_add(data)["max_placements"] = 2
-    assert RuntimeSettings.model_validate(data).placement_planning is not None
+    data = payload()
+    data["placement_planning"][key] = 3
+    with pytest.raises(ValueError, match=key):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("path", (*PROFILES, "configs/external-qwen.example.yaml"))
+def test_no_committed_profile_declares_a_removed_count_limit(path: str) -> None:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    assert "max_placements:" not in text
+    assert "max_added_instances" not in text
 
 
 @pytest.mark.parametrize(
@@ -164,7 +167,6 @@ def test_area_bounds_cannot_widen_the_placement_planning_bounds(changes: dict[st
 def test_non_default_values_are_accepted_and_reach_the_settings() -> None:
     data = payload()
     automatic_add(data).update(
-        max_placements=2,
         min_area_fraction=0.01,
         max_area_fraction=0.2,
         min_aspect=0.5,
@@ -177,7 +179,6 @@ def test_non_default_values_are_accepted_and_reach_the_settings() -> None:
     assert loaded.correction is not None
     declared = loaded.correction.review.automatic_add
     assert declared is not None
-    assert declared.max_placements == 2
     assert (declared.min_area_fraction, declared.max_area_fraction) == (0.01, 0.2)
     assert (declared.min_aspect, declared.max_aspect) == (0.5, 2.0)
     assert declared.ordinal_requests is False

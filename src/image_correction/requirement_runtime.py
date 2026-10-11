@@ -491,7 +491,6 @@ def placement_limits_from_settings(
         semantic_vetoes=semantic_vetoes_from_settings(semantic_guard),
         ordinal_requests=ordinal_requests,
         max_placements_per_audit=settings.max_placements_per_audit,
-        max_added_instances=settings.max_added_instances,
         min_box_area_fraction=settings.min_box_area_fraction,
         max_box_area_fraction=settings.max_box_area_fraction,
         max_occlusion_fraction=settings.max_occlusion_fraction,

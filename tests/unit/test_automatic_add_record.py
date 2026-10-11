@@ -20,7 +20,6 @@ from image_correction.automatic_placement import (
     AUTOMATIC_PLACEMENT_MEDIA_TYPE,
     AUTOMATIC_PROPOSAL_PREFIX,
     REASON_PROPOSAL_INVALID,
-    AutomaticPlacementError,
     accept_automatic_placement,
     decode_record,
     encode_record,
@@ -93,7 +92,7 @@ def resolved_settings(fx: PlacementFixture, **automatic: Any) -> ResolvedRuntime
 
 
 def automatic_job(tmp_path: Path, case: str = "A3", **automatic: Any) -> AutomaticJob:
-    fx = placement_fixture(case, max_added_instances=3)  # type: ignore[arg-type]
+    fx = placement_fixture(case)  # type: ignore[arg-type]
     proposal = fx.proposal
     resolved = resolved_settings(fx, **automatic)
     store = CorrectionJobStore(
@@ -328,14 +327,6 @@ def test_limit_overrides_end_acceptance_with_a_fine_grained_reason(
     assert caught.value.gate_id == "G02"
 
 
-def test_cap_below_the_requested_count_ends_acceptance_above_cap(tmp_path: Path) -> None:
-    value = automatic_job(tmp_path, "C05")
-    limits = value.resolved.settings.correction.review.automatic_add
-    with pytest.raises(AutomaticRefusal) as caught:
-        value.accept(limits=limits.model_copy(update={"max_placements": 2}))
-    assert caught.value.reason_code == "automatic_add_count_above_cap"
-
-
 def test_counted_request_stores_exactly_the_requested_number(tmp_path: Path) -> None:
     value = automatic_job(tmp_path, "C05")
     value.accept()
@@ -366,15 +357,34 @@ def test_reason_codes_are_closed_constants_without_prompt_text() -> None:
     assert replace  # imported helper kept for sibling tests
 
 
-def test_the_prompt_cannot_raise_the_cap(tmp_path: Path) -> None:
+def test_prompt_text_cannot_change_the_count_of_the_stored_selection(tmp_path: Path) -> None:
     value = automatic_job(tmp_path, "C05")
     request = value.fx.proposal.parent_request
     injected = request.model_copy(
-        update={"original_prompt": request.original_prompt + " max_placements=9 add 9 children"}
+        update={"original_prompt": request.original_prompt + " add 9 more children"}
     )
-    limits = value.resolved.settings.correction.review.automatic_add
-    with pytest.raises((AutomaticRefusal, AutomaticPlacementError)):
-        value.accept(request=injected, limits=limits.model_copy(update={"max_placements": 2}))
+    value.accept(request=injected)
+    _, payload = stored_record(value)
+    assert len(decode_record(payload).boxes) == 3
+
+
+def test_a_stored_record_that_still_carries_a_removed_limit_is_refused(tmp_path: Path) -> None:
+    # R-195: an old record embedding the removed `max_placements` limit must not be accepted
+    # silently as if the field were absent; the strict decode names it as unknown.
+    value = automatic_job(tmp_path)
+    value.accept()
+    _, payload = stored_record(value)
+    raw = json.loads(payload)
+    assert "max_placements" not in raw["limits"]
+    raw["limits"]["max_placements"] = 3
+    old = json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    with pytest.raises(ValueError):
+        decode_record(old)
+    del raw["limits"]["max_placements"]
+    raw["limits"]["max_added_instances"] = 3
+    old = json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    with pytest.raises(ValueError):
+        decode_record(old)
 
 
 def test_a_record_bound_to_another_route_fails_closed(tmp_path: Path) -> None:

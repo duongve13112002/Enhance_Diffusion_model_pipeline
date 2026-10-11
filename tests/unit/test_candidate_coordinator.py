@@ -2417,6 +2417,13 @@ async def test_review_accept_binds_persisted_route_after_configuration_change(
             job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
         )
         assert accepted.state is CorrectionJobState.COMPLETED
+    elif change == "max_edit_rounds":
+        with pytest.raises(CandidateCoordinatorError, match=r"2 candidate routes .* allows 1"):
+            reloaded.review_candidate(
+                job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+            )
+        assert store.get_job(job.job_id) == paused
+        assert store.candidates_for_job(job.job_id) == records
     else:
         with pytest.raises(CandidateCoordinatorError, match=r"^candidate_review_route_mismatch$"):
             reloaded.review_candidate(

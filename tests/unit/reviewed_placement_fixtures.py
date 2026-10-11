@@ -53,6 +53,7 @@ from image_correction.reviewed_placement import (
     proposal_sha256,
 )
 from tests.unit import test_missing_object_placement as fixture
+from tests.unit.number_forms import ordinal_words
 
 CPU_RESPONSE = b'{"label":"CPU synthetic Qwen response"}'
 CPU_RESPONSE_SHA = hashlib.sha256(CPU_RESPONSE).hexdigest()
@@ -71,28 +72,12 @@ class PlacementFixture:
     stopped_evidence_bytes: bytes
 
 
-_ORDINAL_WORDS = {
-    2: "second",
-    3: "third",
-    4: "fourth",
-    5: "fifth",
-    6: "sixth",
-    7: "seventh",
-    8: "eighth",
-    9: "ninth",
-    10: "tenth",
-    11: "eleventh",
-    12: "twelfth",
-}
-
-
 def placement_fixture(
     case: Literal["C02", "C05", "A3", "ORD"] = "C02",
     *,
     ordinal: int = 2,
     text: str | None = None,
     target: str | None = None,
-    max_added_instances: int | None = None,
     schema_version: Literal["placement-proposal-v1", "placement-proposal-v2"] = (
         "placement-proposal-v2"
     ),
@@ -113,7 +98,7 @@ def placement_fixture(
     if case == "A3":
         items = [("entity", "a hat" if text is None else text)]
     elif case == "ORD":
-        items = [("entity", f"a {_ORDINAL_WORDS[ordinal]} hat")]
+        items = [("entity", f"a {ordinal_words(ordinal)} hat")]
     else:
         case_data = next(item for item in cases["cases"] if item["case_id"] == case)
         items = [(item["kind"], item["text"]) for item in case_data["requirements"]]
@@ -130,7 +115,6 @@ def placement_fixture(
 
         edits = {0: fixture.add(target, instruction_for(EditOperationKind.ADD, items[0][1]))}
         boxes = [[250, 250, 750, 750]]
-        cap = 1
         if case == "ORD":
             boxes = [[400, 400, 470, 470]]
     elif case == "C02":
@@ -138,13 +122,11 @@ def placement_fixture(
         verdicts = fixture.verdicts(fixture.MISSING, fixture.SAT, fixture.SAT)
         edits = {0: fixture.add(target)}
         boxes = [[100, 100, 200, 200]]
-        cap = 2
     else:
         target = "children"
         verdicts = fixture.verdicts(fixture.MISSING, fixture.MISSING, fixture.SAT)
         edits = {0: fixture.add(target), 1: fixture.add(target)}
         boxes = [[100, 100, 200, 200], [400, 100, 500, 200], [700, 100, 800, 200]]
-        cap = 3
     visible = ordinal - 1 if case == "ORD" else 0
     reply_payload = {
         "object": target,
@@ -160,7 +142,6 @@ def placement_fixture(
     limits = replace(
         fixture.LIMITS,
         max_placements_per_audit=1,
-        max_added_instances=cap if max_added_instances is None else max_added_instances,
         ordinal_requests=case == "ORD",
     )
     policy = fixture.approved(placement_approval="review_required")

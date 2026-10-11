@@ -362,6 +362,8 @@ def test_n_above_the_limit_is_refused_with_the_limit_attached() -> None:
         pipeline.resolve_count(5)
     assert error.value.code == "n_exceeds_profile_limit" and error.value.status == 400
     assert (error.value.requested, error.value.limit) == (5, 4)
+    # G1: the refusal names the requested number and the profile limit, nothing else.
+    assert error.value.detail == "n: 5 requested, profile limit 4"
 
 
 @pytest.mark.parametrize("n", [0, -1, True, False, 2.0, "2", [2], b"2"])

@@ -456,10 +456,13 @@ async def test_a_first_route_support_refusal_is_a_hard_refusal(
         await h.runtime.close()
 
 
-def test_the_route_bound_never_exceeds_the_configured_order_or_round_budget() -> None:
-    assert automatic_route_bound(["a", "b", "c"], 2) == ("a", "b")
+def test_the_route_bound_covers_the_whole_order_or_fails_naming_both_numbers() -> None:
     assert automatic_route_bound(["a", "b"], 5) == ("a", "b")
-    assert automatic_route_bound(["a"], 0) == ()
+    assert automatic_route_bound(["a", "b"], 2) == ("a", "b")
+    with pytest.raises(ValueError, match=r"3 candidate routes .* allows 2"):
+        automatic_route_bound(["a", "b", "c"], 2)
+    with pytest.raises(ValueError, match=r"1 candidate routes .* allows 0"):
+        automatic_route_bound(["a"], 0)
 
 
 @given(
@@ -471,10 +474,11 @@ def test_the_route_bound_never_exceeds_the_configured_order_or_round_budget() ->
 def test_property_authorization_scope_never_exceeds_the_configured_routes(
     ordered: list[str], rounds: int
 ) -> None:
-    bound = automatic_route_bound(ordered, rounds)
-    assert bound == tuple(ordered)[: len(bound)]
-    assert len(bound) <= min(len(ordered), rounds)
-    assert set(bound) <= set(ordered)
+    if len(ordered) > rounds:
+        with pytest.raises(ValueError, match=r"allows"):
+            automatic_route_bound(ordered, rounds)
+        return
+    assert automatic_route_bound(ordered, rounds) == tuple(ordered)
 
 
 def _foreign_grant(h: Any) -> Any:
@@ -693,7 +697,8 @@ async def test_the_real_mint_never_covers_more_than_the_configured_route_bound(
     monkeypatch: pytest.MonkeyPatch,
     rounds: int,
 ) -> None:
-    """Scope property over the real mint: grants are a prefix of the configured order.
+    """Scope property over the real mint: grants are a prefix of the configured order, and a
+    round budget smaller than the order is refused by name instead of being sliced.
 
     One planned parent is expensive (a full planning run), so the drawn dimension is the
     round budget swept exhaustively over its relevant values instead of a Hypothesis loop;
@@ -707,14 +712,14 @@ async def test_the_real_mint_never_covers_more_than_the_configured_route_bound(
     )
     ordered = h.resolved.settings.correction.candidate_policy.ordered_service_ids
     try:
-        if rounds == 0:
-            with pytest.raises(AutomaticRefusal):
+        if rounds < len(ordered):
+            with pytest.raises(AutomaticRefusal) as refused:
                 mint(h, SamDouble(count=1))
+            assert f"allows {rounds}" in refused.value.detail
             assert routes_of(h) == []
         else:
             result = mint(h, SamDouble(count=1))
             assert result.service_ids == tuple(ordered)[: len(result.service_ids)]
-            assert len(result.service_ids) <= min(len(ordered), rounds)
             assert len(routes_of(h)) == len(result.service_ids)
     finally:
         await h.runtime.close()
