@@ -1,0 +1,40 @@
+{
+  "_comment": "Template for the PM session hooks. Copy to .claude/settings.local.json (git-ignored) and replace <PROJECT_ROOT> (absolute canonical checkout, forward slashes) and <VENV_PYTHON> (absolute .venv interpreter). Details: tools/agent-workflow/README.md, section Guard hooks.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
+           "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/process_guard.py"]}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
+           "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/ctx_nudge.py",
+                    "--role", "pm", "--thresholds", "300000,350000", "--loop-window", "4"]}
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
+           "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/precompact_snapshot.py"]}
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
+           "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/session_context.py"]}
+        ]
+      }
+    ]
+  }
+}
