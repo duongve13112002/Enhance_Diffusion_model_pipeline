@@ -230,8 +230,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261006-122105/sdxl-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "298cfd33a86d90f7d5f9f061549c8192404e838aa74d420a069201c1b2ff3f56"
+      capability_evidence_path: ./runs/r3-gpu/20261011-073448/sdxl-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "975a76bc1aeb003b88beaf31992a95f9c3e315b70e8384cf997eee0959758a4c"
     flux2-klein-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -600,10 +600,10 @@ editor:
         private_key_file: null
         trusted_proxy_addresses: []
       server_header_enabled: false
-      capability_evidence_path: ./runs/r2-final/20261003-191432/sdxl-base/sdxl-editor-qualification.json
-      capability_evidence_sha256: ee567e3fd608c3fc20774d49fea2037f8c3114e5d83c78843dab020dc0f6858a
-      concurrency_evidence_path: ./runs/r2-final/20261003-191432/sdxl-service/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 53a7d5c0033cc1b63ff34e5a56bbde37c497c764c48858446bb4b14e280f0a22
+      capability_evidence_path: ./runs/r3-gpu/20261011-073448/sdxl-base/sdxl-editor-qualification.json
+      capability_evidence_sha256: 218963607430ec49f59e0119f95ca08573a66c738f414348b5d928551d65b778
+      concurrency_evidence_path: ./runs/r3-gpu/20261011-073448/sdxl-service/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: b4706df45ea2e9de11ff0b6cc86ef437df19805bf90496bbe6e52b317788b3aa
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
