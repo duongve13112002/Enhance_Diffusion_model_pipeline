@@ -275,9 +275,9 @@ def test_generation_missing_key_refusal(key: str) -> None:
     values.pop(key)
     # Additive generic compatibility fields retain Qwen defaults; FLUX listener enforces them.
     if key in {"geometry_multiple", "guidance_mode"}:
-        local = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-            "flux2-klein"
-        ]
+        local = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+            "local_services"
+        ]["flux2-klein"]
         local["images_generations"] = {**values, "mode": "qualification"}
         with pytest.raises((ValueError, ValidationError)):
             LocalEditorSettings.model_validate(local)
@@ -773,7 +773,7 @@ def test_seed_floor_and_geometry_count_boundary_overrides() -> None:
 def test_managed_flux_generation_configuration_binding_and_unsupported_variant() -> None:
     from image_correction.config import RuntimeSettings
 
-    values = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    values = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     local = values["editor"]["local_services"]["flux2-klein"]
     local["images_generations"]["mode"] = "qualification"
     generation = values["generation_pipeline"]["generators"]["flux2-klein"]["client"]

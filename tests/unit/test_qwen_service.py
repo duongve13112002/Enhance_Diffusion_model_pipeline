@@ -82,9 +82,9 @@ class FakeProcess:
 def vlm_selection_payload() -> dict[str, Any]:
     return cast(
         dict[str, Any],
-        yaml.safe_load((Path(__file__).resolve().parents[2] / "configs/dev.yaml").read_text())[
-            "vlm"
-        ],
+        yaml.safe_load(
+            (Path(__file__).resolve().parents[2] / "configs/dev.yaml").read_text(encoding="utf-8")
+        )["vlm"],
     )
 
 
@@ -559,7 +559,7 @@ def test_default_process_factory_runs_owned_child(project_tmp: Path) -> None:
             stderr=log,
         )
         assert process.wait(timeout=10) == 0
-    assert "owned" in output.read_text()
+    assert "owned" in output.read_text(encoding="utf-8")
 
 
 def test_config_rejects_invalid_image_range_device_and_timeout(project_tmp: Path) -> None:

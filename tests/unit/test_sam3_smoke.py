@@ -228,7 +228,7 @@ def test_live_smoke_records_cases_concurrency_and_cleanup(
     assert result.concurrent_overlap_observed
     assert result.service_stopped
     assert service.closed == 1
-    evidence = json.loads(result.evidence_path.read_text())
+    evidence = json.loads(result.evidence_path.read_text(encoding="utf-8"))
     assert evidence["private_input_persisted"] is False
     assert evidence["cached_feature_behavior"]["observable"] is False
     assert evidence["scheduler"]["max_batch_size"] == 2
@@ -238,7 +238,7 @@ def test_live_smoke_records_cases_concurrency_and_cleanup(
     assert evidence["concurrent_pair_seconds"] is not None
     assert evidence["resource_monitor"]["sample_count"] >= 1
     assert evidence["resource_monitor"]["thread_exited"] is True
-    assert "mugs-edge-multi.png" not in result.evidence_path.read_text()
+    assert "mugs-edge-multi.png" not in result.evidence_path.read_text(encoding="utf-8")
 
 
 def test_live_smoke_writes_redacted_failure_and_closes_service(project_tmp: Path) -> None:
@@ -257,9 +257,9 @@ def test_live_smoke_writes_redacted_failure_and_closes_service(project_tmp: Path
 
     assert service.closed == 1
     evidence = json.loads(
-        (
-            resolved.project_paths.root / output_directory / "sam3-live-smoke-failure.json"
-        ).read_text()
+        (resolved.project_paths.root / output_directory / "sam3-live-smoke-failure.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert evidence["passed"] is False
     assert evidence["private_input_persisted"] is False
@@ -308,9 +308,9 @@ def test_live_smoke_fails_when_workers_remain_after_close(project_tmp: Path) -> 
 
     assert service.closed == 1
     evidence = json.loads(
-        (
-            resolved.project_paths.root / output_directory / "sam3-live-smoke-failure.json"
-        ).read_text()
+        (resolved.project_paths.root / output_directory / "sam3-live-smoke-failure.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert evidence["service_stopped"] is False
 

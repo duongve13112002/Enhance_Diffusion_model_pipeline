@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 
 def labelled_owner_marker(policy: bool, entrypoint: str, generation: int = 1) -> dict[str, object]:
@@ -111,3 +114,22 @@ def preserved_real_torch_precision() -> Iterator[None]:
     finally:
         for owner, name, value in saved:
             setattr(owner, name, value)
+
+
+def rebind_loaded_module_attributes(
+    monkeypatch: pytest.MonkeyPatch, bindings: Mapping[str, tuple[Any, Any]]
+) -> None:
+    """Replace ``original`` by ``replacement`` for each name bound in a loaded module.
+
+    Reads each module's namespace and never calls ``getattr``: Transformers installs
+    ``*_fast`` alias modules whose ``__getattr__`` imports the real image-processor
+    module, which needs torchvision (absent from the CPU CI profile) and is slow.
+    """
+
+    for module in list(sys.modules.values()):
+        namespace = getattr(module, "__dict__", None)
+        if not isinstance(namespace, dict):
+            continue
+        for name, (original, replacement) in bindings.items():
+            if namespace.get(name) is original:
+                monkeypatch.setattr(module, name, replacement)

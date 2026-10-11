@@ -148,9 +148,9 @@ def test_pinned_vae_rgb_and_rgba_have_explicit_white_flatten(
 
 
 def test_disabled_generation_cannot_relax_edit_precision(project_tmp: Path) -> None:
-    local = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-        "qwen-image"
-    ]
+    local = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+        "local_services"
+    ]["qwen-image"]
     local["dtype"] = "float32"
     assert LocalEditorSettings.model_validate(local).dtype == "float32"
     assert (
@@ -231,7 +231,9 @@ async def test_smoke_distinct_seed_groups_httpx2_and_arbitrary_failure_marker(
             count=3,
         )
     )
-    report = json.loads((tmp_path / "owned/environment-and-results.json").read_text())
+    report = json.loads(
+        (tmp_path / "owned/environment-and-results.json").read_text(encoding="utf-8")
+    )
     assert status == int(failure)
     assert "httpx2" in report["client_versions"]
     if failure:
@@ -490,9 +492,9 @@ def test_generation_listener_digest_and_consistent_evidence_pair(project_tmp: Pa
     from image_correction.managed_service_server import generation_listener_digest
 
     local = LocalEditorSettings.model_validate(
-        yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-            "qwen-image"
-        ]
+        yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+            "local_services"
+        ]["qwen-image"]
     )
     original = generation_listener_digest(local)
     for field in (
@@ -640,9 +642,9 @@ def test_fixed_field_configuration_refusals(fixed: Any, mapping: Any) -> None:
 async def test_8gb_admission_rejects_2048_resolution(tmp_path: Path) -> None:
     # Configured envelope refusal; this does not establish physical 8 GB fit.
     local = LocalEditorSettings.model_validate(
-        yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-            "qwen-image"
-        ]
+        yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+            "local_services"
+        ]["qwen-image"]
     )
     assert local.images_generations.max_side < 2048
     service, double, record = image_service()
@@ -764,8 +766,10 @@ async def test_double_cancel_cannot_leak_active_count_while_condition_is_held(
 
 
 def test_managed_client_refuses_incompatible_local_listener() -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
-    example = yaml.safe_load((ROOT / "configs/qwen-image-2-1.example.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    example = yaml.safe_load(
+        (ROOT / "configs/qwen-image-2-1.example.yaml").read_text(encoding="utf-8")
+    )
     raw["generation_pipeline"] = example["generation_pipeline"]
     generator_client(raw)["request"]["mode"] = "qualification"
     raw["editor"]["local_services"] = {}

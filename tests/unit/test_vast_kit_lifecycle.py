@@ -363,8 +363,12 @@ def test_fetch_group_reports_not_run_and_failed_steps_with_exit_four(mini: Path)
     assert done.returncode == 4, (done.stdout, done.stderr)
     assert "not_run steps: artifacts-sam3" in done.stderr
     assert "failed steps: artifacts-embedding" in done.stderr
-    assert (mini / ".tmp/vast/results/fetch-artifacts-sam3.rc").read_text().strip() == "3"
-    assert (mini / ".tmp/vast/results/fetch-artifacts-embedding.rc").read_text().strip() not in {
+    assert (mini / ".tmp/vast/results/fetch-artifacts-sam3.rc").read_text(
+        encoding="utf-8"
+    ).strip() == "3"
+    assert (mini / ".tmp/vast/results/fetch-artifacts-embedding.rc").read_text(
+        encoding="utf-8"
+    ).strip() not in {
         "0",
         "3",
     }
@@ -977,7 +981,8 @@ def test_stop_group_kills_a_term_ignoring_member_after_the_leader_exits(mini: Pa
         b'while [ ! -s "$MINI/member.pid" ]; do sleep 0.05; done\n'
         b'member="$(cat "$MINI/member.pid")"\n'
         b'stop_group "$leader" 2\n'
-        b'state="$(ps -o stat= -p "$member" 2>/dev/null | cut -c1)"\n'
+        # A reaped member makes ps exit 1; under set -e/pipefail that would end the script.
+        b'state="$(ps -o stat= -p "$member" 2>/dev/null | cut -c1 || true)"\n'
         b'if kill -0 "$member" 2>/dev/null && [ "$state" != Z ]; then\n'
         b"  echo member-alive\nelse\n  echo member-gone\nfi\n"
     )

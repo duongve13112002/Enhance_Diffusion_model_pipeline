@@ -42,6 +42,7 @@ from image_correction.correction_pipeline import (
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import EditorResult, EditorResultStatus
 from image_correction.support_assembly import assemble_correction_pipeline_input
+from tests.support.source_root import source_root
 from tests.unit.auto_reference_doubles import NOW, ScriptedJudge
 from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
 from tests.unit.test_auto_references import _passed
@@ -53,8 +54,7 @@ def assert_source_origin() -> None:
     """Verify the selected source in each worker, including copied-source mutants."""
     import image_correction
 
-    expected = Path(os.environ.get("PYTHONPATH", str(Path(__file__).resolve().parents[2] / "src")))
-    assert Path(image_correction.__file__).resolve().is_relative_to(expected.resolve())
+    assert Path(image_correction.__file__).resolve().is_relative_to(source_root())
 
 
 def revoke(stored: Stored, selector: str = "owner") -> None:
@@ -340,7 +340,7 @@ else:
                 str(stored.store._project_root),
                 str(stored.store.database_path),
                 str(stored.store.artifact_root),
-                os.environ["PYTHONPATH"],
+                str(source_root()),
             ],
             capture_output=True,
             text=True,

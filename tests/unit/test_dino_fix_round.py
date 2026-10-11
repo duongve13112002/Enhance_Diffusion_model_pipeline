@@ -42,6 +42,11 @@ def test_peer_build_never_changes_preprocessing_dtype(
 
     import image_correction.dino_backend as module
 
+    if family == "dinov3":
+        # Transformers' DINOv3 image processor is torchvision-only; the CI CPU profile has none.
+        pytest.importorskip(
+            "torchvision", reason="DINOv3 processor needs the optional vision runtime"
+        )
     variant = "small" if family == "dinov2" else "vits16"
     # Test-only CPU construction probe; production CPU profiles require fp32.
     settings = variant_settings(family, variant).model_copy(update={"dtype": dtype})
@@ -49,8 +54,8 @@ def test_peer_build_never_changes_preprocessing_dtype(
     folder = tmp_path / ".tmp/staged"
     folder.mkdir(parents=True)
     (folder / "model.safetensors").write_bytes(b"labelled dummy; never loaded")
-    (folder / "config.json").write_text(json.dumps(config))
-    (folder / "preprocessor_config.json").write_text(json.dumps(processor_config))
+    (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (folder / "preprocessor_config.json").write_text(json.dumps(processor_config), encoding="utf-8")
     config_class: Any = (
         transformers.Dinov2Config if family == "dinov2" else transformers.DINOv3ViTConfig
     )
@@ -335,7 +340,7 @@ async def test_compute_resource_failure_still_latches(tmp_path: Path) -> None:
 
 def test_correction_profiles_have_no_dino_binding() -> None:
     for name in ("configs/dev.yaml", "configs/linux-h200.yaml"):
-        raw = yaml.safe_load((ROOT / name).read_text())
+        raw = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))
         assert "dino" not in raw
         assert RuntimeSettings.model_validate(raw).dino is None
 
@@ -413,7 +418,7 @@ def test_dino_diagnostic_invokes_module_launcher(
 
 @pytest.mark.parametrize("bad", ["plaintext", "remote", "proxy", "no-key"])
 def test_loopback_test_security_checks_dino_listener(bad: str) -> None:
-    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text(encoding="utf-8"))
     raw["loopback_test_security"] = {
         "mode": "temporary_credentials_v1",
         "credential_project_root": ".tmp/dino-test",

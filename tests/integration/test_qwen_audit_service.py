@@ -439,6 +439,6 @@ def test_concurrent_audits_overlap_share_lease_and_isolate_raw_artifacts(
     assert second_artifact.owner_job_id == "audit-two"
     assert first_artifact.relative_path.startswith("runs/audit-one/")
     assert second_artifact.relative_path.startswith("runs/audit-two/")
-    assert (root / first_artifact.relative_path).read_text() != (
+    assert (root / first_artifact.relative_path).read_text(encoding="utf-8") != (
         root / second_artifact.relative_path
-    ).read_text()
+    ).read_text(encoding="utf-8")

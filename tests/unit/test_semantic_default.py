@@ -131,7 +131,7 @@ def _profile(tmp_path: Path, data: dict[str, Any]) -> ResolvedRuntimeSettings:
 
 @pytest.mark.parametrize("key", ["preservation_mode", "allow_global_edit"])
 def test_missing_policy_key_is_refused(tmp_path: Path, key: str) -> None:
-    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     del data["policy"][key]
     with pytest.raises(ConfigurationError, match=f"policy.{key}"):
         _profile(tmp_path, data)
@@ -139,7 +139,7 @@ def test_missing_policy_key_is_refused(tmp_path: Path, key: str) -> None:
 
 @pytest.mark.parametrize("key", ["outside_support_mode", "max_outside_support_change_ratio"])
 def test_missing_route_key_is_refused(tmp_path: Path, key: str) -> None:
-    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     route = next(iter(data["correction"]["technical_verification"]))
     del data["correction"]["technical_verification"][route][key]
     with pytest.raises(ConfigurationError, match=key):
@@ -147,7 +147,7 @@ def test_missing_route_key_is_refused(tmp_path: Path, key: str) -> None:
 
 
 def test_uncalibrated_gate_is_refused_precisely(tmp_path: Path) -> None:
-    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     route = next(iter(data["correction"]["technical_verification"]))
     data["correction"]["technical_verification"][route]["outside_support_mode"] = "gate"
     with pytest.raises(ConfigurationError, match="gate requires calibration"):
@@ -158,7 +158,7 @@ def test_profile_overrides_propagate_to_selected_route(tmp_path: Path) -> None:
     from image_correction.candidate_coordinator import candidate_settings_from_runtime
     from image_correction.correction_composition import technical_profiles_from_runtime
 
-    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     data["policy"].update(preservation_mode="pixel_exact", allow_global_edit=False)
     routes = data["correction"]["technical_verification"]
     for value in routes.values():
@@ -449,7 +449,7 @@ def test_policy_schema_requires_explicit_keys(key: str) -> None:
 def test_invalid_route_diagnostic_settings_are_refused(key: str, value: object) -> None:
     from image_correction.config import CorrectionTechnicalVerificationSettings
 
-    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     profile = next(iter(data["correction"]["technical_verification"].values()))
     profile[key] = value
     with pytest.raises(ValueError):
@@ -459,7 +459,7 @@ def test_invalid_route_diagnostic_settings_are_refused(key: str, value: object) 
 def test_uncalibrated_gate_schema_is_refused() -> None:
     from image_correction.config import CorrectionTechnicalVerificationSettings
 
-    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     profile = next(iter(data["correction"]["technical_verification"].values()))
     profile["outside_support_mode"] = "gate"
     with pytest.raises(ValueError, match="gate requires calibration"):

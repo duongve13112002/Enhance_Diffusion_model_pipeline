@@ -58,9 +58,9 @@ def test_overlays_use_preflight_snapshot(
         service = "knowledge" if drift == "embedding" else "correction"
         path = root / selected.profile_paths[service]
         if drift == "invalid_yaml":
-            path.write_text("[invalid: yaml")
+            path.write_text("[invalid: yaml", encoding="utf-8")
             return
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if drift == "sam3":
             raw["segmentation"]["request_deadline_seconds"] = 100.0
         elif drift == "editor":
@@ -69,7 +69,7 @@ def test_overlays_use_preflight_snapshot(
             ] = 100.0
         else:
             raw["knowledge"]["embedding"]["request_timeout_seconds"] = 10.0
-        path.write_text(yaml.safe_dump(raw))
+        path.write_text(yaml.safe_dump(raw), encoding="utf-8")
 
     def build(s: Any, owned: Any, profiles: Any) -> Any:
         assert profiles == before
@@ -84,7 +84,7 @@ def test_overlays_use_preflight_snapshot(
     monkeypatch.setattr(b3, "build_overlays", build)
     if entrypoint == "cli":
         path = root / "scripts/snapshot.json"
-        path.write_text(selected.model_dump_json())
+        path.write_text(selected.model_dump_json(), encoding="utf-8")
         assert b3.main(["--project-root", str(root), "--settings", str(path), "--dry-run"]) == 0
         report = b3.ClusterReport.model_validate_json((root / selected.report_path).read_bytes())
     else:
@@ -261,7 +261,7 @@ def test_malformed_preflight_profile_produces_valid_refusal(
     root: Path, monkeypatch: Any, policy: str
 ) -> None:
     selected = shipped(root, policy)
-    (root / selected.profile_paths["editor"]).write_text("malformed: [")
+    (root / selected.profile_paths["editor"]).write_text("malformed: [", encoding="utf-8")
     monkeypatch.setattr(b3.OwnedScratch, "create", lambda *_: pytest.fail("scratch created"))
     report = b3.run_cluster(
         selected,
@@ -280,7 +280,7 @@ def test_malformed_preflight_profile_produces_valid_refusal(
 
 
 def shipped(root: Path, policy: str = "guaranteed") -> b3.LauncherSettings:
-    document = json.loads((root / "scripts/b3-launcher.example.json").read_text())
+    document = json.loads((root / "scripts/b3-launcher.example.json").read_text(encoding="utf-8"))
     document["lease_budget_policy"] = policy
     return b3.LauncherSettings.model_validate(document)
 
@@ -442,13 +442,13 @@ def test_chain_orphans_idle_and_drains_remain_unbounded(
 ) -> None:
     selected = shipped(root)
     path = root / selected.profile_paths["vlm"]
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["vision"]["service"]["max_concurrent_requests"] = admission
-    path.write_text(yaml.safe_dump(raw))
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     path = root / selected.profile_paths["embedding"]
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     raw["knowledge"]["embedding"]["idle_timeout_seconds"] = idle
-    path.write_text(yaml.safe_dump(raw))
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     profiles = b3.load_launcher_profiles(selected, root)
     for count in (2, 3, 64):
         altered = b3.LauncherSettings.model_validate(selected.model_dump() | {"job_count": count})
@@ -535,7 +535,7 @@ def test_caller_bound_nondefault_profile_override(
 ) -> None:
     selected = shipped(root)
     profile = root / selected.profile_paths[service]
-    raw = yaml.safe_load(profile.read_text())
+    raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
     section = raw
     parts = path.split(".")
     for part in parts[:-1]:
@@ -549,7 +549,7 @@ def test_caller_bound_nondefault_profile_override(
         raw["placement_planning"]["enabled"] = False
     if path == "correction.service.support_timeout_seconds":
         raw["segmentation"]["request_deadline_seconds"] = value
-    profile.write_text(yaml.safe_dump(raw))
+    profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
     selected = b3.LauncherSettings.model_validate(
         selected.model_dump()
         | {
@@ -609,7 +609,7 @@ def test_refusal_before_scratch_api_and_cli(root: Path, monkeypatch: Any, capsys
 def test_optional_overlay_shapes(root: Path, mutation: str, monkeypatch: Any) -> None:
     selected = shipped(root)
     path = root / selected.profile_paths["correction"]
-    raw = yaml.safe_load(path.read_text())
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if mutation == "gemini_null":
         raw["editor"]["gemini"] = None
     elif mutation == "planner_null":
@@ -622,7 +622,7 @@ def test_optional_overlay_shapes(root: Path, mutation: str, monkeypatch: Any) ->
         del raw["segmentation"]
     else:
         del raw["editor"]["openai_images_routes"]["editor-images-edit"]
-    path.write_text(yaml.safe_dump(raw))
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     if mutation != "gemini_null":
         monkeypatch.setattr(b3.OwnedScratch, "create", lambda *_: pytest.fail("scratch created"))
     report = b3.run_cluster(
@@ -638,7 +638,9 @@ def test_optional_overlay_shapes(root: Path, mutation: str, monkeypatch: Any) ->
 
 
 def test_single_gpu_example_and_cli_round_trip(root: Path, project_root: Path, capsys: Any) -> None:
-    raw = json.loads((project_root / "scripts/b3-launcher.single-gpu.example.json").read_text())
+    raw = json.loads(
+        (project_root / "scripts/b3-launcher.single-gpu.example.json").read_text(encoding="utf-8")
+    )
     selected = b3.LauncherSettings.model_validate(raw)
     profiles = b3.load_launcher_profiles(selected, root)
     budgets = b3.server_lease_budgets(selected, profiles)
@@ -658,7 +660,7 @@ def test_single_gpu_example_and_cli_round_trip(root: Path, project_root: Path, c
         b3.ClusterReport.model_validate_json((root / selected.report_path).read_bytes()) == report
     )
     raw["report_path"] = ".tmp/cli.json"
-    (root / "scripts/single.json").write_text(json.dumps(raw))
+    (root / "scripts/single.json").write_text(json.dumps(raw), encoding="utf-8")
     assert (
         b3.main(["--project-root", str(root), "--settings", "scripts/single.json", "--dry-run"])
         == 0

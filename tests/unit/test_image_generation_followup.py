@@ -37,9 +37,9 @@ STATES = (
 
 def local_settings() -> LocalEditorSettings:
     return LocalEditorSettings.model_validate(
-        yaml.safe_load((ROOT / "configs/dev.yaml").read_text())["editor"]["local_services"][
-            "qwen-image"
-        ]
+        yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))["editor"][
+            "local_services"
+        ]["qwen-image"]
     )
 
 

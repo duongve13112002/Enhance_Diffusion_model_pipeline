@@ -174,7 +174,7 @@ def test_owned_command_records_success_failure_and_timeout(project_tmp: Path) ->
         success_log,
         10,
     )
-    assert "ok" in success_log.read_text()
+    assert "ok" in success_log.read_text(encoding="utf-8")
 
     with pytest.raises(LlamaBuildError, match="failed"):
         build_module._run_owned_command(

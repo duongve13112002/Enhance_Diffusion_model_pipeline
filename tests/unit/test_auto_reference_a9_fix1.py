@@ -64,7 +64,9 @@ def test_complete_dumps_and_identity_only_retry_projection(tmp_path, mode):
         assert dump["correction"]["store"]["handoff_retry_backoff_seconds"] == 0.123
     profile = tmp_path / "configs" / "profile.yaml"
     profile.parent.mkdir()
-    profile.write_text(yaml.safe_dump(runtime_settings_profile_payload(other.settings)))
+    profile.write_text(
+        yaml.safe_dump(runtime_settings_profile_payload(other.settings)), encoding="utf-8"
+    )
     reloaded = load_runtime_settings("configs/profile.yaml", tmp_path)
     assert reloaded.settings.correction.store == other.settings.correction.store
     for digest in (

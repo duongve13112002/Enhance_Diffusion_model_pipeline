@@ -267,7 +267,7 @@ def test_wp8_sized_noisy_two_region_preview_fits_explicit_profile_budget(
     from image_correction.evaluation_replay import canonical_plan_sha256
     from image_correction.sam3_contracts import SamCandidate, SamQueryResult
 
-    profile = yaml.safe_load((project_root / "configs/dev.yaml").read_text())
+    profile = yaml.safe_load((project_root / "configs/dev.yaml").read_text(encoding="utf-8"))
     preview_settings = settings(**profile["correction"]["support_preview"])
     image = Image.frombytes("RGB", size, random.Random(20261005).randbytes(math.prod(size) * 3))
     output = io.BytesIO()

@@ -21,6 +21,7 @@ import pytest
 from hypothesis import settings
 
 from tests.fixture_cleanup import OwnedFixtureDirectory
+from tests.support.precision import rebind_loaded_module_attributes
 
 # Property-based tests (user decision 130). Hypothesis storage stays under the
 # project-local `.tmp`. The default `ci` profile is derandomized and keeps no example
@@ -83,7 +84,6 @@ def labelled_precision_unit_ownership(
     if request.path.name not in selected:
         yield
         return
-    import sys
 
     import image_correction.resources as resources
 
@@ -133,14 +133,13 @@ def labelled_precision_unit_ownership(
             resources.initialize_owned_torch_precision((selected,), "cli", torch=torch)
         return original_require(torch, policy)
 
-    for module in list(sys.modules.values()):
-        if module is not None and getattr(module, "torch_tf32_scope", None) is original:
-            monkeypatch.setattr(module, "torch_tf32_scope", owned_scope)
-        if (
-            module is not None
-            and getattr(module, "require_owned_torch_precision", None) is original_require
-        ):
-            monkeypatch.setattr(module, "require_owned_torch_precision", owned_require)
+    rebind_loaded_module_attributes(
+        monkeypatch,
+        {
+            "torch_tf32_scope": (original, owned_scope),
+            "require_owned_torch_precision": (original_require, owned_require),
+        },
+    )
     yield
 
 

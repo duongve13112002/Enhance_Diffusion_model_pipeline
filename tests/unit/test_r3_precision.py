@@ -52,7 +52,7 @@ def local_payload(family: str = "sdxl") -> dict[str, Any]:
         "flux": "flux2-klein-native-mask.example.yaml",
         "qwen": "qwen-image-2-1.example.yaml",
     }[family]
-    return yaml.safe_load((ROOT / "configs" / name).read_text())["editor"]["local"]
+    return yaml.safe_load((ROOT / "configs" / name).read_text(encoding="utf-8"))["editor"]["local"]
 
 
 @pytest.mark.parametrize("family", ["flux", "qwen"])
@@ -134,9 +134,9 @@ def test_cpu_precision_remains_explicit_float32(tmp_path: Path) -> None:
     assert config.dtype == "float32"
     with pytest.raises(ValueError, match="requires float32"):
         replace(config, dtype="bfloat16")
-    payload = yaml.safe_load((ROOT / "configs/services/sam3.example.yaml").read_text())[
-        "segmentation"
-    ]
+    payload = yaml.safe_load(
+        (ROOT / "configs/services/sam3.example.yaml").read_text(encoding="utf-8")
+    )["segmentation"]
     payload.update(device="cpu", dtype="bfloat16")
     with pytest.raises(ValueError, match="CPU"):
         SegmentationSettings.model_validate(payload)
@@ -406,11 +406,15 @@ def test_embedding_run_digest_binds_tf32_and_gemma_refusal_stays() -> None:
     enabled = EmbeddingRunIdentity.model_validate({**base, "allow_tf32": True})
     assert identity.sha256() != enabled.sha256()
     for dtype in ("bfloat16", "float32"):
-        payload = yaml.safe_load((ROOT / "configs/services/embedding.example.yaml").read_text())
+        payload = yaml.safe_load(
+            (ROOT / "configs/services/embedding.example.yaml").read_text(encoding="utf-8")
+        )
         value = payload["knowledge"]["embedding"]
         value.update(dtype=dtype, allow_tf32=True)
         assert KnowledgeEmbeddingSettings.model_validate(value).dtype == dtype
-    gemma = yaml.safe_load((ROOT / "configs/services/embedding-gemma2.example.yaml").read_text())
+    gemma = yaml.safe_load(
+        (ROOT / "configs/services/embedding-gemma2.example.yaml").read_text(encoding="utf-8")
+    )
     gemma["knowledge"]["embedding"]["dtype"] = "float16"
     with pytest.raises(ValidationError, match="float16"):
         KnowledgeEmbeddingSettings.model_validate(gemma["knowledge"]["embedding"])
@@ -640,7 +644,9 @@ def test_sam_and_embedding_tf32_strict_refusal(setting: str, bad: object) -> Non
         ("sam3.example.yaml", "segmentation", SegmentationSettings),
         ("embedding.example.yaml", "knowledge", KnowledgeEmbeddingSettings),
     ):
-        payload = yaml.safe_load((ROOT / "configs/services" / file).read_text())[section]
+        payload = yaml.safe_load((ROOT / "configs/services" / file).read_text(encoding="utf-8"))[
+            section
+        ]
         if section == "knowledge":
             payload = payload["embedding"]
         payload[setting] = bad
@@ -651,9 +657,9 @@ def test_sam_and_embedding_tf32_strict_refusal(setting: str, bad: object) -> Non
 def test_sam_tf32_nondefault_override_reaches_adapter() -> None:
     from image_correction.sam3_adapter import sam3_adapter_config_from_settings
 
-    payload = yaml.safe_load((ROOT / "configs/services/sam3.example.yaml").read_text())[
-        "segmentation"
-    ]
+    payload = yaml.safe_load(
+        (ROOT / "configs/services/sam3.example.yaml").read_text(encoding="utf-8")
+    )["segmentation"]
     payload["allow_tf32"] = True
     settings_value = SegmentationSettings.model_validate(payload)
     resolved = SimpleNamespace(

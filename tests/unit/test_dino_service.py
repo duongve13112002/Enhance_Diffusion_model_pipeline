@@ -36,7 +36,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def profile(**overrides: Any) -> DinoSettings:
-    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text())["dino"]
+    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text(encoding="utf-8"))[
+        "dino"
+    ]
     raw.update(
         device_ids=["cpu"],
         dtype="float32",
@@ -143,7 +145,7 @@ def test_profiles_load(name: str) -> None:
 
 
 def test_absent_block_preserves_old_serialization() -> None:
-    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text(encoding="utf-8"))
     assert RuntimeSettings.model_validate(raw).service_profile == "dino"
     raw["dino"] = None
     with pytest.raises(ValidationError):

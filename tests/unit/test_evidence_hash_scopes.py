@@ -31,6 +31,7 @@ from image_correction import (
     json_depth,
     qwen21_qualification,
 )
+from tests.support.source_root import source_environment
 
 SOURCE = Path(image_correction.__file__).parent
 MODULES = frozenset(path.stem for path in SOURCE.glob("*.py"))
@@ -667,6 +668,7 @@ def test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_one() -
     entries = ("flux2_private_http", "qwen21_qualification", "correction_production", "cli")
     completed = subprocess.run(
         [sys.executable, "-c", _IMPORT_BLOCK_PROBE, ",".join(entries), control, *omitted],
+        env=source_environment(),
         capture_output=True,
         text=True,
         timeout=300,

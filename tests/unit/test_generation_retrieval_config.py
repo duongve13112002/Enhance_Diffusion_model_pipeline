@@ -7,6 +7,7 @@ through the real loader; all keys named here are paths only, never key contents.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, get_args
@@ -196,12 +197,22 @@ def test_an_enabled_route_needs_every_declared_principal_key_and_a_disabled_one_
     assert KnowledgeAutoBundleSettings.model_validate(_enabled(".secrets/c.key", ".secrets/g.key"))
 
 
+# A backslash separates path parts only on Windows; on POSIX ``.secrets\c.key`` is a single
+# part, so the direct-child rule refuses it before the duplicate check can run.
+_BACKSLASH_REFUSAL = "cannot share one key file" if os.name == "nt" else "direct child of .secrets"
+
+
 @pytest.mark.parametrize(
-    "second",
-    [".secrets/c.key", "./.secrets/c.key", ".secrets/C.KEY", ".secrets\\c.key"],
+    ("second", "message"),
+    [
+        (".secrets/c.key", "cannot share one key file"),
+        ("./.secrets/c.key", "cannot share one key file"),
+        (".secrets/C.KEY", "cannot share one key file"),
+        (".secrets\\c.key", _BACKSLASH_REFUSAL),
+    ],
 )
-def test_two_principals_cannot_share_one_key_file(second: str) -> None:
-    with pytest.raises(ValidationError, match="cannot share one key file"):
+def test_two_principals_cannot_share_one_key_file(second: str, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
         KnowledgeAutoBundleSettings.model_validate(_enabled(".secrets/c.key", second))
 
 

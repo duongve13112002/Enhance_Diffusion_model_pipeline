@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import itertools
-import os
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -57,6 +56,7 @@ from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.support_assembly import assemble_correction_pipeline_input
+from tests.support.source_root import source_root
 from tests.unit.auto_reference_doubles import ScriptedJudge
 from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
 from tests.unit.test_auto_reference_revocation import revoke
@@ -70,8 +70,7 @@ def assert_source_origin() -> None:
     """Verify the selected source in each worker, including copied-source mutants."""
     import image_correction
 
-    expected = Path(os.environ.get("PYTHONPATH", str(Path(__file__).resolve().parents[2] / "src")))
-    assert Path(image_correction.__file__).resolve().is_relative_to(expected.resolve())
+    assert Path(image_correction.__file__).resolve().is_relative_to(source_root())
 
 
 # The attempt-4/5 taint denylist is retired; see the exact read-site gate.

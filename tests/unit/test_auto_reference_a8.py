@@ -24,6 +24,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_stat
 from image_correction import admitted_threads as admitted
 from image_correction import auto_reference_access as access
 from image_correction.correction_jobs import AutoReferenceRevokedError, CorrectionJobStore
+from tests.support.source_root import source_environment
 from tests.unit.test_auto_reference_authority import prepared_at
 from tests.unit.test_auto_reference_one_door import first_image, gate_read
 
@@ -35,6 +36,7 @@ class Peer:
         self.process = subprocess.Popen(
             [sys.executable, "-s", "-B", "-m", "tests.unit.auto_reference_a8_peer"],
             cwd=Path(__file__).resolve().parents[2],
+            env=source_environment(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

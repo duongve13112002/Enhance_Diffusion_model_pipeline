@@ -385,10 +385,13 @@ async def test_parent_bound_dispatch_rechecks_every_parent_state(inherited, atta
             if attack == "swapped_hash"
             else CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
         )
+        # The parent holds several reference images; mutate the one this call dispatches,
+        # not whichever was stored first (creation order is not dispatch order).
+        dispatched = next(iter(prepared.images.values())).image.blob.artifact_id
         record = next(
             item
             for item in registry.store.artifacts_for_job(value.parent.job_id)
-            if item.kind is kind
+            if item.kind is kind and (attack != "swapped_hash" or item.artifact_id == dispatched)
         )
         path = registry.store._artifact_root / record.relative_path
         assert path.resolve().is_relative_to(registry.store._artifact_root.resolve())

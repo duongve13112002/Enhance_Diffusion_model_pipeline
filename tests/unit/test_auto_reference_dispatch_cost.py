@@ -9,7 +9,6 @@ revocation or expiry landing between two reads of one check.
 
 from __future__ import annotations
 
-import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -27,6 +26,7 @@ from image_correction.reviewed_authorizations import (
     _EVALUATION_SCOPE,
     ReviewedExecutionRegistry,
 )
+from tests.support.source_root import source_root
 from tests.unit.test_auto_reference_revocation import revoke
 from tests.unit.test_auto_reference_use_guard import Attempt, attempt_for
 
@@ -39,11 +39,7 @@ OPEN_BOUND = {EditOperationKind.ADD: 80, EditOperationKind.REPLACE: 40}
 
 @pytest.fixture(autouse=True)
 def assert_source_origin() -> None:
-    assert (
-        Path(image_correction.__file__)
-        .resolve()
-        .is_relative_to(Path(os.environ["PYTHONPATH"]).resolve())
-    )
+    assert Path(image_correction.__file__).resolve().is_relative_to(source_root())
 
 
 def _attempt(root: Path, operation: EditOperationKind) -> Attempt:

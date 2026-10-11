@@ -680,7 +680,7 @@ def test_profile_generation_is_explicit_disabled_and_no_edit_field_changes(name:
     from image_correction.config import RuntimeSettings
 
     root = Path(__file__).resolve().parents[2]
-    values = yaml.safe_load((root / "configs" / name).read_text())
+    values = yaml.safe_load((root / "configs" / name).read_text(encoding="utf-8"))
     # The SGLang example now carries its explicit prompt contract, so every profile validates.
     config = RuntimeSettings.model_validate(values)
     pipeline = config.generation_pipeline
@@ -1054,7 +1054,7 @@ def test_managed_profile_listener_binding_and_policy_refusals() -> None:
     from image_correction.config import RuntimeSettings
 
     root = Path(__file__).resolve().parents[2]
-    raw = yaml.safe_load((root / "configs/qwen-image-2-1.example.yaml").read_text())
+    raw = yaml.safe_load((root / "configs/qwen-image-2-1.example.yaml").read_text(encoding="utf-8"))
     client = generator_client(raw)
     client["request"]["mode"] = "qualification"
     parsed = RuntimeSettings.model_validate(raw)
@@ -1079,7 +1079,7 @@ def test_active_generation_in_loopback_destination_inventory() -> None:
     from image_correction.config import RuntimeSettings, _loopback_outbound_destinations
 
     root = Path(__file__).resolve().parents[2]
-    raw = yaml.safe_load((root / "configs/linux-h200.yaml").read_text())
+    raw = yaml.safe_load((root / "configs/linux-h200.yaml").read_text(encoding="utf-8"))
     parsed = RuntimeSettings.model_validate(raw)
     assert parsed.enabled_generation_clients() == []
     assert not any(
@@ -1250,7 +1250,9 @@ async def test_smoke_artifacts_metadata_and_failure_with_labelled_client_double(
     assert result == int(fail) and closed == [True]
     # The named generator reaches both the selection and the client factory (no default swap).
     assert selected == ["named-generator"] and built == ["double-generator"]
-    report = json.loads((tmp_path / "owned/environment-and-results.json").read_text())
+    report = json.loads(
+        (tmp_path / "owned/environment-and-results.json").read_text(encoding="utf-8")
+    )
     assert report["client_versions"]["openai"] == "3.13.0"
     assert len(list((tmp_path / "owned").glob("*.png"))) == (0 if fail else 3)
     if fail:
@@ -1527,7 +1529,7 @@ def test_active_managed_generation_refuses_safetensors_without_changing_disabled
     from image_correction.config import RuntimeSettings
 
     root = Path(__file__).resolve().parents[2]
-    raw = yaml.safe_load((root / "configs/qwen-image-2-1.example.yaml").read_text())
+    raw = yaml.safe_load((root / "configs/qwen-image-2-1.example.yaml").read_text(encoding="utf-8"))
     local = RuntimeSettings.model_validate(raw).editor.local
     # Labelled configuration double exercises the actual cross-envelope validator.
     other = local.model_copy(update={"safetensors_package": object()})

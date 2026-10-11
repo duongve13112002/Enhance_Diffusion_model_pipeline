@@ -1694,7 +1694,9 @@ def test_closed_count_real_fixture_requirements_authorize_synthetic_placement(
     case_id: str, target: str
 ) -> None:
     """Use real requirement texts; verdicts, images and placement remain CPU doubles."""
-    fixture = yaml.safe_load((ROOT / "configs/evaluation/sprint4-cases.yaml").read_text())
+    fixture = yaml.safe_load(
+        (ROOT / "configs/evaluation/sprint4-cases.yaml").read_text(encoding="utf-8")
+    )
     case = next(item for item in fixture["cases"] if item["case_id"] == case_id)
     items = [(item["kind"], item["text"]) for item in case["requirements"]]
     prompt = " ".join(text for _, text in items)
@@ -3621,7 +3623,9 @@ def test_a9_c05_singular_attribute_cannot_add_a_fourth_child(extra: str | None) 
     singular group shares the count and the head noun, so the plan is refused instead of
     adding a fourth child.
     """
-    fixture = yaml.safe_load((ROOT / "configs/evaluation/sprint4-cases.yaml").read_text())
+    fixture = yaml.safe_load(
+        (ROOT / "configs/evaluation/sprint4-cases.yaml").read_text(encoding="utf-8")
+    )
     case = next(item for item in fixture["cases"] if item["case_id"] == "C05")
     items = [(item["kind"], item["text"]) for item in case["requirements"]]
     proposals = {0: add("children"), 1: add("children")}
@@ -6209,7 +6213,9 @@ def test_c2n1_closed_alphabet_is_not_relaxed(text: str) -> None:
 @pytest.mark.parametrize("case_id,total", [("C02", 1), ("C05", 3)])
 @pytest.mark.parametrize("literal", [False, True])
 def test_c2n1_full_fixture_ledger_and_policy(case_id: str, total: int, literal: bool) -> None:
-    suite = yaml.safe_load((ROOT / "configs/evaluation/sprint4-cases.yaml").read_text())
+    suite = yaml.safe_load(
+        (ROOT / "configs/evaluation/sprint4-cases.yaml").read_text(encoding="utf-8")
+    )
     case = next(item for item in suite["cases"] if item["case_id"] == case_id)
     items = [(item["kind"], item["text"]) for item in case["requirements"]]
     targets = {0: "balcony"} if case_id == "C02" else {0: "children", 1: "children"}
