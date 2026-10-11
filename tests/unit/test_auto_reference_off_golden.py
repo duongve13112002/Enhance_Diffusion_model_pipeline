@@ -105,9 +105,9 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 ROOT = Path(__file__).resolve().parents[2]
 
 EXPECTED_PROFILE_DIGESTS = {
-    # Re-pinned for f3724b38 (R3-GPU-BATCH run 1 evidence rebind in dev.yaml): the previous
-    # digest c0d681ec... is exactly the pre-rebind file; the new value is runtime_config_sha256.
-    "configs/dev.yaml": "15de59d2e57bd943d24db99f72f0d8e97cbb9251e02ad91ab59cb864987b1a31",
+    # Re-pinned for 9eef356c (R3 GPU batch run 2: SDXL evidence paths and hashes rebound in
+    # dev.yaml, no other change); the previous digest 15de59d2... is the pre-rebind file.
+    "configs/dev.yaml": "7374f49eaa150013b878eba1b7155d2d16f5a5d82ce77fd2e327bbbfb0573012",
     "configs/linux-h200.yaml": "676c0444dd63addda9cfded0806fb8504bc94c031d748aa059ce7de05e5d7291",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
