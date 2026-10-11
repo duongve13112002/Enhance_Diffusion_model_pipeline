@@ -19,7 +19,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 | Vast (b) kit a1 (`sonnet-vastb`) | 262, 265, 271, 274, 275 | Running: user answers 274/275 being applied (both SSH endpoints, cross-path host-key pin, one diffusion service resident, SGLang GGUF else bf16, references 2/4/10, idle 10 min, session 6 h target / 8 h max); then Opus + Gemini reviews | `R3_VAST_B_TASK.md` (worktree `r3-vastb`) |
 | Workflow ideas from claude-mem (decision 272) | 272 | Queued after the R3 items: decision digest at SessionStart, FTS5 note search, LLM-free tool journal, secret filtering in hook writes, quota-aware skipping; pushed to GitHub when done | `.tmp/claude-mem-research/report.md` |
 | Requalification window, 8 GB GPU (user: "Ok nha bạn cứ chạy") | 260, 275 | After the planner and AUTO-ADD merges: F2 label patch, regenerate hash-scoped reports once, import the 285 drafts (the user approves), e2e, Qwen 1536 retry, correction-on e2e (R-165) | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
-| Reference e2e arm B | 257, R-029 | `not_run`: needs the import plus curator approvals (minimum Basenji 4, hoopoe 2, Nyckelharpa 3) and an activated index | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
+| Reference e2e arm B | 257, R-029 | `not_run`: needs the import plus curator approvals (at least one image per concept: Basenji, hoopoe, Nyckelharpa; decision 257) and an activated index | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
 | Correction-on e2e | R-165 | `not_run`: needs the HTTP adapter | [R3_GPU_BATCH_TASK](R3_GPU_BATCH_TASK.md) |
 | Planner re-test with a larger VLM on Vast | 261 | After the rental (L40S): Qwen3.8-27B unsloth UD-Q2_K_XL + mmproj-F16 | [N079](../docs/note/N079-vast-gpu-host.md) |
 | Qwen 1536 HTTP images-edit | R2 requal | Unqualified on this host; retry in the requalification window with a fresh output directory per attempt | [R3_REQUAL_DIAG_TASK](R3_REQUAL_DIAG_TASK.md) |
@@ -59,7 +59,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 ## User actions open
 
 - Curator PIN: set by the user (2026-10-11). Next: approve the references after the import in the requalification window; review the PRES-REPORT pre-registration draft N082 after the live runs.
-- Curator SPA: approve the imported references (minimum Basenji 4, hoopoe 2, Nyckelharpa 3) after `sonnet-kimport` lands.
+- Curator SPA: approve the imported references (at least one image each of Basenji, hoopoe, Nyckelharpa; decision 257) after `sonnet-kimport` lands.
 - App restart and `claude update`: the PM says "an toàn để restart" when running workers finish and their results are committed.
 - Later label rounds (184b, E2E); `takeown` of sandbox-locked dirs in old worktree `.tmp/` trees.
 
