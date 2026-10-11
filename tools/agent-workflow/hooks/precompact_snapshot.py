@@ -1,6 +1,6 @@
 """PreCompact hook for the PM session: append a state snapshot to the PM continuation note.
 
-Reads the hook JSON on stdin and appends: time, compaction trigger, `git status --short` summary,
+Reads the hook JSON on stdin and replaces the previous snapshot section with a new one: time, compaction trigger, `git status --short` summary,
 busy cli_worker sessions and Gemini jobs without a result. Sessions that are cli_worker workers
 (by recorded session id) are skipped, so only the PM's own compactions write the note.
 Standard library only (runs with `python -B -I`); never blocks compaction (always exits 0).
@@ -20,6 +20,7 @@ NOTE = STATE / "pm-continuation.md"
 # Bounded git call: a hung git must never delay compaction for long.
 GIT_TIMEOUT_SECONDS = 20
 GIT_STATUS_LINES = 15
+SNAPSHOT_HEADING = "## AUTO SNAPSHOT"
 
 
 def load_json(path: Path) -> object:
@@ -78,7 +79,7 @@ def build_snapshot(event: dict, workers: dict[str, dict]) -> str:
     ]
     lines = [
         "",
-        f"## AUTO SNAPSHOT {datetime.now().astimezone().isoformat(timespec='seconds')}"
+        f"{SNAPSHOT_HEADING} {datetime.now().astimezone().isoformat(timespec='seconds')}"
         f" (PreCompact, trigger={event.get('trigger', '?')})",
         "Written by the PreCompact hook; the PM-written sections above stay authoritative.",
         "- git status:",
@@ -88,6 +89,25 @@ def build_snapshot(event: dict, workers: dict[str, dict]) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def without_snapshots(text: str) -> str:
+    """Drop earlier AUTO SNAPSHOT sections (each runs to the next `## ` heading) so the note never grows per compaction."""
+    kept: list[str] = []
+    skipping = False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            skipping = line.startswith(SNAPSHOT_HEADING)
+        if not skipping:
+            kept.append(line)
+    return "\n".join(kept).rstrip("\n") + "\n" if kept else ""
+
+
+def write_note(snapshot: str) -> None:
+    old = NOTE.read_text(encoding="utf-8") if NOTE.exists() else ""
+    tmp = NOTE.with_name(NOTE.name + ".tmp")
+    tmp.write_text(without_snapshots(old) + snapshot, encoding="utf-8", newline="\n")
+    tmp.replace(NOTE)
 
 
 def main() -> int:
@@ -103,8 +123,7 @@ def main() -> int:
         return 0
     try:
         STATE.mkdir(parents=True, exist_ok=True)
-        with NOTE.open("a", encoding="utf-8", newline="\n") as fh:
-            fh.write(build_snapshot(event, workers))
+        write_note(build_snapshot(event, workers))
     except OSError as exc:
         print(f"precompact_snapshot: cannot write {NOTE}: {exc}", file=sys.stderr)
     return 0

@@ -2,8 +2,8 @@
 
 Standard library only (runs with `python -B -I`). Claude Code exposes no context size field to hooks, so the size is
 the last assistant `usage` (input + cache read + cache creation tokens) in the session transcript named by the hook
-input; the transcript is written asynchronously, so the figure may lag by one call. Each threshold fires once per
-session; a streak of identical tool calls (same name and input) fires at the window size and at every further
+input; the transcript is written asynchronously, so the figure may lag by one call. Each threshold fires once until
+the context drops below it again (compaction keeps the session id), then it is re-armed; a streak of identical tool calls (same name and input) fires at the window size and at every further
 multiple. Output is `additionalContext` for the model (documented PostToolUse JSON output); exit code is always 0.
 
 Usage (hook command args): ctx_nudge.py --thresholds 170000 [--role worker|pm] [--loop-window 5]
@@ -109,7 +109,11 @@ def nudge_lines(
         return []
     fired = int(state.get("fired", 0))
     crossed = sum(1 for t in thresholds if tokens >= t)
-    if crossed <= fired:
+    if crossed < fired:
+        # The context shrank (compaction keeps the session id): re-arm the thresholds above it.
+        state["fired"] = crossed
+        return []
+    if crossed == fired:
         return []
     state["fired"] = crossed
     if role == "pm":

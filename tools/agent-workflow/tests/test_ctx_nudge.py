@@ -270,6 +270,26 @@ def test_pm_nudge_fires_once_per_threshold_and_names_a_configured_compaction_poi
     assert "350K" in out and "385K" in out and "370K" not in out
 
 
+def test_pm_nudge_rearms_after_compaction_in_the_same_session(tmp_path: Path) -> None:
+    # Compaction keeps the session id; once the context drops below a threshold it must fire again.
+    assert "300K" in message(run(tmp_path, event(tmp_path, transcript(tmp_path, 305_000)), *PM)[1])
+    assert "350K" in message(run(tmp_path, event(tmp_path, transcript(tmp_path, 355_000)), *PM)[1])
+    assert run(tmp_path, event(tmp_path, transcript(tmp_path, 60_000)), *PM)[1] == ""
+    assert "300K" in message(run(tmp_path, event(tmp_path, transcript(tmp_path, 301_000)), *PM)[1])
+    assert run(tmp_path, event(tmp_path, transcript(tmp_path, 310_000)), *PM)[1] == ""
+    assert "350K" in message(run(tmp_path, event(tmp_path, transcript(tmp_path, 351_000)), *PM)[1])
+
+
+def test_partial_drop_rearms_only_the_thresholds_above_the_context(tmp_path: Path) -> None:
+    args = ("--thresholds", "120000,150000")
+    run(tmp_path, event(tmp_path, transcript(tmp_path, 155_000)), *args)
+    assert run(tmp_path, event(tmp_path, transcript(tmp_path, 130_000)), *args)[1] == ""
+    assert run(tmp_path, event(tmp_path, transcript(tmp_path, 140_000)), *args)[1] == ""
+    assert "150K" in message(
+        run(tmp_path, event(tmp_path, transcript(tmp_path, 151_000)), *args)[1]
+    )
+
+
 def test_pm_loop_warning_defaults_to_four_and_only_warns(tmp_path: Path) -> None:
     for n in range(1, 4):
         assert run(tmp_path, event(tmp_path, None, "poll"), "--role", "pm")[1] == "", n

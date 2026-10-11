@@ -79,3 +79,18 @@ def test_bad_input_and_missing_registries_still_write(
     assert hook.main() == 0
     text = hook.NOTE.read_text(encoding="utf-8")
     assert "trigger=?" in text and "busy cli workers: none" in text
+
+
+def test_snapshot_replaces_the_previous_one_and_keeps_pm_sections(
+    hook, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook.NOTE.write_text(
+        "# PM note\n## USER AGREEMENTS\n- a\n## AUTO SNAPSHOT old (trigger=manual)\n- stale\n"
+        "## NOW\n- b\n## AUTO SNAPSHOT older\n- stale2\n",
+        encoding="utf-8",
+    )
+    assert run(hook, monkeypatch, {"session_id": "s-pm", "trigger": "auto"}) == 0
+    assert run(hook, monkeypatch, {"session_id": "s-pm", "trigger": "auto"}) == 0
+    text = hook.NOTE.read_text(encoding="utf-8")
+    assert text.count("## AUTO SNAPSHOT") == 1 and "stale" not in text
+    assert "## USER AGREEMENTS\n- a\n## NOW\n- b\n" in text and "trigger=auto" in text
