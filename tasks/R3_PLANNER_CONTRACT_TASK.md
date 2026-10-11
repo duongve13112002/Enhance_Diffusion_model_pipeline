@@ -185,3 +185,71 @@ Each ran the four focused files (`test_planner_contract_v3`, `test_planner_bindi
 - **What was already done:** F1-F5 as classes with tracked tests (`test_planner_contract_v3.py`, new `test_planner_binding_invariants.py`), prompt V13, ceiling 64, required `primary_repair_attempts`, docs (`contracts/REQUIREMENT_PLANNER.md`, `prompts/README.md`, `prompts/vlm/requirement-planner.md`), nine mutants killed.
 - **What the next agent must do:** review the delta only (the five findings, the 64 ceiling, the required keyword and the subclass call sites); the PM integrates, updates STATUS, PROJECT_CONTEXT and implementation notes once, and decides on the residuals and the stale-report regeneration.
 - **What must not be repeated:** the broad planner-keyword sweep (done, see Checks), the attempt-1 finding analysis, a word list or a new few-shot for NEG-04, a rewrite of the four sham tests.
+
+## Attempt 3 (agent `sonnet-planimpl3`, Sonnet 5.5, effort high): residual P2/P3 fixes after round 2
+
+Requirements R-206, R-244. Decisions 130 (class fixes), 265 (no word list), 276 (repair is strict, names no provider). Worktree `r3-planimpl` at `9ade41a5`; no git writes.
+
+**Configuration impact: None.** No setting, default or model choice is added. The 64 ceiling and the limits of attempts 1-2 are unchanged.
+
+### Findings
+
+| Finding | Root cause / class | Fix | Tests |
+|---|---|---|---|
+| N1 P2: Qwen REPAIR had no obligation check | The check lived at the Claude call site, so each provider needed its own copy. Class: a repair path that skips decision 276 | `_hold_repair_to_first_reply` (`requirement_planner.py:1112`) runs inside `_attempt` for every `PlannerAttemptKind.REPAIR`; the call-site copy is deleted. A third provider cannot skip it | `test_every_provider_repair_that_loses_a_requirement_is_not_trusted` and `..._keeps_the_obligations_is_trusted` (claude and qwen, three forms each); property `test_property_no_provider_repair_is_trusted_while_it_loses_an_obligation` |
+| N2 P2: every over-limit non-entity item was exempt | The exemption was wider than its purpose (the `global` catch-all). Class: an exemption broader than its reason | `ReplyObligation.atomic`. Atomic items keep an exact (kind, span) match. An over-limit non-global item needs at least one same-kind repaired item whose span lies inside it (containment, not overlap). Only the over-limit `global` is exempt | Opus's `LONGNEG` probe (`test_repair_that_drops_a_long_negative_is_not_trusted`); the split stays trusted; `test_long_non_global_item_must_survive_a_repair_as_the_same_kind[attribute,count,event,identity,negative,relation]`; retype, crossing-span and short-span narrowing tests; global exemption test |
+| N3 P3: quoted text split across items or crossing the quotes | The identity-nesting rule sees only identity items. Same class as the recorded entity-typed quoted text residual | Not fixed, by decision 265. A quote-aware check needs a per-script quote taxonomy, which the span rule avoids. Residual named in the contract doc (identity bullet) | `test_quoted_text_split_across_items_is_a_recorded_residual` |
+| N4 P3: UNI-01 fixture not NFD | A literal backslash string | Real `unicodedata.normalize("NFD", "cà phê")`. Production behaviour was already correct | UNI-01 plus `test_uni_01_fixture_excerpt_is_real_nfd_text` |
+| N5 P3: one word bound to two entities through overlapping single-target excerpts | Equal to single-target mis-binding (BIND-02) | Not fixed; recorded residual | `test_one_word_bound_to_two_entities_by_overlapping_excerpts_is_a_recorded_residual` |
+
+Sibling forms probed for N2: negative, relation, event, identity, attribute and count (all six now need a same-kind item inside the span); retype to another kind; a repaired item that crosses the span edge; a repair that splits the long item (trusted); a repair that narrows a short item (needs_review, exact span).
+
+### Checks (each run once on the final bytes)
+
+- Focused run, `test_slot.py`, `-n 2`, basetemp in the worktree: `test_planner_contract_v3`, `test_planner_binding_invariants`, `test_requirement_planner`, `test_requirement_ledger`, `test_planner_binding`, `test_planner_binding_live_fix`, `test_claude_config`, `test_evidence_hash_scopes`. **470 passed** in 80.49 s. After that I added one test (short-span narrowing, from mutant M8) and re-ran `test_planner_binding_invariants` alone: 52 passed.
+- `ruff check`: `All checks passed!`. `ruff format --check`: `3 files already formatted` (the three changed Python files). flake8 on them: no output, rc 0. `mypy src/image_correction`: `Success: no issues found in 257 source files`.
+- Line endings: LF, no CR in the diff.
+- Fail on `9ade41a5`: the old planner source (scratch copy, plus a one-line stub for the new helper name so the test file imports) fails 16 new tests: the obligations-from-resolved-reply test, the over-limit global test, the three qwen provider forms, both properties, the long-negative probe, the crossing-span and retype tests, and the attribute/count/event/identity/negative/relation kind forms. Without the stub the file fails at collection.
+- Mutants (scratch copy, each confirmed applied, `-x`, three planner test files):
+
+| Mutant | Change | Result |
+|---|---|---|
+| M1 | hold in `_attempt` skipped when `primary_repair_attempts == 0` (Qwen) | killed (`..._not_trusted[coarsened-attributes-qwen]`) |
+| M2 | non-atomic obligations count as met | killed (long-negative test) |
+| M3 | `global` exemption removed | killed (global exemption test) |
+| M4 | kind check dropped from containment | killed (long-negative test) |
+| M5 | containment loosened to overlap | killed (crossing-span test) |
+| M6 | `_hold_repair_to_first_reply` always returns `repaired` | killed |
+| M7 | non-atomic items not collected as obligations | killed (global exemption test) |
+| M8 | atomic exact match loosened to containment | **survived** first; I added `test_repair_that_narrows_a_short_item_span_is_not_trusted`, then it was killed |
+
+### `not_run`
+
+Live provider calls, the tokenizer count, `--hypothesis-profile=explore`, the full suite and CI (worktree rule, decision 258), Windows/Ubuntu CI.
+
+### Stale evidence scopes
+
+The planner source bytes changed again, so records that hash `requirement_planner.py` stay stale, as in attempt 2: `scripts/wp9_gemini_diagnostic.py:68-69`, `scripts/wp10_vlm_live_requalification.py:55-58`, `scripts/wp13_qwen_live.py:422`, the capacity-one report (`tasks/R1_ROUTE_INTEGRATION_QA_TASK.md:41`) and the V11/V12 measurements. The prompt revision stays V13 (no prompt text changed). Nothing else is newly stale.
+
+### Configuration audit
+
+| Row | Config path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| Repair obligation check | none (decision 276 invariant) | n/a | n/a | the provider-parametrized tests above | `safety-bound` |
+| Atomic flag uses the atomic limit | existing `max_atomic_excerpt_units` (ceiling 64) | existing `_require_atomic_limit` | existing | existing override tests | `configurable` |
+| `RequirementKind.GLOBAL` exemption | none | n/a | n/a | global exemption test | `protocol-bound` (the catch-all kind) |
+| Diagnostic code `planner_repair_dropped_requirement` | none | n/a | n/a | the repair tests | `protocol-bound` |
+| Test constants (`LONG_*`, `COUPE`, ...) | none | n/a | n/a | n/a | `test-only` |
+
+No `defect` literal remains.
+
+### Residuals
+
+N3 and N5 (above), plus the attempt-2 residuals unchanged. The downstream observation stage is their guard (decision 265).
+
+### Handoff
+
+- **Current status:** N1, N2 and N4 fixed with tracked tests; N3 and N5 recorded as named residuals (tests plus contract wording). Ready for the PM's delta review.
+- **What was already done:** the shared repair hold, the atomic/non-atomic obligation split, the contract doc, 8 mutants (one added test), lint and the focused run.
+- **What the next agent must do:** review the delta only (`_unmet_obligations`, `_hold_repair_to_first_reply`, the `_attempt` hook, `_reply_obligations`, the new tests); the PM updates STATUS, PROJECT_CONTEXT, implementation notes and the stale-report list once at acceptance.
+- **What must not be repeated:** the fan-out, identity-quote, version and few-shot checks of attempt 2; the focused run on unchanged bytes; a word list or quote taxonomy for N3.

@@ -7,9 +7,10 @@ import hashlib
 import json
 import math
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Protocol, Self, get_args
+from typing import Annotated, Any, Literal, NamedTuple, Protocol, Self, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
@@ -44,6 +45,7 @@ from image_correction.requirement_ledger import (
     CoverageVerdict,
     ExtractionMethod,
     LedgerDiagnostic,
+    LedgerRequirement,
     LedgerStatus,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
@@ -683,15 +685,9 @@ class RequirementPlannerService:
         )
         if self._primary_repair_due(outcome, ledger, previous_content):
             # One configured repair of a Claude primary. The new reply replays the full
-            # contract, and it is trusted only if every non-entity obligation of the first
-            # reply (same kind, same span) survives it; a refused call (budget, deadline)
-            # leaves the first ledger standing.
-            first_obligations = _reply_obligations(
-                invocation.original_prompt,
-                previous_content,
-                max_response_bytes=self._max_response_bytes,
-                max_atomic_excerpt_units=self._max_atomic_excerpt_units,
-            )
+            # contract; `_attempt` trusts it only if every non-entity obligation of the
+            # first reply survives it. A refused call (budget, deadline) leaves the first
+            # ledger standing.
             repair_outcome, repaired, repair_content, repair_feedback = await self._attempt(
                 provider=self._qwen,
                 invocation=invocation,
@@ -704,20 +700,6 @@ class RequirementPlannerService:
                 work_deadline=work_deadline,
             )
             if repaired is not None:
-                dropped = first_obligations - {
-                    (item.source.start, item.source.end, item.kind)
-                    for item in repaired.requirements
-                }
-                if _trusted(repaired) and dropped:
-                    repaired = _review_ledger(
-                        repaired,
-                        attempts=tuple(attempts),
-                        code="planner_repair_dropped_requirement",
-                        message=(
-                            "The repair reply dropped or re-typed a requirement of the first reply."
-                        ),
-                        coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
-                    )
                 outcome, ledger, previous_content, feedback = (
                     repair_outcome,
                     repaired,
@@ -1034,6 +1016,19 @@ class RequirementPlannerService:
             attempts.append(evidence)
             return outcome, None, completion.content, issues
         attempts.append(evidence)
+        if attempt is PlannerAttemptKind.REPAIR:
+            # Decision 276: every provider's repair is held to the first reply here, not at
+            # a call site, so no repair path (Claude, Qwen or a later provider) can skip it.
+            ledger = _hold_repair_to_first_reply(
+                ledger,
+                _reply_obligations(
+                    invocation.original_prompt,
+                    previous_content,
+                    max_response_bytes=self._max_response_bytes,
+                    max_atomic_excerpt_units=self._max_atomic_excerpt_units,
+                ),
+                tuple(attempts),
+            )
         return outcome, ledger, completion.content, issues
 
 
@@ -1076,18 +1071,80 @@ def _trusted(ledger: RequirementLedger | None) -> bool:
     )
 
 
+class ReplyObligation(NamedTuple):
+    """A non-entity item of the first reply that a repair must keep (decision 276).
+
+    An atomic item must come back with the same kind and exact span. An over-limit
+    item (a long negative, relation, event, identity or property) may be legitimately
+    split into smaller items, so it must come back as at least one item of the same
+    kind inside its span.
+    """
+
+    start: int
+    end: int
+    kind: RequirementKind
+    atomic: bool
+
+
+def _unmet_obligations(
+    obligations: frozenset[ReplyObligation], requirements: Iterable[LedgerRequirement]
+) -> frozenset[ReplyObligation]:
+    kept = {
+        (item.source.start, item.source.end, item.kind)
+        for item in requirements
+        if item.source.start is not None and item.source.end is not None
+    }
+    return frozenset(
+        obligation
+        for obligation in obligations
+        if not (
+            (obligation.start, obligation.end, obligation.kind) in kept
+            if obligation.atomic
+            else any(
+                kind is obligation.kind and obligation.start <= start and end <= obligation.end
+                for start, end, kind in kept
+                if start is not None and end is not None
+            )
+        )
+    )
+
+
+def _hold_repair_to_first_reply(
+    repaired: RequirementLedger,
+    obligations: frozenset[ReplyObligation],
+    attempts: tuple[PlannerAttemptEvidence, ...],
+) -> RequirementLedger:
+    """Trust a repaired ledger only if it keeps every obligation of the first reply.
+
+    The one check every REPAIR attempt of every provider goes through (``_attempt``),
+    so a repair can never launder a dropped or re-typed requirement into a trusted ledger.
+    """
+
+    if not _trusted(repaired) or not _unmet_obligations(obligations, repaired.requirements):
+        return repaired
+    return _review_ledger(
+        repaired,
+        attempts=attempts,
+        code="planner_repair_dropped_requirement",
+        message="The repair reply dropped or re-typed a requirement of the first reply.",
+        coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
+    )
+
+
 def _reply_obligations(
     original: PromptEnvelope,
     content: str | None,
     *,
     max_response_bytes: int,
     max_atomic_excerpt_units: int,
-) -> frozenset[tuple[int | None, int | None, RequirementKind]]:
-    """Return the non-entity (span, kind) obligations a readable reply bound atomically.
+) -> frozenset[ReplyObligation]:
+    """Return the non-entity obligations a readable reply bound to the prompt.
 
     A reply that never resolved into items imposes none. Entities are left out because
     a repair may legitimately re-split them; every other kind states a property,
-    count, negation, relation or identity that a repair must not drop or re-type.
+    count, negation, relation or identity that a repair must not drop or re-type. The
+    over-limit ``global`` catch-all is the one exemption: it is the defect a repair exists
+    to split.
     """
 
     if content is None:
@@ -1102,13 +1159,14 @@ def _reply_obligations(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
     raw = original.raw_content
-    return frozenset(
-        (item.start, item.end, item.kind)
-        for item in bound
-        if item.provider_authored
-        and item.kind is not RequirementKind.ENTITY
-        and excerpt_units(raw[item.start : item.end]) <= max_atomic_excerpt_units
-    )
+    obligations: set[ReplyObligation] = set()
+    for item in bound:
+        if not item.provider_authored or item.kind is RequirementKind.ENTITY:
+            continue
+        atomic = excerpt_units(raw[item.start : item.end]) <= max_atomic_excerpt_units
+        if atomic or item.kind is not RequirementKind.GLOBAL:
+            obligations.add(ReplyObligation(item.start, item.end, item.kind, atomic))
+    return frozenset(obligations)
 
 
 def _with_attempts(

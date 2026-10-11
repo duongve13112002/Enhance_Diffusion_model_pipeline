@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -415,7 +416,7 @@ UNICODE_CONTROLS: dict[str, list[Item]] = {
             "Một tách cà phê nóng",
             [
                 ("Một tách", "entity", None),
-                ("ca\\u0300 phe\\u0302", "entity", None),
+                (unicodedata.normalize("NFD", "cà phê"), "entity", None),
                 ("nóng", "attribute", [0]),
             ],
             "excerpt_not_found",
@@ -528,6 +529,62 @@ def test_pronoun_referent_mis_binding_is_the_recorded_bind_02_residual() -> None
     # Dropping the pronoun clause leaves its words uncovered, which the contract refuses.
     uncovered = [item for item in wrong if item[0] != "it rolls away"]
     assert not is_trusted(build(text, uncovered))
+
+
+def test_uni_01_fixture_excerpt_is_real_nfd_text() -> None:
+    nfc = "cà phê"
+    nfd = unicodedata.normalize("NFD", nfc)
+    assert nfd != nfc and unicodedata.normalize("NFC", nfd) == nfc
+    assert "\\" not in nfd and len(nfd) == len(nfc) + 2
+
+
+def test_quoted_text_split_across_items_is_a_recorded_residual() -> None:
+    # RESIDUAL N3 (no word list, no quote taxonomy): the span rule only sees identity items,
+    # so a quote cut between an identity item and an entity, or an entity that crosses out of
+    # the quote, is trusted. Each needs a malformed excerpt; the observation stage is the guard.
+    text = 'A sign reading "NO SMOKING" above a door.'
+    head: list[Item] = [("A sign", "entity", None), ("reading", "event", [0])]
+    split: list[Item] = [
+        *head,
+        ('"NO', "identity", [0]),
+        ('SMOKING"', "entity", None),
+        ("above", "relation", [0, 5]),
+        ("a door", "entity", None),
+    ]
+    crossing: list[Item] = [
+        *head,
+        ('"NO', "identity", [0]),
+        ('SMOKING" above a', "entity", None),
+        ("door", "entity", None),
+    ]
+    assert is_trusted(build(text, split))
+    assert blocking(text, crossing) == [] and is_trusted(build(text, crossing))
+    whole: list[Item] = [
+        *head,
+        ('"NO SMOKING"', "identity", [0]),
+        ("above", "relation", [0, 4]),
+        ("a door", "entity", None),
+    ]
+    assert is_trusted(build(text, whole))
+    nested = [*whole, ("SMOKING", "entity", None)]
+    assert "binding_entity_in_identity" in issues(text, nested)
+
+
+def test_one_word_bound_to_two_entities_by_overlapping_excerpts_is_a_recorded_residual() -> None:
+    # RESIDUAL N5 (the BIND-02 class): "green" bound to the bowl and "a green" bound to the
+    # cup are two single-subject bindings, each inside the contract; no structural rule can
+    # tell which noun the colour belongs to. A single mis-binding is trusted the same way.
+    text = "A red cup beside a green bowl."
+    base: list[Item] = [
+        ("A red cup", "entity", None),
+        ("a green bowl", "entity", None),
+        ("beside", "relation", [0, 1]),
+        ("red", "attribute", [0]),
+    ]
+    overlapping: list[Item] = [*base, ("green", "attribute", [1]), ("a green", "attribute", [0])]
+    single: list[Item] = [*base, ("green", "attribute", [0])]
+    assert blocking(text, overlapping) == [] and is_trusted(build(text, overlapping))
+    assert blocking(text, single) == [] and is_trusted(build(text, single))
 
 
 def downgrade(value: RequirementLedger, version: str) -> dict[str, Any]:

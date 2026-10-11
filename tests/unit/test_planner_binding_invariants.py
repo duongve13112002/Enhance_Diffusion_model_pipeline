@@ -33,6 +33,7 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
     _reply_obligations,
     _trusted,
+    _unmet_obligations,
     render_requirement_planner_prompt,
 )
 from tests.unit.test_planner_contract_v3 import (
@@ -64,6 +65,83 @@ CUP_ENTITIES: list[Item] = [
     ("plate", "entity", None),
     ("bowl", "entity", None),
 ]
+
+
+# N2: one 5-unit phrase of each non-entity kind; the atomic limit is 4 units.
+LONG_SENTENCE = "A cat is lying down quietly on the mat."
+LONG_PHRASE = "is lying down quietly on"
+LONG_ENTITIES: list[Item] = [("A cat", "entity", None), ("the mat", "entity", None)]
+LONG_KINDS: dict[str, list[int]] = {
+    "negative": [0, 1],
+    "relation": [0, 1],
+    "event": [0, 1],
+    "identity": [0],
+    "attribute": [0],
+    "count": [0],
+}
+# Covers every word on its own (trusted if it were the only reply) yet holds no long-kind item.
+LONG_DROPPED: list[Item] = [
+    ("A cat", "entity", None),
+    ("is lying", "entity", None),
+    ("down quietly on", "entity", None),
+    ("the mat", "entity", None),
+]
+LONGNEG_TEXT = "A vase on a shelf, no water inside the vase."
+LONGNEG_HEAD: list[Item] = [
+    ("A vase", "entity", None),
+    ("a shelf", "entity", None),
+    ("on", "relation", [0, 1]),
+]
+LONGNEG_FIRST: list[Item] = [*LONGNEG_HEAD, ("no water inside the vase", "negative", [0])]
+# The Opus probe: the negative is gone and "no water" became a required entity.
+LONGNEG_DROPPED: list[Item] = [
+    *LONGNEG_HEAD,
+    ("no water", "entity", None),
+    ("the vase", "entity", None),
+    ("inside", "relation", [3, 4]),
+]
+LONGNEG_SPLIT: list[Item] = [
+    *LONGNEG_HEAD,
+    ("no water inside", "negative", [0]),
+    ("the vase", "entity", None),
+]
+COUPE = "A vintage red sports coupe parked beside a gate."
+# Each form is a first reply that is refused (fan-out), so a Claude and a Qwen primary both
+# repair it; the repaired reply alone is trusted but lost an obligation of the first.
+VASE_FAN: list[Item] = [
+    ("stone", "attribute", [0, 7]) if item[0] == "stone" else item for item in VASE_ITEMS
+]
+REPAIR_FORMS: dict[str, tuple[str, list[Item], list[Item]]] = {
+    "dropped-colours": (
+        GREEN_BOWL,
+        [*GREEN_BOWL_ITEMS, ("red", "attribute", [0]), ("green", "attribute", [0, 1])],
+        [*GREEN_BOWL_ITEMS],
+    ),
+    "coarsened-attributes": (
+        COUPE,
+        [
+            ("sports coupe", "entity", None),
+            ("vintage", "attribute", [0]),
+            ("red", "attribute", [0, 3]),
+            ("a gate", "entity", None),
+            ("beside", "relation", [0, 3]),
+        ],
+        [
+            ("A vintage red", "entity", None),
+            ("sports coupe", "entity", None),
+            ("parked beside", "relation", [1, 3]),
+            ("a gate", "entity", None),
+        ],
+    ),
+    "negative-absorbed-into-entity": (
+        VASE,
+        VASE_FAN,
+        [
+            ("no water inside", "entity", None) if item[0] == "no water inside" else item
+            for item in VASE_ITEMS
+        ],
+    ),
+}
 
 
 def illustration_items(index: int) -> list[Item]:
@@ -320,11 +398,23 @@ def claude_provider(replies: list[str]) -> Any:
     return provider
 
 
-def plan_with_repair(text: str, first: list[Item], second: list[Item]) -> tuple[Any, Any]:
-    provider = claude_provider([json.dumps(wire(first)), json.dumps(wire(second))])
+def qwen_provider(replies: list[str]) -> Any:
+    return ScriptedProvider(PlannerProviderKind.QWEN, replies)
+
+
+# Decision 276 names no provider: every repair path is held to the first reply.
+PROVIDERS = {"claude": claude_provider, "qwen": qwen_provider}
+
+
+def plan_with_repair(
+    text: str, first: list[Item], second: list[Item], *, provider: str = "claude"
+) -> tuple[Any, Any]:
+    scripted = PROVIDERS[provider]([json.dumps(wire(first)), json.dumps(wire(second))])
     work = invocation(raw=text, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
-    result = asyncio.run(planner_service(provider, repair=1).plan(work))
-    return result, provider
+    # Only a Claude primary has a configured repair; a Qwen primary always repairs once.
+    repair = 1 if provider == "claude" else 0
+    result = asyncio.run(planner_service(scripted, repair=repair).plan(work))
+    return result, scripted
 
 
 def dropped_code(result: Any) -> bool:
@@ -387,8 +477,9 @@ def test_repair_obligations_come_only_from_a_reply_that_resolved() -> None:
     obligations = _reply_obligations(
         original, reply, max_response_bytes=1_048_576, max_atomic_excerpt_units=4
     )
-    kinds = {kind.value for _s, _e, kind in obligations}
+    kinds = {item.kind.value for item in obligations}
     assert "entity" not in kinds and {"count", "attribute", "negative", "relation"} <= kinds
+    assert all(item.atomic for item in obligations)
     for bad in (None, "{", "[]", json.dumps({"contract_version": "3"})):
         assert (
             _reply_obligations(
@@ -398,13 +489,41 @@ def test_repair_obligations_come_only_from_a_reply_that_resolved() -> None:
         )
 
 
+def test_over_limit_items_oblige_a_same_kind_item_except_the_global_catch_all() -> None:
+    # N2: only the over-limit `global` catch-all is exempt; a long negative, relation, event,
+    # identity, count or attribute stays an obligation (not an exact-span one).
+    for kind, deps in LONG_KINDS.items():
+        items: list[Item] = [*LONG_ENTITIES, (LONG_PHRASE, kind, deps)]
+        found = _reply_obligations(
+            env(LONG_SENTENCE),
+            json.dumps(wire(items)),
+            max_response_bytes=1_048_576,
+            max_atomic_excerpt_units=4,
+        )
+        assert [(o.kind.value, o.atomic) for o in found] == [(kind, False)], kind
+    catch_all: list[Item] = [(LONG_PHRASE, "global", None)]
+    assert not _reply_obligations(
+        env(LONG_SENTENCE),
+        json.dumps(wire(catch_all)),
+        max_response_bytes=1_048_576,
+        max_atomic_excerpt_units=4,
+    )
+    short_global: list[Item] = [("quietly", "global", None)]
+    assert _reply_obligations(
+        env(LONG_SENTENCE),
+        json.dumps(wire(short_global)),
+        max_response_bytes=1_048_576,
+        max_atomic_excerpt_units=4,
+    )
+
+
 @given(st.sets(st.integers(min_value=0, max_value=len(VASE_ITEMS) - 1)))
 @settings(max_examples=40, deadline=None)
 def test_property_a_repair_is_trusted_only_when_it_keeps_every_obligation(
     removed: set[int],
 ) -> None:
-    # Invariant: trusted(repaired) implies obligations(first) is a subset of the repaired
-    # non-entity (span, kind) pairs. The first reply leaves the shelf uncovered.
+    # Invariant: trusted(repaired) implies no obligation of the first reply is unmet by the repaired
+    # items. The first reply leaves the shelf uncovered.
     first = without(VASE_ITEMS, "a stone shelf", "stone", "on a stone shelf")
     names = {VASE_ITEMS[index][0] for index in removed}
     second = without(VASE_ITEMS, *names)
@@ -416,13 +535,156 @@ def test_property_a_repair_is_trusted_only_when_it_keeps_every_obligation(
     wanted = _reply_obligations(
         original, json.dumps(wire(first)), max_response_bytes=1_048_576, max_atomic_excerpt_units=4
     )
-    kept = {(i.source.start, i.source.end, i.kind) for i in repaired.requirements}
+    unmet = _unmet_obligations(wanted, repaired.requirements)
     result, _provider = plan_with_repair(VASE, first, second)
     if _trusted(result.ledger):
-        assert wanted <= kept
+        assert not unmet
     elif is_trusted(repaired):
-        assert not wanted <= kept
+        assert unmet
         assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+@pytest.mark.parametrize("form", sorted(REPAIR_FORMS))
+def test_every_provider_repair_that_loses_a_requirement_is_not_trusted(
+    provider: str, form: str
+) -> None:
+    # N1: decision 276 names no provider, so the Qwen repair is held to the first reply too.
+    text, first, repaired = REPAIR_FORMS[form]
+    assert blocking(text, first), "the first reply must be refused so both providers repair it"
+    assert is_trusted(build(text, repaired))
+    result, scripted = plan_with_repair(text, first, repaired, provider=provider)
+    assert scripted.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert not _trusted(result.ledger) and dropped_code(result)
+    assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_every_provider_repair_that_keeps_the_obligations_is_trusted(provider: str) -> None:
+    fan = [*GREEN_BOWL_ITEMS, ("red", "attribute", [0]), ("green", "attribute", [0, 1])]
+    fixed = [*GREEN_BOWL_ITEMS, ("red", "attribute", [0]), ("green", "attribute", [1])]
+    result, scripted = plan_with_repair(GREEN_BOWL, fan, fixed, provider=provider)
+    assert scripted.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert _trusted(result.ledger) and not dropped_code(result)
+
+
+@given(
+    st.sets(st.integers(min_value=0, max_value=len(VASE_ITEMS) - 1)),
+    st.sampled_from(sorted(PROVIDERS)),
+)
+@settings(max_examples=40, deadline=None)
+def test_property_no_provider_repair_is_trusted_while_it_loses_an_obligation(
+    removed: set[int], provider: str
+) -> None:
+    # The first reply is refused (fan-out), so every provider repairs it; the invariant is
+    # the same for all of them.
+    second = without(VASE_ITEMS, *{VASE_ITEMS[index][0] for index in removed})
+    try:
+        repaired = build(VASE, second)
+    except (ValueError, ValidationError):
+        return
+    wanted = _reply_obligations(
+        env(VASE),
+        json.dumps(wire(VASE_FAN)),
+        max_response_bytes=1_048_576,
+        max_atomic_excerpt_units=4,
+    )
+    unmet = _unmet_obligations(wanted, repaired.requirements)
+    result, _scripted = plan_with_repair(VASE, VASE_FAN, second, provider=provider)
+    if _trusted(result.ledger):
+        assert not unmet
+    elif is_trusted(repaired):
+        assert unmet
+        assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+
+
+def test_repair_that_drops_a_long_negative_is_not_trusted() -> None:
+    # N2, the Opus probe: the 5-unit negative was exempt because it exceeds the atomic limit.
+    assert blocking(LONGNEG_TEXT, LONGNEG_FIRST) == []
+    assert not is_trusted(build(LONGNEG_TEXT, LONGNEG_FIRST))
+    assert is_trusted(build(LONGNEG_TEXT, LONGNEG_DROPPED))
+    result, scripted = plan_with_repair(LONGNEG_TEXT, LONGNEG_FIRST, LONGNEG_DROPPED)
+    assert len(scripted.calls) == 2
+    assert not _trusted(result.ledger) and dropped_code(result)
+    kinds = {item.kind.value for item in result.ledger.requirements}
+    assert "negative" not in kinds and "entity" in kinds
+
+
+def test_repair_that_splits_a_long_negative_keeps_it_and_is_trusted() -> None:
+    assert is_trusted(build(LONGNEG_TEXT, LONGNEG_SPLIT))
+    result, scripted = plan_with_repair(LONGNEG_TEXT, LONGNEG_FIRST, LONGNEG_SPLIT)
+    assert len(scripted.calls) == 2
+    assert _trusted(result.ledger) and not dropped_code(result)
+
+
+@pytest.mark.parametrize("kind", sorted(LONG_KINDS))
+def test_long_non_global_item_must_survive_a_repair_as_the_same_kind(kind: str) -> None:
+    # N2 siblings: a long relation, event, identity, count or attribute is held like the negative.
+    deps = LONG_KINDS[kind]
+    first: list[Item] = [*LONG_ENTITIES, (LONG_PHRASE, kind, deps)]
+    split: list[Item] = [
+        *LONG_ENTITIES,
+        ("is lying down", kind, deps),
+        ("quietly on", kind, deps),
+    ]
+    assert blocking(LONG_SENTENCE, first) == [] and not is_trusted(build(LONG_SENTENCE, first))
+    assert is_trusted(build(LONG_SENTENCE, LONG_DROPPED))
+    assert is_trusted(build(LONG_SENTENCE, split))
+    result, _scripted = plan_with_repair(LONG_SENTENCE, first, LONG_DROPPED)
+    assert not _trusted(result.ledger) and dropped_code(result)
+    result, _scripted = plan_with_repair(LONG_SENTENCE, first, split)
+    assert _trusted(result.ledger) and not dropped_code(result)
+
+
+def test_long_item_repaired_into_a_different_kind_inside_its_span_is_not_trusted() -> None:
+    # The kind must match: a long negative re-typed as a relation is a dropped negative.
+    retyped: list[Item] = [
+        *LONG_ENTITIES,
+        ("is lying down", "relation", [0, 1]),
+        ("quietly on", "relation", [0, 1]),
+    ]
+    first: list[Item] = [*LONG_ENTITIES, (LONG_PHRASE, "negative", [0, 1])]
+    assert is_trusted(build(LONG_SENTENCE, retyped))
+    result, _scripted = plan_with_repair(LONG_SENTENCE, first, retyped)
+    assert not _trusted(result.ledger) and dropped_code(result)
+
+
+def test_long_item_repaired_into_an_item_that_leaves_its_span_is_not_trusted() -> None:
+    # "Inside its span" is containment, not overlap: a relation that starts at the end of the
+    # long phrase and runs past it does not keep the long relation.
+    first: list[Item] = [*LONG_ENTITIES, (LONG_PHRASE, "relation", [0, 1])]
+    crossing: list[Item] = [
+        ("A cat", "entity", None),
+        ("is lying down quietly", "entity", None),
+        ("on the mat", "relation", [0, 1]),
+    ]
+    assert is_trusted(build(LONG_SENTENCE, crossing))
+    result, _scripted = plan_with_repair(LONG_SENTENCE, first, crossing)
+    assert not _trusted(result.ledger) and dropped_code(result)
+
+
+def test_repair_that_narrows_a_short_item_span_is_not_trusted() -> None:
+    # A short item keeps its exact kind and span: splitting "vintage red" into two attributes
+    # leaves every word covered but is not the item the first reply wrote.
+    text = "Vintage red sports coupe parked beside a gate."
+    first: list[Item] = [
+        ("sports coupe", "entity", None),
+        ("a gate", "entity", None),
+        ("vintage red", "attribute", [0]),
+        ("beside", "relation", [0, 1]),
+    ]
+    split: list[Item] = [
+        ("sports coupe", "entity", None),
+        ("a gate", "entity", None),
+        ("vintage", "attribute", [0]),
+        ("red", "attribute", [0]),
+        ("parked", "attribute", [0]),
+        ("beside", "relation", [0, 1]),
+    ]
+    assert not is_trusted(build(text, first))
+    assert is_trusted(build(text, split))
+    result, _scripted = plan_with_repair(text, first, split)
+    assert not _trusted(result.ledger) and dropped_code(result)
 
 
 def test_repair_rendering_extends_the_system_text_and_adds_a_bounded_delta() -> None:
