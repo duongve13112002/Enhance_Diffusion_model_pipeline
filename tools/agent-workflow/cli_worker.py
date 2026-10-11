@@ -93,6 +93,8 @@ SETTINGS = {
 
 HOOKS = Path(__file__).resolve().parent / "hooks"
 MCP_MODES = ("default", "minimal")
+# Advisor aliases accepted by `claude --advisor`; the CLI itself rejects a pairing the main model does not allow.
+ADVISORS = ("off", "opus", "fable", "sonnet")
 # `--mcp minimal` with --strict-mcp-config: the worker sees no MCP server (no tool schemas or server instructions).
 MINIMAL_MCP_CONFIG = json.dumps({"mcpServers": {}})
 DEFAULT_CTX_NUDGE = "170000"
@@ -251,6 +253,24 @@ def child_env(ttl: str, autocompact_window: int | None = None) -> dict[str, str]
     return env
 
 
+def model_usage_summary(result_event: dict[str, Any]) -> dict[str, Any]:
+    """Per-model tokens and list cost of one turn from the `result` event's `modelUsage`; advisor calls appear
+    under the advisor's model (uncached input), so a pilot can compare them with the main model's share."""
+    usage = result_event.get("modelUsage")
+    if not isinstance(usage, dict):
+        return {}
+    keys = (
+        "inputTokens",
+        "outputTokens",
+        "cacheReadInputTokens",
+        "cacheCreationInputTokens",
+        "costUSD",
+    )
+    return {
+        str(model): {k: v.get(k) for k in keys} for model, v in usage.items() if isinstance(v, dict)
+    }
+
+
 def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[str]:
     """The `claude -p` command line of one worker turn (the message is the last argument)."""
     cmd = [
@@ -284,6 +304,9 @@ def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[st
     ]
     if worker.get("mcp", "default") == "minimal":
         cmd += ["--strict-mcp-config", "--mcp-config", MINIMAL_MCP_CONFIG]
+    if worker.get("advisor"):
+        # Claude Code advisor tool (decision 266 pilot): the main model consults this model when it decides to.
+        cmd += ["--advisor", worker["advisor"]]
     cmd += ["--resume", worker["session_id"]] if resume else ["--session-id", worker["session_id"]]
     return [*cmd, message]
 
@@ -318,6 +341,7 @@ def run_turn(
                 os.killpg(proc.pid, signal.SIGKILL)
             rc = -9
     result, context, cost = None, None, None
+    model_usage: dict[str, Any] = {}
     first_read = None
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
@@ -336,6 +360,7 @@ def run_turn(
         if m.get("type") == "result":
             result = m.get("result")
             cost = m.get("total_cost_usd")
+            model_usage = model_usage_summary(m)
     result_file.write_text(
         result or f"(no result event; exit code {rc}; see {log.name})", encoding="utf-8"
     )
@@ -352,6 +377,7 @@ def run_turn(
             status="idle" if rc == 0 else f"error rc={rc}",
             context_tokens=context,
             last_cost_usd=cost,
+            last_model_usage=model_usage,
             minutes_last_turn=round((time.monotonic() - started) / 60, 1),
         )
         save(data)
@@ -406,6 +432,12 @@ def main() -> int:
         default="default",
         help="minimal: --strict-mcp-config with an empty server list (no MCP tools or instructions); default: unchanged",
     )
+    s.add_argument(
+        "--advisor",
+        choices=ADVISORS,
+        default="off",
+        help="Claude Code advisor model consulted by the worker (decision 266 pilot); default off",
+    )
     m = sub.add_parser("send")
     m.add_argument("--name", required=True)
     m.add_argument("--message-file", required=True)
@@ -426,7 +458,7 @@ def main() -> int:
                 "autocompact_window", "unset"
             )  # unset: registered before the flag; off: stored as null
             print(
-                f"{name}: {w['model']}/{w['effort']} {w['status']} {idle} ctx={w.get('context_tokens')} window={'off' if window is None else window} turns={w.get('turns', 0)} task={w.get('label')}"
+                f"{name}: {w['model']}/{w['effort']}{'+advisor:' + w['advisor'] if w.get('advisor') else ''} {w['status']} {idle} ctx={w.get('context_tokens')} window={'off' if window is None else window} turns={w.get('turns', 0)} task={w.get('label')}"
             )
         return 0
     if a.cmd == "retire":
@@ -454,6 +486,7 @@ def main() -> int:
                 "turns": 0,
                 "cache_ttl": a.cache_ttl,
                 "mcp": a.mcp,
+                "advisor": None if a.advisor == "off" else a.advisor,
                 "hooks": {
                     "process_guard": a.process_guard == "on",
                     "ctx_nudge": validate_ctx_nudge(a.ctx_nudge),

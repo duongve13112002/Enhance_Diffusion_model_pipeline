@@ -30,6 +30,34 @@ def test_minimal_mcp_uses_strict_empty_config() -> None:
     assert cmd[cmd.index("--resume") + 1] == "sid-1" and "--session-id" not in cmd
 
 
+def test_advisor_flag_only_when_configured() -> None:
+    assert "--advisor" not in cw.build_command(WORKER, "m", resume=False)
+    assert "--advisor" not in cw.build_command({**WORKER, "advisor": None}, "m", resume=False)
+    cmd = cw.build_command({**WORKER, "advisor": "opus"}, "m", resume=True)
+    assert cmd[cmd.index("--advisor") + 1] == "opus" and cmd[-1] == "m"
+
+
+def test_model_usage_summary_splits_advisor_cost() -> None:
+    event = {
+        "type": "result",
+        "modelUsage": {
+            "claude-sonnet-5-5": {
+                "inputTokens": 4,
+                "outputTokens": 31,
+                "costUSD": 0.13,
+                "contextWindow": 1,
+            },
+            "claude-opus-5-5": {"inputTokens": 58781, "outputTokens": 293, "costUSD": 0.24},
+        },
+    }
+    summary = cw.model_usage_summary(event)
+    assert summary["claude-opus-5-5"]["inputTokens"] == 58781
+    assert summary["claude-opus-5-5"]["costUSD"] == 0.24
+    assert "contextWindow" not in summary["claude-sonnet-5-5"]
+    assert cw.model_usage_summary({"type": "result"}) == {}
+    assert cw.model_usage_summary({"modelUsage": {"m": "bad"}}) == {}
+
+
 def test_workers_without_hooks_need_no_venv(monkeypatch: pytest.MonkeyPatch) -> None:
     def boom() -> str:
         raise AssertionError("venv_python must not be called without hooks")

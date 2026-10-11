@@ -44,6 +44,7 @@ python -B tools/agent-workflow/cli_worker.py retire --name w1
 | `--ctx-nudge T1,T2\|off` | `170000` | Hook B thresholds (strictly ascending token counts); the last one must stay below the window |
 | `--autocompact-window N\|off` | `230000` | Auto-compact window of this worker only (100000-1000000), passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the child environment; `off` leaves Claude Code's own window. See [Context policy](#context-policy) |
 | `--loop-warning N` | `5` | Hook D window; `0` disables |
+| `--advisor off\|opus\|fable\|sonnet` | `off` | adds `claude --advisor <model>` (decision 266 pilot). Advisor calls read the whole transcript uncached and are billed under the advisor model; the turn's per-model tokens and cost are stored as `last_model_usage` in the registry |
 | `--mcp default\|minimal` | `default` | `minimal` adds `--strict-mcp-config` with an empty server list (no MCP tools or instructions; see Evaluation) |
 
 Flags are stored in the registry entry (`.tmp/pm-state/cli-workers.json`) and apply to every turn of that worker; `send` never changes them (a changed window can change the cache prefix). The `cwd` must be inside the root.
