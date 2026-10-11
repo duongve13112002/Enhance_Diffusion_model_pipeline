@@ -43,10 +43,13 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.generation_planning import (
+    MAX_EVIDENCE_ATTEMPTS,
+    MAX_EVIDENCE_DIAGNOSTICS,
     GenerationPlanningError,
     generation_prompt_envelope,
     is_trusted_generation_ledger,
     plan_generation_prompt,
+    planner_evidence,
 )
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
@@ -54,9 +57,12 @@ from image_correction.qwen_client import AsyncQwenClient, OwnedRawResponse
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.requirement_ledger import (
     CoverageVerdict,
+    LedgerDiagnostic,
     LedgerStatus,
+    PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerQwenFailureCode,
 )
 from image_correction.requirement_planner import (
     PLANNER_SOURCE_IMAGE_MISSING_CODE,
@@ -434,6 +440,96 @@ def test_plan_generation_prompt_rejects_unbound_ledger() -> None:
                     service, request_id="gen-1", original_prompt=PROSE, allow_cloud=False
                 )
             )
+
+
+def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
+    """R3-PLANNER-DIAG: an untrusted ledger must say why, without retaining prompt or reply text."""
+
+    secret = "private prompt words"
+    ledger = run(
+        plan_generation_prompt(
+            make_service(EchoProvider()),
+            request_id="gen-1",
+            original_prompt=PROSE,
+            allow_cloud=False,
+        )
+    )
+    digest = "a" * 64
+    attempts = (
+        PlannerAttemptEvidence(
+            provider_id="qwen",
+            model_id="planner",
+            attempt=PlannerAttemptKind.NORMAL,
+            outcome=PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
+            response_sha256=digest,
+            unmatched_excerpt_count=1,
+            uncovered_word_segment_count=2,
+        ),
+        PlannerAttemptEvidence(
+            provider_id="qwen",
+            model_id="planner",
+            attempt=PlannerAttemptKind.REPAIR,
+            outcome=PlannerAttemptOutcome.RESPONSE_FAILURE,
+            qwen_failure_code=PlannerQwenFailureCode.TRUNCATED_RESPONSE,
+        ),
+    )
+    diagnostics = (
+        LedgerDiagnostic(code="planner_segment_not_atomic", message=secret),
+        LedgerDiagnostic(code="trusted_ledger_incomplete", message=secret),
+    )
+    untrusted = ledger.model_copy(
+        update={
+            "status": LedgerStatus.NEEDS_REVIEW,
+            "coverage_verdict": CoverageVerdict.NEEDS_REVIEW,
+            "planner_attempts": attempts,
+            "diagnostics": diagnostics,
+        }
+    )
+    evidence = planner_evidence(untrusted)
+    assert evidence["trusted"] is False
+    assert evidence["ledger_status"] == "needs_review"
+    assert evidence["coverage_verdict"] == "needs_review"
+    assert evidence["diagnostic_codes"] == [
+        "planner_segment_not_atomic",
+        "trusted_ledger_incomplete",
+    ]
+    first, second = evidence["attempts"]
+    assert (first["attempt"], first["outcome"]) == ("normal", "incomplete_coverage")
+    assert first["response_sha256"] == digest
+    assert (first["unmatched_excerpt_count"], first["uncovered_word_segment_count"]) == (1, 2)
+    assert "qwen_failure_code" not in first
+    assert (second["attempt"], second["outcome"]) == ("repair", "response_failure")
+    assert second["qwen_failure_code"] == "truncated_response"
+    assert evidence["requirement_count"] == len(untrusted.requirements)
+    dumped = json.dumps(evidence)
+    assert secret not in dumped and PROSE not in dumped
+
+
+def test_planner_evidence_is_bounded() -> None:
+    ledger = run(
+        plan_generation_prompt(
+            make_service(EchoProvider()),
+            request_id="gen-1",
+            original_prompt=PROSE,
+            allow_cloud=False,
+        )
+    )
+    attempt = PlannerAttemptEvidence(
+        provider_id="qwen",
+        model_id="planner",
+        attempt=PlannerAttemptKind.NORMAL,
+        outcome=PlannerAttemptOutcome.PROVIDER_FAILURE,
+    )
+    diagnostic = LedgerDiagnostic(code="trusted_ledger_incomplete", message="x")
+    many = ledger.model_copy(
+        update={
+            "planner_attempts": (attempt,) * (MAX_EVIDENCE_ATTEMPTS + 5),
+            "diagnostics": (diagnostic,) * (MAX_EVIDENCE_DIAGNOSTICS + 5),
+        }
+    )
+    evidence = planner_evidence(many)
+    assert len(evidence["attempts"]) == MAX_EVIDENCE_ATTEMPTS
+    assert len(evidence["diagnostic_codes"]) == MAX_EVIDENCE_DIAGNOSTICS
 
 
 def test_crlf_prompt_bytes_are_bound_unchanged() -> None:

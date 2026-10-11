@@ -27,6 +27,7 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     PlanOutcome,
     PromptOutcome,
+    StageFailureError,
 )
 from image_correction.generation_retrieval import GenerationRetrievalOutcome
 from image_correction.image_generation import GenerationError
@@ -153,6 +154,67 @@ async def test_ft01_untrusted_ledger_skips_retrieval_and_enhancer_and_caps(tmp_p
     assert "retrieve" not in stages.names() and "prepare_prompt" not in stages.names()
     assert job.record["retrieval"] == {"status": "skipped", "reason": "ledger_untrusted"}
     await service.aclose()
+
+
+PLANNER_EVIDENCE = {
+    "ledger_status": "needs_review",
+    "coverage_verdict": "needs_review",
+    "trusted": False,
+    "requirement_count": 1,
+    "diagnostic_codes": ["planner_segment_not_atomic", "trusted_ledger_incomplete"],
+    "attempts": [
+        {"attempt": "normal", "outcome": "incomplete_coverage"},
+        {"attempt": "repair", "outcome": "incomplete_coverage"},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_the_planner_evidence_of_an_untrusted_ledger_is_kept_in_the_job_record(
+    tmp_path: Path,
+) -> None:
+    """R3-PLANNER-DIAG: the record names why the ledger is untrusted, not only the cap."""
+
+    settings, stages, _ = retrieval_setup()
+    _, ledger = tags_ledger(PAIR)
+    stages.plan_override = PlanOutcome(
+        ledger.model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW}),
+        None,
+        "qwen",
+        "qwen-planner",
+        PLANNER_EVIDENCE,
+    )
+    service, _, _ = dated(tmp_path, settings, stages)
+    job = await finished(service)
+    assert job.state is State.COMPLETED_UNVERIFIED and "ledger_untrusted" in job.record["caps"]
+    assert job.record["planner_evidence"] == PLANNER_EVIDENCE
+    # The identity record stays exactly the two fields the verdict binds and resume compares.
+    assert job.record["planner"] == {"provider_id": "qwen", "model_id": "qwen-planner"}
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_plan_stage_keeps_its_evidence_and_fixed_code(tmp_path: Path) -> None:
+    service, stages, _ = make_service(tmp_path)
+
+    def refuse(_context: Any) -> None:
+        raise StageFailureError("planner_identity_missing", PLANNER_EVIDENCE)
+
+    stages.on_plan = refuse
+    job = await finished(service)
+    assert job.state is State.FAILED and job.reason_code == "planner_identity_missing"
+    assert job.record["failure_evidence"] == PLANNER_EVIDENCE
+    assert "planner_evidence" not in job.record
+    await service.aclose()
+
+
+def test_a_stage_failure_code_outside_the_allowlist_is_normalised_and_evidence_is_copied() -> None:
+    evidence: dict[str, Any] = {"attempts": []}
+    error = StageFailureError("Not A Code!", evidence)
+    assert error.code == "stage_failed" and error.evidence == evidence
+    evidence["attempts"] = [1]
+    assert error.evidence == {"attempts": []}
+    assert StageFailureError("x_y").evidence is None
 
 
 @pytest.mark.asyncio

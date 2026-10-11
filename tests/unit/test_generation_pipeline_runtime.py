@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 import image_correction.generation_pipeline_runtime as runtime_module
 from image_correction.dino_identity_client import DinoIdentityClientError
@@ -37,6 +39,7 @@ from image_correction.generation_registry import GeminiGeneratorSettings, Genera
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.prompt_enhancement import EnhancementResult
 from image_correction.requirement_ledger import (
+    ExtractionMethod,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -269,6 +272,227 @@ async def test_a_ledger_without_a_successful_planner_attempt_fails_closed(
     with pytest.raises(StageFailureError) as raised:
         await built.plan(context())
     assert raised.value.code == "planner_identity_missing"
+    assert raised.value.evidence is not None and raised.value.evidence["attempts"] == []
+
+
+Outcome = PlannerAttemptOutcome
+LOCAL = ("qwen", "qwen-planner")
+CLAUDE = ("claude-api", "claude-haiku-5-5")
+
+
+def produced_ledger(
+    producers: Sequence[str],
+    *attempts: tuple[tuple[str, str], PlannerAttemptOutcome],
+) -> Any:
+    """A structured-base ledger with labelled synthetic planner attempts, not a real plan.
+
+    Each requirement is stamped as authored by ``producers`` (cycled over the requirements; no
+    producer leaves them structured), the field the planner sets to the id of the attempt
+    whose reply built the ledger. ``attempts`` are ``((provider, model), outcome)`` in order.
+    """
+
+    _, base = tags_ledger()
+    requirements = base.requirements
+    if producers:
+        requirements = tuple(
+            item.model_copy(
+                update={
+                    "source": item.source.model_copy(
+                        update={
+                            "extraction_method": ExtractionMethod.QWEN,
+                            "provider_id": producers[index % len(producers)],
+                        }
+                    )
+                }
+            )
+            for index, item in enumerate(requirements)
+        )
+    evidence = tuple(
+        PlannerAttemptEvidence(
+            provider_id=provider,
+            model_id=model,
+            attempt=PlannerAttemptKind.NORMAL if index == 0 else PlannerAttemptKind.REPAIR,
+            outcome=outcome,
+        )
+        for index, ((provider, model), outcome) in enumerate(attempts)
+    )
+    return base.model_copy(update={"requirements": requirements, "planner_attempts": evidence})
+
+
+@pytest.mark.asyncio
+async def test_an_untrusted_ledger_from_incomplete_coverage_still_names_its_planner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-PLANNER-DIAG: the 2B returned a whole-segment excerpt twice; the job must reach the
+    designed ``ledger_untrusted`` cap path, not fail ``planner_identity_missing``."""
+
+    ledger = produced_ledger(
+        ["qwen"], (LOCAL, Outcome.INCOMPLETE_COVERAGE), (LOCAL, Outcome.INCOMPLETE_COVERAGE)
+    )
+
+    async def planned(_service: Any, **_kwargs: Any) -> Any:
+        return ledger
+
+    monkeypatch.setattr(runtime_module, "plan_generation_prompt", planned)
+    built, _, _ = stages()
+    outcome = await built.plan(context())
+    assert (outcome.planner_provider_id, outcome.planner_model_id) == LOCAL
+    assert outcome.evidence is not None
+    assert [item["outcome"] for item in outcome.evidence["attempts"]] == [
+        "incomplete_coverage",
+        "incomplete_coverage",
+    ]
+    assert outcome.evidence["requirement_provider_ids"] == ["qwen"]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        Outcome.RESPONSE_FAILURE,
+        Outcome.SCHEMA_FAILURE,
+        Outcome.DOMAIN_FAILURE,
+        Outcome.DEADLINE_EXCEEDED,
+        Outcome.RATE_LIMITED,
+        Outcome.SAFETY_BLOCKED,
+        Outcome.PROVIDER_FAILURE,
+    ],
+)
+def test_an_attempt_that_produced_no_ledger_names_no_planner_and_carries_evidence(
+    outcome: PlannerAttemptOutcome,
+) -> None:
+    with pytest.raises(StageFailureError) as raised:
+        runtime_module._planner_identity(produced_ledger([], (LOCAL, outcome), (LOCAL, outcome)))
+    assert raised.value.code == "planner_identity_missing"
+    evidence = raised.value.evidence
+    assert evidence is not None
+    assert [item["outcome"] for item in evidence["attempts"]] == [outcome.value] * 2
+
+
+@pytest.mark.parametrize(
+    ("producers", "attempts", "expected"),
+    [
+        pytest.param(
+            ["qwen"],
+            [(LOCAL, Outcome.INCOMPLETE_COVERAGE), (CLAUDE, Outcome.INCOMPLETE_COVERAGE)],
+            LOCAL,
+            id="claude-escalation-incomplete-local-ledger-kept",
+        ),
+        pytest.param(
+            ["qwen"],
+            [
+                (LOCAL, Outcome.INCOMPLETE_COVERAGE),
+                (LOCAL, Outcome.INCOMPLETE_COVERAGE),
+                (CLAUDE, Outcome.INCOMPLETE_COVERAGE),
+            ],
+            LOCAL,
+            id="claude-escalation-incomplete-after-two-local",
+        ),
+        pytest.param(
+            ["qwen"],
+            [(LOCAL, Outcome.SCHEMA_FAILURE), (CLAUDE, Outcome.SUCCEEDED)],
+            None,
+            id="no-attempt-matches-the-producer",
+        ),
+        pytest.param(
+            ["claude-api"],
+            [(LOCAL, Outcome.SCHEMA_FAILURE), (CLAUDE, Outcome.INCOMPLETE_COVERAGE)],
+            CLAUDE,
+            id="claude-incomplete-ledger-after-local-failure",
+        ),
+        pytest.param(
+            ["qwen"],
+            [(CLAUDE, Outcome.SUCCEEDED), (LOCAL, Outcome.INCOMPLETE_COVERAGE)],
+            LOCAL,
+            id="window-claude-succeeded-untrusted-then-local",
+        ),
+        pytest.param(
+            ["claude-api"],
+            [(CLAUDE, Outcome.SUCCEEDED), (LOCAL, Outcome.SUCCEEDED)],
+            CLAUDE,
+            id="claude-produced-though-a-local-attempt-succeeded-last",
+        ),
+        pytest.param(
+            ["qwen"],
+            [(LOCAL, Outcome.INCOMPLETE_COVERAGE), (LOCAL, Outcome.SUCCEEDED)],
+            LOCAL,
+            id="plain-local-two-attempts",
+        ),
+        pytest.param(
+            ["qwen", "claude-api"],
+            [(LOCAL, Outcome.SUCCEEDED), (CLAUDE, Outcome.SUCCEEDED)],
+            None,
+            id="spliced-producers-are-ambiguous",
+        ),
+        pytest.param(
+            ["qwen"],
+            [(LOCAL, Outcome.SUCCEEDED), (("qwen", "other-model"), Outcome.SUCCEEDED)],
+            None,
+            id="one-provider-two-models-is-ambiguous",
+        ),
+        pytest.param(
+            [],
+            [(LOCAL, Outcome.INCOMPLETE_COVERAGE), (CLAUDE, Outcome.INCOMPLETE_COVERAGE)],
+            None,
+            id="no-authored-requirement-and-two-candidates-is-ambiguous",
+        ),
+        pytest.param(
+            [],
+            [(LOCAL, Outcome.SCHEMA_FAILURE), (LOCAL, Outcome.SUCCEEDED)],
+            LOCAL,
+            id="no-authored-requirement-single-candidate",
+        ),
+        pytest.param([], [], None, id="structured-shortcut-without-attempts"),
+    ],
+)
+def test_the_planner_identity_is_the_attempt_that_produced_the_ledger(
+    producers: list[str],
+    attempts: list[tuple[tuple[str, str], PlannerAttemptOutcome]],
+    expected: tuple[str, str] | None,
+) -> None:
+    ledger = produced_ledger(producers, *attempts)
+    if expected is None:
+        with pytest.raises(StageFailureError) as raised:
+            runtime_module._planner_identity(ledger)
+        assert raised.value.code == "planner_identity_missing"
+        evidence = raised.value.evidence
+        assert evidence is not None and len(evidence["attempts"]) == len(attempts)
+        assert evidence["requirement_provider_ids"] == sorted(set(producers))
+    else:
+        assert runtime_module._planner_identity(ledger) == expected
+
+
+PROVIDER_MODELS = (LOCAL, CLAUDE, ("qwen", "qwen-planner-b"))
+
+
+@given(
+    producers=st.lists(st.sampled_from(["qwen", "claude-api"]), max_size=2),
+    attempts=st.lists(
+        st.tuples(st.sampled_from(PROVIDER_MODELS), st.sampled_from(list(PlannerAttemptOutcome))),
+        max_size=4,
+    ),
+)
+def test_the_planner_identity_is_never_an_attempt_that_did_not_produce_the_ledger(
+    producers: list[str],
+    attempts: list[tuple[tuple[str, str], PlannerAttemptOutcome]],
+) -> None:
+    ledger = produced_ledger(producers, *attempts)
+    bearing = [
+        pair
+        for pair, outcome in attempts
+        if outcome in (Outcome.SUCCEEDED, Outcome.INCOMPLETE_COVERAGE)
+    ]
+    matching = [pair for pair in bearing if not producers or pair[0] in producers]
+    unambiguous = len(set(producers)) <= 1 and len(set(matching)) == 1
+    if not unambiguous:
+        with pytest.raises(StageFailureError) as raised:
+            runtime_module._planner_identity(ledger)
+        assert raised.value.code == "planner_identity_missing"
+        assert raised.value.evidence is not None
+        return
+    identity = runtime_module._planner_identity(ledger)
+    # Invariant: a ledger-bearing attempt of the provider that authored the requirements.
+    assert identity in bearing
+    assert not producers or identity[0] == producers[0]
 
 
 @pytest.mark.parametrize(
