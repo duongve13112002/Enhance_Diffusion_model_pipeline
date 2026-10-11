@@ -9,12 +9,19 @@ enhanced prompt is never given to this planner call.
 
 from __future__ import annotations
 
+from typing import Any, Final
+
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.requirement_planner import (
     RequirementPlannerService,
     RequirementPlanningInvocation,
 )
+
+# Protocol bounds of the persisted planner evidence: a planner sequence is one call plus at most
+# one retry plus one escalation, and a ledger keeps a handful of diagnostics.
+MAX_EVIDENCE_ATTEMPTS: Final = 8
+MAX_EVIDENCE_DIAGNOSTICS: Final = 8
 
 
 class GenerationPlanningError(RuntimeError):
@@ -110,3 +117,40 @@ async def plan_generation_prompt(
     ):
         raise GenerationPlanningError("planner ledger is not bound to the original prompt")
     return ledger
+
+
+def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
+    """Bounded, payload-free record of how the planner sequence ended, for the job record.
+
+    Only fixed labels, counts and digests: no prompt or reply text, so the record can name
+    why a ledger is untrusted (``diagnostic_codes``) and what every attempt returned
+    without retaining private content.
+    """
+
+    attempts: list[dict[str, Any]] = []
+    for attempt in ledger.planner_attempts[:MAX_EVIDENCE_ATTEMPTS]:
+        item: dict[str, Any] = {
+            "attempt": attempt.attempt.value,
+            "outcome": attempt.outcome.value,
+            "provider_id": attempt.provider_id,
+            "model_id": attempt.model_id,
+            "response_sha256": attempt.response_sha256,
+            "unmatched_excerpt_count": attempt.unmatched_excerpt_count,
+            "uncovered_word_segment_count": attempt.uncovered_word_segment_count,
+        }
+        if attempt.qwen_failure_code is not None:
+            item["qwen_failure_code"] = attempt.qwen_failure_code.value
+        if attempt.schema_error_category is not None:
+            item["schema_error_category"] = attempt.schema_error_category
+            item["schema_error_codes"] = list(attempt.schema_error_codes)
+        if attempt.escalation_trigger is not None:
+            item["escalation_trigger"] = attempt.escalation_trigger
+        attempts.append(item)
+    return {
+        "ledger_status": ledger.status.value,
+        "coverage_verdict": ledger.coverage_verdict.value,
+        "trusted": is_trusted_generation_ledger(ledger),
+        "requirement_count": len(ledger.requirements),
+        "diagnostic_codes": [item.code for item in ledger.diagnostics[:MAX_EVIDENCE_DIAGNOSTICS]],
+        "attempts": attempts,
+    }

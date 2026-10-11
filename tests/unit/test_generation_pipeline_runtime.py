@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 import image_correction.generation_pipeline_runtime as runtime_module
 from image_correction.dino_identity_client import DinoIdentityClientError
@@ -269,6 +271,99 @@ async def test_a_ledger_without_a_successful_planner_attempt_fails_closed(
     with pytest.raises(StageFailureError) as raised:
         await built.plan(context())
     assert raised.value.code == "planner_identity_missing"
+    assert raised.value.evidence is not None and raised.value.evidence["attempts"] == []
+
+
+def attempts_ledger(*outcomes: PlannerAttemptOutcome) -> Any:
+    """A trusted structured ledger carrying one planner attempt per outcome, in order."""
+
+    _, ledger = tags_ledger()
+    attempts = tuple(
+        PlannerAttemptEvidence(
+            provider_id="qwen",
+            model_id=f"qwen-planner-{index}",
+            attempt=PlannerAttemptKind.NORMAL if index == 0 else PlannerAttemptKind.REPAIR,
+            outcome=outcome,
+        )
+        for index, outcome in enumerate(outcomes)
+    )
+    return ledger.model_copy(update={"planner_attempts": attempts})
+
+
+@pytest.mark.asyncio
+async def test_an_untrusted_ledger_from_incomplete_coverage_still_names_its_planner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-PLANNER-DIAG: the 2B returned a whole-segment excerpt twice; the job must reach the
+    designed ``ledger_untrusted`` cap path, not fail ``planner_identity_missing``."""
+
+    ledger = attempts_ledger(
+        PlannerAttemptOutcome.INCOMPLETE_COVERAGE, PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+    )
+
+    async def planned(_service: Any, **_kwargs: Any) -> Any:
+        return ledger
+
+    monkeypatch.setattr(runtime_module, "plan_generation_prompt", planned)
+    built, _, _ = stages()
+    outcome = await built.plan(context())
+    # The last attempt is the one whose reply produced the final ledger.
+    assert (outcome.planner_provider_id, outcome.planner_model_id) == ("qwen", "qwen-planner-1")
+    assert outcome.evidence is not None
+    assert [item["outcome"] for item in outcome.evidence["attempts"]] == [
+        "incomplete_coverage",
+        "incomplete_coverage",
+    ]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        PlannerAttemptOutcome.RESPONSE_FAILURE,
+        PlannerAttemptOutcome.SCHEMA_FAILURE,
+        PlannerAttemptOutcome.DOMAIN_FAILURE,
+        PlannerAttemptOutcome.DEADLINE_EXCEEDED,
+        PlannerAttemptOutcome.RATE_LIMITED,
+        PlannerAttemptOutcome.SAFETY_BLOCKED,
+        PlannerAttemptOutcome.PROVIDER_FAILURE,
+    ],
+)
+def test_an_attempt_that_produced_no_ledger_names_no_planner_and_carries_evidence(
+    outcome: PlannerAttemptOutcome,
+) -> None:
+    with pytest.raises(StageFailureError) as raised:
+        runtime_module._planner_identity(attempts_ledger(outcome, outcome))
+    assert raised.value.code == "planner_identity_missing"
+    evidence = raised.value.evidence
+    assert evidence is not None
+    assert [item["outcome"] for item in evidence["attempts"]] == [outcome.value] * 2
+
+
+def test_a_succeeded_attempt_wins_over_an_incomplete_one_in_either_order() -> None:
+    for outcomes in (
+        (PlannerAttemptOutcome.INCOMPLETE_COVERAGE, PlannerAttemptOutcome.SUCCEEDED),
+        (PlannerAttemptOutcome.SUCCEEDED, PlannerAttemptOutcome.INCOMPLETE_COVERAGE),
+    ):
+        ledger = attempts_ledger(*outcomes)
+        succeeded = outcomes.index(PlannerAttemptOutcome.SUCCEEDED)
+        assert runtime_module._planner_identity(ledger) == ("qwen", f"qwen-planner-{succeeded}")
+
+
+@given(st.lists(st.sampled_from(list(PlannerAttemptOutcome)), max_size=4))
+def test_the_planner_identity_is_the_last_succeeded_else_last_incomplete_else_fails(
+    outcomes: list[PlannerAttemptOutcome],
+) -> None:
+    ledger = attempts_ledger(*outcomes)
+    for preferred in (PlannerAttemptOutcome.SUCCEEDED, PlannerAttemptOutcome.INCOMPLETE_COVERAGE):
+        if preferred in outcomes:
+            expected = max(i for i, item in enumerate(outcomes) if item is preferred)
+            assert runtime_module._planner_identity(ledger) == ("qwen", f"qwen-planner-{expected}")
+            return
+    with pytest.raises(StageFailureError) as raised:
+        runtime_module._planner_identity(ledger)
+    assert raised.value.code == "planner_identity_missing"
+    assert raised.value.evidence is not None
+    assert len(raised.value.evidence["attempts"]) == len(outcomes)
 
 
 @pytest.mark.parametrize(

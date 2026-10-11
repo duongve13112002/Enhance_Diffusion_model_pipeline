@@ -80,6 +80,7 @@ from image_correction.generation_planning import (
     GenerationPlanningError,
     is_trusted_generation_ledger,
     plan_generation_prompt,
+    planner_evidence,
 )
 from image_correction.generation_prompt_budget import (
     GeminiCharacterBudget,
@@ -189,12 +190,21 @@ class _Binding:
 
 
 def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
-    """The provider and model of the planner attempt that produced the ledger."""
+    """The provider and model of the planner attempt that produced the ledger.
 
-    for attempt in reversed(plan_ledger.planner_attempts):
-        if attempt.outcome is PlannerAttemptOutcome.SUCCEEDED:
-            return str(attempt.provider_id), str(attempt.model_id)
-    raise StageFailureError("planner_identity_missing")
+    A trusted ledger comes from a SUCCEEDED attempt. A reply that parsed but left a prompt
+    word uncovered (``INCOMPLETE_COVERAGE``) also yields a ledger; it is untrusted and the
+    orchestrator caps the job ``ledger_untrusted`` (docs/generation-pipeline.md, stage
+    PLAN), so its attempt names the planner too. An attempt without a ledger (provider,
+    schema or deadline failure) names nothing: no identity, the job fails closed.
+    """
+
+    attempts = tuple(plan_ledger.planner_attempts)
+    for outcome in (PlannerAttemptOutcome.SUCCEEDED, PlannerAttemptOutcome.INCOMPLETE_COVERAGE):
+        for attempt in reversed(attempts):
+            if attempt.outcome is outcome:
+                return str(attempt.provider_id), str(attempt.model_id)
+    raise StageFailureError("planner_identity_missing", planner_evidence(plan_ledger))
 
 
 class ProductionGenerationStages:
@@ -390,7 +400,7 @@ class ProductionGenerationStages:
                 settings=retrieval,
                 enhanced=enhanced,
             )
-        return PlanOutcome(ledger, keyword_set, provider_id, model_id)
+        return PlanOutcome(ledger, keyword_set, provider_id, model_id, planner_evidence(ledger))
 
     def retrieve(
         self,
