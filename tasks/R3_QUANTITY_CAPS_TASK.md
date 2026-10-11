@@ -267,3 +267,51 @@ All of section 3, plus: the reply schema `maxItems` (8 -> 64) and prompt payload
 - **What was already done:** everything in P2.3-P2.7; the PM override on compound numerals; named, quantitative messages for A10, A15, G1, G4, G5, P2, P3, R2, E1, E2; clamps A13 and E2 removed; docs of change-list item 9.
 - **What the next agent must do:** review the delta once (grammar `_numeral_span`/`_numeral_value`/`_count_phrase`, `_bind_group` reply room, `route_window` callers, `detail` plumbing); the PM runs CI once, regenerates stale evidence, updates `implementation-notes.md`, STATUS, DECISIONS_INDEX and LESSONS_LEARNED.
 - **What must not be repeated:** do not re-add a count cap or a clamp; do not run `ruff check --fix` on `test_quantity_caps_grammar.py` (it unescapes `\uXXXX`); do not rerun the focused batches on unchanged bytes; do not read `detail` as user text (it carries numbers only).
+
+# Attempt 2 (agent `sonnet-qcaps2`, Claude Sonnet 5.5, high effort; worktree `r3-qcaps` at `9b4493c3`)
+
+## A2.1 Findings, class, fix and test
+
+| ID | Root cause | Class and siblings probed | Fix | Regression test (fails on `38c57405`) |
+| --- | --- | --- | --- | --- |
+| F1 (P2) | The reply schema and parser capped `visible_count` at 64 while totals up to 128 are accepted, so a decoder with 70 visible cups was forced to state 64 and `to_add` became 36 (undercount, 106 cups). | An observation bounded by a proposal limit. Swept every limit on the path: `visible_count` (now 0..999), `existing_boxes` (schema 64; parser reads up to 999), `new_boxes` (schema 64; parser up to 999), keep boxes (unchanged, 64: a proposal, not an observation), the cardinal total (128) and the ordinal total (65) at grouping, and the `derive_selection` path that shares `validate_placement`. | `visible_count`, `existing_boxes` and `new_boxes` above 64 are `automatic_add_reply_bounds` naming field, value and limit, checked before `to_add` is derived; nothing is clamped. | `test_a_hundred_cups_with_seventy_visible_names_the_reply_bound[64, 70]`, `test_the_reply_schema_states_every_visible_count_the_grammar_reads`, `test_more_listed_boxes_...`, `test_more_new_boxes_...`, Hypothesis `test_for_any_total_and_visible_count_the_outcome_is_exact_or_a_named_refusal`, `test_a_visible_count_above_the_reply_bound_is_the_named_bound_refusal[64, 70]` (derive path). |
+| F2 (P3) | The ordinal ASCII check ran on the raw span after `casefold`, so the long s (U+017F) and the `fi` ligature (U+FB01) had already folded to ASCII. | Fold before check. Siblings: the long s and ligatures inside compounds (`twenty-` + ligature `fifth`, long-s `seventh`); cardinals keep the compat-numeric rule. | `if ordinal and not text.isascii(): return None` at the top of `_count_phrase`, before any fold. | `test_an_ordinal_is_plain_ascii_in_its_raw_spelling` (4 new cases). |
+| F3 (P3) | `a thirty-second timer` read as ordinal 32. | Duration-unit ambiguity, hyphenated-unit class. Probed `thirty-second`, `twenty second`, `ninety-second`, `hundred and twenty-second`, `sixty-minute`, `twenty-first-century`, `thirty-second-long`: only the `<tens> second` form can reach an ordinal; the rest already fail the closed grammar or tail. | Decision: fail closed, unestablished. `_numeral_value` returns `None` for a tens word followed by `second`. The digit form (`32nd`) stays. | `test_a_duration_like_unit_is_never_an_ordinal`, `test_an_ordinal_with_no_duration_reading_is_still_counted`, Hypothesis `test_a_tens_second_ordinal_in_words_is_never_counted`; oracle `duration_ambiguous` in `number_forms.py`. |
+| F4 (P3, Gemini gap) | Test gap: no test above the ordinal reply room (65). | Ordinal sibling of F1. No source change (the ordinal `reply_room` is already 64 + 1). | None. | `test_an_ordinal_above_the_reply_room_names_the_bound`, `test_the_largest_ordinal_a_reply_can_carry_is_planned`, Hypothesis over ordinals 2..999. Kills the surviving mutant (M9 below). |
+| F5 (P3) | Docs said "one through twelve" and an ASCII alphabet with no hyphen. | Doc drift. The brief cited `prompts/README.md:190`; that file has 52 lines, so the wording changed where it lives (line 30). | `docs/architecture.md` lines 70 and 73, `prompts/README.md` line 30; also the F3 and F6 behaviour and the reply bounds. | Docs only. |
+| F6 (P3) | `a 1000th mug` and `a thousandth mug` fell to `count_unestablished`; the beyond-grammar check knew cardinals only. | Ordinal sibling of the beyond-grammar class. Probed `1000th`, `1001st`, `thousandth`, `thousand and first`, `one hundred thousandth`, `millionth`, `99999th`, and the negatives `999th`, `hundredth`. | `_BEYOND_ORDINAL_WORDS` and `_BEYOND_ORDINAL_DIGITS` are numeral tokens; `count_beyond_grammar(..., ordinal=True)` is called by `_bind_group` when `ordinal_requests` is on. | `test_an_ordinal_beyond_the_grammar_is_named_and_never_counted`, `test_an_ordinal_is_beyond_the_grammar_only_when_well_formed_over_the_limit`, `test_an_ordinal_over_the_grammar_gets_the_beyond_grammar_reason`, `test_a_compound_ordinal_over_the_grammar_gets_the_beyond_grammar_reason`. |
+
+On the `38c57405` source with the new tests, 31 test cases fail (F1, F2, F3, F6). The F4 tests pass there by design (they close a test gap) and kill M9.
+
+## A2.2 Trade-offs and notes for the PM
+
+- F3 removes the word forms of ordinals 22, 32, ..., 92, 122, ... (`twenty-second`, `thirty second`). The digit forms `22nd`, `32nd` still work. This is deliberate and fail-closed; reverse it only with a lexicon that can tell a duration from an object.
+- `visible_count` now accepts up to 999 in the reply schema, so the prompt payload and schema changed: evidence recorded under the old schema hash is stale (the same stale scopes as section 3, plus the schema `visible_count` maximum).
+- On the derive path an ordinal with visible above 64 meets the ordinal mismatch check (`REASON_ORDINAL_COUNT_MISMATCH`) before `REPLY_BOUNDS`. Both are named refusals; nothing is added.
+- The human F4 path (`reviewed_placement.py`) is unaffected.
+
+## A2.3 Configuration impact and literals
+
+Configuration impact: none. No new setting. Retained literals in the changed path: `MAX_EXISTING_INSTANCES`, `MAX_ADDED_INSTANCES` (64), `COUNT_GRAMMAR_MAX` (999): `protocol-bound` (reply protocol and closed grammar). The `_BEYOND_ORDINAL_*` token sets and the tens-plus-`second` guard: `protocol-bound` (closed grammar). No `defect`, `configurable` or `safety-bound` literal added.
+
+## A2.4 Checks (each run once on the final bytes)
+
+- `test_quantity_caps_grammar.py`, `test_automatic_add_selection.py`: 187 + 102 passed in the default profile; with `--hypothesis-profile=explore`, `test_quantity_caps_grammar.py`, `test_quantity_caps_messages.py` and `test_automatic_add_selection.py`: 300 passed.
+- Focused batch 1 (`test_a3_synthesized_placement`, `test_automatic_add_{config,mint,record,runtime,receipt}`, `test_missing_object_placement`, `test_observation_audit`, `test_quantity_caps_messages`, `test_requirement_ledger`, `test_reviewed_placement{,_authority,_planning,_properties}`, `test_wp8_grounding`): 3922 passed.
+- Focused batch 2 (`test_auto_reference_{stage,synthesis}`, `test_claude_{fix_round,roles}`, `test_r3_semantic_attestation`, `test_semantic_default`, `test_vlm_diagnostic`, `test_wp12_vlm`, `test_automatic_add_{page_write,review_page}`, `test_reviewed_placement_store`, `test_generation_registry`): 877 passed.
+- `ruff check`: `All checks passed!` (after fixing E501 and the F402 `field` shadowing). `ruff format --check`: `4 files already formatted` (the first run reported `1 file would be reformatted` at `observation_audit.py:2287`; fixed with `ruff format`). `flake8`: no output. `mypy src/image_correction/observation_audit.py`: `Success: no issues found in 1 source file` (mypy on the test files reports older untyped-test errors that this change did not add).
+
+## A2.5 Mutants (scratch copy, focused tests, `-n 2`)
+
+11 mutants on the fixed lines, all KILLED: M1 `visible_count` check removed; M2 `existing_boxes` check removed; M3 `new_boxes` bound loosened; M4 schema `visible_count` max back to 64; M5 pydantic `visible_count` le back to 64; M6 `>` to `>=` on the box bound; M7 F2 pre-fold check disabled; M8 F3 tens-second guard disabled; M9 ordinal `reply_room` `+MAX_ADDED_INSTANCES`; M10 F6 ordinal call dropped in `_bind_group`; M11 F6 digit pattern needs 5 digits.
+
+## A2.6 not_run
+
+Full suite and CI (PM-owned); live VLM or editor runs; Windows/Linux dispatch; evidence regeneration for the stale scopes; mutants on docs.
+
+## A2.7 Handoff labels
+
+- **Current status:** Attempt 2 complete in the worktree, uncommitted (the PM commits); F1-F6 fixed, tested and mutation-checked.
+- **What was already done:** `observation_audit.py` (F1, F2, F3, F6), the `number_forms.py` oracle, tests in `test_quantity_caps_grammar.py` and `test_automatic_add_selection.py`, docs in `docs/architecture.md` and `prompts/README.md`.
+- **What the next agent must do:** re-review the delta only (`validate_placement` bound block, `_count_phrase` head, `_numeral_value` ordinal branch, `count_beyond_grammar`, schema and parser bounds); the PM runs CI once, regenerates stale evidence, and records the F3 trade-off in `implementation-notes.md`, STATUS and DECISIONS_INDEX.
+- **What must not be repeated:** do not clamp `visible_count` to the box bound; do not relax the F3 guard without a duration lexicon; do not rerun the focused batches on unchanged bytes; do not run `ruff check --fix` on `test_quantity_caps_grammar.py`.

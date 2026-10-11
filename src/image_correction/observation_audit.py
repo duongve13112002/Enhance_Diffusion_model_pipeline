@@ -852,6 +852,11 @@ MAX_AUTONOMOUS_PLACEMENT_GROUPS = 1
 # VLM can emit; a requested total above ``MAX_EXISTING_INSTANCES + MAX_ADDED_INSTANCES``
 # cannot fit a reply and is refused as ``REPLY_BOUNDS``. This is a transport bound, not a
 # product limit on how many objects a user may ask for; configuration has no key for it.
+# ``visible_count`` is an observation, not a proposal, so it ranges up to the count grammar
+# (``COUNT_GRAMMAR_MAX``) and a count above the box bound is refused as ``REPLY_BOUNDS``
+# instead of being clamped (a clamped count would let the reply add the missing objects
+# twice). The parser reads box lists up to the same grammar bound so an over-long list is a
+# named refusal of ``validate_placement``, not a repairable schema failure.
 MAX_PLACEMENT_GROUPS = 8
 # Protocol-bound: the count grammar reads cardinals and ordinals from 1 to this value.
 COUNT_GRAMMAR_MAX = 999
@@ -931,6 +936,9 @@ _MAGNITUDE_WORDS = frozenset(
     {"hundred", "thousand", "million", "billion", "trillion", "quadrillion"}
 )
 _BEYOND_WORDS = _MAGNITUDE_WORDS - {"hundred"}
+# The ordinal spellings of the same numerals ("thousandth", "1000th"): recognised as beyond
+# the grammar only, never read into a number.
+_BEYOND_ORDINAL_WORDS = frozenset(f"{word}th" for word in _BEYOND_WORDS)
 # Protocol-bound irregular ordinal stems: the cardinal word an ordinal word stands for.
 _ORDINAL_STEMS: Mapping[str, str] = MappingProxyType(
     {
@@ -1079,6 +1087,7 @@ _COUNT_LOCATION = ("on", "the")
 _COUNT_TEXT = re.compile(r"[a-z0-9\s-]+\.?")
 _CARDINAL_DIGITS = re.compile(r"[1-9][0-9]{0,2}")
 _BEYOND_DIGITS = re.compile(r"[1-9][0-9]{3,}")
+_BEYOND_ORDINAL_DIGITS = re.compile(r"[1-9][0-9]{3,}(?:st|nd|rd|th)")
 # Protocol-bound nominal slots: one optional determiner and 1-5 ASCII letter tokens.
 # ``_NOMINAL_FUNCTION_WORDS`` is the parser's finite function-word vocabulary, drawn
 # from standard English inventories of the closed classes listed below. It is finite
@@ -2090,8 +2099,10 @@ def _numeral_token(tokens: list[str], position: int) -> bool:
     return (
         token in _NUMERAL_WORDS
         or token in _BEYOND_WORDS
+        or token in _BEYOND_ORDINAL_WORDS
         or token.isdigit()
         or _DIGIT_ORDINAL.fullmatch(token) is not None
+        or _BEYOND_ORDINAL_DIGITS.fullmatch(token) is not None
     )
 
 
@@ -2163,6 +2174,11 @@ def _numeral_value(words: list[str], *, ordinal: bool) -> int | None:
     stem = _ORDINAL_STEMS.get(words[-1])
     if stem is None:
         return None
+    # Fail closed on a duration: "thirty-second" in "a thirty-second timer" is a length of
+    # time as often as the 32nd object, and no lexicon tells them apart. The digit form
+    # ("32nd") states the ordinal unambiguously and stays accepted.
+    if words[-1] == "second" and len(words) > 1 and words[-2] in _TENS_VALUES:
+        return None
     cardinal_words = [*words[:-1], stem]
     if cardinal_words == ["hundred"]:
         return 100
@@ -2188,6 +2204,11 @@ def _count_phrase(
     for ``_ORDINAL_LEADS``; every other rule is the same.
     """
 
+    # An ordinal is plain ASCII in its raw spelling: casefolding alone turns the long s
+    # (U+017F) into "s" and the "fi" ligature (U+FB01) into "fi", so the check precedes
+    # every fold.
+    if ordinal and not text.isascii():
+        return None
     raw_text = text.casefold().strip()
     text = unicodedata.normalize("NFKC", text).casefold().strip()
     if _COUNT_TEXT.fullmatch(text) is None:
@@ -2204,16 +2225,11 @@ def _count_phrase(
     if value is None:
         return None
     # One compatibility numeric character remains an established cardinal. Multiple
-    # characters must be decimal digits: "2²" must never silently become "22". An ordinal
-    # is plain ASCII in its raw spelling too.
-    raw_span = raw_tokens[start:end]
-    if ordinal:
-        if not all(token.isascii() for token in raw_span):
-            return None
-    elif any(
+    # characters must be decimal digits: "2²" must never silently become "22".
+    if not ordinal and any(
         any(character.isnumeric() for character in token)
         and not (token.isdecimal() or len(token) == 1)
-        for token in raw_span
+        for token in raw_tokens[start:end]
     ):
         return None
     rest_raw = raw_tokens[:start] + raw_tokens[end:]
@@ -2242,13 +2258,17 @@ def _count_phrase(
     return value, words, location
 
 
-def count_beyond_grammar(text: str, target: str, entity_names: tuple[str, ...] = ()) -> bool:
+def count_beyond_grammar(
+    text: str, target: str, entity_names: tuple[str, ...] = (), *, ordinal: bool = False
+) -> bool:
     """Whether the text is a count of the target whose only fault is a numeral over 999.
 
     The one numeral span holds a magnitude word above the hundreds ("a thousand") or a
     number of four or more digits, and the text is a closed count of the target once that
-    span reads as a small number. This only classifies the reason; no number is derived
-    from it, so such a request routes to review and is never planned.
+    span reads as a small number. ``ordinal`` also recognises the ordinal spellings
+    ("a thousandth mug", "a 1000th mug") and reads the substitute as an ordinal. This only
+    classifies the reason; no number is derived from it, so such a request routes to
+    review and is never planned.
     """
 
     normal = unicodedata.normalize("NFKC", text).casefold().strip()
@@ -2260,12 +2280,19 @@ def count_beyond_grammar(text: str, target: str, entity_names: tuple[str, ...] =
         return False
     start, end = span
     if not any(
-        word in _BEYOND_WORDS or _BEYOND_DIGITS.fullmatch(word) is not None
+        word in _BEYOND_WORDS
+        or _BEYOND_DIGITS.fullmatch(word) is not None
+        or (
+            ordinal
+            and (
+                word in _BEYOND_ORDINAL_WORDS or _BEYOND_ORDINAL_DIGITS.fullmatch(word) is not None
+            )
+        )
         for word in tokens[start:end]
     ):
         return False
-    substitute = " ".join([*tokens[:start], "five", *tokens[end:]])
-    return trusted_count(substitute, target, entity_names=entity_names) is not None
+    substitute = " ".join([*tokens[:start], "fifth" if ordinal else "five", *tokens[end:]])
+    return trusted_count(substitute, target, entity_names=entity_names, ordinal=ordinal) is not None
 
 
 def trusted_count(
@@ -2835,7 +2862,10 @@ def _bind_group(
             counted = _count_phrase(item.text, entity_names, ordinal=True)
             ordinal_bound = ordinal_bound or value is not None
         if value is None or counted is None:
-            if count_beyond_grammar(item.text, target, entity_names):
+            if count_beyond_grammar(item.text, target, entity_names) or (
+                ordinal_requests
+                and count_beyond_grammar(item.text, target, entity_names, ordinal=True)
+            ):
                 return _Refusal(
                     PlacementCode.COUNT_BEYOND_GRAMMAR,
                     f"the count grammar reads 1 to {COUNT_GRAMMAR_MAX}; a larger number was "
@@ -3111,7 +3141,7 @@ def placement_schema(
             "maxItems": MAX_EXISTING_INSTANCES,
             "items": _box_schema(),
         },
-        "visible_count": {"type": "integer", "minimum": 0, "maximum": MAX_EXISTING_INSTANCES},
+        "visible_count": {"type": "integer", "minimum": 0, "maximum": COUNT_GRAMMAR_MAX},
     }
     if group.relation is not None:
         # The anchor's name and relation are fixed by the trusted requirement text.
@@ -3278,10 +3308,10 @@ def _reply_model(
             ...,
         ),
         "existing_boxes": (
-            Annotated[list[_WireBox], Field(max_length=MAX_EXISTING_INSTANCES)],
+            Annotated[list[_WireBox], Field(max_length=COUNT_GRAMMAR_MAX)],
             ...,
         ),
-        "visible_count": (Annotated[StrictInt, Field(ge=0, le=MAX_EXISTING_INSTANCES)], ...),
+        "visible_count": (Annotated[StrictInt, Field(ge=0, le=COUNT_GRAMMAR_MAX)], ...),
     }
     if group.relation is not None:
         assert group.anchor_name is not None
@@ -3327,7 +3357,7 @@ def _reply_model(
         keys = tuple(_forbidden_key(position) for position in range(len(group.forbidden_indices)))
         fields["forbidden_conflict"] = (_literal(("none", *keys)), ...)
     fields["new_boxes"] = (
-        Annotated[list[_WireBox], Field(max_length=MAX_ADDED_INSTANCES)],
+        Annotated[list[_WireBox], Field(max_length=COUNT_GRAMMAR_MAX)],
         ...,
     )
     fields["status"] = (_literal(_PLACEMENT_STATUSES), ...)
@@ -3542,6 +3572,18 @@ def validate_placement(
     # No box for an object the verdict call saw is missing evidence, not proof of absence.
     if any(not reply.keep_boxes.get(index) for index in group.visible_keep_indices):
         return reject(PlacementCode.KEEP_EVIDENCE_MISSING)
+    # Reply bound, not a product limit: a reply lists at most MAX_EXISTING_INSTANCES existing
+    # boxes, so a larger visible count (or list) cannot be matched box by box. It is refused
+    # by name before ``to_add`` is derived, so the count is never clamped to the bound.
+    for name, listed in (
+        ("visible_count", reply.visible_count),
+        ("existing_boxes", len(reply.existing_boxes)),
+    ):
+        if listed > MAX_EXISTING_INSTANCES:
+            return reject(
+                PlacementCode.REPLY_BOUNDS,
+                f"{name} {listed}; one reply lists at most {MAX_EXISTING_INSTANCES} existing boxes",
+            )
     to_add = group.required_total - reply.visible_count
     if len(reply.existing_boxes) != reply.visible_count or to_add < 1:
         return reject(PlacementCode.COUNT_INCONSISTENT)
@@ -3553,6 +3595,12 @@ def validate_placement(
         return reject(
             PlacementCode.REPLY_BOUNDS,
             f"{to_add} to add; one reply carries at most {MAX_ADDED_INSTANCES} new boxes",
+        )
+    if len(reply.new_boxes) > MAX_ADDED_INSTANCES:
+        return reject(
+            PlacementCode.REPLY_BOUNDS,
+            f"new_boxes {len(reply.new_boxes)}; one reply carries at most "
+            f"{MAX_ADDED_INSTANCES} new boxes",
         )
     if len(reply.new_boxes) != to_add:
         return reject(PlacementCode.COUNT_INCONSISTENT)

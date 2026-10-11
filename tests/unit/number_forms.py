@@ -91,9 +91,21 @@ def cardinal_forms(n: int) -> list[str]:
     return sorted(set(forms))
 
 
-def ordinal_forms(n: int) -> list[str]:
-    """Every accepted spelling of the ordinal n (n from 2)."""
+def duration_ambiguous(n: int) -> bool:
+    """Whether the ordinal's words end in "<tens> second" ("thirty-second timer")."""
 
+    return n % 100 in range(22, 93, 10)
+
+
+def ordinal_forms(n: int) -> list[str]:
+    """Every accepted spelling of the ordinal n (n from 2).
+
+    The words of a "<tens> second" ordinal (22, 32, ..., 92, 122, ...) are a possible duration,
+    so only its digit form ("32nd") is accepted.
+    """
+
+    if duration_ambiguous(n):
+        return [digit_ordinal(n)]
     forms = [digit_ordinal(n), ordinal_words(n), ordinal_words(n, hyphen=True)]
     if n >= 100:
         forms.append(ordinal_words(n, joiner=False))

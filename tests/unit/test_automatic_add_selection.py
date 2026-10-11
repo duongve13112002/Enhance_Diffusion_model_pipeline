@@ -25,6 +25,7 @@ from image_correction.automatic_placement import (
     REASON_OUT_OF_IMAGE,
     REASON_PROPOSAL_INVALID,
     REASON_PROTECTED_OVERLAP,
+    REASON_REPLY_BOUNDS,
     AutomaticPlacementError,
     check_selection,
     derive_selection,
@@ -743,3 +744,15 @@ def test_c2_ordinal_group_places_exactly_one_even_when_more_would_fit() -> None:
     cardinal, counted, limits_counted = _c2_group("two mugs", "mugs", ordinal_requests=True)
     reply = parse_placement_reply(cardinal, counted, limits_counted, _reply(0, 2, 2, "mugs"))
     assert validate(cardinal, counted, reply, limits_counted).code is None
+
+
+# F1: a visible count above the reply bound is a named refusal on the automatic path too, and
+# is never clamped into a smaller addition.
+@pytest.mark.parametrize("listed", [64, 70])
+def test_a_visible_count_above_the_reply_bound_is_the_named_bound_refusal(listed: int) -> None:
+    fx = placement_fixture("C05")
+    _, evidence, _ = planning_inputs(fx.stopped_evidence_bytes)
+    reply = dict(evidence.reply_payload)
+    reply["visible_count"] = 70
+    reply["existing_boxes"] = [[i * 12, 0, i * 12 + 10, 10] for i in range(listed)]
+    assert reason_of(lambda: derive_fixture(fx, reply=reply)) == REASON_REPLY_BOUNDS

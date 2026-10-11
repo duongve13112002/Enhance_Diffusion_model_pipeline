@@ -15,10 +15,11 @@ arithmetic, 5 resource exhaustion, 6 protocol and evidence integrity, 7 false-pa
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -31,9 +32,16 @@ from image_correction.observation_audit import (
     count_beyond_grammar,
     parse_placement_reply,
     placement_groups,
+    placement_schema,
     trusted_count,
 )
-from tests.unit.number_forms import cardinal_forms, ordinal_forms
+from tests.unit.number_forms import (
+    cardinal_forms,
+    digit_ordinal,
+    duration_ambiguous,
+    ordinal_forms,
+    ordinal_words,
+)
 from tests.unit.test_missing_object_placement import (
     ABSENT,
     LIMITS,
@@ -135,6 +143,29 @@ def test_a_magnitude_word_above_the_hundreds_is_beyond_the_grammar(text: str) ->
 )
 def test_beyond_grammar_is_only_a_well_formed_numeral_over_the_limit(text: str) -> None:
     assert not count_beyond_grammar(text, NOUN)
+
+
+# F6: an ordinal over 999 is named like a cardinal over 999, and still never counted.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a 1000th mug",
+        "a 1001st mug",
+        "a thousandth mug",
+        "a thousand and first mug",
+        "a one hundred thousandth mug",
+        "a millionth mug",
+        "a 99999th mug",
+    ],
+)
+def test_an_ordinal_beyond_the_grammar_is_named_and_never_counted(text: str) -> None:
+    assert trusted_count(text, NOUN, ordinal=True) is None
+    assert count_beyond_grammar(text, NOUN, ordinal=True)
+
+
+@pytest.mark.parametrize("text", ["a 999th mug", "a hundredth mug", "a thousandth cup", "a mug"])
+def test_an_ordinal_is_beyond_the_grammar_only_when_well_formed_over_the_limit(text: str) -> None:
+    assert not count_beyond_grammar(text, NOUN, ordinal=True)
 
 
 # PM override (decision 278): one contiguous numeral is one number.
@@ -305,10 +336,59 @@ def test_ordinal_arithmetic_attacks_are_not_counted(text: str) -> None:
     assert trusted_count(text, NOUN, ordinal=True) is None
 
 
-@pytest.mark.parametrize("text", ["a \uff53\uff45\uff43\uff4f\uff4e\uff44 mug", "a \uff12nd mug"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a \uff53\uff45\uff43\uff4f\uff4e\uff44 mug",
+        "a \uff12nd mug",
+        "a \u017fecond mug",
+        "a \ufb01fth mug",
+        "a twenty-\ufb01fth mug",
+        "a \u017feventh mug",
+    ],
+)
 def test_an_ordinal_is_plain_ascii_in_its_raw_spelling(text: str) -> None:
-    # NFKC would fold fullwidth forms into a valid ordinal; the raw text must already be one.
+    # NFKC or casefold would fold these into a valid ordinal; the raw text must already be one.
     assert trusted_count(text, NOUN, ordinal=True) is None
+
+
+# F3: a hyphenated or spaced unit may be a duration or an era, never an object ordinal.
+@pytest.mark.parametrize(
+    ("text", "noun"),
+    [
+        ("a thirty-second timer", "timer"),
+        ("a twenty second clip", "clip"),
+        ("a ninety-second mug", "mug"),
+        ("a hundred and twenty-second mug", "mug"),
+        ("a sixty-minute mug", "mug"),
+        ("a twenty-first-century mug", "mug"),
+        ("a thirty-second-long mug", "mug"),
+    ],
+)
+def test_a_duration_like_unit_is_never_an_ordinal(text: str, noun: str) -> None:
+    assert trusted_count(text, noun, ordinal=True) is None
+    assert trusted_count(text, noun) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("a 32nd timer", 32),
+        ("a thirty-first timer", 31),
+        ("a thirty-third timer", 33),
+        ("a hundred and second timer", 102),
+        ("a second timer", 2),
+    ],
+)
+def test_an_ordinal_with_no_duration_reading_is_still_counted(text: str, expected: int) -> None:
+    assert trusted_count(text, "timer", ordinal=True) == expected
+
+
+@given(st.integers(2, COUNT_GRAMMAR_MAX).filter(duration_ambiguous), st.booleans())
+def test_a_tens_second_ordinal_in_words_is_never_counted(n: int, hyphen: bool) -> None:
+    words = ordinal_words(n, hyphen=hyphen)
+    assert trusted_count(f"a {words} mug", NOUN, ordinal=True) is None
+    assert trusted_count(f"a {digit_ordinal(n)} mug", NOUN, ordinal=True) == n
 
 
 def test_the_ordinal_total_is_the_ordinal_and_adds_exactly_one() -> None:
@@ -426,17 +506,195 @@ def test_the_largest_count_a_reply_can_carry_is_planned() -> None:
     assert outcome.review_reason_codes() == ()
 
 
-@pytest.mark.parametrize("field", ["existing_boxes", "new_boxes"])
-def test_a_reply_with_more_than_the_protocol_boxes_is_a_schema_failure(field: str) -> None:
+def tiny_boxes(count: int) -> list[list[int]]:
+    """Parse-only boxes: the parser bounds the list length, not the geometry."""
+
+    return [[0, 0, 1, 1]] * count
+
+
+def stacked(count: int, *, y0: int) -> list[list[int]]:
+    """Non-overlapping 50-unit footprints; 64 of them fill 400 rows, 36 more fit below y0=520."""
+
+    return grid(count, x0=0, y0=y0, size=50, columns=8)
+
+
+# F1: ``visible_count`` is an observation, so the schema states it up to the grammar bound and
+# a count the reply cannot list box by box is a named refusal, never a clamp.
+def test_the_reply_schema_states_every_visible_count_the_grammar_reads() -> None:
     ledger, verdict_tuple, proposals = count_case()
     group = group_plan(ledger, verdict_tuple, proposals).groups[0]
-    parse_placement_reply(
-        ledger, group, LIMITS, count_reply(**{field: small_grid(MAX_REPLY_BOXES)})
-    )
+    properties = placement_schema(ledger, group, LIMITS)["properties"]
+    assert properties["visible_count"]["maximum"] == COUNT_GRAMMAR_MAX
+    assert properties["existing_boxes"]["maxItems"] == MAX_EXISTING_INSTANCES
+    assert properties["new_boxes"]["maxItems"] == MAX_ADDED_INSTANCES
+    # The parser reads up to the grammar bound so that an over-long list gets a named refusal.
+    for field in ("existing_boxes", "new_boxes"):
+        parse_placement_reply(
+            ledger, group, LIMITS, count_reply(**{field: tiny_boxes(COUNT_GRAMMAR_MAX)})
+        )
+        with pytest.raises(ValidationError):
+            parse_placement_reply(
+                ledger, group, LIMITS, count_reply(**{field: tiny_boxes(COUNT_GRAMMAR_MAX + 1)})
+            )
+    parse_placement_reply(ledger, group, LIMITS, count_reply(visible_count=COUNT_GRAMMAR_MAX))
     with pytest.raises(ValidationError):
         parse_placement_reply(
-            ledger, group, LIMITS, count_reply(**{field: small_grid(MAX_REPLY_BOXES + 1)})
+            ledger, group, LIMITS, count_reply(visible_count=COUNT_GRAMMAR_MAX + 1)
         )
+
+
+@pytest.mark.parametrize("listed", [MAX_EXISTING_INSTANCES, 70])
+def test_a_hundred_cups_with_seventy_visible_names_the_reply_bound(listed: int) -> None:
+    # A decoder held to 64 boxes states the real count of 70; one that lists all 70 breaks the
+    # box bound. Neither may add the 30 (or 36) objects that the clamped count implies.
+    prompt, count = cups_prompt(100)
+    ledger, verdict_tuple, proposals = count_case(count_ledger(prompt, count))
+    reply = count_reply(
+        required_total=100,
+        existing_boxes=stacked(listed, y0=0),
+        visible_count=70,
+        new_boxes=stacked(30, y0=520),
+    )
+    outcome = decide(ledger, verdict_tuple, proposals, reply)
+    assert outcome.accepted() == ()
+    assert outcome.review_reason_codes() == (PlacementCode.REPLY_BOUNDS.value,)
+    assert outcome.detail_for(1) == "visible_count 70; one reply lists at most 64 existing boxes"
+
+
+def test_an_honest_sixty_four_visible_cups_still_add_the_rest() -> None:
+    prompt, count = cups_prompt(100)
+    ledger, verdict_tuple, proposals = count_case(count_ledger(prompt, count))
+    reply = count_reply(
+        required_total=100,
+        existing_boxes=stacked(64, y0=0),
+        visible_count=64,
+        new_boxes=stacked(36, y0=520),
+    )
+    outcome = decide(ledger, verdict_tuple, proposals, reply)
+    assert outcome.review_reason_codes() == ()
+    (decision,) = outcome.accepted()
+    assert len(decision.new_boxes) == 36
+
+
+def test_more_listed_boxes_than_the_reply_bound_is_named_whatever_the_count() -> None:
+    prompt, count = cups_prompt(100)
+    ledger, verdict_tuple, proposals = count_case(count_ledger(prompt, count))
+    reply = count_reply(
+        required_total=100,
+        existing_boxes=stacked(70, y0=0),
+        visible_count=MAX_EXISTING_INSTANCES,
+        new_boxes=stacked(36, y0=520),
+    )
+    outcome = decide(ledger, verdict_tuple, proposals, reply)
+    assert outcome.review_reason_codes() == (PlacementCode.REPLY_BOUNDS.value,)
+    assert outcome.detail_for(1) == "existing_boxes 70; one reply lists at most 64 existing boxes"
+
+
+def test_more_new_boxes_than_the_reply_bound_is_named_even_when_few_are_missing() -> None:
+    ledger, verdict_tuple, proposals = count_case()
+    reply = count_reply(new_boxes=small_grid(MAX_ADDED_INSTANCES + 1))
+    outcome = decide(ledger, verdict_tuple, proposals, reply)
+    assert outcome.review_reason_codes() == (PlacementCode.REPLY_BOUNDS.value,)
+    assert outcome.detail_for(1) == "new_boxes 65; one reply carries at most 64 new boxes"
+
+
+@settings(deadline=None, max_examples=80)
+@given(
+    st.integers(2, MAX_EXISTING_INSTANCES + MAX_ADDED_INSTANCES),
+    st.integers(0, COUNT_GRAMMAR_MAX),
+    st.integers(0, MAX_ADDED_INSTANCES),
+)
+def test_for_any_total_and_visible_count_the_outcome_is_exact_or_a_named_refusal(
+    n: int, visible: int, added: int
+) -> None:
+    prompt, count = cups_prompt(n)
+    ledger, verdict_tuple, proposals = count_case(count_ledger(prompt, count))
+    # A schema-bound decoder lists at most the protocol boxes whatever the true count is.
+    reply = count_reply(
+        required_total=n,
+        existing_boxes=stacked(min(visible, MAX_EXISTING_INSTANCES), y0=0),
+        visible_count=visible,
+        new_boxes=stacked(added, y0=520),
+    )
+    outcome = decide(ledger, verdict_tuple, proposals, reply)
+    codes = outcome.review_reason_codes()
+    accepted = outcome.accepted()
+    if accepted:
+        # Exact: the objects already visible plus the added ones are the requested total.
+        (decision,) = accepted
+        assert codes == ()
+        assert visible <= MAX_EXISTING_INSTANCES
+        assert visible + len(decision.new_boxes) == n
+        return
+    assert len(codes) == 1
+    if visible > MAX_EXISTING_INSTANCES or n - visible > MAX_ADDED_INSTANCES:
+        assert codes == (PlacementCode.REPLY_BOUNDS.value,)
+
+
+# F4: the ordinal room is the 64 listed boxes plus the one object the ordinal adds.
+ORDINAL_LIMITS = replace(LIMITS, ordinal_requests=True)
+
+
+def ordinal_plan(count: str, limits: Any = ORDINAL_LIMITS) -> Any:
+    ledger = make_ledger(f"a {count} hat", [("entity", f"a {count} hat")])
+    return placement_groups(
+        ledger=ledger,
+        verdicts=verdicts(MISSING),
+        proposals={0: add("hat")},
+        policy=approved(),
+        limits=limits,
+    )
+
+
+@pytest.mark.parametrize(
+    ("count", "requested"),
+    [("sixty-sixth", 66), ("66th", 66), ("hundred and first", 101), ("999th", 999)],
+)
+def test_an_ordinal_above_the_reply_room_names_the_bound(count: str, requested: int) -> None:
+    plan = ordinal_plan(count)
+    assert not plan.groups
+    assert set(plan.failures.values()) == {PlacementCode.REPLY_BOUNDS}
+    assert set(plan.details.values()) == {
+        f"{requested} requested; one reply carries at most 65 boxes in total"
+    }
+
+
+def test_the_largest_ordinal_a_reply_can_carry_is_planned() -> None:
+    (group,) = ordinal_plan("sixty-fifth").groups
+    assert group.ordinal and group.required_total == MAX_EXISTING_INSTANCES + 1
+
+
+@settings(deadline=None, max_examples=60)
+@given(st.integers(2, COUNT_GRAMMAR_MAX))
+def test_an_ordinal_is_planned_or_refused_by_the_named_reply_bound(n: int) -> None:
+    plan = ordinal_plan(digit_ordinal(n))
+    room = MAX_EXISTING_INSTANCES + 1
+    if n <= room:
+        (group,) = plan.groups
+        assert group.ordinal and group.required_total == n
+        return
+    assert not plan.groups
+    assert set(plan.failures.values()) == {PlacementCode.REPLY_BOUNDS}
+    assert set(plan.details.values()) == {
+        f"{n} requested; one reply carries at most {room} boxes in total"
+    }
+
+
+# F6 at the binding: the ordinal reason needs the ordinal planner; without it the ordinal
+# text is not a count at all.
+@pytest.mark.parametrize("count", ["1000th", "thousandth", "99999th"])
+def test_an_ordinal_over_the_grammar_gets_the_beyond_grammar_reason(count: str) -> None:
+    plan = ordinal_plan(count)
+    assert not plan.groups
+    assert set(plan.failures.values()) == {PlacementCode.COUNT_BEYOND_GRAMMAR}
+    other = ordinal_plan(count, LIMITS)
+    assert PlacementCode.COUNT_BEYOND_GRAMMAR not in set(other.failures.values())
+
+
+def test_a_compound_ordinal_over_the_grammar_gets_the_beyond_grammar_reason() -> None:
+    plan = ordinal_plan("thousand and first")
+    assert not plan.groups
+    assert set(plan.failures.values()) == {PlacementCode.COUNT_BEYOND_GRAMMAR}
 
 
 def test_the_protocol_bounds_are_named_constants_not_configuration() -> None:
