@@ -3166,8 +3166,12 @@ def test_runtime_passes_the_configured_limits_to_the_auditor(project_tmp: Path) 
     try:
         guard = resolved.settings.placement_semantic_guard
         assert guard is not None
-        assert runtime.auditor._placement == placement_limits_from_settings(changed, guard)
+        # The dev profile enables automatic ADD with ordinal requests, which only the planner reads.
+        assert runtime.auditor._placement == placement_limits_from_settings(
+            changed, guard, ordinal_requests=True
+        )
         assert runtime.auditor._placement is not None
+        assert runtime.auditor._placement.ordinal_requests is True
         assert runtime.auditor._placement.max_occlusion_fraction == 0.05
         # R3: the configured veto table reaches the auditor, not the empty default.
         assert runtime.auditor._placement != placement_limits_from_settings(changed)

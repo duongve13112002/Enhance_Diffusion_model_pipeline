@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from image_correction.automatic_placement import (
@@ -19,9 +19,12 @@ from image_correction.automatic_placement import (
     REASON_BOXES_OVERLAP,
     REASON_COUNT_ABOVE_CAP,
     REASON_COUNT_MISMATCH,
+    REASON_COUNT_UNESTABLISHED,
     REASON_COUNT_UNQUANTIFIED,
+    REASON_ORDINAL_COUNT_MISMATCH,
     REASON_OUT_OF_HOST_OR_REGION,
     REASON_OUT_OF_IMAGE,
+    REASON_PROPOSAL_INVALID,
     REASON_PROTECTED_OVERLAP,
     AutomaticPlacementError,
     check_selection,
@@ -40,6 +43,7 @@ LIMITS = AutomaticAddSettings(
     max_area_fraction=0.25,
     min_aspect=0.25,
     max_aspect=4.0,
+    ordinal_requests=True,
     review_page_enabled=True,
     review_page_name="add-review.html",
 )
@@ -234,29 +238,6 @@ def test_non_square_source_size_changes_the_aspect_verdict() -> None:
     ) == (REASON_ASPECT_OUT_OF_RANGE)
 
 
-def test_ordinal_request_is_terminal_not_guessed() -> None:
-    fx = placement_fixture("A3")
-    ledger, evidence, stopped = planning_inputs(fx.stopped_evidence_bytes)
-    reply = dict(evidence.reply_payload)
-    changed = ledger.model_copy(
-        update={
-            "requirements": (ledger.requirements[0].model_copy(update={"text": "a second hat"}),)
-        }
-    )
-    assert reason_of(
-        lambda: derive_selection(
-            request=fx.proposal.parent_request,
-            ledger=changed,
-            evidence=evidence,
-            stopped_plan_sha256=stopped,
-            planning=fx.proposal.placement_settings,
-            guard=TEST_GUARD,
-            limits=LIMITS,
-        )
-    ) in {REASON_COUNT_UNQUANTIFIED, "automatic_add_proposal_invalid"}
-    assert reply
-
-
 def test_two_mugs_with_one_visible_adds_one_and_two_visible_is_refused() -> None:
     from dataclasses import replace
 
@@ -303,35 +284,66 @@ def test_two_mugs_with_one_visible_adds_one_and_two_visible_is_refused() -> None
     assert validate_placement(ledger, group, reply, limits_c2).code is not None
 
 
+def derive_fixture(fx: PlacementFixture, *, reply: dict[str, Any] | None = None, **kwargs: Any):
+    """``derive`` over a fixture whose stored reply payload is replaced (labelled double)."""
+
+    ledger, evidence, stopped = planning_inputs(fx.stopped_evidence_bytes)
+    if reply is not None:
+        evidence = evidence.model_copy(update={"reply_payload": reply})
+    return derive_selection(
+        request=fx.proposal.parent_request,
+        ledger=ledger,
+        evidence=evidence,
+        stopped_plan_sha256=stopped,
+        planning=fx.proposal.placement_settings,
+        guard=TEST_GUARD,
+        limits=kwargs.get("automatic", LIMITS),
+    )
+
+
+def ordinal_reply(fx: PlacementFixture, visible: int, required_total: int) -> dict[str, Any]:
+    _, evidence, _ = planning_inputs(fx.stopped_evidence_bytes)
+    reply = dict(evidence.reply_payload)
+    reply["visible_count"] = visible
+    reply["required_total"] = required_total
+    reply["existing_boxes"] = [[i * 80, 0, i * 80 + 70, 70] for i in range(visible)]
+    return reply
+
+
+# F1: the total is established by the trusted requirement text, never by the model-named target.
 @pytest.mark.parametrize(
     ("text", "target"),
-    [("apples", "apples"), ("mugs", "mugs"), ("children", "children")],
+    [
+        ("apples", "apple"),
+        ("apples", "apples"),
+        ("the cats", "cat"),
+        ("candles", "candle"),
+        ("glasses", "glass"),
+        ("sheep", "sheep"),
+        ("children", "child"),
+        ("the hat", "hat"),
+        ("hat", "hat"),
+    ],
 )
-def test_unquantified_plural_is_terminal(text: str, target: str) -> None:
-    from image_correction.automatic_placement import _is_unquantified_plural
-    from image_correction.observation_audit import PlacementGroup
-    from tests.unit import test_missing_object_placement as c2
-
-    ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
-    group = PlacementGroup(
-        slot=0, target=target, indices=(0,), keep_indices=(), forbidden_indices=()
-    )
-    assert _is_unquantified_plural(ledger, group)
+def test_unestablished_total_is_terminal_whatever_the_model_named(text: str, target: str) -> None:
+    fx = placement_fixture("A3", text=text, target=target)
+    assert reason_of(lambda: derive(fx)) == REASON_COUNT_UNQUANTIFIED
 
 
 @pytest.mark.parametrize(
     ("text", "target"),
     [
-        ("3 apples", "apples"),
-        ("two mugs", "mugs"),
-        ("a mug", "mug"),
-        ("a bus", "bus"),
-        ("a glass", "glass"),
-        ("one apples", "apples"),
+        ("dice", "die"),
+        ("cacti", "cactus"),
+        ("my hat", "hat"),
+        ("this hat", "hat"),
+        ("that hat", "hat"),
+        ("the cats", "cat"),
+        ("sheep", "sheep"),
     ],
 )
-def test_quantified_or_singular_requests_are_not_plural_holes(text: str, target: str) -> None:
-    from image_correction.automatic_placement import _is_unquantified_plural
+def test_total_established_is_false_for_number_neutral_text(text: str, target: str) -> None:
+    from image_correction.automatic_placement import _total_established
     from image_correction.observation_audit import PlacementGroup
     from tests.unit import test_missing_object_placement as c2
 
@@ -339,7 +351,180 @@ def test_quantified_or_singular_requests_are_not_plural_holes(text: str, target:
     group = PlacementGroup(
         slot=0, target=target, indices=(0,), keep_indices=(), forbidden_indices=()
     )
-    assert not _is_unquantified_plural(ledger, group)
+    assert not _total_established(ledger, group)
+
+
+@pytest.mark.parametrize(
+    ("text", "target"),
+    [
+        ("a hat", "hat"),
+        ("an apple", "apple"),
+        ("a hat", "hats"),
+    ],
+)
+def test_certified_singular_determiner_establishes_one(text: str, target: str) -> None:
+    derived = derive(placement_fixture("A3", text=text, target=target))
+    assert derived.expected_count == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["thêm những quả táo vào đĩa", "them nhung qua tao vao dia"],
+)
+def test_text_outside_the_english_grammar_is_terminal_with_a_specific_reason(text: str) -> None:
+    from image_correction.automatic_placement import (
+        REASON_TEXT_UNSUPPORTED,
+        automatic_reason_for_codes,
+    )
+    from image_correction.observation_audit import ledger_text_closed
+    from tests.unit import test_missing_object_placement as c2
+
+    ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
+    closed = text.isascii()
+    assert ledger_text_closed(ledger) is closed
+    reason = automatic_reason_for_codes(("placement_count_unestablished",), ledger)
+    assert reason == (REASON_COUNT_UNESTABLISHED if closed else REASON_TEXT_UNSUPPORTED)
+    assert REASON_TEXT_UNSUPPORTED in AUTOMATIC_ADD_REASONS
+
+
+def test_non_ascii_requirement_never_yields_a_guessed_count() -> None:
+    from image_correction.automatic_placement import REASON_TEXT_UNSUPPORTED
+
+    fx = placement_fixture("A3", text="a hat")
+    ledger, evidence, stopped = planning_inputs(fx.stopped_evidence_bytes)
+    changed = ledger.model_copy(
+        update={
+            "requirements": (
+                ledger.requirements[0].model_copy(update={"text": "thêm những quả táo"}),
+            )
+        }
+    )
+    assert reason_of(
+        lambda: derive_selection(
+            request=fx.proposal.parent_request,
+            ledger=changed,
+            evidence=evidence,
+            stopped_plan_sha256=stopped,
+            planning=fx.proposal.placement_settings,
+            guard=TEST_GUARD,
+            limits=LIMITS,
+        )
+    ) in {REASON_TEXT_UNSUPPORTED, REASON_PROPOSAL_INVALID}
+
+
+_NOUNS = st.sampled_from(["hat", "mug", "apple", "cat", "candle", "dice", "sheep", "glasses"])
+_LEADS = st.sampled_from(
+    ["", "a ", "an ", "the ", "this ", "that ", "my ", "some ", "many ", "two ", "3 ", "one "]
+)
+
+
+@given(_LEADS, _NOUNS, _NOUNS)
+def test_total_one_is_used_only_when_the_text_certifies_it_property(
+    lead: str, noun: str, named: str
+) -> None:
+    from image_correction.automatic_placement import _total_established
+    from image_correction.observation_audit import PlacementGroup, trusted_count, trusted_singular
+    from tests.unit import test_missing_object_placement as c2
+
+    text = f"{lead}{noun}"
+    ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
+    group = PlacementGroup(
+        slot=0, target=named, indices=(0,), keep_indices=(), forbidden_indices=()
+    )
+    established = _total_established(ledger, group)
+    kind = ledger.requirements[0].kind
+    certified = lead in {"a ", "an "} and trusted_singular(kind, text, named)
+    counted = trusted_count(text, named) is not None
+    assert established == (certified or counted)
+    if lead in {"", "the ", "my ", "some ", "many "}:
+        assert not established
+
+
+def test_ordinal_flag_off_leaves_ordinal_text_unestablished() -> None:
+    fx = placement_fixture("ORD", ordinal=2)
+    assert derive(fx).expected_count == 1
+    assert reason_of(lambda: derive(fx, automatic=limits(ordinal_requests=False))) == (
+        REASON_COUNT_UNESTABLISHED
+    )
+
+
+# F2: "add a second mug" means final total n: n - 1 visible, exactly one placement.
+def test_ordinal_with_one_visible_places_exactly_one() -> None:
+    derived = derive(placement_fixture("ORD", ordinal=2))
+    assert derived.expected_count == 1
+    assert len(derived.boxes) == 1
+
+
+def test_ordinal_with_two_visible_is_terminal_with_a_specific_reason() -> None:
+    fx = placement_fixture("ORD", ordinal=2)
+    reply = ordinal_reply(fx, visible=2, required_total=2)
+    assert reason_of(lambda: derive_fixture(fx, reply=reply)) == REASON_ORDINAL_COUNT_MISMATCH
+
+
+def test_ordinal_with_zero_visible_is_terminal_with_a_specific_reason() -> None:
+    fx = placement_fixture("ORD", ordinal=2)
+    reply = ordinal_reply(fx, visible=0, required_total=2)
+    assert reason_of(lambda: derive_fixture(fx, reply=reply)) == REASON_ORDINAL_COUNT_MISMATCH
+
+
+def test_ordinal_above_the_cap_is_terminal() -> None:
+    fx = placement_fixture("ORD", ordinal=4)
+    assert reason_of(lambda: derive(fx)) == REASON_COUNT_ABOVE_CAP
+    assert derive(fx, automatic=limits(max_placements=4)).expected_count == 1
+
+
+@settings(max_examples=30, deadline=None)
+@given(st.integers(min_value=2, max_value=12), st.integers(min_value=0, max_value=12))
+def test_ordinal_places_one_only_with_exactly_n_minus_one_visible_property(
+    n: int, visible: int
+) -> None:
+    fx = placement_fixture("ORD", ordinal=n)
+    reply = ordinal_reply(fx, visible=visible, required_total=n)
+    try:
+        derived = derive_fixture(fx, reply=reply, automatic=limits(max_placements=12))
+    except AutomaticPlacementError as error:
+        assert visible != n - 1
+        assert error.reason_code in AUTOMATIC_ADD_REASONS
+        return
+    assert visible == n - 1
+    assert derived.expected_count == len(derived.boxes) == 1
+
+
+def test_ordinal_planner_stage_mismatch_maps_to_the_ordinal_reason() -> None:
+    from image_correction.automatic_placement import automatic_reason_for_codes
+    from tests.unit import test_missing_object_placement as c2
+
+    ordinal = c2.make_ledger("a second mug", [("entity", "a second mug")], max_excerpt_units=16)
+    plain = c2.make_ledger("a mug", [("entity", "a mug")], max_excerpt_units=16)
+    assert automatic_reason_for_codes(("placement_count_inconsistent",), ordinal) == (
+        REASON_ORDINAL_COUNT_MISMATCH
+    )
+    assert automatic_reason_for_codes(("placement_count_inconsistent",), plain) == (
+        REASON_COUNT_MISMATCH
+    )
+
+
+def test_ordinal_requests_flag_reaches_only_the_automatic_planner_limits() -> None:
+    from image_correction.automatic_placement import placement_limits
+
+    planning = placement_fixture("ORD", ordinal=2).proposal.placement_settings
+    assert placement_limits(planning, TEST_GUARD).ordinal_requests is False
+    assert placement_limits(planning, TEST_GUARD, ordinal_requests=True).ordinal_requests is True
+
+
+# F3: an empty placement-region set is a proposal failure, never an escaping StopIteration.
+def test_plan_without_placement_regions_is_a_proposal_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from image_correction import automatic_placement
+
+    empty = SimpleNamespace(edits=(object(),), regions=())
+    monkeypatch.setattr(
+        automatic_placement.PlacementPlanData, "validate_payload", lambda *a, **k: empty
+    )
+    assert reason_of(lambda: derive(placement_fixture("A3"))) == REASON_PROPOSAL_INVALID
 
 
 _COORD = st.integers(min_value=0, max_value=1000)
@@ -378,3 +563,159 @@ def test_count_binding_property(expected: int, supplied: int) -> None:
         return
     assert len(boxes) == expected
     assert 1 <= expected <= LIMITS.max_placements
+
+
+_ORDINAL_FORMS = {
+    "second": 2,
+    "third": 3,
+    "fourth": 4,
+    "fifth": 5,
+    "sixth": 6,
+    "seventh": 7,
+    "eighth": 8,
+    "ninth": 9,
+    "tenth": 10,
+    "eleventh": 11,
+    "twelfth": 12,
+    "2nd": 2,
+    "3rd": 3,
+    "4th": 4,
+    "5th": 5,
+    "6th": 6,
+    "7th": 7,
+    "8th": 8,
+    "9th": 9,
+    "10th": 10,
+    "11th": 11,
+    "12th": 12,
+}
+
+
+@pytest.mark.parametrize(("word", "total"), sorted(_ORDINAL_FORMS.items(), key=lambda x: x[1]))
+def test_closed_ordinal_forms_are_read_from_ledger_text(word: str, total: int) -> None:
+    from image_correction.observation_audit import ledger_ordinal
+    from tests.unit import test_missing_object_placement as c2
+
+    text = f"a {word} mug"
+    ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
+    assert ledger_ordinal(ledger) == total
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a first mug", "a thirteenth mug", "a 13th mug", "the second mug", "second mug", "a mug"],
+)
+def test_text_outside_the_closed_ordinal_set_is_not_an_ordinal(text: str) -> None:
+    from image_correction.observation_audit import ledger_ordinal
+    from tests.unit import test_missing_object_placement as c2
+
+    ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
+    expected = 2 if text == "second mug" else None
+    assert ledger_ordinal(ledger) == expected
+
+
+def test_the_human_f4_path_never_accepts_ordinal_text() -> None:
+    from image_correction.reviewed_placement import proposal_limits, revalidate_proposal
+
+    proposal = placement_fixture("ORD", ordinal=2).proposal
+    assert proposal_limits(proposal).ordinal_requests is False
+    with pytest.raises(ValueError, match="no longer validates"):
+        revalidate_proposal(proposal)
+
+
+def test_planner_limits_follow_the_enabled_automatic_profile() -> None:
+    from types import SimpleNamespace
+
+    from image_correction.requirement_runtime import _ordinal_requests_enabled
+
+    def resolved(automatic: Any) -> Any:
+        review = SimpleNamespace(automatic_add=automatic)
+        return SimpleNamespace(settings=SimpleNamespace(correction=SimpleNamespace(review=review)))
+
+    assert _ordinal_requests_enabled(resolved(LIMITS)) is True
+    assert _ordinal_requests_enabled(resolved(limits(ordinal_requests=False))) is False
+    assert _ordinal_requests_enabled(resolved(limits(enabled=False))) is False
+    assert _ordinal_requests_enabled(resolved(None)) is False
+    no_correction = SimpleNamespace(settings=SimpleNamespace(correction=None))
+    assert _ordinal_requests_enabled(no_correction) is False
+
+
+@pytest.mark.parametrize(
+    "text", ["a table with two chairs", "a mug with two handles", "a mug on two plates"]
+)
+def test_text_carrying_any_quantity_is_never_a_certified_singular(text: str) -> None:
+    from image_correction.audit_plan import RequirementKind
+    from image_correction.observation_audit import trusted_singular
+
+    target = "table" if "table" in text else "mug"
+    assert not trusted_singular(RequirementKind.ENTITY, text, target)
+    assert trusted_singular(RequirementKind.ENTITY, f"a {target}", target)
+
+
+def _c2_group(text: str, target: str, *, ordinal_requests: bool) -> tuple[Any, Any, Any]:
+    from dataclasses import replace
+
+    from image_correction.observation_audit import placement_proposal_groups
+    from tests.unit import test_missing_object_placement as c2
+
+    ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
+    limits_c2 = replace(
+        c2.LIMITS,
+        max_placements_per_audit=1,
+        max_added_instances=3,
+        ordinal_requests=ordinal_requests,
+    )
+    grouped = placement_proposal_groups(
+        ledger=ledger,
+        verdicts=c2.verdicts(c2.MISSING),
+        proposals={0: c2.add(target)},
+        policy=c2.approved(placement_approval="review_required"),
+        limits=limits_c2,
+    )
+    (group,) = grouped.groups
+    return ledger, group, limits_c2
+
+
+def _reply(visible: int, required_total: int, new: int, name: str = "mug") -> dict[str, Any]:
+    return {
+        "object": name,
+        "required_total": required_total,
+        "visible_count": visible,
+        "existing_boxes": [[i * 80, 0, i * 80 + 70, 70] for i in range(visible)],
+        "scene_objects": [],
+        "new_boxes": [[400 + i * 100, 400, 470 + i * 100, 470] for i in range(new)],
+        "status": "proposed",
+    }
+
+
+def test_c2_validation_rebinds_the_ordinal_flag_from_the_trusted_text() -> None:
+    from dataclasses import replace
+
+    from image_correction.observation_audit import PlacementCode, parse_placement_reply
+    from image_correction.observation_audit import validate_placement as validate
+
+    ledger, group, limits_c2 = _c2_group("a second mug", "mug", ordinal_requests=True)
+    assert group.ordinal and group.required_total == 2
+    reply = parse_placement_reply(ledger, group, limits_c2, _reply(1, 2, 1))
+    assert validate(ledger, group, reply, limits_c2).code is None
+    # A group that disagrees with the text it was built from is refused, in both directions.
+    forged = replace(group, ordinal=False)
+    assert validate(ledger, forged, reply, limits_c2).code is PlacementCode.COUNT_UNESTABLISHED
+    ledger, group, limits_c2 = _c2_group("two mugs", "mugs", ordinal_requests=True)
+    assert not group.ordinal
+    reply = parse_placement_reply(ledger, group, limits_c2, _reply(1, 2, 1, "mugs"))
+    assert validate(ledger, group, reply, limits_c2).code is None
+    forged = replace(group, ordinal=True)
+    assert validate(ledger, forged, reply, limits_c2).code is PlacementCode.COUNT_UNESTABLISHED
+
+
+def test_c2_ordinal_group_places_exactly_one_even_when_more_would_fit() -> None:
+    from image_correction.observation_audit import PlacementCode, parse_placement_reply
+    from image_correction.observation_audit import validate_placement as validate
+
+    ledger, group, limits_c2 = _c2_group("a second mug", "mug", ordinal_requests=True)
+    reply = parse_placement_reply(ledger, group, limits_c2, _reply(0, 2, 2))
+    assert validate(ledger, group, reply, limits_c2).code is PlacementCode.COUNT_INCONSISTENT
+    cardinal, counted, limits_counted = _c2_group("two mugs", "mugs", ordinal_requests=True)
+    reply = parse_placement_reply(cardinal, counted, limits_counted, _reply(0, 2, 2, "mugs"))
+    assert validate(cardinal, counted, reply, limits_counted).code is None

@@ -1964,6 +1964,8 @@ correction:
       max_area_fraction: 0.25
       min_aspect: 0.25
       max_aspect: 4.0
+      # R-195: "a second mug" adds one object when exactly one mug is visible.
+      ordinal_requests: true
       review_page_enabled: true
       review_page_name: add-review.html
   candidate_policy:

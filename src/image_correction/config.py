@@ -5117,6 +5117,9 @@ class AutomaticAddSettings(FrozenConfigModel):
     # Width over height of one selected box in source pixels.
     min_aspect: StrictFloat = Field(gt=0.0, le=1.0)
     max_aspect: StrictFloat = Field(ge=1.0, le=1_000.0)
+    # R-195: read "a second mug" (2nd..12th) as a final total n and add exactly one object
+    # when n - 1 are visible and n is within ``max_placements``; false keeps it terminal.
+    ordinal_requests: StrictBool
     review_page_enabled: StrictBool
     # A bare file name below the job's run output directory.
     review_page_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.html$")

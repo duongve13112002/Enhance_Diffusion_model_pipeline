@@ -28,6 +28,7 @@ FIELDS = (
     "max_area_fraction",
     "min_aspect",
     "max_aspect",
+    "ordinal_requests",
     "review_page_enabled",
     "review_page_name",
 )
@@ -55,6 +56,7 @@ def test_committed_profiles_declare_every_automatic_add_value(path: str) -> None
     assert declared.max_placements == 3
     assert (declared.min_area_fraction, declared.max_area_fraction) == (0.002, 0.25)
     assert (declared.min_aspect, declared.max_aspect) == (0.25, 4.0)
+    assert declared.ordinal_requests is True
     assert declared.review_page_enabled is True
     assert declared.review_page_name == "add-review.html"
     assert settings.placement_planning is not None
@@ -94,6 +96,8 @@ def test_an_unknown_value_is_refused() -> None:
         ("min_aspect", 1.5),
         ("max_aspect", 0.5),
         ("max_aspect", 1_001.0),
+        ("ordinal_requests", 1),
+        ("ordinal_requests", "true"),
         ("review_page_enabled", 1),
         ("review_page_name", "../escape.html"),
         ("review_page_name", "sub/page.html"),
@@ -165,6 +169,7 @@ def test_non_default_values_are_accepted_and_reach_the_settings() -> None:
         max_area_fraction=0.2,
         min_aspect=0.5,
         max_aspect=2.0,
+        ordinal_requests=False,
         review_page_enabled=False,
         review_page_name="other-page.html",
     )
@@ -175,6 +180,7 @@ def test_non_default_values_are_accepted_and_reach_the_settings() -> None:
     assert declared.max_placements == 2
     assert (declared.min_area_fraction, declared.max_area_fraction) == (0.01, 0.2)
     assert (declared.min_aspect, declared.max_aspect) == (0.5, 2.0)
+    assert declared.ordinal_requests is False
     assert declared.review_page_enabled is False
     assert declared.review_page_name == "other-page.html"
 

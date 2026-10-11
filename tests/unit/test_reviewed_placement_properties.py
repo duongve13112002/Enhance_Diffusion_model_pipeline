@@ -158,7 +158,7 @@ def test_real_requirement_fixtures_roundtrip_and_revalidate_in_durable_store(
     assert store.placement_claim(proposal.proposal_id) is None
 
 
-def test_c05_default_two_addition_cap_refuses_actual_three_children_fixture() -> None:
+def test_c05_two_addition_cap_override_refuses_actual_three_children_fixture() -> None:
     with pytest.raises(ValidationError, match="new_boxes"):
         placement_fixture("C05", max_added_instances=2)
 

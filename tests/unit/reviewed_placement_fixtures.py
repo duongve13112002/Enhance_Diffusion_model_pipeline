@@ -71,15 +71,38 @@ class PlacementFixture:
     stopped_evidence_bytes: bytes
 
 
+_ORDINAL_WORDS = {
+    2: "second",
+    3: "third",
+    4: "fourth",
+    5: "fifth",
+    6: "sixth",
+    7: "seventh",
+    8: "eighth",
+    9: "ninth",
+    10: "tenth",
+    11: "eleventh",
+    12: "twelfth",
+}
+
+
 def placement_fixture(
-    case: Literal["C02", "C05", "A3"] = "C02",
+    case: Literal["C02", "C05", "A3", "ORD"] = "C02",
     *,
+    ordinal: int = 2,
+    text: str | None = None,
+    target: str | None = None,
     max_added_instances: int | None = None,
     schema_version: Literal["placement-proposal-v1", "placement-proposal-v2"] = (
         "placement-proposal-v2"
     ),
 ) -> PlacementFixture:
     """Use C02/C05 requirement texts or a synthetic A3 hat; all evidence is CPU doubles.
+
+    ``text``/``target`` override the A3 requirement text and VLM-named target (they may
+    disagree on purpose: the automatic layer must read only the requirement text).
+    ``ORD`` is the automatic ADD ordinal request "a <ordinal> hat": ``ordinal - 1`` hats are
+    visible and one is added (the planner limits carry ``ordinal_requests``).
 
     Like the existing C2 regression, the natural-language prompt concatenates fixture
     requirements; this is not a replay of the original prompt/image or live evidence.
@@ -88,24 +111,28 @@ def placement_fixture(
         (fixture.ROOT / "configs/evaluation/sprint4-cases.yaml").read_text(encoding="utf-8")
     )
     if case == "A3":
-        items = [("entity", "a hat")]
+        items = [("entity", "a hat" if text is None else text)]
+    elif case == "ORD":
+        items = [("entity", f"a {_ORDINAL_WORDS[ordinal]} hat")]
     else:
         case_data = next(item for item in cases["cases"] if item["case_id"] == case)
         items = [(item["kind"], item["text"]) for item in case_data["requirements"]]
     prompt = " ".join(text for _, text in items)
     ledger = fixture.make_ledger(prompt, items, max_excerpt_units=16)
-    if case == "A3":
+    if case in ("A3", "ORD"):
         ledger = ledger.model_copy(
             update={"requirements": (ledger.requirements[0].model_copy(update={"id": "q1"}),)}
         )
-        target = "hat"
+        target = "hat" if target is None else target
         verdicts = fixture.verdicts(fixture.MISSING)
         from image_correction.audit_plan import EditOperationKind
         from image_correction.auto_reference_synthesis import instruction_for
 
-        edits = {0: fixture.add(target, instruction_for(EditOperationKind.ADD, "a hat"))}
+        edits = {0: fixture.add(target, instruction_for(EditOperationKind.ADD, items[0][1]))}
         boxes = [[250, 250, 750, 750]]
         cap = 1
+        if case == "ORD":
+            boxes = [[400, 400, 470, 470]]
     elif case == "C02":
         target = "balcony"
         verdicts = fixture.verdicts(fixture.MISSING, fixture.SAT, fixture.SAT)
@@ -118,11 +145,12 @@ def placement_fixture(
         edits = {0: fixture.add(target), 1: fixture.add(target)}
         boxes = [[100, 100, 200, 200], [400, 100, 500, 200], [700, 100, 800, 200]]
         cap = 3
+    visible = ordinal - 1 if case == "ORD" else 0
     reply_payload = {
         "object": target,
-        "required_total": len(boxes),
-        "visible_count": 0,
-        "existing_boxes": [],
+        "required_total": len(boxes) + visible,
+        "visible_count": visible,
+        "existing_boxes": [[i * 80, 0, i * 80 + 70, 70] for i in range(visible)],
         "scene_objects": [],
         "new_boxes": boxes,
         "status": "proposed",
@@ -133,6 +161,7 @@ def placement_fixture(
         fixture.LIMITS,
         max_placements_per_audit=1,
         max_added_instances=cap if max_added_instances is None else max_added_instances,
+        ordinal_requests=case == "ORD",
     )
     policy = fixture.approved(placement_approval="review_required")
     groups = placement_proposal_groups(
@@ -204,7 +233,10 @@ def placement_fixture(
         .encode("utf-8")
     )
     now = datetime.now(UTC)
-    proposal = PlacementProposal(
+    # The human F4 path never carries ``ordinal_requests``, so it would refuse the ORD proposal
+    # on revalidation; the automatic path reads only the stored evidence, hence the double.
+    build = PlacementProposal.model_construct if case == "ORD" else PlacementProposal
+    proposal = build(
         schema_version=schema_version,
         proposal_id="placement-proposal",
         parent_job_id=request.request_id,
@@ -225,7 +257,11 @@ def placement_fixture(
         plan_sha256=data_plan_sha256(candidate),
         placement_settings=PlacementPlanningSettings(
             enabled=True,
-            **{key: value for key, value in asdict(limits).items() if key != "semantic_vetoes"},
+            **{
+                key: value
+                for key, value in asdict(limits).items()
+                if key not in {"semantic_vetoes", "ordinal_requests"}
+            },
         ),
         semantic_guard=TEST_GUARD if schema_version == "placement-proposal-v2" else None,
         config_sha256="a" * 64,

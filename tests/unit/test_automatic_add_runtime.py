@@ -124,6 +124,7 @@ async def test_a_stop_without_a_proposal_keeps_the_planner_reason(project_tmp: P
         placement_proposal=None,
         review_bundle=None,
         reason_codes=(REASON_PROTECTED_OVERLAP,),
+        ledger=None,
     )
     settled = runtime._settle_planning_outcome(job.job_id, outcome)
     assert settled.state is CorrectionJobState.FAILED

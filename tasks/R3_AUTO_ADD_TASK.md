@@ -267,3 +267,74 @@ Live VLM proposal; GPU edit; hosted SAM preview for a plural host (SAM double on
 - **What was already done:** `automatic_placement.py` (validators, record, acceptor), `automatic_add_review_page.py` (static page and observer), `AutomaticAddSettings` and cross-checks in `config.py`, the four profiles, runtime/coordinator/operator/registry/production wiring, the receipt-verification fix for the production mint, seven new test files, 11 mutants, regression 7042 passed.
 - **What the next agent must do:** review the diff once (bindings, fail-closed order of checks, config audit, lifecycle, page escaping); the PM decides A1-A7 and schedules the GPU requalification of the five scopes; a live run needs the real VLM proposal and the on-disk planner-response artifact.
 - **What must not be repeated:** the evidence-scope check; the regression above (re-run only the delta); do not mint any human attestation type for an automatic selection; do not regenerate any report or digest here.
+
+# Attempt 2 (sonnet-autoadd2, Sonnet 5.5, effort high): fixes for the deduplicated review findings
+
+Requirements: R-190, R-193, R-194, R-195. Decisions: 264, 215/216, 273 (limits provisional). This section supersedes the attempt 1 row on the plural lexicon (Configuration audit, "Singular leads, irregular plurals") and the "ordinals are terminal" statement; everything else above still holds.
+
+## Findings
+
+| Id | Fix (as a class) | Bug class | Siblings probed | Tests |
+|---|---|---|---|---|
+| F1 (P2) | Fail-closed allowlist `_total_established` (`automatic_placement.py`): total 1 proceeds only when a ledger requirement has a `trusted_count`, or every group requirement is a `trusted_singular` (nominal present, no quantity carrier, own-NP determiner in `{a, an}`). The model-named target is never an input. A closed-grammar failure of non-ASCII text ends `automatic_add_text_unsupported`; closed non-matching text ends `automatic_add_count_unestablished`. No word list for other languages | Number decided from model-named data or a lexical guess instead of the trusted requirement text | apples/apple, the cats/cat, candles, glasses, dice/die, sheep, cacti/cactus, children/child, "the hat", "my hat", bare "hat", "this/that hat" (C2 grouping refuses them), quantity-carrying text, Vietnamese accented and ASCII-unaccented | `test_unestablished_total_is_terminal_whatever_the_model_named` (12), `test_certified_singular_determiner_establishes_one`, `test_total_established_is_false_for_number_neutral_text`, `test_text_outside_the_english_grammar_is_terminal_with_a_specific_reason`, `test_non_ascii_requirement_never_yields_a_guessed_count`, Hypothesis `test_total_one_is_used_only_when_the_text_certifies_it_property` |
+| F2 (P2) | Closed ordinal form "second".."twelfth", "2nd".."12th" read from trusted ledger text only (`_ORDINAL_WORDS`, `_ORDINAL_LEADS`, `_ordinal`), gated by `correction.review.automatic_add.ordinal_requests` and reaching only the automatic planner and `derive_selection` limits. "add a second mug" = final total n: visible count must be n-1, exactly one placement, n <= `max_placements`; otherwise `automatic_add_ordinal_count_mismatch` or `automatic_add_count_above_cap`. C2 rejects a group whose flag differs from the trusted text (COUNT_UNESTABLISHED) or whose `to_add != 1` (COUNT_INCONSISTENT) | Quantity grammar that has no closed positive form for a count word, so it either refuses or is guessed around | 0, 1, 2 visible; n above cap; "a first/thirteenth/13th mug"; "the second mug"; flag off; human F4 path not widened (`proposal_limits` keeps `ordinal_requests=False`, `revalidate_proposal` refuses the ORD proposal) | `test_ordinal_with_one_visible_places_exactly_one`, two-visible and zero-visible terminal tests, `test_ordinal_above_the_cap_is_terminal`, `test_ordinal_flag_off_leaves_ordinal_text_unestablished`, Hypothesis `test_ordinal_places_one_only_with_exactly_n_minus_one_visible_property`, `test_ordinal_planner_stage_mismatch_maps_to_the_ordinal_reason` (asserts one reason), closed-form (22) and out-of-set tests, the human-path refusal test, `test_c2_validation_rebinds_the_ordinal_flag_from_the_trusted_text`, `test_c2_ordinal_group_places_exactly_one_even_when_more_would_fit`, `_ordinal_requests_enabled` tests |
+| F3 (Gemini F2) | `len(data.edits) != 1 or len(host_ids) != 1` gives `AutomaticPlacementError(REASON_PROPOSAL_INVALID)` instead of `next(iter(...))` | Unchecked cardinality assumption on a validated structure | zero edits, zero regions, two regions | `test_plan_without_placement_regions_is_a_proposal_failure` |
+| F4 (P3) | Tests that kill the two surviving mutants (registry automatic-mode check, receipt `source_sha256`); `configs/README.md` cap 3; test rename in `test_reviewed_placement_properties.py`. The `capability_id` re-check in `_verified_automatic` is intentionally not added: the stored id is compared with the live capabilities at `reviewed_authorizations.py:1636` and `:1732` when the authorization is used, and the configuration holds no capability id to compare earlier | Missing negative test for a security check | each tampered receipt field, both bundle mismatches | `test_registry_refuses_a_stored_record_on_a_non_automatic_job`, `test_registry_resolves_the_same_record_on_an_automatic_job`, `tests/unit/test_automatic_add_receipt.py` (baseline, 4 tampered fields, 2 bundle mismatches) |
+
+Gemini's claim that C2 accepts "thêm những quả táo vào đĩa" is wrong for the accented text: `_closed_alphabet` (`observation_audit.py`) rejects non-ASCII letters, so grouping fails before any VLM call. ASCII-unaccented text ("them nhung qua tao vao dia") passes the alphabet and was the real F1 hole; the allowlist now ends it terminal. Both are tracked by tests.
+
+## Configuration audit (rows added or changed)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override or failure test | Class |
+|---|---|---|---|---|---|
+| Ordinal requests on/off | `correction.review.automatic_add.ordinal_requests` | `StrictBool`, required (a missing value is refused, no default) | `dev.yaml`, `linux-h200.yaml`, `services/correction.example.yaml`, `evaluation/r3-gen-8gb.example.yaml`: `true`; `external-qwen.example.yaml` has no automatic_add block | `tests/unit/test_automatic_add_config.py` (field declared, invalid values, override), `test_ordinal_flag_off_leaves_ordinal_text_unestablished`, `test_ordinal_requests_flag_reaches_only_the_automatic_planner_limits` | configurable |
+| Ordinal cap | existing `max_placements` | existing | 3 | `test_ordinal_above_the_cap_is_terminal` (cap 4 override places) | configurable; PM decision pending user review (with cap 3, "fourth" is terminal) |
+| Singular determiners `{a, an}` | none | the only unquantified form C2 grouping accepts as singular; every other form is number-neutral | n/a | `test_certified_singular_determiner_establishes_one`, `test_total_established_is_false_for_number_neutral_text` | safety-bound |
+| Ordinal words and numerals, ordinal leads | none | closed set, 2..12 | n/a | closed-form (22) and out-of-set tests | protocol-bound |
+| New reason strings (`automatic_add_text_unsupported`, `automatic_add_count_unestablished`, `automatic_add_ordinal_count_mismatch`) | none | members of `AUTOMATIC_ADD_REASONS` | n/a | `test_reason_codes_are_closed_constants_without_prompt_text` | protocol-bound |
+| Hypothesis `max_examples`, fixture strings | tests only | n/a | n/a | n/a | test-only |
+
+No literal is classified `defect`. `PlacementCode` gained no member; `PLACEMENT_REVISION` is not bumped.
+
+## Stale evidence
+
+Changed source files: `observation_audit.py`, `automatic_placement.py`, `config.py`, `requirement_runtime.py`, `correction_runtime.py`. Each lies in the import closure of all five top scopes (`gemini-reference`, `flux-http`, `qwen-http`, `served`, `capacity-one`; computed with the closure helper of `test_evidence_hash_scopes.py`), so the five report families listed under attempt 1 stay stale and no new family is added. `placement_implementation_sha256()` is computed live (no golden pin). Nothing was regenerated, edited or re-pinned. `reviewed_authorizations.py` and `correction_review_operator.py` were not changed in attempt 2.
+
+## Checks and mutants
+
+- ruff check and format: pass. flake8: clean. mypy over `src`: success, 259 files.
+- Final focused run (selection, record, receipt, config, runtime, missing-object placement, requirement runtime, reviewed-placement properties, evidence hash scopes): 3910 passed (`-n 2`).
+- Mutants on a scratch copy (confirmed loaded from it), focused tests only:
+
+| Id | Change | Result |
+|---|---|---|
+| M1 | host check `!= 1` to `> 1` | killed |
+| M2 | add "the" to `_SINGULAR_DETERMINERS` | killed |
+| M3 | drop the n-1 visible check | killed |
+| M4 | cap check `>` to `>=` | killed |
+| M5 | drop the closed-text check | killed |
+| M6 | ordinal group no longer established | killed |
+| M7 | drop the ordinal flag rebind in C2 | killed |
+| M8 | drop `to_add == 1` for ordinals | killed |
+| M9 | drop `_carries_quantity` in `_certify_subject` | survived; equivalent (`_certify_subject` already returns None for quantity text), pinned by a test |
+| M10 | drop receipt `source_sha256` binding | killed |
+| M11 | drop registry automatic-mode check | killed |
+| M12 | drop ordinal mapping in `automatic_reason_for_codes` | killed |
+
+## Residuals
+
+- The closed grammar is English only; non-English text is terminal, never guessed. No word list for other languages was added.
+- "the mug" and bare "mug" are terminal (number-neutral); the user can say "a mug".
+- The ordinal cap policy and the narrowing of R-195 to ordinals 2..12 are PM decisions pending user review.
+- The VLM observation step may judge "a second mug" as already present; out of scope here.
+
+## Not run
+
+Live VLM proposal, GPU edit and hosted SAM (no GPU, network or model calls); the full suite (Ubuntu CI is canonical); GitHub Actions; Hypothesis `explore` profile; mypy over tests (not configured). `tests/unit/test_r3_gen_8gb_profile.py::test_example_differs_from_dev_only_in_the_documented_fields` fails at HEAD independently of this change (dev.yaml evidence paths differ from the example) and was not touched.
+
+## Handoff
+
+- **Current status:** attempt 2 implemented and self-reviewed; READY FOR REVIEW. All checks above are green on the final bytes.
+- **What was already done:** F1 allowlist, F2 closed ordinal form behind `ordinal_requests`, F3 cardinality guard, F4 tests, README and rename fixes; `docs/note/R3-auto-add.md` updated; config in four profiles plus the example.
+- **What the next agent must do:** review the delta once (the C2 ordinal rebinding in `observation_audit.py`, `_total_established`, the config row); the PM decides the ordinal cap and the R-195 narrowing, and schedules the five-scope requalification and the live VLM run.
+- **What must not be repeated:** the stale-scope computation and the mutant pass; the full suite; do not widen the human F4 path to ordinals; do not add language word lists; do not regenerate reports or digests here.

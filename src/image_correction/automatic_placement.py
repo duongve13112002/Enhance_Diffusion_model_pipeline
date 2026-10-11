@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
@@ -28,6 +27,7 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     PlacementPlanData,
     RegionKind,
+    RequirementKind,
 )
 from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID, AutomaticRefusal
 from image_correction.config import (
@@ -59,9 +59,12 @@ from image_correction.observation_audit import (
     SemanticVetoTable,
     assemble_audit_plan,
     finalize_placements,
+    ledger_ordinal,
+    ledger_text_closed,
     parse_placement_reply,
     placement_proposal_groups,
     trusted_count,
+    trusted_singular,
     validate_placement,
 )
 from image_correction.requirement_ledger import RequirementLedger
@@ -86,6 +89,9 @@ REASON_PROPOSAL_INVALID: Final = "automatic_add_proposal_invalid"
 REASON_COUNT_MISMATCH: Final = "automatic_add_count_mismatch"
 REASON_COUNT_ABOVE_CAP: Final = "automatic_add_count_above_cap"
 REASON_COUNT_UNQUANTIFIED: Final = "automatic_add_count_unquantified"
+REASON_COUNT_UNESTABLISHED: Final = "automatic_add_count_unestablished"
+REASON_ORDINAL_COUNT_MISMATCH: Final = "automatic_add_ordinal_count_mismatch"
+REASON_TEXT_UNSUPPORTED: Final = "automatic_add_text_unsupported"
 REASON_OUT_OF_HOST_OR_REGION: Final = "automatic_add_out_of_host_or_region"
 REASON_OUT_OF_IMAGE: Final = "automatic_add_out_of_image"
 REASON_AREA_OUT_OF_RANGE: Final = "automatic_add_area_out_of_range"
@@ -100,6 +106,9 @@ AUTOMATIC_ADD_REASONS: Final = frozenset(
         REASON_COUNT_MISMATCH,
         REASON_COUNT_ABOVE_CAP,
         REASON_COUNT_UNQUANTIFIED,
+        REASON_COUNT_UNESTABLISHED,
+        REASON_ORDINAL_COUNT_MISMATCH,
+        REASON_TEXT_UNSUPPORTED,
         REASON_OUT_OF_HOST_OR_REGION,
         REASON_OUT_OF_IMAGE,
         REASON_AREA_OUT_OF_RANGE,
@@ -117,7 +126,7 @@ _PLACEMENT_CODE_REASONS: Final[dict[str, str]] = {
     PlacementCode.UNRESOLVED.value: REASON_PROPOSAL_INVALID,
     PlacementCode.BOX_INVALID.value: REASON_PROPOSAL_INVALID,
     PlacementCode.KEEP_EVIDENCE_MISSING.value: REASON_PROPOSAL_INVALID,
-    PlacementCode.COUNT_UNESTABLISHED.value: REASON_COUNT_UNQUANTIFIED,
+    PlacementCode.COUNT_UNESTABLISHED.value: REASON_COUNT_UNESTABLISHED,
     PlacementCode.COUNT_EXCEEDS_LIMIT.value: REASON_COUNT_ABOVE_CAP,
     PlacementCode.COUNT_INCONSISTENT.value: REASON_COUNT_MISMATCH,
     PlacementCode.SIZE_OUT_OF_BOUNDS.value: REASON_AREA_OUT_OF_RANGE,
@@ -258,10 +267,15 @@ def _vetoes(guard: PlacementSemanticGuardSettings | None) -> SemanticVetoTable:
 
 
 def placement_limits(
-    settings: PlacementPlanningSettings, guard: PlacementSemanticGuardSettings | None
+    settings: PlacementPlanningSettings,
+    guard: PlacementSemanticGuardSettings | None,
+    *,
+    ordinal_requests: bool = False,
 ) -> PlacementLimits:
     return PlacementLimits(
-        **settings.model_dump(exclude={"enabled"}), semantic_vetoes=_vetoes(guard)
+        **settings.model_dump(exclude={"enabled"}),
+        semantic_vetoes=_vetoes(guard),
+        ordinal_requests=ordinal_requests,
     )
 
 
@@ -351,37 +365,45 @@ def check_selection(
         raise AutomaticPlacementError(REASON_OUT_OF_HOST_OR_REGION)
 
 
-# Protocol-bound closed lexicon of the unquantified-plural check. The check is
-# deliberately conservative: a doubtful noun ends the job terminal, never a guessed count.
-_SINGULAR_LEADS: Final = frozenset({"a", "an", "one", "this", "that"})
-_IRREGULAR_PLURALS: Final = frozenset(
-    {"children", "people", "men", "women", "mice", "geese", "feet", "teeth", "oxen"}
-)
-_SINGULAR_ENDINGS: Final = ("ss", "us", "is")
+def _total_established(ledger: RequirementLedger, group: PlacementGroup) -> bool:
+    """Whether the trusted ledger text, not the model-named target, fixes the group's total.
 
-
-def _is_unquantified_plural(ledger: RequirementLedger, group: PlacementGroup) -> bool:
-    """Whether a group asks for a plural object without any stated quantity (decision 3).
-
-    C2 totals such a request as one; a plural noun with no quantity word and no singular
-    determiner is therefore refused before a count could be guessed.
+    Fail-closed allowlist (N5): a total is established only by a trusted count over the
+    requirement text, or when every requirement of the group is a certified sentence whose
+    own noun phrase opens with a singular determiner. C2 totals a requirement without any
+    quantity as one, so a number-neutral phrase ("the cats", "apples", "her cups") would
+    otherwise add exactly one object for a request that may mean several. A closed ordinal
+    ("a second mug") was bound from the trusted text by C2 grouping and fixes the total n.
     """
 
-    words = unicodedata.normalize("NFKC", group.target).casefold().split()
-    if not words:
+    if group.ordinal:
         return True
-    last = words[-1]
-    plural_looking = last in _IRREGULAR_PLURALS or (
-        last.endswith("s") and not last.endswith(_SINGULAR_ENDINGS)
+    entity_names = tuple(
+        item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
     )
-    if not plural_looking:
-        return False
-    for index in group.indices:
-        text = unicodedata.normalize("NFKC", ledger.requirements[index].text).casefold().split()
-        quantified = trusted_count(ledger.requirements[index].text, group.target) is not None
-        if quantified or (text and text[0] in _SINGULAR_LEADS):
-            return False
-    return True
+    if any(
+        trusted_count(item.text, group.target, entity_names=entity_names) is not None
+        for item in ledger.requirements
+    ):
+        return True
+    return all(
+        trusted_singular(
+            ledger.requirements[index].kind, ledger.requirements[index].text, group.target
+        )
+        for index in group.indices
+    )
+
+
+def _text_reason(ledger: RequirementLedger | None, default: str) -> str:
+    """``default`` unless a ledger text is outside the closed alphabet, then say so.
+
+    The C2 grammar is English-only (ASCII letters, digits, single spaces, one final period);
+    a text outside it is unsupported, not an unquantified request.
+    """
+
+    if ledger is not None and not ledger_text_closed(ledger):
+        return REASON_TEXT_UNSUPPORTED
+    return default
 
 
 def derive_selection(
@@ -416,7 +438,7 @@ def derive_selection(
         item.index: EditProposal(item.scope, item.target, item.operation, item.instruction)
         for item in evidence.edits
     }
-    placement_limit = placement_limits(planning, guard)
+    placement_limit = placement_limits(planning, guard, ordinal_requests=limits.ordinal_requests)
     grouped = placement_proposal_groups(
         ledger=ledger,
         verdicts=verdicts,
@@ -425,14 +447,25 @@ def derive_selection(
         limits=placement_limit,
     )
     if len(grouped.groups) != 1 or grouped.failures:
-        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+        unestablished = PlacementCode.COUNT_UNESTABLISHED in grouped.failures.values()
+        raise AutomaticPlacementError(
+            _text_reason(ledger, REASON_COUNT_UNESTABLISHED)
+            if unestablished
+            else REASON_PROPOSAL_INVALID
+        )
     group = grouped.groups[0]
-    if _is_unquantified_plural(ledger, group):
+    if not _total_established(ledger, group):
         raise AutomaticPlacementError(REASON_COUNT_UNQUANTIFIED)
     try:
         reply = parse_placement_reply(ledger, group, placement_limit, evidence.reply_payload)
     except (ValidationError, ValueError, TypeError) as error:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    if group.ordinal:
+        # O1: "a second mug" is accepted only with exactly n - 1 visible and n within the cap.
+        if group.required_total > limits.max_placements:
+            raise AutomaticPlacementError(REASON_COUNT_ABOVE_CAP)
+        if reply.visible_count != group.required_total - 1:
+            raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
     decision = validate_placement(ledger, group, reply, placement_limit)
     if decision.code is not None:
         raise AutomaticPlacementError(reason_for_placement_code(decision.code.value))
@@ -459,7 +492,7 @@ def derive_selection(
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
     placement_regions = tuple(item for item in data.regions if item.kind is RegionKind.PLACEMENT)
     host_ids = {item.parent_region_id for item in placement_regions}
-    if len(data.edits) != 1 or len(host_ids) > 1:
+    if len(data.edits) != 1 or len(host_ids) != 1:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
     host_region_id = next(iter(host_ids))
     selected = tuple(_to_wire_box(box) for box in decision.new_boxes)
@@ -654,13 +687,24 @@ def verify_stored_record(
     )
 
 
-def automatic_reason_for_codes(reason_codes: tuple[str, ...]) -> str | None:
-    """First C2 ``PlacementCode`` among the reasons of a stopped outcome, as automatic reason."""
+def automatic_reason_for_codes(
+    reason_codes: tuple[str, ...], ledger: RequirementLedger | None = None
+) -> str | None:
+    """First C2 ``PlacementCode`` among the reasons of a stopped outcome, as automatic reason.
+
+    ``ledger`` lets an unestablished count caused by text outside the closed English alphabet
+    report ``automatic_add_text_unsupported`` instead of a count reason.
+    """
 
     known = {item.value for item in PlacementCode}
     for code in reason_codes:
         if code in known:
-            return reason_for_placement_code(code)
+            reason = reason_for_placement_code(code)
+            if reason == REASON_COUNT_UNESTABLISHED:
+                return _text_reason(ledger, reason)
+            if reason == REASON_COUNT_MISMATCH and ledger is not None:
+                return REASON_ORDINAL_COUNT_MISMATCH if ledger_ordinal(ledger) else reason
+            return reason
     return None
 
 

@@ -541,11 +541,21 @@ def test_non_default_language_neutral_planner_settings_reach_runtime(project_tmp
             "audit_protocol": "full_audit_plan_v06",
         }
     )
+    correction = resolved.settings.correction
+    assert correction is not None
+    # Automatic ADD needs enabled placement planning, so it goes off with the planning.
+    manual = correction.model_copy(
+        update={"review": correction.review.model_copy(update={"automatic_add": None})}
+    )
     resolved = replace(
         resolved,
         settings=resolved.settings.model_copy(
             # Placement planning needs the observation-first audit, so it is disabled.
-            update={"requirement_planner": changed, "placement_planning": None}
+            update={
+                "requirement_planner": changed,
+                "placement_planning": None,
+                "correction": manual,
+            }
         ),
     )
 

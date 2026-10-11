@@ -1254,7 +1254,11 @@ class DurableCorrectionRuntime:
                     job_id,
                     gate_id="G01",
                     reason_code=(
-                        (automatic_reason_for_codes(outcome.reason_codes) if acceptor else None)
+                        (
+                            automatic_reason_for_codes(outcome.reason_codes, outcome.ledger)
+                            if acceptor
+                            else None
+                        )
                         or "planning_requires_review"
                     ),
                 )

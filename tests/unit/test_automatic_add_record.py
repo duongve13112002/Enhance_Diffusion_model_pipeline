@@ -384,3 +384,24 @@ def test_a_record_bound_to_another_route_fails_closed(tmp_path: Path) -> None:
     assert raised.value.reason_code == REASON_PROPOSAL_INVALID
     with pytest.raises(ReviewedAuthorizationError):
         value.registry.resolve_placement(value.job.job_id, actor_id=value.job.actor_id)
+
+
+def test_registry_refuses_a_stored_record_on_a_non_automatic_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = automatic_job(tmp_path)
+    value.accept()
+    stored = value.store.get_job(value.job.job_id)
+    assert stored is not None
+    # Only the automatic-mode acceptor writes the artifact; a job of another mode that holds
+    # one (store tampering) must still be refused at resolution.
+    other = replace(stored, candidate_review_mode="always_review")
+    monkeypatch.setattr(value.store, "get_job", lambda _job_id: other)
+    with pytest.raises(ReviewedAuthorizationError, match="job binding changed"):
+        value.registry.resolve_placement(value.job.job_id, actor_id=value.job.actor_id)
+
+
+def test_registry_resolves_the_same_record_on_an_automatic_job(tmp_path: Path) -> None:
+    value = automatic_job(tmp_path)
+    value.accept()
+    assert value.registry.resolve_placement(value.job.job_id, actor_id=value.job.actor_id)
