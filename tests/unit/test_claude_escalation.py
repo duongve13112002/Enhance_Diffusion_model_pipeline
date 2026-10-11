@@ -193,7 +193,13 @@ def digest(text: str) -> str:
 
 
 def reserve(store: ClaudeCallLedger, call_id: str, job: str = "job-1", role: str = "planner"):
-    return store.reserve_escalation(call_id, digest(call_id), role, job, BUDGET)  # type: ignore[arg-type]
+    return store.reserve_escalation(
+        call_id,
+        digest(call_id),
+        role,
+        job,
+        BUDGET,  # type: ignore[arg-type]
+    )
 
 
 def settle(store: ClaudeCallLedger, slot: Any, state: str, trigger: str = "per_request") -> None:
@@ -1035,7 +1041,11 @@ async def test_disabled_profile_or_cloud_policy_sends_nothing(tmp_path: Path) ->
     )
     for allow_cloud in (False, None, "true"):
         with pytest.raises(ClaudeSetupError):
-            ClaudeEscalationController(enabled, enabled_store, allow_cloud=allow_cloud)  # type: ignore[arg-type]
+            ClaudeEscalationController(
+                enabled,
+                enabled_store,
+                allow_cloud=allow_cloud,  # type: ignore[arg-type]
+            )
     # Evaluation admission never covers the escalation-only role.
     with pytest.raises(ClaudeSetupError):
         await enabled.complete(request(role="prompt_enhancement", call_id="eval"), dict)
@@ -1628,7 +1638,10 @@ def pipeline(
         reviewed_plan=None,  # type: ignore[arg-type]
         authority=None,  # type: ignore[arg-type]
         verifier=local,  # type: ignore[arg-type]
-        transport=SimpleNamespace(evidence_store=store, close=lambda: None),  # type: ignore[arg-type]
+        transport=SimpleNamespace(
+            evidence_store=store,
+            close=lambda: None,
+        ),  # type: ignore[arg-type]
         escalation=visual_escalation(controller, root, store),
         escalation_job_id=job,
     )

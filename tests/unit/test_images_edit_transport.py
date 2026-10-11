@@ -20,8 +20,8 @@ from test_flux2_editor import (
 )
 from test_flux2_editor import backend_config as flux_backend_config
 from test_local_editor import backend_config as sdxl_backend_config
-from test_local_editor import (
-    injected_snapshot_verifier,  # noqa: F401  (autouse fixture)
+from test_local_editor import (  # noqa: F401  (fixture re-export)
+    injected_snapshot_verifier,
     make_request,
     png,
 )

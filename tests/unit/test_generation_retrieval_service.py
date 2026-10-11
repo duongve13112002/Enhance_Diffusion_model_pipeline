@@ -26,7 +26,7 @@ from image_correction.knowledge_service_identity import (
     AUTO_BUNDLE_ROUTE_PREFIX,
     KnowledgeServiceIdentityMiddleware,
 )
-from tests.unit.test_knowledge_auto_bundle_service import (
+from tests.unit.test_knowledge_auto_bundle_service import (  # noqa: F401  (fixture re-export)
     ALL_SCOPES,
     CURATOR_HEADERS,
     CURATOR_KEY,
@@ -46,7 +46,7 @@ from tests.unit.test_knowledge_auto_bundle_service import (
     _request_body,
     _service,
     _write_key,
-    test_owned_windows_acl,  # noqa: F401  (autouse fixture shared with the service tests)
+    test_owned_windows_acl,
 )
 
 GENERATION_KEY = "test-owned-dummy-generation-key-" + "e" * 16

@@ -281,7 +281,13 @@ def test_settlement_never_leaves_the_job_running_when_the_store_refuses_delivery
     add_candidate(store, job.job_id, 0)
     original = store._placement_transition
 
-    def refuse_delivery(connection, current, to_state, candidate_index, now):  # type: ignore[no-untyped-def]
+    def refuse_delivery(  # type: ignore[no-untyped-def]
+        connection,
+        current,
+        to_state,
+        candidate_index,
+        now,
+    ):
         if to_state is CorrectionJobState.COMPLETED_UNVERIFIED:
             raise CorrectionJobConflictError("placement child is cancelled or expired")
         return original(connection, current, to_state, candidate_index, now)

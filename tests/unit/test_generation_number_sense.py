@@ -576,7 +576,12 @@ def test_atk_239_flr_01_an_invalid_waiver_raises_and_never_admits() -> None:
     with pytest.raises(ValueError, match="one span set per raw text"):
         keyword_refusal(("Henry VIII", "x"), "henry viii x", GATE, waiver=waiver)
     with pytest.raises(TypeError):
-        keyword_refusal(("Henry VIII",), "henry viii", GATE, waiver=object())  # type: ignore[arg-type]
+        keyword_refusal(
+            ("Henry VIII",),
+            "henry viii",
+            GATE,
+            waiver=object(),  # type: ignore[arg-type]
+        )
     with pytest.raises(TypeError):
         generation_subject_refusal("Henry VIII", waived_numbers={"viii"})  # type: ignore[arg-type]
     # A waiver names offsets, not words: the wrong offsets keep the refusal.

@@ -264,7 +264,10 @@ async def test_add_parent_fails_with_the_placement_reason(project_tmp: Path) -> 
     outcome = SimpleNamespace(
         status=PreEditorStatus.NEEDS_REVIEW, placement_proposal=object(), review_bundle=None
     )
-    settled = runtime._settle_planning_outcome(submission.job.job_id, outcome)  # type: ignore[arg-type]
+    settled = runtime._settle_planning_outcome(
+        submission.job.job_id,
+        outcome,  # type: ignore[arg-type]
+    )
     assert settled.state is CorrectionJobState.FAILED
     assert settled.reason_code == "placement_attestation_unavailable_automatic"
     await runtime.close()

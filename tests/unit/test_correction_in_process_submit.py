@@ -176,7 +176,10 @@ async def test_a_reserved_job_without_its_prior_fails_closed_after_a_restart(
     )
     async with dispatcher._lock:
         with pytest.raises(CorrectionRuntimeError, match="prior generation material"):
-            await dispatcher._start_planning_locked(submission, b"12345678")  # type: ignore[arg-type]
+            await dispatcher._start_planning_locked(
+                submission,
+                b"12345678",  # type: ignore[arg-type]
+            )
     assert factory_calls == [] and runtime.planned == []
 
 

@@ -1398,7 +1398,11 @@ def test_f01d_a_hand_built_result_is_re_derived_not_trusted() -> None:
     with pytest.raises(GenerationAcceptanceError, match="ranking_order_invalid"):
         GenerationAcceptanceResult(job_id=JOB_ID, identity_metric="report", ranked=(failed, passed))
     with pytest.raises(GenerationAcceptanceError, match="verdicts_invalid"):
-        GenerationAcceptanceResult(job_id=JOB_ID, identity_metric="report", ranked=[passed])  # type: ignore[arg-type]
+        GenerationAcceptanceResult(
+            job_id=JOB_ID,
+            identity_metric="report",
+            ranked=[passed],  # type: ignore[arg-type]
+        )
     with pytest.raises(GenerationAcceptanceError, match="verdicts_invalid"):
         GenerationAcceptanceResult(job_id=JOB_ID, identity_metric="report", ranked=())
     with pytest.raises(GenerationAcceptanceError, match="candidate_indexes_not_unique"):
@@ -1406,7 +1410,11 @@ def test_f01d_a_hand_built_result_is_re_derived_not_trusted() -> None:
             job_id=JOB_ID, identity_metric="report", ranked=(passed, _verdict(index=0))
         )
     with pytest.raises(GenerationAcceptanceError, match="identity_metric_mode_invalid"):
-        GenerationAcceptanceResult(job_id=JOB_ID, identity_metric="gate", ranked=(passed,))  # type: ignore[arg-type]
+        GenerationAcceptanceResult(
+            job_id=JOB_ID,
+            identity_metric="gate",
+            ranked=(passed,),  # type: ignore[arg-type]
+        )
     good = GenerationAcceptanceResult(
         job_id=JOB_ID, identity_metric="report", ranked=(passed, failed)
     )
@@ -1501,11 +1509,19 @@ def test_property_a_result_is_accepted_only_in_the_derived_total_order(
     derived = rank_candidates(pool, identity_metric=mode)  # type: ignore[arg-type]
     shuffled = tuple(data.draw(st.permutations(pool)))
     if shuffled == derived.ranked:
-        built = GenerationAcceptanceResult(job_id=JOB_ID, identity_metric=mode, ranked=shuffled)  # type: ignore[arg-type]
+        built = GenerationAcceptanceResult(
+            job_id=JOB_ID,
+            identity_metric=mode,
+            ranked=shuffled,  # type: ignore[arg-type]
+        )
         assert built.best is derived.best
     else:
         with pytest.raises(GenerationAcceptanceError, match="ranking_order_invalid"):
-            GenerationAcceptanceResult(job_id=JOB_ID, identity_metric=mode, ranked=shuffled)  # type: ignore[arg-type]
+            GenerationAcceptanceResult(
+                job_id=JOB_ID,
+                identity_metric=mode,
+                ranked=shuffled,  # type: ignore[arg-type]
+            )
     assert select_candidate(derived).verdict.passed is any(item.passed for item in pool)
 
 

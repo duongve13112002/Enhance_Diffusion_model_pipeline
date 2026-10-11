@@ -336,8 +336,14 @@ def identity_evidence(
         items=tuple(
             IdentityItemVerdict(
                 keyword_id=item.keyword_id,
-                verdict=values.get(item.keyword_id, ("match", "consistent"))[0],  # type: ignore[arg-type]
-                consistency=values.get(item.keyword_id, ("match", "consistent"))[1],  # type: ignore[arg-type]
+                verdict=values.get(
+                    item.keyword_id,
+                    ("match", "consistent"),
+                )[0],  # type: ignore[arg-type]
+                consistency=values.get(
+                    item.keyword_id,
+                    ("match", "consistent"),
+                )[1],  # type: ignore[arg-type]
                 reference_sha256=item.image.descriptor.sha256,
             )
             for item in references

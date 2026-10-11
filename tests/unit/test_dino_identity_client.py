@@ -321,7 +321,12 @@ async def test_metric_statuses_without_a_service() -> None:
         await measure_dino_metric(client, mode="report", candidate=candidate, references=[])
     ).status == "no_references"
     with pytest.raises(Exception, match="identity_metric_mode_invalid"):
-        await measure_dino_metric(client, mode="gate", candidate=candidate, references=refs)  # type: ignore[arg-type]
+        await measure_dino_metric(
+            client,
+            mode="gate",
+            candidate=candidate,
+            references=refs,  # type: ignore[arg-type]
+        )
 
 
 @pytest.mark.asyncio
@@ -536,17 +541,47 @@ def _raw_ok(raw: bytes) -> httpx.Response:
         b"not json",
         b"[]",
         b'{"object":"list","model":"m","data":[]}',
-        b'{"object":"other","model":"m","data":[{"object":"embedding","index":0,"embedding":[1.0]}]}',
-        b'{"object":"list","model":"x","data":[{"object":"embedding","index":0,"embedding":[1.0]}]}',
-        b'{"object":"list","model":"m","data":[{"object":"embedding","index":1,"embedding":[1.0]}]}',
-        b'{"object":"list","model":"m","data":[{"object":"embedding","index":true,"embedding":[1.0]}]}',
+        (
+            b'{"object":"other","model":"m",'
+            b'"data":[{"object":"embedding","index":0,"embedding":[1.0]}]}'
+        ),
+        (
+            b'{"object":"list","model":"x",'
+            b'"data":[{"object":"embedding","index":0,"embedding":[1.0]}]}'
+        ),
+        (
+            b'{"object":"list","model":"m",'
+            b'"data":[{"object":"embedding","index":1,"embedding":[1.0]}]}'
+        ),
+        (
+            b'{"object":"list","model":"m",'
+            b'"data":[{"object":"embedding","index":true,"embedding":[1.0]}]}'
+        ),
         b'{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":[]}]}',
-        b'{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":"abc"}]}',
-        b'{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":[NaN]}]}',
-        b'{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":[Infinity]}]}',
-        b'{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":[true]}]}',
-        b'{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":["1"]}]}',
-        b'{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":[1e999]}]}',
+        (
+            b'{"object":"list","model":"m",'
+            b'"data":[{"object":"embedding","index":0,"embedding":"abc"}]}'
+        ),
+        (
+            b'{"object":"list","model":"m",'
+            b'"data":[{"object":"embedding","index":0,"embedding":[NaN]}]}'
+        ),
+        (
+            b'{"object":"list","model":"m",'
+            b'"data":[{"object":"embedding","index":0,"embedding":[Infinity]}]}'
+        ),
+        (
+            b'{"object":"list","model":"m",'
+            b'"data":[{"object":"embedding","index":0,"embedding":[true]}]}'
+        ),
+        (
+            b'{"object":"list","model":"m",'
+            b'"data":[{"object":"embedding","index":0,"embedding":["1"]}]}'
+        ),
+        (
+            b'{"object":"list","model":"m",'
+            b'"data":[{"object":"embedding","index":0,"embedding":[1e999]}]}'
+        ),
     ],
 )
 async def test_malformed_response_bodies_are_refused(raw: bytes) -> None:
@@ -601,9 +636,17 @@ def test_authorization_and_image_inputs_are_validated() -> None:
     settings = _client_settings("m")
     for bad_auth in (b"Basic abc", "Bearer abc"):
         with pytest.raises(ValueError, match="Bearer"):
-            DinoIdentityClient(settings, authorization=bad_auth, ca_bundle=None)  # type: ignore[arg-type]
+            DinoIdentityClient(
+                settings,
+                authorization=bad_auth,  # type: ignore[arg-type]
+                ca_bundle=None,
+            )
     with pytest.raises(TypeError):
-        DinoIdentityClient(object(), authorization=b"Bearer x", ca_bundle=None)  # type: ignore[arg-type]
+        DinoIdentityClient(
+            object(),  # type: ignore[arg-type]
+            authorization=b"Bearer x",
+            ca_bundle=None,
+        )
     with pytest.raises(ValueError, match="media type"):
         DinoImage("image/gif", b"x")
     with pytest.raises(ValueError, match="bytes"):

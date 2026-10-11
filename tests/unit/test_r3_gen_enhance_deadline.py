@@ -914,15 +914,33 @@ async def test_the_enhancer_stage_never_waits_behind_a_queued_generation_stage(
         started.append(name)
 
     running = asyncio.ensure_future(
-        service._stage(run, "planning", 30, lambda: hold("planning"), heavy=True)  # type: ignore[arg-type]
+        service._stage(
+            run,
+            "planning",
+            30,
+            lambda: hold("planning"),
+            heavy=True,  # type: ignore[arg-type]
+        )
     )
     await asyncio.sleep(0.01)
     generation = asyncio.ensure_future(
-        service._stage(run, "generation", 30, lambda: quick("generation"), heavy=True)  # type: ignore[arg-type]
+        service._stage(
+            run,
+            "generation",
+            30,
+            lambda: quick("generation"),
+            heavy=True,  # type: ignore[arg-type]
+        )
     )
     await asyncio.sleep(0.01)
     enhancement = asyncio.ensure_future(
-        service._stage(run, "enhancement", 30, lambda: quick("enhancement"), heavy=True)  # type: ignore[arg-type]
+        service._stage(
+            run,
+            "enhancement",
+            30,
+            lambda: quick("enhancement"),
+            heavy=True,  # type: ignore[arg-type]
+        )
     )
     await asyncio.sleep(0.01)
     assert started == ["planning"]  # the running stage is not pre-empted
