@@ -4,7 +4,8 @@ The curator SPA shows one card per record, which is seven or more cards per refe
 This module lists pending images and drives ``POST /reviews/{version_id}/decisions`` of the
 same ASGI app in process, so ETag checks, link resolution, audit events and the review
 state machine are exactly the API's. The identity gate here is a technical guard that
-refuses agent-looking and unlisted identities; it cannot prove that a human typed the id.
+refuses agent-looking and unlisted identities; it cannot prove that a human typed the id. The
+human-only factor is the curator PIN checked by the CLI before any call into this module.
 """
 
 from __future__ import annotations
@@ -87,6 +88,11 @@ _AGENT_SUBSTRINGS = (
     "sonnet",
 )
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
+# Audit text stored as the review reason of every decision made through the terminal command.
+CLI_DECISION_MARKER = (
+    "decided via knowledge_curator_cli (development profile, PIN-checked terminal)"
+)
+_REASON_MAX_CHARS = 4_096
 
 
 class CuratorIdentityError(CuratorImportError):
@@ -112,6 +118,18 @@ def check_curator_identity(
     for pattern in profile.refused_identity_patterns:
         if re.search(pattern, folded) or re.search(pattern, curator_id):
             raise CuratorIdentityError("the curator id matches a refused identity pattern")
+
+
+def cli_decision_reason(reject: bool, user_reason: str | None) -> str:
+    """The review reason with the audit marker; a rejection still needs the user's own reason."""
+
+    note = (user_reason or "").strip()
+    if reject and not note:
+        raise CuratorImportError("a rejection needs a reason")
+    text = f"{CLI_DECISION_MARKER}: {note}" if note else CLI_DECISION_MARKER
+    if len(text) > _REASON_MAX_CHARS:
+        raise CuratorImportError("the decision reason is too long")
+    return text
 
 
 @dataclass(frozen=True, slots=True)

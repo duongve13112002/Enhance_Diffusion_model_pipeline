@@ -4,6 +4,11 @@ Run as ``python -m image_correction.knowledge_curator_cli <command>``. Commands 
 what they import: ``import-folder`` and ``reimport`` store drafts awaiting review, ``pending``
 lists them, and ``decide`` records a human curator's approval or rejection through the
 knowledge-v1 API routes. Index build, wait and activate stay on the API or the curator SPA.
+
+``decide`` is a development-profile convenience, not a second approval authority: it refuses under
+a trusted-gateway profile, accepts only the profile's ``development_actor_id``, needs a real
+terminal and the curator PIN that the user stores with ``set-pin``. An agent never runs
+``set-pin`` and never learns the PIN (see ``knowledge_curator_pin`` for the residual risk).
 """
 
 from __future__ import annotations
@@ -12,7 +17,7 @@ import argparse
 import asyncio
 import json
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +32,19 @@ from image_correction.knowledge_curator_import import (
     plan_reimport,
     utc_now,
 )
+from image_correction.knowledge_curator_pin import (
+    CuratorConsole,
+    CuratorPinError,
+    PinVault,
+    ScryptCost,
+    SystemConsole,
+)
 from image_correction.knowledge_curator_review import (
     CuratorIdentityError,
     PendingGroup,
     build_review_app,
     check_curator_identity,
+    cli_decision_reason,
     decide_records,
     pending_groups,
 )
@@ -41,13 +54,19 @@ from image_correction.knowledge_runtime import (
     assemble_knowledge_runtime_settings,
 )
 from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreError
-from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
+from image_correction.paths import (
+    ProjectPathError,
+    ProjectPaths,
+    resolve_project_path,
+    resolve_project_root,
+)
 
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 2
 _SETUP_ERRORS = (
     CuratorImportError,
+    CuratorPinError,
     ConfigurationError,
     KnowledgeRuntimeConfigurationError,
     KnowledgeStoreError,
@@ -81,8 +100,15 @@ def _parser() -> argparse.ArgumentParser:
     pending = commands.add_parser("pending", help="list images waiting for curator review")
     pending.add_argument("--json", action="store_true", dest="as_json", help="machine-readable")
 
-    decide = commands.add_parser("decide", help="approve or reject pending records")
-    decide.add_argument("--curator", required=True, help="human curator id from the profile")
+    set_pin = commands.add_parser(
+        "set-pin", help="store the curator PIN that decide needs (run it yourself, in a terminal)"
+    )
+    set_pin.add_argument("--curator", required=True, help="human curator id from the profile")
+
+    decide = commands.add_parser(
+        "decide", help="approve or reject pending records (development profile, terminal, PIN)"
+    )
+    decide.add_argument("--curator", required=True, help="the profile's development_actor_id")
     decide.add_argument("--group", action="append", default=[], help="image group id (asset id)")
     decide.add_argument("--record", action="append", default=[], help="single record id")
     outcome = decide.add_mutually_exclusive_group(required=True)
@@ -90,6 +116,12 @@ def _parser() -> argparse.ArgumentParser:
     outcome.add_argument("--reject", action="store_true")
     decide.add_argument("--reason", help="required for --reject, optional note for --approve")
     return parser
+
+
+def _settings(project_root: Path, config: str) -> KnowledgeRuntimeSettings:
+    return assemble_knowledge_runtime_settings(
+        load_service_settings(config, project_root, "knowledge")
+    )
 
 
 def _runtime(project_root: Path, config: str) -> tuple[KnowledgeRuntimeSettings, KnowledgeStore]:
@@ -195,28 +227,69 @@ def _targets(groups: Sequence[PendingGroup], args: argparse.Namespace) -> list[K
     return list({record.record_id: record for record in chosen}.values())
 
 
+def _require_development_profile(runtime: KnowledgeRuntimeSettings, curator: str) -> None:
+    """Terminal decisions mint no identity: only the development loopback actor, never a gateway."""
+
+    api = runtime.api
+    if api.trusted_gateway_required or api.development_actor_id is None:
+        raise CuratorIdentityError(
+            "terminal decisions are refused under a trusted-gateway profile; "
+            "approve in the curator SPA behind the gateway"
+        )
+    if curator != api.development_actor_id:
+        raise CuratorIdentityError(
+            "--curator must equal the knowledge profile's development_actor_id"
+        )
+
+
+def _vault(root: Path, profile: CuratorImportProfile, cost: ScryptCost | None) -> PinVault:
+    return PinVault(
+        ProjectPaths(root),
+        profile.pin_file,
+        max_attempts=profile.pin_max_attempts,
+        min_length=profile.pin_min_length,
+        cost=cost,
+    )
+
+
+def _require_console(console: CuratorConsole) -> None:
+    if not console.is_interactive():
+        raise CuratorIdentityError("this command needs an interactive terminal; none is attached")
+
+
+def _run_set_pin(
+    args: argparse.Namespace,
+    root: Path,
+    profile: CuratorImportProfile,
+    console: CuratorConsole,
+    cost: ScryptCost | None,
+) -> int:
+    _require_development_profile(_settings(root, args.config), args.curator)
+    check_curator_identity(args.curator, profile)
+    _require_console(console)
+    _vault(root, profile, cost).set_pin(console, curator_id=args.curator)
+    print(f"curator PIN stored for {args.curator}")
+    return EXIT_OK
+
+
 def _run_decide(
     args: argparse.Namespace,
     root: Path,
     profile: CuratorImportProfile,
-    *,
-    is_interactive: Callable[[], bool],
-    confirm: Callable[[str], str],
+    console: CuratorConsole,
+    cost: ScryptCost | None,
 ) -> int:
     runtime, store = _runtime(root, args.config)
+    _require_development_profile(runtime, args.curator)
     groups = pending_groups(store, runtime.store_limits.max_read_records)
     targets = _targets(groups, args)
     check_curator_identity(
         args.curator, profile, record_authors={record.created_by for record in targets}
     )
-    if not is_interactive():
-        raise CuratorIdentityError("a decision needs an interactive terminal; none is attached")
-    answer = confirm(
-        f"Type your curator id ({args.curator}) to {'approve' if args.approve else 'reject'} "
-        f"{len(targets)} record(s): "
-    )
-    if answer.strip() != args.curator:
-        raise CuratorIdentityError("the typed confirmation does not match the curator id")
+    reason = cli_decision_reason(args.reject, args.reason)
+    _require_console(console)
+    action = f"{'approve' if args.approve else 'reject'} {len(targets)} record(s) as {args.curator}"
+    _vault(root, profile, cost).verify(console, curator_id=args.curator, action=action)
     state = "approved" if args.approve else "rejected"
     app = build_review_app(
         store,
@@ -224,19 +297,17 @@ def _run_decide(
         import_limits=runtime.import_limits,
         api_settings=runtime.api,
     )
-    results = asyncio.run(decide_records(app, targets, state=state, reason=args.reason))
+    results = asyncio.run(decide_records(app, targets, state=state, reason=reason))
     print(json.dumps({"state": state, "curator": args.curator, "results": results}, indent=2))
     return EXIT_OK if all(item["status"] == "ok" for item in results) else EXIT_FAILED
 
 
-def main(
-    argv: Sequence[str] | None = None,
-    *,
-    is_interactive: Callable[[], bool] | None = None,
-    confirm: Callable[[str], str] | None = None,
+def _main(
+    argv: Sequence[str] | None, *, console: CuratorConsole, pin_cost: ScryptCost | None = None
 ) -> int:
+    """Entry point with injectable console and PIN cost; tests only. ``main`` uses the real ones."""
+
     args = _parser().parse_args(argv)
-    interactive = is_interactive or (lambda: sys.stdin.isatty() and sys.stdout.isatty())
     try:
         root = resolve_project_root(args.project_root)
         profile = load_import_profile(args.profile, root)
@@ -244,12 +315,16 @@ def main(
             return _run_import(args, root, profile)
         if args.command == "pending":
             return _run_pending(args, root)
-        return _run_decide(
-            args, root, profile, is_interactive=interactive, confirm=confirm or input
-        )
+        if args.command == "set-pin":
+            return _run_set_pin(args, root, profile, console, pin_cost)
+        return _run_decide(args, root, profile, console, pin_cost)
     except _SETUP_ERRORS as error:
         print(f"refused: {type(error).__name__}: {error}", file=sys.stderr)
         return EXIT_REFUSED
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    return _main(argv, console=SystemConsole())
 
 
 if __name__ == "__main__":

@@ -120,6 +120,7 @@ from image_correction.support_preview import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.tracked_profiles import is_non_runtime
 from tests.unit import test_correction_gate as gate_tests
 from tests.unit.test_observation_audit import ScriptedTransport
 from tests.unit.test_support_assembly import (
@@ -2861,6 +2862,7 @@ def test_every_correction_profile_declares_the_placement_key() -> None:
         # configs/overlays/ holds key fragments to apply to a profile, not profiles.
         if path.parent.name not in {"evaluation", "hosts", "overlays"}
         and not path.name.endswith(".local.yaml")
+        and not is_non_runtime(path.as_posix())
     ]
     checked = 0
     for path in profiles:
@@ -3028,8 +3030,10 @@ def _round_trip_profiles() -> list[str]:
     profiles = []
     for path in sorted((ROOT / "configs").rglob("*.yaml")):
         # configs/overlays/ holds key fragments to apply to a profile, not profiles.
-        if path.parent.name in {"evaluation", "hosts", "overlays"} or path.name.endswith(
-            ".local.yaml"
+        if (
+            path.parent.name in {"evaluation", "hosts", "overlays"}
+            or path.name.endswith(".local.yaml")
+            or is_non_runtime(path.as_posix())
         ):
             continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))

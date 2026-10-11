@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
+import os
+import re
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -51,6 +55,7 @@ from image_correction.references import (
 )
 from tests.knowledge_curator_support import (
     COMMONS,
+    EXAMPLE_PROFILE,
     animated_png_bytes,
     catalogue_text,
     csv_row,
@@ -62,6 +67,7 @@ from tests.knowledge_curator_support import (
     write_folder,
     write_import_set,
 )
+from tests.support.tracked_profiles import NON_RUNTIME_TRACKED_PROFILES
 
 NOW = datetime(2026, 10, 11, 9, 0, tzinfo=UTC)
 AGENT_REVIEWER = "claude-haiku-5-5-agent-review"
@@ -166,6 +172,158 @@ def test_profile_rejects_cloud_grant_and_overlapping_identities(project_root: Pa
         CuratorImportProfile.model_validate({**base, "assertion_status": "unverified"})
     with pytest.raises(ValidationError):
         CuratorImportProfile.model_validate({**base, "unexpected": 1})
+
+
+def _licence_profile(project_root: Path, license_id: str, **flags: bool) -> CuratorImportProfile:
+    """The example profile with one licence row under ``license_id`` (flags default to CC BY)."""
+
+    base = example_profile(project_root).model_dump(mode="python")
+    rule = base["licenses"]["CC-BY-4.0"] | flags
+    return CuratorImportProfile.model_validate({**base, "licenses": {license_id: rule}})
+
+
+R230_VERSIONS = ("2.0", "2.5", "3.0", "4.0")
+
+
+def test_every_registered_non_runtime_profile_is_a_loadable_curator_profile(
+    project_root: Path,
+) -> None:
+    # tests/support/tracked_profiles.py lets runtime-profile sweeps skip these files.
+    assert set(NON_RUNTIME_TRACKED_PROFILES) == {EXAMPLE_PROFILE}
+    for name in NON_RUNTIME_TRACKED_PROFILES:
+        assert (
+            load_import_profile(name, project_root).schema_version == "knowledge-curator-import-v1"
+        )
+
+
+def test_example_profile_is_the_r230_allowlist(profile: CuratorImportProfile) -> None:
+    allowed = set(profile.licenses)
+    assert "CC0-1.0" in allowed
+    for version in R230_VERSIONS:
+        assert {f"CC-BY-{version}", f"CC-BY-SA-{version}"} <= allowed
+    assert any(re.fullmatch(r"CC-BY(-SA)?-[23]\.\d-[A-Z]{2}", name) for name in allowed)
+    assert not any(name.endswith("-4.0") and re.search(r"-4\.0-", name) for name in allowed)
+
+
+@pytest.mark.parametrize(
+    "license_id",
+    [
+        "CC-BY-NC-4.0",
+        "CC-BY-ND-4.0",
+        "CC-BY-NC-SA-4.0",
+        "CC-BY-NC-ND-3.0",
+        "PDM-1.0",
+        "CC-PDM-1.0",
+        "PUBLICDOMAIN",
+        "CC-BY-4.0-DE",
+        "CC-BY-1.0",
+        "CC0-2.0",
+        "cc-by-4.0",
+        "CC-BY-3.0-de",
+        "CC-BY-3.0-DEU",
+        "CC-BY-4.0 ",
+        "CC-BY-4.0\n",
+        "CC-BY\u20134.0",
+        "CC-BY-\uff14.0",
+        "CC-BY-SA",
+    ],
+)
+def test_profile_refuses_licence_ids_outside_the_r230_families(
+    project_root: Path, license_id: str
+) -> None:
+    with pytest.raises(ValidationError, match="outside the allowed"):
+        _licence_profile(project_root, license_id)
+
+
+@pytest.mark.parametrize("license_id", ["CC-BY-NC-4.0", "CC-BY-ND-4.0", "PDM-1.0"])
+def test_profile_names_the_refused_mark(project_root: Path, license_id: str) -> None:
+    mark = "PDM" if license_id.startswith("PDM") else license_id.split("-")[2]
+    with pytest.raises(ValidationError, match=f"{mark} licences are never allowed"):
+        _licence_profile(project_root, license_id)
+
+
+@pytest.mark.parametrize(
+    ("license_id", "flags"),
+    [
+        ("CC-BY-4.0", {"share_alike": True}),
+        ("CC-BY-SA-4.0", {"share_alike": False}),
+        ("CC-BY-4.0", {"attribution_required": False}),
+        ("CC0-1.0", {"attribution_required": True}),
+        ("CC0-1.0", {"attribution_required": False, "share_alike": True}),
+    ],
+)
+def test_profile_refuses_flags_that_contradict_the_licence_id(
+    project_root: Path, license_id: str, flags: dict[str, bool]
+) -> None:
+    with pytest.raises(ValidationError, match="contradict its id"):
+        _licence_profile(project_root, license_id, **flags)
+
+
+@pytest.mark.parametrize(
+    ("license_id", "flags"),
+    [
+        ("CC-BY-2.5", {}),
+        ("CC-BY-3.0-DE", {}),
+        ("CC-BY-SA-2.0-UK", {"share_alike": True}),
+        ("CC-BY-SA-4.0", {"share_alike": True}),
+        ("CC0-1.0", {"attribution_required": False}),
+    ],
+)
+def test_profile_accepts_the_r230_families_and_ports(
+    project_root: Path, license_id: str, flags: dict[str, bool]
+) -> None:
+    assert license_id in _licence_profile(project_root, license_id, **flags).licenses
+
+
+def _oracle_allows(name: str) -> bool:
+    """Independent, token-based statement of R-230 (no regular expression)."""
+
+    if name == "CC0-1.0":
+        return True
+    tokens = name.split("-")
+    if tokens[:2] != ["CC", "BY"]:
+        return False
+    rest = tokens[2:]
+    if rest[:1] == ["SA"]:
+        rest = rest[1:]
+    if len(rest) == 1:
+        return rest[0] in {"2.0", "2.5", "3.0", "4.0"}
+    if len(rest) == 2:
+        port = rest[1]
+        is_port = len(port) == 2 and port.isascii() and port.isalpha() and port.isupper()
+        return rest[0] in {"2.0", "2.5", "3.0"} and is_port
+    return False
+
+
+@settings(max_examples=300)
+@given(
+    st.one_of(
+        st.text(alphabet="CBYSAN0D-.1234567PMLUKDEcby \n", max_size=18),
+        st.builds(
+            "-".join,
+            st.tuples(
+                st.sampled_from(["CC", "CC0", "cc"]),
+                st.sampled_from(["BY", "BY-SA", "BY-NC", "BY-ND", "PDM", "1.0"]),
+                st.sampled_from(["1.0", "2.0", "2.5", "3.0", "4.0", "5.0"]),
+                st.sampled_from(["", "DE", "UK", "de", "DEU", "X"]),
+            ).map(lambda parts: tuple(part for part in parts if part)),
+        ),
+    )
+)
+def test_property_licence_validation_matches_the_independent_oracle(name: str) -> None:
+    rule = importer.LicenseRule(
+        url="https://example.org/licence",
+        commercial_use_allowed=True,
+        attribution_required="CC0" not in name,
+        share_alike="-SA-" in name,
+        granted_actions=(RightsAction.INDEX_TEXT,),
+    )
+    try:
+        importer._check_license_family(name, rule)
+        accepted = True
+    except ValueError:
+        accepted = False
+    assert accepted == _oracle_allows(name)
 
 
 def test_profile_loader_is_project_bound_and_strict(project_root: Path, project_tmp: Path) -> None:
@@ -349,6 +507,45 @@ def test_missing_file_and_escaping_link_are_refused(project_root: Path, project_
     assert sorted(_codes(planned.issues)) == ["file_missing", "file_outside_source"]
 
 
+def _link_directory(link: Path, target: Path) -> None:
+    """A directory symlink, or an NTFS junction on Windows hosts without symlink privilege."""
+
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError:
+        if os.name != "nt":
+            pytest.skip("symbolic links are not available on this host")
+    completed = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if completed.returncode != 0:
+        pytest.skip("neither symbolic links nor junctions can be created on this host")
+
+
+def test_escaping_directory_link_or_junction_is_refused(
+    project_root: Path, project_tmp: Path
+) -> None:
+    profile = _profile_in(project_root, project_tmp)
+    outside = project_tmp / "outside"
+    outside.mkdir()
+    (outside / "x.png").write_bytes(png_bytes())
+    folder = write_folder(project_tmp / "src", {}, [csv_row("linked/x.png")])
+    _link_directory(folder / "linked", outside)
+    try:
+        planned = _plan(profile, project_root, folder)
+        assert _codes(planned.issues) == ["file_outside_source"]
+    finally:
+        # Remove the link itself; never recurse into the directory it points at.
+        (folder / "linked").unlink() if (folder / "linked").is_symlink() else os.rmdir(
+            folder / "linked"
+        )
+    assert (outside / "x.png").is_file()
+
+
 def test_source_folder_outside_the_project_is_refused(
     project_root: Path, profile: CuratorImportProfile
 ) -> None:
@@ -389,6 +586,50 @@ def test_same_bytes_for_two_concepts_merge_into_one_asset(
     assert kinds.count(KnowledgeRecordKind.ASSET) == 1
     assert kinds.count(KnowledgeRecordKind.ASSERTION) == 2
     assert kinds.count(KnowledgeRecordKind.CONCEPT) == 2
+
+
+def test_bytes_of_an_existing_asset_under_a_new_identity_are_refused(
+    project_root: Path, project_tmp: Path
+) -> None:
+    profile = _profile_in(project_root, project_tmp)
+    store = make_store(project_root, project_tmp)
+    first = write_folder(project_tmp / "one", {"a.png": png_bytes((9, 9, 9))}, [csv_row("a.png")])
+    planned = _plan(profile, project_root, first)
+    assert _run(store, planned, profile, project_root)["records_created"]
+    before = store.list_current(200, require_complete=True)
+    # The same bytes planned under another asset id (as a re-imported legacy set would be).
+    asset = next(r for r in planned.records if isinstance(r.payload, AssetPayload))
+    renamed = asset.model_copy(
+        update={"record_id": "asset-legacy", "version_id": "asset-legacy-v1"}
+    )
+    other = dataclasses.replace(planned, records=(renamed,))
+    report = _run(store, other, profile, project_root)
+    assert report["status"] == "refused"
+    assert [issue["code"] for issue in report["issues"]] == ["duplicate_of_existing_asset"]
+    assert store.list_current(200, require_complete=True) == before
+
+
+def test_execute_import_refuses_anything_but_importer_owned_pending_drafts(
+    project_root: Path, project_tmp: Path
+) -> None:
+    profile = _profile_in(project_root, project_tmp)
+    store = make_store(project_root, project_tmp)
+    planned = _plan(profile, project_root, _two_images(project_tmp / "src"))
+    first = planned.records[0]
+    approved = first.model_copy(
+        update={
+            "lifecycle_state": KnowledgeLifecycleState.ACTIVE,
+            "review": ReviewDecision(
+                state=ReviewState.APPROVED, reviewed_by="mary", reviewed_at=NOW
+            ),
+        }
+    )
+    foreign = first.model_copy(update={"created_by": "someone-else"})
+    for tampered in (approved, foreign):
+        bad = dataclasses.replace(planned, records=(tampered, *planned.records[1:]))
+        with pytest.raises(CuratorImportError, match="importer-owned pending drafts"):
+            _run(store, bad, profile, project_root)
+    assert store.list_current(200, require_complete=True) == ()
 
 
 def test_unknown_publisher_host_is_refused(project_root: Path, project_tmp: Path) -> None:

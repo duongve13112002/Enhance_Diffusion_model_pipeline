@@ -66,6 +66,7 @@ from image_correction.knowledge_contracts import (
     knowledge_payload_sha256,
     payload_identity,
 )
+from image_correction.knowledge_curator_pin import PIN_FILE_PATTERN
 from image_correction.knowledge_import import (
     KnowledgeImportError,
     KnowledgeImportLimits,
@@ -114,6 +115,17 @@ _ZIP_REGULAR_FILE_MODE = 0o100600 << 16
 _MEDIA_SUFFIX = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 # Safety-bound: grants a licence row may never carry (cloud transfer needs its own decision).
 _REFUSED_LICENSE_GRANTS = frozenset({RightsAction.SEND_TO_CLOUD})
+# Safety-bound (R-230): the only licence families a profile may allowlist. CC0-1.0, and CC BY or
+# CC BY-SA 2.0, 2.5, 3.0 and 4.0; jurisdiction ports (two-letter country suffix) exist only for
+# the 2.x and 3.0 versions. Public-domain marks, NC and ND ids match nothing here.
+_LICENSE_ID = re.compile(
+    r"(?P<family>CC0)-1\.0|CC-BY(?P<sa>-SA)?-(?:4\.0|(?:2\.0|2\.5|3\.0)(?:-[A-Z]{2})?)"
+)
+_REFUSED_LICENSE_MARKS = ("NC", "ND", "PDM", "PD", "PUBLICDOMAIN")
+# Protocol-bound parser bounds for the curator PIN settings.
+PIN_MIN_LENGTH_FLOOR = 6
+PIN_MIN_LENGTH_CEILING = 64
+PIN_ATTEMPTS_CEILING = 10
 _HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")
 _NETWORK_LOCATOR = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _SHARED_KINDS = frozenset({KnowledgeRecordKind.PUBLISHER, KnowledgeRecordKind.CONCEPT})
@@ -154,6 +166,26 @@ class LicenseRule(_ProfileModel):
         return value
 
 
+def _check_license_family(name: str, rule: LicenseRule) -> None:
+    """Only the R-230 families, with flags that agree with the family (fail closed)."""
+
+    match = _LICENSE_ID.fullmatch(name)
+    if match is None:
+        marks = [
+            mark for mark in _REFUSED_LICENSE_MARKS if mark in re.split(r"[^A-Z]+", name.upper())
+        ]
+        reason = f" ({marks[0]} licences are never allowed)" if marks else ""
+        raise ValueError(
+            f"licence {_short(name)!r} is outside the allowed CC0/CC BY/CC BY-SA set{reason}"
+        )
+    cc0 = match.group("family") is not None
+    share_alike = match.group("sa") is not None
+    if rule.attribution_required == cc0 or rule.share_alike != share_alike:
+        raise ValueError(
+            f"licence {_short(name)!r} has attribution or share-alike flags that contradict its id"
+        )
+
+
 class PublisherRule(_ProfileModel):
     publisher_id: RegistryId
     name: str = Field(min_length=1, max_length=1_024)
@@ -181,6 +213,10 @@ class CuratorImportProfile(_ProfileModel):
     max_catalogue_bytes: StrictInt = Field(gt=0)
     max_rows: StrictInt = Field(gt=0)
     staging_dir: str = Field(min_length=1, max_length=1_024)
+    # Human-only factor for terminal decisions (see knowledge_curator_pin).
+    pin_file: str
+    pin_max_attempts: StrictInt = Field(ge=1, le=PIN_ATTEMPTS_CEILING)
+    pin_min_length: StrictInt = Field(ge=PIN_MIN_LENGTH_FLOOR, le=PIN_MIN_LENGTH_CEILING)
     licenses: dict[str, LicenseRule] = Field(min_length=1)
     publishers: dict[str, PublisherRule]
     default_publisher: PublisherRule | None = None
@@ -226,12 +262,21 @@ class CuratorImportProfile(_ProfileModel):
             raise ValueError("the staging directory may not be a network locator")
         return value
 
+    @field_validator("pin_file")
+    @classmethod
+    def validate_pin_file(cls, value: str) -> str:
+        if PIN_FILE_PATTERN.fullmatch(value) is None:
+            raise ValueError("the PIN file must be a direct child of .secrets/")
+        return value
+
     @field_validator("licenses")
     @classmethod
     def validate_licenses(cls, value: dict[str, LicenseRule]) -> dict[str, LicenseRule]:
         folded = [name.casefold() for name in value]
         if len(folded) != len(set(folded)) or any(not name.strip() for name in value):
             raise ValueError("licence identifiers must be non-empty and unique ignoring case")
+        for name, rule in value.items():
+            _check_license_family(name, rule)
         return value
 
     @field_validator("publishers")
@@ -1277,6 +1322,21 @@ def _idempotency_key(records: Iterable[KnowledgeRecord]) -> str:
     return f"kimport-{digest[:40]}"
 
 
+def _require_drafts_only(records: Sequence[KnowledgeRecord], importer_id: str) -> None:
+    """Structural guard: this module never stores anything but importer-owned pending drafts."""
+
+    for record in records:
+        if (
+            record.lifecycle_state is not KnowledgeLifecycleState.DRAFT
+            or record.review.state is not ReviewState.PENDING_REVIEW
+            or record.review.reviewed_by is not None
+            or record.created_by != importer_id
+        ):
+            raise CuratorImportError(
+                f"{record.record_id}: only importer-owned pending drafts may be stored"
+            )
+
+
 def execute_import(
     store: KnowledgeStore,
     planned: PlannedImport,
@@ -1295,6 +1355,7 @@ def execute_import(
     if planned.issues:
         report["status"] = "refused"
         return report
+    _require_drafts_only(planned.records, profile.importer_id)
     try:
         root = resolve_project_root(project_root)
         staging_root = resolve_project_path(

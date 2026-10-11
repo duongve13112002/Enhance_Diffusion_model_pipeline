@@ -1,0 +1,556 @@
+--- a/src/image_correction/knowledge_api.py
++++ b/src/image_correction/knowledge_api.py
+@@ -100,7 +100,12 @@
+ )
+ from image_correction.reference_bundles import FrozenReferenceBundle
+ from image_correction.reference_retrieval import RequirementRetrievalResult
+-from image_correction.references import ReferenceRole, RightsPolicy
++from image_correction.references import (
++    AssertionStatus,
++    ReferenceAssertion,
++    ReferenceRole,
++    RightsPolicy,
++)
+ from image_correction.requirement_ledger import RequirementLedger
+ from image_correction.sqlite_driver import SqliteSetupError
+ 
+@@ -1358,7 +1363,11 @@
+                 else KnowledgeLifecycleState.REJECTED
+             )
+             revised = _revised_record(
+-                current, current.payload, actor_id, review, lifecycle=lifecycle
++                current,
++                _payload_after_review(current, review),
++                actor_id,
++                review,
++                lifecycle=lifecycle,
+             )
+             result = await _run_owned_thread(
+                 store.create_version,
+@@ -1893,6 +1902,36 @@
+     return current
+ 
+ 
++def _payload_after_review(current: KnowledgeRecord, review: ReviewDecision) -> KnowledgePayload:
++    """An imported assertion becomes user_approved only through a human approval decision.
++
++    A changed reference payload needs a new nested version identity, derived from the reviewed
++    version so a retried decision reuses it.
++    """
++
++    payload = current.payload
++    if (
++        review.state is not ReviewState.APPROVED
++        or not isinstance(payload, AssertionPayload)
++        or payload.assertion.status is not AssertionStatus.UNVERIFIED
++    ):
++        return payload
++    assertion = payload.assertion
++    digest = hashlib.sha256(current.version_id.encode("utf-8")).hexdigest()[:16]
++    return AssertionPayload(
++        assertion=ReferenceAssertion.model_validate(
++            {
++                **assertion.model_dump(mode="python"),
++                "status": AssertionStatus.USER_APPROVED,
++                "reviewed_by": review.reviewed_by,
++                "reviewed_at": review.reviewed_at,
++                "version_id": f"{assertion.assertion_id[:96]}-ref-{digest}",
++                "revision_of": assertion.version_id,
++            }
++        )
++    )
++
++
+ def _revised_record(
+     current: KnowledgeRecord,
+     payload: KnowledgePayload,
+--- a/src/image_correction/knowledge_curator_import.py
++++ b/src/image_correction/knowledge_curator_import.py
+@@ -203,7 +203,6 @@
+     domain: KnowledgeDomain
+     concept_kind: ConceptKind
+     asset_roles: tuple[ReferenceRole, ...] = Field(min_length=1)
+-    assertion_status: AssertionStatus
+     selector: str = Field(min_length=1, max_length=4_096)
+     source_title_template: str = Field(min_length=1, max_length=512)
+     applicability_facet: str = Field(min_length=1, max_length=128)
+@@ -221,13 +220,6 @@
+     publishers: dict[str, PublisherRule]
+     default_publisher: PublisherRule | None = None
+ 
+-    @field_validator("assertion_status")
+-    @classmethod
+-    def validate_status(cls, value: AssertionStatus) -> AssertionStatus:
+-        if value is AssertionStatus.UNVERIFIED:
+-            raise ValueError("the index refuses unverified assertions, so imports may not use it")
+-        return value
+-
+     @field_validator("refused_identity_patterns")
+     @classmethod
+     def validate_patterns(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+@@ -916,7 +908,7 @@
+                     authority_tier=publisher.authority_tier,
+                     extraction_activity_id=activity_id,
+                     asserted_by=profile.importer_id,
+-                    status=profile.assertion_status,
++                    status=AssertionStatus.UNVERIFIED,
+                     version_id=f"{assertion_id}-ref-v1",
+                     sha256=sha,
+                 )
+@@ -1066,7 +1058,7 @@
+             payload.assertion,
+             reviewed_by=None,
+             reviewed_at=None,
+-            status=profile.assertion_status,
++            status=AssertionStatus.UNVERIFIED,
+         )
+         return AssertionPayload(assertion=assertion)
+     if isinstance(payload, ProvenanceActivityPayload):
+@@ -1468,8 +1460,8 @@
+                             f"{record.record_id} has the bytes of existing asset {other}",
+                         ).as_json()
+                     )
+-        elif current.payload_sha256 == record.payload_sha256:
+-            heads[record.record_id] = record.payload_sha256
++        elif current.payload_sha256 == record.payload_sha256 or _is_approval_of(current, record):
++            heads[record.record_id] = current.payload_sha256
+         else:
+             heads[record.record_id] = current.payload_sha256
+             conflicts.append(
+@@ -1487,6 +1479,26 @@
+     return heads
+ 
+ 
++def _is_approval_of(current: KnowledgeRecord, planned: KnowledgeRecord) -> bool:
++    """Whether an approved assertion differs from the planned draft only by its approval stamp."""
++
++    if not (
++        isinstance(current.payload, AssertionPayload)
++        and isinstance(planned.payload, AssertionPayload)
++        and current.review.state is ReviewState.APPROVED
++        and current.payload.assertion.status is AssertionStatus.USER_APPROVED
++    ):
++        return False
++    stamp = {
++        "status": planned.payload.assertion.status,
++        "reviewed_by": None,
++        "reviewed_at": None,
++        "version_id": planned.payload.assertion.version_id,
++        "revision_of": planned.payload.assertion.revision_of,
++    }
++    return current.payload.assertion.model_copy(update=stamp) == planned.payload.assertion
++
++
+ def _base_report(planned: PlannedImport, *, command: str, commit: bool) -> dict[str, Any]:
+     ignored = [note for note in planned.notes if note.code == "approval_ignored"]
+     reviewers: dict[str, int] = defaultdict(int)
+--- a/configs/knowledge-curator-import.example.yaml
++++ b/configs/knowledge-curator-import.example.yaml
+@@ -1,165 +1,162 @@
+-# Curator import profile for reference images (R-055, R-219, R-230).
+-# Used with: python -m image_correction.knowledge_curator_cli --config <knowledge profile>
+-#   --profile configs/knowledge-curator-import.example.yaml <command>
+-# Not a runtime service profile: config scans that look for runtime keys list it as skipped.
+-# Copy and edit; every value below is a deployment choice, not a source default.
+-# Imported records are always stored as draft / pending review. Nothing here can grant
+-# send_to_cloud or approve a record.
+-knowledge_curator_import:
+-  schema_version: knowledge-curator-import-v1
+-  # Identity recorded as the author of imported drafts. It can never review.
+-  importer_id: curator-import-tool
+-  # Human reviewers allowed to approve or reject. Agent-looking ids are refused as well.
+-  curator_ids:
+-    - local-curator
+-  # Extra regular expressions (matched case-folded and as written) for ids that may never review.
+-  refused_identity_patterns: []
+-  domain: other
+-  concept_kind: concept
+-  asset_roles:
+-    - illustration
+-  # unverified is refused by the index and the approval route keeps the payload unchanged, so
+-  # imports carry user_approved; only a curator's record approval makes them eligible.
+-  assertion_status: user_approved
+-  selector: whole-image
+-  source_title_template: "Reference image: {concept}"
+-  applicability_facet: depiction_context
+-  transfer_allowed_properties:
+-    - texture
+-    - shape
+-    - color
+-    - material
+-  aliases_separator: "|"
+-  catalogue_filename: catalogue.csv
+-  max_catalogue_bytes: 4194304
+-  max_rows: 1000
+-  # Project-relative scratch directory for staged JSONL/ZIP; removed after each run.
+-  staging_dir: .tmp/knowledge-import-staging
+-  # Human-only factor for `decide` (set it yourself with the set-pin command). The PIN file is a
+-  # direct child of .secrets/ and holds only a salted scrypt hash. A wrong PIN uses one attempt;
+-  # attempts persist across runs until a correct PIN. Neither value is a secret.
+-  pin_file: .secrets/curator-pin
+-  pin_max_attempts: 5
+-  pin_min_length: 8
+-  # Licence allowlist (R-230): CC0-1.0 and CC BY / CC BY-SA 2.0, 2.5, 3.0, 4.0 plus the listed
+-  # jurisdiction ports. Code refuses any other id, including public-domain marks, NC and ND. A
+-  # licence missing here is refused. No row may grant send_to_cloud.
+-  licenses:
+-    CC0-1.0:
+-      url: https://creativecommons.org/publicdomain/zero/1.0/
+-      commercial_use_allowed: true
+-      attribution_required: false
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-2.0:
+-      url: https://creativecommons.org/licenses/by/2.0/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-2.5:
+-      url: https://creativecommons.org/licenses/by/2.5/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-3.0:
+-      url: https://creativecommons.org/licenses/by/3.0/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-4.0:
+-      url: https://creativecommons.org/licenses/by/4.0/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-SA-2.0:
+-      url: https://creativecommons.org/licenses/by-sa/2.0/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: true
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-SA-2.5:
+-      url: https://creativecommons.org/licenses/by-sa/2.5/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: true
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-SA-3.0:
+-      url: https://creativecommons.org/licenses/by-sa/3.0/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: true
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-SA-4.0:
+-      url: https://creativecommons.org/licenses/by-sa/4.0/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: true
+-      granted_actions: [index_text, use_as_editor_input]
+-    # Jurisdiction ports: this list is an unconfirmed starting point (SPDX-style ids); the user
+-    # decides which ports stay. Ports exist only for 2.0, 2.5 and 3.0.
+-    CC-BY-3.0-AT:
+-      url: https://creativecommons.org/licenses/by/3.0/at/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-3.0-AU:
+-      url: https://creativecommons.org/licenses/by/3.0/au/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-3.0-DE:
+-      url: https://creativecommons.org/licenses/by/3.0/de/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-3.0-NL:
+-      url: https://creativecommons.org/licenses/by/3.0/nl/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-3.0-US:
+-      url: https://creativecommons.org/licenses/by/3.0/us/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: false
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-SA-3.0-AT:
+-      url: https://creativecommons.org/licenses/by-sa/3.0/at/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: true
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-SA-3.0-DE:
+-      url: https://creativecommons.org/licenses/by-sa/3.0/de/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: true
+-      granted_actions: [index_text, use_as_editor_input]
+-    CC-BY-SA-2.0-UK:
+-      url: https://creativecommons.org/licenses/by-sa/2.0/uk/
+-      commercial_use_allowed: true
+-      attribution_required: true
+-      share_alike: true
+-      granted_actions: [index_text, use_as_editor_input]
+-  # Source URL host -> publisher record. A host not listed here (and no default_publisher)
+-  # refuses the row.
+-  publishers:
+-    commons.wikimedia.org:
+-      publisher_id: publisher-wikimedia
+-      name: Wikimedia Commons
+-      authority_tier: community_licensed
+-      jurisdiction: null
+-    upload.wikimedia.org:
+-      publisher_id: publisher-wikimedia
+-      name: Wikimedia Commons
+-      authority_tier: community_licensed
+-      jurisdiction: null
+-  default_publisher: null
++# Curator import profile for reference images (R-055, R-219, R-230).
++# Used with: python -m image_correction.knowledge_curator_cli --config <knowledge profile>
++#   --profile configs/knowledge-curator-import.example.yaml <command>
++# Not a runtime service profile: config scans that look for runtime keys list it as skipped.
++# Copy and edit; every value below is a deployment choice, not a source default.
++# Imported records are always stored as draft / pending review. Nothing here can grant
++# send_to_cloud or approve a record.
++knowledge_curator_import:
++  schema_version: knowledge-curator-import-v1
++  # Identity recorded as the author of imported drafts. It can never review.
++  importer_id: curator-import-tool
++  # Human reviewers allowed to approve or reject. Agent-looking ids are refused as well.
++  curator_ids:
++    - local-curator
++  # Extra regular expressions (matched case-folded and as written) for ids that may never review.
++  refused_identity_patterns: []
++  domain: other
++  concept_kind: concept
++  asset_roles:
++    - illustration
++  selector: whole-image
++  source_title_template: "Reference image: {concept}"
++  applicability_facet: depiction_context
++  transfer_allowed_properties:
++    - texture
++    - shape
++    - color
++    - material
++  aliases_separator: "|"
++  catalogue_filename: catalogue.csv
++  max_catalogue_bytes: 4194304
++  max_rows: 1000
++  # Project-relative scratch directory for staged JSONL/ZIP; removed after each run.
++  staging_dir: .tmp/knowledge-import-staging
++  # Human-only factor for `decide` (set it yourself with the set-pin command). The PIN file is a
++  # direct child of .secrets/ and holds only a salted scrypt hash. A wrong PIN uses one attempt;
++  # attempts persist across runs until a correct PIN. Neither value is a secret.
++  pin_file: .secrets/curator-pin
++  pin_max_attempts: 5
++  pin_min_length: 8
++  # Licence allowlist (R-230): CC0-1.0 and CC BY / CC BY-SA 2.0, 2.5, 3.0, 4.0 plus the listed
++  # jurisdiction ports. Code refuses any other id, including public-domain marks, NC and ND. A
++  # licence missing here is refused. No row may grant send_to_cloud.
++  licenses:
++    CC0-1.0:
++      url: https://creativecommons.org/publicdomain/zero/1.0/
++      commercial_use_allowed: true
++      attribution_required: false
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-2.0:
++      url: https://creativecommons.org/licenses/by/2.0/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-2.5:
++      url: https://creativecommons.org/licenses/by/2.5/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-3.0:
++      url: https://creativecommons.org/licenses/by/3.0/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-4.0:
++      url: https://creativecommons.org/licenses/by/4.0/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-SA-2.0:
++      url: https://creativecommons.org/licenses/by-sa/2.0/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: true
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-SA-2.5:
++      url: https://creativecommons.org/licenses/by-sa/2.5/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: true
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-SA-3.0:
++      url: https://creativecommons.org/licenses/by-sa/3.0/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: true
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-SA-4.0:
++      url: https://creativecommons.org/licenses/by-sa/4.0/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: true
++      granted_actions: [index_text, use_as_editor_input]
++    # Jurisdiction ports: this list is an unconfirmed starting point (SPDX-style ids); the user
++    # decides which ports stay. Ports exist only for 2.0, 2.5 and 3.0.
++    CC-BY-3.0-AT:
++      url: https://creativecommons.org/licenses/by/3.0/at/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-3.0-AU:
++      url: https://creativecommons.org/licenses/by/3.0/au/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-3.0-DE:
++      url: https://creativecommons.org/licenses/by/3.0/de/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-3.0-NL:
++      url: https://creativecommons.org/licenses/by/3.0/nl/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-3.0-US:
++      url: https://creativecommons.org/licenses/by/3.0/us/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: false
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-SA-3.0-AT:
++      url: https://creativecommons.org/licenses/by-sa/3.0/at/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: true
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-SA-3.0-DE:
++      url: https://creativecommons.org/licenses/by-sa/3.0/de/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: true
++      granted_actions: [index_text, use_as_editor_input]
++    CC-BY-SA-2.0-UK:
++      url: https://creativecommons.org/licenses/by-sa/2.0/uk/
++      commercial_use_allowed: true
++      attribution_required: true
++      share_alike: true
++      granted_actions: [index_text, use_as_editor_input]
++  # Source URL host -> publisher record. A host not listed here (and no default_publisher)
++  # refuses the row.
++  publishers:
++    commons.wikimedia.org:
++      publisher_id: publisher-wikimedia
++      name: Wikimedia Commons
++      authority_tier: community_licensed
++      jurisdiction: null
++    upload.wikimedia.org:
++      publisher_id: publisher-wikimedia
++      name: Wikimedia Commons
++      authority_tier: community_licensed
++      jurisdiction: null
++  default_publisher: null
+--- a/tests/unit/test_knowledge_curator_import.py
++++ b/tests/unit/test_knowledge_curator_import.py
+@@ -169,7 +169,7 @@
+     with pytest.raises(ValidationError):
+         CuratorImportProfile.model_validate({**base, "curator_ids": [base["importer_id"]]})
+     with pytest.raises(ValidationError):
+-        CuratorImportProfile.model_validate({**base, "assertion_status": "unverified"})
++        CuratorImportProfile.model_validate({**base, "assertion_status": "user_approved"})
+     with pytest.raises(ValidationError):
+         CuratorImportProfile.model_validate({**base, "unexpected": 1})
+ 
+@@ -1004,7 +1004,7 @@
+         if isinstance(payload, AssertionPayload):
+             assert payload.assertion.reviewed_by is None
+             assert payload.assertion.reviewed_at is None
+-            assert payload.assertion.status is profile.assertion_status
++            assert payload.assertion.status is AssertionStatus.UNVERIFIED
+ 
+ 
+ def test_reimport_of_unknown_licence_is_an_issue_and_cloud_grants_are_replaced(
+--- a/tests/unit/test_knowledge_curator_review.py
++++ b/tests/unit/test_knowledge_curator_review.py
+@@ -22,6 +22,7 @@
+     KnowledgeLifecycleState,
+     KnowledgeRecordKind,
+     ReviewState,
++    knowledge_payload_sha256,
+ )
+ from image_correction.knowledge_curator_cli import EXIT_OK, EXIT_REFUSED, _main, main
+ from image_correction.knowledge_curator_import import CuratorImportError, CuratorImportProfile
+@@ -44,7 +45,7 @@
+ from image_correction.openai_embeddings import EmbeddingBatchResult
+ from image_correction.paths import ProjectPaths
+ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+-from image_correction.references import BindingDecision, RightsAction
++from image_correction.references import AssertionStatus, BindingDecision, RightsAction
+ from image_correction.requirement_ledger import build_structured_requirement_ledger
+ from tests.knowledge_curator_support import (
+     CHEAP_PIN_COST,
+@@ -668,6 +669,40 @@
+     assert {record.review.reviewed_by for record in approved} == {CURATOR}
+ 
+ 
++def _assertions(root: Path) -> list[Any]:
++    return [
++        record
++        for record in _store(root).list_current(500, require_complete=True)
++        if record.kind is KnowledgeRecordKind.ASSERTION
++    ]
++
++
++def test_imported_assertions_stay_unverified_until_a_human_approves_them(
++    curator_project: Path,
++) -> None:
++    _import_two(curator_project)
++    before = _assertions(curator_project)
++    assert before
++    for record in before:
++        assertion = record.payload.assertion
++        assert (assertion.status, assertion.reviewed_by) == (AssertionStatus.UNVERIFIED, None)
++    code = _cli(curator_project, *_decide_args(curator_project, CURATOR, "--approve"))
++    assert code == EXIT_OK
++    approved = [r for r in _assertions(curator_project) if r.review.state is ReviewState.APPROVED]
++    assert approved
++    for record in approved:
++        assertion = record.payload.assertion
++        assert assertion.status is AssertionStatus.USER_APPROVED
++        assert assertion.reviewed_by == CURATOR
++        assert assertion.reviewed_at == record.review.reviewed_at
++        assert record.payload_sha256 == knowledge_payload_sha256(record.payload)
++    untouched = [
++        r for r in _assertions(curator_project) if r.review.state is not ReviewState.APPROVED
++    ]
++    assert untouched
++    assert all(r.payload.assertion.status is AssertionStatus.UNVERIFIED for r in untouched)
++
++
+ def test_reject_needs_the_curators_own_reason_before_any_pin_prompt(curator_project: Path) -> None:
+     _import_two(curator_project)
+     console = ScriptedConsole(TEST_PIN)

@@ -1,7 +1,7 @@
 # Curator import profile for reference images (R-055, R-219, R-230).
 # Used with: python -m image_correction.knowledge_curator_cli --config <knowledge profile>
-#   --profile configs/knowledge-curator-import.example.yml <command>
-# The .yml extension keeps this non-runtime file out of the *.yaml runtime-profile scans.
+#   --profile configs/knowledge-curator-import.example.yaml <command>
+# Not a runtime service profile: config scans that look for runtime keys list it as skipped.
 # Copy and edit; every value below is a deployment choice, not a source default.
 # Imported records are always stored as draft / pending review. Nothing here can grant
 # send_to_cloud or approve a record.
@@ -18,8 +18,8 @@ knowledge_curator_import:
   concept_kind: concept
   asset_roles:
     - illustration
-  # unverified is refused by the index; approval keeps the payload unchanged, so imports
-  # carry user_approved and only a curator's record approval makes them eligible.
+  # unverified is refused by the index and the approval route keeps the payload unchanged, so
+  # imports carry user_approved; only a curator's record approval makes them eligible.
   assertion_status: user_approved
   selector: whole-image
   source_title_template: "Reference image: {concept}"
@@ -35,7 +35,15 @@ knowledge_curator_import:
   max_rows: 1000
   # Project-relative scratch directory for staged JSONL/ZIP; removed after each run.
   staging_dir: .tmp/knowledge-import-staging
-  # Licence allowlist. A licence missing here is refused. No row may grant send_to_cloud.
+  # Human-only factor for `decide` (set it yourself with the set-pin command). The PIN file is a
+  # direct child of .secrets/ and holds only a salted scrypt hash. A wrong PIN uses one attempt;
+  # attempts persist across runs until a correct PIN. Neither value is a secret.
+  pin_file: .secrets/curator-pin
+  pin_max_attempts: 5
+  pin_min_length: 8
+  # Licence allowlist (R-230): CC0-1.0 and CC BY / CC BY-SA 2.0, 2.5, 3.0, 4.0 plus the listed
+  # jurisdiction ports. Code refuses any other id, including public-domain marks, NC and ND. A
+  # licence missing here is refused. No row may grant send_to_cloud.
   licenses:
     CC0-1.0:
       url: https://creativecommons.org/publicdomain/zero/1.0/
@@ -45,6 +53,12 @@ knowledge_curator_import:
       granted_actions: [index_text, use_as_editor_input]
     CC-BY-2.0:
       url: https://creativecommons.org/licenses/by/2.0/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-2.5:
+      url: https://creativecommons.org/licenses/by/2.5/
       commercial_use_allowed: true
       attribution_required: true
       share_alike: false
@@ -67,6 +81,12 @@ knowledge_curator_import:
       attribution_required: true
       share_alike: true
       granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-2.5:
+      url: https://creativecommons.org/licenses/by-sa/2.5/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
     CC-BY-SA-3.0:
       url: https://creativecommons.org/licenses/by-sa/3.0/
       commercial_use_allowed: true
@@ -75,6 +95,56 @@ knowledge_curator_import:
       granted_actions: [index_text, use_as_editor_input]
     CC-BY-SA-4.0:
       url: https://creativecommons.org/licenses/by-sa/4.0/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+    # Jurisdiction ports: this list is an unconfirmed starting point (SPDX-style ids); the user
+    # decides which ports stay. Ports exist only for 2.0, 2.5 and 3.0.
+    CC-BY-3.0-AT:
+      url: https://creativecommons.org/licenses/by/3.0/at/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-3.0-AU:
+      url: https://creativecommons.org/licenses/by/3.0/au/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-3.0-DE:
+      url: https://creativecommons.org/licenses/by/3.0/de/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-3.0-NL:
+      url: https://creativecommons.org/licenses/by/3.0/nl/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-3.0-US:
+      url: https://creativecommons.org/licenses/by/3.0/us/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-3.0-AT:
+      url: https://creativecommons.org/licenses/by-sa/3.0/at/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-3.0-DE:
+      url: https://creativecommons.org/licenses/by-sa/3.0/de/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-2.0-UK:
+      url: https://creativecommons.org/licenses/by-sa/2.0/uk/
       commercial_use_allowed: true
       attribution_required: true
       share_alike: true

@@ -74,8 +74,10 @@ def test_dev_profile_declares_a_disabled_block_and_production_declares_null() ->
 
 
 def test_every_tracked_runtime_profile_declares_the_key() -> None:
-    # Evaluation case lists and the WP8 harness settings and rubric are not runtime profiles.
+    # Evaluation case lists, the WP8 harness settings and rubric, and the curator import profile
+    # (a CLI-only file, never a service profile) are not runtime profiles.
     skipped = {
+        "knowledge-curator-import.example.yaml",
         "sprint4-cases.yaml",
         "wp9-diagnostic-cases.yaml",
         "wp8-rubric.yaml",

@@ -44,7 +44,11 @@ from tests.config_factories import (
     managed_vision_payload,
     verification_settings,
 )
-from tests.support.tracked_profiles import NONCOMPOSABLE_TRACKED_PROFILES, is_noncomposable
+from tests.support.tracked_profiles import (
+    NONCOMPOSABLE_TRACKED_PROFILES,
+    is_non_runtime,
+    is_noncomposable,
+)
 
 
 def test_qwen_raw_capture_setting_is_forbidden_in_all_planner_profiles() -> None:
@@ -1845,6 +1849,8 @@ def test_every_tracked_planner_profile_declares_the_language_neutral_settings() 
     for path in sorted(Path("configs").glob("*.yaml")):
         if is_noncomposable(path.as_posix()):
             continue  # cannot load; test_noncomposable_profiles.py proves its refusal
+        if is_non_runtime(path.as_posix()):
+            continue  # not a runtime profile; see tests/support/tracked_profiles.py
         payload = _profile_payload(path.as_posix())
         assert payload["verification"]["protocol"] == "observation_first_v1", path
         assert "verification_protocol" not in (payload.get("vision") or {}), path

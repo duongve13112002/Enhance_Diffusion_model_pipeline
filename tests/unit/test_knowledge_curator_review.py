@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import io
 import json
 import shutil
 from datetime import UTC, datetime
@@ -21,11 +23,14 @@ from image_correction.knowledge_contracts import (
     KnowledgeRecordKind,
     ReviewState,
 )
-from image_correction.knowledge_curator_cli import EXIT_OK, EXIT_REFUSED, main
-from image_correction.knowledge_curator_import import CuratorImportProfile
+from image_correction.knowledge_curator_cli import EXIT_OK, EXIT_REFUSED, _main, main
+from image_correction.knowledge_curator_import import CuratorImportError, CuratorImportProfile
+from image_correction.knowledge_curator_pin import PinVault
 from image_correction.knowledge_curator_review import (
+    CLI_DECISION_MARKER,
     CuratorIdentityError,
     check_curator_identity,
+    cli_decision_reason,
     decide_records,
     pending_groups,
 )
@@ -37,14 +42,19 @@ from image_correction.knowledge_runtime import (
 )
 from image_correction.knowledge_store import KnowledgeStore
 from image_correction.openai_embeddings import EmbeddingBatchResult
+from image_correction.paths import ProjectPaths
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.references import BindingDecision, RightsAction
 from image_correction.requirement_ledger import build_structured_requirement_ledger
 from tests.knowledge_curator_support import (
+    CHEAP_PIN_COST,
     EXAMPLE_PROFILE,
+    TEST_PIN,
+    ScriptedConsole,
     csv_row,
     example_profile,
     png_bytes,
+    store_test_pin,
     write_folder,
 )
 
@@ -160,28 +170,23 @@ def curator_project(project_root: Path, project_tmp: Path) -> Path:
     )
     (project_tmp / EXAMPLE_PROFILE).parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(project_root / EXAMPLE_PROFILE, project_tmp / EXAMPLE_PROFILE)
+    store_test_pin(project_tmp, CURATOR)
     return project_tmp
 
 
 def _cli(
     root: Path,
     *args: str,
-    interactive: bool = True,
-    answer: str = CURATOR,
+    console: ScriptedConsole | None = None,
     profile_path: str = EXAMPLE_PROFILE,
+    config: str = CONFIG_NAME,
 ) -> int:
-    return main(
-        [
-            "--project-root",
-            str(root),
-            "--config",
-            CONFIG_NAME,
-            "--profile",
-            profile_path,
-            *args,
-        ],
-        is_interactive=lambda: interactive,
-        confirm=lambda prompt: answer,
+    """Run the CLI with a scripted terminal; by default the user types the right PIN once."""
+
+    return _main(
+        ["--project-root", str(root), "--config", config, "--profile", profile_path, *args],
+        console=console or ScriptedConsole(TEST_PIN),
+        pin_cost=CHEAP_PIN_COST,
     )
 
 
@@ -298,21 +303,20 @@ def _group_of(root: Path, label: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("curator", "interactive", "answer"),
+    ("curator", "interactive"),
     [
-        (CURATOR, False, CURATOR),
-        (CURATOR, True, "someone-else"),
-        (CURATOR, True, ""),
-        ("claude-haiku-5-5-agent-review", True, "claude-haiku-5-5-agent-review"),
-        ("not-in-profile", True, "not-in-profile"),
-        ("curator-import-tool", True, "curator-import-tool"),
+        (CURATOR, False),
+        ("claude-haiku-5-5-agent-review", True),
+        ("not-in-profile", True),
+        ("curator-import-tool", True),
     ],
 )
-def test_decide_refuses_agents_unlisted_ids_and_unconfirmed_sessions(
-    curator_project: Path, curator: str, interactive: bool, answer: str
+def test_decide_refuses_agents_unlisted_ids_and_sessions_without_a_terminal(
+    curator_project: Path, curator: str, interactive: bool
 ) -> None:
     _import_two(curator_project)
     group = _group_of(curator_project, "Corgi dog")
+    console = ScriptedConsole(TEST_PIN, interactive=interactive)
     code = _cli(
         curator_project,
         "decide",
@@ -321,10 +325,10 @@ def test_decide_refuses_agents_unlisted_ids_and_unconfirmed_sessions(
         "--group",
         group,
         "--approve",
-        interactive=interactive,
-        answer=answer,
+        console=console,
     )
     assert code == EXIT_REFUSED
+    assert console.prompts == []
     assert _states(_store(curator_project)) == {("draft", "pending_review"): 17}
 
 
@@ -423,6 +427,307 @@ async def test_decide_records_surfaces_api_refusals_per_record(curator_project: 
 
 
 # --- import -> approve -> build -> activate -> retrieve ----------------------------------
+
+
+# --- the terminal decision gate: development profile, terminal, PIN ----------------------
+
+
+def _variant(root: Path, source: str, name: str, edit: Any) -> str:
+    """Write an edited copy of a project YAML under configs/ and return its relative path."""
+
+    payload = yaml.safe_load((root / source).read_text(encoding="utf-8"))
+    edit(payload)
+    target = root / "configs" / name
+    target.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    return target.relative_to(root).as_posix()
+
+
+def _profile_variant(root: Path, name: str, **updates: Any) -> str:
+    def edit(payload: dict[str, Any]) -> None:
+        payload["knowledge_curator_import"].update(updates)
+
+    return _variant(root, EXAMPLE_PROFILE, name, edit)
+
+
+def _config_variant(root: Path, name: str, *, gateway: bool, actor: str | None) -> str:
+    def edit(payload: dict[str, Any]) -> None:
+        payload["knowledge"]["api"]["trusted_gateway_required"] = gateway
+        payload["knowledge"]["api"]["development_actor_id"] = actor
+
+    return _variant(root, CONFIG_NAME, name, edit)
+
+
+def _decide_args(root: Path, curator: str, *extra: str) -> tuple[str, ...]:
+    group = _group_of(root, "Corgi dog")
+    return ("decide", "--curator", curator, "--group", group, *extra)
+
+
+def _assert_untouched(root: Path) -> None:
+    assert _states(_store(root)) == {("draft", "pending_review"): 17}
+
+
+@pytest.mark.parametrize("actor", [None, CURATOR])
+def test_decide_and_set_pin_are_refused_under_a_trusted_gateway_profile(
+    curator_project: Path, capsys: pytest.CaptureFixture[str], actor: str | None
+) -> None:
+    _import_two(curator_project)
+    config = _config_variant(curator_project, "gateway.yaml", gateway=True, actor=actor)
+    console = ScriptedConsole(TEST_PIN, TEST_PIN)
+    args = _decide_args(curator_project, CURATOR, "--approve")
+    capsys.readouterr()
+    assert _cli(curator_project, *args, console=console, config=config) == EXIT_REFUSED
+    refusal = capsys.readouterr().err
+    # A gateway profile that also names a development actor is already invalid configuration,
+    # so the CLI gate is defence in depth there.
+    assert ("trusted-gateway" if actor is None else "ConfigurationError") in refusal
+    assert _cli(
+        curator_project, "set-pin", "--curator", CURATOR, console=console, config=config
+    ) == (EXIT_REFUSED)
+    assert console.prompts == []
+    _assert_untouched(curator_project)
+
+
+def test_decide_accepts_only_the_development_actor_even_when_more_curators_are_listed(
+    curator_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _import_two(curator_project)
+    profile = _profile_variant(curator_project, "two.yaml", curator_ids=[CURATOR, "mary"])
+    console = ScriptedConsole(TEST_PIN)
+    capsys.readouterr()
+    code = _cli(
+        curator_project,
+        *_decide_args(curator_project, "mary", "--approve"),
+        console=console,
+        profile_path=profile,
+    )
+    assert code == EXIT_REFUSED
+    assert "development_actor_id" in capsys.readouterr().err
+    assert console.prompts == []
+    _assert_untouched(curator_project)
+
+
+def test_an_agent_written_curator_id_in_both_profiles_is_still_refused(
+    curator_project: Path,
+) -> None:
+    _import_two(curator_project)
+    agent = "claude-haiku-5-5-agent-review"
+    profile = _profile_variant(curator_project, "agent.yaml", curator_ids=[agent])
+    config = _config_variant(curator_project, "agent-config.yaml", gateway=False, actor=agent)
+    console = ScriptedConsole(TEST_PIN)
+    code = _cli(
+        curator_project,
+        *_decide_args(curator_project, agent, "--approve"),
+        console=console,
+        config=config,
+        profile_path=profile,
+    )
+    assert code == EXIT_REFUSED
+    assert console.prompts == []
+    _assert_untouched(curator_project)
+
+
+def test_decide_without_a_stored_pin_is_a_setup_refusal(
+    curator_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _import_two(curator_project)
+    for stored in (curator_project / ".secrets").glob("curator-pin*"):
+        stored.unlink()
+    console = ScriptedConsole(TEST_PIN)
+    capsys.readouterr()
+    code = _cli(
+        curator_project, *_decide_args(curator_project, CURATOR, "--approve"), console=console
+    )
+    assert code == EXIT_REFUSED
+    assert "set-pin" in capsys.readouterr().err
+    assert console.prompts == []
+    _assert_untouched(curator_project)
+
+
+def test_wrong_pins_lock_decide_and_the_right_pin_is_then_refused(curator_project: Path) -> None:
+    _import_two(curator_project)
+    args = _decide_args(curator_project, CURATOR, "--approve")
+    limit = example_profile(curator_project).pin_max_attempts
+    wrong = ScriptedConsole(*(f"wrong pin {n:03d}" for n in range(limit + 2)))
+    assert _cli(curator_project, *args, console=wrong) == EXIT_REFUSED
+    assert len(wrong.prompts) == limit
+    right = ScriptedConsole(TEST_PIN)
+    assert _cli(curator_project, *args, console=right) == EXIT_REFUSED
+    assert right.prompts == []
+    _assert_untouched(curator_project)
+
+
+def test_pin_attempt_limit_min_length_and_file_come_from_the_profile(curator_project: Path) -> None:
+    _import_two(curator_project)
+    profile = _profile_variant(
+        curator_project,
+        "pin.yaml",
+        pin_max_attempts=1,
+        pin_min_length=6,
+        pin_file=".secrets/second-pin",
+    )
+    second = PinVault(
+        ProjectPaths(curator_project),
+        ".secrets/second-pin",
+        max_attempts=1,
+        min_length=6,
+        cost=CHEAP_PIN_COST,
+    )
+    second.set_pin(ScriptedConsole("abc123", "abc123"), curator_id=CURATOR)
+    args = _decide_args(curator_project, CURATOR, "--approve")
+    one_wrong = ScriptedConsole("nope12", "abc123")
+    assert _cli(curator_project, *args, console=one_wrong, profile_path=profile) == EXIT_REFUSED
+    assert len(one_wrong.prompts) == 1, "pin_max_attempts: 1 allows exactly one try"
+    for slot in (curator_project / ".secrets").glob("second-pin.attempt-*"):
+        slot.unlink()
+    ok = ScriptedConsole("abc123")
+    assert _cli(curator_project, *args, console=ok, profile_path=profile) == EXIT_OK
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"pin_max_attempts": 0},
+        {"pin_max_attempts": 11},
+        {"pin_max_attempts": True},
+        {"pin_min_length": 5},
+        {"pin_min_length": 65},
+        {"pin_file": "curator-pin"},
+        {"pin_file": ".secrets/sub/pin"},
+        {"pin_file": ".secrets/../pin"},
+        {"pin_file": "/etc/pin"},
+        {"pin_file": ""},
+    ],
+)
+def test_invalid_pin_profile_settings_are_refused(
+    curator_project: Path, override: dict[str, Any]
+) -> None:
+    profile = _profile_variant(curator_project, "bad-pin.yaml", **override)
+    assert _cli(curator_project, "pending", profile_path=profile) == EXIT_REFUSED
+
+
+@pytest.mark.parametrize("missing", ["pin_file", "pin_max_attempts", "pin_min_length"])
+def test_pin_profile_settings_have_no_hidden_default(curator_project: Path, missing: str) -> None:
+    def edit(payload: dict[str, Any]) -> None:
+        del payload["knowledge_curator_import"][missing]
+
+    profile = _variant(curator_project, EXAMPLE_PROFILE, "no-pin.yaml", edit)
+    assert _cli(curator_project, "pending", profile_path=profile) == EXIT_REFUSED
+
+
+def test_the_example_profile_pin_settings_are_the_documented_ones(project_root: Path) -> None:
+    loaded = example_profile(project_root)
+    assert (loaded.pin_file, loaded.pin_max_attempts, loaded.pin_min_length) == (
+        ".secrets/curator-pin",
+        5,
+        8,
+    )
+
+
+def test_decide_never_takes_the_pin_from_argv_environment_or_a_pipe(
+    curator_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _import_two(curator_project)
+    base = [
+        "--project-root",
+        str(curator_project),
+        "--config",
+        CONFIG_NAME,
+        "--profile",
+        EXAMPLE_PROFILE,
+    ]
+    decide = _decide_args(curator_project, CURATOR, "--approve")
+    with pytest.raises(SystemExit):
+        main([*base, *decide, "--pin", TEST_PIN])
+    for name in ("CURATOR_PIN", "PIN", "KNOWLEDGE_CURATOR_PIN"):
+        monkeypatch.setenv(name, TEST_PIN)
+    monkeypatch.setattr("sys.stdin", io.StringIO(TEST_PIN + "\n"))
+    # The public entry point has no console parameter; a pipe is not a terminal.
+    assert main([*base, *decide]) == EXIT_REFUSED
+    assert list(inspect.signature(main).parameters) == ["argv"]
+    _assert_untouched(curator_project)
+
+
+def test_decide_records_the_cli_audit_marker_and_never_the_pin(
+    curator_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _import_two(curator_project)
+    console = ScriptedConsole(TEST_PIN)
+    capsys.readouterr()
+    code = _cli(
+        curator_project,
+        *_decide_args(curator_project, CURATOR, "--approve", "--reason", "looks right"),
+        console=console,
+    )
+    assert code == EXIT_OK
+    shown = capsys.readouterr()
+    assert TEST_PIN not in shown.out + shown.err
+    assert not any(TEST_PIN in prompt for prompt in console.prompts)
+    approved = [
+        record
+        for record in _store(curator_project).list_current(500, require_complete=True)
+        if record.review.state is ReviewState.APPROVED
+    ]
+    assert approved
+    assert {record.review.reason for record in approved} == {f"{CLI_DECISION_MARKER}: looks right"}
+    assert {record.review.reviewed_by for record in approved} == {CURATOR}
+
+
+def test_reject_needs_the_curators_own_reason_before_any_pin_prompt(curator_project: Path) -> None:
+    _import_two(curator_project)
+    console = ScriptedConsole(TEST_PIN)
+    code = _cli(
+        curator_project, *_decide_args(curator_project, CURATOR, "--reject"), console=console
+    )
+    assert code == EXIT_REFUSED
+    assert console.prompts == []
+    assert cli_decision_reason(False, None) == CLI_DECISION_MARKER
+    assert cli_decision_reason(True, "blurry") == f"{CLI_DECISION_MARKER}: blurry"
+    with pytest.raises(CuratorImportError):
+        cli_decision_reason(True, "  ")
+    with pytest.raises(CuratorImportError):
+        cli_decision_reason(False, "x" * 5000)
+
+
+def test_set_pin_with_the_default_cost_stores_a_hash_and_guards_replacement(
+    curator_project: Path,
+) -> None:
+    for stored in (curator_project / ".secrets").glob("curator-pin*"):
+        stored.unlink()
+    pin = "brand new pin"
+    base = [
+        "--project-root",
+        str(curator_project),
+        "--config",
+        CONFIG_NAME,
+        "--profile",
+        EXAMPLE_PROFILE,
+        "set-pin",
+        "--curator",
+        CURATOR,
+    ]
+    # No injected cost: the documented default scrypt cost is used end to end.
+    assert _main(base, console=ScriptedConsole(pin, pin)) == EXIT_OK
+    pin_file = curator_project / ".secrets" / "curator-pin"
+    stored_line = pin_file.read_text(encoding="ascii")
+    assert "$131072$8$1$" in stored_line
+    assert pin not in stored_line
+    intruder = ScriptedConsole("guess one 11", "guess two 22", "guess three", "attacker pin 1")
+    assert _main(base, console=intruder, pin_cost=CHEAP_PIN_COST) == EXIT_REFUSED
+    assert pin_file.read_text(encoding="ascii") == stored_line
+
+
+@pytest.mark.parametrize(
+    ("curator", "interactive"),
+    [("claude-haiku-5-5-agent-review", True), ("not-in-profile", True), (CURATOR, False)],
+)
+def test_set_pin_refuses_agents_unlisted_ids_and_missing_terminals(
+    curator_project: Path, curator: str, interactive: bool
+) -> None:
+    for stored in (curator_project / ".secrets").glob("curator-pin*"):
+        stored.unlink()
+    console = ScriptedConsole("some pin 1234", "some pin 1234", interactive=interactive)
+    assert _cli(curator_project, "set-pin", "--curator", curator, console=console) == EXIT_REFUSED
+    assert not (curator_project / ".secrets" / "curator-pin").exists()
 
 
 async def _wait_until_ready(service: ConcreteKnowledgeProductionService) -> Any:

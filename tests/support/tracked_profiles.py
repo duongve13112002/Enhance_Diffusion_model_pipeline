@@ -15,6 +15,26 @@ NONCOMPOSABLE_TRACKED_PROFILES: dict[str, str] = {}
 NONCOMPOSABLE_ERROR_LOCATIONS: dict[str, tuple[str, ...]] = {}
 
 
+# Tracked YAML under configs/ that is not a runtime service profile, so runtime-profile sweeps
+# skip it. Project-relative POSIX path -> why. ``test_knowledge_curator_import.py`` proves each
+# entry still loads as the file kind named here, so an entry cannot hide a broken profile.
+NON_RUNTIME_TRACKED_PROFILES: dict[str, str] = {
+    "configs/knowledge-curator-import.example.yaml": (
+        "curator import profile for knowledge_curator_cli (R-230 licence allowlist, PIN settings)"
+    ),
+}
+
+
+def is_non_runtime(path: str) -> bool:
+    """Whether a project-relative or absolute path is a registered non-runtime profile."""
+
+    normalized = path.replace("\\", "/")
+    return any(
+        normalized == name or normalized.endswith("/" + name)
+        for name in NON_RUNTIME_TRACKED_PROFILES
+    )
+
+
 def is_noncomposable(path: str) -> bool:
     """Whether a project-relative or absolute profile path is a registered refusal."""
 

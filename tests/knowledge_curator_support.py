@@ -12,11 +12,13 @@ from typing import Any
 from PIL import Image
 
 from image_correction.knowledge_curator_import import CuratorImportProfile, load_import_profile
+from image_correction.knowledge_curator_pin import CuratorPinError, PinVault, ScryptCost
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreLimits
+from image_correction.paths import ProjectPaths
 from tests.sqlite_support import TEST_SQLITE_POLICY
 
-EXAMPLE_PROFILE = "configs/knowledge-curator-import.example.yml"
+EXAMPLE_PROFILE = "configs/knowledge-curator-import.example.yaml"
 CATALOGUE_HEADER = ("file", "concept", "aliases", "source_url", "author", "license")
 COMMONS = "https://commons.wikimedia.org/wiki/File:"
 
@@ -139,3 +141,43 @@ def write_import_set(
             info.external_attr = 0o100600 << 16
             bundle.writestr(info, data)
     return jsonl, archive
+
+
+# Cheapest cost the PIN parser accepts; the default-cost path has its own tests.
+CHEAP_PIN_COST = ScryptCost(n=2**14, r=8, p=1)
+TEST_PIN = "correct horse"
+
+
+class ScriptedConsole:
+    """A labelled test double for the terminal: scripted secrets, recorded prompts."""
+
+    def __init__(self, *secrets: str, interactive: bool = True) -> None:
+        self.secrets = list(secrets)
+        self.interactive = interactive
+        self.prompts: list[str] = []
+
+    def is_interactive(self) -> bool:
+        return self.interactive
+
+    def read_secret(self, prompt: str) -> str:
+        if not self.secrets:
+            raise CuratorPinError("no scripted secret left")
+        self.prompts.append(prompt)
+        return self.secrets.pop(0)
+
+
+def secrets_dir(root: Path) -> Path:
+    """The test project's own ``.secrets/``; never the real one."""
+
+    target = root / ".secrets"
+    target.mkdir(exist_ok=True)
+    return target
+
+
+def store_test_pin(root: Path, curator_id: str, pin: str = TEST_PIN, **vault: Any) -> PinVault:
+    secrets_dir(root)
+    options: dict[str, Any] = {"max_attempts": 3, "min_length": 8, "cost": CHEAP_PIN_COST}
+    options.update(vault)
+    pin_vault = PinVault(ProjectPaths(root), ".secrets/curator-pin", **options)
+    pin_vault.set_pin(ScriptedConsole(pin, pin), curator_id=curator_id)
+    return pin_vault
