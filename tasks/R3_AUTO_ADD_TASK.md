@@ -338,3 +338,12 @@ Live VLM proposal, GPU edit and hosted SAM (no GPU, network or model calls); the
 - **What was already done:** F1 allowlist, F2 closed ordinal form behind `ordinal_requests`, F3 cardinality guard, F4 tests, README and rename fixes; `docs/note/R3-auto-add.md` updated; config in four profiles plus the example.
 - **What the next agent must do:** review the delta once (the C2 ordinal rebinding in `observation_audit.py`, `_total_established`, the config row); the PM decides the ordinal cap and the R-195 narrowing, and schedules the five-scope requalification and the live VLM run.
 - **What must not be repeated:** the stale-scope computation and the mutant pass; the full suite; do not widen the human F4 path to ordinals; do not add language word lists; do not regenerate reports or digests here.
+
+## Attempt 2, PM residual fixes (after round 2 of 2; decision 130)
+
+- Reviews: Gemini ACCEPT, Opus ACCEPT with residual N1 and P3-A/B/C (`R3_AUTO_ADD_A2_REREVIEW_*.md`).
+- N1 (PM decision pending user review, 2026-10-11): `derive_selection` no longer refuses an ordinal whose n exceeds `max_placements`. An ordinal adds exactly one object; the cap bounds that placement in `check_selection`. "a fourth mug" with three visible places one, matching "exactly 4 mugs". Test: `test_ordinal_beyond_the_cap_still_places_exactly_one[4,9,12]`; the ordinal property now runs under the default cap.
+- P3-A: the non-ASCII derive test asserts `automatic_add_text_unsupported` exactly.
+- P3-B: `test_a_group_mixing_a_certified_singular_and_a_bare_plural_is_unestablished` kills MX1 (`all` to `any`), checked.
+- P3-C: `test_an_before_a_vowel_ordinal_is_read` ("an eighth mug", "an 11th mug") kills MX2 (drop `("an",)`), checked.
+- Checks: ruff check and format clean; mypy clean on `automatic_placement.py`; selection, runtime, record and receipt tests 141 passed (`-n 2`, basetemp inside the worktree; a basetemp outside the project root fails the store containment check by design).

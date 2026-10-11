@@ -460,12 +460,12 @@ def derive_selection(
         reply = parse_placement_reply(ledger, group, placement_limit, evidence.reply_payload)
     except (ValidationError, ValueError, TypeError) as error:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
-    if group.ordinal:
-        # O1: "a second mug" is accepted only with exactly n - 1 visible and n within the cap.
-        if group.required_total > limits.max_placements:
-            raise AutomaticPlacementError(REASON_COUNT_ABOVE_CAP)
-        if reply.visible_count != group.required_total - 1:
-            raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
+    # O1: "a second mug" is accepted only with exactly n - 1 visible. An ordinal adds
+    # exactly one object, so the placement cap bounds that one placement (in
+    # check_selection), not n: "a fourth mug" with three visible places one, like
+    # "exactly 4 mugs" does (PM decision pending user review, 2026-10-11).
+    if group.ordinal and reply.visible_count != group.required_total - 1:
+        raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
     decision = validate_placement(ledger, group, reply, placement_limit)
     if decision.code is not None:
         raise AutomaticPlacementError(reason_for_placement_code(decision.code.value))

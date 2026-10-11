@@ -399,17 +399,20 @@ def test_non_ascii_requirement_never_yields_a_guessed_count() -> None:
             )
         }
     )
-    assert reason_of(
-        lambda: derive_selection(
-            request=fx.proposal.parent_request,
-            ledger=changed,
-            evidence=evidence,
-            stopped_plan_sha256=stopped,
-            planning=fx.proposal.placement_settings,
-            guard=TEST_GUARD,
-            limits=LIMITS,
+    assert (
+        reason_of(
+            lambda: derive_selection(
+                request=fx.proposal.parent_request,
+                ledger=changed,
+                evidence=evidence,
+                stopped_plan_sha256=stopped,
+                planning=fx.proposal.placement_settings,
+                guard=TEST_GUARD,
+                limits=LIMITS,
+            )
         )
-    ) in {REASON_TEXT_UNSUPPORTED, REASON_PROPOSAL_INVALID}
+        == REASON_TEXT_UNSUPPORTED
+    )
 
 
 _NOUNS = st.sampled_from(["hat", "mug", "apple", "cat", "candle", "dice", "sheep", "glasses"])
@@ -467,10 +470,12 @@ def test_ordinal_with_zero_visible_is_terminal_with_a_specific_reason() -> None:
     assert reason_of(lambda: derive_fixture(fx, reply=reply)) == REASON_ORDINAL_COUNT_MISMATCH
 
 
-def test_ordinal_above_the_cap_is_terminal() -> None:
-    fx = placement_fixture("ORD", ordinal=4)
-    assert reason_of(lambda: derive(fx)) == REASON_COUNT_ABOVE_CAP
-    assert derive(fx, automatic=limits(max_placements=4)).expected_count == 1
+@pytest.mark.parametrize("n", [4, 9, 12])
+def test_ordinal_beyond_the_cap_still_places_exactly_one(n: int) -> None:
+    # The cap bounds placements; an ordinal always places one (PM decision, N1).
+    assert LIMITS.max_placements < n
+    derived = derive(placement_fixture("ORD", ordinal=n))
+    assert derived.expected_count == len(derived.boxes) == 1
 
 
 @settings(max_examples=30, deadline=None)
@@ -481,7 +486,7 @@ def test_ordinal_places_one_only_with_exactly_n_minus_one_visible_property(
     fx = placement_fixture("ORD", ordinal=n)
     reply = ordinal_reply(fx, visible=visible, required_total=n)
     try:
-        derived = derive_fixture(fx, reply=reply, automatic=limits(max_placements=12))
+        derived = derive_fixture(fx, reply=reply)
     except AutomaticPlacementError as error:
         assert visible != n - 1
         assert error.reason_code in AUTOMATIC_ADD_REASONS
@@ -599,6 +604,34 @@ def test_closed_ordinal_forms_are_read_from_ledger_text(word: str, total: int) -
     text = f"a {word} mug"
     ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
     assert ledger_ordinal(ledger) == total
+
+
+@pytest.mark.parametrize(("text", "total"), [("an eighth mug", 8), ("an 11th mug", 11)])
+def test_an_before_a_vowel_ordinal_is_read(text: str, total: int) -> None:
+    from image_correction.observation_audit import ledger_ordinal
+    from tests.unit import test_missing_object_placement as c2
+
+    ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
+    assert ledger_ordinal(ledger) == total
+
+
+def test_a_group_mixing_a_certified_singular_and_a_bare_plural_is_unestablished() -> None:
+    # "a mug" certifies one, "mugs" does not: every requirement must certify the total.
+    from image_correction.automatic_placement import _total_established
+    from image_correction.observation_audit import PlacementGroup
+    from tests.unit import test_missing_object_placement as c2
+
+    ledger = c2.make_ledger(
+        "a mug and mugs", [("entity", "a mug"), ("entity", "mugs")], max_excerpt_units=16
+    )
+    group = PlacementGroup(
+        slot=0, target="mug", indices=(0, 1), keep_indices=(), forbidden_indices=()
+    )
+    assert not _total_established(ledger, group)
+    single = PlacementGroup(
+        slot=0, target="mug", indices=(0,), keep_indices=(), forbidden_indices=()
+    )
+    assert _total_established(ledger, single)
 
 
 @pytest.mark.parametrize(
