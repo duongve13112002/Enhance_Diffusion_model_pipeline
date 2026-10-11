@@ -36,7 +36,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     # User decision 159 (2026-10-07): Ubuntu also measures coverage on the 2-core runner and
     # reached only 97 % within 60 minutes on slower runners, so it gets 90; Windows keeps 60.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 90 || 60 }}
+    # R3 batch (2026-10-11, PM decision pending user review): the larger R3 suite reached 92 %
+    # (Ubuntu, 90 min) and 83 % (Windows, 60 min) without hanging, so the limits are 120 and 90.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -132,14 +134,14 @@ jobs:
           # marked serial_lifecycle (tests/conftest.py) start real owned child processes
           # under short deadlines, so they run afterwards on one worker.
           if ($IsWindows) {
-            & $python -m pytest -q -n 2 --durations=30 -m "not serial_lifecycle"
+            & $python -m pytest -q -rfE --tb=line -n 2 --durations=30 -m "not serial_lifecycle"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $python -m pytest -q --durations=15 -m serial_lifecycle
+            & $python -m pytest -q -rfE --tb=line --durations=15 -m serial_lifecycle
             exit $LASTEXITCODE
           }
-          & $python -m pytest -q -n 2 --durations=30 -m "not serial_lifecycle" --cov=image_correction --cov-report= --cov-fail-under=0
+          & $python -m pytest -q -rfE --tb=line -n 2 --durations=30 -m "not serial_lifecycle" --cov=image_correction --cov-report= --cov-fail-under=0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pytest -q --durations=15 -m serial_lifecycle --cov=image_correction --cov-append --cov-report=term-missing --cov-fail-under=0
+          & $python -m pytest -q -rfE --tb=line --durations=15 -m serial_lifecycle --cov=image_correction --cov-append --cov-report=term-missing --cov-fail-under=0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m coverage report --fail-under=85
           exit $LASTEXITCODE
