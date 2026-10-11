@@ -76,7 +76,7 @@ function Check-Cli {
         if ($w.status -eq 'busy') {
             $cliBusy[$name] = $w.label
             $st = 'running'; $note = ''
-            if ($w.launcher_alive -eq $false) { $st = 'dead_launcher'; $note = "launcher pid $($w.launcher_pid) is gone; cli_worker.py send resumes it" }
+            if ($w.launcher_alive -eq $false) { $st = 'dead_launcher'; $note = if ($w.worker_alive -eq $true) { "launcher pid $($w.launcher_pid) is gone but worker pid $($w.worker_pid) still runs; send refuses until it ends" } else { "launcher pid $($w.launcher_pid) is gone; cli_worker.py send resumes it" } }
             elseif ($CliStallMinutes -gt 0 -and $null -ne $w.log_idle_minutes -and $w.log_idle_minutes -ge $CliStallMinutes) { $st = 'stalled'; $note = "log idle $($w.log_idle_minutes)m" }
             $summary += "$name=$st"
             $key = "cli:${name}:$($w.current_log)|$st"
@@ -126,7 +126,7 @@ function Check-Agents {
             if (Test-Path (Join-Path $results "$($j.id).done")) {
                 $st = 'completed'
                 try {
-                    $r = Get-Content (Join-Path $results "$($j.id).json") -Raw | ConvertFrom-Json
+                    $r = Get-Content (Join-Path $results "$($j.id).json") -Raw -Encoding UTF8 | ConvertFrom-Json
                     if (-not $r.response) { $st = 'empty_response' }
                     if ($r.denied_actions) { $note = "denied=$(@($r.denied_actions).Count)" }
                 } catch { $st = 'result_unreadable' }

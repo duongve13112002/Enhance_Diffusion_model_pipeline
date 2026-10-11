@@ -60,7 +60,9 @@ def context_tokens(transcript: Path) -> int | None:
             tail = fh.read().decode("utf-8", errors="replace")
     except OSError:
         return None
-    for line in reversed(tail.splitlines()):
+    for line in reversed(
+        tail.split("\n")
+    ):  # LF only: splitlines would cut a JSON line at a raw U+2028
         try:
             entry = json.loads(line)
         except ValueError:
@@ -83,7 +85,7 @@ def context_tokens(transcript: Path) -> int | None:
                         "cache_creation_input_tokens",
                     )
                 )
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue  # a malformed usage block must not silence the hook: try the previous message
     return None
 

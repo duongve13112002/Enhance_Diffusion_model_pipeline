@@ -63,10 +63,11 @@ def parse_ts(text: str) -> dt.datetime:
 
 def read_events(log: Path) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+    # LF only: str.splitlines would also cut a JSON line at a raw U+2028.
+    for line in log.read_text(encoding="utf-8", errors="replace").split("\n"):
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(event, dict):
             events.append(event)

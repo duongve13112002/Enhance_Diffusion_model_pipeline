@@ -323,3 +323,73 @@ def test_an_unexpected_error_never_blocks_compaction(
     monkeypatch.setattr(hook, "write_note", boom)
     assert run_precompact(hook, monkeypatch) == 0
     assert "ValueError" in capsys.readouterr().err
+
+
+def test_precompact_snapshot_honours_the_state_dir_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_WORKFLOW_STATE_DIR", str(tmp_path / "state"))
+    module = load("precompact_snapshot")
+    assert (
+        tmp_path / "state" == module.STATE
+        and tmp_path / "state" / "pm-continuation.md" == module.NOTE
+    )
+    monkeypatch.delenv("AGENT_WORKFLOW_STATE_DIR")
+    assert load("precompact_snapshot").STATE.parts[-2:] == (".tmp", "pm-state")
+
+
+def test_ctx_nudge_skips_a_non_finite_usage_and_reads_past_a_line_separator(tmp_path: Path) -> None:
+    module = load("ctx_nudge")
+    good = {"type": "assistant", "message": {"role": "assistant", "usage": {"input_tokens": 41}}}
+    odd = {
+        "type": "assistant",
+        "message": {"role": "assistant", "usage": {"input_tokens": 1}, "content": "a\u2028b"},
+    }
+    infinite = '{"type": "assistant", "message": {"role": "assistant", "usage": {"input_tokens": Infinity}}}'
+    path = tmp_path / "t.jsonl"
+    path.write_text(
+        "\n".join([json.dumps(good), json.dumps(odd, ensure_ascii=False), infinite]) + "\n",
+        encoding="utf-8",
+    )
+    assert (
+        module.context_tokens(path) == 1
+    )  # the Infinity line is skipped; the U+2028 line stays one line
+    path.write_text(json.dumps(good) + "\n" + infinite + "\n", encoding="utf-8")
+    assert module.context_tokens(path) == 41
+
+
+def test_session_context_does_not_start_a_section_at_a_raw_line_separator() -> None:
+    module = load("session_context")
+    text = "## USER AGREEMENTS\nkeep \u2028## NOT A HEADING\nstill agreements\n## OTHER\nskipped\n"
+    kept = module.note_sections(text)
+    assert "NOT A HEADING" in kept and "still agreements" in kept and "skipped" not in kept
+
+
+def test_stream_log_readers_skip_non_object_lines_and_keep_u2028_lines(tmp_path: Path) -> None:
+    tools = HOOKS.parent
+    event = {
+        "type": "assistant",
+        "message": {
+            "id": "m1",
+            "model": "haiku",
+            "usage": {"input_tokens": 3, "cache_read_input_tokens": 4},
+            "content": "x\u2028y",
+        },
+    }
+    log = tmp_path / "001.jsonl"
+    log.write_text(
+        "\n".join(["[1]", "null", '"s"', json.dumps(event, ensure_ascii=False), "[" * 100000])
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def tool(name: str) -> ModuleType:
+        spec = importlib.util.spec_from_file_location(f"{name}_robust", tools / f"{name}.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    assert tool("cache_check").calls(log) == [{"input": 3, "read": 4, "write": 0}]
+    assert [m["id"] for _e, m in tool("usage_breakdown").assistant_messages(log)] == ["m1"]
+    assert len(tool("workflow_metrics").read_events(log)) == 1

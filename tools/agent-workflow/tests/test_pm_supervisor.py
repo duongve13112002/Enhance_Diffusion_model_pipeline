@@ -147,3 +147,48 @@ def test_an_unusable_interpreter_is_reported_once_and_the_supervisor_still_ends_
     out = finish(proc)
     assert out.count("cli_watch_unavailable") == 1 and "HEARTBEAT" in out
     assert proc.returncode == 0
+
+
+def test_a_dead_launcher_with_a_live_worker_process_says_send_refuses(tree: Path) -> None:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        write_registry(
+            tree,
+            {
+                "w1": worker(
+                    status="busy",
+                    launcher_pid=dead_pid(),
+                    worker_pid=child.pid,
+                    current_log="001.jsonl",
+                )
+            },
+        )
+        out = finish(start(tree, "-ExitOnEvent"))
+    finally:
+        child.kill()  # the process this test started, by its own handle
+        child.wait()
+    assert "EVENT dead_launcher cli w1 [T1]" in out
+    assert f"worker pid {child.pid} still runs; send refuses until it ends" in out
+    assert "send resumes it" not in out
+
+
+def test_a_gemini_result_with_non_ascii_text_is_read_as_utf8(tree: Path) -> None:
+    results = tree / ".tmp" / "agy-work" / "_results"
+    results.mkdir(parents=True)
+    (results / "g1.done").write_text("", encoding="utf-8")
+    (results / "g1.json").write_bytes(
+        json.dumps(
+            {"response": "Kết quả: Müller “ok”", "denied_actions": ["đ"]},
+            ensure_ascii=False,
+        ).encode("utf-8")  # no BOM, as the Gemini wrapper writes it
+    )
+    (tree / ".tmp" / "pm-state" / "agents.json").write_text(
+        json.dumps(
+            [{"kind": "gemini", "id": "g1", "label": "G", "started": "2026-10-11T10:00:00"}]
+        ),
+        encoding="utf-8",
+    )
+    write_registry(tree, {})
+    out = finish(start(tree, "-ExitOnEvent"))
+    assert "EVENT completed gemini g1 [G] denied=1" in out
+    assert "result_unreadable" not in out and "empty_response" not in out

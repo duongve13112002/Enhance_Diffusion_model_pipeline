@@ -121,3 +121,81 @@ Lint: `ruff check tools/agent-workflow` printed `All checks passed!`. `ruff form
 **What the next agent (PM) must do:** review and commit; do not run the CI-starting push without the user's go-ahead (decision 258, R3 code reaches main once at the batch merge). After the merge: repoint `cache_check.py`, `gemini-launch.ps1` and `purge_tmp.py` callers, then delete the stale copies in `.tmp/pm-scripts` (list above). Start the supervisor so it watches CLI workers (the old process, if running, has the old code). Decide whether the root-checkout worker double hook (F-12) deserves a settings change; record F-13..F-15 as residuals.
 
 **What must not be repeated:** do not re-audit the eight unchanged scope files; do not use `os.kill(pid, 0)` on Windows; do not write the registry or note in place; do not add sibling imports to hooks (`-I`); do not call the live registry, `agents.json` or `settings.local.json` in tests.
+
+# Attempt 2
+
+`sonnet-wfaudit2` (DevOps/Developer, Claude Sonnet 5.5, effort high), on `bdcfb0e3` + reviews `e74c466e`, `3375397d`. Uncommitted in the worktree.
+
+## Findings
+
+| ID | Sev | Status | Fix and evidence |
+|---|---|---|---|
+| F-01 = R-04a | P1 | fixed | `purge_children`/`purge_older`/`archive_remove` refuse `pm-state`, `pm-archive`, `models`, `.venv`, `runs`, `.secrets`, `cli-jobs`, `agy-work/_results` at any depth, and any target that is, contains or lies inside a busy worker's cwd; unreadable/malformed registry refuses all; refusals printed, `archive-remove` exits 1. Tests: per-name × 3 entry points, Gemini pair, target-as-protected, busy cwd equal/inside/contains, malformed registry ×5, Hypothesis property. |
+| F-02 | P2 | fixed | `retire` refuses a live launcher/worker; `--force` only for busy entries with no recorded PID; `start` refuses reusing a retired name with a live process; `run_turn` writes its result only if the registry session id still matches. |
+| F-03 = R-01, R-05 | P2 | fixed | `live_log`/`context_of` skip non-dict events and non-numeric/Infinity/huge usage; deep nesting caught; split on `"\n"` only (U+2028 safe). |
+| F-04 = R-02 | P2 | fixed | `worker_pid` recorded right after `Popen`; `status` shows `worker_alive`/`worker=alive/DEAD`; `send` refuses while it lives. |
+| F-05 = R-03 | P2 | fixed | Lock file holds `"<pid> <token>"`; live owner never broken; dead owner broken at once; ownerless broken by age; `(st_ino, st_mtime_ns)` re-check after rename with `os.link` restore; `__exit__` unlinks only its own token. |
+| F-06 | P3 | fixed | `pm-supervisor.ps1` reads Gemini results `-Raw -Encoding UTF8` (CRLF kept). |
+| F-07 | P3 | fixed | `precompact_snapshot.py` honours `AGENT_WORKFLOW_STATE_DIR`. |
+| F-08 + R-04b | P3 | fixed | Junction/link removal via `os.rmdir`/`os.unlink`, success only if the entry is gone; counts and "kept (link)" truthful. |
+| R-04c | P3 | fixed | Walks never follow links/junctions (reparse-point attribute on Windows). |
+| R-04d | P3 | fixed | README wording. |
+
+None rejected.
+
+## Sweep (bug classes)
+
+- **Deletion entry points:** `purge_children`, `purge_older`, `archive_remove`, `_archive_reports`, `_size`, `_remove`/`_remove_link` share one protected/busy check and one link-safe walk.
+- **Registry writers:** `update_entry`, `mark_error`, `run_turn`, `retire`, `start`, `send` all guard on live processes or session id.
+- **Stream-log readers:** `live_log`, `status`, `ctx_nudge`, `run_turn`, `session_context`, `cache_check`, `usage_breakdown`, `workflow_metrics` use `split("\n")` and dict/number guards.
+
+## Configuration impact and audit
+
+| Item | Class | Evidence |
+|---|---|---|
+| `PROTECTED_NAMES`, `PROTECTED_PAIRS`, placeholder rule (`README.md` only) | safety-bound | refusal tests per name |
+| `AGENT_WORKFLOW_STATE_DIR` in `precompact_snapshot.py` | configurable | override test in `test_hook_robustness.py` |
+| registry `worker_pid`, lock `"<pid> <token>"` | protocol-bound | lifecycle and lock tests |
+| `STALE_LOCK_SECONDS` (30), `LOG_TAIL_BYTES` | protocol-bound (unchanged) | ownerless-by-age test |
+
+No runtime or product configuration changed.
+
+## Tests
+
+- `tools/agent-workflow/tests`: **869 passed** (one run, `-n 2`, through `test_slot.py`; `image_correction` imported from the worktree `src`).
+- `test_purge_tmp.py`: 49 passed at the final mutant baseline.
+- Windows junction tests ran. POSIX-only branches use platform monkeypatches.
+
+## Lint
+
+`ruff check`: All checks passed. `ruff format --check`: 13 files already formatted. flake8: only pre-existing E203 at `ctx_nudge.py:178`. mypy: Success, no issues in 2 source files (`tools/` is outside the configured mypy scope).
+
+## Mutants (scratch copy, 11)
+
+M1 busy cwd inside target, M2 `runs` dropped, M3 registry fails open, M4 any nested dir is placeholder, M6 live lock broken, M7 foreign lock removed, M8 send ignores worker, M9 session id unchecked, M10 retire ignores process, M11 `splitlines`: all KILLED. M5 (link removal always "success") first SURVIVED; added `test_remove_link_reports_success_only_when_the_entry_is_really_gone`; re-run KILLED. Baseline unmutated: green.
+
+## Residuals
+
+- PID reuse could make a recycled PID block `send` or a lock (fail-closed).
+- Check-then-delete race with a worker starting concurrently.
+- Cloud-placeholder reparse points are treated as links.
+- Numeric-field malformedness in offline analysis scripts (P3).
+- `purge-children`/`purge-older` CLI exit 0 even when refusing (only `archive-remove` exits 1).
+
+**PM decision pending user review:** a nested `.secrets`/`models` containing only `README.md` is treated as a checkout placeholder and does not block worktree removal; entry names are listed, contents never opened or printed.
+
+## not_run
+
+- Real POSIX run of the lock and `killpg` branches (monkeypatched tests only).
+- A real `claude` process (doubles only).
+- Ubuntu CI.
+
+## Handoff
+
+**Current status:** all fix-list items implemented in the worktree, uncommitted; tools suite 869 passed; lint clean; scratch `.tmp/wfaudit2` removed.
+
+**What was already done:** F-01..F-08 and R-01..R-05 fixed with regression tests, a Hypothesis property, and 11 mutants; README updated once.
+
+**What the next agent (PM) must do:** review and commit. At merge keep canonical `--advisor` and `model_usage_summary` in `cli_worker.py` from `e5417055`; do not reimplement them. No CI-starting push without the user's go-ahead (decision 258). Record the residuals above and the pending placeholder decision in `tasks/STATUS.md`. Restart the supervisor so it runs the new code.
+
+**What must not be repeated:** do not re-audit unchanged files; no `os.kill(pid, 0)` on Windows; no real `purge_tmp.py` against the canonical `.tmp`; do not open `.secrets/`; do not re-run the mutants that are killed.

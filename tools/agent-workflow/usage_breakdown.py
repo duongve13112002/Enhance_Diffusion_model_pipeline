@@ -28,14 +28,17 @@ def add(totals: dict[str, collections.Counter[str]], key: str, usage: dict[str, 
 def assistant_messages(path: Path) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
     """Yield (event, message) once per API message id (a call can be streamed as several events)."""
     seen: set[str] = set()
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    # LF only: str.splitlines would also cut a JSON line at a raw U+2028; non-object lines are skipped.
+    for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        if event.get("type") != "assistant":
+        if not isinstance(event, dict) or event.get("type") != "assistant":
             continue
-        message = event.get("message") or {}
+        message = event.get("message")
+        if not isinstance(message, dict):
+            continue
         message_id = message.get("id")
         if not message_id or message_id in seen:
             continue

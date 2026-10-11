@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-STATE = ROOT / ".tmp" / "pm-state"
+STATE = Path(os.environ.get("AGENT_WORKFLOW_STATE_DIR") or ROOT / ".tmp" / "pm-state")
 NOTE = STATE / "pm-continuation.md"
 # Bounded git call: a hung git must never delay compaction for long.
 GIT_TIMEOUT_SECONDS = 20

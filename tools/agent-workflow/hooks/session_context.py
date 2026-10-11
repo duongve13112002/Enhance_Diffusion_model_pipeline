@@ -59,7 +59,9 @@ def note_sections(text: str) -> str:
     """Return the sections whose `## ` heading starts with one of INJECT_HEADINGS, in note order."""
     out: list[str] = []
     keep = False
-    for line in text.splitlines():
+    for line in text.split(
+        "\n"
+    ):  # not splitlines(): a raw U+2028 in the PM's text must not start a fake heading
         if line.startswith("## "):
             keep = line.startswith(INJECT_HEADINGS)
         if keep:

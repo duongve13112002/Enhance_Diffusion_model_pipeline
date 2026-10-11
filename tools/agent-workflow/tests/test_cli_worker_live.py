@@ -304,3 +304,417 @@ def test_a_retired_worker_cannot_be_sent_to(
     cw.save({"w": worker(status="retired")})
     with pytest.raises(SystemExit, match="not available"):
         send(monkeypatch, msg)
+
+
+def dead_pid() -> int:
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+class Sleeper:
+    """A real process standing in for a worker that outlives its launcher; stopped by its recorded PID."""
+
+    def __enter__(self) -> int:
+        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        return self.proc.pid
+
+    def __exit__(self, *exc: object) -> None:
+        self.proc.kill()
+        self.proc.wait()
+
+
+def argv(monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
+    monkeypatch.setattr("sys.argv", ["cli_worker.py", *args])
+    return cw.main()
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"input_tokens": "many"},
+        {"input_tokens": [1]},
+        {"input_tokens": float("inf")},
+        {"cache_read_input_tokens": {"a": 1}},
+        {"input_tokens": float("nan")},
+    ],
+)
+def test_context_of_returns_none_for_malformed_counts(usage: dict) -> None:
+    assert cw.context_of(usage) is None
+    assert cw.context_of({"input_tokens": 3, "cache_read_input_tokens": None}) == 3
+
+
+def test_live_log_skips_non_object_lines_and_malformed_usage(reg: Path) -> None:
+    log = reg / "001.jsonl"
+    bad_usage = json.dumps({"type": "assistant", "message": {"usage": {"input_tokens": "x"}}})
+    odd = ["[1, 2]", '"text"', "null", "7", json.dumps({"type": "assistant", "message": [1]})]
+    odd += [json.dumps({"type": "assistant", "message": {"usage": 5}}), '{"type": "assistant"']
+    log.write_text("\n".join([assistant(321), *odd, bad_usage]) + "\n", encoding="utf-8")
+    assert cw.live_log(log)["live_context_tokens"] == 321  # falls back to the last well-formed call
+
+
+def test_live_log_ignores_a_non_finite_count_and_a_deeply_nested_line(reg: Path) -> None:
+    log = reg / "001.jsonl"
+    infinite = '{"type": "assistant", "message": {"usage": {"input_tokens": Infinity}}}'
+    deep = "[" * 100000 + "]" * 100000
+    log.write_text("\n".join([assistant(9), infinite, deep]) + "\n", encoding="utf-8")
+    assert cw.live_log(log)["live_context_tokens"] == 9
+
+
+def test_live_log_reads_a_line_holding_a_raw_line_separator(reg: Path) -> None:
+    log = reg / "001.jsonl"
+    event = {
+        "type": "assistant",
+        "message": {"usage": {"input_tokens": 55}, "content": "a\u2028b\x85c\x0cd"},
+    }
+    log.write_text(
+        "\n" + json.dumps(event, ensure_ascii=False) + "\n", encoding="utf-8"
+    )  # a splitlines() reader would cut the JSON at U+2028
+    assert cw.live_log(log)["live_context_tokens"] == 55
+
+
+def test_status_survives_a_malformed_log_in_both_formats(
+    reg: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (reg / "jobs" / "b").mkdir(parents=True)
+    (reg / "jobs" / "b" / "001.jsonl").write_text(
+        "[1]\nnull\n" + '{"type": "assistant", "message": {"usage": {"input_tokens": "x"}}}\n',
+        encoding="utf-8",
+    )
+    cw.save({"b": worker(status="busy", launcher_pid=os.getpid(), current_log="001.jsonl")})
+    assert argv(monkeypatch, "status") == 0
+    assert "b: haiku/low busy" in capsys.readouterr().out
+    assert argv(monkeypatch, "status", "--json") == 0
+    assert json.loads(capsys.readouterr().out)[0]["live_context_tokens"] is None
+
+
+def test_status_tolerates_damaged_pid_fields(
+    reg: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cw.save(
+        {
+            "a": worker(status="busy", launcher_pid="x", worker_pid=-3),
+            "b": worker(status="busy", launcher_pid=True, worker_pid=[1]),
+        }
+    )
+    assert argv(monkeypatch, "status") == 0
+    assert "launcher=unknown" in capsys.readouterr().out
+
+
+def test_run_turn_survives_a_malformed_stream_and_records_only_valid_fields(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        "import json\n"
+        "print('[1]'); print('null'); print('{broken')\n"
+        "print(json.dumps({'type': 'assistant', 'message': {'usage': {'input_tokens': 'x'}}}))\n"
+        "print(json.dumps({'type': 'assistant', 'message': {'usage': {'input_tokens': 7}}}))\n"
+        "print(json.dumps({'type': 'result', 'result': ['not text'], 'total_cost_usd': 'free'}))\n"
+        "print(json.dumps({'type': 'result', 'result': 'ok', 'total_cost_usd': 0.25}))\n"
+    )
+    cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
+    monkeypatch.setattr(cw, "build_command", lambda w, m, r: [sys.executable, "-c", script])
+    assert cw.run_turn("w", cw.load()["w"], "hi", False, 5, log_number=1) == 0
+    stored = cw.load()["w"]
+    assert stored["context_tokens"] == 7 and stored["last_cost_usd"] == 0.25
+    assert (reg / "jobs" / "w" / "001.result.md").read_text(encoding="utf-8") == "ok"
+
+
+def test_run_turn_records_the_worker_pid_while_it_runs_and_clears_it_after(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[object] = []
+
+    class FakeProc:
+        pid = 777777
+
+        def wait(self, timeout: float) -> int:
+            seen.append(cw.load()["w"].get("worker_pid"))
+            return 0
+
+    cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
+    monkeypatch.setattr(cw, "build_command", lambda w, m, r: ["x"])
+    monkeypatch.setattr(cw.subprocess, "Popen", lambda *a, **k: FakeProc())
+    assert cw.run_turn("w", cw.load()["w"], "hi", False, 5, log_number=1) == 0
+    assert seen == [777777] and "worker_pid" not in cw.load()["w"]
+
+
+def test_a_failed_turn_clears_the_worker_pid_too(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cw.save({"w": worker(status="busy", launcher_pid=os.getpid(), worker_pid=5)})
+    monkeypatch.setattr(cw, "build_command", lambda w, m, r: ["definitely-not-a-program-xyz"])
+    with pytest.raises(OSError):
+        cw.run_turn("w", cw.load()["w"], "hi", False, 5, log_number=1)
+    assert set(cw.load()["w"]).isdisjoint({"launcher_pid", "worker_pid"})
+
+
+def test_run_turn_does_not_write_into_an_entry_that_was_replaced_meanwhile(
+    reg: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class FakeProc:
+        pid = 888888
+
+        def wait(
+            self, timeout: float
+        ) -> int:  # retired and restarted under the same name during the turn
+            cw.save({"w": worker(session_id="new-sid", status="busy", launcher_pid=1, turns=0)})
+            return 0
+
+    cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
+    monkeypatch.setattr(cw, "build_command", lambda w, m, r: ["x"])
+    monkeypatch.setattr(cw.subprocess, "Popen", lambda *a, **k: FakeProc())
+    assert cw.run_turn("w", cw.load()["w"], "hi", False, 5, log_number=1) == 0
+    entry = cw.load()["w"]
+    assert entry["session_id"] == "new-sid" and entry["status"] == "busy" and entry["turns"] == 0
+    assert "result not recorded" in capsys.readouterr().out
+    assert (reg / "jobs" / "w" / "001.result.md").exists()
+
+
+def test_the_error_path_does_not_touch_an_entry_of_another_session(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeProc:
+        pid = 999999
+
+        def wait(self, timeout: float) -> int:
+            cw.save({"w": worker(session_id="new-sid", status="busy", launcher_pid=1)})
+            raise KeyboardInterrupt
+
+    cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
+    monkeypatch.setattr(cw, "build_command", lambda w, m, r: ["x"])
+    monkeypatch.setattr(cw.subprocess, "Popen", lambda *a, **k: FakeProc())
+    monkeypatch.setattr(cw, "kill_tree", lambda pid: None)
+    with pytest.raises(KeyboardInterrupt):
+        cw.run_turn("w", cw.load()["w"], "hi", False, 5, log_number=1)
+    assert cw.load()["w"]["status"] == "busy" and cw.load()["w"]["launcher_pid"] == 1
+
+
+def test_retire_refuses_a_worker_whose_launcher_or_child_still_runs(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
+    with pytest.raises(SystemExit, match="still runs"):
+        argv(monkeypatch, "retire", "--name", "w")
+    with pytest.raises(SystemExit, match="still runs"):
+        argv(
+            monkeypatch, "retire", "--name", "w", "--force"
+        )  # force never overrides a live process
+    with Sleeper() as child:
+        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), worker_pid=child)})
+        with pytest.raises(SystemExit, match=f"worker_pid {child}"):
+            argv(monkeypatch, "retire", "--name", "w")
+        assert cw.load()["w"]["status"] == "busy"
+
+
+def test_retire_of_an_idle_or_dead_worker_succeeds_and_clears_the_pids(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = dead_pid()
+    cw.save(
+        {
+            "idle": worker(),
+            "dead": worker(
+                status="busy", launcher_pid=gone, worker_pid=gone, current_log="1.jsonl"
+            ),
+        }
+    )
+    assert argv(monkeypatch, "retire", "--name", "idle") == 0
+    assert argv(monkeypatch, "retire", "--name", "dead") == 0
+    entry = cw.load()["dead"]
+    assert entry["status"] == "retired"
+    assert set(entry).isdisjoint({"launcher_pid", "worker_pid", "current_log"})
+
+
+def test_retire_of_a_busy_entry_without_a_pid_needs_force(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cw.save({"w": worker(status="busy")})
+    with pytest.raises(SystemExit, match="--force"):
+        argv(monkeypatch, "retire", "--name", "w")
+    assert argv(monkeypatch, "retire", "--name", "w", "--force") == 0
+    assert cw.load()["w"]["status"] == "retired"
+
+
+def test_retire_of_an_unknown_name_fails(reg: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cw.save({})
+    with pytest.raises(SystemExit, match="not registered"):
+        argv(monkeypatch, "retire", "--name", "nobody")
+
+
+def test_a_retired_name_cannot_be_started_again_while_its_process_lives(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg = reg / "m.md"
+    msg.write_text("hi", encoding="utf-8")
+    monkeypatch.setattr(cw, "venv_python", lambda: "py")
+    monkeypatch.setattr(cw, "run_turn", lambda *a, **k: 0)
+    monkeypatch.setattr(cw, "ROOT", reg)
+    (reg / "wt").mkdir()
+    start = [
+        "start", "--name", "w", "--model", "haiku", "--effort", "low", "--cwd", str(reg / "wt"),
+        "--message-file", str(msg), "--cache-ttl", "5m",
+    ]  # fmt: skip
+    with Sleeper() as child:
+        cw.save(
+            {"w": worker(status="retired", worker_pid=child)}
+        )  # e.g. retired by an older version
+        with pytest.raises(SystemExit, match="cannot be reused"):
+            argv(monkeypatch, *start)
+        assert cw.load()["w"]["session_id"] == "sid"
+    assert argv(monkeypatch, *start) == 0  # the process ended: the name is free
+    assert cw.load()["w"]["session_id"] != "sid"
+
+
+def test_send_refuses_while_the_worker_process_lives_even_if_the_launcher_died(
+    reg: Path, send_env: tuple[Path, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, runs = send_env
+    with Sleeper() as child:
+        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), worker_pid=child)})
+        with pytest.raises(SystemExit, match=f"worker_pid {child} still runs"):
+            send(monkeypatch, msg)
+        cw.save(
+            {"w": worker(status="idle", worker_pid=child)}
+        )  # damaged idle entry with a live child
+        with pytest.raises(SystemExit, match="still runs"):
+            send(monkeypatch, msg)
+    assert runs == []
+
+
+def test_send_resumes_when_launcher_and_worker_are_both_gone(
+    reg: Path, send_env: tuple[Path, list], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, runs = send_env
+    gone = dead_pid()
+    cw.save({"w": worker(status="busy", launcher_pid=gone, worker_pid=gone)})
+    assert send(monkeypatch, msg) == 0 and len(runs) == 1
+
+
+def test_status_shows_whether_the_worker_process_is_alive(
+    reg: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with Sleeper() as child:
+        cw.save(
+            {
+                "orphan": worker(status="busy", launcher_pid=dead_pid(), worker_pid=child),
+                "ended": worker(status="busy", launcher_pid=dead_pid(), worker_pid=dead_pid()),
+            }
+        )
+        assert argv(monkeypatch, "status") == 0
+        text = capsys.readouterr().out
+        assert "launcher=DEAD worker=alive" in text.split("orphan:")[1].split("\n")[0]
+        assert "launcher=DEAD worker=DEAD" in text.split("ended:")[1].split("\n")[0]
+        assert argv(monkeypatch, "status", "--json") == 0
+        rows = {r["name"]: r for r in json.loads(capsys.readouterr().out)}
+        assert rows["orphan"]["worker_alive"] is True and rows["ended"]["worker_alive"] is False
+
+
+def test_a_live_lock_owner_is_never_broken_however_old_the_lock(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cw.LOCK.write_text(f"{os.getpid()} tok", encoding="ascii")
+    old = time.time() - 10 * cw.STALE_LOCK_SECONDS
+    os.utime(cw.LOCK, (old, old))
+    monkeypatch.setattr(cw.time, "sleep", lambda _s: None)
+    with pytest.raises(SystemExit, match=f"owner pid {os.getpid()}"), cw.RegistryLock():
+        pass
+    assert cw.LOCK.read_text(encoding="ascii") == f"{os.getpid()} tok"
+
+
+def test_a_dead_owner_lock_is_broken_at_once_even_when_fresh(reg: Path) -> None:
+    cw.LOCK.write_text(f"{dead_pid()} tok", encoding="ascii")
+    with cw.RegistryLock():
+        assert cw.LOCK.read_text(encoding="ascii").split(" ")[0] == str(os.getpid())
+    assert not cw.LOCK.exists() and not list(reg.glob("*.stale-*"))
+
+
+def test_an_ownerless_lock_is_broken_by_age_only(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cw.time, "sleep", lambda _s: None)
+    cw.LOCK.write_text("garbage", encoding="ascii")
+    with pytest.raises(SystemExit, match="lock busy"), cw.RegistryLock():
+        pass
+    old = time.time() - cw.STALE_LOCK_SECONDS - 5
+    os.utime(cw.LOCK, (old, old))
+    with cw.RegistryLock():
+        pass
+
+
+def test_break_stale_puts_back_a_lock_created_after_the_judgement(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cw.LOCK.write_text(f"{dead_pid()} old", encoding="ascii")
+    old = time.time() - 100
+    os.utime(cw.LOCK, (old, old))
+    real = os.replace
+    swapped: list[int] = []
+
+    def racing(src: object, dst: object) -> None:
+        if Path(str(src)) == cw.LOCK and not swapped:
+            swapped.append(1)  # another process breaks the dead lock and takes a fresh one first
+            cw.LOCK.unlink()
+            cw.LOCK.write_text(f"{os.getpid()} fresh", encoding="ascii")
+        real(src, dst)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cw.os, "replace", racing)
+    cw.RegistryLock.break_stale()
+    assert swapped and cw.LOCK.read_text(encoding="ascii") == f"{os.getpid()} fresh"
+    assert not list(reg.glob("*.stale-*"))
+
+
+def test_exit_removes_only_its_own_lock(reg: Path) -> None:
+    with cw.RegistryLock():
+        pass
+    assert not cw.LOCK.exists()
+    with cw.RegistryLock():
+        cw.LOCK.write_text(f"{os.getpid()} somebody-else", encoding="ascii")  # a breaker misjudged
+    assert cw.LOCK.read_text(encoding="ascii").endswith("somebody-else")
+    cw.LOCK.unlink()
+
+
+def test_a_lock_that_cannot_record_its_owner_is_removed_again(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(fd: int, data: bytes) -> int:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cw.os, "write", failing)
+    with pytest.raises(OSError), cw.RegistryLock():
+        pass
+    assert not cw.LOCK.exists()
+
+
+@pytest.mark.parametrize(
+    ("raises", "expected"), [(None, True), (ProcessLookupError, False), (PermissionError, True)]
+)
+def test_pid_alive_on_posix_uses_signal_zero(
+    monkeypatch: pytest.MonkeyPatch, raises: type[OSError] | None, expected: bool
+) -> None:
+    calls: list[tuple[int, int]] = []
+
+    def fake_kill(pid: int, sig: int) -> None:
+        calls.append((pid, sig))
+        if raises is not None:
+            raise raises
+
+    monkeypatch.setattr(cw.sys, "platform", "linux")
+    monkeypatch.setattr(cw.os, "kill", fake_kill)
+    assert cw.pid_alive(4321) is expected and calls == [(4321, 0)]
+
+
+def test_a_posix_lock_of_a_live_owner_survives_even_when_rename_would_succeed(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On POSIX `rename` works on an open file, so only the owner check protects a stalled holder."""
+    monkeypatch.setattr(cw.sys, "platform", "linux")
+    monkeypatch.setattr(cw.os, "kill", lambda pid, sig: None)  # every pid is alive
+    cw.LOCK.write_text("4321 tok", encoding="ascii")
+    old = time.time() - 10 * cw.STALE_LOCK_SECONDS
+    os.utime(cw.LOCK, (old, old))
+    cw.RegistryLock.break_stale()
+    assert cw.LOCK.read_text(encoding="ascii") == "4321 tok"
+    monkeypatch.setattr(cw.os, "kill", lambda pid, sig: (_ for _ in ()).throw(ProcessLookupError()))
+    cw.RegistryLock.break_stale()
+    assert not cw.LOCK.exists()

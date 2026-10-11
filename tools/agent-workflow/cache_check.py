@@ -20,20 +20,25 @@ MISS_TOKENS = 4096  # a prefix shrink below this is noise (system reminders, too
 def calls(log: Path) -> list[dict[str, int]]:
     out: list[dict[str, int]] = []
     seen: set[str] = set()
-    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+    # LF only: str.splitlines would also cut a JSON line at a raw U+2028; non-object lines are skipped.
+    for line in log.read_text(encoding="utf-8", errors="replace").split("\n"):
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        if event.get("type") != "assistant":
+        if not isinstance(event, dict) or event.get("type") != "assistant":
             continue
-        message = event.get("message") or {}
+        message = event.get("message")
+        if not isinstance(message, dict):
+            continue
         # One API call can be streamed as several assistant events with the same id.
         message_id = str(message.get("id"))
         if message_id in seen:
             continue
         seen.add(message_id)
-        usage = message.get("usage") or {}
+        usage = message.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
         out.append(
             {
                 "input": usage.get("input_tokens") or 0,
