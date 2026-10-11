@@ -868,6 +868,8 @@ def test_preservation_report_measures_the_raw_candidate_never_the_composite_fina
         max_colour_gain_deviation=0.2,
         max_colour_offset=20.0,
         min_exterior_tiles=1,
+        min_tile_exterior_fraction=0.5,
+        min_measured_exterior_fraction=0.5,
         tile_delta_e_threshold=2.3,
         tile_structure_threshold=2.0,
         pass_max_flagged_tile_ratio=0.0,

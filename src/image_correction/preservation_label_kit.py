@@ -44,14 +44,18 @@ from image_correction.preservation_calibration import (
     verify_pre_registration,
 )
 from image_correction.preservation_metric import (
+    PRESERVATION_METRIC_IMPLEMENTATION_VERSION,
     GateDecision,
     PreservationMetricBinding,
     PreservationMetricParameters,
     PreservationMetricState,
     build_preservation_report,
     gate_decision,
+    parameters_digest,
 )
 
+# Protocol-bound: key layout version; a key with another value is refused.
+KEY_VERSION: Final = "2"
 # Protocol-bound parser limits: an evidence index and a filled sheet are small text files.
 MAX_INDEX_BYTES: Final = 8 * 1024 * 1024
 MAX_SHEET_BYTES: Final = 8 * 1024 * 1024
@@ -145,11 +149,21 @@ class SheetRow:
 
 
 @dataclass(frozen=True, slots=True)
+class ExcludedRow:
+    """A row the metric cannot measure; it never enters calibration evidence."""
+
+    row_id: str
+    state: str
+    reason_code: str
+
+
+@dataclass(frozen=True, slots=True)
 class SheetFiles:
     sheet_path: Path
     key_path: Path
     sheet_sha256: str
     rows: int
+    excluded: tuple[ExcludedRow, ...] = ()
 
 
 def load_round_config(project_root: Path, path: Path) -> LabelRoundConfig:
@@ -171,11 +185,18 @@ def select_records(
 ) -> list[EvidenceRecord]:
     """Deterministic selection by a seeded hash order; it never looks at pixels or labels."""
 
-    ordered = sorted(
+    return order_records(records, seed=seed, route_id=route_id)[:count]
+
+
+def order_records(
+    records: list[EvidenceRecord], *, seed: int, route_id: str
+) -> list[EvidenceRecord]:
+    """The full seeded order; rows the metric cannot measure are skipped along it."""
+
+    return sorted(
         records,
         key=lambda item: hashlib.sha256(f"{seed}:{route_id}:{item.row_id}".encode()).hexdigest(),
     )
-    return ordered[:count]
 
 
 def assign_split(source_sha256: str, *, seed: int, evaluation_fraction: float) -> RowSplit:
@@ -193,28 +214,42 @@ def write_sheet(project_root: Path, config: LabelRoundConfig, route_id: str) -> 
     route = _route(config, route_id)
     _verify_bound_pre_registration(paths, config)
     records = _load_index(paths, route)
-    chosen = select_records(
-        records, count=route.rows, seed=config.selection_seed, route_id=route_id
-    )
-    if len(chosen) < route.rows:
-        raise LabelKitError(
-            f"evidence index has {len(chosen)} usable rows; {route.rows} are required"
-        )
     rows: list[SheetRow] = []
+    excluded: list[ExcludedRow] = []
     seen_candidates: set[str] = set()
-    for record in chosen:
-        row = _measure_row(paths, config, route, record)
-        if row.candidate_sha256 in seen_candidates:
+    # A row the metric cannot measure (global edit, empty exterior, mismatch, missing mask,
+    # unverifiable) is skipped and listed. It is never calibration evidence: counted as a bad
+    # row it could never be a miss, so it would only lower the miss-rate bound.
+    for record in order_records(records, seed=config.selection_seed, route_id=route_id):
+        if len(rows) == route.rows:
+            break
+        measured = _measure_row(paths, config, route, record)
+        if isinstance(measured, ExcludedRow):
+            excluded.append(measured)
+            continue
+        if measured.candidate_sha256 in seen_candidates:
             raise LabelKitError("two selected rows share one candidate digest")
-        seen_candidates.add(row.candidate_sha256)
-        rows.append(row)
+        seen_candidates.add(measured.candidate_sha256)
+        rows.append(measured)
+    if len(rows) < route.rows:
+        raise LabelKitError(
+            f"evidence index has {len(rows)} measurable rows; {route.rows} are required "
+            f"({len(excluded)} rows the metric cannot measure were excluded)"
+        )
     output = _output_directory(paths, config)
     sheet_path = output / f"{route_id}.label_sheet.csv"
     key_path = output / f"{route_id}.label_key.json"
-    sheet_bytes = _sheet_bytes(route_id, rows)
+    sheet_bytes = _sheet_bytes(_sheet_lines(paths, route_id, rows))
     sheet_sha256 = hashlib.sha256(sheet_bytes).hexdigest()
     key = {
+        "key_version": KEY_VERSION,
         "route_id": route_id,
+        "metric_id": route.metric.metric_id,
+        "metric_implementation_version": PRESERVATION_METRIC_IMPLEMENTATION_VERSION,
+        "parameters_sha256": parameters_digest(route.metric),
+        "pre_registration_sha256": config.pre_registration_sha256,
+        "label_protocol_id": config.label_protocol_id,
+        "selection_seed": config.selection_seed,
         "sheet_sha256": sheet_sha256,
         "rows": [
             {
@@ -222,13 +257,20 @@ def write_sheet(project_root: Path, config: LabelRoundConfig, route_id: str) -> 
                 "split": row.split.value,
                 "metric_decision": row.decision.value,
                 "metric_state": row.state.value,
+                "source_sha256": row.source_sha256,
+                "candidate_sha256": row.candidate_sha256,
+                "support_mask_sha256": row.support_mask_sha256,
             }
             for row in rows
+        ],
+        "excluded_rows": [
+            {"row_id": item.row_id, "metric_state": item.state, "reason_code": item.reason_code}
+            for item in excluded
         ],
     }
     sheet_path.write_bytes(sheet_bytes)
     key_path.write_bytes(json.dumps(key, sort_keys=True, indent=2).encode("utf-8"))
-    return SheetFiles(sheet_path, key_path, sheet_sha256, len(rows))
+    return SheetFiles(sheet_path, key_path, sheet_sha256, len(rows), tuple(excluded))
 
 
 def build_manifest_from_sheet(
@@ -247,22 +289,31 @@ def build_manifest_from_sheet(
     sheet_file = _contained(paths, filled_sheet, OUTPUT_DIRECTORIES)
     key_file = _contained(paths, key_path, OUTPUT_DIRECTORIES)
     key = _read_key(key_file, route_id)
+    _verify_key_bindings(key, config, route)
     reader = csv.DictReader(io.StringIO(_read_bounded(sheet_file, MAX_SHEET_BYTES).decode("utf-8")))
     if tuple(reader.fieldnames or ()) != SHEET_COLUMNS:
         raise LabelKitError("filled sheet columns differ from the label sheet columns")
     sheet_rows = list(reader)
+    if any(None in line or None in line.values() for line in sheet_rows):
+        raise LabelKitError("filled sheet has a row with a wrong number of columns")
     key_rows = {item["row_id"]: item for item in key["rows"]}
     if [row["row_id"] for row in sheet_rows] != list(key_rows):
         raise LabelKitError(
             "filled sheet rows differ from the key rows; rows were added or removed"
         )
+    # Everything but the user's label must still be the sheet that was measured. The sheet is
+    # re-rendered with the same writer, so a spreadsheet re-save does not trip the check.
+    blanked = [{**line, "label": ""} for line in sheet_rows]
+    if hashlib.sha256(_sheet_bytes(blanked)).hexdigest() != key["sheet_sha256"]:
+        raise LabelKitError("filled sheet differs from the written sheet outside the label column")
     calibration_rows: list[CalibrationRow] = []
     for line in sheet_rows:
         label_text = (line["label"] or "").strip().casefold()
         if label_text not in {item.value for item in RowLabel}:
             raise LabelKitError(f"row {line['row_id']} has no valid user label (bad or good)")
-        _recheck_hashes(paths, route, line)
         item = key_rows[line["row_id"]]
+        _verify_row_binding(config, route, line, item)
+        _recheck_hashes(paths, route, line)
         calibration_rows.append(
             CalibrationRow(
                 row_id=line["row_id"],
@@ -273,6 +324,7 @@ def build_manifest_from_sheet(
                 label=RowLabel(label_text),
                 label_origin="user_label",
                 evidence_origin="real_editor_output",
+                metric_state=PreservationMetricState.DIAGNOSTIC_UNCALIBRATED.value,
                 split=RowSplit(item["split"]),
                 metric_decision=GateDecision(item["metric_decision"]),
             )
@@ -387,7 +439,9 @@ def _decode(data: bytes, route: RouteRound) -> Image.Image:
 
 def _measure_row(
     paths: ProjectPaths, config: LabelRoundConfig, route: RouteRound, record: EvidenceRecord
-) -> SheetRow:
+) -> SheetRow | ExcludedRow:
+    if record.global_edit:
+        return ExcludedRow(record.row_id, "not_applicable", "global_edit")
     source_bytes = _file_bytes(paths, record.source_path, route.max_image_bytes)
     candidate_bytes = _file_bytes(paths, record.candidate_path, route.max_image_bytes)
     mask_bytes = (
@@ -420,12 +474,13 @@ def _measure_row(
         source_sha256=source_sha,
         candidate_sha256=candidate_sha,
     )
-    # A row the metric could not measure never counts as a pass in the calibration.
-    decision = (
-        gate_decision(report.measurement, route.metric)
-        if report.measurement is not None
-        else GateDecision.REVIEW
-    )
+    if (
+        report.measurement is None
+        or report.state is not PreservationMetricState.DIAGNOSTIC_UNCALIBRATED
+    ):
+        reason = report.reason_code.value if report.reason_code is not None else "unmeasured"
+        return ExcludedRow(record.row_id, report.state.value, reason)
+    decision = gate_decision(report.measurement, route.metric)
     return SheetRow(
         record=record,
         source_sha256=source_sha,
@@ -444,40 +499,126 @@ def _mask_flags(png: bytes) -> bytes:
         return bytes(value == 255 for value in handle.convert("L").tobytes())
 
 
-def _sheet_bytes(route_id: str, rows: list[SheetRow]) -> bytes:
+def _display_path(paths: ProjectPaths, value: str) -> str:
+    """Root-relative POSIX form, so an absolute machine path never reaches a shared sheet."""
+
+    resolved = _contained(paths, value, EVIDENCE_DIRECTORIES)
+    return resolved.relative_to(paths.root).as_posix()
+
+
+def _sheet_lines(paths: ProjectPaths, route_id: str, rows: list[SheetRow]) -> list[dict[str, str]]:
+    return [
+        {
+            "row_id": row.record.row_id,
+            "route_id": route_id,
+            "source_path": _display_path(paths, row.record.source_path),
+            "candidate_path": _display_path(paths, row.record.candidate_path),
+            "support_mask_path": (
+                _display_path(paths, row.record.support_mask_path)
+                if row.record.support_mask_path
+                else ""
+            ),
+            "source_sha256": row.source_sha256,
+            "candidate_sha256": row.candidate_sha256,
+            "support_mask_sha256": row.support_mask_sha256 or "",
+            "editor_identity": row.record.editor_identity,
+            "label": "",
+        }
+        for row in rows
+    ]
+
+
+def _sheet_bytes(lines: list[dict[str, str]]) -> bytes:
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(SHEET_COLUMNS)
-    for row in rows:
-        record = row.record
-        writer.writerow(
-            [
-                record.row_id,
-                route_id,
-                record.source_path,
-                record.candidate_path,
-                record.support_mask_path or "",
-                row.source_sha256,
-                row.candidate_sha256,
-                row.support_mask_sha256 or "",
-                record.editor_identity,
-                "",
-            ]
-        )
+    for line in lines:
+        writer.writerow([line[column] for column in SHEET_COLUMNS])
     return buffer.getvalue().encode("utf-8")
+
+
+# Protocol-bound: the key layout; unknown or missing fields are refused.
+KEY_TOP_FIELDS: Final = frozenset(
+    {
+        "key_version",
+        "route_id",
+        "metric_id",
+        "metric_implementation_version",
+        "parameters_sha256",
+        "pre_registration_sha256",
+        "label_protocol_id",
+        "selection_seed",
+        "sheet_sha256",
+        "rows",
+        "excluded_rows",
+    }
+)
+KEY_ROW_FIELDS: Final = frozenset(
+    {
+        "row_id",
+        "split",
+        "metric_decision",
+        "metric_state",
+        "source_sha256",
+        "candidate_sha256",
+        "support_mask_sha256",
+    }
+)
 
 
 def _read_key(path: Path, route_id: str) -> dict[str, Any]:
     try:
         key: dict[str, Any] = json.loads(_read_bounded(path, MAX_SHEET_BYTES))
+        if not isinstance(key, dict) or set(key) != KEY_TOP_FIELDS:
+            raise LabelKitError("label key fields are incomplete or unknown")
         if key["route_id"] != route_id or not isinstance(key["rows"], list):
             raise LabelKitError("label key names a different route")
         for item in key["rows"]:
-            if not {"row_id", "split", "metric_decision"} <= set(item):
-                raise LabelKitError("label key rows are incomplete")
+            if not isinstance(item, dict) or set(item) != KEY_ROW_FIELDS:
+                raise LabelKitError("label key rows are incomplete or unknown")
         return key
     except (ValueError, KeyError, TypeError) as error:
         raise LabelKitError("label key is invalid") from error
+
+
+def _verify_key_bindings(key: dict[str, Any], config: LabelRoundConfig, route: RouteRound) -> None:
+    """The key must have been written for exactly these settings, metric and pre-registration."""
+
+    expected = {
+        "key_version": KEY_VERSION,
+        "metric_id": route.metric.metric_id,
+        "metric_implementation_version": PRESERVATION_METRIC_IMPLEMENTATION_VERSION,
+        "parameters_sha256": parameters_digest(route.metric),
+        "pre_registration_sha256": config.pre_registration_sha256,
+        "label_protocol_id": config.label_protocol_id,
+        "selection_seed": config.selection_seed,
+    }
+    for name, value in expected.items():
+        if key[name] != value:
+            raise LabelKitError(f"label key {name} differs from the current round configuration")
+
+
+def _verify_row_binding(
+    config: LabelRoundConfig, route: RouteRound, line: dict[str, str], item: dict[str, Any]
+) -> None:
+    """A row's label counts only for the exact files and measured outcome the key recorded."""
+
+    row_id = line["row_id"]
+    if (
+        line["source_sha256"] != item["source_sha256"]
+        or line["candidate_sha256"] != item["candidate_sha256"]
+        or (line["support_mask_sha256"] or None) != item["support_mask_sha256"]
+    ):
+        raise LabelKitError(f"row {row_id}: sheet hashes differ from the label key")
+    if item["metric_state"] != PreservationMetricState.DIAGNOSTIC_UNCALIBRATED.value:
+        raise LabelKitError(f"row {row_id}: the metric did not measure this row")
+    expected_split = assign_split(
+        item["source_sha256"],
+        seed=config.selection_seed,
+        evaluation_fraction=route.evaluation_fraction,
+    )
+    if item["split"] != expected_split.value:
+        raise LabelKitError(f"row {row_id}: split differs from the configured evaluation fraction")
 
 
 def _recheck_hashes(paths: ProjectPaths, route: RouteRound, line: dict[str, str]) -> None:
@@ -499,6 +640,7 @@ def _recheck_hashes(paths: ProjectPaths, route: RouteRound, line: dict[str, str]
 
 __all__ = [
     "EvidenceRecord",
+    "ExcludedRow",
     "LabelKitError",
     "LabelRoundConfig",
     "RouteRound",
@@ -506,6 +648,7 @@ __all__ = [
     "assign_split",
     "build_manifest_from_sheet",
     "load_round_config",
+    "order_records",
     "select_records",
     "write_manifest_file",
     "write_sheet",

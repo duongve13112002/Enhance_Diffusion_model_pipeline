@@ -11,13 +11,6 @@ from typing import Any
 import pytest
 import yaml
 from pydantic import ValidationError
-from test_preservation_calibration import (
-    PRE_REGISTRATION_BYTES,
-    bad_rows,
-    manifest,
-    parameters,
-    write,
-)
 
 from image_correction.config import (
     ConfigurationError,
@@ -29,6 +22,13 @@ from image_correction.correction_composition import technical_profiles_from_runt
 from image_correction.preservation_calibration import (
     PreservationCalibrationManifest,
     RowLabel,
+)
+from tests.support.preservation_calibration_fixtures import (
+    PRE_REGISTRATION_BYTES,
+    bad_rows,
+    manifest,
+    parameters,
+    write,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +49,8 @@ OVERRIDES: dict[str, Any] = {
     "max_colour_gain_deviation": 0.2,
     "max_colour_offset": 30.0,
     "min_exterior_tiles": 3,
+    "min_tile_exterior_fraction": 0.6,
+    "min_measured_exterior_fraction": 0.7,
     "tile_delta_e_threshold": 3.0,
     "tile_structure_threshold": 3.0,
     "pass_max_flagged_tile_ratio": 0.05,
@@ -193,6 +195,10 @@ def test_every_parameter_is_required_explicitly(tmp_path: Path, field: str) -> N
         ("colour_fit_max_samples", 10),
         ("max_colour_gain_deviation", 1.5),
         ("min_exterior_tiles", 0),
+        ("min_tile_exterior_fraction", 0.0),
+        ("min_tile_exterior_fraction", 1.5),
+        ("min_measured_exterior_fraction", 0.0),
+        ("min_measured_exterior_fraction", float("nan")),
         ("tile_delta_e_threshold", 0.0),
         ("tile_structure_threshold", float("nan")),
         ("pass_max_flagged_tile_ratio", -0.1),

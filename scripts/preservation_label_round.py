@@ -43,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
             files = write_sheet(arguments.project_root, config, arguments.route)
             print(f"sheet: {files.sheet_path} ({files.rows} rows) sha256={files.sheet_sha256}")
             print(f"key: {files.key_path}")
+            for item in files.excluded:
+                print(f"excluded: {item.row_id} ({item.state}: {item.reason_code})")
             return 0
         manifest = build_manifest_from_sheet(
             arguments.project_root,

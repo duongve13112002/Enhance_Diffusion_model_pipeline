@@ -80,6 +80,8 @@ class CalibrationRow(BaseModel):
     label: RowLabel
     label_origin: Literal["user_label"]
     evidence_origin: Literal["real_editor_output"]
+    # Only a row the metric measured is evidence; unmeasurable rows are excluded upstream.
+    metric_state: Literal["diagnostic_uncalibrated"]
     split: RowSplit
     metric_decision: GateDecision
 

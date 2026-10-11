@@ -12,6 +12,8 @@ from typing import Any
 
 import numpy as np
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from PIL import Image
 
 from image_correction.preservation_calibration import (
@@ -27,6 +29,7 @@ from image_correction.preservation_label_kit import (
     assign_split,
     build_manifest_from_sheet,
     load_round_config,
+    order_records,
     select_records,
     write_manifest_file,
     write_sheet,
@@ -56,6 +59,8 @@ def _metric() -> dict[str, Any]:
         "max_colour_gain_deviation": 0.3,
         "max_colour_offset": 40.0,
         "min_exterior_tiles": 2,
+        "min_tile_exterior_fraction": 0.5,
+        "min_measured_exterior_fraction": 0.5,
         "tile_delta_e_threshold": 2.3,
         "tile_structure_threshold": 2.0,
         "pass_max_flagged_tile_ratio": 0.0,
@@ -159,12 +164,15 @@ def _read_sheet(path: Path) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def _fill(sheet: Path, key: Path, labels: dict[str, str] | None = None) -> Path:
-    """Fill the label column the way a user would: bad where the exterior was edited."""
+    """Fill the label column like a person: bad where the candidate visibly differs."""
 
     header, rows = _read_sheet(sheet)
+    root = sheet.parents[2]
     for line in rows:
-        index = int(line["row_id"].split("-")[1])
-        line["label"] = (labels or {}).get(line["row_id"], "bad" if index % 2 else "good")
+        source = np.asarray(Image.open(root / line["source_path"]))
+        candidate = np.asarray(Image.open(root / line["candidate_path"]))
+        visible = "bad" if (source != candidate).any() else "good"
+        line["label"] = (labels or {}).get(line["row_id"], visible)
     filled = sheet.with_name("filled.csv")
     with filled.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=header, lineterminator="\n")
@@ -241,6 +249,9 @@ def test_one_source_never_lands_in_both_splits(tmp_path: Path) -> None:
     # Two rows share one source image, so they must share one split.
     shared = tmp_path / "runs" / "evidence" / "s0.png"
     (tmp_path / "runs" / "evidence" / "s1.png").write_bytes(shared.read_bytes())
+    pixels = np.asarray(_field(100)).copy()
+    pixels[0:32, 0:32] = 255 - pixels[0:32, 0:32]
+    (tmp_path / "runs" / "evidence" / "c1.png").write_bytes(_png(Image.fromarray(pixels)))
     assert records[0]["source_path"] != records[1]["source_path"]
     config = _write_config(tmp_path, _config_data())
     files = write_sheet(tmp_path, config, ROUTE)
@@ -248,35 +259,136 @@ def test_one_source_never_lands_in_both_splits(tmp_path: Path) -> None:
     assert key["row-0"] == key["row-1"]
 
 
-def test_unmeasurable_rows_are_review_never_pass(tmp_path: Path) -> None:
-    _build_evidence(tmp_path)
-    # A candidate on another canvas cannot be measured; it must not enter the key as a pass.
-    (tmp_path / "runs" / "evidence" / "c0.png").write_bytes(
+def _first_selected(records: list[dict[str, Any]]) -> str:
+    """The row the seeded order meets first, so a broken row is certain to be encountered."""
+
+    ordered = order_records(
+        [EvidenceRecord.model_validate(item) for item in records], seed=7, route_id=ROUTE
+    )
+    return ordered[0].row_id
+
+
+def _rewrite_index(root: Path, records: list[dict[str, Any]]) -> None:
+    (root / "runs" / "evidence" / "index.json").write_text(json.dumps(records), encoding="utf-8")
+
+
+def test_unmeasurable_row_is_excluded_never_calibration_evidence(tmp_path: Path) -> None:
+    records = _build_evidence(tmp_path, count=ROWS + 3)
+    victim = _first_selected(records)
+    # A candidate on another canvas cannot be measured.
+    index = int(victim.split("-")[1])
+    (tmp_path / "runs" / "evidence" / f"c{index}.png").write_bytes(
         _png(Image.new("RGB", (64, 64), (10, 20, 30)))
     )
     config = _write_config(tmp_path, _config_data())
     files = write_sheet(tmp_path, config, ROUTE)
-    key = {item["row_id"]: item for item in json.loads(files.key_path.read_text())["rows"]}
-    assert key["row-0"]["metric_decision"] == "review"
-    assert key["row-0"]["metric_state"] == "unverifiable"
+    key = json.loads(files.key_path.read_text())
+    assert victim not in {item["row_id"] for item in key["rows"]}
+    assert [item["row_id"] for item in key["excluded_rows"]] == [victim]
+    assert key["excluded_rows"][0]["metric_state"] == "unverifiable"
+    assert [item.row_id for item in files.excluded] == [victim]
+    assert files.rows == len(key["rows"]) == ROWS
+    assert victim not in files.sheet_path.read_text(encoding="utf-8")
 
 
-def test_global_edit_row_is_review_never_pass(tmp_path: Path) -> None:
-    records = _build_evidence(tmp_path)
-    records[0]["global_edit"] = True
-    records[0].pop("support_mask_path")
-    (tmp_path / "runs" / "evidence" / "index.json").write_text(json.dumps(records))
+def test_global_edit_row_is_excluded_never_calibration_evidence(tmp_path: Path) -> None:
+    records = _build_evidence(tmp_path, count=ROWS + 3)
+    victim = _first_selected(records)
+    for item in records:
+        if item["row_id"] == victim:
+            item["global_edit"] = True
+            item.pop("support_mask_path")
+    _rewrite_index(tmp_path, records)
     config = _write_config(tmp_path, _config_data())
     files = write_sheet(tmp_path, config, ROUTE)
-    key = {item["row_id"]: item for item in json.loads(files.key_path.read_text())["rows"]}
-    assert key["row-0"]["metric_decision"] == "review"
-    assert key["row-0"]["metric_state"] == "not_applicable"
+    key = json.loads(files.key_path.read_text())
+    assert victim not in {item["row_id"] for item in key["rows"]}
+    assert key["excluded_rows"] == [
+        {"row_id": victim, "metric_state": "not_applicable", "reason_code": "global_edit"}
+    ]
 
 
-def test_too_few_usable_rows_are_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["missing_mask", "full_canvas_mask", "margin_swallowed"])
+def test_each_unmeasurable_kind_is_excluded(tmp_path: Path, kind: str) -> None:
+    records = _build_evidence(tmp_path, count=ROWS + 3)
+    victim = _first_selected(records)
+    data = _config_data()
+    if kind == "missing_mask":
+        for item in records:
+            if item["row_id"] == victim:
+                item.pop("support_mask_path")
+    elif kind == "full_canvas_mask":
+        full = tmp_path / "runs" / "evidence" / "full.png"
+        full.write_bytes(_png(Image.new("L", (SIZE, SIZE), 255)))
+        for item in records:
+            if item["row_id"] == victim:
+                item["support_mask_path"] = "runs/evidence/full.png"
+    else:
+        data["routes"][ROUTE]["metric"]["exterior_margin_px"] = 60
+    _rewrite_index(tmp_path, records)
+    config = _write_config(tmp_path, data)
+    if kind == "margin_swallowed":
+        with pytest.raises(LabelKitError, match="measurable rows"):
+            write_sheet(tmp_path, config, ROUTE)
+        return
+    files = write_sheet(tmp_path, config, ROUTE)
+    assert victim in {item.row_id for item in files.excluded}
+    assert victim not in {item["row_id"] for item in json.loads(files.key_path.read_text())["rows"]}
+
+
+def test_padding_with_unmeasurable_rows_cannot_lower_the_bound(tmp_path: Path) -> None:
+    # Gemini F1: unmeasurable rows labelled bad must not become unmissable bad rows.
+    records = _build_evidence(tmp_path, count=ROWS)
+    evidence = tmp_path / "runs" / "evidence"
+    for index in range(ROWS, ROWS + 40):
+        (evidence / f"s{index}.png").write_bytes(_png(_field(500 + index)))
+        (evidence / f"c{index}.png").write_bytes(_png(Image.new("RGB", (32, 32), (index, 0, 0))))
+        records.append(
+            {
+                "row_id": f"row-{index}",
+                "source_path": f"runs/evidence/s{index}.png",
+                "candidate_path": f"runs/evidence/c{index}.png",
+                "support_mask_path": "runs/evidence/mask.png",
+                "editor_identity": "editor-x",
+            }
+        )
+    _rewrite_index(tmp_path, records)
+    config = _write_config(tmp_path, _config_data())
+    files = write_sheet(tmp_path, config, ROUTE)
+    _, rows = _read_sheet(files.sheet_path)
+    assert all(int(line["row_id"].split("-")[1]) < ROWS for line in rows)
+    manifest = build_manifest_from_sheet(
+        tmp_path,
+        config,
+        ROUTE,
+        filled_sheet=_fill(files.sheet_path, files.key_path),
+        key_path=files.key_path,
+    )
+    assert {row.metric_state for row in manifest.rows} == {"diagnostic_uncalibrated"}
+    assert len(manifest.rows) == ROWS
+    measured_bad = sum(
+        1 for row in manifest.rows if row.label.value == "bad" and row.split is RowSplit.EVALUATION
+    )
+    assert manifest.summary.evaluation_bad_rows == measured_bad
+
+
+def test_a_key_row_the_metric_did_not_measure_is_refused(
+    project: tuple[Path, LabelRoundConfig],
+) -> None:
+    root, config = project
+    files = write_sheet(root, config, ROUTE)
+    filled = _fill(files.sheet_path, files.key_path)
+    key = json.loads(files.key_path.read_text())
+    key["rows"][0]["metric_state"] = "unverifiable"
+    files.key_path.write_text(json.dumps(key))
+    with pytest.raises(LabelKitError, match="did not measure"):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=files.key_path)
+
+
+def test_too_few_measurable_rows_are_refused(tmp_path: Path) -> None:
     _build_evidence(tmp_path, count=ROWS - 1)
     config = _write_config(tmp_path, _config_data())
-    with pytest.raises(LabelKitError, match="usable rows"):
+    with pytest.raises(LabelKitError, match="measurable rows"):
         write_sheet(tmp_path, config, ROUTE)
 
 
@@ -289,6 +401,7 @@ def test_unknown_route_is_refused(project: tuple[Path, LabelRoundConfig]) -> Non
 def test_duplicate_candidate_digest_is_refused(tmp_path: Path) -> None:
     _build_evidence(tmp_path)
     evidence = tmp_path / "runs" / "evidence"
+    (evidence / "s3.png").write_bytes((evidence / "s2.png").read_bytes())
     (evidence / "c3.png").write_bytes((evidence / "c2.png").read_bytes())
     config = _write_config(tmp_path, _config_data())
     with pytest.raises(LabelKitError, match="share one candidate digest"):
@@ -675,3 +788,281 @@ def test_pre_registration_path_outside_the_approved_directories_is_refused(
     config = _write_config(tmp_path, _config_data(pre_registration_path=location))
     with pytest.raises(LabelKitError, match="approved project path"):
         write_sheet(tmp_path, config, ROUTE)
+
+
+def _filled_round(root: Path, config: LabelRoundConfig) -> tuple[Path, Path]:
+    files = write_sheet(root, config, ROUTE)
+    return _fill(files.sheet_path, files.key_path), files.key_path
+
+
+def _rewrite_sheet(path: Path, edit: Any) -> None:
+    header, rows = _read_sheet(path)
+    edit(rows)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _round_with_metric(root: Path, **overrides: Any) -> LabelRoundConfig:
+    data = _config_data()
+    data["routes"][ROUTE]["metric"].update(overrides)
+    return _write_config(root, data)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"tile_delta_e_threshold": 9.0},
+        {"pass_max_flagged_tile_ratio": 0.05},
+        {"min_tile_exterior_fraction": 0.6},
+        {"min_measured_exterior_fraction": 0.6},
+    ],
+    ids=str,
+)
+def test_labels_are_refused_under_other_metric_settings(
+    project: tuple[Path, LabelRoundConfig], overrides: dict[str, Any]
+) -> None:
+    # Opus F1 probe A: the same sheet and key built into a manifest under looser settings.
+    root, config = project
+    filled, key = _filled_round(root, config)
+    swapped = _round_with_metric(root, **overrides)
+    with pytest.raises(LabelKitError, match="parameters_sha256"):
+        build_manifest_from_sheet(root, swapped, ROUTE, filled_sheet=filled, key_path=key)
+
+
+def test_labels_are_refused_under_another_label_protocol(
+    project: tuple[Path, LabelRoundConfig],
+) -> None:
+    root, config = project
+    filled, key = _filled_round(root, config)
+    other = _write_config(root, _config_data(label_protocol_id="another-protocol"))
+    with pytest.raises(LabelKitError, match="label_protocol_id"):
+        build_manifest_from_sheet(root, other, ROUTE, filled_sheet=filled, key_path=key)
+
+
+def test_labels_are_refused_under_another_evaluation_fraction(
+    project: tuple[Path, LabelRoundConfig],
+) -> None:
+    root, config = project
+    filled, key = _filled_round(root, config)
+    data = _config_data()
+    data["routes"][ROUTE]["evaluation_fraction"] = 0.05
+    other = _write_config(root, data)
+    with pytest.raises(LabelKitError, match="split differs"):
+        build_manifest_from_sheet(root, other, ROUTE, filled_sheet=filled, key_path=key)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "key_version",
+        "metric_id",
+        "metric_implementation_version",
+        "parameters_sha256",
+        "pre_registration_sha256",
+        "label_protocol_id",
+        "selection_seed",
+    ],
+)
+def test_every_bound_key_field_is_checked(
+    project: tuple[Path, LabelRoundConfig], field: str
+) -> None:
+    root, config = project
+    filled, key_path = _filled_round(root, config)
+    key = json.loads(key_path.read_text())
+    key[field] = 12345 if field == "selection_seed" else "tampered"
+    key_path.write_text(json.dumps(key))
+    with pytest.raises(LabelKitError, match=field):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+
+
+def test_swapped_candidate_with_a_rewritten_sheet_hash_is_refused(
+    project: tuple[Path, LabelRoundConfig],
+) -> None:
+    # Opus F1 probe B: new candidate, new hash in the sheet row, recheck would pass.
+    root, config = project
+    filled, key_path = _filled_round(root, config)
+    _, rows = _read_sheet(filled)
+    victim = rows[0]
+    replacement = _png(Image.new("RGB", (SIZE, SIZE), (9, 9, 9)))
+    (root / victim["candidate_path"]).write_bytes(replacement)
+
+    def rewrite(lines: list[dict[str, str]]) -> None:
+        lines[0]["candidate_sha256"] = hashlib.sha256(replacement).hexdigest()
+
+    _rewrite_sheet(filled, rewrite)
+    with pytest.raises(LabelKitError, match="outside the label column"):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+
+
+def test_swapped_candidate_with_a_matching_sheet_digest_still_fails_the_row_binding(
+    project: tuple[Path, LabelRoundConfig],
+) -> None:
+    root, config = project
+    filled, key_path = _filled_round(root, config)
+    _, rows = _read_sheet(filled)
+    replacement = _png(Image.new("RGB", (SIZE, SIZE), (9, 9, 9)))
+    (root / rows[0]["candidate_path"]).write_bytes(replacement)
+
+    def rewrite(lines: list[dict[str, str]]) -> None:
+        lines[0]["candidate_sha256"] = hashlib.sha256(replacement).hexdigest()
+
+    _rewrite_sheet(filled, rewrite)
+    # An attacker who also rewrites the key's sheet digest still meets the per-row hashes.
+    blanked = filled.with_name("blanked.csv")
+    _, blank_rows = _read_sheet(filled)
+    for line in blank_rows:
+        line["label"] = ""
+    with blanked.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(SHEET_COLUMNS), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(blank_rows)
+    key = json.loads(key_path.read_text())
+    key["sheet_sha256"] = hashlib.sha256(blanked.read_bytes()).hexdigest()
+    key_path.write_text(json.dumps(key))
+    with pytest.raises(LabelKitError, match="sheet hashes differ from the label key"):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+
+
+@pytest.mark.parametrize("column", [c for c in SHEET_COLUMNS if c != "label"])
+def test_an_edited_non_label_column_is_refused(
+    project: tuple[Path, LabelRoundConfig], column: str
+) -> None:
+    root, config = project
+    filled, key_path = _filled_round(root, config)
+
+    def rewrite(lines: list[dict[str, str]]) -> None:
+        lines[1][column] = lines[1][column] + "x"
+
+    _rewrite_sheet(filled, rewrite)
+    with pytest.raises(LabelKitError):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+
+
+def test_key_with_unknown_or_missing_fields_is_refused(
+    project: tuple[Path, LabelRoundConfig],
+) -> None:
+    root, config = project
+    filled, key_path = _filled_round(root, config)
+    original = json.loads(key_path.read_text())
+    missing = {k: v for k, v in original.items() if k != "parameters_sha256"}
+    key_path.write_text(json.dumps(missing))
+    with pytest.raises(LabelKitError, match="incomplete or unknown"):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+    key_path.write_text(json.dumps({**original, "extra": 1}))
+    with pytest.raises(LabelKitError, match="incomplete or unknown"):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+    rows = [{k: v for k, v in item.items() if k != "candidate_sha256"} for item in original["rows"]]
+    key_path.write_text(json.dumps({**original, "rows": rows}))
+    with pytest.raises(LabelKitError, match="rows are incomplete"):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+
+
+def test_a_row_with_an_extra_cell_is_refused(project: tuple[Path, LabelRoundConfig]) -> None:
+    root, config = project
+    filled, key_path = _filled_round(root, config)
+    lines = filled.read_text(encoding="utf-8").splitlines()
+    lines[2] += ",extra"
+    filled.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(LabelKitError, match="wrong number of columns"):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+
+
+def test_a_spreadsheet_resave_with_crlf_and_quotes_still_builds(
+    project: tuple[Path, LabelRoundConfig],
+) -> None:
+    root, config = project
+    filled, key_path = _filled_round(root, config)
+    header, rows = _read_sheet(filled)
+    with filled.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=header, lineterminator="\r\n", quoting=csv.QUOTE_ALL
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest = build_manifest_from_sheet(
+        root, config, ROUTE, filled_sheet=filled, key_path=key_path
+    )
+    assert len(manifest.rows) == ROWS
+
+
+def test_sheet_paths_are_root_relative_posix_even_for_absolute_index_paths(
+    tmp_path: Path,
+) -> None:
+    records = _build_evidence(tmp_path)
+    for item in records:
+        for name in ("source_path", "candidate_path", "support_mask_path"):
+            item[name] = str((tmp_path / item[name]).resolve())
+    _rewrite_index(tmp_path, records)
+    config = _write_config(tmp_path, _config_data())
+    files = write_sheet(tmp_path, config, ROUTE)
+    text = files.sheet_path.read_text(encoding="utf-8")
+    assert str(tmp_path) not in text and "\\" not in text and ":" not in text.replace("sha256", "")
+    _, rows = _read_sheet(files.sheet_path)
+    assert all(line["source_path"].startswith("runs/evidence/") for line in rows)
+    manifest = build_manifest_from_sheet(
+        tmp_path,
+        config,
+        ROUTE,
+        filled_sheet=_fill(files.sheet_path, files.key_path),
+        key_path=files.key_path,
+    )
+    assert len(manifest.rows) == ROWS
+
+
+@pytest.fixture(scope="module")
+def shared_round(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, LabelRoundConfig, Path, Path]:
+    root = tmp_path_factory.mktemp("label-property")
+    _build_evidence(root)
+    config = _write_config(root, _config_data())
+    filled, key = _filled_round(root, config)
+    return root, config, filled, key
+
+
+@settings(
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(
+    row=st.integers(0, ROWS - 1),
+    column=st.sampled_from([c for c in SHEET_COLUMNS if c != "label"]),
+    suffix=st.text(alphabet="abcxyz0123 ", min_size=1, max_size=4),
+)
+def test_property_no_non_label_edit_ever_builds_a_manifest(
+    shared_round: tuple[Path, LabelRoundConfig, Path, Path], row: int, column: str, suffix: str
+) -> None:
+    # Binding invariant: only the label column may differ between the written and filled sheet.
+    root, config, filled, key = shared_round
+    mutated = filled.with_name("mutated.csv")
+    header, rows = _read_sheet(filled)
+    rows[row][column] = rows[row][column] + suffix
+    with mutated.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    with pytest.raises(LabelKitError):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=mutated, key_path=key)
+
+
+@settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    labels=st.lists(st.sampled_from(["good", "bad", " Good ", "BAD"]), min_size=ROWS, max_size=ROWS)
+)
+def test_property_any_valid_label_vector_builds_with_every_hash_bound(
+    shared_round: tuple[Path, LabelRoundConfig, Path, Path], labels: list[str]
+) -> None:
+    root, config, filled, key = shared_round
+    relabelled = filled.with_name("relabelled.csv")
+    header, rows = _read_sheet(filled)
+    for line, label in zip(rows, labels, strict=True):
+        line["label"] = label
+    with relabelled.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=header, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest = build_manifest_from_sheet(root, config, ROUTE, filled_sheet=relabelled, key_path=key)
+    assert len(manifest.rows) == ROWS
+    assert {row.metric_state for row in manifest.rows} == {"diagnostic_uncalibrated"}

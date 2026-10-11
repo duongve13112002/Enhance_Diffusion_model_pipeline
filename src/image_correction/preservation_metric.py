@@ -42,7 +42,8 @@ ALIGNED_TILED_RESIDUAL_V1: Final = "aligned_tiled_residual_v1"
 SUPPORTED_METRIC_IDS: Final = frozenset({ALIGNED_TILED_RESIDUAL_V1})
 # Artifact-bound: bumped whenever the measurement arithmetic changes, so a calibration
 # manifest recorded against older arithmetic is stale and cannot authorise a gate.
-PRESERVATION_METRIC_IMPLEMENTATION_VERSION: Final = "1"
+# Version 2 scores partial exterior tiles and adds the measured-coverage floor.
+PRESERVATION_METRIC_IMPLEMENTATION_VERSION: Final = "2"
 
 # Protocol-bound: a report lists at most this many flagged tile origins so one record
 # stays bounded; the flagged counts are exact and the list says when it is truncated.
@@ -79,12 +80,14 @@ class PreservationReasonCode(StrEnum):
 
     GLOBAL_EDIT = "global_edit_not_applicable"
     EMPTY_EXTERIOR = "empty_exterior"
+    EXTERIOR_REMOVED_BY_MARGIN = "exterior_removed_by_margin"
     SUPPORT_MASK_MISSING = "support_mask_missing"
     SUPPORT_MASK_INVALID = "support_mask_invalid"
     ALPHA_MODE_UNSUPPORTED = "alpha_mode_unsupported"
     PIXEL_MODE_MISMATCH = "pixel_mode_mismatch"
     CANVAS_MISMATCH = "canvas_mismatch"
     INSUFFICIENT_EXTERIOR_TILES = "insufficient_exterior_tiles"
+    INSUFFICIENT_MEASURED_EXTERIOR = "insufficient_measured_exterior"
     REGISTRATION_OUT_OF_BOUNDS = "registration_out_of_bounds"
     COLOUR_FIT_OUT_OF_BOUNDS = "colour_fit_out_of_bounds"
     NON_FINITE_MEASUREMENT = "non_finite_measurement"
@@ -108,6 +111,11 @@ class PreservationMetricParameters(BaseModel):
     max_colour_gain_deviation: FiniteFloat = Field(ge=0.0, le=1.0)
     max_colour_offset: FiniteFloat = Field(ge=0.0, le=255.0)
     min_exterior_tiles: StrictInt = Field(ge=1, le=1_000_000)
+    # A tile is scored on its usable exterior pixels when they cover at least this share of it.
+    min_tile_exterior_fraction: FiniteFloat = Field(gt=0.0, le=1.0)
+    # Share of the pixels outside the support mask that must be scored; margin, halo and
+    # unscored tiles all count as unmeasured, so unmeasured damage cannot read as a pass.
+    min_measured_exterior_fraction: FiniteFloat = Field(gt=0.0, le=1.0)
     tile_delta_e_threshold: FiniteFloat = Field(gt=0.0, le=100.0)
     tile_structure_threshold: FiniteFloat = Field(gt=0.0, le=100.0)
     pass_max_flagged_tile_ratio: UnitRatio
@@ -152,6 +160,7 @@ class PreservationMeasurement(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     exterior_pixels: StrictInt = Field(gt=0)
+    measured_exterior_fraction: UnitRatio
     evaluated_tiles: StrictInt = Field(gt=0)
     excluded_tiles: StrictInt = Field(ge=0)
     flagged_tiles: StrictInt = Field(ge=0)
@@ -249,6 +258,10 @@ class PreservationMetricReport(BaseModel):
             raise ValueError("only a measured state carries a measurement")
         if measured != (self.reason_code is None):
             raise ValueError("a non-measured state needs exactly one reason code")
+        if (self.state is PreservationMetricState.NOT_APPLICABLE) != (
+            self.reason_code is PreservationReasonCode.GLOBAL_EDIT
+        ):
+            raise ValueError("only a declared global edit is not applicable")
         if self.mode == "report":
             if self.state in _GATE_STATES:
                 raise ValueError("a report-mode run cannot hold a calibrated state")
@@ -386,12 +399,9 @@ def build_preservation_report(
         support = np.frombuffer(support_flags, dtype=np.uint8).reshape(height, width) > 0
         measurement = measure_exterior_preservation(source, candidate, support, parameters)
     except PreservationMetricError as error:
-        state = (
-            PreservationMetricState.NOT_APPLICABLE
-            if error.code is PreservationReasonCode.EMPTY_EXTERIOR
-            else PreservationMetricState.UNVERIFIABLE
-        )
-        return finish(state, reason=error.code)
+        # Only a declared global edit is not applicable; a local edit that leaves nothing to
+        # measure is unverifiable, never a pass.
+        return finish(PreservationMetricState.UNVERIFIABLE, reason=error.code)
     except (ArithmeticError, ValueError, ImportError, MemoryError):
         return finish(
             PreservationMetricState.UNVERIFIABLE, reason=PreservationReasonCode.COMPUTATION_ERROR
@@ -438,11 +448,15 @@ def measure_exterior_preservation(
         support = np.zeros((height, width), dtype=np.bool_)
     if support.shape != (height, width) or support.dtype != np.bool_:
         raise PreservationMetricError(PreservationReasonCode.SUPPORT_MASK_INVALID)
-    outside = ~_dilate(support, parameters.exterior_margin_px)
-    if not outside.any():
+    # Every pixel the editor was meant to leave alone; the coverage floor is measured on it.
+    unsupported_pixels = int((~support).sum())
+    if unsupported_pixels == 0:
         raise PreservationMetricError(PreservationReasonCode.EMPTY_EXTERIOR)
+    outside = ~_dilate(support, parameters.exterior_margin_px)
     # One pixel of halo keeps gradient taps from reading a possibly edited support pixel.
     exterior = ~_dilate(~outside, 1)
+    if not exterior.any():
+        raise PreservationMetricError(PreservationReasonCode.EXTERIOR_REMOVED_BY_MARGIN)
     tile = parameters.tile_px
 
     source_luma = _luma(source_rgb)
@@ -464,18 +478,28 @@ def measure_exterior_preservation(
     # Structure is computed on the contiguous image, then travels with the pixels so tile
     # shifts cannot create seams in the gradient.
     stacked = np.concatenate((fitted, _lightness_gradient(fitted)[..., None]), axis=-1)
+    # A tile straddling the mask edge or the shifted canvas border is scored on the exterior
+    # pixels it still has, so damage there cannot hide in an unscored tile.
     canvas_tiles = _tile_sum(np.ones((height, width), dtype=np.float32), tile)
-    exterior_tiles = _tile_sum(exterior.astype(np.float32), tile) == canvas_tiles
-    choice_shifts, matched = _local_alignment(
-        source_luma, _luma(fitted), valid, exterior, exterior_tiles, parameters
+    usable = exterior & valid
+    usable_tiles = _tile_sum(usable.astype(np.float32), tile)
+    eligible = (usable_tiles > 0) & (
+        usable_tiles >= parameters.min_tile_exterior_fraction * canvas_tiles
     )
-    evaluated = exterior_tiles & matched
-    excluded = int(exterior_tiles.sum() - evaluated.sum())
+    choice_shifts, matched = _local_alignment(
+        source_luma, _luma(fitted), valid, usable, eligible, parameters
+    )
+    evaluated = eligible & matched
+    exterior_tile_count = int((_tile_sum(exterior.astype(np.float32), tile) > 0).sum())
+    excluded = exterior_tile_count - int(evaluated.sum())
     evaluated_count = int(evaluated.sum())
     if evaluated_count < parameters.min_exterior_tiles:
         raise PreservationMetricError(PreservationReasonCode.INSUFFICIENT_EXTERIOR_TILES)
     stacked, valid = _apply_local_shifts(stacked, valid, choice_shifts, evaluated, tile)
     pixel_mask = _upsample(evaluated, tile, height, width) & valid & exterior
+    measured_fraction = _unit_ratio(float(pixel_mask.sum()) / unsupported_pixels)
+    if measured_fraction < parameters.min_measured_exterior_fraction:
+        raise PreservationMetricError(PreservationReasonCode.INSUFFICIENT_MEASURED_EXTERIOR)
 
     delta_e = np.zeros((height, width), dtype=np.float32)
     delta_e[pixel_mask] = _delta_e76(source_rgb[pixel_mask], stacked[..., :3][pixel_mask])
@@ -504,6 +528,7 @@ def measure_exterior_preservation(
     origins = _flagged_origins(flagged, tile_delta_e, tile_structure, tile)
     return PreservationMeasurement(
         exterior_pixels=int(pixel_mask.sum()),
+        measured_exterior_fraction=measured_fraction,
         evaluated_tiles=evaluated_count,
         excluded_tiles=excluded,
         flagged_tiles=flagged_count,
@@ -728,26 +753,26 @@ def _local_alignment(
     source_luma: NDArray[Any],
     aligned_luma: NDArray[Any],
     valid: NDArray[np.bool_],
-    exterior: NDArray[np.bool_],
-    exterior_tiles: NDArray[np.bool_],
+    usable: NDArray[np.bool_],
+    eligible: NDArray[np.bool_],
     parameters: PreservationMetricParameters,
 ) -> tuple[NDArray[Any], NDArray[np.bool_]]:
-    """Choose a bounded integer shift per exterior tile; ``matched`` marks usable tiles.
+    """Choose a bounded integer shift per eligible tile; ``matched`` marks scored tiles.
 
-    A tile whose exterior pixels are not all valid under the global alignment is excluded
-    rather than slid onto other content, so a border tile never gets a worse fit silently.
+    ``usable`` holds the exterior pixels valid under the global alignment. A shift is allowed
+    only when every usable pixel of the tile stays valid, so a border tile is never slid onto
+    content outside the canvas; the zero shift always qualifies.
     """
 
     import numpy as np
 
     tile, radius = parameters.tile_px, parameters.local_shift_radius_px
     height, width = source_luma.shape
-    tiles_y, tiles_x = exterior_tiles.shape
+    tiles_y, tiles_x = eligible.shape
     shifts = np.zeros((tiles_y, tiles_x, 2), dtype=np.int32)
-    exterior_f = exterior.astype(np.float32)
-    base_usable = _tile_sum((exterior & ~valid).astype(np.float32), tile) == 0
+    usable_f = usable.astype(np.float32)
     if radius == 0:
-        return shifts, base_usable
+        return shifts, eligible
     padded_luma = np.pad(aligned_luma, radius)
     padded_valid = np.pad(valid, radius)
     best = np.full((tiles_y, tiles_x), np.inf)
@@ -757,10 +782,10 @@ def _local_alignment(
     )
     for sy, sx in order:
         window = (slice(radius + sy, radius + sy + height), slice(radius + sx, radius + sx + width))
-        cost = _tile_sum(np.abs(source_luma - padded_luma[window]) * exterior_f, tile)
-        unusable = _tile_sum((exterior & ~padded_valid[window]).astype(np.float32), tile) > 0
+        cost = _tile_sum(np.abs(source_luma - padded_luma[window]) * usable_f, tile)
+        unusable = _tile_sum((usable & ~padded_valid[window]).astype(np.float32), tile) > 0
         cost = np.where(unusable, np.inf, cost)
-        better = exterior_tiles & base_usable & (cost < best)
+        better = eligible & (cost < best)
         best = np.where(better, cost, best)
         shifts[better] = (sy, sx)
     return shifts, np.isfinite(best)

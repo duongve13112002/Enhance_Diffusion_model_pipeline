@@ -678,7 +678,12 @@ def _gate_check(
             TechnicalOutcome.NOT_COMPLETED,
         )
     reason = report.reason_code.value if report.reason_code is not None else "unknown"
-    if state is PreservationMetricState.NOT_APPLICABLE:
+    # Fail-closed allowlist: only a declared global edit is exempt; any other state that
+    # holds no measurement, an empty or covered exterior included, needs review.
+    if (
+        state is PreservationMetricState.NOT_APPLICABLE
+        and report.reason_code is PreservationReasonCode.GLOBAL_EDIT
+    ):
         return (
             TechnicalCheckStatus.NOT_APPLICABLE,
             f"exterior preservation metric is not applicable: {reason}",

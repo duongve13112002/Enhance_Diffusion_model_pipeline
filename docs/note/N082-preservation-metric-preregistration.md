@@ -1,6 +1,6 @@
 # N082 Exterior-preservation metric: pre-registration (DRAFT)
 
-Status: **draft, pending user approval.** Nothing in code treats this note as approved. Owner: `sonnet-presreport` (R3-PRES-REPORT, attempt 1). Created 2026-10-11. Requirements: R-059, R-060. Decisions: 169b, 184. Builds on [N066](N066-automatic-preservation-metrics.md) (candidate rank 1).
+Status: **draft, pending user approval.** Nothing in code treats this note as approved. Owner: `sonnet-presreport` (R3-PRES-REPORT, attempts 1 and 2). Created 2026-10-11. Requirements: R-059, R-060. Decisions: 169b, 184. Builds on [N066](N066-automatic-preservation-metrics.md) (candidate rank 1).
 
 ## Question
 
@@ -14,9 +14,11 @@ Can a CPU metric on the raw editor candidate separate edits that changed the une
 
 If H2 fails for a route, that route stays in `report`; the gate is never relaxed to pass (R-060).
 
-## Metric `aligned_tiled_residual_v1` (implementation version 1)
+## Metric `aligned_tiled_residual_v1` (implementation version 2)
 
-Exterior = pixels outside the approved support mask, eroded by one halo pixel plus `exterior_margin_px`. Steps: masked NCC registration with a sub-pixel peak and a trimmed second pass; edge-clamped bilinear translate; trimmed per-channel gain/offset fit; bounded local tile shift search; per-tile Lab ΔE76 and L* gradient-magnitude residual; flagged-tile ratio mapped to pass, review or reject by a two-point decision band. A global edit, an empty exterior or any measurement fault reports `not_applicable` or `unverifiable` and never passes. Report mode is `diagnostic_uncalibrated` and never changes an outcome.
+Exterior = pixels outside the approved support mask, eroded by one halo pixel plus `exterior_margin_px`. Steps: masked NCC registration with a sub-pixel peak and a trimmed second pass; edge-clamped bilinear translate; trimmed per-channel gain/offset fit; bounded local tile shift search; per-tile Lab ΔE76 and L* gradient-magnitude residual; flagged-tile ratio mapped to pass, review or reject by a two-point decision band.
+
+Coverage (version 2): a tile straddling the mask boundary or the aligned-image border is scored on its usable exterior pixels when they reach `min_tile_exterior_fraction` of the tile; the result is unverifiable when the scored pixels are below `min_measured_exterior_fraction` of all pixels outside the support mask (margin, halo and unscored tiles count as unmeasured). Only a declared global edit is `not_applicable` and it never contributes a pass. An empty exterior (full-canvas mask, or a margin that swallows it), low coverage or any measurement fault is `unverifiable` and never passes. Rows the metric cannot measure are excluded from the label sheet and from calibration evidence, and are listed in the key. Report mode is `diagnostic_uncalibrated` and never changes an outcome.
 
 ## Pre-fixed before any label is seen
 
@@ -31,7 +33,7 @@ Exterior = pixels outside the approved support mask, eroded by one halo pixel pl
 
 ## Label protocol
 
-Rows are real editor outputs only; synthetic perturbations are unit-test sensitivity checks, never calibration rows. The kit (`scripts/preservation_label_round.py sheet`) writes a blind sheet (paths, hashes, empty `label`) and a separate key; the user labels each row `bad` (a perceptible change outside the intended edit) or `good`. Unlabelled rows are refused. The metric decision is not shown while labelling. Thresholds are fitted only after labelling, on `fit` rows; the manifest is built from the filled sheet.
+Rows are real editor outputs only; synthetic perturbations are unit-test sensitivity checks, never calibration rows. The kit (`scripts/preservation_label_round.py sheet`) writes a blind sheet (paths, hashes, empty `label`) and a separate key; the user labels each row `bad` (a perceptible change outside the intended edit) or `good`. Unlabelled rows are refused. The metric decision is not shown while labelling. The key binds the metric id and version, the parameters digest, the pre-registration digest, the sheet digest and each row's source, candidate and mask hashes; the manifest is refused if any of them, or any non-label cell, differs. Thresholds are fitted only after labelling, on `fit` rows; the manifest is built from the filled sheet.
 
 ## Stopping rule
 
@@ -41,7 +43,7 @@ Stop a route's round when the planned number of rows is labelled. Do not add row
 
 1. Decision 184 says about 30 bad rows per route; 30 zero-miss rows only reach an upper bound of 9.5%. Accept 59 bad evaluation rows, a 0.10 bound, or confidence 0.90?
 2. Is the "bad" definition above (perceptible change outside the intended edit) the label you want?
-3. numpy is needed at runtime for the metric but is not in `requirements.txt` or `requirements.lock`. Add it?
+3. Resolved by the PM: numpy is in `requirements.txt`; `requirements.lock` still needs a refresh.
 
 ## Evidence status
 

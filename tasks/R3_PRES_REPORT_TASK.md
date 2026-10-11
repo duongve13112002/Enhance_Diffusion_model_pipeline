@@ -155,3 +155,81 @@ not_run (turn 2): full suite and GitHub Actions (PM), `requirements.lock` regene
 | Pre-registration file for the label round | `LabelRoundConfig.pre_registration_path` (new required key) | none | same check in `write_sheet` and `build_manifest_from_sheet` (sibling form of the same false-binding risk) | `configs/preservation-label-round.example.json` | missing file, mismatch, placeholder hash refused |
 | numpy | `requirements.txt` (`numpy==2.5.3`, moved out of `requirements-dev.txt`) | n/a | `test_requirement_pins.py` | n/a | pin test |
 | Scope manifests | four tuples in `gemini_reference_smoke.py`, `flux2_private_http.py`, `qwen21_qualification.py`, `images_edit_served_evidence.py` (capacity-one inherits the micro-batch tuple) | n/a | `test_evidence_hash_scopes.py` closure equality | n/a | 82 passed |
+
+## Attempt 2 (`sonnet-presreport2`): progress note (in progress)
+
+Decisions: label key binds metric id/version, parameters digest, pre-registration digest, blanked-sheet digest, per-row source/candidate/mask hashes + decision; build refuses any difference (no recompute: float output can differ across platforms, so digest equality is the exact check). Unmeasurable rows are skipped at sheet selection (listed in the key as `excluded_rows`) and refused at build. `EMPTY_EXTERIOR` now `unverifiable` (only `global_edit` is `not_applicable`); new codes `exterior_removed_by_margin`, `insufficient_measured_exterior`. Partial tiles are scored on their usable exterior pixels (`min_tile_exterior_fraction`) and `min_measured_exterior_fraction` (denominator: all pixels outside the support) is a floor; implementation version "1" -> "2".
+Done so far: parameter/reason-code/measurement fields in `preservation_metric.py`. Next: measure function rewrite, verifier `_gate_check` allowlist, label kit + calibration row `metric_state`, tests, example/config, N082, lint/mypy, mutants, final section.
+
+### Attempt 2 progress (update)
+
+Done: metric v2 (partial tiles scored, coverage floor, `EXTERIOR_REMOVED_BY_MARGIN`, `INSUFFICIENT_MEASURED_EXTERIOR`), `_gate_check` allowlist, label kit (bound key v2, blanked-sheet digest, excluded rows, relative paths, split recheck), `CalibrationRow.metric_state`, CLI prints exclusions, test params/examples updated, shared fixtures moved to `tests/support/preservation_calibration_fixtures.py`, metric/integration/label-kit exclusion tests. Next: label-kit binding tests (settings swap, candidate swap, Hypothesis), N082, lint/mypy, mutants, final section.
+
+## Attempt 2 (`sonnet-presreport2`): final result
+
+Requirements R-059, R-060, R-072; decisions 184, 264. Metric `aligned_tiled_residual_v1`, implementation version "2". State: ready for delta re-review. No gate profile or real label round was run.
+
+### Findings fixed as bug classes
+
+Class invariant: a count or label enters calibration evidence only if it is bound to measured, hash-verified bytes; anything unmeasured, unbound or unknown fails closed (`unverifiable`/refusal), never `clean`.
+
+| Finding | Bug class | Fix | Siblings probed | Tests |
+|---|---|---|---|---|
+| Opus F1 + Gemini F2: key did not bind metric/settings/pre-registration/sheet | evidence not bound to what produced it | Key v2 binds metric id/version, parameters digest, pre-registration digest, blanked-sheet digest (label column emptied through the same csv writer, so spreadsheet re-saves normalise), per-row source/candidate/mask hashes, metric decision and split. Build refuses any difference; no recompute (float output differs across platforms and numpy builds). Wrong column count and wrong key fields refused. | key version, top and row field allowlists, split recheck, route, selection seed, candidate swap, duplicate candidate digest, settings swap, re-saved sheet | `test_preservation_label_kit.py` (97 tests incl. Hypothesis binding property) |
+| Gemini F1: unmeasurable rows became unmissable bad rows | unmeasured counted as evidence | `_measure_row` returns `ExcludedRow`; excluded rows are listed in `key.excluded_rows`, never in the sheet, evidence or denominator. A key row that is not `measured` is refused at build. `CalibrationRow.metric_state` is `diagnostic_uncalibrated` only. | missing mask, full-canvas mask, margin-swallowed, global edit, different canvas, padding with 40 unmeasurable rows | `test_unmeasurable_row_is_excluded_never_calibration_evidence`, `test_each_unmeasurable_kind_is_excluded`, `test_padding_with_unmeasurable_rows_cannot_lower_the_bound`, `test_a_key_row_the_metric_did_not_measure_is_refused` |
+| Gemini F3 + Opus F2: empty exterior was `not_applicable` and passed the gate | missing measurement treated as exempt | `NOT_APPLICABLE` iff `reason_code is GLOBAL_EDIT` (schema validator); `_gate_check` exempts only that pair, everything else is `unverifiable`/`needs_review`; `PreservationMetricError` is always `unverifiable`. | empty exterior, margin swallows exterior, missing/wrong-size flags, mode/size mismatch, alpha, flat exterior | `test_preservation_metric.py`, `test_preservation_verifier_integration.py`, `test_composite_pipeline.py` |
+| Opus F3: partial tiles were unscored, so damage there was invisible | unscored area treated as clean | Tiles are scored on `usable = exterior & valid`; eligibility `usable_tiles > 0` and `>= min_tile_exterior_fraction * tile area`; a local shift is allowed only if every usable pixel stays valid. Coverage floor `min_measured_exterior_fraction` over all pixels outside the support (margin, halo and unscored tiles count as unmeasured) -> `INSUFFICIENT_MEASURED_EXTERIOR`. | mask-edge ring, shifted border strip (5 shifts), shifted clean candidate still passes, margin override, floor override, Hypothesis property on unmeasured exterior | `test_leak_ring_beside_an_off_grid_mask_is_flagged`, `test_damaged_border_strip_after_a_shift_is_flagged`, `test_border_tiles_stay_scored_after_a_global_shift`, `test_insufficient_measured_exterior_is_unverifiable`, `test_tile_fraction_override_drops_straddling_tiles`, `test_property_unmeasured_exterior_is_never_a_measurement_within_bounds` |
+| P3 items | misc | Hypothesis `max_examples` pins removed (profiles own it); bare sibling import replaced by `tests/support/preservation_calibration_fixtures.py`; stale N082 text corrected; sheet paths are root-relative POSIX (`_display_path`); `_fill` no longer parses `row-<n>` | n/a | label-kit tests |
+
+### Residuals (accepted, not defects of this attempt)
+
+- The key file is a local, unauthenticated working file: a user with write access can forge a consistent key and sheet. Digest binding detects accidents and edits, not a malicious owner.
+- Manifest does not bind the route's configured model identity (Opus P3-4): `RouteRound` has no model-identity field.
+- No minimum bad-row count beyond `max_miss_rate_upper_bound` (Opus P3-5): user decision in N082.
+- `requirements.lock` has no numpy entry (Opus P3-6): PM lock-refresh item (`requirements.txt` pins `numpy==2.5.3`).
+
+### Configuration impact and audit (attempt 2 delta)
+
+| Item | Config path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| `min_tile_exterior_fraction` | `metric.min_tile_exterior_fraction` (required, no default) | `FiniteFloat`, 0 < x <= 1 | `docs/examples/preservation-metric.example.yaml` (0.5), `configs/preservation-label-round.example.json` | `test_tile_fraction_override_drops_straddling_tiles`, parameter refusal parametrisation, digest pin test | configurable |
+| `min_measured_exterior_fraction` | `metric.min_measured_exterior_fraction` (required, no default) | `FiniteFloat`, 0 < x <= 1 | same files (0.8) | `test_measured_floor_override_can_refuse_any_halo`, `test_insufficient_measured_exterior_is_unverifiable`, digest pin test | configurable |
+| Implementation version "2" | n/a | in the parameters digest | n/a | digest tests | artifact-bound |
+| Key layout: `KEY_VERSION="2"`, `KEY_TOP_FIELDS`, `KEY_ROW_FIELDS`, `excluded_rows` shape | n/a | allowlist, unknown/missing field refused | n/a | label-kit refusal tests | protocol-bound |
+| Reason codes `exterior_removed_by_margin`, `insufficient_measured_exterior` | n/a | enum | n/a | metric tests | protocol-bound |
+| Pixel halo of 1 around the mask and 1 around the invalid border | n/a | n/a | n/a | leak-ring and border-strip tests | safety-bound (gradient taps must not read edited or out-of-canvas pixels) |
+| Defect literals | none found | | | | |
+
+### Mutants (scratch copy `.tmp/presreport2/mut`, focused tests only, `-n 2`): 12 run, 12 killed
+
+Harness note: the first pass was invalid (pytest `pythonpath = ["src"]` shadowed the copy, so all 12 "survived"); rerun with `-o pythonpath=<copy>/src`.
+
+| Mutant | Result |
+|---|---|
+| M1 coverage floor disabled | killed |
+| M2 tile eligibility needs a whole tile | killed |
+| M3 `usable` ignores alignment validity | survived first; added `test_border_tiles_stay_scored_after_a_global_shift`; killed |
+| M4 margin-swallowed exterior not refused | killed |
+| M5 schema allows non-global `not_applicable` | killed |
+| M6 gate check exempts other `not_applicable` reasons | killed |
+| M7 blanked-sheet digest check disabled | killed |
+| M8 parameters digest not bound | killed |
+| M9 split recheck disabled | killed |
+| M10 unmeasured row kept as evidence | killed |
+| M11 absolute path in the sheet | killed |
+| M12 per-row hash binding disabled | killed |
+
+### Checks
+
+Focused regression and explore-profile property run (7 passed) green; ruff, ruff format, flake8, mypy clean on changed files; `.tmp/presreport2/` removed.
+
+### not_run
+
+Label round with real labels; any gate profile or calibrated threshold; live editors; full suite and GitHub Actions (Ubuntu CI is canonical); Windows-versus-Linux numeric comparison of the metric; replay of attempt-1 mutants (target changed, superseded by the 12 above).
+
+### Handoff labels
+
+- **Current status:** all blocking findings fixed as classes, tests tracked, mutants killed, docs (N082, examples) updated; uncommitted in worktree `r3-presreport`.
+- **What was already done:** metric v2, verifier allowlist, label-kit key v2 with excluded rows and blanked-sheet digest, calibration row state, example configs, 12 mutants, N082.
+- **What the next agent must do:** review the delta only (each listed finding fixed, no regression in changed lines); PM integrates, refreshes `requirements.lock` for numpy, updates README/docs index/`implementation-notes.md`/`tasks/LESSONS_LEARNED.md` once at acceptance, then the user runs the real label round.
+- **What must not be repeated:** do not recompute metric output at manifest build; do not count unmeasurable rows as evidence; do not map empty exterior to `not_applicable`; do not run mutants without confirming the import origin (`pythonpath` override); do not rerun attempt-1 mutants.

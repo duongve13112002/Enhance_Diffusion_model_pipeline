@@ -49,6 +49,8 @@ def parameters(**overrides: Any) -> PreservationMetricParameters:
         "max_colour_gain_deviation": 0.3,
         "max_colour_offset": 40.0,
         "min_exterior_tiles": 2,
+        "min_tile_exterior_fraction": 0.5,
+        "min_measured_exterior_fraction": 0.5,
         "tile_delta_e_threshold": 2.3,
         "tile_structure_threshold": 2.0,
         "pass_max_flagged_tile_ratio": 0.0,
@@ -189,12 +191,24 @@ def test_registration_beyond_the_configured_bound_is_refused() -> None:
     assert error.value.code is PreservationReasonCode.REGISTRATION_OUT_OF_BOUNDS
 
 
-def test_empty_exterior_is_not_applicable_never_a_pass() -> None:
+def test_empty_exterior_is_unverifiable_never_not_applicable() -> None:
+    # A local edit whose mask covers the canvas has nothing measurable: it must not look clean.
     full = np.ones((SIZE, SIZE), dtype=np.bool_)
     result = report(SOURCE, support=full)
-    assert result.state is PreservationMetricState.NOT_APPLICABLE
+    assert result.state is PreservationMetricState.UNVERIFIABLE
     assert result.reason_code is PreservationReasonCode.EMPTY_EXTERIOR
     assert result.measurement is None
+    gate = report(SOURCE, mode="gate", support=full)
+    assert gate.state is PreservationMetricState.UNVERIFIABLE and gate.affects_outcome
+
+
+def test_margin_that_swallows_the_exterior_is_unverifiable() -> None:
+    with pytest.raises(PreservationMetricError) as error:
+        measure(SOURCE, exterior_margin_px=60)
+    assert error.value.code is PreservationReasonCode.EXTERIOR_REMOVED_BY_MARGIN
+    result = report(SOURCE, params=parameters(exterior_margin_px=60))
+    assert result.state is PreservationMetricState.UNVERIFIABLE
+    assert result.reason_code is PreservationReasonCode.EXTERIOR_REMOVED_BY_MARGIN
 
 
 def test_empty_support_mask_measures_the_whole_canvas() -> None:
@@ -381,6 +395,8 @@ OVERRIDES: dict[str, Any] = {
     "max_colour_gain_deviation": 0.2,
     "max_colour_offset": 30.0,
     "min_exterior_tiles": 3,
+    "min_tile_exterior_fraction": 0.6,
+    "min_measured_exterior_fraction": 0.7,
     "tile_delta_e_threshold": 3.0,
     "tile_structure_threshold": 3.0,
     "pass_max_flagged_tile_ratio": 0.05,
@@ -450,14 +466,14 @@ def test_measurement_does_not_mutate_its_inputs() -> None:
     assert candidate.tobytes() == snapshot[0] and (support == snapshot[1]).all()
 
 
-@settings(max_examples=12, deadline=None)
+@settings(deadline=None)
 @given(dy=st.integers(-3, 3), dx=st.integers(-3, 3))
 def test_property_integer_translation_is_tolerated(dy: int, dx: int) -> None:
     shifted = BIG.crop((16 + dx, 16 + dy, 16 + dx + SIZE, 16 + dy + SIZE))
     assert measure(shifted).flagged_tiles == 0
 
 
-@settings(max_examples=12, deadline=None)
+@settings(deadline=None)
 @given(
     column=st.integers(0, SIZE // 16 - 1),
     row=st.integers(0, SIZE // 16 - 1),
@@ -468,3 +484,110 @@ def test_property_any_inverted_exterior_tile_is_flagged(column: int, row: int) -
         return
     result = measure(edited((x0, y0, x0 + 16, y0 + 16)))
     assert result.flagged_tiles >= 1
+
+
+def ring_support() -> np.ndarray:
+    support = np.zeros((SIZE, SIZE), dtype=np.bool_)
+    support[44:84, 44:84] = True
+    return support
+
+
+def test_leak_ring_beside_an_off_grid_mask_is_flagged() -> None:
+    # Tiles straddling the mask boundary are scored on their exterior pixels.
+    candidate = edited((38, 38, 90, 90))
+    result = measure_exterior_preservation(SOURCE, candidate, ring_support(), parameters())
+    assert result.flagged_tiles >= 1
+    assert gate_decision(result, parameters()) is GateDecision.REJECT
+
+
+@pytest.mark.parametrize("shift", [(1, 0), (2, 0), (0, 2), (2, 2), (-2, 1)], ids=str)
+def test_damaged_border_strip_after_a_shift_is_flagged(shift: tuple[int, int]) -> None:
+    dx, dy = shift
+    pixels = np.asarray(BIG.crop((16 + dx, 16 + dy, 16 + dx + SIZE, 16 + dy + SIZE))).copy()
+    pixels[:, :8] = 255 - pixels[:, :8]
+    pixels[:8, :] = 255 - pixels[:8, :]
+    pixels[:, -8:] = 255 - pixels[:, -8:]
+    pixels[-8:, :] = 255 - pixels[-8:, :]
+    result = measure(Image.fromarray(pixels))
+    assert result.flagged_tiles >= 1
+    assert gate_decision(result, parameters()) is not GateDecision.PASS
+
+
+def test_shifted_clean_candidate_still_passes_with_partial_tiles_scored() -> None:
+    result = measure(BIG.crop((18, 18, 18 + SIZE, 18 + SIZE)))
+    assert result.flagged_tiles == 0
+    assert gate_decision(result, parameters()) is GateDecision.PASS
+
+
+@pytest.mark.parametrize("shift", [(1, 1), (2, 2), (-3, 2), (5, 0)], ids=str)
+def test_border_tiles_stay_scored_after_a_global_shift(shift: tuple[int, int]) -> None:
+    # Pixels the shifted canvas cannot supply are unusable, but the rest of a border tile
+    # keeps its local search and its score; otherwise a clean shift would shed tiles.
+    dx, dy = shift
+    candidate = BIG.crop((16 + dx, 16 + dy, 16 + dx + SIZE, 16 + dy + SIZE))
+    baseline = measure(SOURCE)
+    shifted = measure(candidate)
+    assert shifted.evaluated_tiles == baseline.evaluated_tiles
+    assert shifted.measured_exterior_fraction >= 0.85 * baseline.measured_exterior_fraction
+
+
+def test_measured_exterior_fraction_is_reported_and_bounded() -> None:
+    result = measure(SOURCE)
+    assert 0.5 <= result.measured_exterior_fraction < 1.0
+
+
+def test_insufficient_measured_exterior_is_unverifiable() -> None:
+    # Margin 30 leaves only a thin ring of the canvas measurable: below the floor.
+    with pytest.raises(PreservationMetricError) as error:
+        measure(SOURCE, exterior_margin_px=30)
+    assert error.value.code is PreservationReasonCode.INSUFFICIENT_MEASURED_EXTERIOR
+    result = report(SOURCE, params=parameters(exterior_margin_px=30))
+    assert result.state is PreservationMetricState.UNVERIFIABLE
+    assert result.reason_code is PreservationReasonCode.INSUFFICIENT_MEASURED_EXTERIOR
+    relaxed = measure(SOURCE, exterior_margin_px=30, min_measured_exterior_fraction=0.2)
+    assert relaxed.measured_exterior_fraction < 0.5
+
+
+def test_measured_floor_override_can_refuse_any_halo() -> None:
+    with pytest.raises(PreservationMetricError) as error:
+        measure(SOURCE, min_measured_exterior_fraction=1.0)
+    assert error.value.code is PreservationReasonCode.INSUFFICIENT_MEASURED_EXTERIOR
+
+
+def test_tile_fraction_override_drops_straddling_tiles() -> None:
+    candidate = edited((38, 38, 90, 90))
+    strict = parameters(min_tile_exterior_fraction=1.0, min_measured_exterior_fraction=0.1)
+    lenient = measure_exterior_preservation(SOURCE, candidate, ring_support(), parameters())
+    narrow = measure_exterior_preservation(SOURCE, candidate, ring_support(), strict)
+    assert narrow.evaluated_tiles < lenient.evaluated_tiles
+
+
+def test_only_a_declared_global_edit_may_be_not_applicable() -> None:
+    base = report(SOURCE, global_edit=True).model_dump(mode="json")
+    assert base["state"] == "not_applicable"
+    for code in ("empty_exterior", "exterior_removed_by_margin", "insufficient_measured_exterior"):
+        with pytest.raises(ValidationError):
+            PreservationMetricReport.model_validate({**base, "reason_code": code})
+    gate = report(SOURCE, mode="gate", global_edit=True)
+    assert gate.state is PreservationMetricState.NOT_APPLICABLE
+    assert gate.reason_code is PreservationReasonCode.GLOBAL_EDIT
+
+
+@settings(deadline=None)
+@given(margin=st.integers(0, 70), floor=st.sampled_from([0.1, 0.4, 0.8]))
+def test_property_unmeasured_exterior_is_never_a_measurement_within_bounds(
+    margin: int, floor: float
+) -> None:
+    # Fail-closed coverage: any measurement returned covers at least the configured fraction
+    # of the pixels outside the support mask; everything else raises a typed refusal.
+    params = parameters(exterior_margin_px=margin, min_measured_exterior_fraction=floor)
+    try:
+        result = measure_exterior_preservation(SOURCE, SOURCE, center_support(), params)
+    except PreservationMetricError as error:
+        assert error.code in {
+            PreservationReasonCode.EXTERIOR_REMOVED_BY_MARGIN,
+            PreservationReasonCode.INSUFFICIENT_MEASURED_EXTERIOR,
+            PreservationReasonCode.INSUFFICIENT_EXTERIOR_TILES,
+        }
+        return
+    assert result.measured_exterior_fraction >= floor

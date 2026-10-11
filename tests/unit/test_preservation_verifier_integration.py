@@ -46,6 +46,8 @@ def parameters(**overrides: Any) -> PreservationMetricParameters:
         "max_colour_gain_deviation": 0.3,
         "max_colour_offset": 40.0,
         "min_exterior_tiles": 2,
+        "min_tile_exterior_fraction": 0.5,
+        "min_measured_exterior_fraction": 0.5,
         "tile_delta_e_threshold": 2.3,
         "tile_structure_threshold": 2.0,
         "pass_max_flagged_tile_ratio": 0.0,
@@ -291,14 +293,65 @@ def test_global_edit_is_not_applicable_and_never_a_metric_pass() -> None:
         assert check_status(report) is TechnicalCheckStatus.NOT_APPLICABLE
 
 
-def test_full_canvas_support_leaves_no_exterior_and_reports_not_applicable() -> None:
+def test_full_canvas_local_support_is_unverifiable_and_needs_review_in_gate() -> None:
+    # A local edit with nothing measurable outside the mask must never pass (Gemini F3, Opus F2).
     full = encode_binary_mask(Image.new("L", (SIZE, SIZE), 255))
     report = verify_raw_candidate(make_request(candidate_png(), mode="gate", support=full))
     diagnostic = report.preservation_report
     assert diagnostic is not None
-    assert diagnostic.state is PreservationMetricState.NOT_APPLICABLE
+    assert diagnostic.state is PreservationMetricState.UNVERIFIABLE
     assert diagnostic.reason_code is PreservationReasonCode.EMPTY_EXTERIOR
-    assert diagnostic.state is not PreservationMetricState.WITHIN_CALIBRATED_BOUNDS
+    assert report.outcome is TechnicalOutcome.NEEDS_REVIEW
+    assert check_status(report) is TechnicalCheckStatus.UNVERIFIABLE
+
+
+def test_margin_swallowed_exterior_is_needs_review_in_gate() -> None:
+    request = make_request(
+        candidate_png(),
+        mode="gate",
+        metric=binding("gate", exterior_margin_px=60),
+    )
+    report = verify_raw_candidate(request)
+    assert report.outcome is TechnicalOutcome.NEEDS_REVIEW
+    assert check_status(report) is TechnicalCheckStatus.UNVERIFIABLE
+    assert report.preservation_report is not None
+    assert (
+        report.preservation_report.reason_code is PreservationReasonCode.EXTERIOR_REMOVED_BY_MARGIN
+    )
+
+
+def test_thin_measured_exterior_is_needs_review_in_gate() -> None:
+    request = make_request(
+        candidate_png(),
+        mode="gate",
+        metric=binding("gate", exterior_margin_px=30),
+    )
+    report = verify_raw_candidate(request)
+    assert report.outcome is TechnicalOutcome.NEEDS_REVIEW
+    assert report.preservation_report is not None
+    assert (
+        report.preservation_report.reason_code
+        is PreservationReasonCode.INSUFFICIENT_MEASURED_EXTERIOR
+    )
+
+
+def test_full_canvas_support_in_report_mode_leaves_the_outcome_unchanged() -> None:
+    full = encode_binary_mask(Image.new("L", (SIZE, SIZE), 255))
+    with_metric = verify_raw_candidate(make_request(candidate_png(), mode="report", support=full))
+    without = verify_raw_candidate(
+        make_request(candidate_png(), mode="report", support=full, metric=None)
+    )
+    assert with_metric.outcome is without.outcome
+    assert with_metric.checks == without.checks
+
+
+def test_global_edit_in_gate_is_not_applicable_and_contributes_no_metric_pass() -> None:
+    report = verify_raw_candidate(
+        make_request(candidate_png(leak=True), mode="gate", global_edit=True)
+    )
+    assert check_status(report) is TechnicalCheckStatus.NOT_APPLICABLE
+    assert report.preservation_report is not None
+    assert report.preservation_report.state is PreservationMetricState.NOT_APPLICABLE
 
 
 def test_mismatched_candidate_pixel_mode_reports_unverifiable_in_every_metric_mode() -> None:
