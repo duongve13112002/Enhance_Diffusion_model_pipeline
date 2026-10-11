@@ -564,6 +564,7 @@ KEY_ROW_FIELDS: Final = frozenset(
         "support_mask_sha256",
     }
 )
+KEY_EXCLUDED_ROW_FIELDS: Final = frozenset({"row_id", "metric_state", "reason_code"})
 
 
 def _read_key(path: Path, route_id: str) -> dict[str, Any]:
@@ -576,6 +577,16 @@ def _read_key(path: Path, route_id: str) -> dict[str, Any]:
         for item in key["rows"]:
             if not isinstance(item, dict) or set(item) != KEY_ROW_FIELDS:
                 raise LabelKitError("label key rows are incomplete or unknown")
+            if item["metric_decision"] not in {decision.value for decision in GateDecision}:
+                raise LabelKitError("label key row has an unknown metric decision")
+        excluded = key["excluded_rows"]
+        if not isinstance(excluded, list) or any(
+            not isinstance(item, dict)
+            or set(item) != KEY_EXCLUDED_ROW_FIELDS
+            or not all(isinstance(value, str) for value in item.values())
+            for item in excluded
+        ):
+            raise LabelKitError("label key excluded rows are malformed")
         return key
     except (ValueError, KeyError, TypeError) as error:
         raise LabelKitError("label key is invalid") from error

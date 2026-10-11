@@ -896,17 +896,22 @@ def test_swapped_candidate_with_a_rewritten_sheet_hash_is_refused(
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
 
 
+@pytest.mark.parametrize("swapped", ["candidate", "support_mask"])
 def test_swapped_candidate_with_a_matching_sheet_digest_still_fails_the_row_binding(
-    project: tuple[Path, LabelRoundConfig],
+    project: tuple[Path, LabelRoundConfig], swapped: str
 ) -> None:
     root, config = project
     filled, key_path = _filled_round(root, config)
     _, rows = _read_sheet(filled)
-    replacement = _png(Image.new("RGB", (SIZE, SIZE), (9, 9, 9)))
-    (root / rows[0]["candidate_path"]).write_bytes(replacement)
+    index = next(i for i, line in enumerate(rows) if line[f"{swapped}_path"])
+    if swapped == "candidate":
+        replacement = _png(Image.new("RGB", (SIZE, SIZE), (9, 9, 9)))
+    else:
+        replacement = _png(Image.new("L", (SIZE, SIZE), 0))
+    (root / rows[index][f"{swapped}_path"]).write_bytes(replacement)
 
     def rewrite(lines: list[dict[str, str]]) -> None:
-        lines[0]["candidate_sha256"] = hashlib.sha256(replacement).hexdigest()
+        lines[index][f"{swapped}_sha256"] = hashlib.sha256(replacement).hexdigest()
 
     _rewrite_sheet(filled, rewrite)
     # An attacker who also rewrites the key's sheet digest still meets the per-row hashes.
@@ -956,6 +961,42 @@ def test_key_with_unknown_or_missing_fields_is_refused(
     rows = [{k: v for k, v in item.items() if k != "candidate_sha256"} for item in original["rows"]]
     key_path.write_text(json.dumps({**original, "rows": rows}))
     with pytest.raises(LabelKitError, match="rows are incomplete"):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+
+
+@pytest.mark.parametrize("decision", ["maybe", "", None, ["pass"]], ids=repr)
+def test_key_row_with_an_unknown_metric_decision_is_a_kit_error(
+    project: tuple[Path, LabelRoundConfig], decision: Any
+) -> None:
+    root, config = project
+    filled, key_path = _filled_round(root, config)
+    key = json.loads(key_path.read_text())
+    key["rows"][0]["metric_decision"] = decision
+    key_path.write_text(json.dumps(key))
+    with pytest.raises(LabelKitError):
+        build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        "garbage",
+        ["garbage"],
+        [{"row_id": "r1", "metric_state": "unverifiable"}],
+        [{"row_id": "r1", "metric_state": "unverifiable", "reason_code": "x", "extra": "y"}],
+        [{"row_id": "r1", "metric_state": "unverifiable", "reason_code": 3}],
+    ],
+    ids=repr,
+)
+def test_key_with_malformed_excluded_rows_is_refused(
+    project: tuple[Path, LabelRoundConfig], excluded: Any
+) -> None:
+    root, config = project
+    filled, key_path = _filled_round(root, config)
+    key = json.loads(key_path.read_text())
+    key["excluded_rows"] = excluded
+    key_path.write_text(json.dumps(key))
+    with pytest.raises(LabelKitError, match="excluded rows are malformed"):
         build_manifest_from_sheet(root, config, ROUTE, filled_sheet=filled, key_path=key_path)
 
 

@@ -111,7 +111,8 @@ class PreservationMetricParameters(BaseModel):
     max_colour_gain_deviation: FiniteFloat = Field(ge=0.0, le=1.0)
     max_colour_offset: FiniteFloat = Field(ge=0.0, le=255.0)
     min_exterior_tiles: StrictInt = Field(ge=1, le=1_000_000)
-    # A tile is scored on its usable exterior pixels when they cover at least this share of it.
+    # Every tile with a usable exterior pixel is scored for flags; it counts as clean evidence
+    # only when its usable pixels cover at least this share of it.
     min_tile_exterior_fraction: FiniteFloat = Field(gt=0.0, le=1.0)
     # Share of the pixels outside the support mask that must be scored; margin, halo and
     # unscored tiles all count as unmeasured, so unmeasured damage cannot read as a pass.
@@ -478,52 +479,58 @@ def measure_exterior_preservation(
     # Structure is computed on the contiguous image, then travels with the pixels so tile
     # shifts cannot create seams in the gradient.
     stacked = np.concatenate((fitted, _lightness_gradient(fitted)[..., None]), axis=-1)
-    # A tile straddling the mask edge or the shifted canvas border is scored on the exterior
-    # pixels it still has, so damage there cannot hide in an unscored tile.
+    # Every tile holding a usable exterior pixel is scored, so damage beside the mask edge or
+    # the shifted canvas border cannot hide in an unscored tile. Only tiles whose usable
+    # pixels reach ``min_tile_exterior_fraction`` count as clean evidence; a smaller tile can
+    # add a flag (and is then counted as evaluated) but never dilutes the flagged ratio.
     canvas_tiles = _tile_sum(np.ones((height, width), dtype=np.float32), tile)
     usable = exterior & valid
     usable_tiles = _tile_sum(usable.astype(np.float32), tile)
-    eligible = (usable_tiles > 0) & (
-        usable_tiles >= parameters.min_tile_exterior_fraction * canvas_tiles
-    )
+    has_usable = usable_tiles > 0
+    eligible = has_usable & (usable_tiles >= parameters.min_tile_exterior_fraction * canvas_tiles)
     choice_shifts, matched = _local_alignment(
-        source_luma, _luma(fitted), valid, usable, eligible, parameters
+        source_luma, _luma(fitted), valid, usable, has_usable, parameters
     )
     evaluated = eligible & matched
+    partial = has_usable & ~eligible & matched
+    scored = evaluated | partial
     exterior_tile_count = int((_tile_sum(exterior.astype(np.float32), tile) > 0).sum())
-    excluded = exterior_tile_count - int(evaluated.sum())
-    evaluated_count = int(evaluated.sum())
-    if evaluated_count < parameters.min_exterior_tiles:
+    if int(evaluated.sum()) < parameters.min_exterior_tiles:
         raise PreservationMetricError(PreservationReasonCode.INSUFFICIENT_EXTERIOR_TILES)
-    stacked, valid = _apply_local_shifts(stacked, valid, choice_shifts, evaluated, tile)
-    pixel_mask = _upsample(evaluated, tile, height, width) & valid & exterior
+    stacked, valid = _apply_local_shifts(stacked, valid, choice_shifts, scored, tile)
+    scored_mask = _upsample(scored, tile, height, width) & valid & exterior
+    # The coverage floor counts clean-evidence tiles only, as before partial tiles were scored.
+    pixel_mask = scored_mask & _upsample(evaluated, tile, height, width)
     measured_fraction = _unit_ratio(float(pixel_mask.sum()) / unsupported_pixels)
     if measured_fraction < parameters.min_measured_exterior_fraction:
         raise PreservationMetricError(PreservationReasonCode.INSUFFICIENT_MEASURED_EXTERIOR)
 
     delta_e = np.zeros((height, width), dtype=np.float32)
-    delta_e[pixel_mask] = _delta_e76(source_rgb[pixel_mask], stacked[..., :3][pixel_mask])
+    delta_e[scored_mask] = _delta_e76(source_rgb[scored_mask], stacked[..., :3][scored_mask])
     structure = np.zeros((height, width), dtype=np.float32)
-    structure[pixel_mask] = np.abs(_lightness_gradient(source_rgb) - stacked[..., 3])[pixel_mask]
+    structure[scored_mask] = np.abs(_lightness_gradient(source_rgb) - stacked[..., 3])[scored_mask]
 
-    weights = _tile_sum(pixel_mask.astype(np.float32), tile)
+    weights = _tile_sum(scored_mask.astype(np.float32), tile)
     with np.errstate(invalid="ignore", divide="ignore"):
         tile_delta_e = _tile_sum(delta_e, tile) / weights
         tile_structure = _tile_sum(structure, tile) / weights
-    delta_e_values = tile_delta_e[evaluated]
-    structure_values = tile_structure[evaluated]
     if not (
-        np.isfinite(delta_e_values).all()
-        and np.isfinite(structure_values).all()
+        np.isfinite(tile_delta_e[scored]).all()
+        and np.isfinite(tile_structure[scored]).all()
         and np.isfinite(gain).all()
         and np.isfinite(offset).all()
     ):
         raise PreservationMetricError(PreservationReasonCode.NON_FINITE_MEASUREMENT)
 
-    flagged = evaluated & (
-        (tile_delta_e > parameters.tile_delta_e_threshold)
-        | (tile_structure > parameters.tile_structure_threshold)
+    over_threshold = (tile_delta_e > parameters.tile_delta_e_threshold) | (
+        tile_structure > parameters.tile_structure_threshold
     )
+    flagged = scored & over_threshold
+    evaluated = evaluated | flagged
+    evaluated_count = int(evaluated.sum())
+    excluded = exterior_tile_count - evaluated_count
+    delta_e_values = tile_delta_e[evaluated]
+    structure_values = tile_structure[evaluated]
     flagged_count = int(flagged.sum())
     origins = _flagged_origins(flagged, tile_delta_e, tile_structure, tile)
     return PreservationMeasurement(
@@ -757,7 +764,7 @@ def _local_alignment(
     eligible: NDArray[np.bool_],
     parameters: PreservationMetricParameters,
 ) -> tuple[NDArray[Any], NDArray[np.bool_]]:
-    """Choose a bounded integer shift per eligible tile; ``matched`` marks scored tiles.
+    """Choose a bounded integer shift per ``eligible`` tile; ``matched`` marks scorable tiles.
 
     ``usable`` holds the exterior pixels valid under the global alignment. A shift is allowed
     only when every usable pixel of the tile stays valid, so a border tile is never slid onto

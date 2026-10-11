@@ -194,7 +194,7 @@ Class invariant: a count or label enters calibration evidence only if it is boun
 |---|---|---|---|---|---|
 | `min_tile_exterior_fraction` | `metric.min_tile_exterior_fraction` (required, no default) | `FiniteFloat`, 0 < x <= 1 | `docs/examples/preservation-metric.example.yaml` (0.5), `configs/preservation-label-round.example.json` | `test_tile_fraction_override_drops_straddling_tiles`, parameter refusal parametrisation, digest pin test | configurable |
 | `min_measured_exterior_fraction` | `metric.min_measured_exterior_fraction` (required, no default) | `FiniteFloat`, 0 < x <= 1 | same files (0.8) | `test_measured_floor_override_can_refuse_any_halo`, `test_insufficient_measured_exterior_is_unverifiable`, digest pin test | configurable |
-| Implementation version "2" | n/a | in the parameters digest | n/a | digest tests | artifact-bound |
+| Implementation version "2" | n/a | separate field: manifest check `preservation_calibration.py:295` and key binding `_verify_key_bindings` (not in the parameters digest; corrected by the PM in attempt 3) | n/a | manifest-version and key-binding tests | artifact-bound |
 | Key layout: `KEY_VERSION="2"`, `KEY_TOP_FIELDS`, `KEY_ROW_FIELDS`, `excluded_rows` shape | n/a | allowlist, unknown/missing field refused | n/a | label-kit refusal tests | protocol-bound |
 | Reason codes `exterior_removed_by_margin`, `insufficient_measured_exterior` | n/a | enum | n/a | metric tests | protocol-bound |
 | Pixel halo of 1 around the mask and 1 around the invalid border | n/a | n/a | n/a | leak-ring and border-strip tests | safety-bound (gradient taps must not read edited or out-of-canvas pixels) |
@@ -233,3 +233,58 @@ Label round with real labels; any gate profile or calibrated threshold; live edi
 - **What was already done:** metric v2, verifier allowlist, label-kit key v2 with excluded rows and blanked-sheet digest, calibration row state, example configs, 12 mutants, N082.
 - **What the next agent must do:** review the delta only (each listed finding fixed, no regression in changed lines); PM integrates, refreshes `requirements.lock` for numpy, updates README/docs index/`implementation-notes.md`/`tasks/LESSONS_LEARNED.md` once at acceptance, then the user runs the real label round.
 - **What must not be repeated:** do not recompute metric output at manifest build; do not count unmeasurable rows as evidence; do not map empty exterior to `not_applicable`; do not run mutants without confirming the import origin (`pythonpath` override); do not rerun attempt-1 mutants.
+
+## Attempt 3 (PM direct fix after two review rounds, decision 130)
+
+Reviews: Gemini a2 delta re-review ACCEPT; Opus a2 delta re-review RETURN on N1 (P2 false pass) plus P3s. Both files are committed with this attempt.
+
+### N1 fixed as a class
+
+- **Invariant:** every tile holding a usable exterior pixel is scored for flags. Only tiles at or above `min_tile_exterior_fraction` count as clean evidence and coverage. A sub-fraction tile that flags is counted as evaluated and flagged, so it raises the ratio and never dilutes it.
+- **Code:** `preservation_metric.py`, `measure_exterior_preservation`. The local search covers every tile with usable pixels. `partial` tiles are scored. The coverage floor still uses clean-evidence tiles only, and `evaluated = evaluated | flagged`.
+- **Siblings probed:**
+  - one-sided bands on all four sides at the example tile size;
+  - a stricter fraction override (it now removes clean evidence, never damage);
+  - border strips after a shift (existing tests);
+  - narrow edge tiles of a canvas that is not a multiple of the tile size.
+- **Tests:**
+  - `test_one_sided_band_in_sub_fraction_tiles_is_never_a_pass` (top/bottom/left/right, example parameters, support 81..175 on 256 px);
+  - `test_clean_candidate_passes_with_sub_fraction_tiles_scored` (shifts 0, (1,2), (-2,1));
+  - `test_tile_fraction_override_never_hides_a_damaged_straddling_tile`;
+  - `test_tile_fraction_override_drops_clean_straddling_tiles_from_the_evidence` (replaces `test_tile_fraction_override_drops_straddling_tiles`).
+- **Implementation version:** stays "2". Version 2 never merged, and no manifest or label round exists.
+
+### P3 items
+
+- **P3-1:** the swapped support-mask variant of the row-binding test, kills MR3.
+- **P3-2:** a canvas that is not a multiple of the tile size, kills MR2:
+  - `test_partial_edge_tiles_of_a_non_multiple_canvas_count_as_evidence`, which also pins coverage pixels;
+  - `test_damaged_edge_strip_of_a_non_multiple_canvas_is_rejected` (4/7 px strips, with and without a shift).
+- **Opus P3-1:** the two remaining Hypothesis `max_examples` pins in `test_preservation_calibration.py` were removed.
+- **P3-3:** an unknown key `metric_decision` is now a `LabelKitError` (`_read_key` allowlist).
+- **P3-4:** the `excluded_rows` shape is validated (`KEY_EXCLUDED_ROW_FIELDS`, string values).
+- **P3-5:** the audit row for the implementation version is corrected above.
+
+### Configuration impact
+
+None new. There are no new settings; `min_tile_exterior_fraction` changed meaning from "scored" to "clean evidence". The existing override tests cover it, plus the two new override tests above. New literal: `KEY_EXCLUDED_ROW_FIELDS`, protocol-bound (key layout).
+
+### Checks (PM, once)
+
+- **Focused 10-file suite** via `test_slot.py`, `-n 2`: 551 passed. Two edge-test assertions were tightened afterwards; those tests were rerun and passed.
+- **Lint:** ruff, ruff format, flake8 and mypy are clean on the changed files.
+
+### Mutants (in place, restored, focused metric and label-kit tests)
+
+| Mutant | Result |
+|---|---|
+| M1: flag only clean-evidence tiles | killed |
+| M2: local search over eligible tiles only | killed |
+| M3: coverage counts partial tiles | survived; the coverage-pixel assertion was added, then killed |
+| M4: no `metric_decision` allowlist | killed |
+
+### not_run
+
+- a third review round (decision 130 allows two; this PM fix is verified by the tests and mutants above);
+- the full suite and GitHub Actions (batch CI is canonical);
+- a real label round.

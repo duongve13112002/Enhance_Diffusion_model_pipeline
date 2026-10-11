@@ -290,7 +290,7 @@ def test_parameters_digest_is_stable_and_canonical() -> None:
     assert len(first) == 64 and first != parameters_digest(parameters(tile_px=17))
 
 
-@settings(max_examples=40, deadline=None)
+@settings(deadline=None)
 @given(
     trials=st.integers(1, 120),
     misses=st.integers(0, 120),
@@ -309,7 +309,7 @@ def test_property_precondition_holds_exactly_when_the_bound_is_met(
             check(recorded, bound=bound)
 
 
-@settings(max_examples=40, deadline=None)
+@settings(deadline=None)
 @given(trials=st.integers(1, 200), misses=st.integers(0, 200))
 def test_property_bound_is_monotone_in_misses_and_trials(trials: int, misses: int) -> None:
     misses = min(misses, trials)

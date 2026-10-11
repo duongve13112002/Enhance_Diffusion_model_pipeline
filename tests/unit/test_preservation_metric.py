@@ -554,12 +554,129 @@ def test_measured_floor_override_can_refuse_any_halo() -> None:
     assert error.value.code is PreservationReasonCode.INSUFFICIENT_MEASURED_EXTERIOR
 
 
-def test_tile_fraction_override_drops_straddling_tiles() -> None:
+def test_tile_fraction_override_drops_clean_straddling_tiles_from_the_evidence() -> None:
+    strict = parameters(min_tile_exterior_fraction=1.0, min_measured_exterior_fraction=0.1)
+    lenient = measure_exterior_preservation(SOURCE, SOURCE, ring_support(), parameters())
+    narrow = measure_exterior_preservation(SOURCE, SOURCE, ring_support(), strict)
+    assert narrow.evaluated_tiles < lenient.evaluated_tiles
+    assert narrow.excluded_tiles > lenient.excluded_tiles
+
+
+def test_tile_fraction_override_never_hides_a_damaged_straddling_tile() -> None:
+    # Sub-fraction tiles are still scored for flags: a stricter fraction removes clean
+    # evidence, never damage.
     candidate = edited((38, 38, 90, 90))
     strict = parameters(min_tile_exterior_fraction=1.0, min_measured_exterior_fraction=0.1)
-    lenient = measure_exterior_preservation(SOURCE, candidate, ring_support(), parameters())
-    narrow = measure_exterior_preservation(SOURCE, candidate, ring_support(), strict)
-    assert narrow.evaluated_tiles < lenient.evaluated_tiles
+    result = measure_exterior_preservation(SOURCE, candidate, ring_support(), strict)
+    assert result.flagged_tiles >= 1
+    assert gate_decision(result, strict) is GateDecision.REJECT
+
+
+def example_parameters(**overrides: Any) -> PreservationMetricParameters:
+    # Mirrors docs/examples/preservation-metric.example.yaml, so the sub-fraction case runs
+    # at the shipped tile size, margin, tile fraction and coverage floor.
+    values: dict[str, Any] = {
+        "tile_px": 32,
+        "exterior_margin_px": 4,
+        "registration_trim_fraction": 0.1,
+        "local_shift_radius_px": 2,
+        "colour_fit_max_samples": 262_144,
+        "max_colour_gain_deviation": 0.2,
+        "max_colour_offset": 20.0,
+        "min_exterior_tiles": 16,
+        "min_tile_exterior_fraction": 0.5,
+        "min_measured_exterior_fraction": 0.8,
+        "tile_delta_e_threshold": 2.3,
+        "tile_structure_threshold": 6.0,
+        "pass_max_flagged_tile_ratio": 0.02,
+        "reject_above_flagged_tile_ratio": 0.1,
+    }
+    values.update(overrides)
+    return parameters(**values)
+
+
+EXAMPLE_FIELD = _field(5, size=288, cells=22)
+EXAMPLE_SOURCE = EXAMPLE_FIELD.crop((16, 16, 272, 272))
+
+
+def example_support() -> np.ndarray:
+    # Off-grid: the straddling tiles keep 11-12 of 32 rows or columns once margin and halo
+    # are removed, below the 0.5 tile fraction.
+    support = np.zeros((256, 256), dtype=np.bool_)
+    support[81:176, 81:176] = True
+    return support
+
+
+@pytest.mark.parametrize(
+    "band",
+    [
+        (slice(65, 81), slice(96, 160)),
+        (slice(176, 192), slice(96, 160)),
+        (slice(96, 160), slice(65, 81)),
+        (slice(96, 160), slice(176, 192)),
+    ],
+    ids=["top", "bottom", "left", "right"],
+)
+def test_one_sided_band_in_sub_fraction_tiles_is_never_a_pass(
+    band: tuple[slice, slice],
+) -> None:
+    params = example_parameters()
+    clean = measure_exterior_preservation(EXAMPLE_SOURCE, EXAMPLE_SOURCE, example_support(), params)
+    assert clean.excluded_tiles > 0
+    pixels = np.asarray(EXAMPLE_SOURCE).copy()
+    pixels[band] = 255 - pixels[band]
+    result = measure_exterior_preservation(
+        EXAMPLE_SOURCE, Image.fromarray(pixels), example_support(), params
+    )
+    assert result.flagged_tiles >= 1
+    assert result.evaluated_tiles == clean.evaluated_tiles + result.flagged_tiles
+    assert gate_decision(result, params) is not GateDecision.PASS
+
+
+@pytest.mark.parametrize("shift", [(0, 0), (1, 2), (-2, 1)], ids=str)
+def test_clean_candidate_passes_with_sub_fraction_tiles_scored(shift: tuple[int, int]) -> None:
+    dx, dy = shift
+    candidate = EXAMPLE_FIELD.crop((16 + dx, 16 + dy, 272 + dx, 272 + dy))
+    params = example_parameters()
+    result = measure_exterior_preservation(EXAMPLE_SOURCE, candidate, example_support(), params)
+    assert result.flagged_tiles == 0
+    assert gate_decision(result, params) is GateDecision.PASS
+
+
+EDGE_SOURCE = BIG.crop((16, 16, 116, 116))
+
+
+def edge_support() -> np.ndarray:
+    support = np.zeros((100, 100), dtype=np.bool_)
+    support[40:60, 40:60] = True
+    return support
+
+
+def test_partial_edge_tiles_of_a_non_multiple_canvas_count_as_evidence() -> None:
+    # 100 px is not a multiple of the 16 px tile: the 4 px edge tiles are judged on their own
+    # area, so a clean edge tile is evidence, not an exclusion.
+    # Of the 7 x 7 tiles only the one at (48, 48) is excluded: the support and its halo leave
+    # 87 of its 256 pixels, below the 0.5 fraction. All 13 narrow edge tiles count.
+    result = measure_exterior_preservation(EDGE_SOURCE, EDGE_SOURCE, edge_support(), parameters())
+    assert result.evaluated_tiles == 48
+    assert result.excluded_tiles == 1
+    # The clean sub-fraction tile is scored for flags but its 87 pixels are not coverage.
+    assert result.exterior_pixels == 100 * 100 - 22 * 22 - 87
+
+
+@pytest.mark.parametrize("strip", [4, 7])
+@pytest.mark.parametrize("shift", [(0, 0), (2, 0)], ids=str)
+def test_damaged_edge_strip_of_a_non_multiple_canvas_is_rejected(
+    strip: int, shift: tuple[int, int]
+) -> None:
+    dx, dy = shift
+    pixels = np.asarray(BIG.crop((16 + dx, 16 + dy, 116 + dx, 116 + dy))).copy()
+    pixels[:, -strip:] = 255 - pixels[:, -strip:]
+    pixels[-strip:, :] = 255 - pixels[-strip:, :]
+    result = measure_exterior_preservation(
+        EDGE_SOURCE, Image.fromarray(pixels), edge_support(), parameters()
+    )
+    assert gate_decision(result, parameters()) is GateDecision.REJECT
 
 
 def test_only_a_declared_global_edit_may_be_not_applicable() -> None:
