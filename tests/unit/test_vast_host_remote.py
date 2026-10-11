@@ -18,12 +18,15 @@ import os
 import re
 import struct
 import sys
+import tempfile
 import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 import image_correction
 from image_correction import vast_host as vh
@@ -226,6 +229,201 @@ def test_crd_allow_names_must_be_plain_file_names(
     code = vh.main(["foreign-credentials", "--project-root", str(tmp_path), "--allow", allow])
     assert code == 2
     assert "plain service key file name" in capsys.readouterr().err
+
+
+# --- F1/F2: tracked placeholders by manifest identity, the expected key set from the profile ---
+
+PLACEHOLDER = b"tracked placeholder, not a secret"
+
+
+def _sha(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()
+
+
+def _stage_placeholder(root: Path, *, name: str = "README.md", body: bytes = PLACEHOLDER) -> Path:
+    """Write ``.secrets/<name>`` and a release manifest that lists it with the body's hash."""
+
+    path = root / ".secrets" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+    entry = {"path": f".secrets/{name}", "bytes": len(body), "sha256": _sha(body)}
+    (root / "MANIFEST.json").write_text(json.dumps({"files": [entry]}), encoding="utf-8")
+    return path
+
+
+def _clean_credential_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.upper().startswith(vh.FOREIGN_ENV_PREFIXES) or name.upper() in vh.HF_ENV_NAMES:
+            monkeypatch.delenv(name)
+
+
+def test_crd_real_release_manifest_lists_the_tracked_secrets_readme() -> None:
+    # Read from MANIFEST.json only; the real .secrets/ directory is never opened.
+    placeholders = vh.tracked_secret_placeholders(ROOT)
+    assert set(placeholders) == {"README.md"}
+    assert len(placeholders["README.md"]) == 64
+
+
+def test_crd_tracked_placeholder_with_the_manifest_hash_is_allowed(tmp_path: Path) -> None:
+    _stage_placeholder(tmp_path)
+    _secret(tmp_path, vh.HF_TOKEN_NAME)
+    assert vh.foreign_credential_findings(tmp_path, {}, []) == []
+
+
+def test_crd_placeholder_edited_after_the_release_is_a_finding(tmp_path: Path) -> None:
+    path = _stage_placeholder(tmp_path)
+    path.write_bytes(PLACEHOLDER + b" plus a pasted key")
+    assert vh.foreign_credential_findings(tmp_path, {}, []) == [
+        {"kind": "secret_placeholder_modified", "name": "README.md"}
+    ]
+
+
+def test_crd_placeholder_name_alone_is_not_enough(tmp_path: Path) -> None:
+    (tmp_path / ".secrets").mkdir()
+    (tmp_path / ".secrets/README.md").write_bytes(PLACEHOLDER)
+    assert vh.foreign_credential_findings(tmp_path, {}, []) == [
+        {"kind": "secret_file", "name": "README.md"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "not json",
+        "[]",
+        json.dumps({"files": "no"}),
+        json.dumps({"files": [{"path": ".secrets/README.md"}]}),
+        json.dumps({"files": [{"path": ".secrets/README.md", "sha256": "xyz"}]}),
+        json.dumps({"files": [{"path": "docs/README.md", "sha256": _sha(PLACEHOLDER)}]}),
+        json.dumps({"files": [{"path": ".secrets/sub/README.md", "sha256": _sha(PLACEHOLDER)}]}),
+        json.dumps({"files": [{"path": ".secrets/qwen.api-key", "sha256": _sha(PLACEHOLDER)}]}),
+        json.dumps(
+            {
+                "files": [
+                    {"path": ".secrets/README.md", "sha256": _sha(PLACEHOLDER)},
+                    {"path": ".secrets/README.md", "sha256": _sha(b"another body")},
+                ]
+            }
+        ),
+    ],
+)
+def test_crd_malformed_or_conflicting_manifest_entries_allow_nothing(
+    tmp_path: Path, manifest: str
+) -> None:
+    (tmp_path / ".secrets").mkdir()
+    (tmp_path / ".secrets/README.md").write_bytes(PLACEHOLDER)
+    (tmp_path / ".secrets/qwen.api-key").write_bytes(PLACEHOLDER)
+    (tmp_path / "MANIFEST.json").write_text(manifest, encoding="utf-8")
+    kinds = {item["kind"] for item in vh.foreign_credential_findings(tmp_path, {}, [])}
+    assert kinds == {"secret_file"}
+
+
+def test_crd_oversized_or_non_regular_placeholder_is_a_finding(tmp_path: Path) -> None:
+    path = _stage_placeholder(tmp_path, body=b"x" * (vh.MAX_PLACEHOLDER_BYTES + 1))
+    assert vh.foreign_credential_findings(tmp_path, {}, []) == [
+        {"kind": "secret_placeholder_modified", "name": "README.md"}
+    ]
+    path.unlink()
+    path.mkdir()
+    assert vh.foreign_credential_findings(tmp_path, {}, []) == [
+        {"kind": "secret_not_regular", "name": "README.md"}
+    ]
+
+
+@pytest.fixture(scope="module")
+def property_base(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("crd-property")
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    body=st.one_of(st.just(PLACEHOLDER), st.binary(max_size=80)),
+    extra=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789", min_size=1, max_size=20),
+)
+def test_crd_property_only_the_exact_listed_bytes_pass(
+    property_base: Path, body: bytes, extra: str
+) -> None:
+    # Invariant: a .secrets file outside the HF token and the allow list passes only when the
+    # manifest lists its exact name with the SHA-256 of its exact bytes.
+    root = Path(tempfile.mkdtemp(dir=property_base))
+    _stage_placeholder(root, body=PLACEHOLDER)
+    (root / ".secrets" / "README.md").write_bytes(body)
+    (root / ".secrets" / f"x{extra}").write_bytes(PLACEHOLDER)
+    names = {item["name"] for item in vh.foreign_credential_findings(root, {}, [])}
+    assert f"x{extra}" in names
+    assert ("README.md" not in names) == (body == PLACEHOLDER)
+
+
+def _profile(root: Path, services: object) -> str:
+    (root / "configs").mkdir(exist_ok=True)
+    (root / "configs/remote.json").write_text(json.dumps({"services": services}), encoding="utf-8")
+    return "configs/remote.json"
+
+
+def test_crd_profile_session_key_names_cover_the_real_remote_profile() -> None:
+    names = vh.profile_session_key_names(ROOT, "configs/vast/l40s-remote.json")
+    assert sorted(names) == ["qwen-service.api-key", "sglang-diffusion-images.api-key"]
+
+
+@pytest.mark.parametrize(
+    "services",
+    [
+        {},
+        [],
+        {"a": {}},
+        {"a": {"key_file": 5}},
+        {"a": {"key_file": "secrets/a.key"}},
+        {"a": {"key_file": ".secrets/sub/a.key"}},
+        {"a": {"key_file": ".secrets/huggingface.token"}},
+        {"a": {"key_file": ".secrets/.hidden"}},
+        {"a": {"key_file": "/abs/.secrets/a.key"}},
+    ],
+)
+def test_crd_profile_session_key_names_reject_hostile_profiles(
+    tmp_path: Path, services: object
+) -> None:
+    with pytest.raises(vh.VastHostError):
+        vh.profile_session_key_names(tmp_path, _profile(tmp_path, services))
+
+
+def test_crd_command_profile_expects_every_service_key_and_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _clean_credential_env(monkeypatch)
+    profile = _profile(
+        tmp_path,
+        {"one": {"key_file": ".secrets/one.api-key"}, "two": {"key_file": ".secrets/two.api-key"}},
+    )
+    _secret(tmp_path, "one.api-key")
+    _secret(tmp_path, "two.api-key")
+    args = ["foreign-credentials", "--project-root", str(tmp_path), "--profile", profile]
+    assert vh.main(args) == 0
+    capsys.readouterr()
+    _secret(tmp_path, "three.api-key")
+    assert vh.main(args) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["findings"] == [{"kind": "secret_file", "name": "three.api-key"}]
+
+
+def test_crd_command_profile_combines_with_an_explicit_allow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clean_credential_env(monkeypatch)
+    profile = _profile(tmp_path, {"one": {"key_file": ".secrets/one.api-key"}})
+    _secret(tmp_path, "one.api-key")
+    _secret(tmp_path, "extra.api-key")
+    base = ["foreign-credentials", "--project-root", str(tmp_path), "--profile", profile]
+    assert vh.main(base) == 3
+    assert vh.main([*base, "--allow", "extra.api-key"]) == 0
+
+
+def test_crd_command_profile_without_services_is_a_setup_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    profile = _profile(tmp_path, {})
+    code = vh.main(["foreign-credentials", "--project-root", str(tmp_path), "--profile", profile])
+    assert code == 2
+    assert "no services" in capsys.readouterr().err
 
 
 # --- SCR-01..04: the scrub is confined to .tmp/, runs/ and named session keys -----------------
@@ -887,3 +1085,13 @@ def test_pool_gpu_used_fails_instead_of_reporting_zero_when_the_query_fails(
     assert vh.main(["gpu-used"]) == 2
     captured = capsys.readouterr()
     assert "could not list" in captured.err and captured.out == ""
+
+
+def test_lif_hold_credential_preflight_expects_the_whole_profile_key_set() -> None:
+    # F2: every service key is on the host after the push, so the preflight takes the profile's
+    # key list and never a single --allow derived from this service's key.
+    text = _script("serve_common.sh")
+    block = text[text.index("hold_require_limits\n") :]
+    call = block[block.index("vast_host_cmd foreign-credentials") :].splitlines()[0]
+    assert '--profile "${REMOTE_PROFILE}"' in call
+    assert "--allow" not in call

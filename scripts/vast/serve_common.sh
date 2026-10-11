@@ -261,8 +261,10 @@ serve_lifecycle() {
   if [ "${SV_HOLD:-0}" = "1" ]; then
     hold_require_limits
     LC_READY_REL=".tmp/vast/ready/${SV_RUNTIME}.json"
-    # Decision 217: only the HF token and the session service keys may exist on this host.
-    vast_host_cmd foreign-credentials --project-root "${ROOT}" --allow "$(basename "${SV_KEY_REL}")"
+    # Decision 217: only the HF token, the tracked placeholders and the session service keys may
+    # exist on this host. The orchestrator pushes every service key before any hold starts, so the
+    # expected set is the whole remote profile's key list, not this service's key alone.
+    vast_host_cmd foreign-credentials --project-root "${ROOT}" --profile "${REMOTE_PROFILE}"
   fi
   take_runtime_lock
   lc_install_traps

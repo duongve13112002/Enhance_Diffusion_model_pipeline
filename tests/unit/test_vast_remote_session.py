@@ -10,8 +10,10 @@ Test names carry the pre-mortem row they close (``tasks/R3_VAST_B_TASK.md``).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -22,12 +24,14 @@ import threading
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import image_correction
+from image_correction import vast_host
 from image_correction import vast_remote as vr
 from image_correction import vast_remote_session as vs
 from image_correction.vast_host import VastHostError, load_host_profile
@@ -173,6 +177,9 @@ class FakeHost:
         self.hash_override: dict[str, str] = {}
         self.cat_override: dict[str, bytes] = {}
         self.find_rows: list[str] | None = None
+        # A cloned-host tree: when set, the credential check runs the REAL vast_host helper on it.
+        self.host_root: Path | None = None
+        self.credential_reports: list[dict[str, Any]] = []
         self.uploads: dict[str, bytes] = {}
         self.unpack_stdin: list[bytes | None] = []
         self.stderr_for: dict[str, str] = {}
@@ -407,6 +414,18 @@ class FakeHost:
         self.gpu_samples.append(used)
         return json.dumps({"compute_pids": pids, "total_mib": TOTAL_MIB, "used_mib": used}) + "\n"
 
+    def _real_foreign_credentials(self, args: list[str]) -> tuple[int, str]:
+        """Run the shipped ``vast_host foreign-credentials`` against the cloned-host tree."""
+
+        assert self.host_root is not None
+        words = [str(self.host_root) if word == "." else word for word in args]
+        out = io.StringIO()
+        # The rented host's environment is clean; the developer machine running the test is not.
+        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(out):
+            code = vast_host.main(["foreign-credentials", *words])
+        self.credential_reports.append(json.loads(out.getvalue()))
+        return code, out.getvalue()
+
     def _probe_references(self, args: list[str]) -> tuple[int, str]:
         count = int(args[args.index("--count") + 1])
         field = args[args.index("--field-name") + 1]
@@ -422,9 +441,15 @@ class FakeHost:
             self.on_command[sub]()
         self.helper_calls = getattr(self, "helper_calls", [])
         self.helper_calls.append((sub, args))
+        if sub == "foreign-credentials" and sub not in self.exit_codes and self.host_root:
+            return self._real_foreign_credentials(args)
         if sub == "store-token":
             file = args[args.index("--file") + 1]
             self.pushed[file] = (stdin or b"").decode().strip()
+            if self.host_root is not None:
+                target = self.host_root / file
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(self.pushed[file] + "\n", encoding="utf-8")
             self.events.append(f"store-token:{Path(file).name}")
             return self.exit_codes.get(sub, 0), "stored\n"
         if sub == "gpu-used":
@@ -437,7 +462,36 @@ class FakeHost:
             return code, f"gpu_used_mib=0 released={str(code == 0).lower()} compute_apps={code}\n"
         if sub == "scrub":
             self.events.append("scrub")
+            if self.host_root is not None:
+                for name in args[args.index("--secret") + 1 :: 2]:
+                    (self.host_root / ".secrets" / name).unlink(missing_ok=True)
         return self.exit_codes.get(sub, 0), "{}\n"
+
+
+PLACEHOLDER_TEXT = "# Secrets\nThis tracked file holds no credential.\n"
+
+
+def write_cloned_host_tree(host_root: Path) -> Path:
+    """A host as ``unpack_bundle.sh`` leaves it: the tracked placeholder and its manifest entry.
+
+    Test-only synthetic content; the real ``.secrets/README.md`` is never read here.
+    """
+
+    secrets = host_root / ".secrets"
+    secrets.mkdir(parents=True)
+    placeholder = secrets / "README.md"
+    placeholder.write_text(PLACEHOLDER_TEXT, encoding="utf-8", newline="\n")
+    manifest = {
+        "files": [
+            {
+                "path": ".secrets/README.md",
+                "bytes": len(PLACEHOLDER_TEXT),
+                "sha256": hashlib.sha256(PLACEHOLDER_TEXT.encode()).hexdigest(),
+            }
+        ]
+    }
+    (host_root / "MANIFEST.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return placeholder
 
 
 class Lab:
@@ -453,6 +507,9 @@ class Lab:
         (self.root / ".secrets" / "vast-ssh-key").write_text(SSH_KEY_TEXT, encoding="utf-8")
         self.clock = Clock()
         self.host = FakeHost(self.root)
+        self.host_root = (tmp_path / "host").resolve()
+        self.host.host_root = self.host_root
+        self.placeholder = write_cloned_host_tree(self.host_root)
         self.host.start_servers(("vlm", "sglang"))
         self.logs: list[str] = []
         self.raw = json.loads((ROOT / "configs/vast/l40s-remote.json").read_text(encoding="utf-8"))
@@ -476,6 +533,7 @@ class Lab:
         port_free: Callable[[int], bool] = lambda port: True,
         fingerprint: str | None = None,
         endpoints: tuple[vr.Endpoint, ...] = (DIRECT, PROXY),
+        discard_stale_keys: bool = False,
     ) -> vs.VastSession:
         profile = self.profile()
         host_profile = load_host_profile(self.root / profile.host_profile)
@@ -503,6 +561,7 @@ class Lab:
             run_id=run_id,
             runtime=runtime,
             log=self.logs.append,
+            discard_stale_keys=discard_stale_keys,
         )
 
     def report(self, result: vs.SessionResult) -> dict[str, Any]:
@@ -687,7 +746,7 @@ def test_u4_a_gguf_that_does_not_load_falls_back_to_the_bf16_snapshot(lab: Lab) 
         ("sglang", "bf16"),
     ]
     rows = [row for row in report["fit_table"] if row["set"] == ["sglang", "vlm"]]
-    assert rows and rows[0]["outcome"] == "not_fit" and "the start failed" in rows[0]["reason"]
+    assert rows and rows[0]["outcome"] == "start_failed" and "the start failed" in rows[0]["reason"]
     assert result.exit_code == 0 and _outcomes(result)["e2e-generation"] == "passed"
 
 
@@ -2130,3 +2189,401 @@ def test_the_rendered_profile_is_accepted_by_the_runtime_settings_loader() -> No
     finally:
         scratch.unlink(missing_ok=True)
     assert resolved.settings.vision.base_url == "http://127.0.0.1:18080/v1"
+
+
+# ---------------------------------------------------------------------------------------
+# Attempt 2: credential check on a cloned host (F1), interrupts (F3), reconnect race (F4)
+# ---------------------------------------------------------------------------------------
+
+
+def _connect_error(lab: Lab, result: vs.SessionResult) -> str:
+    return str(lab.report(result)["connect_error"])
+
+
+def test_f1_the_real_credential_check_accepts_a_cloned_host_with_its_tracked_placeholder(
+    lab: Lab,
+) -> None:
+    assert lab.placeholder.is_file()
+    result = lab.session().run()
+    assert result.exit_code == 0, (result.issues, [(r.step_id, r.reason) for r in result.steps])
+    assert [report["status"] for report in lab.host.credential_reports] == ["ok"]
+
+
+def _tamper_text(lab: Lab) -> None:
+    lab.placeholder.write_text(PLACEHOLDER_TEXT + "ANTHROPIC_API_KEY=sk-dummy\n", encoding="utf-8")
+
+
+def _unlisted_note(lab: Lab) -> None:
+    (lab.host_root / ".secrets" / "notes.md").write_text(PLACEHOLDER_TEXT, encoding="utf-8")
+
+
+def _real_looking_key(lab: Lab) -> None:
+    (lab.host_root / ".secrets" / "anthropic.api-key").write_text("sk-dummy\n", encoding="utf-8")
+
+
+def _no_manifest(lab: Lab) -> None:
+    (lab.host_root / "MANIFEST.json").unlink()
+
+
+def _manifest_hash_of_another_file(lab: Lab) -> None:
+    manifest = lab.host_root / "MANIFEST.json"
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    document["files"][0]["sha256"] = hashlib.sha256(b"another file").hexdigest()
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+
+
+def _placeholder_is_a_directory(lab: Lab) -> None:
+    lab.placeholder.unlink()
+    lab.placeholder.mkdir()
+
+
+@pytest.mark.parametrize(
+    "tamper, kind",
+    [
+        (_tamper_text, "secret_placeholder_modified"),
+        (_unlisted_note, "secret_file"),
+        (_real_looking_key, "secret_file"),
+        (_no_manifest, "secret_file"),
+        (_manifest_hash_of_another_file, "secret_placeholder_modified"),
+        (_placeholder_is_a_directory, "secret_not_regular"),
+    ],
+)
+def test_f1_only_the_manifest_listed_placeholder_is_tolerated_never_a_name_alone(
+    lab: Lab, tamper: Callable[[Lab], None], kind: str
+) -> None:
+    tamper(lab)
+    result = lab.session().run()
+    assert result.exit_code == 3 and "credential check" in _connect_error(lab, result)
+    assert [item["kind"] for item in lab.host.credential_reports[0]["findings"]] == [kind]
+    assert lab.host.pushed == {} and lab.host.tunnels == []
+
+
+def test_f2_the_connect_check_expects_exactly_the_profile_keys_and_refuses_any_other(
+    lab: Lab,
+) -> None:
+    (lab.host_root / ".secrets" / "third-service.api-key").write_text("x\n", encoding="utf-8")
+    result = lab.session().run()
+    assert result.exit_code == 3
+    findings = lab.host.credential_reports[0]["findings"]
+    assert findings == [{"kind": "secret_file", "name": "third-service.api-key"}]
+    assert lab.host.pushed == {}
+
+
+def _report_file(lab: Lab, run_id: str = "t1") -> dict[str, Any]:
+    text = (lab.root / "runs" / "vast-remote" / run_id / "report.json").read_text(encoding="utf-8")
+    report: dict[str, Any] = json.loads(text)
+    return report
+
+
+def _destroy_lines(lab: Lab) -> int:
+    return sum("DESTROY THE VAST INSTANCE" in line for line in lab.logs)
+
+
+def _host_secret_names(lab: Lab) -> list[str]:
+    return sorted(path.name for path in (lab.host_root / ".secrets").iterdir())
+
+
+def test_f3_ctrl_c_while_the_tunnel_opens_still_cleans_up_and_a_rerun_is_not_blocked(
+    lab: Lab,
+) -> None:
+    session = lab.session()
+    original = lab.host.popen
+
+    def interrupt(argv: Sequence[str], log_path: Path, env: Any) -> FakeProc:
+        if Path(argv[0]).name == "ssh":
+            raise KeyboardInterrupt
+        return original(argv, log_path, env)
+
+    session.rt.popen = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        session.run()
+    assert _key_files(lab) == [], "the local session keys must be deleted"
+    assert _host_secret_names(lab) == ["README.md"], "the host keys must be scrubbed"
+    assert "scrub" in lab.host.events
+    assert _destroy_lines(lab) == 1
+    report = _report_file(lab)
+    assert report["interrupted"] is True and report["exit_code"] == 4
+    assert {item["outcome"] for item in report["steps"]} == {"not_run"}
+    again = lab.session(run_id="t2").run()
+    assert again.exit_code == 0, (again.issues, [(r.step_id, r.reason) for r in again.steps])
+
+
+def test_f3_ctrl_c_before_the_session_reached_the_host_leaves_nothing_and_prints_the_line(
+    lab: Lab,
+) -> None:
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    lab.host.on_command["preflight"] = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        lab.session().run()
+    assert _key_files(lab) == [] and lab.host.pushed == {}
+    assert _destroy_lines(lab) == 1
+
+
+def test_f3_ctrl_c_during_a_step_stops_the_services_and_marks_the_step_interrupted(
+    lab: Lab,
+) -> None:
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    lab.host.on_command["probe-references"] = interrupt
+    session = lab.session()
+    with pytest.raises(KeyboardInterrupt):
+        session.run()
+    outcomes = {item["id"]: item for item in _report_file(lab)["steps"]}
+    assert outcomes["sglang-solo"]["outcome"] == "passed"
+    assert outcomes["references-2"]["outcome"] == "failed"
+    assert "interrupted" in outcomes["references-2"]["reason"]
+    assert outcomes["references-4"]["outcome"] == "not_run"
+    assert "stop-file:sglang" in lab.host.events
+    assert _key_files(lab) == [] and _host_secret_names(lab) == ["README.md"]
+    assert lab.host.tunnels[0][1].terminated
+    assert _destroy_lines(lab) == 1
+
+
+def test_f3_ctrl_c_inside_teardown_does_not_skip_the_tunnel_stop_or_the_key_deletion(
+    lab: Lab,
+) -> None:
+    session = lab.session()
+    original = session.teardown
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    def teardown_with_ctrl_c() -> None:
+        lab.host.on_command["scrub"] = interrupt
+        original()
+
+    session.teardown = teardown_with_ctrl_c  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        session.run()
+    assert lab.host.tunnels[0][1].terminated
+    assert _key_files(lab) == []
+    assert any(issue.startswith("remote-scrub: interrupted") for issue in session.issues)
+    assert _destroy_lines(lab) == 1
+
+
+def test_f3_an_unexpected_exception_while_connecting_is_reported_and_cleaned_up(lab: Lab) -> None:
+    def crash() -> None:
+        raise RuntimeError("unexpected failure in the double")
+
+    lab.host.on_command["session-start"] = crash
+    result = lab.session().run()
+    assert result.exit_code == 3
+    assert "unexpected RuntimeError" in _connect_error(lab, result)
+    assert _key_files(lab) == [] and _destroy_lines(lab) == 1
+    assert "scrub" in lab.host.events, "session-start was reached, so the host is scrubbed"
+
+
+def test_f3_a_session_that_is_interrupted_twice_still_prints_the_destroy_line_once(
+    lab: Lab,
+) -> None:
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    lab.host.on_command["preflight"] = interrupt
+    lab.host.on_command["scrub"] = interrupt
+    session = lab.session()
+    with pytest.raises(KeyboardInterrupt):
+        session.run()
+    assert _destroy_lines(lab) == 1 and session.destroy_printed
+    assert _key_files(lab) == []
+
+
+def test_f3_the_destroy_line_is_printed_even_when_the_report_cannot_be_written(lab: Lab) -> None:
+    session = lab.session()
+
+    def broken_finish(connect_error: str) -> Any:
+        raise OSError("the evidence directory is not writable")
+
+    session.finish = broken_finish  # type: ignore[method-assign]
+    with pytest.raises(OSError, match="not writable"):
+        session.run()
+    assert _destroy_lines(lab) == 1
+    assert _key_files(lab) == []
+
+
+STALE_KEY = ".secrets/qwen-service.api-key"
+
+
+def test_f3_a_stale_key_file_is_refused_unless_the_operator_asks_to_discard_it(lab: Lab) -> None:
+    stale = lab.root / STALE_KEY
+    stale.write_text("left-by-an-aborted-run\n", encoding="utf-8")
+    refused = lab.session().run()
+    assert refused.exit_code == 3 and "--discard-stale-keys" in _connect_error(lab, refused)
+    assert stale.read_text(encoding="utf-8") == "left-by-an-aborted-run\n"
+    assert lab.host.pushed == {} and lab.host.calls == []
+    assert lab.report(refused)["stale_keys_discarded"] == []
+    again = lab.session(run_id="t2", discard_stale_keys=True)
+    result = again.run()
+    assert result.exit_code == 0, (result.issues, [(r.step_id, r.reason) for r in result.steps])
+    assert _report_file(lab, "t2")["stale_keys_discarded"] == [STALE_KEY]
+    assert _key_files(lab) == []
+    assert any("discarded" in line and STALE_KEY in line for line in lab.logs)
+    assert "left-by-an-aborted-run" not in lab.all_text()
+
+
+def test_f3_discarding_never_follows_or_removes_anything_but_a_regular_key_file(lab: Lab) -> None:
+    target = lab.root / STALE_KEY
+    target.mkdir()
+    (target / "keep.txt").write_text("keep", encoding="utf-8")
+    result = lab.session(discard_stale_keys=True).run()
+    assert result.exit_code == 3 and "is not a plain file" in _connect_error(lab, result)
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert lab.host.pushed == {} and lab.host.calls == []
+
+
+def test_f3_the_cli_flag_reaches_the_session_and_ctrl_c_exits_with_the_interrupt_status(
+    capsys: pytest.CaptureFixture[str], lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[str, Any]] = []
+    profile = "configs/vast/l40s-remote.json"
+    shutil.copyfile(ROOT / profile, lab.root / profile)
+
+    class Recorder:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            seen.append(kwargs)
+
+        def run(self) -> vs.SessionResult:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(vs, "VastSession", Recorder)
+    arguments = _run_arguments(
+        lab, "--host", HOST, "--port", "22", "--user", "root", "--host-key-fingerprint"
+    )
+    arguments.append(lab.host.host_key.fingerprint)
+    assert vs.main(arguments) == vs.EXIT_INTERRUPTED == 130
+    assert seen[-1]["discard_stale_keys"] is False
+    assert "cleanup ran" in capsys.readouterr().err
+    assert vs.main([*arguments, "--discard-stale-keys"]) == 130
+    assert seen[-1]["discard_stale_keys"] is True
+
+
+def _slow_supervisor() -> tuple[
+    vs.TunnelSupervisor, list[FakeProc], threading.Event, threading.Event
+]:
+    entered, release = threading.Event(), threading.Event()
+    state = {"verifies": 0}
+
+    def verify() -> None:
+        state["verifies"] += 1
+        if state["verifies"] >= 1:
+            entered.set()
+            assert release.wait(20), "the test never released the verify"
+
+    procs = [FakeProc(), FakeProc(), FakeProc()]
+    supervisor, _clock, _sleeps = _supervisor(procs, verify=verify)
+    return supervisor, procs, entered, release
+
+
+def test_f4_a_reconnect_in_flight_cannot_spawn_after_the_supervisor_is_closed() -> None:
+    supervisor, procs, entered, release = _slow_supervisor()
+    supervisor.start()
+    assert len(procs) == 2
+    supervisor._process.exit_code = 255  # the tunnel is lost
+    failures: list[BaseException] = []
+
+    def reconnect() -> None:
+        try:
+            supervisor.reconnect()
+        except BaseException as error:  # the thread reports to the test
+            failures.append(error)
+
+    worker = threading.Thread(target=reconnect)
+    worker.start()
+    assert entered.wait(20)
+    supervisor.stop()
+    release.set()
+    worker.join(20)
+    assert not worker.is_alive()
+    assert len(procs) == 2, "no ssh child may be started once the supervisor is closed"
+    assert supervisor.closed and not supervisor.alive()
+    assert failures and isinstance(failures[0], vr.VastRemoteError)
+
+
+def test_f4_a_closed_supervisor_refuses_every_later_reconnect_and_start() -> None:
+    supervisor, procs, _entered, release = _slow_supervisor()
+    release.set()
+    supervisor.start()
+    supervisor.close()
+    supervisor.close()
+    with pytest.raises(vr.VastRemoteError, match="closed"):
+        supervisor.reconnect()
+    with pytest.raises(vr.VastRemoteError, match="closed"):
+        supervisor.start()
+    assert len(procs) == 2
+
+
+def test_f4_a_halted_watchdog_never_reconnects_and_never_trips_on_a_late_failure() -> None:
+    supervisor, procs, entered, release = _slow_supervisor()
+    supervisor.start()
+    supervisor._process.exit_code = 255
+    dog = vs.Watchdog(
+        supervisor,
+        deadline_at=10_000.0,
+        poll_seconds=30.0,
+        on_reconnected=lambda: None,
+        monotonic=lambda: 0.0,
+    )
+    ticker = threading.Thread(target=dog.tick)
+    ticker.start()
+    assert entered.wait(20)
+    dog.request_halt()
+    supervisor.close()
+    release.set()
+    ticker.join(20)
+    assert not ticker.is_alive()
+    assert len(procs) == 2 and not dog.abort.is_set()
+    dog.tick()  # a tick after the halt does nothing at all
+    assert len(procs) == 2 and not dog.abort.is_set()
+
+
+def test_f4_teardown_closes_the_supervisor_before_it_waits_for_the_watchdog(lab: Lab) -> None:
+    session = lab.session()
+    order: list[str] = []
+
+    def hook() -> None:
+        if session.watchdog is None or order:
+            return
+        dog, supervisor = session.watchdog, session.supervisor
+        assert supervisor is not None
+        halt, close = dog.halt, supervisor.close
+
+        def recorded_halt() -> None:
+            order.append(f"halt(closed={supervisor.closed})")
+            halt()
+
+        def recorded_close() -> None:
+            order.append("close")
+            close()
+
+        dog.halt = recorded_halt  # type: ignore[method-assign]
+        supervisor.close = recorded_close  # type: ignore[method-assign]
+
+    lab.host.on_command["gpu-free"] = hook
+    result = session.run()
+    assert result.exit_code == 0
+    assert order[:2] == ["close", "halt(closed=True)"], order
+
+
+def test_p31_an_empty_owned_pid_set_falls_back_to_the_memory_delta(lab: Lab) -> None:
+    session = lab.session()
+    session.connect()
+    try:
+        session.pre_start["sglang"] = (1000, frozenset())
+        session.holder_pids["vlm"] = 1  # a resident stays, so the partial check applies
+        session.sample_gpu = lambda: (20000, frozenset({7}))  # type: ignore[method-assign]
+        session._wait_pids_gone("sglang", frozenset(), 1000)
+        assert any("memory did not return" in issue for issue in session.issues)
+        session.issues.clear()
+        headroom = session.host.vram.headroom_mib
+        within = 1000 + headroom
+        session.sample_gpu = lambda: (within, frozenset({7}))  # type: ignore[method-assign]
+        session._wait_pids_gone("sglang", frozenset(), 1000)
+        assert session.issues == []
+        session._wait_pids_gone("sglang", frozenset(), None)
+        assert any("not recorded" in issue for issue in session.issues)
+    finally:
+        session.holder_pids.clear()
+        session.teardown()

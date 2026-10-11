@@ -87,6 +87,7 @@ LABEL_UNVERIFIED_HOST = "unverified-host"
 REPORT_SCHEMA = "vast-remote-report-v1"
 # protocol-bound: step outcomes.
 OUTCOMES = ("passed", "failed", "not_run")
+EXIT_INTERRUPTED = 130  # conventional exit status of a SIGINT-terminated command
 # protocol-bound: the exit status ssh itself uses for a connection or authentication failure.
 SSH_FAILURE_EXIT = 255
 # protocol-bound: polling granularity of local waits (not a deployment choice).
@@ -247,6 +248,18 @@ class TunnelSupervisor:
         self._connectable = connectable
         self._process: Any = None
         self.reconnects = 0
+        # Once closed (teardown began) no ssh child may be spawned again; the lock makes the
+        # spawn-or-refuse decision atomic against `close()` running on another thread.
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise VastRemoteError("the tunnel supervisor is closed")
 
     def _require_free_ports(self) -> None:
         busy = [port for port in self._ports if not self._port_free(port)]
@@ -260,16 +273,21 @@ class TunnelSupervisor:
         return self._index
 
     def _spawn_and_wait(self, index: int) -> None:
-        self._process = self._popen(self._argvs[index])
+        with self._lock:
+            self._require_open()
+            process = self._process = self._popen(self._argvs[index])
         deadline = self._monotonic() + self._ready_seconds
         while True:
-            code = self._process.poll()
+            code = process.poll()
             if code is not None:
-                self._process = None
+                self._forget(process)
                 raise VastRemoteError(f"ssh exited with code {code} before the tunnel was ready")
+            if self._closed:
+                self._kill()
+                raise VastRemoteError("the tunnel supervisor is closed")
             if all(self._connectable(port) for port in self._ports):
                 # ExitOnForwardFailure ends ssh when a port is taken; a live child owns them.
-                if self._process.poll() is None:
+                if process.poll() is None:
                     self._index = index
                     return
                 continue
@@ -277,6 +295,11 @@ class TunnelSupervisor:
                 self._kill()
                 raise VastRemoteError("the tunnel did not listen in time")
             self._sleep(_POLL_SECONDS)
+
+    def _forget(self, process: Any) -> None:
+        with self._lock:
+            if self._process is process:
+                self._process = None
 
     def start(self) -> None:
         """Try each endpoint in order; the first tunnel that listens wins."""
@@ -299,11 +322,13 @@ class TunnelSupervisor:
     def reconnect(self) -> None:
         """Bounded retry that rotates the endpoint; a host-key mismatch is never retried."""
 
+        self._require_open()
         self._kill()
         last: VastRemoteError | None = None
         for attempt in range(1, self._max_attempts + 1):
             self._sleep(self._backoff * attempt)
             try:
+                self._require_open()
                 self._verify_host()
                 self._require_free_ports()
                 self._spawn_and_wait((self._index + attempt - 1) % len(self._argvs))
@@ -317,7 +342,8 @@ class TunnelSupervisor:
         raise VastRemoteError(f"the tunnel could not be re-established: {last}")
 
     def _kill(self) -> None:
-        process, self._process = self._process, None
+        with self._lock:
+            process, self._process = self._process, None
         if process is None or process.poll() is not None:
             return
         process.terminate()
@@ -327,8 +353,15 @@ class TunnelSupervisor:
             self._sleep(_POLL_SECONDS)
         process.kill()
 
-    def stop(self) -> None:
+    def close(self) -> None:
+        """Forbid any further spawn, then stop the current child (idempotent, any thread)."""
+
+        with self._lock:
+            self._closed = True
         self._kill()
+
+    def stop(self) -> None:
+        self.close()
 
 
 class Watchdog(threading.Thread):
@@ -361,6 +394,8 @@ class Watchdog(threading.Thread):
                 self.abort.set()
 
     def tick(self) -> None:
+        if self._halt.is_set():
+            return
         if self._monotonic() >= self._deadline_at:
             self.trip("the session deadline was reached")
             return
@@ -370,7 +405,9 @@ class Watchdog(threading.Thread):
             self._supervisor.reconnect()
             self._on_reconnected()
         except VastRemoteError as error:
-            self.trip(f"tunnel lost: {error}")
+            # A reconnect that teardown cut short is not a lost tunnel.
+            if not self._halt.is_set():
+                self.trip(f"tunnel lost: {error}")
 
     def run(self) -> None:
         while not self._halt.wait(self._poll):
@@ -378,8 +415,13 @@ class Watchdog(threading.Thread):
             if self.abort.is_set():
                 return
 
-    def halt(self) -> None:
+    def request_halt(self) -> None:
+        """Ask the loop to stop without waiting; no further tick starts a reconnect."""
+
         self._halt.set()
+
+    def halt(self) -> None:
+        self.request_halt()
         if self.is_alive() and threading.current_thread() is not self:
             self.join(timeout=self._poll * 4 + 5)
 
@@ -476,6 +518,7 @@ class VastSession:
         runtime: Runtime | None = None,
         evidence: tuple[str, str] | None = None,
         log: Callable[[str], None] = print,
+        discard_stale_keys: bool = False,
     ) -> None:
         self.root = root.resolve()
         self.profile = profile
@@ -486,6 +529,11 @@ class VastSession:
         self.rt = runtime or Runtime()
         self.evidence = evidence
         self._log = log
+        self.discard_stale_keys = discard_stale_keys
+        self.stale_keys_discarded: list[str] = []
+        self.destroy_printed = False
+        # A KeyboardInterrupt/SystemExit seen anywhere; re-raised only after teardown and report.
+        self.interrupt: BaseException | None = None
         self.keys: dict[str, str] = {}
         self.written_keys: list[str] = []
         self.ready: dict[str, dict[str, str]] = {}
@@ -733,12 +781,20 @@ class VastSession:
             if not self.rt.port_free(service.local_port):
                 raise VastRemoteError(f"local port {service.local_port} is already in use")
             target = resolve_in_root(self.root, service.key_file)
-            if target.exists() or target.is_symlink():
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise VastRemoteError(f"{service.key_file} exists locally and is not a plain file")
+            if target.exists() and not self.discard_stale_keys:
                 raise VastRemoteError(
-                    f"{service.key_file} already exists locally; remove it (a session writes "
-                    "its own key and deletes it at the end)"
+                    f"{service.key_file} already exists locally (left by an earlier session that "
+                    "was killed); check it, then rerun with --discard-stale-keys to replace it "
+                    "(a session never reuses a key)"
                 )
         for service in self._services_in_order():
+            target = resolve_in_root(self.root, service.key_file)
+            if target.exists():
+                target.unlink()
+                self.stale_keys_discarded.append(service.key_file)
+                self.log(f"discarded the stale local key file {service.key_file}")
             key = generate_service_key()
             self.keys[service.name] = key
             write_local_key(self.root, service.key_file, key)
@@ -764,6 +820,8 @@ class VastSession:
     def push_keys(self) -> None:
         for service in self._services_in_order():
             payload = (self.keys[service.name] + "\n").encode("ascii")
+            # Set before the push: an interrupt may land after the host stored the key.
+            self.remote_dirty = True
             self._require(
                 self.remote(
                     vast_host_argv(
@@ -779,7 +837,6 @@ class VastSession:
                 ),
                 f"pushing the {service.name} service key",
             )
-            self.remote_dirty = True
 
     def start_tunnel(self) -> None:
         assert self.pin is not None
@@ -851,11 +908,11 @@ class VastSession:
             "the remote preflight",
         )
         marker = _SESSION_START_REL.format(run_id=self.run_id)
+        self.remote_dirty = True
         self._require(
             self.helper("session-start", "--project-root", ".", "--file", marker),
             "the session start marker",
         )
-        self.remote_dirty = True
         self.render_profile()
         self.ledger.add_file("input", self.root, self.profile.e2e.plan_file)
         self.ledger.add_file("input", self.root, self.profile.e2e.script)
@@ -1110,23 +1167,38 @@ class VastSession:
                 self.reaped.append(name)
                 self.stop_service(name)
 
-    def _wait_pids_gone(self, name: str, owned: frozenset[int] | None) -> None:
+    def _wait_pids_gone(
+        self, name: str, owned: frozenset[int] | None, baseline_mib: int | None
+    ) -> None:
         """Partial release check while other services stay resident: the service's own GPU
-        processes must be gone from the compute-apps list."""
+        processes must be gone from the compute-apps list.
 
-        if owned is None:
+        A container can hide compute pids, so an empty owned set proves nothing; the check is
+        then the memory delta: used memory back within the host profile's headroom of the
+        reading taken before the service started. Neither signal available means unverified.
+        """
+
+        if owned is None or (not owned and baseline_mib is None):
             self.issues.append(f"gpu-not-released: {name}: its GPU processes were not recorded")
             return
+        tolerance = self.host.vram.headroom_mib
         end = self.rt.monotonic() + self.profile.session.stop_wait_seconds
         while True:
             sample = self.sample_gpu()
-            if sample is not None and not owned & sample[1]:
-                self.log(f"{name}: its GPU processes are gone (used {sample[0]} MiB)")
-                return
+            if sample is not None:
+                if owned:
+                    released = not owned & sample[1]
+                else:
+                    assert baseline_mib is not None
+                    released = sample[0] <= baseline_mib + tolerance
+                if released:
+                    self.log(f"{name}: its GPU memory is released (used {sample[0]} MiB)")
+                    return
             if self.rt.monotonic() >= end:
                 break
             self.rt.sleep(_POLL_SECONDS * 2)
-        self.issues.append(f"gpu-not-released: {name}: its GPU processes are still running")
+        how = "processes are still running" if owned else "memory did not return to its baseline"
+        self.issues.append(f"gpu-not-released: {name}: its GPU {how}")
 
     def stop_service(self, name: str) -> None:
         """Stop one held service, wait for its exit and verify its GPU memory was released.
@@ -1139,6 +1211,7 @@ class VastSession:
         service = self.profile.services[name]
         pid = self.holder_pids.pop(name, None)
         owned = self.owned_pids.pop(name, None)
+        baseline = self.pre_start.get(name)
         self.ready.pop(name, None)
         self.last_used.pop(name, None)
         if pid is not None:
@@ -1154,7 +1227,7 @@ class VastSession:
                     timeout=float(self.profile.session.stop_wait_seconds),
                 )
         if self.holder_pids:
-            self._wait_pids_gone(name, owned)
+            self._wait_pids_gone(name, owned, None if baseline is None else baseline[0])
             return
         code, out, _ = self.helper(
             "gpu-free", "--project-root", ".", "--host-profile", self.profile.host_profile
@@ -1274,7 +1347,9 @@ class VastSession:
                     break
                 residents = list(self.holder_pids)
                 if service.pool == "diffusion" and residents:
-                    self.record_fit([*residents, name], "not_fit", 0, f"the start failed: {reason}")
+                    self.record_fit(
+                        [*residents, name], "start_failed", 0, f"the start failed: {reason}"
+                    )
                     for resident in reversed(residents):
                         self.stop_service(resident)
                     continue
@@ -1580,16 +1655,33 @@ class VastSession:
         return pulled
 
     def teardown(self) -> None:
-        """Idempotent; every action is attempted and its failure recorded, never raised."""
+        """Idempotent; every action is attempted and its failure recorded, never raised.
+
+        An interrupt inside an action is remembered and the remaining actions still run, so a
+        second Ctrl-C cannot leave keys or a tunnel behind; run() re-raises it afterwards.
+        """
 
         def attempt(label: str, action: Callable[[], Any]) -> None:
             try:
                 action()
+            except (KeyboardInterrupt, SystemExit) as error:
+                self.interrupt = self.interrupt or error
+                self.issues.append(f"{label}: interrupted")
             except (VastRemoteError, VastHostError, OSError, ValueError) as error:
                 self.issues.append(f"{label}: {self.redact(str(error))[:300]}")
+            except Exception as error:  # a cleanup step must never abort the rest
+                text = self.redact(f"{type(error).__name__}: {error}")
+                self.issues.append(f"{label}: unexpected {text[:300]}")
 
+        # No code path may start an ssh child after this point: close the supervisor before the
+        # watchdog is joined, so a reconnect in flight cannot spawn behind the final stop.
         if self.watchdog is not None:
-            self.watchdog.halt()
+            self.watchdog.request_halt()
+        if self.supervisor is not None:
+            self.tunnel_endpoint = self.usable[self.supervisor.endpoint_index].kind
+            attempt("tunnel-close", self.supervisor.close)
+        if self.watchdog is not None:
+            attempt("watchdog-halt", self.watchdog.halt)
         # The remote steps need only the pinned host key; keys may be pushed before the tunnel.
         if self.pin is not None:
             # Last started, first stopped; the last stop runs the full gpu-free check.
@@ -1613,9 +1705,8 @@ class VastSession:
                     "remote-scrub", lambda: self._require(self.helper(*scrub), "the remote scrub")
                 )
         if self.supervisor is not None:
-            self.tunnel_endpoint = self.usable[self.supervisor.endpoint_index].kind
             attempt("tunnel-stop", self.supervisor.stop)
-        for relative in self.written_keys:
+        for relative in list(self.written_keys):
             attempt(
                 f"delete-key {relative}",
                 functools.partial(resolve_in_root(self.root, relative).unlink, missing_ok=True),
@@ -1632,20 +1723,25 @@ class VastSession:
     def run(self) -> SessionResult:
         steps = self.profile.e2e.steps
         connect_error = ""
+        in_step = False
         try:
-            self.connect()
-        except HostKeyMismatchError as error:
-            connect_error = f"host key refused: {error}"
-        except (VastRemoteError, VastHostError, OSError) as error:
-            connect_error = self.redact(str(error))
-        try:
+            try:
+                self.connect()
+            except HostKeyMismatchError as error:
+                connect_error = f"host key refused: {error}"
+            except (VastRemoteError, VastHostError, OSError) as error:
+                connect_error = self.redact(str(error))
+            except Exception as error:  # still tear down and report
+                connect_error = self.redact(f"unexpected {type(error).__name__}: {error}")
             for step in steps:
                 started = self.rt.monotonic()
                 minute = round((started - self.started_at) / 60.0, 2) if self.started_at else 0.0
                 if connect_error:
                     outcome, reason = "not_run", f"the session did not start: {connect_error}"
                 else:
+                    in_step = True
                     outcome, reason = self.execute_step(step)
+                    in_step = False
                 self.records.append(
                     StepRecord(
                         step.step_id,
@@ -1656,9 +1752,29 @@ class VastSession:
                     )
                 )
                 self.log(f"{outcome.upper():8} {step.step_id}: {reason}")
+        except (KeyboardInterrupt, SystemExit) as error:
+            self.interrupt = self.interrupt or error
+            self.issues.append("interrupted: the session was cancelled before it finished")
+            connect_error = connect_error or "interrupted"
+            for step in steps[len(self.records) :]:
+                if in_step:
+                    outcome, reason = "failed", "interrupted while the step was running"
+                    in_step = False
+                else:
+                    outcome, reason = "not_run", "interrupted"
+                self.records.append(StepRecord(step.step_id, outcome, reason, 0.0, 0.0))
+        try:
+            try:
+                self.teardown()
+            except (KeyboardInterrupt, SystemExit) as error:
+                self.interrupt = self.interrupt or error
+                self.issues.append("teardown: interrupted")
+            result = self.finish(connect_error)
         finally:
-            self.teardown()
-        return self.finish(connect_error)
+            self.print_destroy_line()
+        if self.interrupt is not None:
+            raise self.interrupt
+        return result
 
     def finish(self, connect_error: str) -> SessionResult:
         failed = any(record.outcome != "passed" for record in self.records)
@@ -1714,6 +1830,8 @@ class VastSession:
             ],
             "issues": list(self.issues),
             "reconnects": self.supervisor.reconnects if self.supervisor else 0,
+            "stale_keys_discarded": list(self.stale_keys_discarded),
+            "interrupted": self.interrupt is not None,
         }
         report_path = ""
         try:
@@ -1729,8 +1847,13 @@ class VastSession:
         except OSError as error:
             self.issues.append(f"report: {error}")
             code = 4
-        self.log(self.destroy_line())
+        self.print_destroy_line()
         return SessionResult(code, list(self.records), list(self.issues), label, report_path)
+
+    def print_destroy_line(self) -> None:
+        if not self.destroy_printed:
+            self.destroy_printed = True
+            self.log(self.destroy_line())
 
     def destroy_line(self) -> str:
         minutes = self.elapsed_minutes() if self.started_at else 0.0
@@ -1905,8 +2028,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         deadline_minutes=deadline,
         run_id=run_id,
         evidence=evidence,
+        discard_stale_keys=args.discard_stale_keys,
     )
-    result = session.run()
+    try:
+        result = session.run()
+    except KeyboardInterrupt:
+        print(
+            "interrupted: cleanup ran; see report.json in the evidence directory",
+            file=sys.stderr,
+        )
+        return EXIT_INTERRUPTED
     print(f"label={result.label} exit={result.exit_code} report={result.report_path}")
     for issue in result.issues:
         print(f"ISSUE {issue}", file=sys.stderr)
@@ -1937,6 +2068,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_connection_arguments(run)
     run.add_argument("--deadline-minutes", type=int, required=True)
     run.add_argument("--run-id", default=None)
+    run.add_argument(
+        "--discard-stale-keys",
+        action="store_true",
+        help="Delete session key files left by an earlier aborted run instead of refusing",
+    )
     run.add_argument("--evidence-path", default=None)
     run.add_argument("--evidence-sha256", default=None)
     run.set_defaults(func=_cmd_run)

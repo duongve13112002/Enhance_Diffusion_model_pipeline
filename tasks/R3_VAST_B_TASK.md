@@ -105,7 +105,7 @@ Every accepted row is a tracked test in the files listed in "Tests". Rejected ro
 - Teardown order: stop file, wait for the holder, `gpu-free`, evidence pull with SHA-256 check (remote `runs/` scrubbed only after a verified pull), tunnel stop, local key delete, destroy line. The session never trusts a stale ready record (`rm -f` first). `stage` uploads with `dd of=` on stdin and feeds the HF token on stdin (PLA-02).
 - Defects found by tests and fixed in `vast_remote.py`: `audit_ssh_argv` accepted `UserKnownHostsFile=/dev/null` and repeated options; `remote_background` accepted `.tmp/../x.log`. A manifest with `size_bytes: None` fails closed (not a defect, tested).
 - Plan: e2e keeps `requires_services: ["sglang"]`; the VLM is used only when a measured-fit set holds it, so the rendered local profile keeps enhancement and verification `off` until a later run records a fitting set.
-- Qualification flags (`generation_pipeline.enabled`, client `request.mode`) are off in every committed profile and flip only when the evidence digest is supplied (not_run offline).
+- Qualification flags (`generation_pipeline.enabled`, client `request.mode`) are off in every committed profile. `render_local_profile` always writes `generation_pipeline.enabled: true` and `mode: qualification` into the session profile; a qualification evidence digest is required only for `mode: qualified` (corrected in attempt 2, P3-3).
 
 ## Configuration impact and audit (R-196, R-197, R-210, R-213, R-216, R-236)
 
@@ -194,7 +194,7 @@ Real SSH, `ssh-keyscan` against a real host (both paths), Vast rental, GPU, mode
 ## Open findings for the PM
 
 1. The VLM-assisted R3-E2E pass (planning, enhancement, verification) runs only if the live run measures a fitting VLM + SGLang set; until then the e2e step uses `sglang` alone with enhancement and verification `off` and the report says so.
-2. The renderer uses generation mode `qualification` with `generation_pipeline.enabled: true`; the live pipeline and e2e script accepting it for a full run is unverified offline. Flags flip only when a qualification evidence digest is supplied.
+2. The renderer uses generation mode `qualification` with `generation_pipeline.enabled: true`; the live pipeline and e2e script accepting it for a full run is unverified offline. The renderer always writes `enabled: true` and `qualification`; the evidence digest is required only for `qualified` (corrected in attempt 2, P3-3; reviewer reproduced the settings load, service start `not_run`).
 3. The Linux ssh client was not exercised.
 4. The `llama-server --version` output format is assumed (`sed` extracts `b<number>`).
 5. The sglang `model` identity `Qwen-Image-2.1` differs in case from the editor config model `qwen-image-2.1`; identity check is exact against `/v1/models`.
@@ -221,3 +221,80 @@ Real SSH, `ssh-keyscan` against a real host (both paths), Vast rental, GPU, mode
 - What was already done: all six scope items; the six user decisions applied and quoted above; the pre-mortem rows are tracked tests; the operator procedure above is the run instruction (task file only).
 - What the next agent must do: review open findings 1, 2, 15 and 18 (PM decisions); at acceptance update N079, the docs, the README and the index once; the user performs the live run after R-216 is met and reports the fit table, weights format and reference cap, which decide the e2e configuration.
 - What must not be repeated: do not re-run the full mutant set (only changed lines need replays); do not add Vast API calls, an Anthropic key on the host, `accept-new`/`no` host-key checking, managed WeeLLM or a second concurrent diffusion service; do not re-run lint on unchanged bytes.
+
+
+# Attempt 2 (sonnet-vastb2, Claude Sonnet 5.5, effort high)
+
+Scope: the deduplicated review findings (`tasks/R3_VAST_B_A1_REVIEW_CLAUDE.md`, Gemini P3). Requirements: R-130, R-133, R-196, R-197, R-210, R-213, R-216. Invariant `OPTION-B-FAIL-CLOSED-ALLOWLIST` unchanged: anything not named is refused. Docs, N079 and the README are not touched (lean delivery, decision 113).
+
+## Findings
+
+| ID | Root cause | Bug class / siblings probed | Fix | Regression tests (fail on `b385b7e5`) |
+|---|---|---|---|---|
+| F1 | The preflight knew only the HF token and the allow list; a cloned host also holds the tracked `.secrets/README.md` | Credential allowlist vs real host layout. Siblings: other tracked `.secrets/*` (none in `MANIFEST.json`), malformed or duplicate manifest rows, edited, oversized, symlinked or directory placeholders | `vast_host.tracked_secret_placeholders` reads `MANIFEST.json`; a non-allowed `.secrets/<name>.md` passes only when the manifest lists that exact path and its bytes hash to the listed SHA-256 (`secret_placeholder_modified`, `secret_not_regular`, `secret_unreadable` otherwise). A missing or malformed manifest allows nothing | `test_f1_the_real_credential_check_accepts_a_cloned_host_with_its_tracked_placeholder`, `test_f1_only_the_manifest_listed_placeholder_is_tolerated_never_a_name_alone` (session tests, real helper); `test_crd_*` (placeholder, manifest, hostile cases, Hypothesis property: only the exact listed bytes pass); `test_crd_real_release_manifest_lists_the_tracked_secrets_readme` (reads `MANIFEST.json` only) |
+| F2 | `serve_common.sh` passed `--allow <own key>`, but `push_keys` puts every service key on the host first | Same class. Siblings: the connect-time check (already explicit), `scrub --secret` names, hostile profile key paths | `foreign-credentials --profile <remote profile>`; `profile_session_key_names` returns every `services.*.key_file` (directly in `.secrets/`, plain name, never the HF token, at least one service). The hold script passes `--profile "${REMOTE_PROFILE}"`; any other key is `secret_file` | Real bash against a staged host tree: `test_hold_preflight_accepts_the_staged_host_with_both_pushed_keys`, `test_hold_preflight_refuses_anything_beyond_the_expected_set[4 cases]`; `test_f2_the_connect_check_expects_exactly_the_profile_keys_and_refuses_any_other`; `test_crd_command_profile_*`, `test_crd_profile_session_key_names_*`, `test_lif_hold_credential_preflight_expects_the_whole_profile_key_set` |
+| F3 | `connect()` sat outside the `try/finally`; `attempt()` caught a fixed exception list; the destroy line was printed only by `finish` | Cancellation (BaseException) on every exit path. Siblings: interrupt before the host is reached, during a step, inside teardown (second Ctrl-C), an unexpected exception in `connect()`, a failing `finish`, stale keys blocking a rerun | `run()` wraps connect, steps and teardown; an interrupt marks the running step `failed`, the rest `not_run`; `teardown()` attempts every action past `KeyboardInterrupt`, `SystemExit` and any `Exception`, and `run()` re-raises the interrupt afterwards (exit 130 in the CLI). `remote_dirty` is set before the push, so the host is scrubbed whenever keys may be there. The destroy line is printed once in a `finally`. Stale keys: refused with a message naming `--discard-stale-keys`; with the flag a regular stale file is unlinked and logged (`stale_keys_discarded` in `report.json`); a symlink or directory is never followed or removed | `test_f3_*` (11 tests: tunnel open, before the host, during a step, inside teardown, unexpected exception, double interrupt, failing report write, stale refuse/discard, directory not discarded, CLI flag and exit 130) |
+| F4 | `TunnelSupervisor` had no closed state; a reconnect in flight could spawn ssh after `stop()` | Shutdown race. Siblings: `start()`, `reconnect()` after close, watchdog tick after halt, `halt()` timeout | Lock plus `_closed`; `_spawn_and_wait` refuses when closed and kills a child spawned in a race; `close()` precedes the watchdog join in `teardown()`; `Watchdog.request_halt()` makes later ticks no-ops | `test_f4_*` (race with a held reconnect, closed supervisor, halted watchdog, teardown order) |
+| Gemini P3 | The printed `stage` command lacked `--confirm-live`, which `stage` requires | Printed command vs real parser | Added to `make_bundle.sh` | `test_make_bundle_prints_a_stage_command_the_real_parser_accepts_as_live` (parses the printed line with the real parser); dry-run assertion |
+| P3-1 | `_wait_pids_gone` passed vacuously for an empty owned-PID set | Vacuous success | An empty set falls back to the memory delta (used <= pre-start baseline + `host.vram.headroom_mib`); with neither signal the issue says the processes were not recorded | `test_p31_an_empty_owned_pid_set_falls_back_to_the_memory_delta` (exact boundary) |
+| P3-2 | `keep_for(local_e2e)` keeps every holder through the e2e | Idle residents (decision 275) | **Not changed; PM question.** The e2e plan renders a vision block but enhancement and verification are `off`; I could not prove the e2e makes no VLM call. If it makes none, keep only `requires_services` for that step (one-line change in `keep_for`); the 600 s idle timeout then stops the VLM at the next step boundary | none (decision pending) |
+| P3-3 | Task file claim "flags flip only with the evidence digest" was wrong | Doc claim vs code | "Implementation notes" and open finding 2 corrected: the renderer always writes `enabled: true` and `qualification`; evidence is required only for `qualified` | n/a (doc) |
+| P3-4 | `run_hold` recorded `not_fit` for any failed start with residents | Wrong label | Records `start_failed` (the fit table still treats it as unusable) | `test_u4_a_gguf_that_does_not_load_falls_back_to_the_bf16_snapshot` asserts `start_failed` |
+| P3-5 | Reference probe timeout (900 s) is not capped by the remaining deadline | Bounded overrun | **Answered, no change:** the remote hold stops at its own deadline, so the local overrun is at most about 15 min; capping needs a new profile field and is a follow-up | none |
+| P3-6 | A platform-injected instance credential variable would not match `FOREIGN_ENV_PREFIXES` | Unverified assumption | **Answered, no change:** the real Vast variable names are unknown offline; the check also scans every env value with `FOREIGN_VALUE_PATTERN`. Record the host's `env` names in the first live run and add a prefix if one appears | none |
+
+Open finding 7 (a stale key file blocks the next run) is superseded by `--discard-stale-keys`. The review's PM doubt (generation mode `qualification`) needs no change.
+
+## Fail-closed proof against `b385b7e5`
+
+Scratch copy of `b385b7e5` (`git archive`: src, tests, configs, scripts) with the new test files overlaid, run through `test_slot.py`. The 33 new test functions known then (47 cases) gave 36 failed / 11 passed. All eleven passes are fail-closed negatives that the old code also satisfies (a name alone is refused; malformed manifest rows allow nothing). Every F1, F2, F3 and F4 positive case failed, among them the real-bash test, which on the old tree reports exactly `README.md` and `qwen-service.api-key` as findings. The 34th test (failing `finish`) was added after mutant M5 and is killed-by-mutant evidence only.
+
+## Checks (once, final bytes)
+
+- Import origin: worktree `src` (`PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `-o pythonpath`).
+- Focused suites (`test_vast_host_remote`, `test_vast_kit`, `test_vast_kit_lifecycle`, `test_vast_remote`, `test_vast_remote_session`, `test_vast_host`), `-n 2`, via `test_slot.py`: **751 passed, 6 skipped** (Linux setsid and Windows symlink skips). After the last test addition and the formatter, `test_vast_remote_session`, `test_vast_host_remote` and `test_vast_kit` were rerun: 363 passed, 2 skipped.
+- `ruff check`: All checks passed. `ruff format --check` on the 5 changed Python files: `5 files already formatted`. `flake8`: no output. `mypy` (5 files): 7 errors, all pre-existing on unchanged lines (`test_vast_kit.py:269,292,416`, `test_vast_remote_session.py:367,2191`; the kit ones reproduce at HEAD); none from this attempt.
+- Real bash (Git Bash) exists on this Windows host, so the `serve_common.sh` credential tests ran here; they skip with `needs_bash` where no bash exists. Every Python check runs regardless.
+
+## Mutants (8, scratch copy, focused tests, `-x`, 2 workers)
+
+| Mutant | Result |
+|---|---|
+| M1 placeholder hash comparison disabled | killed |
+| M2 unlisted `.secrets` file no longer a finding | killed |
+| M3 hold script back to `--allow <own key>` | killed |
+| M4 closed supervisor still spawns | killed |
+| M5 destroy-line `finally` removed | survived at first (redundant with `finish`), then killed by `test_f3_the_destroy_line_is_printed_even_when_the_report_cannot_be_written` |
+| M6 stale keys always discarded (flag ignored) | killed |
+| M7 teardown stops catching `KeyboardInterrupt` | killed |
+| M8 memory-delta boundary `<=` to `<` | killed |
+
+## Configuration audit
+
+| Item | Config path and validation | Example / override test | Literal class |
+|---|---|---|---|
+| Expected session key set | `configs/vast/l40s-remote.json` `services.*.key_file`, validated by `profile_session_key_names` (directly in `.secrets/`, plain name, not the HF token, at least one service) | The real profile; `test_crd_profile_session_key_names_*` (9 hostile cases), `test_crd_command_profile_*` (two-key and extra-allow overrides) | configurable (profile) |
+| Placeholder allowlist | `MANIFEST.json` `files[]` (path plus SHA-256), cap `MAX_PLACEHOLDER_BYTES` | `test_crd_*` | `MAX_PLACEHOLDER_BYTES`, `.md` suffix: safety-bound; manifest name: protocol-bound |
+| `--discard-stale-keys` (run) | CLI flag, off by default (explicit operator choice, no hidden default) | `test_f3_a_stale_key_file_is_refused_unless_the_operator_asks_to_discard_it`, CLI test | configurable |
+| `foreign-credentials --profile` | CLI option, default empty (no profile means the explicit `--allow` list only) | `test_crd_command_profile_*` | configurable |
+| Memory-delta tolerance | reuses `host.vram.headroom_mib`; no new setting | `test_p31_*` | configurable (existing) |
+| `EXIT_INTERRUPTED = 130` | POSIX SIGINT convention | CLI test | protocol-bound |
+
+Configuration impact: the same surface as attempt 1 plus the two options above. No new hidden default.
+
+## not_run
+
+Real ssh, Vast, GPU, live runs, network calls. The Linux ssh client, `setsid` process-group tests and Windows symlink tests (skipped here; Ubuntu CI is canonical). Hypothesis `explore` profile (the `ci` profile ran). GitHub Actions (needs the user's go-ahead). The full suite (CI).
+
+## Process disclosures
+
+- `vast_host.py` and the `TunnelSupervisor`, `Watchdog`, `teardown` and `run` edits in `vast_remote_session.py` were applied through Python heredoc scripts, not the Edit tool. Heredoc escape mistakes broke test files (unterminated strings) and were repaired in place; one Python write turned a file to CRLF and was converted back (0 CR in every changed file).
+- A first test block was written to the main checkout's `.tmp/` by mistake and moved into the worktree `.tmp/vastb2/`; nothing outside `.tmp/` changed.
+- `.secrets/` was never opened, listed or searched; the README hash came from `git show HEAD:` and `MANIFEST.json`.
+
+## Handoff (attempt 2)
+
+- Current status: F1-F4, Gemini P3, P3-1 and P3-4 fixed with tracked regression tests; P3-2 is a PM question; P3-3 corrected; P3-5 and P3-6 answered. Checks green except 7 pre-existing mypy errors. Not committed (the PM commits). Changed: `scripts/vast/{make_bundle,serve_common}.sh`, `src/image_correction/{vast_host,vast_remote_session}.py`, `tests/unit/test_vast_{host_remote,kit,remote_session}.py`, this file.
+- What was already done: the table above; the old-commit failure proof; eight mutants (one survivor fixed with a test); lint once.
+- What the next agent must do: review the delta only (each finding fixed, no regression in the changed lines); decide P3-2 (keep only `requires_services` for the e2e); at acceptance update N079, the docs, the README and the index once and add the lessons (credential allowlist vs real layout; BaseException-safe cleanup; shutdown races).
+- What must not be repeated: do not re-run the full mutant set or lint on unchanged bytes; do not add a per-service `--allow`; do not accept a placeholder by name; do not add Vast API calls or real ssh.

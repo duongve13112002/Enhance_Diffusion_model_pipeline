@@ -3566,14 +3566,73 @@ FOREIGN_VALUE_PATTERN = re.compile(r"sk-ant-|AIza[0-9A-Za-z_-]{20,}")
 # safety-bound: the one credential file name a host may hold besides the session service keys.
 HF_TOKEN_NAME = "huggingface.token"
 _SECRET_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# artifact-bound: a bundle clone carries the tracked, non-secret placeholder files of `.secrets/`
+# (today `.secrets/README.md`). They are accepted by exact path plus the SHA-256 that the release
+# manifest records for that path, never by name alone; only Markdown files qualify (a credential is
+# never Markdown), and a modified placeholder is a finding.
+RELEASE_MANIFEST_NAME = "MANIFEST.json"
+PLACEHOLDER_SUFFIX = ".md"
+MAX_PLACEHOLDER_BYTES = 64 * 1024
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # safety-bound: top-level directories the scrub may empty (never models, venvs or source).
 SCRUB_ROOTS = (".tmp", "runs")
+
+
+def tracked_secret_placeholders(root: Path) -> dict[str, str]:
+    """File name -> SHA-256 of the tracked Markdown files the release manifest lists directly
+    below ``.secrets/``. A missing, unreadable or malformed manifest yields nothing (fail
+    closed: the placeholder is then a finding), and a path listed with two hashes is dropped."""
+
+    try:
+        manifest = resolve_in_root(root, RELEASE_MANIFEST_NAME)
+        if not manifest.is_file():
+            return {}
+        document = _loads_guarded(_read_bytes_capped(manifest, MAX_MANIFEST_BYTES, "manifest"))
+    except VastHostError:
+        return {}
+    files = document.get("files") if isinstance(document, dict) else None
+    if not isinstance(files, list):
+        return {}
+    found: dict[str, str] = {}
+    conflicting: set[str] = set()
+    for item in files:
+        path = item.get("path") if isinstance(item, dict) else None
+        digest = item.get("sha256") if isinstance(item, dict) else None
+        if not isinstance(path, str) or not isinstance(digest, str):
+            continue
+        parts = PurePosixPath(path).parts
+        if len(parts) != 2 or parts[0] != ".secrets" or not parts[1].endswith(PLACEHOLDER_SUFFIX):
+            continue
+        if not _SECRET_NAME_PATTERN.fullmatch(parts[1]) or not _SHA256_HEX.fullmatch(digest):
+            continue
+        if found.setdefault(parts[1], digest) != digest:
+            conflicting.add(parts[1])
+    return {name: digest for name, digest in found.items() if name not in conflicting}
+
+
+def _placeholder_finding(entry: Path, digest: str) -> dict[str, str] | None:
+    """A finding for a ``.secrets/`` placeholder that is not exactly the tracked file."""
+
+    if entry.is_symlink() or not entry.is_file():
+        return {"kind": "secret_not_regular", "name": entry.name}
+    try:
+        with entry.open("rb") as handle:
+            raw = handle.read(MAX_PLACEHOLDER_BYTES + 1)
+    except OSError:
+        return {"kind": "secret_unreadable", "name": entry.name}
+    if len(raw) > MAX_PLACEHOLDER_BYTES or hashlib.sha256(raw).hexdigest() != digest:
+        return {"kind": "secret_placeholder_modified", "name": entry.name}
+    return None
 
 
 def foreign_credential_findings(
     root: Path, env: Mapping[str, str], allowed_secret_names: Collection[str]
 ) -> list[dict[str, str]]:
-    """List credential findings (kind and name only, never a value) for one host."""
+    """List credential findings (kind and name only, never a value) for one host.
+
+    Besides the Hugging Face token and ``allowed_secret_names`` (the expected session service
+    keys), only the tracked placeholder files of the release manifest may sit in ``.secrets/``.
+    """
 
     findings: list[dict[str, str]] = []
     for name in sorted(env):
@@ -3588,9 +3647,15 @@ def foreign_credential_findings(
     secrets_dir = resolve_in_root(root, ".secrets")
     if not secrets_dir.is_dir():
         return findings
+    placeholders = tracked_secret_placeholders(root)
     for entry in sorted(secrets_dir.iterdir(), key=lambda item: item.name):
         if entry.name not in allowed:
-            findings.append({"kind": "secret_file", "name": entry.name})
+            if entry.name in placeholders:
+                finding = _placeholder_finding(entry, placeholders[entry.name])
+                if finding is not None:
+                    findings.append(finding)
+            else:
+                findings.append({"kind": "secret_file", "name": entry.name})
             continue
         if entry.is_symlink() or not entry.is_file():
             findings.append({"kind": "secret_not_regular", "name": entry.name})
@@ -3608,6 +3673,31 @@ def foreign_credential_findings(
     return findings
 
 
+def profile_session_key_names(root: Path, profile_file: str) -> list[str]:
+    """File names of every service key the remote profile expects directly below ``.secrets/``.
+
+    A host that runs several services holds all their keys once the orchestrator has pushed
+    them, so each service's preflight must expect exactly this set and nothing else.
+    """
+
+    document = _loads_guarded(
+        _read_bytes_capped(resolve_in_root(root, profile_file), MAX_TOOL_JSON_BYTES, "profile")
+    )
+    services = document.get("services") if isinstance(document, dict) else None
+    if not isinstance(services, dict) or not services:
+        raise VastHostError("the remote profile lists no services")
+    names: list[str] = []
+    for service in services.values():
+        key_file = service.get("key_file") if isinstance(service, dict) else None
+        path = PurePosixPath(key_file) if isinstance(key_file, str) else None
+        if path is None or path.parent != PurePosixPath(".secrets"):
+            raise VastHostError("every service key file must sit directly in .secrets/")
+        if path.name == HF_TOKEN_NAME or not _SECRET_NAME_PATTERN.fullmatch(path.name):
+            raise VastHostError("a service key file needs a plain service key file name")
+        names.append(path.name)
+    return names
+
+
 def _cmd_foreign_credentials(args: argparse.Namespace) -> int:
     """Fail when the host holds any provider credential besides the Hugging Face token."""
 
@@ -3615,7 +3705,10 @@ def _cmd_foreign_credentials(args: argparse.Namespace) -> int:
     for name in args.allow:
         if name == HF_TOKEN_NAME or not _SECRET_NAME_PATTERN.fullmatch(name):
             raise VastHostError("--allow needs a plain service key file name")
-    findings = foreign_credential_findings(root, os.environ, args.allow)
+    allowed = list(args.allow)
+    if args.profile:
+        allowed += profile_session_key_names(root, args.profile)
+    findings = foreign_credential_findings(root, os.environ, allowed)
     print(json.dumps({"status": "failed" if findings else "ok", "findings": findings}))
     return 3 if findings else 0
 
@@ -3912,6 +4005,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     foreign.add_argument("--project-root", default=".")
     foreign.add_argument("--allow", action="append", default=[], help="A session service key name")
+    foreign.add_argument(
+        "--profile",
+        default="",
+        help="Remote profile whose services' key files are the expected session keys",
+    )
     foreign.set_defaults(func=_cmd_foreign_credentials)
     ready = sub.add_parser("write-ready", help="Write the ready record of one held service")
     ready.add_argument("--project-root", default=".")
