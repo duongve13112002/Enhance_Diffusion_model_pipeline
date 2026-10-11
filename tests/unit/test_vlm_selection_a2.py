@@ -55,7 +55,8 @@ SERVICE_VLM = "configs/services/vlm.example.yaml"
 
 
 def profile_payload(profile: str = "configs/dev.yaml") -> dict[str, Any]:
-    return yaml.safe_load((ROOT / profile).read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    text = (ROOT / profile).read_text(encoding="utf-8")
+    return yaml.safe_load(text)  # type: ignore[no-any-return]
 
 
 def loaded_payload(profile: str) -> dict[str, Any]:
@@ -101,7 +102,8 @@ def test_qwen_descriptor_records_the_runtime_revision_of_both_deployments() -> N
     managed = load_runtime_settings("configs/dev.yaml", ROOT)
     external = load_runtime_settings(EXTERNAL, ROOT)
     for resolved in (managed, external):
-        expected = resolved.settings.vlm.descriptor("planner").runtime_revision  # type: ignore[union-attr]
+        planner = resolved.settings.vlm.descriptor("planner")  # type: ignore[union-attr]
+        expected = planner.runtime_revision
         assert _qwen_descriptor(resolved).runtime_revision == expected
         assert expected is not None
 
@@ -386,7 +388,8 @@ def test_requirement_planner_provider_must_match_the_planner_role() -> None:
     with pytest.raises(ValidationError, match=r"must match vlm\.roles\.planner"):
         RuntimeSettings.model_validate(raw)
     raw["vlm"]["roles"]["planner"] = "other-provider"
-    assert RuntimeSettings.model_validate(raw).requirement_planner.provider == "other-provider"  # type: ignore[union-attr]
+    planner = RuntimeSettings.model_validate(raw).requirement_planner  # type: ignore[union-attr]
+    assert planner.provider == "other-provider"
 
 
 # F3: every vlm.connections entry joins the key-ownership and loopback inventories.

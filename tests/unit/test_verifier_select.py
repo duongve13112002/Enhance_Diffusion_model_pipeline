@@ -414,8 +414,10 @@ def test_a_resolving_alias_keeps_identity_on_verification_and_the_wire_name_on_t
         authority=_review_bundle(reviewed_plan),
     )
     try:
-        assert adapter._transport._expected_model_id == APPROVED_QWEN_MODEL_ID  # type: ignore[attr-defined]
-        assert adapter._verifier._settings.verifier_model_id == APPROVED_QWEN_MODEL_ID  # type: ignore[attr-defined]
+        transport_model_id = adapter._transport._expected_model_id  # type: ignore[attr-defined]
+        assert transport_model_id == APPROVED_QWEN_MODEL_ID
+        verifier_settings = adapter._verifier._settings  # type: ignore[attr-defined]
+        assert verifier_settings.verifier_model_id == APPROVED_QWEN_MODEL_ID
     finally:
         adapter.close()
 

@@ -928,7 +928,10 @@ def _unused_route(
     )
 
 
-def _skip_summaries(store, job_id: str) -> list[tuple[int, str, dict[str, Any]]]:  # type: ignore[no-untyped-def]
+def _skip_summaries(  # type: ignore[no-untyped-def]
+    store,
+    job_id: str,
+) -> list[tuple[int, str, dict[str, Any]]]:
     return [
         (item.ordinal, item.service_id, _stored_summary(store, item))
         for item in sorted(store.candidates_for_job(job_id), key=lambda value: value.ordinal)
@@ -1536,7 +1539,9 @@ def _recording_execute(calls: list[str], context):  # type: ignore[no-untyped-de
 
 
 def _report_request(**changes: object):  # type: ignore[no-untyped-def]
-    return request(**changes).model_copy(update={"outside_support_mode": "report"})  # type: ignore[arg-type]
+    return request(**changes).model_copy(
+        update={"outside_support_mode": "report"},  # type: ignore[arg-type]
+    )
 
 
 def test_report_mode_rejects_a_nan_threshold_before_any_measurement() -> None:

@@ -123,10 +123,8 @@ def test_committed_profiles_register_no_gemini_generator(name: str) -> None:
     settings = RuntimeSettings.model_validate(committed(name))
     assert settings.enabled_gemini_generators() == {}
     assert not settings.policy.allow_cloud
-    assert all(
-        generator.kind == "openai_images"
-        for generator in settings.generation_pipeline.generators.values()  # type: ignore[union-attr]
-    )
+    generators = settings.generation_pipeline.generators  # type: ignore[union-attr]
+    assert all(generator.kind == "openai_images" for generator in generators.values())
 
 
 def test_overlay_is_a_fragment_not_a_profile() -> None:
@@ -627,11 +625,21 @@ async def test_ledger_ceiling_must_equal_the_configured_total(ledger_path: Path)
         ROOT, ledger_path, sqlite_policy=TEST_SQLITE_POLICY, generation_limit=999
     )
     with pytest.raises(GeminiGeneratorError) as mismatch:
-        GeminiGenerator(settings, FakeSecretLoader(), ledger, allow_cloud=True)  # type: ignore[arg-type]
+        GeminiGenerator(
+            settings,
+            FakeSecretLoader(),
+            ledger,
+            allow_cloud=True,  # type: ignore[arg-type]
+        )
     assert mismatch.value.reason == "gemini_ledger_budget_mismatch"
     no_role = GeminiCallLedger(ROOT, ledger_path, sqlite_policy=TEST_SQLITE_POLICY)
     with pytest.raises(GeminiCallLedgerError):
-        GeminiGenerator(settings, FakeSecretLoader(), no_role, allow_cloud=True)  # type: ignore[arg-type]
+        GeminiGenerator(
+            settings,
+            FakeSecretLoader(),
+            no_role,
+            allow_cloud=True,  # type: ignore[arg-type]
+        )
 
 
 async def test_generation_limit_is_bounded_and_off_by_default(ledger_path: Path) -> None:

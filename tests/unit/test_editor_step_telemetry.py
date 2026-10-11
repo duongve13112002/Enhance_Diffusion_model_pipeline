@@ -24,10 +24,10 @@ from test_flux2_editor import (
     flux_capabilities,
 )
 from test_flux2_editor import backend_config as flux_backend_config
-from test_local_editor import (
+from test_local_editor import (  # noqa: F401  (fixture re-export)
     backend_config,
     capabilities,
-    injected_snapshot_verifier,  # noqa: F401  (autouse fixture)
+    injected_snapshot_verifier,
     make_request,
     png,
 )

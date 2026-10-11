@@ -199,10 +199,11 @@ class Harness:
         ledger: RequirementLedger | str | None = "default",
         budget: Any = "default",
     ) -> EnhancementResult:
+        resolved_ledger = trusted_ledger(original) if ledger == "default" else ledger
         return await self.enhancer.enhance(
             original,
             supplied=supplied,
-            ledger=trusted_ledger(original) if ledger == "default" else ledger,  # type: ignore[arg-type]
+            ledger=resolved_ledger,  # type: ignore[arg-type]
             budget=GeneratorTokenizerDouble() if budget == "default" else budget,
             generator_identity=GeneratorTokenizerDouble.identity,
             generator_limit=GENERATOR_LIMIT,
@@ -535,7 +536,8 @@ def test_original_ledger_refusal_names_each_precondition() -> None:
     assert original_ledger_refusal(ORIGINAL, good) is None
     assert original_ledger_refusal("another prompt", good) == "ledger_prompt_mismatch"
     broken = SimpleNamespace(model_dump_json=lambda: "{}")
-    assert original_ledger_refusal(ORIGINAL, broken) == "original_ledger_invalid"  # type: ignore[arg-type]
+    refusal = original_ledger_refusal(ORIGINAL, broken)  # type: ignore[arg-type]
+    assert refusal == "original_ledger_invalid"
 
 
 # The comparison itself: every requirement, binding, negation, count and script counts.

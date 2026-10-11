@@ -121,7 +121,9 @@ def _py311_findings(tree: ast.AST) -> list[str]:
         if kind in {"TryStar", "TypeAlias"}:
             findings.append(f"{kind} syntax at line {node.lineno}")  # type: ignore[attr-defined]
         if getattr(node, "type_params", None):
-            findings.append(f"PEP 695 type parameters at line {node.lineno}")  # type: ignore[attr-defined]
+            findings.append(
+                f"PEP 695 type parameters at line {node.lineno}",  # type: ignore[attr-defined]
+            )
         if isinstance(node, ast.Attribute) and node.attr == "UTC":
             findings.append(f"datetime.UTC at line {node.lineno}")
         if isinstance(node, ast.Attribute) and node.attr in PY311_PLUS_NAMES:

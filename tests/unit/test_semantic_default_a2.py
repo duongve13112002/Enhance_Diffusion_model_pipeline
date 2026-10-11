@@ -44,7 +44,7 @@ async def test_a2_preservation_admission_controls_execution_and_records_source(
     try:
         runtime._settings = replace(runtime._settings, preservation_mode=profile)
         source = png_bytes()
-        from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
+        from image_correction.contracts import CorrectionRequest
 
         incoming: CorrectionRequest | CorrectionRequestV06 = request(source)
         if explicit is not None:

@@ -652,7 +652,10 @@ def test_authorization_scope_result_is_consistent_and_names_the_automatic_actor(
     assert scope["authorized_by"] == "automatic-mode"
     assert scope["protected_evidence"] == "deployment_attests_no_masks"
     assert scope["config_sha256"] == "a" * 64
-    assert [item["service_id"] for item in scope["routes"]] == ["sdxl", "flux"]  # type: ignore[index]
+    assert [item["service_id"] for item in scope["routes"]] == [  # type: ignore[index]
+        "sdxl",
+        "flux",
+    ]
     with pytest.raises(ValueError, match="inconsistent"):
         AutomaticAuthorizationResult(
             authorization_ids=("auto-1",),
