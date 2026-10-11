@@ -444,8 +444,11 @@ async def test_a_timed_out_submit_still_owns_its_job(tmp_path: Path) -> None:
             408,
             {"error": "generation_request_timeout"},
         )
-        for _ in range(100):
-            if store.count_open() or "plan" in stages.names():
+        # The shielded submit finishes after the 408. Wait until its job has run and closed:
+        # `wait_idle` alone can return between the job's creation and its task registration
+        # on a loaded runner (CI run 9), which left the job open when it was read.
+        for _ in range(400):
+            if "plan" in stages.names() and not store.count_open():
                 break
             await asyncio.sleep(0.05)
         await service.wait_idle()
