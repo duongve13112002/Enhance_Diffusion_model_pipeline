@@ -36,7 +36,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     # User decision 159 (2026-10-07): Ubuntu also measures coverage on the 2-core runner and
     # reached only 97 % within 60 minutes on slower runners, so it gets 90; Windows keeps 60.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 90 || 60 }}
+    # R3 batch (2026-10-11, PM decision pending user review): the larger R3 suite reached 92 %
+    # (Ubuntu, 90 min) and 83 % (Windows, 60 min) without hanging, so the limits are 120 and 90.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
