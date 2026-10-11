@@ -87,3 +87,27 @@ Task §6 says that with no ledger-bearing reply "no ledger exists to cap and the
 - Live runs: forbidden.
 
 Scratch: the copied tree and basetemps were deleted. Kept: `.tmp/plannerdiag-review/probe_identity.py` and `mutants.py` (small, cited above).
+
+## Delta review (a2)
+
+Commit `8569655d`, delta `31373c62..8569655d` only (decision 112 step 4). Reviewer `opus-review-plannerdiag`.
+
+**Verdict: ACCEPT.** F1 is fixed as a class, F2-F4 are fixed, and the changed lines show no regression. No new finding.
+
+| Item | Result | Evidence |
+|---|---|---|
+| F1 (P2) identity = producer | **Fixed (class)** | The rule now uses the producer stamped on the requirements (`source.provider_id`, set from the producing attempt's descriptor), intersected with the attempts that returned a plan. It fails closed on several producers, on no matching attempt, and on more than one (provider, model). A plan with no provider-authored requirement is accepted only with exactly one candidate; every planner path I traced that reaches that state has only the adopted attempt as candidate (`requirement_planner.py:727`, `:748`, `:757`). |
+| My a1 probes (`probe_identity.py`) on a copied a2 tree | **Fixed (reproduced)** | Per-request, local complete: `qwen-requirement-planner`; per-request, local needs-review: `qwen-requirement-planner` (was `claude-api`); window-routed Claude succeeded but untrusted: `qwen-requirement-planner` (was `claude-api`). 3 passed. |
+| Sibling forms | Covered by tracked tests | `tests/unit/test_generation_planner_identity.py` runs the real `RequirementPlannerService` over labelled doubles; `produced_ledger` covers unreachable combinations; the Hypothesis property now asserts the producer invariant, not outcome order. |
+| F2 (P3) citation | Fixed | The docstring cites N078 stage 1 and the failure table. |
+| F3 (P3) open-question premise | Fixed | Task §6 now says a needs-review plan exists (`requirement_planner.py:757-768`) and the missing piece is a model identity. This remains a user decision. |
+| F4 (P3) helper wording | Fixed | `produced_ledger` is documented as a structured-base ledger with labelled synthetic attempts. |
+| Regression in changed lines | None | `planner_evidence` gains `requirement_provider_ids` (ids only, sorted, sliced at `MAX_EVIDENCE_ATTEMPTS`, still no text); `_LEDGER_BEARING_OUTCOMES` matches `_attempt` (only SUCCEEDED and INCOMPLETE_COVERAGE return a ledger, `requirement_planner.py:915-952`); `requirement_planner.py` is untouched, so no qualification hash is staled. |
+| Author's timing flake (`test_generation_jobs_api.py::test_a_timed_out_submit_still_owns_its_job`) | Unrelated | The delta touches only `_planner_identity` and `planner_evidence`; neither is on the submit, timeout or job-ownership path. |
+
+Checks (copied allowlist tree, slot limiter, `PYTHONNOUSERSITE=1`, origin asserted in the copied `src`):
+
+- `pytest -q -s -n 0 test_review_probe_identity.py`: 3 passed.
+- `pytest -q -n 2` over `test_generation_planner_identity.py`, `test_generation_pipeline_runtime.py`, `test_generation_planner.py`, `test_generation_pipeline_failures.py`: 165 passed.
+
+Mutants: I sampled the author's list in task §13 (9 of 9 killed; one equivalent mutant removed from the code). It covers the risky conditions: producers > 1, no-producer filtering, ambiguity, the outcome set, structured `None` ids and evidence drop. Reviewer mutants: none added (the author's set already covers each changed condition). not_run: Ruff and mypy (no suspicion, decision 120), Hypothesis `explore`, broader regression set (author ran it), live runs (forbidden). Scratch tree and basetemps deleted; only `probe_identity.py` and `mutants.py` are kept in `.tmp/plannerdiag-review/`.
