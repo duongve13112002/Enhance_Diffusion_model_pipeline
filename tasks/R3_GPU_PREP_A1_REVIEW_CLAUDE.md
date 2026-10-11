@@ -69,3 +69,80 @@ Notes (not findings): `registered_set` is a free label. The 6 prompts in the two
 - The listener-side refusal of a client-only `reference_generation` request (F1b): reasoned.
 - The meaning of `gemini_reference_smoke --max-calls`: unverified.
 - Probe file and digest scripts: deleted after use; outputs quoted above.
+
+## Delta re-review (a2)
+
+- **Reviewer:** `opus-review-gpuprep` (Claude Opus 5.5, effort high). Delta `27a2b9c8..c33d2863`. CPU only; no live call.
+- **Scope:** each a1 finding, the changed lines, `rebind_evidence.py`, the reference plan, and the three questions.
+- **Not rerun:** the author's tests, ruff, mypy and mutants (`not_run`, superseded by the author's record; no suspicion on those lines).
+- **Own work:** 5 probes (below). Scratch removed.
+
+### Verdict
+
+**FAIL: one new P1 in the runbook.** Profile E, as built by the five exact-once flips, does not load, so FLUX requalification (rows 4-5 run under E) and the whole section 7 e2e stop at setup.
+- **Fixed:** F2, the a1 P3s (F3-F7) and most of F1.
+- **Fix needed:** one document fix (drop two flips). No driver change is needed.
+
+### a1 findings
+
+| a1 | Status | Evidence |
+|---|---|---|
+| F1 listener and services | **fixed in text, but blocked by R1** | Section 7 starts and health-checks the 8101 listener and stops it by PID; the false "driver closes the generator" claim is gone; knowledge and embedding services are described for arm B, with residency stated as unverified and sampled. The stale `r3r/flux-service` is rebound in E. |
+| F2 requal chain | fixed | My probe: every row's old path (stamps `20261003-191432`, `20261005-071500`, `20261006-122105`, and `r3r` for E rows 4-5) occurs exactly once in D (`configs/dev.yaml` at `c33d2863`) and in the derived E. Both `output_directory` redirects match once in each. Rows 1, 2, 4, 5 and 14 are spelled out. Residual (R4): rows 3 and 6-13 are still composed by hand from `chain.ps1` ArgLines. |
+| F3 cancel bound | fixed | `wait_for(shield(cancel_task), grace)`; on timeout `deadline_not_terminal` and the run aborts; the abandoned task's outcome is consumed. Correct under Ctrl-C (the shield keeps the cancel alive; the partial summary is written). Sibling: R3 below. |
+| F4 exit codes | fixed | `RuntimeError` gives exit 3 with the class name only. `BaseException` writes a partial `run-summary.json` (`abort_code: unexpected_error`, `incomplete`) and re-raises. A setup-time store error now exits 3 rather than 2; acceptable (it is reported as a defect, never as a finished run). |
+| F5 key length | fixed | Refused before the run folder exists (`idempotency_key_too_long`, exit 2). |
+| F6/F7 docs | fixed | B1 removed, pin check added; B2 restated; branch layout; overlay pitfall; ledger strictness; prompt-file sha256. |
+
+### New findings
+
+| # | Sev | file:line | Input / command | Observed vs expected | Minimal fix | Proof | Class and sibling sweep |
+|---|---|---|---|---|---|---|---|
+| R1 | **P1** | `tasks/R3_GPU_BATCH_RUNBOOK.md:101-113` (flips 1 and 4) | The five flips applied to `configs/evaluation/r3-gen-8gb.example.yaml` at `c33d2863`, then `load_runtime_settings` | **Observed:** `ConfigurationError`, caused by `editor.local_services.flux2-klein: editor worker frame cannot contain a reference generation request` (`config.py:2275-2310`). The listener has `worker_max_frame_bytes` 134,217,728; reference generation needs ≥ 179,485,360 (`minimum_reference_request_frame_bytes(body 67,108,864, batch 2)`). So `doctor --config $cfgE` fails; the PM may read it as the "expected" stale-binding report. Row 4 (`flux2-live-qualification --config $cfgE`) then fails after rows 1-3 (~45 min of GPU), the chain throws, and section 7 cannot start: no e2e images and no decision-250b timing. **Control:** without flips 1 and 4's `reference_generation` parts, E loads (`pipeline True`, `enhancement vlm`). **Expected:** E loads. | Arm A is text-only and arm B is `not_run`, so drop the two `reference_generation` flips from E. Keep `images_generations.mode: qualification`, `generation_pipeline.enabled`, client `request.mode`, enhancement `vlm`. This also narrows the "D accepts E-qualified reports" assumption to one switch. Move both reference flips plus `worker_max_frame_bytes: 179485360` (or more) into profile B. Add a tracked test that applies the runbook flips to the example and calls `load_runtime_settings`; that would have caught this. | reproduced (probe) | **Class:** a derived configuration checked by anchor match, never by load. **Sweep:** the other three flips load (control); profile B inherits the same defect (fixed by the move); the Gemini-overlay derivation (section 6) is also unloaded. Add it to the same test if D1 is ever approved. |
+| R2 | P3 | `scripts/r3_e2e/rebind_evidence.py:115-162` | Dummy project tree (test-owned files only): (a) `--old <sdxl-base report> --new runs/new/flux-base/flux2-qualification.json --target configs/a.yaml=1`; (b) `--target src/code.py=0 --target .secrets/dummy.key=0`; (c) second profile read-only | (a) exit 0: a FLUX report is bound into an SDXL slot. (b) exit 0: both files are read and rewritten unchanged, including a file under `.secrets/`. (c) exit 2, but `configs/a.yaml` is already rewritten and `b` is not, so "all or nothing" fails on I/O. Never outside the root (resolve plus `is_relative_to`; my run confirmed). A wrong binding fails closed downstream (`verify_evidence_bindings` / route loaders compare package, backend and report digests), so this is not wrong authorization. | Require `basename(new) == basename(old)`. Restrict `--target` to `configs/**.yaml` with count ≥ 1. Write each file to a temp file and `os.replace` after all are prepared, restoring the originals on failure. | reproduced (probe) | **Class:** the helper trusts operator-composed arguments. **Sweep:** directory mode has the same target rule (same fix); old and new path traversal, backslashes and CRLF are refused (tested). |
+| R3 | P3 | `run_generation_e2e.py:470-477`, `_run_case` | A cloud case that reaches the job deadline and whose cancel exceeds the grace | **Observed:** the case is counted from the still-running job's stored record, so `gemini_successful_calls` can under-report calls that finish while the service closes; `calls.json` says `call_record: readable`. **Expected:** counts for a non-terminal job are marked unknown, or re-read after `aclose`. No impact this batch (D1: no cloud case), and the ledger stays authoritative. | Set `call_record: "job_not_terminal"` for `deadline_not_terminal`, and tell the PM to read the ledger for that run. | reasoned | Totals read before the state settles. **Sweep:** `candidate_bytes` of a non-terminal job is refused (`job_has_no_result`) and recorded; fine. |
+| R4 | P3 | `R3_GPU_BATCH_RUNBOOK.md:156,166-179` | Rows 3 and 6-13 | They are comments; the PM copies ArgLines and source variables from `runs/r2-final/20261005-071500/tools/chain.ps1`. Old paths and timeouts are now given and correct, so this is a residual risk, not a wrong result. With R2's helper unfixed, a pasting slip could bind the wrong report (caught only at verify). | Paste the 9 `Step`/`Rebind` lines explicitly, or fix R2(a). | reasoned | Template residue (a1 F2 class). |
+
+### Questions
+
+1. **Profile E by five exact-once flips:** the method is right: it derives from the tracked INT example, refuses on any non-unique anchor, and builds only one ignored file. My probe confirms each anchor matches exactly once. **But the result does not load (R1).** With the two reference flips removed it loads.
+   - The "D accepts E-qualified FLUX reports" assumption is plausible from code: `private_flux_evaluation.load_flux_route_binding` compares package identity, backend, revisions, topology and the base-report digest, not the listener's generation or reference switches.
+   - It is still unverified for other consumers. The runbook's contingency (rerun 4-5 under D) is adequate.
+2. **Arm B needs an approved, activated index: confirmed from code.**
+   - The index projects only records with `lifecycle_state ACTIVE` and `review.state APPROVED` (`knowledge_index._is_active_approved`, `:803-807`).
+   - A ready build must be activated before another can start (`knowledge_production.py:715-718`, `index_candidate_pending`).
+   - Curator routes require a trusted curator identity, and the service principal is refused (`knowledge_api.py:772-778`, `:1939`).
+   - Without an index, retrieval is capped `retrieval_unavailable` and the job generates text-only (`generation_pipeline.py:2459-2470`).
+   - Canonical `data/knowledge/` holds only `candidates/`; the import set is `data/private/r3-e2e/knowledge-import/` (285 records, plus `knowledge-assets.zip`).
+   - **What the user must do (as curator):**
+     - In the curator SPA or API: validate and import that set, review and approve the records to use (at least the Basenji, hoopoe and Nyckelharpa concepts for e2e-041/042/044), start an index build, and activate it.
+     - Provision the `generation_retrieval` service key as a direct child of `.secrets/`.
+     - Then the PM builds profile B (with the R1 fix: the reference flips plus a larger `worker_max_frame_bytes`) and starts `knowledge-serve` and `embedding-serve`.
+3. **D1:** the reference requalification cannot finish within 5 successful calls, and it cannot even start. Five calls would not fix this.
+   - **The matrix needs a fresh reference role:** `gemini_reference_smoke.py:793-794` raises "reference matrix must start with a fresh reference role" unless `ledger_used_before == 0`.
+   - **The canonical ledger is already spent:** my read-only query of `.tmp/gemini-call-ledger.sqlite3` shows `reference_evidence completed: 3`.
+   - **The role is hard-capped:** `GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT = 6` (`gemini_call_ledger.py:40`), and the 3 spent calls are already counted against it.
+   - **Re-provisioning is refused:** first provisioning refuses a spent role ("reference role already spent") and an existing namespace (`.tmp/gemini-reference-evidence-v2/` exists).
+   - **No new ledger can be minted:** `docs/editors.md` says provisioning never creates a ledger and the allocation is not renewable.
+   - The matrix is 5 sequential calls, every reservation counts (failures included), and `--max-calls` caps the cumulative ledger count.
+   - So renewing needs a new budget decision **and** a new ledger allocation path that the code does not offer today. User approval of N calls alone is not enough.
+   - The runbook's "If the user approves ... `--provision-ledger` then `--max-calls 5`" would be refused at provisioning, before any call (fails closed, zero cost). Reword it as "needs a new allocation mechanism and decision".
+   - The Gemini generation smoke has no such block. It is a valid use of the 5 successes if the user wants it, but it is not a requalification.
+
+### Coverage (delta)
+
+| Dimension | Result |
+|---|---|
+| Driver changes (cancel bound, exit 3 and partial summary, key limit) | correct; R3 |
+| Rebind helper (containment, counts, modes, atomicity, wrong-report binding, `.secrets`) | R2; never writes outside the root |
+| Runbook commands vs files (old paths, redirects, flips, chain rows, pin check) | verified by probe; R1, R4 |
+| Reference plan | 3 cases verbatim from `E2E_PROMPTS.json` (sha256 `470faa90…`), all `needs_reference: true`, `allow_cloud: false` |
+| Lifecycle (listener and sampler PIDs, release checks) | adequate; arm B services are named but have no command lines (`not_run` anyway) |
+| Security and secrets | no `.secrets` read by the runbook; R2(b) |
+| Configuration audit (delta rows) | complete; add a row for profile E's derivation test (R1 fix) |
+
+### not_run
+
+- Author tests, ruff, mypy and mutants: superseded by the author's record.
+- A live check of D accepting E-qualified reports, and listener behaviour on a client-only reference request: both live, so not checkable on CPU.
+- Probes run (all deleted afterwards): E load and variant; per-row path counts; three rebind edge cases; ledger counts, read-only (`immutable=1`).
