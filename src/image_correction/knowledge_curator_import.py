@@ -119,9 +119,12 @@ _REFUSED_LICENSE_GRANTS = frozenset({RightsAction.SEND_TO_CLOUD})
 # CC BY-SA 2.0, 2.5, 3.0 and 4.0; jurisdiction ports (two-letter country suffix) exist only for
 # the 2.x and 3.0 versions. Public-domain marks, NC and ND ids match nothing here.
 _LICENSE_ID = re.compile(
-    r"(?P<family>CC0)-1\.0|CC-BY(?P<sa>-SA)?-(?:4\.0|(?:2\.0|2\.5|3\.0)(?:-[A-Z]{2})?)"
+    r"(?P<family>CC0)-1\.0|CC-BY(?P<sa>-SA)?-(?:4\.0|(?:2\.0|2\.5|3\.0)(?:-(?P<port>[A-Z]{2}))?)"
 )
 _REFUSED_LICENSE_MARKS = ("NC", "ND", "PDM", "PD", "PUBLICDOMAIN")
+# Safety-bound: two-letter licence elements that are never a jurisdiction port (`CC-BY-3.0-NC` is
+# an NC licence, not a port). Unknown country codes remain a profile-author residual (review P3).
+_NON_PORT_SUFFIXES = frozenset({"NC", "ND", "PD", "SA", "BY"})
 # Protocol-bound parser bounds for the curator PIN settings.
 PIN_MIN_LENGTH_FLOOR = 6
 PIN_MIN_LENGTH_CEILING = 64
@@ -177,6 +180,11 @@ def _check_license_family(name: str, rule: LicenseRule) -> None:
         reason = f" ({marks[0]} licences are never allowed)" if marks else ""
         raise ValueError(
             f"licence {_short(name)!r} is outside the allowed CC0/CC BY/CC BY-SA set{reason}"
+        )
+    if match.group("port") in _NON_PORT_SUFFIXES:
+        raise ValueError(
+            f"licence {_short(name)!r} is outside the allowed CC0/CC BY/CC BY-SA set "
+            f"({match.group('port')} is a licence element, not a jurisdiction port)"
         )
     cc0 = match.group("family") is not None
     share_alike = match.group("sa") is not None

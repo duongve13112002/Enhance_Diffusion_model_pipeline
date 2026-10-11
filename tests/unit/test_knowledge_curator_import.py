@@ -226,6 +226,12 @@ def test_example_profile_is_the_r230_allowlist(profile: CuratorImportProfile) ->
         "CC-BY\u20134.0",
         "CC-BY-\uff14.0",
         "CC-BY-SA",
+        # Opus a2 review N1: licence elements in the port position are not jurisdictions.
+        "CC-BY-3.0-NC",
+        "CC-BY-SA-3.0-ND",
+        "CC-BY-2.5-PD",
+        "CC-BY-2.0-SA",
+        "CC-BY-SA-2.5-BY",
     ],
 )
 def test_profile_refuses_licence_ids_outside_the_r230_families(
