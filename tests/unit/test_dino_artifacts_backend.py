@@ -31,6 +31,7 @@ from image_correction.dino_environment import dino_environment
 from image_correction.dino_identity import approved_dino_identity
 from image_correction.dino_service import DinoService
 from image_correction.dino_settings import DinoSettings
+from tests.support.precision import preserved_real_torch_precision
 from tests.unit.test_dino_service import LabelledBackend, image, profile
 
 
@@ -701,8 +702,10 @@ async def test_backend_preserves_lease_error_code(
         lambda *_: SimpleNamespace(host=SimpleNamespace(available_bytes=1 << 40), devices=()),
     )
     backend = TransformersDinoBackend(profile(), tmp_path, "cpu", stage=stage)
-    try:
-        with pytest.raises(DinoError, match=code):
-            await backend.load()
-    finally:
-        await backend.aclose()
+    # load() writes the real Torch precision selectors before it stages; restore them.
+    with preserved_real_torch_precision():
+        try:
+            with pytest.raises(DinoError, match=code):
+                await backend.load()
+        finally:
+            await backend.aclose()

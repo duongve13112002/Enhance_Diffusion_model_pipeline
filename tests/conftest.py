@@ -76,6 +76,9 @@ def labelled_precision_unit_ownership(
         "test_sam3_worker.py",
         "test_qwen_embedding_backend.py",
         "test_embedding_gemma2_backend.py",
+        "test_editor_step_telemetry.py",
+        "test_r3a1_prompt_settings.py",
+        "test_editor_smoke_validation.py",
     }
     if request.path.name not in selected:
         yield

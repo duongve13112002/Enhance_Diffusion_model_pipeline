@@ -22,6 +22,7 @@ from image_correction.sam3_process_ownership import (
     WindowsOwnedProcess,
     _validate_windows_launch,
 )
+from tests.support.project_venv import build_project_venv_root
 
 
 def _project_python(project_root: Path) -> Path:
@@ -309,6 +310,13 @@ def test_owned_process_close_preserves_keyboard_interrupt_after_reaping() -> Non
     assert closed_handles == [100, 200]
 
 
+@pytest.fixture
+def real_windows_root(project_tmp: Path) -> Path:
+    """A test-owned root whose ``.venv`` really launches the running interpreter."""
+
+    return build_project_venv_root(project_tmp)
+
+
 def test_windows_wait_bound_handles_extreme_finite_timeout() -> None:
     assert ownership._bounded_windows_wait_milliseconds(1e308) == 0xFFFFFFFE
     assert ownership._bounded_windows_wait_milliseconds(0.001) == 1
@@ -316,8 +324,9 @@ def test_windows_wait_bound_handles_extreme_finite_timeout() -> None:
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows extended path aliases")
 def test_atomic_launch_accepts_extended_drive_alias_of_same_venv_executable(
-    project_root: Path,
+    synthetic_windows_root: Path,
 ) -> None:
+    project_root = synthetic_windows_root
     executable = _project_python(project_root)
     selected, _, _, _ = _validate_windows_launch(
         project_root,
@@ -677,9 +686,10 @@ def test_same_windows_job_rejects_overlapping_spawn_before_second_child(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
 def test_injected_create_failure_never_starts_child(
-    project_root: Path,
+    synthetic_windows_root: Path,
     project_tmp: Path,
 ) -> None:
+    project_root = synthetic_windows_root
     marker = project_tmp / "started.txt"
     job = WindowsJob()
     original = job._kernel
@@ -724,9 +734,10 @@ def test_injected_create_failure_never_starts_child(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
 def test_failed_resume_kills_suspended_child_without_running_payload(
-    project_root: Path,
+    real_windows_root: Path,
     project_tmp: Path,
 ) -> None:
+    project_root = real_windows_root
     marker = project_tmp / "must-not-run.txt"
     job = WindowsJob()
     original = job._kernel
@@ -784,9 +795,10 @@ def test_failed_resume_kills_suspended_child_without_running_payload(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
 def test_atomic_launch_pipe_and_project_log_round_trip(
-    project_root: Path,
+    real_windows_root: Path,
     project_tmp: Path,
 ) -> None:
+    project_root = real_windows_root
     log_path = project_tmp / "child.log"
     job = WindowsJob()
     process = None
@@ -826,8 +838,9 @@ def test_atomic_launch_pipe_and_project_log_round_trip(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
 def test_real_venv_proxy_and_descendant_are_job_owned_and_reaped(
-    project_root: Path,
+    real_windows_root: Path,
 ) -> None:
+    project_root = real_windows_root
     executable = _project_python(project_root)
     command = (
         "import os, subprocess, sys; "
@@ -872,8 +885,9 @@ def test_real_venv_proxy_and_descendant_are_job_owned_and_reaped(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
 def test_owned_process_close_cancels_running_job_with_configured_bound(
-    project_root: Path,
+    real_windows_root: Path,
 ) -> None:
+    project_root = real_windows_root
     job = WindowsJob()
     process = None
     try:

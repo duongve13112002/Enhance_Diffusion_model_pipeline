@@ -7,6 +7,7 @@ import base64
 import hashlib
 import io
 import json
+import sys
 from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
@@ -35,6 +36,21 @@ from image_correction.sam3_worker_protocol import (
     read_frame,
 )
 from tests.support.precision import precision_backends
+from tests.support.project_venv import build_project_venv_root
+
+
+@pytest.fixture
+def venv_root(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A test-owned root whose ``.venv`` the in-process child sees as its interpreter prefix.
+
+    The worker requires ``sys.prefix`` to be ``<root>/.venv``; a worktree has no such venv and
+    reuses the canonical one by interpreter path, so the prefix is declared for the test root.
+    """
+
+    root = build_project_venv_root(project_tmp)
+    patched = {**vars(sys), "prefix": str(root / ".venv"), "base_prefix": sys.base_prefix}
+    monkeypatch.setattr(worker, "sys", SimpleNamespace(**patched))
+    return root
 
 
 def work_item() -> SamWorkItem:
@@ -154,13 +170,13 @@ def install_doubles(monkeypatch: pytest.MonkeyPatch, adapter: FakeAdapter) -> li
 
 
 def test_child_validates_frame_binds_runtime_returns_result_and_unloads(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     adapter = FakeAdapter()
     calls = install_doubles(monkeypatch, adapter)
     source = io.BytesIO(encode_frame(batch_payload((work_item(),), 4), 4096))
     output = io.BytesIO()
-    assert worker._run_generation(json.dumps(launch_config(project_root)), 4, source, output) == 0
+    assert worker._run_generation(json.dumps(launch_config(venv_root)), 4, source, output) == 0
     assert calls == [("intra", 2), ("inter", 2)]
     assert adapter.items == (work_item(),)
     assert adapter.closed == 1 and adapter.loads == 1
@@ -220,11 +236,11 @@ def test_response_budget_returns_explicit_outcome_without_partial_candidates() -
 
 
 def test_child_applies_response_budget_before_writing_its_frame(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     adapter = FakeAdapter(responses=(_candidate_response(mask_bytes=1024),))
     install_doubles(monkeypatch, adapter)
-    config = launch_config(project_root)
+    config = launch_config(venv_root)
     config["max_response_bytes"] = SMALL_RESPONSE_BUDGET
     adapter_config = config["adapter"]
     assert isinstance(adapter_config, dict)
@@ -252,13 +268,13 @@ def test_child_applies_response_budget_before_writing_its_frame(
     ],
 )
 def test_child_failure_is_redacted_and_still_unloads(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception, code: str
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception, code: str
 ) -> None:
     adapter = FakeAdapter(failure)
     install_doubles(monkeypatch, adapter)
     source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
     output = io.BytesIO()
-    assert worker._run_generation(json.dumps(launch_config(project_root)), 1, source, output) == 1
+    assert worker._run_generation(json.dumps(launch_config(venv_root)), 1, source, output) == 1
     assert adapter.closed == 1
     output.seek(0)
     read_ready(output, 1)
@@ -268,13 +284,13 @@ def test_child_failure_is_redacted_and_still_unloads(
 
 
 def test_child_load_failure_reports_error_without_readiness(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     adapter = FakeAdapter(load_failure=Sam3AdapterError("setup_required", "private test detail"))
     install_doubles(monkeypatch, adapter)
     source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
     output = io.BytesIO()
-    assert worker._run_generation(json.dumps(launch_config(project_root)), 1, source, output) == 1
+    assert worker._run_generation(json.dumps(launch_config(venv_root)), 1, source, output) == 1
     assert adapter.closed == 1 and not adapter.items
     output.seek(0)
     payload = read_frame(output, 4096)
@@ -286,16 +302,16 @@ def test_child_load_failure_reports_error_without_readiness(
     "invalid", ["unknown_field", "wrong_venv", "invalid_frame", "invalid_json", "invalid_budget"]
 )
 def test_child_rejects_setup_or_protocol_before_runtime_load(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
 ) -> None:
     adapter = FakeAdapter()
     calls = install_doubles(monkeypatch, adapter)
-    config = launch_config(project_root)
+    config = launch_config(venv_root)
     if invalid == "unknown_field":
         config["url"] = "https://untrusted.invalid"
     elif invalid == "wrong_venv":
         monkeypatch.setattr(
-            worker, "sys", SimpleNamespace(prefix=str(project_root), base_prefix=str(project_root))
+            worker, "sys", SimpleNamespace(prefix=str(venv_root), base_prefix=str(venv_root))
         )
     elif invalid == "invalid_budget":
         config["max_frame_bytes"] = 0
@@ -313,7 +329,7 @@ def test_child_rejects_setup_or_protocol_before_runtime_load(
 
 
 def test_broken_output_pipe_cannot_skip_adapter_cleanup(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class BrokenPipe(io.BytesIO):
         def write(self, value: bytes) -> int:
@@ -323,15 +339,14 @@ def test_broken_output_pipe_cannot_skip_adapter_cleanup(
     install_doubles(monkeypatch, adapter)
     source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
     assert (
-        worker._run_generation(json.dumps(launch_config(project_root)), 1, source, BrokenPipe())
-        == 1
+        worker._run_generation(json.dumps(launch_config(venv_root)), 1, source, BrokenPipe()) == 1
     )
     assert adapter.closed == 1
 
 
 @pytest.mark.parametrize("platform", ["win32", "linux", "unsupported"])
 def test_entrypoint_establishes_ownership_and_isolates_stdout_before_runtime(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+    venv_root: Path, monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
     calls: list[object] = []
     adapter = FakeAdapter()
@@ -344,7 +359,7 @@ def test_entrypoint_establishes_ownership_and_isolates_stdout_before_runtime(
         lambda _: SimpleNamespace(
             parent_pid=42,
             generation=1,
-            launch=json.dumps(launch_config(project_root)),
+            launch=json.dumps(launch_config(venv_root)),
         ),
     )
     monkeypatch.setattr(
@@ -352,8 +367,8 @@ def test_entrypoint_establishes_ownership_and_isolates_stdout_before_runtime(
         "sys",
         SimpleNamespace(
             platform=platform,
-            prefix=str(project_root / ".venv"),
-            base_prefix=str(project_root / "base"),
+            prefix=str(venv_root / ".venv"),
+            base_prefix=str(venv_root / "base"),
             stdin=SimpleNamespace(buffer=source),
             stdout=SimpleNamespace(fileno=lambda: 1),
             stderr=SimpleNamespace(fileno=lambda: 2),

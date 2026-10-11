@@ -13,6 +13,7 @@ in tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import math
 import time
@@ -512,11 +513,17 @@ async def test_an_attempt_cancelled_from_outside_still_fills_the_timing_sink() -
     harness = GenHarness(collar_script())
     inner = harness.enhancer._context
 
+    loading = asyncio.Event()
+
     @asynccontextmanager
     async def slow(shutdown: float, work: float) -> AsyncIterator[Any]:
         STARTUP_TIMING.get().update(  # type: ignore[union-attr]
             {"server_started": True, "startup_outcome": "ready"}
         )
+        # Real elapsed load time before the cancellation, so the sink must record a positive total;
+        # asyncio never wakes before the deadline on its own monotonic clock.
+        await asyncio.sleep(0.06)
+        loading.set()
         await asyncio.sleep(30)
         async with inner(shutdown, work) as client:
             yield client
@@ -524,14 +531,31 @@ async def test_an_attempt_cancelled_from_outside_still_fills_the_timing_sink() -
     harness.enhancer._context = slow
     sink: dict[str, Any] = {}
     token = ENHANCEMENT_TIMING_SINK.set(sink)
+    current = asyncio.current_task()
+    assert current is not None
+
+    async def cancel_during_the_load() -> None:
+        # An event, not a sleep: the cancellation lands while the enhancer is loading, on any
+        # clock resolution.
+        await loading.wait()
+        current.cancel()
+
+    canceller = asyncio.ensure_future(cancel_during_the_load())
     try:
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.05):
-                await harness.run()
+        with pytest.raises(asyncio.CancelledError):
+            await harness.run()
+        current.uncancel()
     finally:
         ENHANCEMENT_TIMING_SINK.reset(token)
+        # A run that ends before the load starts leaves the canceller waiting; stop it so the
+        # test fails on its assertions instead of hanging.
+        if not canceller.done():
+            canceller.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await canceller
     assert sink["timing"]["timer_fired"] == "cancelled"
-    assert sink["timing"]["local_total_seconds"] >= 0.04
+    local_total = sink["timing"]["local_total_seconds"]
+    assert local_total is not None and local_total >= 0.04
     assert STARTUP_TIMING.get() is None
 
 

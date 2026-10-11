@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -1268,4 +1269,104 @@ async def test_rm2_a_stored_prompt_the_record_does_not_describe_refuses_the_resu
     service, second, recovered = await restart(crashed, tmp_path)
     assert recovered == ((crashed.job_id, State.FAILED, PROMPT_UNAVAILABLE),)
     assert second.names() == []
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a2_1_a_stop_flush_does_not_cap_the_attempt_that_reruns_the_enhancement(
+    tmp_path: Path,
+) -> None:
+    """The cap of an abandoned enhancement (decision 250b fallback) is stage-attempt evidence:
+    the stop flush must not make it durable, or a restart that re-runs the enhancement
+    successfully still ends ``completed_unverified`` with a cause it no longer has."""
+
+    settings = pipeline_settings()
+    store = build_store(tmp_path, interruption_policy="resume")
+    first = ScriptedStages(settings)
+    service, _, _ = make_service(
+        tmp_path, first, settings=settings, store=store, config_sha256=CONFIG
+    )
+    original_prepare = first.prepare_prompt
+
+    async def fallback_like(context: Any, plan: Any, references: Any, images: Any) -> Any:
+        await original_prepare(context, plan, references, images)
+        return await first.fallback_prompt(context, plan, references, images)
+
+    first.prepare_prompt = fallback_like  # type: ignore[method-assign]
+    entered = asyncio.Event()
+    # The stop lands while the prompt document is stored: after the caps were collected, before
+    # the GENERATING transition writes them.
+    service._store_prompt = stall(entered)  # type: ignore[method-assign]
+    job, _ = await service.submit(
+        actor_id=ACTOR,
+        idempotency_key="k",
+        submission=GenerationSubmission(prompt=first.plan_text, n=4, seed=40),
+    )
+    await asyncio.wait_for(entered.wait(), timeout=30)
+    await asyncio.wait_for(service.aclose(), timeout=30)
+    stopped = store.get_job(job.job_id)
+    assert stopped is not None and not stopped.terminal
+    assert not stopped.record.get("caps_progress")
+    assert "request" in stopped.record and stopped.record["escalation_job_id"] == job.job_id
+
+    second = ScriptedStages(settings)  # the re-run enhancement succeeds without a fallback
+    again, _, _ = make_service(
+        tmp_path, second, settings=settings, store=store, config_sha256=CONFIG
+    )
+    await again.start()
+    await asyncio.wait_for(again.wait_idle(), timeout=60)
+    ended = store.get_job(job.job_id)
+    assert ended is not None
+    assert ended.state is State.COMPLETED, ended.reason_code
+    assert not ended.record.get("caps")
+    await again.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waiter", ["wait_idle", "aclose"])
+async def test_a2_wait_idle_and_aclose_cover_the_terminal_write_of_a_runner(
+    tmp_path: Path, waiter: str
+) -> None:
+    """A runner leaves ``_tasks`` before its terminal write; waiting on ``_tasks`` alone would
+    return one write early. ``wait_idle`` and ``aclose`` wait on the runner set instead."""
+
+    settings = pipeline_settings()
+    store = build_store(tmp_path, interruption_policy="resume")
+    failing = ScriptedStages(settings)
+
+    async def fail_planning(*_args: Any) -> None:
+        raise RuntimeError("labelled stage failure")
+
+    # A failing run writes its terminal record after ``_run`` dropped the task from ``_tasks``.
+    failing.on_plan = fail_planning
+    service, _, _ = make_service(
+        tmp_path, failing, settings=settings, store=store, config_sha256=CONFIG
+    )
+    at_write = threading.Event()
+    release = threading.Event()
+    finalize = store.finalize
+
+    def gated(*args: Any, **kwargs: Any) -> Any:
+        at_write.set()
+        assert release.wait(timeout=30), "the test never released the terminal write"
+        return finalize(*args, **kwargs)
+
+    store.finalize = gated  # type: ignore[method-assign]
+    job, _ = await service.submit(
+        actor_id=ACTOR,
+        idempotency_key="k",
+        submission=GenerationSubmission(prompt=ScriptedStages(settings).plan_text, n=4, seed=40),
+    )
+    try:
+        assert await asyncio.to_thread(at_write.wait, 30)
+        assert job.job_id not in service._tasks  # the runner is past its stage work
+        pending = asyncio.ensure_future(getattr(service, waiter)())
+        await asyncio.sleep(0.05)
+        assert not pending.done(), f"{waiter} returned before the terminal write"
+        assert not store.get_job(job.job_id).terminal  # type: ignore[union-attr]
+    finally:
+        release.set()
+    await asyncio.wait_for(pending, timeout=30)
+    ended = store.get_job(job.job_id)
+    assert ended is not None and ended.terminal
     await service.aclose()
