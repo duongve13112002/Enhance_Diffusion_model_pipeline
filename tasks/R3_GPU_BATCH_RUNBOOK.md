@@ -1,6 +1,6 @@
 # R3 final 8 GB GPU batch runbook
 
-Prepared 2026-10-11 by `sonnet-gpuprep` (R3-GPU-PREP, attempt 2). Owner of execution: the PM. Nothing here was run by the preparer (no GPU, no live call, no credential opened); every `not_run` below says why. Decisions: 175 (GPU runs while the user is away, one heavy model at a time), 250b (measure the enhancement stage), 252 (requalify once after code freeze; Gemini at most 5 successful image calls).
+Prepared 2026-10-11 by `sonnet-gpuprep` (R3-GPU-PREP, attempt 3). Owner of execution: the PM. Nothing here was run by the preparer (no GPU, no live call, no credential opened); every `not_run` below says why. Decisions: 175 (GPU runs while the user is away, one heavy model at a time), 250b (measure the enhancement stage), 252 (requalify once after code freeze; Gemini at most 5 successful image calls).
 
 All commands are PowerShell 5.1 from the canonical root `D:\Project_github\Enhance_Diffusion_model_pipeline`. Only the final push and the CI run need the user present.
 
@@ -8,7 +8,7 @@ All commands are PowerShell 5.1 from the canonical root `D:\Project_github\Enhan
 
 | # | Decision taken here (conservative, reversible) | Alternative for the user |
 |---|---|---|
-| D1 | The 5 Gemini image calls stay **unspent**. The `gemini-reference` requalification is `not_run: needs user approval for N calls` and the Gemini generation smoke is `not_run (budget)`. Reasons in section 6. | Approve one of the two; each fits the 5 only as stated in section 6. |
+| D1 | **Decided by the user (decision 257):** the Gemini generation smoke runs with at most 5 successful image calls (failures not counted); the `gemini-reference` requalification is `not_run: needs a new user budget decision and an allocation path the code does not offer` (the reference role is already spent). Section 6. | None. |
 | D2 | Correction-on e2e is `not_run` this batch. Correction runs only inside `correction-serve`; the e2e driver is in-process and has no HTTP correction path (`GenerationPipelineService` refuses `after_generation` without an in-process corrector). Follow-up: a small `GenerationServiceLike` HTTP adapter. SAM 3 and VLM residency beside FLUX on 8 GB is an unverified assumption. | Add the adapter before the batch. |
 | D3 | Git layout (section 1): the batch runs on a new local branch `r3-batch-20261011`, never `main`; STATUS and docs commits go through a separate `main` worktree; nothing is pushed until the single R3 push with the user present (decision 166). | None: merging INT into `main` would let the next docs-only `[skip ci]` push publish R3 code without CI. |
 
@@ -53,7 +53,7 @@ D = `configs/dev.yaml`. E = the ignored e2e profile of section 4. Every old path
 
 Total for 1-13: about 2 h 20 min of run plus about 1 h 05 min of cool-downs.
 
-Rows 4 and 5 run under E (the R3-READY precedent) and are bound in D and E. Unverified assumption: D accepts a report qualified under E, because the service config digest does not visibly include the reference or images-generations switches. If `doctor` or a D consumer rejects it with a config digest mismatch, rerun 4 and 5 under D (about 7 min plus cool-down) and rebind D only.
+Rows 4 and 5 run under E (the R3-READY precedent) and are bound in D and E. Unverified assumption: D accepts a report qualified under E, because the service config digest does not visibly include the images-generations switch (E differs from D in that switch, the pipeline flag, the client mode and enhancement). If `doctor` or a D consumer rejects it with a config digest mismatch, rerun 4 and 5 under D (about 7 min plus cool-down) and rebind D only.
 
 `not_run` (each a PM decision, none silently dropped):
 
@@ -91,29 +91,42 @@ New-Item -ItemType Directory -Force $Tools, ".tmp\r3-gpu\os-temp", "runs\r3-gpu\
 Select-String -Path "$Tools\step.ps1" -Pattern 'r2-final|final-gpu-a'   # expect no match
 ```
 
-## 4. Profile E (derived once from the tracked INT example)
+## 4. Profiles E (text-only) and B (reference arm), derived from the tracked INT example
 
-Do not use the older ignored `r3-gen-8gb.local.yaml`; it predates INT. Each flip must match exactly once:
+Do not use the older ignored `r3-gen-8gb.local.yaml`; it predates INT. Each flip must match exactly once. `tests/unit/test_r3_gpu_runbook_profiles.py` extracts `$flipsE` and `$flipsB` from this block, applies them as the loop below does, and loads both results with `load_runtime_settings`; keep the array syntax (`@("old", "new")`, backtick-n, no comments inside the arrays) or the test fails.
 
 ```powershell
-$cfgD = "configs/dev.yaml"; $cfgE = "configs/evaluation/r3-gen-8gb-e2e.local.yaml"
-$t = [IO.File]::ReadAllText("configs/evaluation/r3-gen-8gb.example.yaml")
-$flips = @(
- @("      reference_generation:`n        enabled: false`n        max_reference_images: 4`n        max_total_pixels: 67108864`n      images_generations:`n        mode: disabled`n",
-   "      reference_generation:`n        enabled: true`n        max_reference_images: 4`n        max_total_pixels: 67108864`n      images_generations:`n        mode: qualification`n"),
+$cfgD = "configs/dev.yaml"; $cfgE = "configs/evaluation/r3-gen-8gb-e2e.local.yaml"; $cfgB = "configs/evaluation/r3-gen-8gb-e2e-reference.local.yaml"
+$flipsE = @(
+ @("      images_generations:`n        mode: disabled`n        geometry_multiple: 16`n",
+   "      images_generations:`n        mode: qualification`n        geometry_multiple: 16`n"),
  @("generation_pipeline:`n  enabled: false`n", "generation_pipeline:`n  enabled: true`n"),
  @("        request:`n          mode: disabled`n          geometry_multiple: 16`n          guidance_mode: distilled`n",
    "        request:`n          mode: qualification`n          geometry_multiple: 16`n          guidance_mode: distilled`n"),
- @("        reference_generation:`n          enabled: false`n          max_reference_images: 4`n          max_reference_bytes: 16777216`n",
-   "        reference_generation:`n          enabled: true`n          max_reference_images: 4`n          max_reference_bytes: 16777216`n"),
  @('    mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off',
    '    mode: vlm  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231)')
 )
-foreach ($f in $flips) { $n = ([regex]::Matches($t, [regex]::Escape($f[0]))).Count; if ($n -ne 1) { throw "flip matched $n times: $($f[0].Substring(0,40))" }; $t = $t.Replace($f[0], $f[1]) }
-[IO.File]::WriteAllText($cfgE, $t, (New-Object Text.UTF8Encoding($false)))
+$flipsB = @(
+ @("      reference_generation:`n        enabled: false`n        max_reference_images: 4`n        max_total_pixels: 67108864`n",
+   "      reference_generation:`n        enabled: true`n        max_reference_images: 4`n        max_total_pixels: 67108864`n"),
+ @("      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      gpu_ids: [0]`n      gpu_count: 1`n      max_gpu_workers: 1`n      max_cpu_workers: 1`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 134217728`n",
+   "      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      gpu_ids: [0]`n      gpu_count: 1`n      max_gpu_workers: 1`n      max_cpu_workers: 1`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 268435456`n"),
+ @("        reference_generation:`n          enabled: false`n          max_reference_images: 4`n          max_reference_bytes: 16777216`n",
+   "        reference_generation:`n          enabled: true`n          max_reference_images: 4`n          max_reference_bytes: 16777216`n")
+)
+function Apply-Flips([string]$Text, $Flips) {
+  foreach ($f in $Flips) { $n = ([regex]::Matches($Text, [regex]::Escape($f[0]))).Count; if ($n -ne 1) { throw "flip matched $n times: $($f[0].Substring(0,40))" }; $Text = $Text.Replace($f[0], $f[1]) }
+  return $Text
+}
+$utf8 = New-Object Text.UTF8Encoding($false)
+$tE = Apply-Flips ([IO.File]::ReadAllText("configs/evaluation/r3-gen-8gb.example.yaml")) $flipsE
+[IO.File]::WriteAllText($cfgE, $tE, $utf8)
+[IO.File]::WriteAllText($cfgB, (Apply-Flips $tE $flipsB), $utf8)
 ```
 
-The flips are: the FLUX **listener** `reference_generation.enabled` and `images_generations.mode` (the listener-side switch; without it the listener refuses reference requests), `generation_pipeline.enabled`, the FLUX **client** `request.mode` and `reference_generation.enabled` (the client-side flag), and enhancement `vlm`. Cloud stays off, `claude.enabled: false`, `correction.mode: off` (D2), `retrieval.mode: "off"` (arm A, section 7).
+- **E** (text-only, always): the FLUX **listener** `images_generations.mode: qualification`, `generation_pipeline.enabled`, the FLUX **client** `request.mode: qualification`, enhancement `vlm`. The reference switches stay off: the committed listener has `worker_max_frame_bytes: 134217728`, below the 179,485,360 bytes a reference batch frame needs (body 67,108,864, batch 2; `minimum_reference_request_frame_bytes`), so enabling references there fails to load.
+- **B** (reference arm) = E plus the listener `reference_generation.enabled`, the client `reference_generation.enabled`, and `worker_max_frame_bytes: 268435456` (the value the committed Qwen listener uses for the same computation, example profile comment "R2 P4a"; the minimum above is exceeded). Both reference switches and the frame size move together or not at all.
+- Cloud stays off, `claude.enabled: false`, `correction.mode: off` (D2), `retrieval.mode: "off"` in E. Because B differs from E, rows 4-5 qualified under E do not cover B's listener; the D-acceptance assumption of section 2 narrows to the `images_generations` switch.
 
 ## 5. CPU preflight and requalification chain
 
@@ -202,10 +215,10 @@ Verified from source, `docs/editors.md` and the read-only canonical ledger `.tmp
 - The six-call allocation is not renewable without a new budget decision (`docs/editors.md`: "the six-call allocation is not renewable by itself"); the ledger already shows 3 `reference_evidence` calls completed.
 - The generation ledger likewise counts every reservation, failures included, and reserved-but-unsent slots stay counted (fail closed). `max_calls_total: 5` therefore does not guarantee 5 successes.
 
-D1: spend nothing. `gemini-reference` is `not_run: needs user approval for N calls`; the generation smoke is `not_run (budget)`.
+D1 (decision 257): run the Gemini generation smoke below, at most 5 successful image calls; `gemini-reference` is `not_run: needs a new user budget decision and an allocation path the code does not offer`.
 
-- If the user approves the reference requalification: `--provision-ledger`, then `--output runs/d2-reference/<new dir> --max-calls 5 --allow-cloud` (commands: `docs/editors.md` lines 51-52, with `--max-calls 5` as the hard cap). Record that a failure may end it early. Whether a fresh provisioned ledger is allowed for a new allocation is unverified.
-- If the user prefers the generation smoke (then `gemini-reference` is `not_run (user choice)`): copy E to an ignored profile and apply `configs/overlays/gemini-generator.example.yaml` by hand: `policy.allow_cloud: true`, the registered `gemini` generator with `max_calls_per_job: 4`, `max_calls_total: 5`, a fresh `call_ledger_path`. The overlay sets `generation_pipeline.enabled: false`; the derived profile must set it **true**. The credential is a project-local file under `.secrets/` loaded by project Python; do not open it. Run `run_generation_e2e.py` with `configs/evaluation/r3-e2e-gemini-smoke-plan.example.json` (one case, one image). The driver refuses a plan whose worst case exceeds `gemini_success_budget`, counts successes by provider response id and aborts on overspend. The PM records the successful calls in `tasks/STATUS.md`.
+- The reference requalification cannot start with the current code, so five more calls would not help: the matrix refuses to run unless the reference role is fresh (`gemini_reference_smoke.py:793-794`, `ledger_used_before == 0`), the canonical ledger already holds 3 completed `reference_evidence` calls against the hard cap of 6 (`GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT`, `gemini_call_ledger.py:40`), and first provisioning refuses a spent role and the existing namespace `.tmp/gemini-reference-evidence-v2/`. Status: `not_run: needs a new user budget decision and an allocation path the code does not offer`.
+- Generation smoke (approved, decision 257): copy E to an ignored profile and apply `configs/overlays/gemini-generator.example.yaml` by hand: `policy.allow_cloud: true`, the registered `gemini` generator with `max_calls_per_job: 4`, `max_calls_total: 5`, a fresh `call_ledger_path`. The overlay sets `generation_pipeline.enabled: false`; the derived profile must set it **true**. The credential is a project-local file under `.secrets/` loaded by project Python; do not open it. Run `run_generation_e2e.py` with `configs/evaluation/r3-e2e-gemini-smoke-plan.example.json` (one case, one image). The driver refuses a plan whose worst case exceeds `gemini_success_budget`, counts successes by provider response id and aborts on overspend. The PM records the successful calls in `tasks/STATUS.md`.
 
 ## 7. 8 GB end-to-end generation
 
@@ -214,7 +227,7 @@ Residency on the 8,151 MiB board: the FLUX listener peaked at 6,110 MiB (R2 WP5)
 Arms (the default plan's five prompts are text-only, so references are exercised only by arm B):
 
 - **Arm A, text-only (always):** profile E, plan `configs/evaluation/r3-e2e-generation-plan.example.json` (e2e-001/006/022/027/033).
-- **Arm B, reference prompts:** plan `configs/evaluation/r3-e2e-generation-reference-plan.example.json` (e2e-041 Basenji, 042 hoopoe, 044 Nyckelharpa, registered prompts). It needs an approved, activated knowledge index; without one, jobs are capped `retrieval_unavailable` and generate text-only, so arm B is `not_run: no approved index` and the reference switches stay unexercised. The canonical `data/knowledge/` has no store or index yet; `data/private/r3-e2e/knowledge-import/` holds 285 records and 39 assets. Import, **review and approval by a curator** (an agent never approves), index build and activation go through the knowledge API (`POST /imports/validate`, `POST /imports`, `GET /reviews`, `POST /reviews/{id}/decisions`, `POST /index/builds`, `POST /index/builds/{id}/activate` with `If-Match`) or the curator SPA. Profile B is a copy of E with `knowledge.auto_bundle.enabled: true`, a `generation_retrieval` principal whose `api_key_file` is a direct child of `.secrets/` (do not open it), `generation_pipeline.retrieval.mode: auto`, `keyword_source: original` and the `retrieval.knowledge` client block (fields as in `tests/unit/test_generation_retrieval.py:113`, `base_url` `http://127.0.0.1:8092`, byte limits sized to the approved assets); `doctor` validates it. Start `knowledge-serve` (8092) and `embedding-serve` (8093) with `--project-root . --config <profile B>` the same way as the listener below.
+- **Arm B, reference prompts:** plan `configs/evaluation/r3-e2e-generation-reference-plan.example.json` (e2e-041 Basenji, 042 hoopoe, 044 Nyckelharpa, registered prompts). It needs an approved, activated knowledge index; without one, jobs are capped `retrieval_unavailable` and generate text-only, so arm B is `not_run: no approved index` and the reference switches stay unexercised. The canonical `data/knowledge/` has no store or index yet; `data/private/r3-e2e/knowledge-import/` holds 285 records and 39 assets. Import, **review and approval by a curator** (an agent never approves), index build and activation go through the knowledge API (`POST /imports/validate`, `POST /imports`, `GET /reviews`, `POST /reviews/{id}/decisions`, `POST /index/builds`, `POST /index/builds/{id}/activate` with `If-Match`) or the curator SPA. Profile B is `$cfgB` from section 4 (E plus both reference switches and `worker_max_frame_bytes: 268435456`) with additionally `knowledge.auto_bundle.enabled: true`, a `generation_retrieval` principal whose `api_key_file` is a direct child of `.secrets/` (do not open it), `generation_pipeline.retrieval.mode: auto`, `keyword_source: original` and the `retrieval.knowledge` client block (fields as in `tests/unit/test_generation_retrieval.py:113`, `base_url` `http://127.0.0.1:8092`, byte limits sized to the approved assets); `doctor` validates it. Start `knowledge-serve` (8092) and `embedding-serve` (8093) with `--project-root . --config <profile B>` the same way as the listener below.
 
 The driver runs the pipeline in-process and its FLUX generator only connects to `http://127.0.0.1:8101/v1`; it does **not** start or stop that listener. The managed Qwen3.5-2B VLM is owned in-process by the driver's runtime and closed by it. Start the listener with the exact R3-READY command, health-check it, and stop only the PIDs started here (never kill by name):
 

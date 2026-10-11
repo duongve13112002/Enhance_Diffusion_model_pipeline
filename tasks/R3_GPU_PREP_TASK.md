@@ -179,3 +179,56 @@ Everything live (GPU, Gemini, WeeLLM, VLM, knowledge, embedding); all runbook ro
 - **What was already done:** every item of the a1 review list; class sweep; 190 tests, ruff, mypy and 7 mutants clean.
 - **What the next agent must do:** the PM commits attempt 2 on `r3-gpu-prep-20261011`, creates `r3-batch-20261011` (runbook section 1), and runs sections 3-7 with the user's decisions on D1-D3. A reviewer re-reviews only the delta: the runbook commands against the R2 chain and the three driver changes.
 - **What must not be repeated:** the stale-scope probe, the per-row evidence probe and the driver and helper mutants (replay only if their lines change); any GPU or live call in review.
+
+## Attempt 3 (R1 of the Opus delta review, plus residuals R2-R4)
+
+### Finding fixed
+
+| Finding | Fix | Proof |
+|---|---|---|
+| R1 (P1, reproduced): profile E built by the runbook's five flips did not load, because the FLUX listener enabled reference generation with `worker_max_frame_bytes: 134217728`, below the 179,485,360 bytes a reference batch frame needs (`config.py:2275-2310`; body 67,108,864, batch 2) | Runbook section 4: E has four flips and keeps both reference switches off (text-only arm A). New `$flipsB` (three flips) builds the reference profile B from E: listener `reference_generation.enabled`, client `reference_generation.enabled` and `worker_max_frame_bytes: 268435456` (the committed Qwen listener value for the same computation, example comment "R2 P4a"; above the 179,485,360 minimum). Section 7 arm B and the D-acceptance note now name B. | `tests/unit/test_r3_gpu_runbook_profiles.py` extracts the arrays from the runbook, applies them with the exact-once rule and loads E and B with `load_runtime_settings`; a control shows the reference switches without the frame flip are refused |
+| Gemini reference wording | Sections 0, 4-6: `gemini-reference` is `not_run: needs a new user budget decision and an allocation path the code does not offer` (fresh-role check `gemini_reference_smoke.py:793-794`; 3 of 6 `reference_evidence` calls spent; provisioning refuses a spent role and the existing namespace) | text only |
+
+### Class sweep
+
+- Class: a derived configuration was checked by anchor match, never by loading. Siblings: E and B both load now (test); the Gemini overlay derivation of runbook section 6 is still unloaded and not covered, because D1 does not approve that smoke (`not_run`); the older `r3-gen-8gb.local.yaml` is banned by the runbook.
+- Class: a switch with a coupled bound. The listener reference switch couples to the frame size; the client switch has no such bound. The B flips move all three together, and the control test removes only the frame flip.
+
+### Residuals (recorded, not fixed; none blocks a run)
+
+| # | Residual | Proposed fix | Why it is safe to leave |
+|---|---|---|---|
+| R2 | `rebind_evidence.py` trusts its arguments (no check that OLD and NEW are digests of the named reports) and is not all-or-nothing when a write fails midway | Verify the new digest against the report bytes; write through temp files plus one rename pass | The PM reviews the dry-run output before applying; a partial write leaves a visible count mismatch |
+| R3 | The Gemini summary of `run_generation_e2e.py` under-counts successes after a cancel timeout | Count by provider response id from the ledger, not from finished jobs | Gemini smoke is `not_run` (D1); the ledger stays authoritative |
+| R4 | Runbook rows 3 and 6-13 are assembled from `chain.ps1` and the R3-READY commands, not run | Dry-run the chain once on the batch machine | Each row is bounded and logged; a failure stops the chain |
+
+### Checks
+
+| Check | Result |
+|---|---|
+| New profile test, driver, rebind, evidence-scope and 8 GB profile tests (`-n 2`) | `201 passed in 90.26s (0:01:30)` |
+| `ruff format --check` (5 files) | `5 files already formatted` |
+| `ruff check` | `All checks passed!` |
+| `mypy` strict (`MYPYPATH=src`, 5 files) | `Success: no issues found in 5 source files` |
+| Mutants (copied tree, focused tests) | 3/3 killed: frame flip made a no-op; E also enables the listener reference switch; non-unique `images_generations` anchor |
+
+### Configuration audit (delta)
+
+| Value | Configuration path | Validation | Example | Override/failure test | Class |
+|---|---|---|---|---|---|
+| `worker_max_frame_bytes` in B | `editor.local_services.flux2-klein.worker_max_frame_bytes` | `RuntimeSettings` requires at least `minimum_reference_request_frame_bytes` when references are enabled | runbook `$flipsB` | `test_profile_b_loads_with_a_frame_that_holds_a_reference_request`, `test_reference_switches_without_the_frame_flip_are_refused`, mutant M1 | configurable (268435456 mirrors the committed Qwen listener) |
+| Listener and client reference switches | `...flux2-klein.reference_generation.enabled`, `generation_pipeline.generators.flux2-klein.client.reference_generation.enabled` | listener coupling above; client switch is a plain flag | runbook `$flipsB` | `test_profile_e_loads_text_only`, `test_profile_b_loads_with_a_frame_that_holds_a_reference_request`, mutant M2 | configurable |
+| Flip anchors | runbook arrays | exact-once match | runbook section 4 | `test_a_flip_that_does_not_match_exactly_once_is_refused`, mutant M3 | test-only (derivation text) |
+
+No literal in the changed path is a `defect`.
+
+### not_run
+
+Everything live (GPU, Gemini, WeeLLM, VLM, knowledge, embedding); all runbook rows; arm B itself (needs a curator-approved index); `gemini-reference` (`needs a new user budget decision and an allocation path the code does not offer`); the full suite and CI (PM). `doctor` on the derived E and B (needs the local model paths) is `not_run`; only the loader was exercised.
+
+### Handoff
+
+- **Current status:** R1 fixed, residuals R2-R4 recorded, runbook and test complete, unstaged. Scratch `.tmp/gpu-prep`, `.tmp/hypothesis`, `.tmp/tests` removed.
+- **What was already done:** a1 and a2 review lists; the R1 fix with a loader test; 201 tests, ruff, mypy and 3 new mutants clean.
+- **What the next agent must do:** the PM verifies the delta (runbook section 4, the new test), commits on `r3-gpu-prep-20261011` and proceeds as in the attempt 2 handoff.
+- **What must not be repeated:** earlier driver, helper and runbook-scope mutants; any GPU or live call in review.
