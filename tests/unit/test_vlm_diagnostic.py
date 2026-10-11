@@ -72,6 +72,7 @@ from image_correction.vlm_diagnostic import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenConfig
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.module_view import ModuleView
 from tests.unit.test_requirement_planner import invocation
 from tests.unit.test_requirement_planner import valid_payload as incomplete_coverage_payload
 
@@ -1452,7 +1453,9 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
         seen["deadline_seconds"] = timeout
         return await real_wait_for(awaitable, timeout)
 
-    monkeypatch.setattr(diagnostic_module.asyncio, "wait_for", wait_for)
+    monkeypatch.setattr(
+        diagnostic_module, "asyncio", ModuleView(diagnostic_module.asyncio, wait_for=wait_for)
+    )
     diagnostic = settings(request_timeout_seconds=45.0, max_output_tokens=2048)
     ledger = GeminiCallLedger(
         tmp_path,

@@ -14,6 +14,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction import resources as r
+from tests.support.module_view import ModuleView
 from tests.support.precision import precision_backends
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -251,7 +252,7 @@ def test_marker_is_detached_and_bound_to_process_and_torch(registry, monkeypatch
     assert r.torch_precision_ownership(torch, False)["policy"] is False
     with pytest.raises(r.TorchPrecisionError):
         r.torch_precision_ownership(object(), False)
-    monkeypatch.setattr(r.os, "getpid", lambda: marker["process_id"] + 1)
+    monkeypatch.setattr(r, "os", ModuleView(r.os, getpid=lambda: marker["process_id"] + 1))
     with pytest.raises(r.TorchPrecisionError):
         r.torch_precision_ownership(torch, False)
 

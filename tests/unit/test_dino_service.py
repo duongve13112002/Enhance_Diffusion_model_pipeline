@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 from PIL import Image
 from pydantic import ValidationError
 
+from image_correction import dino_service as dino_service_module
 from image_correction.config import (
     DinoApiSettings,
     RuntimeSettings,
@@ -31,6 +32,7 @@ from image_correction.dino_service import DinoService
 from image_correction.dino_settings import DinoSettings, load_dino_service_settings
 from image_correction.embedding_inputs import EmbeddingImage
 from tests.config_factories import verification_settings
+from tests.support.module_view import ModuleView
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -662,7 +664,9 @@ async def test_close_timeout_retains_work_until_gate_release(
                 timed_out.set()
             raise
 
-    monkeypatch.setattr(asyncio, "wait_for", observed_wait_for)
+    monkeypatch.setattr(
+        dino_service_module, "asyncio", ModuleView(asyncio, wait_for=observed_wait_for)
+    )
     request = asyncio.create_task(service.embed((image(),)))
     while not backends:
         await asyncio.sleep(0)

@@ -26,6 +26,7 @@ from image_correction.qwen21_artifacts import (
     Qwen21Component,
     Qwen21PackageSettings,
 )
+from tests.support.module_view import ModuleView
 
 _PAYLOAD = b"test-owned qwen metadata"
 _DEADLINES = {
@@ -553,7 +554,7 @@ def test_reap_terminates_a_live_child_and_maps_teardown_failures(
 
     monkeypatch.setattr(acquisition, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(acquisition, "signal", SimpleNamespace(SIGKILL=9))
-    monkeypatch.setattr(acquisition.os, "killpg", killpg, raising=False)
+    monkeypatch.setattr(acquisition, "os", ModuleView(acquisition.os, killpg=killpg))
     acquisition._reap(_FakeChild(running=True), None, 1.0)  # type: ignore[arg-type]
     assert killed == [(4242, 9)]
 
@@ -676,7 +677,7 @@ def test_parent_reports_a_timeout_after_terminating_a_linux_child(
     def killpg(_pid: int, _signal: int) -> None:
         child.running = False
 
-    monkeypatch.setattr(acquisition.os, "killpg", killpg, raising=False)
+    monkeypatch.setattr(acquisition, "os", ModuleView(acquisition.os, killpg=killpg))
     monkeypatch.setattr(acquisition, "_POLL_SECONDS", 0.01)
     settings = replace(
         _settings(project_tmp),

@@ -28,26 +28,12 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     CorrectionStoreLimits,
 )
+from tests.support.module_view import ModuleView
 from tests.unit.test_auto_reference_a8 import WAIT, peer_for
 from tests.unit.test_auto_reference_authority import prepared_at
 from tests.unit.test_auto_reference_one_door import first_image, gate_read
 from tests.unit.test_correction_jobs_api import api_limits
 from tests.unit.test_correction_runtime import composed_runtime
-
-
-class _ModuleView:
-    """Labelled double: one module's view of a stdlib module with selected overrides.
-
-    Patching `access.time.sleep` would replace the shared `time.sleep` for every thread
-    in the worker process, so unrelated background threads would be recorded too.
-    """
-
-    def __init__(self, module, **overrides):
-        self._module = module
-        self.__dict__.update(overrides)
-
-    def __getattr__(self, name):
-        return getattr(self._module, name)
 
 
 @contextmanager
@@ -551,8 +537,8 @@ def test_configured_handoff_retry_precedes_transport(
             sleep(delay)
             return not admission.live()
 
-        monkeypatch.setattr(access, "time", _ModuleView(access.time, sleep=sleep))
-        monkeypatch.setattr(access, "asyncio", _ModuleView(access.asyncio, sleep=asleep))
+        monkeypatch.setattr(access, "time", ModuleView(access.time, sleep=sleep))
+        monkeypatch.setattr(access, "asyncio", ModuleView(access.asyncio, sleep=asleep))
         monkeypatch.setattr(admitted.OperationAdmission, "wait_revoked", wait_revoked)
         plan = access.ReferenceWireValue(first_image(prepared), "bytes")
 
@@ -602,7 +588,7 @@ def test_retry_backoff_is_capped_by_request_deadline(tmp_path, monkeypatch):
     monkeypatch.setattr(
         access,
         "time",
-        _ModuleView(access.time, sleep=sleep, monotonic=lambda: monotonic[0]),
+        ModuleView(access.time, sleep=sleep, monotonic=lambda: monotonic[0]),
     )
     with peer_for(store) as peer:
         assert peer.call("hold-b") == "B"

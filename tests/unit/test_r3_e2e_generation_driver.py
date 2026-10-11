@@ -1001,7 +1001,12 @@ def test_run_live_starts_runs_and_closes_everything(
 ) -> None:
     service = _completed_service("prompt a", "prompt b")
     runtime = _wire(monkeypatch, tmp_path, service=service)
-    monkeypatch.setattr(asyncio, "sleep", FakeClock().sleep)
+    # `run_plan` binds `sleep=asyncio.sleep` at definition time, so patch its own default.
+    monkeypatch.setattr(
+        drv.run_plan,
+        "__kwdefaults__",
+        {**drv.run_plan.__kwdefaults__, "sleep": FakeClock().sleep},
+    )
     code, summary = _run_live(tmp_path)
     assert code == 0
     assert summary["cases_completed"] == 2

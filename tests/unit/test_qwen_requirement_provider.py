@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 
+from image_correction import qwen_requirement_provider as provider_module
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import (
     AsyncManagedQwenClientPool,
@@ -38,6 +39,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
     render_requirement_planner_prompt,
 )
+from tests.support.module_view import ModuleView
 
 _IMAGE = b"\x89PNG\r\n\x1a\nqwen-requirement-provider-image"
 _CONTENT = '{"stage":"requirement_planning"}'
@@ -431,7 +433,7 @@ async def test_qwen_provider_enforces_work_cutoff_when_client_ignores_timeout(
         deadlines.append(deadline)
         return real_timeout_at(deadline)
 
-    monkeypatch.setattr(asyncio, "timeout_at", timeout_at)
+    monkeypatch.setattr(provider_module, "asyncio", ModuleView(asyncio, timeout_at=timeout_at))
 
     class IgnoringClient(_Client):
         async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
