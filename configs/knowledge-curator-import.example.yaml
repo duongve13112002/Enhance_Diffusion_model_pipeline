@@ -1,0 +1,165 @@
+# Curator import profile for reference images (R-055, R-219, R-230).
+# Used with: python -m image_correction.knowledge_curator_cli --config <knowledge profile>
+#   --profile configs/knowledge-curator-import.example.yaml <command>
+# Not a runtime service profile: config scans that look for runtime keys list it as skipped.
+# Copy and edit; every value below is a deployment choice, not a source default.
+# Imported records are always stored as draft / pending review. Nothing here can grant
+# send_to_cloud or approve a record.
+knowledge_curator_import:
+  schema_version: knowledge-curator-import-v1
+  # Identity recorded as the author of imported drafts. It can never review.
+  importer_id: curator-import-tool
+  # Human reviewers allowed to approve or reject. Agent-looking ids are refused as well.
+  curator_ids:
+    - local-curator
+  # Extra regular expressions (matched case-folded and as written) for ids that may never review.
+  refused_identity_patterns: []
+  domain: other
+  concept_kind: concept
+  asset_roles:
+    - illustration
+  # unverified is refused by the index and the approval route keeps the payload unchanged, so
+  # imports carry user_approved; only a curator's record approval makes them eligible.
+  assertion_status: user_approved
+  selector: whole-image
+  source_title_template: "Reference image: {concept}"
+  applicability_facet: depiction_context
+  transfer_allowed_properties:
+    - texture
+    - shape
+    - color
+    - material
+  aliases_separator: "|"
+  catalogue_filename: catalogue.csv
+  max_catalogue_bytes: 4194304
+  max_rows: 1000
+  # Project-relative scratch directory for staged JSONL/ZIP; removed after each run.
+  staging_dir: .tmp/knowledge-import-staging
+  # Human-only factor for `decide` (set it yourself with the set-pin command). The PIN file is a
+  # direct child of .secrets/ and holds only a salted scrypt hash. A wrong PIN uses one attempt;
+  # attempts persist across runs until a correct PIN. Neither value is a secret.
+  pin_file: .secrets/curator-pin
+  pin_max_attempts: 5
+  pin_min_length: 8
+  # Licence allowlist (R-230): CC0-1.0 and CC BY / CC BY-SA 2.0, 2.5, 3.0, 4.0 plus the listed
+  # jurisdiction ports. Code refuses any other id, including public-domain marks, NC and ND. A
+  # licence missing here is refused. No row may grant send_to_cloud.
+  licenses:
+    CC0-1.0:
+      url: https://creativecommons.org/publicdomain/zero/1.0/
+      commercial_use_allowed: true
+      attribution_required: false
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-2.0:
+      url: https://creativecommons.org/licenses/by/2.0/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-2.5:
+      url: https://creativecommons.org/licenses/by/2.5/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-3.0:
+      url: https://creativecommons.org/licenses/by/3.0/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-4.0:
+      url: https://creativecommons.org/licenses/by/4.0/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-2.0:
+      url: https://creativecommons.org/licenses/by-sa/2.0/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-2.5:
+      url: https://creativecommons.org/licenses/by-sa/2.5/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-3.0:
+      url: https://creativecommons.org/licenses/by-sa/3.0/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-4.0:
+      url: https://creativecommons.org/licenses/by-sa/4.0/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+    # Jurisdiction ports: this list is an unconfirmed starting point (SPDX-style ids); the user
+    # decides which ports stay. Ports exist only for 2.0, 2.5 and 3.0.
+    CC-BY-3.0-AT:
+      url: https://creativecommons.org/licenses/by/3.0/at/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-3.0-AU:
+      url: https://creativecommons.org/licenses/by/3.0/au/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-3.0-DE:
+      url: https://creativecommons.org/licenses/by/3.0/de/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-3.0-NL:
+      url: https://creativecommons.org/licenses/by/3.0/nl/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-3.0-US:
+      url: https://creativecommons.org/licenses/by/3.0/us/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: false
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-3.0-AT:
+      url: https://creativecommons.org/licenses/by-sa/3.0/at/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-3.0-DE:
+      url: https://creativecommons.org/licenses/by-sa/3.0/de/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+    CC-BY-SA-2.0-UK:
+      url: https://creativecommons.org/licenses/by-sa/2.0/uk/
+      commercial_use_allowed: true
+      attribution_required: true
+      share_alike: true
+      granted_actions: [index_text, use_as_editor_input]
+  # Source URL host -> publisher record. A host not listed here (and no default_publisher)
+  # refuses the row.
+  publishers:
+    commons.wikimedia.org:
+      publisher_id: publisher-wikimedia
+      name: Wikimedia Commons
+      authority_tier: community_licensed
+      jurisdiction: null
+    upload.wikimedia.org:
+      publisher_id: publisher-wikimedia
+      name: Wikimedia Commons
+      authority_tier: community_licensed
+      jurisdiction: null
+  default_publisher: null

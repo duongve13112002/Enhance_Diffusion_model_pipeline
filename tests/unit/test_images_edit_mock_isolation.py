@@ -15,7 +15,11 @@ from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
 )
-from tests.support.tracked_profiles import NONCOMPOSABLE_TRACKED_PROFILES, is_noncomposable
+from tests.support.tracked_profiles import (
+    NONCOMPOSABLE_TRACKED_PROFILES,
+    is_non_runtime,
+    is_noncomposable,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 MOCK_MARKERS = (
@@ -49,7 +53,7 @@ def _composable_profiles() -> list[Path]:
     return [
         path
         for path in sorted((ROOT / "configs").glob("*.yaml"))
-        if not is_noncomposable(str(path))
+        if not is_noncomposable(str(path)) and not is_non_runtime(str(path))
     ]
 
 
