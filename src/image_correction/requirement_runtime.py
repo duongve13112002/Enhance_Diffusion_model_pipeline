@@ -345,7 +345,9 @@ def requirement_audit_runtime_from_settings(
             None
             if settings.placement_semantic_guard is None
             else placement_limits_from_settings(
-                settings.placement_planning, settings.placement_semantic_guard
+                settings.placement_planning,
+                settings.placement_semantic_guard,
+                ordinal_requests=_ordinal_requests_enabled(resolved),
             )
         ),
     )
@@ -462,20 +464,32 @@ def auto_reference_stage_from_settings(
     )
 
 
+def _ordinal_requests_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the enabled automatic ADD profile reads ordinal requests ("a second mug")."""
+
+    correction = resolved.settings.correction
+    automatic = None if correction is None else correction.review.automatic_add
+    return automatic is not None and automatic.enabled and automatic.ordinal_requests
+
+
 def placement_limits_from_settings(
     settings: PlacementPlanningSettings | None,
     semantic_guard: PlacementSemanticGuardSettings | None = None,
+    *,
+    ordinal_requests: bool = False,
 ) -> PlacementLimits | None:
     """Map validated placement settings; absent or disabled keeps added objects in review.
 
     The runtime composition always passes the configured ``placement_semantic_guard``;
-    omitting it equals a profile without that section (no extra veto).
+    omitting it equals a profile without that section (no extra veto). ``ordinal_requests``
+    is the automatic ADD planner's switch (``automatic_add.ordinal_requests``) only.
     """
 
     if settings is None or not settings.enabled:
         return None
     return PlacementLimits(
         semantic_vetoes=semantic_vetoes_from_settings(semantic_guard),
+        ordinal_requests=ordinal_requests,
         max_placements_per_audit=settings.max_placements_per_audit,
         max_added_instances=settings.max_added_instances,
         min_box_area_fraction=settings.min_box_area_fraction,

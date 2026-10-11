@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import AuditInvocation
+from image_correction.automatic_add_review_page import observe_terminal_job
 from image_correction.automatic_review import AutomaticAuthorizationResult
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
@@ -442,6 +443,33 @@ def correction_production_from_settings(
             resolved, runtime, job, outcome, capability_ids
         ),
         automatic_authorizer=lambda job: _automatic_authorization(composition, job.job_id),
+        automatic_placement_acceptor=(
+            lambda job, outcome: _accept_automatic_placement(
+                resolved,
+                runtime,
+                registry,
+                runtime_settings.config_sha256,
+                capability_ids,
+                job,
+                outcome,
+            )
+        )
+        if _automatic_add_enabled(resolved)
+        else None,
+        terminal_observer=(
+            lambda job: observe_terminal_job(
+                store=store,
+                resolved=resolved,
+                job=job,
+                load_request=lambda job_id: (
+                    runtime.load_request_assets(
+                        job_id, cloud_editor=False, evaluated_at=job.updated_at
+                    ).request
+                ),
+            )
+        )
+        if _automatic_add_enabled(resolved)
+        else None,
     )
 
     def resolve_review(authorization_id: str, actor_id: str) -> PlanReviewAuthorization | None:
@@ -586,6 +614,52 @@ def _automatic_authorization(
         job_id,
         evaluated_at=datetime.now(UTC),
         sam_executor=_support_preview_executor(resolved),
+    )
+
+
+def _automatic_add_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    correction = resolved.settings.correction
+    settings = None if correction is None else correction.review.automatic_add
+    return settings is not None and settings.enabled
+
+
+def _accept_automatic_placement(
+    resolved: ResolvedRuntimeSettings,
+    runtime: DurableCorrectionRuntime,
+    registry: ReviewedExecutionRegistry,
+    config_sha256: str,
+    capability_ids: Mapping[str, str],
+    job: Any,
+    outcome: Any,
+) -> object:
+    """R-193: select the placement from the stored proposal, or refuse before any candidate."""
+    from image_correction.automatic_placement import accept_automatic_placement
+
+    settings = resolved.settings
+    correction = settings.correction
+    if (
+        correction is None
+        or correction.review.automatic_add is None
+        or settings.placement_planning is None
+    ):
+        raise CorrectionProductionError("automatic placement settings are unavailable")
+    service_id = correction.candidate_policy.ordered_service_ids[0]
+    assets = runtime.load_request_assets(
+        job.job_id, cloud_editor=False, evaluated_at=job.updated_at
+    )
+    return accept_automatic_placement(
+        store=runtime.store,
+        registry=registry,
+        request=assets.request,
+        job=job,
+        outcome=outcome,
+        planning=settings.placement_planning,
+        guard=settings.placement_semantic_guard,
+        limits=correction.review.automatic_add,
+        config_sha256=config_sha256,
+        service_id=service_id,
+        capability_id=capability_ids[service_id],
+        editor_seed=correction.review.placement_editor_seed,
     )
 
 

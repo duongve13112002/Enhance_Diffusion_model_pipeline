@@ -3085,3 +3085,12 @@ Decisions 169b, 184, 264, 273 (R-059, R-060, R-072): exterior preservation metri
 ## 2026-10-11 R3-WORKFLOW-DOCS accepted
 
 Decision 272: [docs/agent-workflow.md](docs/agent-workflow.md) (roles, lifecycle, tool map, guard hooks, hard rules), [CODEX_JOBS.md](tools/agent-workflow/CODEX_JOBS.md), hook template `tools/agent-workflow/settings.example.json`; closed workflow reviews moved verbatim to `tasks/archive/agent-workflow/`. The SessionStart and PreCompact template entries were not run live.
+## 2026-10-11 R3-AUTO-ADD and R3-ADD-REVIEW-PAGE accepted (a2 plus PM residual fixes)
+
+Decisions 264, 273, 276 (R-163, R-190, R-193..R-195): `correction.review.automatic_add` (9 required keys, including `ordinal_requests`); single job, `automatic_placement` artifact, registry automatic branch, no human attestation type; planner stop G02 settles terminal with fine-grained `automatic_add_*` reasons; a delivered ADD ends `completed_unverified`; a static offline review page is written by a runtime observer.
+- **Counts:** a total comes only from trusted requirement text (a counted phrase, or "a"/"an" on the requirement's own noun phrase); unquantified or number-neutral phrases ("the mug", "mugs") and text outside the English C2 grammar end terminal with specific reasons; no word list.
+- **Ordinals (276):** closed "second".."twelfth" / "2nd".."12th" need exactly n-1 visible and place exactly one. PM decision pending user review (Opus N1): the placement cap bounds that one placement, not n, so "a fourth mug" with three visible places one.
+- **Mint:** the production mint of an automatic ADD verifies the placement receipt from planning evidence.
+- **Review history:** Opus and Gemini RETURN a1, ACCEPT a2; the PM fixed N1 and P3-A/B/C directly (decision 130).
+- **Residuals:** limits are provisional until live runs (273); hash-scoped reports stale until the requal window; not run: live VLM, GPU, hosted SAM.
+- **Links:** [task](tasks/R3_AUTO_ADD_TASK.md); [note](docs/note/R3-auto-add.md).

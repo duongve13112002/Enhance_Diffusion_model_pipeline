@@ -39,6 +39,7 @@ from image_correction.audit_plan import (
     RegionSelection,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.automatic_placement import AutomaticPlacementError, protected_mask_pngs
 from image_correction.automatic_review import (
     AUTOMATIC_AUTHORIZATION_REFUSED,
     AUTOMATIC_PLACEMENT_UNAVAILABLE,
@@ -1042,6 +1043,14 @@ def register_human_reviewed_plan(
     placement = composition.runtime.store.placement_for_child(decision.job_id)
     if placement is not None and _placement_key is not _PLACEMENT_OPERATOR_KEY:
         raise OperatorReviewError("placement decisions accept only the frozen proposal")
+    holds_automatic_placement = any(
+        item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+        for item in composition.runtime.store.artifacts_for_job(decision.job_id)
+    )
+    if holds_automatic_placement and not automatic:
+        # An automatic ADD selection is never reviewed or re-authorized by a person here.
+        raise OperatorReviewError("an automatic placement job accepts only the automatic mint")
+    placement_scope = placement is not None or holds_automatic_placement
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise OperatorReviewError("review evaluation time must include a timezone")
     if decision.reviewed_at.tzinfo is None or decision.reviewed_at.utcoffset() is None:
@@ -1079,7 +1088,7 @@ def register_human_reviewed_plan(
         service_id=decision.service_id,
         capability_id=decision.capability_id,
         candidate_index=route_index,
-        placement=placement is not None,
+        placement=placement_scope,
     )
 
     assets = composition.runtime.load_request_assets(
@@ -1115,7 +1124,12 @@ def register_human_reviewed_plan(
     if decision.approved_plan_sha256 != bundle.audit_plan_sha256:
         raise OperatorReviewError("reviewer did not approve the stored plan hash")
     if lineage_record is None:
-        _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
+        if holds_automatic_placement:
+            _verify_automatic_placement_receipt(
+                composition, resolved, decision.job_id, bundle, request
+            )
+        else:
+            _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
         evidence_source = PlannerEvidenceSource.QWEN_LIVE
         planner_provider_id: str = QWEN_PLANNER_PROVIDER_ID
         planner_model_id = configured_planner_identity(resolved)[1]
@@ -1179,7 +1193,7 @@ def register_human_reviewed_plan(
         job=job if _route_index is None else None,
         service_id=decision.service_id,
         candidate_index=route_index,
-        placement=placement is not None,
+        placement=placement_scope,
         preservation_mode=request.policy.preservation_mode,
         global_edit=any(item.kind is RegionKind.GLOBAL for item in replay.plan.regions),
     )
@@ -1367,8 +1381,16 @@ def register_automatic_plan(
         # A reviewed fork carries a person's reviewed plan; import is refused under an
         # automatic profile, so this is the defence for a pre-existing fork.
         raise AutomaticRefusal("G36", AUTOMATIC_REVIEWED_FORK_UNAVAILABLE)
+    try:
+        facts = composition.registry.automatic_placement_facts(job_id, actor_id=job.actor_id)
+    except ReviewedAuthorizationError:
+        raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED) from None
+    placement_job = facts is not None
     ordered = correction.candidate_policy.ordered_service_ids
     routes = automatic_route_bound(ordered, settings.execution.max_edit_rounds)
+    if placement_job:
+        # A placement job only ever runs route 0 (the same window as an F4 child).
+        routes = routes[:1]
     cursor = job.candidate_index
     if cursor >= len(routes):
         raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)
@@ -1400,7 +1422,7 @@ def register_automatic_plan(
         if _first_eligible_service_id(
             resolved,
             candidate_index=index,
-            placement=False,
+            placement=placement_job,
             preservation_mode=request.policy.preservation_mode,
             global_edit=any(item.kind is RegionKind.GLOBAL for item in plan_regions),
         )
@@ -1409,15 +1431,32 @@ def register_automatic_plan(
     if not eligible:
         raise AutomaticRefusal("G34", CANDIDATE_ROUTE_UNSUPPORTED)
     # Cheap structural refusals first, before any SAM spend (PM rule 3, D-A2).
-    if any(item.kind is RegionKind.PLACEMENT for item in plan_regions):
+    if not placement_job and any(item.kind is RegionKind.PLACEMENT for item in plan_regions):
         raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
     existing = tuple(item for item in plan_regions if item.kind is RegionKind.EXISTING)
-    if any(item.selection is RegionSelection.ALL for item in existing):
+    # The only plural region an automatic ADD may carry is the host of its own placements
+    # (a location constraint; the candidate set is bound, never an envelope).
+    host_region_id = None if facts is None else facts.derived.host_region_id
+    if any(
+        item.selection is RegionSelection.ALL and item.id != host_region_id for item in existing
+    ):
         raise AutomaticRefusal("G29", AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE)
-    if review_settings.automatic_protected_evidence != "deployment_attests_no_masks":
+    if placement_job and any(
+        item.kind is not RegionKind.PLACEMENT and item.id != host_region_id for item in plan_regions
+    ):
+        raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
+    if (
+        not placement_job
+        and review_settings.automatic_protected_evidence != "deployment_attests_no_masks"
+    ):
+        # An ADD derives its protected evidence from the C2 keep boxes, not from this attestation.
+        raise AutomaticRefusal("G28", AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED)
+    protected_evidence = review_settings.automatic_protected_evidence
+    if protected_evidence is None:
         raise AutomaticRefusal("G28", AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED)
     config_sha256 = runtime_config_sha256(resolved)
     accepted: dict[str, CandidateApproval] = {}
+    plural: dict[str, PluralCandidateApproval] = {}
     preview_artifact_id: str | None = None
     preview_sha256: str | None = None
     expected_sam: SamProvenance | None = None
@@ -1459,6 +1498,14 @@ def register_automatic_plan(
                 raise AutomaticRefusal("G30", AUTOMATIC_SAM_REVIEW_REQUIRED)
             if not entry.candidate_ids:
                 raise AutomaticRefusal("G30", AUTOMATIC_SAM_NO_CANDIDATES)
+            if region.selection is RegionSelection.ALL:
+                plural[region.id] = PluralCandidateApproval(
+                    region_id=region.id,
+                    candidate_ids=entry.candidate_ids,
+                    sam_response_sha256=preview.sam_response_sha256,
+                    approve_envelope=False,
+                )
+                continue
             if len(entry.candidate_ids) != 1:
                 raise AutomaticRefusal("G30", AUTOMATIC_SAM_SELECTION_AMBIGUOUS)
             accepted[region.id] = CandidateApproval(
@@ -1478,6 +1525,16 @@ def register_automatic_plan(
             )
         except ReviewedAuthorizationError:
             raise AutomaticRefusal("G34", "global_edit_not_permitted") from None
+    protected_masks: tuple[bytes, ...] = ()
+    if facts is not None:
+        try:
+            protected_masks = protected_mask_pngs(
+                facts.derived.protected_boxes,
+                width=request.source_size.width,
+                height=request.source_size.height,
+            )
+        except AutomaticPlacementError as error:
+            raise AutomaticRefusal("G02", error.reason_code) from None
     evidence_digest = hashlib.sha256(
         f"{job_id}\0{record.sha256}\0{config_sha256}".encode()
     ).hexdigest()
@@ -1492,12 +1549,14 @@ def register_automatic_plan(
         reviewed=True,
         frozen=True,
         accepted_candidates=accepted,
-        plural_candidates={},
+        plural_candidates=plural,
         preview_artifact_id=preview_artifact_id,
         preview_sha256=preview_sha256,
-        approved_placement_region_ids=frozenset(),
+        approved_placement_region_ids=frozenset(
+            item.id for item in plan_regions if item.kind is RegionKind.PLACEMENT
+        ),
         approved_global_region_ids=approved_global,
-        protected_masks=(),
+        protected_masks=protected_masks,
         protected_evidence_complete=True,
         reference_bindings=(),
         reference_images={},
@@ -1535,7 +1594,7 @@ def register_automatic_plan(
                 reviewed_at=evaluated_at,
                 support_evidence=evidence,
                 expected_sam_provenance=expected_sam,
-                editor_seed=None,
+                editor_seed=None if facts is None else facts.record.editor_seed,
             )
             try:
                 registered_id, _ = register_human_reviewed_plan(
@@ -1566,7 +1625,7 @@ def register_automatic_plan(
         service_ids=tuple(service_ids),
         capability_ids=tuple(capability_ids),
         scope_expires_at=min(expiries).astimezone(UTC).isoformat(),
-        protected_evidence=review_settings.automatic_protected_evidence,
+        protected_evidence=protected_evidence,
         config_sha256=config_sha256,
     )
 
@@ -2448,7 +2507,52 @@ def _verify_qwen_live_receipt(
     bundle: CorrectionReviewBundle,
     output_dir: str,
 ) -> None:
-    receipt = bundle.qwen_live_receipt
+    _verify_planner_receipt(resolved, bundle.qwen_live_receipt, output_dir)
+
+
+def _verify_automatic_placement_receipt(
+    composition: CorrectionProductionComposition,
+    resolved: ResolvedRuntimeSettings,
+    job_id: str,
+    bundle: CorrectionReviewBundle,
+    request: CorrectionRequest | CorrectionRequestV06,
+) -> None:
+    """R-193: the automatic bundle keeps its receipt slot empty, so verify the stored one.
+
+    The placement receipt of the stopped plan lives in PLANNING_EVIDENCE (as the human child
+    keeps it in lineage). It must bind this request, source and prompt and name the configured
+    planner, and its response artifact is re-read exactly as for any live plan.
+    """
+
+    store = composition.runtime.store
+    evidence = [
+        item
+        for item in store.artifacts_for_job(job_id)
+        if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+    ]
+    if len(evidence) != 1:
+        raise OperatorReviewError("automatic placement planning evidence is unavailable")
+    try:
+        raw = _strict_json(store.read_artifact(evidence[0].artifact_id))
+        receipt = QwenAuditExecutionReceipt.model_validate(raw["placement_receipt"])
+        stopped_plan_sha256 = raw["audit_plan_sha256"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise OperatorReviewError("automatic placement receipt is unavailable") from error
+    if (
+        receipt.request_id != request.request_id
+        or receipt.source_sha256 != bundle.source_sha256
+        or receipt.original_prompt_sha256 != bundle.original_prompt_sha256
+        or receipt.plan_sha256 != stopped_plan_sha256
+    ):
+        raise OperatorReviewError("automatic placement receipt does not bind this request")
+    _verify_planner_receipt(resolved, receipt, request.output_dir)
+
+
+def _verify_planner_receipt(
+    resolved: ResolvedRuntimeSettings,
+    receipt: QwenAuditExecutionReceipt | None,
+    output_dir: str,
+) -> None:
     vision = resolved.settings.require_vision()
     if receipt is None or receipt.model_id != configured_planner_identity(resolved)[1]:
         raise OperatorReviewError("a validated live Qwen audit receipt is unavailable")

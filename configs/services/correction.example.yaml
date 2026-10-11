@@ -150,7 +150,7 @@ requirement_planner:
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
-  max_added_instances: 2
+  max_added_instances: 3
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3
@@ -425,6 +425,19 @@ correction:
     # completed_unverified_only: global edits never auto-pass.
     # structure_verified: needs a qualified, calibrated structural metric set.
     automatic_global_pass: completed_unverified_only
+    # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
+    # automatic, never as a human attestation; candidates end completed_unverified.
+    automatic_add:
+      enabled: true
+      max_placements: 3
+      min_area_fraction: 0.002
+      max_area_fraction: 0.25
+      min_aspect: 0.25
+      max_aspect: 4.0
+      # R-195: "a second mug" adds one object when exactly one mug is visible.
+      ordinal_requests: true
+      review_page_enabled: true
+      review_page_name: add-review.html
   candidate_policy:
     mode: ordered
     ordered_service_ids:

@@ -582,11 +582,7 @@ class CandidateCoordinator:
                         CorrectionJobState.NEEDS_REVIEW,
                         expected_etag=current.etag,
                         reason_code="candidate_routes_exhausted",
-                        candidate_index=(
-                            ordinal
-                            if self._store.placement_for_child(job_id) is not None
-                            else next_index
-                        ),
+                        candidate_index=(ordinal if self._is_placement_job(job_id) else next_index),
                     )
                 job = self._store.transition(
                     job_id,
@@ -1112,11 +1108,7 @@ class CandidateCoordinator:
                     reason_code=(
                         CANDIDATE_ROUTE_UNSUPPORTED if unsupported else "candidate_routes_exhausted"
                     ),
-                    candidate_index=(
-                        ordinal
-                        if self._store.placement_for_child(job_id) is not None
-                        else next_index
-                    ),
+                    candidate_index=(ordinal if self._is_placement_job(job_id) else next_index),
                 )
             job = self._store.transition(
                 job_id,
@@ -1316,7 +1308,7 @@ class CandidateCoordinator:
         doubt pauses for a count that only an attested placement child can supply.
         """
 
-        if self._store.placement_for_child(job_id) is not None:
+        if self._is_placement_job(job_id):
             return True
         from image_correction.reviewed_placement import authorization_requires_final_count
 
@@ -1430,9 +1422,7 @@ class CandidateCoordinator:
                 reason_code=(
                     CANDIDATE_ROUTE_UNSUPPORTED if unsupported else "candidate_routes_exhausted"
                 ),
-                candidate_index=(
-                    ordinal if self._store.placement_for_child(job_id) is not None else next_index
-                ),
+                candidate_index=(ordinal if self._is_placement_job(job_id) else next_index),
             )
         return self._store.transition(
             job_id,
@@ -1514,8 +1504,16 @@ class CandidateCoordinator:
         except (CandidateCoordinatorError, CorrectionJobStoreError, ValueError, TypeError, OSError):
             return False
 
+    def _is_placement_job(self, job_id: str) -> bool:
+        """An F4 child or an automatic ADD job (R-193): both run one route."""
+
+        return self._store.placement_for_child(job_id) is not None or any(
+            item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+            for item in self._store.artifacts_for_job(job_id)
+        )
+
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
-        if self._store.placement_for_child(job_id) is not None:
+        if self._is_placement_job(job_id):
             return self._routes[:1]
         return self._routes[: self._settings.max_edit_rounds]
 

@@ -1,0 +1,820 @@
+"""Automatic ADD placement selection (R-193, R-194, R-195).
+
+In ``review.mode: automatic`` the VLM proposal that C2 already parsed is re-derived from
+the stored planning evidence, bounded by configured limits and recorded as an
+``AutomaticPlacementRecord`` whose actor is ``automatic-mode``. The record is evidence
+only: it is not a ``PlacementSourceAttestation``, a final-count attestation or any other
+human attestation, and nothing in this module grants authority. Only the execution
+registry turns a record into the process-local ``RegistryResolvedPlacement``, after
+deriving every fact again from the stored request and planning evidence.
+
+Fail-closed allowlist: a selection is accepted only when every check in
+``check_selection`` passes; any doubt raises ``AutomaticPlacementError`` with one fixed
+reason code. Reason codes never contain prompt, reply or model text.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+
+from image_correction.audit_plan import (
+    AuditPlan,
+    AuditPlanValidationContext,
+    PlacementPlanData,
+    RegionKind,
+    RequirementKind,
+)
+from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID, AutomaticRefusal
+from image_correction.config import (
+    AutomaticAddSettings,
+    PlacementPlanningSettings,
+    PlacementSemanticGuardSettings,
+)
+from image_correction.contracts import (
+    CorrectionRequest,
+    CorrectionRequestV06,
+    RegistryId,
+    Sha256Digest,
+)
+from image_correction.correction_gate import CorrectionReviewBundle, PreEditorOutcome
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionJobStore,
+    DurableCorrectionJob,
+)
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.observation_audit import (
+    EMPTY_SEMANTIC_VETOES,
+    PLACEMENT_COORDINATE_SCALE,
+    EditProposal,
+    ObservationVerdict,
+    PlacementCode,
+    PlacementGroup,
+    PlacementLimits,
+    SemanticVetoTable,
+    assemble_audit_plan,
+    finalize_placements,
+    ledger_ordinal,
+    ledger_text_closed,
+    parse_placement_reply,
+    placement_proposal_groups,
+    trusted_count,
+    trusted_singular,
+    validate_placement,
+)
+from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_reconciliation import reconcile_audit_plan
+from image_correction.reviewed_placement import PendingPlacementEvidence, canonical_data
+from image_correction.sam3_contracts import NormalizedBox
+
+if TYPE_CHECKING:
+    from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
+
+# Protocol-bound: schema literal, media type and domain of the record; deliberately
+# different from every F4 placement schema so no human decoder can accept these bytes.
+AUTOMATIC_PLACEMENT_SCHEMA: Final = "correction-automatic-placement-v1"
+AUTOMATIC_PLACEMENT_MEDIA_TYPE: Final = (
+    "application/vnd.image-correction.automatic-placement+json;version=1"
+)
+AUTOMATIC_PLACEMENT_MAX_BYTES: Final = 262_144
+_RECORD_DOMAIN: Final = b"image-correction/automatic-placement/v1\0"
+
+# Protocol-bound, fine-grained job reason codes (R-190 grammar ``^[a-z][a-z0-9_.:-]{0,127}$``).
+REASON_PROPOSAL_INVALID: Final = "automatic_add_proposal_invalid"
+REASON_COUNT_MISMATCH: Final = "automatic_add_count_mismatch"
+REASON_COUNT_ABOVE_CAP: Final = "automatic_add_count_above_cap"
+REASON_COUNT_UNQUANTIFIED: Final = "automatic_add_count_unquantified"
+REASON_COUNT_UNESTABLISHED: Final = "automatic_add_count_unestablished"
+REASON_ORDINAL_COUNT_MISMATCH: Final = "automatic_add_ordinal_count_mismatch"
+REASON_TEXT_UNSUPPORTED: Final = "automatic_add_text_unsupported"
+REASON_OUT_OF_HOST_OR_REGION: Final = "automatic_add_out_of_host_or_region"
+REASON_OUT_OF_IMAGE: Final = "automatic_add_out_of_image"
+REASON_AREA_OUT_OF_RANGE: Final = "automatic_add_area_out_of_range"
+REASON_ASPECT_OUT_OF_RANGE: Final = "automatic_add_aspect_out_of_range"
+REASON_PROTECTED_OVERLAP: Final = "automatic_add_protected_overlap"
+REASON_BOXES_OVERLAP: Final = "automatic_add_boxes_overlap"
+REASON_AUTO_REFERENCE_UNSUPPORTED: Final = "automatic_add_auto_reference_unsupported"
+REASON_NOT_ADD: Final = "automatic_add_not_applicable"
+AUTOMATIC_ADD_REASONS: Final = frozenset(
+    {
+        REASON_PROPOSAL_INVALID,
+        REASON_COUNT_MISMATCH,
+        REASON_COUNT_ABOVE_CAP,
+        REASON_COUNT_UNQUANTIFIED,
+        REASON_COUNT_UNESTABLISHED,
+        REASON_ORDINAL_COUNT_MISMATCH,
+        REASON_TEXT_UNSUPPORTED,
+        REASON_OUT_OF_HOST_OR_REGION,
+        REASON_OUT_OF_IMAGE,
+        REASON_AREA_OUT_OF_RANGE,
+        REASON_ASPECT_OUT_OF_RANGE,
+        REASON_PROTECTED_OVERLAP,
+        REASON_BOXES_OVERLAP,
+        REASON_AUTO_REFERENCE_UNSUPPORTED,
+        REASON_NOT_ADD,
+    }
+)
+# Protocol-bound mapping of a C2 refusal to the fine-grained automatic reason; any code
+# not listed keeps its own ``PlacementCode`` value, which already fits the grammar.
+_PLACEMENT_CODE_REASONS: Final[dict[str, str]] = {
+    PlacementCode.RESPONSE_INVALID.value: REASON_PROPOSAL_INVALID,
+    PlacementCode.UNRESOLVED.value: REASON_PROPOSAL_INVALID,
+    PlacementCode.BOX_INVALID.value: REASON_PROPOSAL_INVALID,
+    PlacementCode.KEEP_EVIDENCE_MISSING.value: REASON_PROPOSAL_INVALID,
+    PlacementCode.COUNT_UNESTABLISHED.value: REASON_COUNT_UNESTABLISHED,
+    PlacementCode.COUNT_EXCEEDS_LIMIT.value: REASON_COUNT_ABOVE_CAP,
+    PlacementCode.COUNT_INCONSISTENT.value: REASON_COUNT_MISMATCH,
+    PlacementCode.SIZE_OUT_OF_BOUNDS.value: REASON_AREA_OUT_OF_RANGE,
+    PlacementCode.TOUCHES_PROTECTED.value: REASON_PROTECTED_OVERLAP,
+    PlacementCode.RELATION_UNSATISFIED.value: REASON_OUT_OF_HOST_OR_REGION,
+}
+
+IntBox = tuple[int, int, int, int]
+_Coordinate = Annotated[StrictInt, Field(ge=0, le=PLACEMENT_COORDINATE_SCALE)]
+_RecordBox = tuple[_Coordinate, _Coordinate, _Coordinate, _Coordinate]
+
+
+class AutomaticPlacementError(ValueError):
+    """A selection failed a fail-closed check; ``reason_code`` is a fixed constant."""
+
+    def __init__(self, reason_code: str) -> None:
+        super().__init__(reason_code)
+        self.reason_code = reason_code
+
+
+def reason_for_placement_code(code: str) -> str:
+    """Map a C2 ``PlacementCode`` value to the automatic reason (R-190 fine-grained)."""
+
+    mapped = _PLACEMENT_CODE_REASONS.get(code)
+    if mapped is not None:
+        return mapped
+    return "automatic_add_" + code.removeprefix("placement_")
+
+
+class _RecordData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+class AutomaticPlacementRecord(_RecordData):
+    """Automatic ADD selection bound to one job; never a human attestation."""
+
+    schema_version: Literal["correction-automatic-placement-v1"]
+    actor_id: Literal["automatic-mode"]
+    job_id: RegistryId
+    job_actor_id: RegistryId
+    request_sha256: Sha256Digest
+    planning_evidence_sha256: Sha256Digest
+    stopped_plan_sha256: Sha256Digest
+    plan_sha256: Sha256Digest
+    reply_sha256: Sha256Digest
+    source_sha256: Sha256Digest
+    source_width: int = Field(ge=1)
+    source_height: int = Field(ge=1)
+    config_sha256: Sha256Digest
+    policy_sha256: Sha256Digest
+    ledger_sha256: Sha256Digest
+    # Selected footprints on the 0..1000 wire grid, in plan order.
+    boxes: Annotated[tuple[_RecordBox, ...], Field(min_length=1, max_length=8)]
+    host_region_id: RegistryId | None
+    # The single route a placement job may run (ordered_service_ids[0]) and its frozen seed.
+    service_id: RegistryId
+    capability_id: RegistryId
+    editor_seed: Annotated[int, Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)] | None
+    # The frozen limits in force; the registry compares them with the live configuration.
+    limits: AutomaticAddSettings
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedSelection:
+    """Everything re-derived from stored evidence; no field is read from a record."""
+
+    plan_payload: dict[str, Any]
+    plan_sha256: str
+    reply_sha256: str
+    boxes: tuple[IntBox, ...]
+    protected_boxes: tuple[tuple[float, float, float, float], ...]
+    host_region_id: str | None
+    expected_count: int
+
+
+def encode_record(record: AutomaticPlacementRecord) -> bytes:
+    payload = canonical_data(record.model_dump(mode="json"))
+    if decode_record(payload) != record:
+        raise ValueError("automatic placement record does not round-trip")
+    return payload
+
+
+def decode_record(payload: bytes) -> AutomaticPlacementRecord:
+    """Strict canonical decode: unique keys, bounded depth, exact canonical bytes."""
+
+    if type(payload) is not bytes or not payload or len(payload) > AUTOMATIC_PLACEMENT_MAX_BYTES:
+        raise ValueError("automatic placement record is empty or oversized")
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("automatic placement record has duplicate keys")
+            result[key] = value
+        return result
+
+    def reject_constant(_: str) -> None:
+        raise ValueError("automatic placement record has non-finite data")
+
+    try:
+        loads_bounded(
+            payload,
+            max_depth=MAX_STORED_JSON_DEPTH,
+            object_pairs_hook=unique,
+            parse_constant=reject_constant,
+        )
+        record = AutomaticPlacementRecord.model_validate_json(payload)
+    except (ValidationError, UnicodeDecodeError, RecursionError, json.JSONDecodeError) as error:
+        raise ValueError("automatic placement record is invalid") from error
+    if canonical_data(record.model_dump(mode="json")) != payload:
+        raise ValueError("automatic placement record bytes are not canonical")
+    return record
+
+
+def record_sha256(payload: bytes) -> str:
+    return hashlib.sha256(_RECORD_DOMAIN + payload).hexdigest()
+
+
+# Protocol-bound: F4 proposal ids start with ``placement-``, so this prefix identifies an
+# automatic selection wherever only the authority's proposal id is at hand.
+AUTOMATIC_PROPOSAL_PREFIX: Final = "automatic-"
+
+
+def proposal_id_for(job_id: str, record_digest: str) -> str:
+    return (
+        AUTOMATIC_PROPOSAL_PREFIX
+        + hashlib.sha256(f"{job_id}\0{record_digest}".encode()).hexdigest()[:32]
+    )
+
+
+def _vetoes(guard: PlacementSemanticGuardSettings | None) -> SemanticVetoTable:
+    if guard is None:
+        return EMPTY_SEMANTIC_VETOES
+    return SemanticVetoTable(
+        hypernyms=tuple((item.term, item.covers) for item in guard.veto_hypernyms),
+        synonyms=guard.veto_synonyms,
+    )
+
+
+def placement_limits(
+    settings: PlacementPlanningSettings,
+    guard: PlacementSemanticGuardSettings | None,
+    *,
+    ordinal_requests: bool = False,
+) -> PlacementLimits:
+    return PlacementLimits(
+        **settings.model_dump(exclude={"enabled"}),
+        semantic_vetoes=_vetoes(guard),
+        ordinal_requests=ordinal_requests,
+    )
+
+
+def _pixel_box(box: IntBox, width: int, height: int) -> tuple[int, int, int, int]:
+    from image_correction.masking import normalized_box_to_pixels
+
+    scale = float(PLACEMENT_COORDINATE_SCALE)
+    pixels = normalized_box_to_pixels(
+        NormalizedBox(x0=box[0] / scale, y0=box[1] / scale, x1=box[2] / scale, y1=box[3] / scale),
+        width,
+        height,
+    )
+    return pixels.x0, pixels.y0, pixels.x1, pixels.y1
+
+
+def _rectangles_intersect(
+    left: tuple[int, int, int, int], right: tuple[int, int, int, int]
+) -> bool:
+    return min(left[2], right[2]) > max(left[0], right[0]) and min(left[3], right[3]) > max(
+        left[1], right[1]
+    )
+
+
+def _to_wire_box(box: tuple[float, float, float, float]) -> IntBox:
+    scale = PLACEMENT_COORDINATE_SCALE
+    result = (
+        round(box[0] * scale),
+        round(box[1] * scale),
+        round(box[2] * scale),
+        round(box[3] * scale),
+    )
+    if any(result[i] / scale != box[i] for i in range(4)):
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    return result
+
+
+def check_selection(
+    boxes: tuple[IntBox, ...],
+    *,
+    expected_count: int,
+    width: int,
+    height: int,
+    limits: AutomaticAddSettings,
+    protected_boxes: tuple[tuple[float, float, float, float], ...],
+    plan_region_boxes: tuple[IntBox, ...],
+) -> None:
+    """Fail-closed validation of one selection; the first failing check wins.
+
+    Areas use the normalized fraction; aspect, disjointness and protected overlap use
+    outward-rounded source pixels (the same rounding that rasterizes a mask), so each check
+    equals what the editor mask would contain. ``width``/``height`` are the bound,
+    EXIF-normalized source size; nothing here reads image metadata.
+    """
+
+    if type(expected_count) is not int or expected_count < 1 or len(boxes) != expected_count:
+        raise AutomaticPlacementError(REASON_COUNT_MISMATCH)
+    if len(boxes) > limits.max_placements:
+        raise AutomaticPlacementError(REASON_COUNT_ABOVE_CAP)
+    scale = PLACEMENT_COORDINATE_SCALE
+    for box in boxes:
+        if (
+            len(box) != 4
+            or any(type(item) is not int or not 0 <= item <= scale for item in box)
+            or box[0] >= box[2]
+            or box[1] >= box[3]
+        ):
+            raise AutomaticPlacementError(REASON_OUT_OF_IMAGE)
+    pixels = tuple(_pixel_box(box, width, height) for box in boxes)
+    for box in boxes:
+        area = ((box[2] - box[0]) / scale) * ((box[3] - box[1]) / scale)
+        if not limits.min_area_fraction <= area <= limits.max_area_fraction:
+            raise AutomaticPlacementError(REASON_AREA_OUT_OF_RANGE)
+    for rectangle in pixels:
+        aspect = (rectangle[2] - rectangle[0]) / (rectangle[3] - rectangle[1])
+        if not limits.min_aspect <= aspect <= limits.max_aspect:
+            raise AutomaticPlacementError(REASON_ASPECT_OUT_OF_RANGE)
+    if any(
+        _rectangles_intersect(pixels[i], pixels[j])
+        for i in range(len(pixels))
+        for j in range(i + 1, len(pixels))
+    ):
+        raise AutomaticPlacementError(REASON_BOXES_OVERLAP)
+    protected = tuple(_pixel_box(_to_wire_box(box), width, height) for box in protected_boxes)
+    if any(_rectangles_intersect(rectangle, keep) for rectangle in pixels for keep in protected):
+        raise AutomaticPlacementError(REASON_PROTECTED_OVERLAP)
+    if tuple(boxes) != tuple(plan_region_boxes):
+        raise AutomaticPlacementError(REASON_OUT_OF_HOST_OR_REGION)
+
+
+def _total_established(ledger: RequirementLedger, group: PlacementGroup) -> bool:
+    """Whether the trusted ledger text, not the model-named target, fixes the group's total.
+
+    Fail-closed allowlist (N5): a total is established only by a trusted count over the
+    requirement text, or when every requirement of the group is a certified sentence whose
+    own noun phrase opens with a singular determiner. C2 totals a requirement without any
+    quantity as one, so a number-neutral phrase ("the cats", "apples", "her cups") would
+    otherwise add exactly one object for a request that may mean several. A closed ordinal
+    ("a second mug") was bound from the trusted text by C2 grouping and fixes the total n.
+    """
+
+    if group.ordinal:
+        return True
+    entity_names = tuple(
+        item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
+    )
+    if any(
+        trusted_count(item.text, group.target, entity_names=entity_names) is not None
+        for item in ledger.requirements
+    ):
+        return True
+    return all(
+        trusted_singular(
+            ledger.requirements[index].kind, ledger.requirements[index].text, group.target
+        )
+        for index in group.indices
+    )
+
+
+def _text_reason(ledger: RequirementLedger | None, default: str) -> str:
+    """``default`` unless a ledger text is outside the closed alphabet, then say so.
+
+    The C2 grammar is English-only (ASCII letters, digits, single spaces, one final period);
+    a text outside it is unsupported, not an unquantified request.
+    """
+
+    if ledger is not None and not ledger_text_closed(ledger):
+        return REASON_TEXT_UNSUPPORTED
+    return default
+
+
+def derive_selection(
+    *,
+    request: CorrectionRequest | CorrectionRequestV06,
+    ledger: RequirementLedger,
+    evidence: PendingPlacementEvidence,
+    stopped_plan_sha256: str,
+    planning: PlacementPlanningSettings,
+    guard: PlacementSemanticGuardSettings | None,
+    limits: AutomaticAddSettings,
+) -> DerivedSelection:
+    """Re-run C2 on the stored evidence, then apply the automatic limits.
+
+    Mirrors ``reviewed_placement.revalidate_proposal`` without any human proposal: groups,
+    strict reply parse, geometry, finalization and plan regeneration must all agree with
+    the stopped plan. The size, aspect, disjointness and mask checks are then added.
+    """
+
+    if len(evidence.observations) != len(ledger.requirements):
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    indices = tuple(item.index for item in evidence.edits)
+    if indices != tuple(sorted(set(indices))) or any(
+        i >= len(ledger.requirements) for i in indices
+    ):
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    verdicts = tuple(
+        ObservationVerdict(item.status, item.observation_type, item.evidence)
+        for item in evidence.observations
+    )
+    edits = {
+        item.index: EditProposal(item.scope, item.target, item.operation, item.instruction)
+        for item in evidence.edits
+    }
+    placement_limit = placement_limits(planning, guard, ordinal_requests=limits.ordinal_requests)
+    grouped = placement_proposal_groups(
+        ledger=ledger,
+        verdicts=verdicts,
+        proposals=edits,
+        policy=request.policy,
+        limits=placement_limit,
+    )
+    if len(grouped.groups) != 1 or grouped.failures:
+        unestablished = PlacementCode.COUNT_UNESTABLISHED in grouped.failures.values()
+        raise AutomaticPlacementError(
+            _text_reason(ledger, REASON_COUNT_UNESTABLISHED)
+            if unestablished
+            else REASON_PROPOSAL_INVALID
+        )
+    group = grouped.groups[0]
+    if not _total_established(ledger, group):
+        raise AutomaticPlacementError(REASON_COUNT_UNQUANTIFIED)
+    try:
+        reply = parse_placement_reply(ledger, group, placement_limit, evidence.reply_payload)
+    except (ValidationError, ValueError, TypeError) as error:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    # O1: "a second mug" is accepted only with exactly n - 1 visible. An ordinal adds
+    # exactly one object, so the placement cap bounds that one placement (in
+    # check_selection), not n: "a fourth mug" with three visible places one, like
+    # "exactly 4 mugs" does (PM decision pending user review, 2026-10-11).
+    if group.ordinal and reply.visible_count != group.required_total - 1:
+        raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
+    decision = validate_placement(ledger, group, reply, placement_limit)
+    if decision.code is not None:
+        raise AutomaticPlacementError(reason_for_placement_code(decision.code.value))
+    outcome = finalize_placements(grouped, (decision,), placement_limit)
+    if not outcome.accepted_by_index():
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    regenerated = assemble_audit_plan(
+        ledger=ledger, verdicts=verdicts, proposals=edits, placements=outcome
+    )
+    # The regenerated plan must equal the candidate plan the planner stopped with.
+    plan_sha256 = hashlib.sha256(canonical_data(regenerated)).hexdigest()
+    if canonical_data(regenerated) != canonical_data(evidence.candidate_plan_payload):
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    from image_correction.audit_plan import AuditPlanValidationContext
+
+    try:
+        data = PlacementPlanData.validate_payload(
+            regenerated,
+            context=AuditPlanValidationContext(
+                original_prompt=request.original_prompt, policy=request.policy
+            ),
+        )
+    except (ValidationError, ValueError) as error:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    placement_regions = tuple(item for item in data.regions if item.kind is RegionKind.PLACEMENT)
+    host_ids = {item.parent_region_id for item in placement_regions}
+    if len(data.edits) != 1 or len(host_ids) != 1:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    host_region_id = next(iter(host_ids))
+    selected = tuple(_to_wire_box(box) for box in decision.new_boxes)
+    region_boxes: list[IntBox] = []
+    for region in placement_regions:
+        if region.box_xyxy_norm is None:
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+        corner = region.box_xyxy_norm
+        region_boxes.append(_to_wire_box(corner))
+    expected_count = group.required_total - reply.visible_count
+    check_selection(
+        selected,
+        expected_count=expected_count,
+        width=request.source_size.width,
+        height=request.source_size.height,
+        limits=limits,
+        protected_boxes=decision.protected,
+        plan_region_boxes=tuple(region_boxes),
+    )
+    return DerivedSelection(
+        plan_payload=regenerated,
+        plan_sha256=plan_sha256,
+        reply_sha256=hashlib.sha256(canonical_data(evidence.reply_payload)).hexdigest(),
+        boxes=selected,
+        protected_boxes=decision.protected,
+        host_region_id=host_region_id,
+        expected_count=expected_count,
+    )
+
+
+def protected_mask_pngs(
+    protected_boxes: tuple[tuple[float, float, float, float], ...], *, width: int, height: int
+) -> tuple[bytes, ...]:
+    """Rasterize the C2 protected boxes exactly as the F4 flow does, at the source size."""
+
+    from image_correction.masking import CandidateMaskSelection, PlacementGuide, build_edit_support
+
+    masks: list[bytes] = []
+    for box in protected_boxes:
+        support = build_edit_support(
+            CandidateMaskSelection("review_required", None, (), "no_candidates"),
+            width=width,
+            height=height,
+            placement=PlacementGuide(
+                NormalizedBox(x0=box[0], y0=box[1], x1=box[2], y1=box[3]), True
+            ),
+        )
+        if support.mask is None:
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+        masks.append(support.mask.png)
+    return tuple(masks)
+
+
+def build_record(
+    *,
+    job_id: str,
+    job_actor_id: str,
+    request: CorrectionRequest | CorrectionRequestV06,
+    request_sha256: str,
+    planning_evidence_sha256: str,
+    stopped_plan_sha256: str,
+    ledger: RequirementLedger,
+    config_sha256: str,
+    policy_sha256: str,
+    limits: AutomaticAddSettings,
+    derived: DerivedSelection,
+    service_id: str,
+    capability_id: str,
+    editor_seed: int | None,
+) -> AutomaticPlacementRecord:
+    return AutomaticPlacementRecord(
+        schema_version=AUTOMATIC_PLACEMENT_SCHEMA,
+        actor_id=AUTOMATIC_REVIEWER_ID,
+        job_id=job_id,
+        job_actor_id=job_actor_id,
+        request_sha256=request_sha256,
+        planning_evidence_sha256=planning_evidence_sha256,
+        stopped_plan_sha256=stopped_plan_sha256,
+        plan_sha256=derived.plan_sha256,
+        reply_sha256=derived.reply_sha256,
+        source_sha256=request.source_sha256,
+        source_width=request.source_size.width,
+        source_height=request.source_size.height,
+        config_sha256=config_sha256,
+        policy_sha256=policy_sha256,
+        ledger_sha256=ledger.sha256,
+        boxes=derived.boxes,
+        host_region_id=derived.host_region_id,
+        service_id=service_id,
+        capability_id=capability_id,
+        editor_seed=editor_seed,
+        limits=limits,
+    )
+
+
+def planning_inputs(
+    planning_evidence: bytes,
+) -> tuple[RequirementLedger, PendingPlacementEvidence, str]:
+    """Decode the stored PLANNING_EVIDENCE of a stopped ADD plan; any doubt raises."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate planning key")
+            result[key] = value
+        return result
+
+    try:
+        raw = loads_bounded(
+            planning_evidence, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique
+        )
+        if not isinstance(raw, dict) or raw.get("status") != "needs_review":
+            raise ValueError("planning evidence is not a stopped placement plan")
+        ledger = RequirementLedger.model_validate(raw["ledger"])
+        if canonical_data(raw["ledger"]) != canonical_data(ledger.model_dump(mode="json")):
+            raise ValueError("planning ledger wire representation changed")
+        if raw.get("ledger_sha256") != ledger.sha256 or raw.get("auto_references") is not None:
+            raise ValueError("planning ledger digest differs")
+        evidence = PendingPlacementEvidence.model_validate_json(
+            canonical_data(raw["placement_proposal"])
+        )
+        stopped = raw["audit_plan_sha256"]
+        if not isinstance(stopped, str):
+            raise ValueError("planning plan digest is missing")
+    except (KeyError, TypeError, ValidationError, UnicodeDecodeError, RecursionError) as error:
+        raise ValueError("planning evidence is not decodable") from error
+    return ledger, evidence, stopped
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedAutomaticPlacement:
+    record: AutomaticPlacementRecord
+    record_sha256: str
+    derived: DerivedSelection
+
+
+def verify_stored_record(
+    *,
+    record_bytes: bytes,
+    planning_evidence: bytes,
+    request: CorrectionRequest | CorrectionRequestV06,
+    job_id: str,
+    job_actor_id: str,
+    request_sha256: str,
+    planning: PlacementPlanningSettings,
+    guard: PlacementSemanticGuardSettings | None,
+    limits: AutomaticAddSettings,
+    config_sha256: str,
+    policy_sha256: str,
+) -> VerifiedAutomaticPlacement:
+    """Decode a stored record and prove it equals a fresh derivation from stored evidence.
+
+    Nothing in the record is trusted: the expected record is rebuilt from the request,
+    the planning evidence and the live configuration, and the stored bytes must equal it.
+    """
+
+    try:
+        record = decode_record(record_bytes)
+        ledger, evidence, stopped = planning_inputs(planning_evidence)
+    except ValueError as error:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    derived = derive_selection(
+        request=request,
+        ledger=ledger,
+        evidence=evidence,
+        stopped_plan_sha256=stopped,
+        planning=planning,
+        guard=guard,
+        limits=limits,
+    )
+    expected = build_record(
+        job_id=job_id,
+        job_actor_id=job_actor_id,
+        request=request,
+        request_sha256=request_sha256,
+        planning_evidence_sha256=hashlib.sha256(planning_evidence).hexdigest(),
+        stopped_plan_sha256=stopped,
+        ledger=ledger,
+        config_sha256=config_sha256,
+        policy_sha256=policy_sha256,
+        limits=limits,
+        derived=derived,
+        service_id=record.service_id,
+        capability_id=record.capability_id,
+        editor_seed=record.editor_seed,
+    )
+    if record != expected:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    return VerifiedAutomaticPlacement(
+        record=record, record_sha256=record_sha256(record_bytes), derived=derived
+    )
+
+
+def automatic_reason_for_codes(
+    reason_codes: tuple[str, ...], ledger: RequirementLedger | None = None
+) -> str | None:
+    """First C2 ``PlacementCode`` among the reasons of a stopped outcome, as automatic reason.
+
+    ``ledger`` lets an unestablished count caused by text outside the closed English alphabet
+    report ``automatic_add_text_unsupported`` instead of a count reason.
+    """
+
+    known = {item.value for item in PlacementCode}
+    for code in reason_codes:
+        if code in known:
+            reason = reason_for_placement_code(code)
+            if reason == REASON_COUNT_UNESTABLISHED:
+                return _text_reason(ledger, reason)
+            if reason == REASON_COUNT_MISMATCH and ledger is not None:
+                return REASON_ORDINAL_COUNT_MISMATCH if ledger_ordinal(ledger) else reason
+            return reason
+    return None
+
+
+def accept_automatic_placement(
+    *,
+    store: CorrectionJobStore,
+    registry: ReviewedExecutionRegistry,
+    request: CorrectionRequest | CorrectionRequestV06,
+    job: DurableCorrectionJob,
+    outcome: PreEditorOutcome,
+    planning: PlacementPlanningSettings,
+    guard: PlacementSemanticGuardSettings | None,
+    limits: AutomaticAddSettings,
+    config_sha256: str,
+    service_id: str,
+    capability_id: str,
+    editor_seed: int | None,
+) -> CorrectionReviewBundle:
+    """Record the automatic selection of a stopped ADD plan and return its review bundle.
+
+    The stopped planner outcome (already persisted as PLANNING_EVIDENCE) is re-derived,
+    bounded by the configured limits and stored as one AUTOMATIC_PLACEMENT artifact. Any
+    doubt raises ``AutomaticRefusal`` (gate G02), so the job ends terminal before a
+    candidate exists (R-190). Nothing here is a human attestation.
+    """
+
+    from image_correction.support_assembly import policy_sha256 as policy_digest
+
+    if outcome.auto_references is not None:
+        raise AutomaticRefusal("G02", REASON_AUTO_REFERENCE_UNSUPPORTED)
+    if outcome.placement_proposal is None or outcome.ledger is None:
+        raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
+    evidence_records = [
+        item
+        for item in store.artifacts_for_job(job.job_id)
+        if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+    ]
+    if len(evidence_records) != 1:
+        raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
+    planning_bytes = store.read_artifact(evidence_records[0].artifact_id)
+    try:
+        ledger, evidence, stopped = planning_inputs(planning_bytes)
+        derived = derive_selection(
+            request=request,
+            ledger=ledger,
+            evidence=evidence,
+            stopped_plan_sha256=stopped,
+            planning=planning,
+            guard=guard,
+            limits=limits,
+        )
+    except AutomaticPlacementError as error:
+        raise AutomaticRefusal("G02", error.reason_code) from None
+    except ValueError:
+        raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID) from None
+    record = build_record(
+        job_id=job.job_id,
+        job_actor_id=job.actor_id,
+        request=request,
+        request_sha256=job.request_sha256,
+        planning_evidence_sha256=hashlib.sha256(planning_bytes).hexdigest(),
+        stopped_plan_sha256=stopped,
+        ledger=ledger,
+        config_sha256=config_sha256,
+        policy_sha256=policy_digest(request.policy),
+        limits=limits,
+        derived=derived,
+        service_id=service_id,
+        capability_id=capability_id,
+        editor_seed=editor_seed,
+    )
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.AUTOMATIC_PLACEMENT,
+        AUTOMATIC_PLACEMENT_MEDIA_TYPE,
+        encode_record(record),
+    )
+    from image_correction.reviewed_authorizations import ReviewedAuthorizationError
+
+    try:
+        authority = registry.resolve_placement(job.job_id, actor_id=job.actor_id)
+    except ReviewedAuthorizationError:
+        raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID) from None
+    if authority is None:
+        raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
+    context = AuditPlanValidationContext(
+        original_prompt=request.original_prompt, policy=request.policy
+    )
+    try:
+        plan = AuditPlan.validate_payload(
+            derived.plan_payload, context=context, placement_authority=authority
+        )
+    except (ValidationError, ValueError):
+        raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID) from None
+    return CorrectionReviewBundle(
+        request_id=request.request_id,
+        original_prompt_id=ledger.original_prompt_id,
+        original_prompt_sha256=ledger.original_prompt_sha256,
+        enhanced_prompt_id=ledger.enhanced_prompt_id,
+        enhanced_prompt_sha256=ledger.enhanced_prompt_sha256,
+        source_image_id=request.source_image_id,
+        source_sha256=request.source_sha256,
+        policy_sha256=policy_digest(request.policy),
+        ledger_sha256=ledger.sha256,
+        ledger=ledger,
+        audit_plan_sha256=derived.plan_sha256,
+        audit_plan=plan,
+        reconciliation=reconcile_audit_plan(ledger, plan),
+        # The placement receipt binds the stopped plan and stays in PLANNING_EVIDENCE;
+        # as in the human child bundle, the bundle's own receipt slot stays empty.
+        qwen_live_receipt=None,
+        auto_references=None,
+    )

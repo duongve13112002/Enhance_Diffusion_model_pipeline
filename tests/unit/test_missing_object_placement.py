@@ -2800,7 +2800,7 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     assert dev.placement_planning.model_dump() == {
         "enabled": True,
         "max_placements_per_audit": 1,
-        "max_added_instances": 2,
+        "max_added_instances": 3,
         "min_box_area_fraction": 0.002,
         "max_box_area_fraction": 0.25,
         "max_occlusion_fraction": 0.2,
@@ -2815,7 +2815,7 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     production = loaded["configs/linux-h200.yaml"]
     assert production.placement_planning == loaded[CORRECTION_PROFILE].placement_planning
     assert production.placement_planning is not None
-    assert production.placement_planning.max_added_instances == 2
+    assert production.placement_planning.max_added_instances == 3
     assert production.placement_planning.request_timeout_seconds == 60.0
     assert production.correction is not None and production.vision is not None
     assert 2 * production.placement_planning.request_timeout_seconds <= (
@@ -2830,7 +2830,7 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         RuntimeSettings.model_validate(too_slow)
     for field, value in (
         ("enabled", False),
-        ("max_added_instances", 3),
+        ("max_added_instances", 2),
         ("min_box_area_fraction", 0.01),
         ("max_box_area_fraction", 0.4),
         ("max_occlusion_fraction", 0.1),
@@ -2842,6 +2842,9 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     ):
         override = _raw("configs/linux-h200.yaml")
         assert override["placement_planning"][field] != value
+        # These overrides are independent of automatic ADD, whose cross-checks have
+        # their own tests (test_automatic_add_config).
+        override["correction"]["review"].pop("automatic_add")
         override["placement_planning"][field] = value
         settings = RuntimeSettings.model_validate(override)
         assert settings.placement_planning is not None
@@ -3163,8 +3166,12 @@ def test_runtime_passes_the_configured_limits_to_the_auditor(project_tmp: Path) 
     try:
         guard = resolved.settings.placement_semantic_guard
         assert guard is not None
-        assert runtime.auditor._placement == placement_limits_from_settings(changed, guard)
+        # The dev profile enables automatic ADD with ordinal requests, which only the planner reads.
+        assert runtime.auditor._placement == placement_limits_from_settings(
+            changed, guard, ordinal_requests=True
+        )
         assert runtime.auditor._placement is not None
+        assert runtime.auditor._placement.ordinal_requests is True
         assert runtime.auditor._placement.max_occlusion_fraction == 0.05
         # R3: the configured veto table reaches the auditor, not the empty default.
         assert runtime.auditor._placement != placement_limits_from_settings(changed)

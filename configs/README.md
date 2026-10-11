@@ -59,7 +59,7 @@ The H200 activation reuses the correction example's conservative values below. T
 |---|---|---|
 | `placement_planning.enabled` | Strict boolean; proposal call only when eligible | `true` |
 | `.max_placements_per_audit` | Exactly one ADD group, a safety bound; several footprints may belong to that group | `1` |
-| `.max_added_instances` | Integer 1–8; bounds trusted additions | `2` |
+| `.max_added_instances` | Integer 1–8; bounds trusted additions | `3` |
 | `.min_box_area_fraction` / `.max_box_area_fraction` | Finite positive ordered bounds, maximum at most 1 | `0.002` / `0.25` |
 | `.max_occlusion_fraction` | Finite 0–1 union-occlusion cap | `0.3` |
 | `.min_host_contact_fraction` | Finite 0.1–1; applied to actual SAM host support | `0.2` |

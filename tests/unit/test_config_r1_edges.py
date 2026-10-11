@@ -222,6 +222,7 @@ def test_correction_composition_rejects_missing_or_incompatible_runtime_binding(
     payload = _profile_payload("configs/dev.yaml")
     # Placement has its own validators; these cases isolate correction composition.
     payload["placement_planning"] = None
+    payload["correction"]["review"]["automatic_add"]["enabled"] = False
     parts = field.split(".")
     parent = payload
     for part in parts[:-1]:
@@ -310,6 +311,7 @@ def test_correction_service_rejects_occupied_port_and_undercut_planner_deadline(
     payload = _profile_payload("configs/dev.yaml")
     # The placement deadline budget is tested with the placement settings.
     payload["placement_planning"] = None
+    payload["correction"]["review"]["automatic_add"]["enabled"] = False
     payload["correction"]["service"]["planning_timeout_seconds"] = 1.0
     with pytest.raises(ValueError, match="cannot undercut planner deadline"):
         RuntimeSettings.model_validate(payload)

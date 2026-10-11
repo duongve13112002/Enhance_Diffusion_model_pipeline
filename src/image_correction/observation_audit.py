@@ -891,6 +891,35 @@ _NUMBER_WORDS: Mapping[str, int] = MappingProxyType(
         "twelve": 12,
     }
 )
+# Protocol-bound closed ordinal forms of the automatic ADD grammar ("a second mug",
+# "a 3rd mug"): the 2nd to the 12th, a final total over visible-plus-one. "first" is absent
+# on purpose, since "a first mug" does not tell whether a second one exists.
+_ORDINAL_WORDS: Mapping[str, int] = MappingProxyType(
+    {
+        "second": 2,
+        "third": 3,
+        "fourth": 4,
+        "fifth": 5,
+        "sixth": 6,
+        "seventh": 7,
+        "eighth": 8,
+        "ninth": 9,
+        "tenth": 10,
+        "eleventh": 11,
+        "twelfth": 12,
+        "2nd": 2,
+        "3rd": 3,
+        "4th": 4,
+        "5th": 5,
+        "6th": 6,
+        "7th": 7,
+        "8th": 8,
+        "9th": 9,
+        "10th": 10,
+        "11th": 11,
+        "12th": 12,
+    }
+)
 _FUNCTION_WORDS = frozenset(
     {
         "a",
@@ -1018,6 +1047,9 @@ _COUNT_LEADS = frozenset(
         ("there", "are", "exactly"),
     }
 )
+# Protocol-bound ordinal leads: an indefinite article only. "the second mug" names an object
+# that already exists, so it adds nothing.
+_ORDINAL_LEADS = frozenset({(), ("a",), ("an",), ("there", "is", "a"), ("there", "is", "an")})
 # Closed affirmative tails used by C05. Location tails have a separate ledger binding.
 _COUNT_TAILS = frozenset({(), ("are", "present"), ("are", "playing", "together")})
 _COUNT_LOCATION = ("on", "the")
@@ -1610,10 +1642,15 @@ class PlacementLimits:
     max_schema_repairs: int
     request_timeout_seconds: float
     semantic_vetoes: SemanticVetoTable = EMPTY_SEMANTIC_VETOES
+    # Only the automatic ADD planner turns this on (``automatic_add.ordinal_requests``); the
+    # human F4 limits never carry it, so an ordinal request stays unestablished there.
+    ordinal_requests: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.semantic_vetoes, SemanticVetoTable):
             raise ValueError("placement semantic vetoes are invalid")
+        if type(self.ordinal_requests) is not bool:
+            raise ValueError("placement ordinal requests flag is invalid")
         for name, upper in (
             ("max_placements_per_audit", MAX_PLACEMENT_GROUPS),
             ("max_added_instances", MAX_ADDED_INSTANCES),
@@ -1674,6 +1711,9 @@ class PlacementGroup:
     anchor_name: str | None = None
     # Kept items the verdict call saw as visible: their boxes are mandatory evidence.
     visible_keep_indices: tuple[int, ...] = ()
+    # The total came from an ordinal ("a second mug"): exactly one object is added and
+    # ``required_total - 1`` must already be visible.
+    ordinal: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1977,8 +2017,12 @@ def _cardinal(token: str) -> int | None:
     return _NUMBER_WORDS.get(token.casefold())
 
 
+def _ordinal(token: str) -> int | None:
+    return _ORDINAL_WORDS.get(token.casefold())
+
+
 def _count_phrase(
-    text: str, entity_names: tuple[str, ...] = ()
+    text: str, entity_names: tuple[str, ...] = (), *, ordinal: bool = False
 ) -> tuple[int, tuple[str, ...], tuple[str, ...]] | None:
     """Consume the entire normalized requirement under the closed count grammar.
 
@@ -1986,6 +2030,8 @@ def _count_phrase(
     are complete phrases; a location tail is only "on the" plus a ledger entity's
     exact noun phrase. Nothing after a recognized prefix or tail is ignored. Returns the
     cardinal, the counted noun phrase and the location entity (empty without one).
+    ``ordinal`` swaps the cardinal for one closed ordinal ("a second mug") and the leads
+    for ``_ORDINAL_LEADS``; every other rule is the same.
     """
 
     raw_tokens = text.casefold().strip().removesuffix(".").split()
@@ -1993,10 +2039,11 @@ def _count_phrase(
     if _COUNT_TEXT.fullmatch(text) is None:
         return None
     tokens = text.removesuffix(".").split()
+    read = _ordinal if ordinal else _cardinal
     found = [
         (position, value)
         for position, token in enumerate(tokens)
-        if (value := _cardinal(token)) is not None
+        if (value := read(token)) is not None
     ]
     if len(found) != 1:
         return None
@@ -2005,8 +2052,12 @@ def _count_phrase(
         return None
     raw_cardinal = raw_tokens[position]
     # One compatibility numeric character remains an established cardinal. Multiple
-    # characters must be decimal digits: "2²" must never silently become "22".
-    if any(character.isnumeric() for character in raw_cardinal) and not (
+    # characters must be decimal digits: "2²" must never silently become "22". An ordinal
+    # is plain ASCII in its raw spelling too.
+    if ordinal:
+        if not raw_cardinal.isascii():
+            return None
+    elif any(character.isnumeric() for character in raw_cardinal) and not (
         raw_cardinal.isdecimal() or len(raw_cardinal) == 1
     ):
         return None
@@ -2014,7 +2065,7 @@ def _count_phrase(
         return None
     if _carries_quantity(" ".join(tokens[:position] + tokens[position + 1 :])):
         return None
-    if tuple(tokens[:position]) not in _COUNT_LEADS:
+    if tuple(tokens[:position]) not in (_ORDINAL_LEADS if ordinal else _COUNT_LEADS):
         return None
     following = tokens[position + 1 :]
     words = _noun_phrase(" ".join(following))
@@ -2036,8 +2087,13 @@ def _count_phrase(
     return value, words, location
 
 
-def trusted_count(text: str, target: str, *, entity_names: tuple[str, ...] = ()) -> int | None:
-    """An exact total only for the proposal's whole noun phrase (N5), else None."""
+def trusted_count(
+    text: str, target: str, *, entity_names: tuple[str, ...] = (), ordinal: bool = False
+) -> int | None:
+    """An exact total only for the proposal's whole noun phrase (N5), else None.
+
+    ``ordinal`` reads the closed ordinal form ("a second mug") as its final total instead.
+    """
 
     nominal = _certified_nominal(target)
     count_words = unicodedata.normalize("NFKC", text).casefold().split()
@@ -2048,10 +2104,54 @@ def trusted_count(text: str, target: str, *, entity_names: tuple[str, ...] = ())
         and count_words[:1] != target_words[:1]
     ):
         return None
-    parsed = _count_phrase(text, entity_names)
+    parsed = _count_phrase(text, entity_names, ordinal=ordinal)
     if nominal is None or parsed is None or not _same_phrase(parsed[1], " ".join(nominal)):
         return None
     return parsed[0]
+
+
+# N5, safety-bound: only the indefinite articles state that the requirement's own noun phrase
+# is one object (C2 grouping accepts no other unquantified form). "the", "this", an owner
+# determiner and a bare noun are number-neutral ("the cats", "her cups"), and no lexicon of
+# plural nouns exists to tell them apart.
+_SINGULAR_DETERMINERS = frozenset({"a", "an"})
+
+
+def trusted_singular(kind: RequirementKind, text: str, target: str) -> bool:
+    """Whether the whole text is a certified sentence whose target phrase is one object.
+
+    The sentence must parse under the closed grammar of ``_certify_subject`` and the target's
+    own noun phrase must open with a singular determiner; the model-named target never
+    decides the number.
+    """
+
+    nominal = _certified_nominal(target)
+    if nominal is None or _carries_quantity(text):
+        return False
+    subject = _certify_subject(kind, text, nominal)
+    return subject is not None and subject.determiner in _SINGULAR_DETERMINERS
+
+
+def ledger_ordinal(ledger: RequirementLedger) -> int | None:
+    """The final total of the first requirement that is a closed ordinal request, else None."""
+
+    entity_names = tuple(
+        item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
+    )
+    for item in ledger.requirements:
+        parsed = _count_phrase(item.text, entity_names, ordinal=True)
+        if parsed is not None:
+            return parsed[0]
+    return None
+
+
+def ledger_text_closed(ledger: RequirementLedger) -> bool:
+    """Whether every ledger text uses the closed alphabet of I2 (negations may contract)."""
+
+    return all(
+        _closed_alphabet(item.text, contractions=item.kind is RequirementKind.NEGATIVE)
+        for item in ledger.requirements
+    )
 
 
 def trusted_relation(text: str) -> tuple[PlacementRelation, str] | PlacementCode:
@@ -2104,6 +2204,7 @@ class _Binding:
     total: int
     relation: PlacementRelation | None
     anchor_name: str | None
+    ordinal: bool = False
 
 
 # Identity drops only an article: "the cup" and "a cup" name the object "cup". A
@@ -2249,7 +2350,9 @@ class _Subject:
     ``owner`` is the determiner of the target's noun phrase and ``phrase`` its words,
     article dropped. ``frame`` names the production; ``predicate`` is the one adjective
     after a copula and ``place`` the relation and anchor, or the ``has`` holder. The
-    copula, the ``has``/``have`` verb and an article carry no identity.
+    copula, the ``has``/``have`` verb and an article carry no identity. ``determiner`` is the
+    article or owner token that opened the target's noun phrase (None for a bare noun); it
+    is not an identity slot.
     """
 
     owner: str | None
@@ -2257,6 +2360,7 @@ class _Subject:
     frame: str
     predicate: str | None
     place: _Place | None
+    determiner: str | None = None
 
     def slots(self) -> tuple[str, str | None, _Place | None]:
         """Every identity-bearing slot outside the noun phrase and its owner."""
@@ -2356,7 +2460,8 @@ def _certify_subject(kind: RequirementKind, text: str, nominal: tuple[str, ...])
         if _is_head(words, nominal) and _names_only_here(tokens, end, nominal):
             predicate = _closed_predicate(kind, tokens[end:])
             if predicate is not None:
-                return _Subject(owner, words, *predicate)
+                opener = tokens[lead] if tokens[lead] in _ARTICLES | _IDENTITY_DETERMINERS else None
+                return _Subject(owner, words, *predicate, determiner=opener)
     if lead or kind is RequirementKind.RELATION:
         return None
     host = _certified_phrase(tokens, 0)
@@ -2368,7 +2473,9 @@ def _certify_subject(kind: RequirementKind, text: str, nominal: tuple[str, ...])
     owner, words, end = held
     if _is_head(words, nominal) and _names_only_here(tokens, end, nominal):
         holder = ((host[0],) if host[0] is not None else ()) + host[1]
-        return _Subject(owner, words, _HAS_FRAME, None, (_HAS_FRAME, holder))
+        after = tokens[host[2] + 1]
+        opener = after if after in _ARTICLES | _IDENTITY_DETERMINERS else None
+        return _Subject(owner, words, _HAS_FRAME, None, (_HAS_FRAME, holder), determiner=opener)
     return None
 
 
@@ -2412,6 +2519,7 @@ def _bind_group(
     target: str,
     *,
     vetoes: SemanticVetoTable,
+    ordinal_requests: bool = False,
 ) -> _Binding | PlacementCode:
     """Bind the model-named target, count and relation to the trusted ledger text.
 
@@ -2443,6 +2551,10 @@ def _bind_group(
     Every grouped requirement must name the target itself, so a merged proposal cannot
     ride on its sibling's text.
 
+    - O1: only with ``ordinal_requests`` (the automatic ADD planner) a count text may be the
+      closed ordinal form of ``_count_phrase`` ("a second mug"). Its number is the final
+      total and the binding is marked ordinal; the human F4 path never sets the flag, so an
+      ordinal text stays unestablished there.
     - R3: ``vetoes`` widens "names the target" to every configured synonym and hypernym
       relative (``SemanticVetoTable.related_terms``). It only adds refusals: a NEGATIVE
       naming a relative conflicts, and any other requirement naming one must certify as
@@ -2485,6 +2597,7 @@ def _bind_group(
         item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
     )
     totals: set[int] = set()
+    ordinal_bound = False
     count_owners: list[str | None] = []
     group_owners: list[str | None] = []
     phrases: list[tuple[str, ...]] = []
@@ -2529,6 +2642,10 @@ def _bind_group(
             continue
         value = trusted_count(item.text, target, entity_names=entity_names)
         counted = _count_phrase(item.text, entity_names)
+        if value is None and ordinal_requests:
+            value = trusted_count(item.text, target, entity_names=entity_names, ordinal=True)
+            counted = _count_phrase(item.text, entity_names, ordinal=True)
+            ordinal_bound = ordinal_bound or value is not None
         if value is None or counted is None:
             return PlacementCode.COUNT_UNESTABLISHED
         if not _modifiers_certified(counted[1]) or not _modifiers_certified(counted[2]):
@@ -2570,9 +2687,9 @@ def _bind_group(
     if len(relations) > 1:
         return PlacementCode.RELATION_UNESTABLISHED
     if not relations:
-        return _Binding(total, None, None)
+        return _Binding(total, None, None, ordinal_bound)
     ((relation, name),) = relations
-    return _Binding(total, relation, name)
+    return _Binding(total, relation, name, ordinal_bound)
 
 
 def _routes_to_review(
@@ -2726,7 +2843,13 @@ def _placement_groups(
     (indices,) = by_target.values()
     target = proposals[indices[0]].target
     assert limits is not None  # ``blocked`` is set whenever placement is unconfigured.
-    bound = _bind_group(ledger, tuple(indices), target, vetoes=limits.semantic_vetoes)
+    bound = _bind_group(
+        ledger,
+        tuple(indices),
+        target,
+        vetoes=limits.semantic_vetoes,
+        ordinal_requests=limits.ordinal_requests,
+    )
     if isinstance(bound, PlacementCode):
         failures.update(dict.fromkeys(indices, bound))
         return PlacementPlan((), failures)
@@ -2740,6 +2863,7 @@ def _placement_groups(
         required_total=bound.total,
         relation=bound.relation,
         anchor_name=bound.anchor_name,
+        ordinal=bound.ordinal,
         visible_keep_indices=tuple(
             index
             for index in keep
@@ -3181,10 +3305,16 @@ def validate_placement(
     # configured veto table. An unlisted hypernym remains a semantic residual that only
     # the human F4 attestation can resolve; this does not prove semantic negation.
     # A caller-built group cannot carry another total, relation or anchor.
-    bound = _bind_group(ledger, group.indices, group.target, vetoes=limits.semantic_vetoes)
+    bound = _bind_group(
+        ledger,
+        group.indices,
+        group.target,
+        vetoes=limits.semantic_vetoes,
+        ordinal_requests=limits.ordinal_requests,
+    )
     if isinstance(bound, PlacementCode):
         return reject(bound)
-    if bound.total != group.required_total:
+    if bound.total != group.required_total or bound.ordinal != group.ordinal:
         return reject(PlacementCode.COUNT_UNESTABLISHED)
     if (bound.relation, bound.anchor_name) != (group.relation, group.anchor_name):
         return reject(PlacementCode.RELATION_UNESTABLISHED)
@@ -3205,6 +3335,9 @@ def validate_placement(
         return reject(PlacementCode.KEEP_EVIDENCE_MISSING)
     to_add = group.required_total - reply.visible_count
     if len(reply.existing_boxes) != reply.visible_count or to_add < 1:
+        return reject(PlacementCode.COUNT_INCONSISTENT)
+    # O1: "a second mug" adds exactly one, so exactly ``n - 1`` must already be visible.
+    if group.ordinal and to_add != 1:
         return reject(PlacementCode.COUNT_INCONSISTENT)
     if to_add > limits.max_added_instances:
         return reject(PlacementCode.COUNT_EXCEEDS_LIMIT)
@@ -3314,6 +3447,8 @@ __all__ = [
     "assemble_audit_plan",
     "edit_schema",
     "finalize_placements",
+    "ledger_ordinal",
+    "ledger_text_closed",
     "location_phrase",
     "observation_schema",
     "parse_edit_proposals",
@@ -3328,6 +3463,7 @@ __all__ = [
     "render_placement_prompt",
     "trusted_count",
     "trusted_relation",
+    "trusted_singular",
     "validate_placement",
     "violated_indices",
 ]
