@@ -103,9 +103,9 @@ def test_qualifier_preserves_declared_fields(overlay_inputs: Any, fields: list[s
         ]
         # The source profile remains unchanged; the listener still supports its superset.
         assert (
-            yaml.safe_load((root / PROFILE).read_text())["editor"]["openai_images_routes"][ROUTE][
-                "extension_fields"
-            ]
+            yaml.safe_load((root / PROFILE).read_text(encoding="utf-8"))["editor"][
+                "openai_images_routes"
+            ][ROUTE]["extension_fields"]
             == fields
         )
         qualifier["extension_fields"].append("test-only-mutation")

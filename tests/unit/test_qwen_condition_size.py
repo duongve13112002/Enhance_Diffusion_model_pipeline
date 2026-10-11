@@ -484,7 +484,7 @@ def comparison_fixture(
     source = tmp_path / "runs/source.png"
     source.parent.mkdir()
     source.write_bytes(png_bytes(1536, 1024, (1, 2, 3)))
-    (source.parent / "prompt.txt").write_text("Paint the mug blue.")
+    (source.parent / "prompt.txt").write_text("Paint the mug blue.", encoding="utf-8")
     arguments = argparse.Namespace(
         project_root=str(tmp_path),
         config="configs/dev.yaml",
@@ -1208,7 +1208,7 @@ def test_active_qwen_profiles_explicitly_declare_default() -> None:
                 walk(child)
 
     for name in ("dev.yaml", "qwen-image-2-1.example.yaml"):
-        walk(yaml.safe_load((ROOT / "configs" / name).read_text()))
+        walk(yaml.safe_load((ROOT / "configs" / name).read_text(encoding="utf-8")))
 
 
 def test_observer_rejects_mismatch_before_encoder_runs() -> None:
@@ -1497,19 +1497,23 @@ def test_comparison_completed_result_survives_post_result_failures(
     assert entry["raw_candidate_sha256"] == result.raw_candidate_sha256
     assert entry["source_sha256"] == report["source_sha256"] == result.source_sha256
     assert entry["geometry"] == result.geometry.model_dump(mode="json")
-    retained = json.loads((output / f"result-{arm}.json").read_text())
+    retained = json.loads((output / f"result-{arm}.json").read_text(encoding="utf-8"))
     assert retained["geometry"] == entry["geometry"]
     assert retained["raw_candidate_sha256"] == entry["raw_candidate_sha256"]
     assert retained["wall_seconds"] == entry["wall_seconds"] >= 0
     with Image.open(output / f"candidate-{arm}.png") as image:
         assert image.size == ((1536, 1024) if arm == "A" else (1248, 832))
     if stage != "snapshot":
-        timing = json.loads((output / f"timing-{arm}.json").read_text())
+        timing = json.loads((output / f"timing-{arm}.json").read_text(encoding="utf-8"))
         assert timing == entry["inference_process"]
         assert timing["last_startup_seconds"] == 0.1 and timing["last_inference_seconds"] == 0.2
-    assert json.loads((output / f"arm-{arm}.json").read_text()) == json.loads(json.dumps(entry))
-    assert json.loads((output / "comparison.json").read_text()) == json.loads(json.dumps(report))
-    manifest = json.loads((output / "manifest.json").read_text())
+    assert json.loads((output / f"arm-{arm}.json").read_text(encoding="utf-8")) == json.loads(
+        json.dumps(entry)
+    )
+    assert json.loads((output / "comparison.json").read_text(encoding="utf-8")) == json.loads(
+        json.dumps(report)
+    )
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     for name, digest in manifest.items():
         assert hashlib.sha256((output / name).read_bytes()).hexdigest() == digest
     assert report["diagnostic_only"] is True and report["production_capability_minted"] is False

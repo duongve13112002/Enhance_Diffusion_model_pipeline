@@ -77,8 +77,8 @@ def _project(tmp_path: Path) -> tuple[Path, str]:
 def test_rebinds_every_named_profile_and_keeps_unrelated_pairs(tmp_path: Path) -> None:
     root, digest = _project(tmp_path)
     report = rb.rebind_profiles(root, _OLD, _NEW, [("configs/a.yaml", 1), ("configs/b.yaml", 1)])
-    a = (root / "configs" / "a.yaml").read_text()
-    b = (root / "configs" / "b.yaml").read_text()
+    a = (root / "configs" / "a.yaml").read_text(encoding="utf-8")
+    b = (root / "configs" / "b.yaml").read_text(encoding="utf-8")
     assert f"concurrency_evidence_path: ./{_NEW}\n" in a
     assert f"concurrency_evidence_sha256: {digest}\n" in a
     assert f'capability_evidence_sha256: "{_DIGEST_B}"' in a and _OTHER in a
@@ -103,7 +103,7 @@ def test_output_directory_is_redirected_across_profiles_and_counted(tmp_path: Pa
     report = rb.redirect_profiles(root, old_dir, new_dir, targets)
     assert len(report) == 2
     for name in ("a.yaml", "b.yaml"):
-        text = (root / "configs" / name).read_text()
+        text = (root / "configs" / name).read_text(encoding="utf-8")
         assert f"output_directory: ./{new_dir}\n" in text and old_dir not in text
     with pytest.raises(rb.RebindError, match="expected 5"):
         rb.redirect_profiles(root, new_dir, "runs/x/y", [("configs/a.yaml", 5)])
@@ -119,7 +119,9 @@ def test_an_existing_new_output_directory_is_refused(tmp_path: Path) -> None:
             "runs/r3-gpu/new/flux-http",
             [("configs/a.yaml", 1)],
         )
-    assert "runs/r2-final/old/flux-http" in (root / "configs" / "a.yaml").read_text()
+    assert "runs/r2-final/old/flux-http" in (root / "configs" / "a.yaml").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_a_directory_count_mismatch_in_any_profile_writes_nothing(tmp_path: Path) -> None:
@@ -162,7 +164,7 @@ def test_missing_new_report_profile_or_targets_are_refused(tmp_path: Path) -> No
 def test_a_profile_outside_the_root_is_refused(tmp_path: Path) -> None:
     (tmp_path / "root").mkdir()
     root, _ = _project(tmp_path / "root")
-    (tmp_path / "outside.yaml").write_text(_profile_a())
+    (tmp_path / "outside.yaml").write_text(_profile_a(), encoding="utf-8")
     with pytest.raises(rb.RebindError, match="outside the project root"):
         rb.rebind_profiles(root, _OLD, _NEW, [("../outside.yaml", 1)])
 

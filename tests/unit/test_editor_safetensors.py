@@ -395,13 +395,13 @@ def _local_settings(project_root: Path, backend: str, layout: str) -> None:
     import yaml
 
     raw = yaml.safe_load(
-        (project_root / "configs/flux2-klein-native-mask.example.yaml").read_text()
+        (project_root / "configs/flux2-klein-native-mask.example.yaml").read_text(encoding="utf-8")
     )["editor"]["local"]
     if backend == "qwen_image_2_1":
         # The shipped capacity-one example has the complete Qwen listener settings.
-        raw = yaml.safe_load((project_root / "configs/qwen-image-2-1.example.yaml").read_text())[
-            "editor"
-        ]["local"]
+        raw = yaml.safe_load(
+            (project_root / "configs/qwen-image-2-1.example.yaml").read_text(encoding="utf-8")
+        )["editor"]["local"]
     for name in (
         "artifact_repository",
         "artifact_revision",
@@ -855,7 +855,7 @@ def test_comment_examples_validate(project_root: Path) -> None:
         ("flux2_klein_native_mask", "flux2-klein-native-mask.example.yaml"),
         ("qwen_image_2_1", "qwen-image-2-1.example.yaml"),
     ):
-        text = (project_root / "configs" / filename).read_text()
+        text = (project_root / "configs" / filename).read_text(encoding="utf-8")
         original = yaml.safe_load(text)["editor"]["local"]
         for block in text.split("# D3 ")[1:]:
             if "override for editor.local" not in block.splitlines()[0]:
@@ -883,7 +883,7 @@ def test_companion_identity_positive_and_digest_change(
     monkeypatch.setattr(loaders, "FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256", manifest.sha256)
     snapshot = tmp_path / selection.snapshot_path
     loaders._verify_companion_identity(tmp_path, snapshot, "flux2_klein_native_mask")
-    (snapshot / "scheduler/scheduler_config.json").write_text("{}")
+    (snapshot / "scheduler/scheduler_config.json").write_text("{}", encoding="utf-8")
     with pytest.raises(EditorModelPackageError) as error:
         loaders._verify_companion_identity(tmp_path, snapshot, "flux2_klein_native_mask")
     assert error.value.code == "artifact_identity_mismatch"

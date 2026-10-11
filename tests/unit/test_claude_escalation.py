@@ -651,7 +651,9 @@ def test_no_response_is_escalation_only_and_needs_dispatch(tmp_path: Path) -> No
 def test_ledger_busy_timeout_refuses_without_dispatch(tmp_path: Path) -> None:
     controller, store, factory = controller_for(tmp_path, message())
     store._settings = store._settings.model_copy(update={"busy_timeout_ms": 50})
-    with closing(sqlite3.connect(store._path, isolation_level=None)) as holder:
+    # Hold the lock through the store's own driver: POSIX file locks do not exclude a second
+    # SQLite library (stdlib vs pysqlite3) inside one process, so a stdlib holder never blocks.
+    with closing(store._sqlite.connect(store._path, isolation_level=None)) as holder:
         holder.execute("BEGIN IMMEDIATE")
         try:
             with pytest.raises(ClaudeLedgerError):

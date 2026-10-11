@@ -483,7 +483,7 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
 
     paths(tmp_path)
     shutil.copytree(ROOT / "prompts", tmp_path / "prompts")
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["policy"]["allow_cloud"] = True
     raw["correction"] = None
     raw["claude"] = profile()

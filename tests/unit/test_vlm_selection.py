@@ -384,7 +384,9 @@ async def test_timeout_invalid_output_disabled_and_separate_budget() -> None:
 
 def test_role_specific_external_connection_and_source_config_are_independent() -> None:
     raw = payload()
-    remote = yaml.safe_load((ROOT / "configs/external-qwen.example.yaml").read_text())["vision"]
+    remote = yaml.safe_load(
+        (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
     raw["vlm"]["connections"]["remote"] = remote
     changed = descriptor(
         provider_id="remote-enhancer", endpoint_mode="external", connection="remote"
@@ -641,7 +643,9 @@ def test_selected_snapshot_refuses_later_configuration_mutation() -> None:
 
 
 def test_remote_artifact_expectation_cannot_reuse_another_model_pin() -> None:
-    remote = yaml.safe_load((ROOT / "configs/external-qwen.example.yaml").read_text())["vision"]
+    remote = yaml.safe_load(
+        (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
     remote_vision = VisionSettings.model_validate(remote)
     changed = descriptor(
         endpoint_mode="external", artifact_hashes={"checkpoint": "a" * 64, "projector": "b" * 64}
@@ -682,7 +686,9 @@ def test_generation_factory_forwards_the_owned_planner_pool(
 
 def test_external_role_refuses_plaintext_loopback_without_provider_call() -> None:
     raw = payload()
-    remote = yaml.safe_load((ROOT / "configs/external-qwen.example.yaml").read_text())["vision"]
+    remote = yaml.safe_load(
+        (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
     remote["base_url"] = "http://127.0.0.1:8080/v1"
     remote["allow_remote_endpoint"] = True
     raw["vision"] = remote

@@ -379,7 +379,7 @@ def test_qualification_owner_cannot_substitute_configured_policy(project_tmp, mo
     path = output / "sdxl-editor-qualification.json"
     payload = json.loads(path.read_bytes())
     payload["precision_owner"]["policy"] = True
-    path.write_text(json.dumps(payload))
+    path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(EditorLiveSmokeError, match="ownership differs"):
         original_loader(
             resolved,

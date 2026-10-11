@@ -213,9 +213,9 @@ def test_capability_mismatch_refuses_before_client_creation(
 def test_snapshot_capabilities_are_enforced(tmp_path: Path, change: dict[str, Any]) -> None:
     project_paths = paths(tmp_path)
     snapshot = tmp_path / "configs/providers/claude-capabilities-20261008.json"
-    data = json.loads(snapshot.read_text())
+    data = json.loads(snapshot.read_text(encoding="utf-8"))
     data["models"][0].update(change)
-    snapshot.write_text(json.dumps(data))
+    snapshot.write_text(json.dumps(data), encoding="utf-8")
     configured = settings(
         capability_snapshot_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(), effort="low"
     )
@@ -269,7 +269,7 @@ def test_all_settings_must_be_explicit() -> None:
 
 
 def test_cloud_role_security_and_exclusive_fallbacks() -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
     # The enabled verification role is only valid with the matching claude-api selection.
@@ -292,7 +292,7 @@ def test_cloud_role_security_and_exclusive_fallbacks() -> None:
 
 
 def test_credential_role_reuse_refuses_without_reading_files() -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["claude"]["api_key_file"] = raw["editor"]["gemini"]["api_key_file"]
     with pytest.raises(ValidationError, match="credential roles"):
         RuntimeSettings.model_validate(raw)
@@ -303,28 +303,28 @@ def test_tracked_profiles_default_off_and_old_hash_shapes_preserved() -> None:
         resolved = load_runtime_settings(f"configs/{name}.yaml", ROOT)
         assert resolved.settings.claude is not None and not resolved.settings.claude.enabled
         assert resolved.settings.claude.model_id == "claude-haiku-5-5"
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     del raw["claude"]
     assert "claude" not in RuntimeSettings.model_validate(raw).model_dump(mode="json")
 
 
 @pytest.mark.parametrize("scope", ["trust_all", "model", "provider"])
 def test_verification_scope_override_is_explicit(scope: str) -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["verification"]["independence_scope"] = scope
     assert RuntimeSettings.model_validate(raw).verification.independence_scope == scope
 
 
 @pytest.mark.parametrize("value", [None, "unknown", "Model", 1, True, "", "model\u200b"])
 def test_verification_scope_refuses_invalid_value(value: object) -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["verification"]["independence_scope"] = value
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
 
 
 def test_verification_scope_has_no_source_default() -> None:
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     del raw["verification"]
     with pytest.raises(ValidationError, match="verification"):
         RuntimeSettings.model_validate(raw)
@@ -335,13 +335,15 @@ def test_verification_scope_has_no_source_default() -> None:
 
 def test_every_committed_runtime_profile_declares_verifier_trust() -> None:
     for path in (ROOT / "configs").rglob("*.yaml"):
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and raw.get("schema_version") == "0.5" and "profile" in raw:
             assert raw["verification"] == verification_settings("trust_all"), path
 
 
 def test_fable_documented_fact_is_bound_but_incomplete_model_refuses(tmp_path: Path) -> None:
-    raw = json.loads((ROOT / "configs/providers/claude-capabilities-20261008.json").read_text())
+    raw = json.loads(
+        (ROOT / "configs/providers/claude-capabilities-20261008.json").read_text(encoding="utf-8")
+    )
     fact = raw["documented_exclusions"][0]
     assert fact["model_id"] == "claude-fable-5-1" and fact["thinking_always_on"] is True
     assert fact["checked_on"] == "2026-10-08"

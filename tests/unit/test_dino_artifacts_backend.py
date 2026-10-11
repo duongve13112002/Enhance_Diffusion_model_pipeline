@@ -181,7 +181,7 @@ def test_catalog_pins_and_licences() -> None:
     catalog = json.loads(
         (
             Path(__file__).resolve().parents[2] / "configs/artifacts/dino-service-catalog.json"
-        ).read_text()
+        ).read_text(encoding="utf-8")
     )
     assert len(catalog["models"]) == 8
     for selection, record in catalog["models"].items():
@@ -421,8 +421,8 @@ async def test_real_backend_with_tiny_random_loader_and_real_processor(
     folder = tmp_path / ".tmp/staged"
     folder.mkdir(parents=True)
     (folder / "model.safetensors").write_bytes(b"test-only not a weight file")
-    (folder / "config.json").write_text(json.dumps(config))
-    (folder / "preprocessor_config.json").write_text(json.dumps(processor))
+    (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (folder / "preprocessor_config.json").write_text(json.dumps(processor), encoding="utf-8")
     model = cast(
         Any,
         Dinov2Model(

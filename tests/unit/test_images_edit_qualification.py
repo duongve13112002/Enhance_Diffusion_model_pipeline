@@ -2136,7 +2136,9 @@ def test_owned_runner_records_fixed_credential_refusal_and_safe_spawn(
     monkeypatch.setattr(job, "spawn_project_python", spawn)
     with pytest.raises(ImagesEditQualificationError, match="^" + reason + "$"):
         run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
-    failure = json.loads((plan.output_directory / "images-edit-failure.json").read_text())
+    failure = json.loads(
+        (plan.output_directory / "images-edit-failure.json").read_text(encoding="utf-8")
+    )
     assert failure["error_reason"] == reason
     assert failure["process_reaped"] and failure["endpoint_gone"]
 

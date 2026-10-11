@@ -83,11 +83,11 @@ def test_activation_refusal_discriminates_budget_and_processor_geometry(
 
 
 def write_profile(root: Path, **changes: Any) -> Path:
-    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/services/dino.example.yaml").read_text(encoding="utf-8"))
     raw["dino"].update(changes)
     path = root / "configs/dino.yaml"
     path.parent.mkdir(parents=True)
-    path.write_text(yaml.safe_dump(raw))
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     return path
 
 
@@ -206,6 +206,6 @@ def test_dino_diagnostics_validate_before_preflight_or_launcher(
         )
         == 2
     )
-    events = set(log.read_text().splitlines())
+    events = set(log.read_text(encoding="utf-8").splitlines())
     assert "startup_phase_configuration" in events
     assert "child_started" not in events

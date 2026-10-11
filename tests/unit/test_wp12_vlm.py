@@ -78,9 +78,9 @@ ALIAS = "qwen35-2b"
 def vlm_selection_payload() -> dict[str, Any]:
     return cast(
         dict[str, Any],
-        yaml.safe_load((Path(__file__).resolve().parents[2] / "configs/dev.yaml").read_text())[
-            "vlm"
-        ],
+        yaml.safe_load(
+            (Path(__file__).resolve().parents[2] / "configs/dev.yaml").read_text(encoding="utf-8")
+        )["vlm"],
     )
 
 

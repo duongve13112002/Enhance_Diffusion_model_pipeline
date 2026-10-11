@@ -209,7 +209,7 @@ def test_qualifier_scrubbed_environment_loads_run_credentials(
             tmp_path / "configs/services" / f"{name}.example.yaml",
         )
     settings = driver.LauncherSettings.model_validate(
-        json.loads((project_root / "scripts/b3-launcher.example.json").read_text())
+        json.loads((project_root / "scripts/b3-launcher.example.json").read_text(encoding="utf-8"))
     )
     owned = driver.OwnedScratch.create(tmp_path)
     try:

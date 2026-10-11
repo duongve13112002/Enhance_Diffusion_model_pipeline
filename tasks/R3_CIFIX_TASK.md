@@ -86,3 +86,71 @@ No profile, runtime default or evidence-hashed source file changed, so no qualif
 - **What was already done:** the fixes above, the class sweep, and checks. Scratch removed.
 - **What the next agent must do:** the PM stages and commits the 4 changed files plus this task file (not `tools/agent-workflow/TASK_WFTOOLS3.md`, which was already modified and is not part of this task); push at the R3 batch merge; read the CI result; if the E block remains, get names via the CI change recommended above.
 - **What must not be repeated:** the adversarial combined-order reproduction (passes even pre-fix; use per-victim pairs); hand-editing digests; treating the 31 as 31 separate bugs.
+
+## Attempt 2 (CI run 2 log)
+
+Run 38124699782 (`cpu-ci.yml`, dispatch, `r3-batch-20261011` at 9eef356c). Windows job 114426538110: `49 failed, 22111 passed, 105 skipped, 1697 errors in 4990s` (83 of 90 min). Ubuntu job 114426538005: `52 failed, 21975 passed, 238 skipped, 1699 errors in 6840.71s` (114 of 120 min). Tests and CI only; no product code changed. Configuration impact: None.
+
+### Research evidence
+
+| Source | Raw / summary | Finding | Class |
+|---|---|---|---|
+| CI logs (jobs above), `.tmp/cifix2/ubuntu.log` | raw | 1627-1699 setup errors all on one xdist worker; 44 `_queue.Empty`; 4 Ubuntu-only failures | live log |
+| `transformers/__init__.py` ~867 (installed version) | code inspection | `*_fast` alias modules forward `__getattr__` to the real image-processor module, which imports torchvision | code inspection |
+| `requirements-*.txt`, `cpu-ci.yml` | code inspection | torchvision is only in `requirements-dino-cpu.txt`; CI installs sam3-cpu-ci + dev + editor, so it is absent | code inspection |
+| `.tmp/cifix2/plug/notv.py` (PathFinder hides torchvision) | experiment | Reproduces class 1 before the fix, clean after | experiment |
+| pysqlite3 3.53.4 vs stdlib sqlite3 3.49.1 (probe) | experiment | Claude ledger store uses a different SQLite library from the test's lock holder | experiment |
+| `common.sh` line 16 `set -euo pipefail` | code inspection + Git Bash repro | `state="$(ps -o stat= -p <reaped> \| cut)"` exits 1 silently | experiment |
+
+### Root cause and fix per class
+
+| Class | Root cause | Fix | Regression test |
+|---|---|---|---|
+| 1. ~1627-1699 setup errors (torchvision) | Autouse `labelled_precision_unit_ownership` scanned `sys.modules.values()` with `getattr`; the first transformers import on a worker made every later setup on it error | `tests/support/precision.py::rebind_loaded_module_attributes` reads `module.__dict__` only; `tests/conftest.py` uses it | `tests/unit/test_cpu_profile_import_graph.py` (3 tests, incl. real `image_processing_aria_fast` alias and a `__getattr__` tripwire); M1, M7 |
+| 2. KeyError / evidence_hash_scopes AssertionError | Tests index `os.environ["PYTHONPATH"]`; the agent harness sets it, CI uses an editable install and has none | `tests/support/source_root.py` (`source_root`, `source_environment`) at 7 sites | Run without `PYTHONPATH`; M2, M3, M8 |
+| 3. 44 x `_queue.Empty` (~30 s each, ~22 min CPU) | Same cause: the a8 peer child inherited no `PYTHONPATH`, `main()` failed before "ready" | Same helper (`Popen` env) | Same |
+| 4a. dino dinov3 | DINOv3 processor needs torchvision (not in CPU profile) | `pytest.importorskip("torchvision")` for the dinov3 family only | M4 |
+| 4b. charmap in test_claude_config | Bare `read_text()` of UTF-8 YAML decodes as cp1252 on Windows CI | `encoding="utf-8"` on 131 `read_text` + 45 `write_text` in 40 test files | `tests/unit/test_text_encoding_guard.py` (detector + project-wide scan of src/scripts/tests/tools); M5, M6 |
+| A. retrieval `.secrets\c.key` (Ubuntu) | On POSIX a backslash is not a separator, so the direct-child validator refuses first with another message (still fail-closed) | Per-OS expected message in `test_generation_retrieval_config.py` | M10 |
+| B. vast-kit `stop_group` rc 1 (Ubuntu) | `set -euo pipefail` plus `ps -o stat= -p <reaped>` exits 1 | `\|\| true` in the test script's `ps` line | shell semantics reproduced; test is `needs_linux` |
+| C. `test_ledger_busy_timeout_refuses_without_dispatch` DID NOT RAISE (Ubuntu) | POSIX fcntl locks are per-process; a stdlib `sqlite3` holder does not block the store's pysqlite3 connection in the same process (Windows locks are mandatory) | Holder uses `store._sqlite.connect` | not reproducible on Windows |
+| D. a3 `swapped_hash` DID NOT RAISE (Ubuntu) | The test mutated the earliest-created AUTO_REFERENCE_IMAGE, but the dispatched image is `next(iter(prepared.images.values()))`; creation order is not dispatch order | Test mutates the dispatched artifact id | M9 |
+
+### Sweep
+
+- Class 1: no other `sys.modules` scan with `getattr` in tests/src. Classes 2/3: every `PYTHONPATH` index/subprocess env in tests moved to the helper (7 files). Class 4b: guard test scans the whole tree; src had 0 bare sites.
+- A: no other backslash `.secrets` parameter. B: one `ps -o` site. D: no other `artifacts_for_job` ordering pick.
+- C: stdlib lock holders in the gemini_call_ledger, knowledge_store and a8_fix1 tests passed on Ubuntu run 2, so they are left unchanged (CI evidence, not reasoned).
+
+### Checks (once, on final bytes)
+
+- Class-1 files (28) with torchvision hidden: 1696 passed, 5 skipped. cp1252 runs: 4052 passed. A, B, C, D files: 262 passed, 2 skipped. `test_a3_synthesized_placement -k parent_bound`: 6 passed after the final format.
+- `ruff check`, `ruff format --check` (final output: `54 files already formatted`), flake8: clean on the 54 changed .py files; `ruff check src tests scripts`: clean; mypy (project config, covers `src/image_correction` only): `Success: no issues found in 253 source files`.
+- Mutants (focused tests, runner `.tmp/cifix2/mutate.py`): M0 no-op survives (correct); M1 getattr scan KILLED (tripwire); M2 `source_root` fallback KILLED; M3 drop `env=` KILLED; M4 drop importorskip KILLED; M5 bare `read_text` KILLED; M6 guard `write_text` index KILLED; M7 drop `require_owned_torch_precision` binding KILLED; M8 no PYTHONPATH pin KILLED; M9 a3 mutate non-dispatched image KILLED; M10 wrong platform expectation KILLED. B and C have no local mutant (Linux-only).
+
+### Slowest files and proposal (not applied)
+
+Ubuntu `--durations=30`: use_guard `test_revocation_interleavings_never_dispatch_revoked_bytes` 306 s; json_depth `test_closed_capability_inventory` 281 s; reviewed_ledger_simulation property 98 s; reviewed_ledger_attempt2 property 93 s; auto_reference_revocation binding property 77 s; release_gate property 75 s; one_door machine 74 s; evidence_hash_scopes dino import 62 s; a8 two-process machine 61 s; 11 parametrized `reader_inventory` cases ~48-50 s each (~9 min); linearization property 50 s. Windows: use_guard 222 s, one_door 70 s, release_gate 68 s.
+
+The class-3 fix alone removes ~22 min CPU (~11 min wall on 2 workers). Ubuntu (114 of 120) is the tighter limit. Proposal for the PM: if still above ~100 min after this run, add a `slow` marker on the Hypothesis state-machine/property files above plus `reader_inventory` and run them as a third parallel job (or lower `max_examples` in the `ci` profile only with a recorded reason). Not applied: it changes CI coverage.
+
+### Configuration audit
+
+No service or backend changed. Literals in changed code: `test-only` (test expectations, shell test script); no `defect`. Config path, validation, example/profile, override test: n/a (tests and CI only).
+
+### Not run
+
+Full suite (Ubuntu CI is canonical); Windows and Ubuntu CI re-run (PM pushes); local runs of B and C (Linux/POSIX lock semantics); GPU, network, paid calls. Masked failures: the setup-error tests never ran their bodies in CI, so new failures may appear once class 1 is fixed; the 28 class-1 files ran clean locally with torchvision hidden.
+
+Evidence hash: no changed file is bound by a report hash (`MANIFEST.json` 0.15 is historical, already stale for 265 of 356 files); no stale reports to list.
+
+### Suggested LESSONS_LEARNED entry (PM adds at acceptance)
+
+Never scan `sys.modules` with `getattr` (lazy modules import optional deps): read `__dict__`. Never index `os.environ["PYTHONPATH"]` in tests; CI has none. Always pass `encoding="utf-8"` to text I/O. Hold test DB locks with the store's own SQLite driver (POSIX locks are per-process, per-library). Tolerate reaped pids under `set -e`. Do not choose artifacts by creation order when dispatch order matters. A backslash is not a path separator on POSIX.
+
+### Handoff
+
+- **Current status:** classes 1-4 and Ubuntu-only A-D fixed in tests only; local checks green; B and C verified only by reasoning plus probes, so Ubuntu CI is their proof.
+- **What was already done:** fixes, sweep, guard and import-graph tests, 11 mutants, lint/mypy, scratch cleanup.
+- **What the next agent must do:** the PM commits the changed test files, the new `tests/support/source_root.py`, `tests/unit/test_cpu_profile_import_graph.py`, `tests/unit/test_text_encoding_guard.py` and this task file (not `tools/agent-workflow/TASK_WFTOOLS3.md`); push at the R3 batch merge with the user's go-ahead; read CI once; decide on the duration proposal; add the lesson.
+- **What must not be repeated:** `getattr` scans of `sys.modules`; raising timeouts to hide the 30 s peer wait; treating the 1.7k errors as separate bugs; touching other agents' python processes.

@@ -84,7 +84,9 @@ def placement_fixture(
     Like the existing C2 regression, the natural-language prompt concatenates fixture
     requirements; this is not a replay of the original prompt/image or live evidence.
     """
-    cases = yaml.safe_load((fixture.ROOT / "configs/evaluation/sprint4-cases.yaml").read_text())
+    cases = yaml.safe_load(
+        (fixture.ROOT / "configs/evaluation/sprint4-cases.yaml").read_text(encoding="utf-8")
+    )
     if case == "A3":
         items = [("entity", "a hat")]
     else:

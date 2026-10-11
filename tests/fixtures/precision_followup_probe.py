@@ -130,7 +130,7 @@ elif case == "flux2_reference_smoke":
         sys.prefix = str(root / ".venv")
         reference.Flux2KleinNativeMaskBackend = lambda config: check_startup()
         assert reference._child(launch, os.getppid()) == 1
-        failure = json.loads((output / "child-a-failure.json").read_text())
+        failure = json.loads((output / "child-a-failure.json").read_text(encoding="utf-8"))
         assert failure["error_type"] == "StopBeforeModelsError", failure
     finally:
         # shutil.rmtree does not follow links or junctions on Python 3.12.

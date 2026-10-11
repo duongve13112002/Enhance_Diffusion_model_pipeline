@@ -286,16 +286,16 @@ def test_guardian_thread_process_and_reap_bounds_fail_closed_mock(
 ) -> None:
     task = project_tmp / "101" / "task" / "101"
     task.mkdir(parents=True)
-    (task / "children").write_text("102 103 104")
+    (task / "children").write_text("102 103 104", encoding="utf-8")
     monkeypatch.setattr(ownership, "Path", lambda path: project_tmp)
     monkeypatch.setattr(ownership, "MAX_OWNED_PROCESSES", 2)
     with pytest.raises(ProcessOwnershipError, match="exceeded its bound"):
         ownership._children(101)
-    (task / "children").write_text("")
+    (task / "children").write_text("", encoding="utf-8")
     for name in ("102", "103"):
         other = task.parent / name
         other.mkdir()
-        (other / "children").write_text("")
+        (other / "children").write_text("", encoding="utf-8")
     with pytest.raises(ProcessOwnershipError, match="thread enumeration"):
         ownership._children(101)
     monkeypatch.setattr(ownership.os, "WNOHANG", 1, raising=False)
@@ -1717,7 +1717,7 @@ def _wait_marker(path: Path) -> list[int]:
     while time.monotonic() < deadline:
         if path.is_file():
             try:
-                return json.loads(path.read_text())
+                return json.loads(path.read_text(encoding="utf-8"))
             except ValueError:
                 pass
         time.sleep(0.01)
@@ -3182,7 +3182,12 @@ def _wait_exited(pid: int) -> None:
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline:
         try:
-            state = (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[0]
+            state = (
+                (Path("/proc") / str(pid) / "stat")
+                .read_text(encoding="utf-8")
+                .rsplit(")", 1)[1]
+                .split()[0]
+            )
         except OSError:
             return
         if state in {"Z", "X"}:

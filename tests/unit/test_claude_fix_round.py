@@ -156,7 +156,7 @@ async def test_dispatch_environment_change_after_prepare_with_injected_factory(
 def test_claude_ledger_separation_is_required(field: str) -> None:
     import yaml
 
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["claude"]["ledger"]["path"] = "./runs/shared-ledger.sqlite3"
     if field == "diagnostic":
         raw["vlm_diagnostic"]["call_ledger_path"] = "./runs/shared-ledger.sqlite3"
@@ -175,7 +175,7 @@ def test_claude_example_loads() -> None:
 def test_claude_audit_configuration_and_public_role_refuse_before_spend(tmp_path: Path) -> None:
     import yaml
 
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text())
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["policy"]["allow_cloud"] = True
     raw["claude"] = profile()
     with pytest.raises(ValidationError, match="provider-neutral audit receipt"):
@@ -386,7 +386,9 @@ def test_example_declares_existing_common_sections_explicitly() -> None:
     import image_correction
 
     source_root = Path(image_correction.__file__).resolve().parents[2]
-    raw = yaml.safe_load((source_root / "configs/claude-vlm.example.yaml").read_text())
+    raw = yaml.safe_load(
+        (source_root / "configs/claude-vlm.example.yaml").read_text(encoding="utf-8")
+    )
     assert {"paths", "model_setup", "loopback_test_security"} <= raw.keys()
 
 
