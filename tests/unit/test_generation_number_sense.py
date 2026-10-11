@@ -71,6 +71,9 @@ def _requested(keyword_set: GenerationKeywordSet) -> list[str]:
     return [item.query for item in keyword_set.keywords if item.status == "request"]
 
 
+FIXTURE_ATOMIC_LIMIT = 64
+
+
 def _v2(text: str, items: Sequence[tuple[str, str]]) -> tuple[PromptEnvelope, RequirementLedger]:
     """The planner double with a payload v2 reply (no reply-local bindings)."""
 
@@ -99,7 +102,9 @@ def _v2(text: str, items: Sequence[tuple[str, str]]) -> tuple[PromptEnvelope, Re
         extraction_method=ExtractionMethod.QWEN,
         provider_id="planner-double",
         attempts=(),
-        max_atomic_excerpt_units=PLANNER.max_atomic_excerpt_units,
+        # Test-only: these fixtures bind whole-sentence event excerpts to exercise index and
+        # number heads on a trusted ledger; the atomic coverage rule is tested elsewhere.
+        max_atomic_excerpt_units=FIXTURE_ATOMIC_LIMIT,
         min_blocking_uncovered_run_units=PLANNER.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=PLANNER.max_uncovered_unit_fraction,
     )

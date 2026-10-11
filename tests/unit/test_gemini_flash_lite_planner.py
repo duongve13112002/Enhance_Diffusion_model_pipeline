@@ -958,6 +958,7 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
         qwen=qwen,
         fallback=GeminiLedgerPlannerProvider(provider=raw, call_ledger=ledger),
         fallback_enabled=True,
+        primary_repair_attempts=0,
     )
 
     result = await service.plan(invocation("prompt-only-review", allow_cloud=True))

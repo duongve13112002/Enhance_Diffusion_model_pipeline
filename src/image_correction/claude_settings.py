@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import PurePosixPath
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -78,8 +78,20 @@ class ClaudeRoleSwitch(ClaudeConfigModel):
     enabled: StrictBool
 
 
+class ClaudePlannerPrimarySwitch(ClaudeRoleSwitch):
+    # Repair calls of a primary planner (0 = none, 1 = one). Each is a normal planner
+    # call under the lifetime role and global budgets, never an escalation.
+    repair_attempts: Annotated[StrictInt, Field(ge=0, le=1)]
+
+    @model_validator(mode="after")
+    def repair_needs_enabled_role(self) -> Self:
+        if self.repair_attempts and not self.enabled:
+            raise ValueError("Claude planner repair needs the primary planner role enabled")
+        return self
+
+
 class ClaudeRoleSettings(ClaudeConfigModel):
-    planner_primary: ClaudeRoleSwitch
+    planner_primary: ClaudePlannerPrimarySwitch
     planner_fallback: ClaudeRoleSwitch
     audit: ClaudeRoleSwitch
     verification: ClaudeRoleSwitch

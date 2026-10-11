@@ -340,6 +340,7 @@ def _coordinator(auditor: ScriptedAuditor) -> RequirementAuditCoordinator:
             include_source_image=False,
             max_atomic_excerpt_units=4,
             qwen=UnusedQwenProvider(),
+            primary_repair_attempts=0,
         ),
         auditor=auditor,
     )
@@ -366,6 +367,7 @@ async def test_structurally_complete_untrusted_coverage_blocks_no_op(tmp_path: P
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
+            primary_repair_attempts=0,
         ),
         auditor=auditor,
     )
@@ -429,6 +431,7 @@ async def test_incomplete_planner_and_audit_failure_fail_closed(tmp_path: Path) 
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
+            primary_repair_attempts=0,
         ),
         auditor=ScriptedAuditor(mode="edit"),
     )
@@ -469,6 +472,7 @@ async def test_mismatched_complete_ledger_is_rejected_before_audit(tmp_path: Pat
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
+            primary_repair_attempts=0,
         ),
         auditor=auditor,
     )
@@ -694,6 +698,7 @@ async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
+            primary_repair_attempts=0,
         ),
         auditor=ScriptedAuditor(),
     )
@@ -704,6 +709,7 @@ async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
             include_source_image=False,
             max_atomic_excerpt_units=4,
             qwen=UnusedQwenProvider(),
+            primary_repair_attempts=0,
         ),
         auditor=FailingAuditor(),
     )
@@ -830,6 +836,7 @@ def test_gate_type_guards_reject_non_contract_objects() -> None:
                 include_source_image=False,
                 max_atomic_excerpt_units=4,
                 qwen=UnusedQwenProvider(),
+                primary_repair_attempts=0,
             ),
             auditor=cast(ScriptedAuditor, object()),
         )

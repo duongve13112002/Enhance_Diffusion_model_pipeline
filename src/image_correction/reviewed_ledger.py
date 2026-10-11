@@ -30,6 +30,7 @@ from image_correction.prompt_segments import (
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole, TagToken
 from image_correction.requirement_ledger import (
+    LEDGER_CONTRACT_VERSION,
     QWEN_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     ExtractionMethod,
@@ -321,7 +322,7 @@ def require_qwen_failure_proof(
         QWEN_PLANNER_PROVIDER_ID if qwen_provider == "configured_vision" else qwen_provider
     )
     if ledger is not None and (
-        ledger.contract_version != "2"
+        ledger.contract_version != LEDGER_CONTRACT_VERSION
         or ledger.upgraded_from_version is not None
         or ledger.reviewed_proposal_sha256 is not None
         or ledger.coverage_verdict is CoverageVerdict.TRUSTED

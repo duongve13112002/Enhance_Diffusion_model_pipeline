@@ -58,9 +58,15 @@ class ClaudeRequirementPlannerProvider:
         deadline: float | None = None,
         work_deadline: float | None = None,
     ) -> PlannerProviderCompletion:
-        primary = self._client.settings.roles.planner_primary.enabled
-        permitted = PlannerAttemptKind.NORMAL if primary else PlannerAttemptKind.FALLBACK
-        if not invocation.allow_cloud or attempt is not permitted:
+        switch = self._client.settings.roles.planner_primary
+        permitted = (
+            {PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR}
+            if switch.enabled and switch.repair_attempts >= 1
+            else {PlannerAttemptKind.NORMAL}
+            if switch.enabled
+            else {PlannerAttemptKind.FALLBACK}
+        )
+        if not invocation.allow_cloud or attempt not in permitted:
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
         request_identity = hashlib.sha256(invocation.request_id.encode()).hexdigest()
         request = ClaudeStageRequest(

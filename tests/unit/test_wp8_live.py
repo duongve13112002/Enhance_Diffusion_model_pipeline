@@ -73,7 +73,7 @@ from image_correction.correction_jobs import (
 )
 from image_correction.correction_jobs_api import correction_api_limits_from_runtime
 from image_correction.evaluation_replay import canonical_plan_sha256
-from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_ledger import LEDGER_CONTRACT_VERSION, RequirementLedger
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.requirement_runtime import placement_limits_from_settings
 from image_correction.support_assembly import policy_sha256
@@ -665,7 +665,7 @@ def c03_bundle(env: Live, *, request_id: str | None = None) -> bytes:
     prompt_sha = hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
     ledger = RequirementLedger.model_validate(
         {
-            "contract_version": "2",
+            "contract_version": LEDGER_CONTRACT_VERSION,
             "ledger_id": "test-ledger",
             "original_prompt_id": "original_prompt",
             "original_prompt_sha256": prompt_sha,

@@ -442,6 +442,7 @@ async def test_real_planner_terminal_sequences_match_admission(shape: str) -> No
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
     )
     planned = await service.plan(invocation(raw="red cup"))
     assert planned.ledger.status is LedgerStatus.COMPLETE
@@ -474,6 +475,7 @@ async def test_real_planner_does_not_relabel_foreign_completion_identity(field: 
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
     )
     planned = await service.plan(invocation(raw="red cup"))
     assert all(
@@ -510,6 +512,7 @@ async def test_real_planner_infrastructure_never_proves_qwen_output(code: str) -
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
     )
     planned = await service.plan(invocation(raw="red cup"))
     assert all(item.response_sha256 is None for item in planned.ledger.planner_attempts)

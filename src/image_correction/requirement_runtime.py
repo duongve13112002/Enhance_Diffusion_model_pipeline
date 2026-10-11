@@ -299,6 +299,7 @@ def requirement_audit_runtime_from_settings(
     primary: PlannerProvider = qwen
     planner_escalation: ClaudePlannerEscalation | None = None
     fallback_enabled = planner_settings.gemini_fallback.enabled
+    primary_repair_attempts = 0
     if claude_settings is not None and claude_settings.enabled:
         claude_ledger = ClaudeCallLedger(resolved.project_paths, claude_settings.ledger)
         claude_client = claude_stage_client_from_settings(
@@ -309,6 +310,7 @@ def requirement_audit_runtime_from_settings(
         )
         if claude_settings.roles.planner_primary.enabled:
             primary = ClaudeRequirementPlannerProvider(claude_client)
+            primary_repair_attempts = claude_settings.roles.planner_primary.repair_attempts
         elif claude_settings.roles.planner_fallback.enabled:
             fallback = ClaudeRequirementPlannerProvider(claude_client)
             fallback_enabled = True
@@ -333,6 +335,7 @@ def requirement_audit_runtime_from_settings(
         min_blocking_uncovered_run_units=planner_settings.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
         escalation=planner_escalation,
+        primary_repair_attempts=primary_repair_attempts,
     )
     auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(
         paths=resolved.project_paths,

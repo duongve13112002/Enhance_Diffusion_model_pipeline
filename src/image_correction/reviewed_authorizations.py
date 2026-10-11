@@ -101,7 +101,11 @@ from image_correction.reference_pipeline import (
     bind_schema_05_request,
     bind_schema_06_request,
 )
-from image_correction.requirement_ledger import CoverageVerdict, RequirementLedger
+from image_correction.requirement_ledger import (
+    LEDGER_CONTRACT_VERSION,
+    CoverageVerdict,
+    RequirementLedger,
+)
 from image_correction.requirement_reconciliation import ObservationReconciliation
 from image_correction.support_assembly import (
     CandidateApproval,
@@ -2010,7 +2014,10 @@ class ReviewedExecutionRegistry:
             # Durable bytes are untrusted, including fields marked SkipValidation by
             # the in-process bundle. Decode each before running the gate validator.
             ledger = RequirementLedger.model_validate(payload["ledger"])
-            if ledger.upgraded_from_version is not None or ledger.contract_version != "2":
+            if (
+                ledger.upgraded_from_version is not None
+                or ledger.contract_version != LEDGER_CONTRACT_VERSION
+            ):
                 raise ReviewedAuthorizationError(
                     "stored review ledger version requires needs_review"
                 )

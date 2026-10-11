@@ -1138,6 +1138,7 @@ def planner_service(controller: ClaudeEscalationController | None, qwen: Scripte
         min_blocking_uncovered_run_units=2,
         max_uncovered_unit_fraction=0.34,
         escalation=None if controller is None else ClaudePlannerEscalation(controller),
+        primary_repair_attempts=0,
     )
 
 
@@ -1331,6 +1332,7 @@ def test_planner_escalation_owns_the_single_fallback_slot(tmp_path: Path) -> Non
             min_blocking_uncovered_run_units=2,
             max_uncovered_unit_fraction=0.1,
             escalation=hook,
+            primary_repair_attempts=0,
         )
     with pytest.raises(ValidationError):
         PlannerAttemptEvidence(

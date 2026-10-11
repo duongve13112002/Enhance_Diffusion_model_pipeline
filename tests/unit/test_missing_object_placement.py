@@ -158,6 +158,9 @@ WRONG = (RequirementStatus.VIOLATED, ObservationType.VISIBLE)
 HIDDEN = (RequirementStatus.UNVERIFIABLE, ObservationType.OCCLUDED)
 
 
+# test-only: every max_excerpt_units value passed below (4, 8, 16, 24, 64) is a fixture choice that
+# lets one synthetic excerpt count as atomic; the production limit is the configured
+# requirement_planner.max_atomic_excerpt_units, which the contract caps at 64.
 def make_ledger(
     prompt: str, items: list[tuple[str, str]], *, max_excerpt_units: int = 4
 ) -> RequirementLedger:
@@ -1569,7 +1572,7 @@ def test_review_c02_c05_synthetic_edits_and_irregular_plural(case: str, target: 
         new_boxes = [[100, 100, 200, 200], [400, 100, 500, 200], [700, 100, 800, 200]]
         anchor = None
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items)
+    ledger = make_ledger(prompt, items, max_excerpt_units=16)
     answers = verdicts(SAT, MISSING, MISSING)
     proposals = {1: add(target), 2: add(target)}
     limits = replace(LIMITS, max_added_instances=3)
@@ -2450,7 +2453,9 @@ def _hosted_plan(
     # C2R Attempt 5: a bare "a cup" beside "a cup on the table" is two
     # frames and refuses, so the hosted plan rests on the relation requirement alone.
     ledger = make_ledger(
-        CUP_PROMPT, [("entity", "a intact table"), ("relation", "a cup on the table")]
+        CUP_PROMPT,
+        [("entity", "a intact table"), ("relation", "a cup on the table")],
+        max_excerpt_units=8,
     )
     assert [item.text for item in ledger.requirements] == ["a intact table", "a cup on the table"]
     verdict_tuple = verdicts(SAT, MISSING)
@@ -3886,7 +3891,7 @@ def _c2r_run(
     authorized.
     """
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     answers = verdicts(
         *(
             MISSING if i in targets else ABSENT if kind == "negative" else SAT
@@ -5388,7 +5393,7 @@ def test_c2r5_a_caller_built_merged_group_is_refused_by_validation(
     """The rebinding in ``validate_placement`` applies the same whole-parse comparison."""
     targets = _f1_targets(items, targets)
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     indices = tuple(targets)
     forged = PlacementGroup(
         slot=0,
@@ -5486,7 +5491,7 @@ def test_c2r5_one_parse_in_two_spellings_keeps_one_group(
     items: list[tuple[str, str]], targets: dict[int, str], total: int, relation: str | None
 ) -> None:
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     answers = verdicts(*(MISSING if i in targets else SAT for i in range(len(items))))
     plan = placement_groups(
         ledger=ledger,
@@ -5689,7 +5694,7 @@ def test_c2r5_two_requirements_merge_only_when_they_describe_one_object(
     same = _f1_same_object(first, second)
     prompt = ", ".join(text for _, text in [*items, *context])
     try:
-        ledger = make_ledger(prompt, [*items, *context], max_excerpt_units=100)
+        ledger = make_ledger(prompt, [*items, *context], max_excerpt_units=64)
     except ValueError:
         return  # the ledger itself refused the text; nothing can authorize
     answers = verdicts(MISSING, MISSING, SAT, SAT)
@@ -5770,7 +5775,7 @@ def _a6_refuses_merged_reply(
 ) -> None:
     """Run all six stages and reject a caller-built merged reply even after planning refusal."""
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     answers = verdicts(*(MISSING if i in targets else SAT for i in range(len(items))))
     proposals = {i: add(target) for i, target in targets.items()}
     plan = placement_groups(
@@ -5918,7 +5923,7 @@ def _n1_run(
     A refusal still receives a caller-built group and a parsed reply, never a bypass.
     """
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items, max_excerpt_units=100)
+    ledger = make_ledger(prompt, items, max_excerpt_units=64)
     answers = verdicts(
         *(
             MISSING if i in targets else ABSENT if kind == "negative" else SAT

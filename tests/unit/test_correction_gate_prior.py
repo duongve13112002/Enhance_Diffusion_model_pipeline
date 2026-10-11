@@ -72,6 +72,7 @@ def coordinator(auditor: ScriptedAuditor, stage: Any = None) -> RequirementAudit
         include_source_image=False,
         max_atomic_excerpt_units=4,
         qwen=base._planner._qwen,
+        primary_repair_attempts=0,
     )
     return RequirementAuditCoordinator(planner=planner, auditor=auditor, auto_references=stage)
 

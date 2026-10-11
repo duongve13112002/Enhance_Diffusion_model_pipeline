@@ -239,6 +239,7 @@ def composed_runtime(
         include_source_image=False,
         max_atomic_excerpt_units=4,
         qwen=UnusedQwenProvider(),
+        primary_repair_attempts=0,
     )
     active_auditor = auditor or ScriptedAuditor(mode="edit")
     requirement_runtime = RequirementAuditRuntime(

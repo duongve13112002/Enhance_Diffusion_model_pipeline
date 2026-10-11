@@ -146,6 +146,7 @@ def make_service(
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
     )
 
 
@@ -432,6 +433,7 @@ def test_plan_generation_prompt_rejects_unbound_ledger() -> None:
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
             include_source_image=False,
+            primary_repair_attempts=0,
         )
         service.mode = mode
         with pytest.raises(GenerationPlanningError):
