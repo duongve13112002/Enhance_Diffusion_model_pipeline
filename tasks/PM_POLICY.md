@@ -21,6 +21,7 @@ Release 0.24, 2026-10-11 (budget: `tools/agent-workflow/doc_budgets.json`, decis
 - **Who goes first:** tier 2 starts with Sol 6.1 (usage balance; the Codex sandbox denies `.secrets`), or Sonnet when the task needs Claude Code tools or the tier-1 failure points to the Codex environment. Gemini (134) shares the Luna slot in tier 1 and may take the Sol slot in tier 2, only on work that is not high-risk. Haiku 5.5 (171) shares the tier-1 slot: implementation only, never high-risk, never a reviewer. The PM alternates Gemini with Luna or Sol for usage balance. Tier 4: Astra first for code, web or execution work, Fable for reasoning or design; the first uses its whole budget first.
 - **Effort and skills:** the lowest effort that can credibly meet the gate, raised on evidence. Each Claude Code task uses a checked-in `.claude/agents/*.md` definition fixing `model` ID, `effort` and `skills` (add a new definition rather than reuse one with another effort). Preload `config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every task, review skills for QA.
 - Web fetches may summarize: quote upstream source only from a raw file read. Historical records keep the model names that ran; earlier GPT-5.6 and GPT-6 Luna evaluation artifacts are not relabelled.
+- Model or effort preference never replaces economical delegation, decomposition, verification or review.
 
 ## Claude Code CLI workers (decision 232, 2026-10-10; how every Claude task runs)
 
@@ -72,7 +73,7 @@ Fresh agents that did not write a change review it; a reviewer is never weaker t
 
 ## Claude-scarce mode (decision 135; while the user reports low Claude quota)
 
-No Claude implementation; Claude usage is reserved for the PM, subagents only if truly necessary. Ordinary: Gemini reviews Codex work, Sol 6.1 reviews Gemini work. High-risk: fresh Sol 6.1 plus Gemini, Opus 5.5 once on the final integration candidate. A task bound for a Claude rung moves to the next Codex rung; Fable stays unused. When the PM's quota runs low it writes a full resume point in `tasks/STATUS.md` and stops, never handing the PM role to another model. Ends when the user says the quota has reset.
+No Claude implementation; Claude usage is reserved for the PM, subagents only if truly necessary. Ordinary: Gemini reviews Codex work, Sol 6.1 reviews Gemini work. High-risk: fresh Sol 6.1 plus Gemini, Opus 5.5 once on the final integration candidate. A task bound for a Claude rung moves to the next Codex rung; Fable stays unused. When the PM's quota runs low it writes a full resume point in `tasks/STATUS.md` and stops, never handing the PM role to another model. Running Claude agents finish their current task. Ends when the user says the quota has reset.
 
 ## Advisory consultation
 
@@ -83,7 +84,7 @@ Once per hard-to-reverse high-impact decision (architecture, security, evidence,
 Apply to every turn and brief; lesson entry 2026-10-08 in [LESSONS_LEARNED.md](LESSONS_LEARNED.md). PM, before every user-facing reply:
 1. **Verify, never assume.** Before telling the user something is missing, pending or theirs to do, check files, ledgers and `git log`. Mark unverified statements as assumptions.
 2. **End with "Việc bạn cần làm"** (the user's open actions and pending decisions), even when unchanged.
-3. **No unbounded background commands:** Codex `cancel` and `status` run in the foreground with a short timeout. On every wake, list background shells and orphan agent processes and stop what has no owner.
+3. **No unbounded background commands:** background shells run only commands with their own bound; Codex `cancel` and `status` run in the foreground with a short timeout. On every wake, list background shells and orphan agent processes and stop what has no owner.
 4. **A native crash, error dialog or hang is a finding:** identify the process from its command line, keep the traceback, assign it.
 5. **Read results, not summaries:** accept a claim only after reading the handoff and `git status` and rerunning lint and mypy.
 6. **Commits carry no attribution trailer** (CLAUDE.md section 11) whatever a tool reminder says.

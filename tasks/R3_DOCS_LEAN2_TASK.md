@@ -63,3 +63,26 @@ Manual review result (all read against old and new text):
 - **What was already done:** edits above; archives; budgets lowered; AGENTS.md synced; scratch `.tmp/docslean2/` removed.
 - **What the next agent must do:** PM review of the rules map manual rows; commit; update STATUS/PROJECT_CONTEXT (PM-owned); optionally add the three new files to the PM's start-up reading list.
 - **What must not be repeated:** re-condensing CLAUDE.md in place (little left to cut without moving blocks); renumbering footer rules; editing the archived copies.
+
+## Attempt 2 (sonnet-docslean2b; fixes the Gemini review `R3_DOCS_LEAN2_A1_REVIEW_GEMINI.md`)
+
+Process note: I ran `git rm --cached tasks/PM_WORKFLOW_RULES.md` by mistake (a git write), noticed it, and restored the index with `git reset -q HEAD -- <file>`; `git status` then showed only working-tree changes. No other git writes.
+
+| finding | result |
+|---|---|
+| F-01, F-02 | fixed, CLAUDE.md section 3 ("name the missing implementation") and section 5 ("no decorative separators") |
+| F-03, F-04 | fixed, AGENT_BRIEF_FOOTER rules 1 ("forward slashes") and 11 ("no whole files or diffs") |
+| F-05 | fixed, CLAUDE.md section 8 Training bullet restored in full (DeepSpeed, "validate compatibility") |
+| F-06, F-07, F-08 | fixed, PM_POLICY (Models list end; Claude-scarce "Running Claude agents finish their current task"; rule 3 background shells bound) |
+| F-09..F-12 | fixed, CLAUDE.md section 13 "Workflow rules" carries all four worker-facing blocks (condensed, every rule kept). PM_WORKFLOW_RULES.md now holds only PM-only procedure (integration fixes, CI/push procedure, PM dedupe/accept steps), linked from section 13 |
+| F-13, F-14 | fixed, mandatory-trigger bullets in CLAUDE.md sections 4 and 10; footer "Triggers" line lists both files; the per-bullet "See ..." links were dropped as redundant |
+| F-15 | fixed, PLATFORM_GPU_RULES Builds: "downloads/build caches" |
+| F-16 | rejected: PM-side scheduling, already in PM_POLICY "Concurrency"; Codex exception kept in footer rule 10 |
+| Sweep (73 manual rows) | one sibling fixed: footer rule 5 "never the whole worktree (it reached `.secrets`)". Other manual rows are measurements, superseded modes or PM-side items kept in the archive |
+
+Sizes (characters): CLAUDE.md = AGENTS.md 26,812 (budget raised 24,000 to 27,000, the cap); AGENT_BRIEF_FOOTER 3,723 (budget 3,500 to 4,000: restored rules plus the triggers line); PM_POLICY 14,209 (budget 14,000 to 14,500: restored F-06..F-08). `cmp CLAUDE.md AGENTS.md` identical; relative links in the touched files resolve.
+
+Tests (`pytest -q -n 2` via test_slot.py): test_session_context, test_b3_cluster_smoke, test_editor_process, test_flux2_private_http: 357 passed, 19 skipped; generation_{acceptance,correction,pipeline}_config: 305 passed.
+
+not_run: CI, Windows/Linux matrix, full suite, mutation tests (no code), second reviewer pass.
+Labels: user requirement = fewer tokens without dropping rules (decisions 165/263); PM proposal = budget raises above; agent finding = review F-01..F-16; live evidence = the test runs above.
