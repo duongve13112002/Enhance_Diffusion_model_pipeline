@@ -13,6 +13,7 @@ in tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import math
 import time
@@ -519,6 +520,9 @@ async def test_an_attempt_cancelled_from_outside_still_fills_the_timing_sink() -
         STARTUP_TIMING.get().update(  # type: ignore[union-attr]
             {"server_started": True, "startup_outcome": "ready"}
         )
+        # Real elapsed load time before the cancellation, so the sink must record a positive total;
+        # asyncio never wakes before the deadline on its own monotonic clock.
+        await asyncio.sleep(0.06)
         loading.set()
         await asyncio.sleep(30)
         async with inner(shutdown, work) as client:
@@ -543,10 +547,15 @@ async def test_an_attempt_cancelled_from_outside_still_fills_the_timing_sink() -
         current.uncancel()
     finally:
         ENHANCEMENT_TIMING_SINK.reset(token)
-        await canceller
+        # A run that ends before the load starts leaves the canceller waiting; stop it so the
+        # test fails on its assertions instead of hanging.
+        if not canceller.done():
+            canceller.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await canceller
     assert sink["timing"]["timer_fired"] == "cancelled"
     local_total = sink["timing"]["local_total_seconds"]
-    assert local_total is not None and local_total >= 0
+    assert local_total is not None and local_total >= 0.04
     assert STARTUP_TIMING.get() is None
 
 
