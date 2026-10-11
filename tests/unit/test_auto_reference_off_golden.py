@@ -113,15 +113,16 @@ EXPECTED_PROFILE_DIGESTS = {
     # Re-pinned for 9eef356c (R3 GPU batch run 2: SDXL evidence paths and hashes rebound in
     # dev.yaml, no other change); the previous digest 15de59d2... is the pre-rebind file.
     # Re-pinned again at the R3-PLANNER-CONTRACT merge (planner repair setting added to the
-    # Claude roles); 7374f49e... and db715567... are the pre-merge dev and H200 digests.
-    "configs/dev.yaml": "257c762c00ffb57b1473b20c6ee9f6ee1ace08e4dedbd3643a71817026cfe4b0",
+    # Claude roles; 7374f49e... and db715567... are the pre-merge dev and H200 digests) and at
+    # the R3-QUANTITY-CAPS merge (AUTO-ADD and placement count caps removed, decision 278;
+    # 257c762c..., 8156246c... and a424cf45... are the pre-merge digests of these three).
+    "configs/dev.yaml": "677225710ada4149b743e995121f5910503257427aaa68cfee02ac4e4162ad2f",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file).
-    "configs/linux-h200.yaml": "8156246cb799a344aefee0d9d456e4e91108d320f7e46ce7afb8d6e2e5eac2fa",
-    # Re-pinned at the R3-PLANNER-CONTRACT merge (1741d4d7... is the pre-merge digest).
+    "configs/linux-h200.yaml": "225bf1158865dd53b5e21f8958a2a288937a80b952192480ee6bfe9e6f9116e3",
     "configs/services/correction.example.yaml": (
-        "a424cf4593561d5ac4f78610c6f61d06b423ed0439fbe26c5f79c9fcf9230a6a"
+        "d117f2a1f6f9849f85bf1aa750ef12904826fbe84a5ebf848ec4b74b1e080085"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
         "9df7d001930dd1a72b6433c41ab3f32a8a6ab4675794316cdbdf8cdedcef1be6"
