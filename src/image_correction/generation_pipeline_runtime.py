@@ -80,6 +80,7 @@ from image_correction.generation_planning import (
     GenerationPlanningError,
     is_trusted_generation_ledger,
     plan_generation_prompt,
+    planner_evidence,
 )
 from image_correction.generation_prompt_budget import (
     GeminiCharacterBudget,
@@ -188,13 +189,40 @@ class _Binding:
     gemini: GeminiGeneratorSettings | None = None
 
 
-def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
-    """The provider and model of the planner attempt that produced the ledger."""
+# The only attempt outcomes that return a ledger (``requirement_planner._attempt``).
+_LEDGER_BEARING_OUTCOMES = frozenset(
+    {PlannerAttemptOutcome.SUCCEEDED, PlannerAttemptOutcome.INCOMPLETE_COVERAGE}
+)
 
-    for attempt in reversed(plan_ledger.planner_attempts):
-        if attempt.outcome is PlannerAttemptOutcome.SUCCEEDED:
-            return str(attempt.provider_id), str(attempt.model_id)
-    raise StageFailureError("planner_identity_missing")
+
+def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
+    """The provider and model of the planner attempt that produced the ledger.
+
+    The planner stamps every provider-authored requirement with the ``provider_id`` of the
+    attempt whose reply built it, so that id names the producer. It is not the last attempt:
+    an escalated Claude attempt that fails keeps the local ledger, and a window-routed Claude
+    attempt may precede the local ones. A reply that parsed but was not trusted
+    (``INCOMPLETE_COVERAGE``) still yields a ledger, which the orchestrator caps
+    ``ledger_untrusted`` (docs/note/N078-generation-pipeline-design.md, stage 1 and failure
+    table). A ledger with no provider-authored requirement accepts only a single candidate
+    identity. No ledger-bearing attempt, several producers or several candidate identities
+    fail closed with the redacted planner evidence.
+    """
+
+    producers = {
+        item.source.provider_id
+        for item in plan_ledger.requirements
+        if item.source.provider_id is not None
+    }
+    identities = {
+        (str(attempt.provider_id), str(attempt.model_id))
+        for attempt in plan_ledger.planner_attempts
+        if attempt.outcome in _LEDGER_BEARING_OUTCOMES
+        and (not producers or attempt.provider_id in producers)
+    }
+    if len(producers) > 1 or len(identities) != 1:
+        raise StageFailureError("planner_identity_missing", planner_evidence(plan_ledger))
+    return next(iter(identities))
 
 
 class ProductionGenerationStages:
@@ -390,7 +418,7 @@ class ProductionGenerationStages:
                 settings=retrieval,
                 enhanced=enhanced,
             )
-        return PlanOutcome(ledger, keyword_set, provider_id, model_id)
+        return PlanOutcome(ledger, keyword_set, provider_id, model_id, planner_evidence(ledger))
 
     def retrieve(
         self,

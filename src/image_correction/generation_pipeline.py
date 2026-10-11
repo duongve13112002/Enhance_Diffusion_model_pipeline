@@ -211,9 +211,12 @@ class GenerationPipelineError(RuntimeError):
 class StageFailureError(RuntimeError):
     """A stage ended the job with a known failure; ``code`` becomes the reason code."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, evidence: Mapping[str, Any] | None = None) -> None:
         super().__init__(code)
         self.code = code if _CODE.fullmatch(code) is not None else "stage_failed"
+        # Payload-free diagnosis the stage wants kept with the failed job (for example the
+        # planner attempt outcomes); stored under ``failure_evidence`` in the job record.
+        self.evidence = dict(evidence) if evidence else None
 
 
 class GeneratorCallError(RuntimeError):
@@ -430,6 +433,9 @@ class PlanOutcome:
     keyword_set: GenerationKeywordSet | None
     planner_provider_id: str
     planner_model_id: str
+    # Payload-free planner attempt outcomes (``generation_planning.planner_evidence``); empty
+    # for a plan restored on resume, whose record already holds them.
+    evidence: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2156,6 +2162,8 @@ class GenerationPipelineService:
             failure = f"{error.stage}_timeout"
         except StageFailureError as error:
             failure = error.code
+            if error.evidence is not None:
+                run.record["failure_evidence"] = error.evidence
         except GenerationAcceptanceError as error:
             failure = "acceptance_binding_error"
             run.record["acceptance_error"] = str(error)[:128]
@@ -2245,6 +2253,8 @@ class GenerationPipelineService:
                 "provider_id": plan.planner_provider_id,
                 "model_id": plan.planner_model_id,
             }
+            if plan.evidence is not None:
+                run.record["planner_evidence"] = dict(plan.evidence)
             if not trusted:
                 run.caps.add("ledger_untrusted")
             if plan.keyword_set is not None:
