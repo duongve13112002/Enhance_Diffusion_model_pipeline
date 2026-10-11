@@ -13,7 +13,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 
 | Item | R-IDs / decision | State | Link |
 |---|---|---|---|
-| CI run 4 (38138641044, `d0c1b4ec`) | 259, 269 | Shard 2 on both OS: 1 failure each (`test_wp12_b2d_settings` expected the old refusal text; the decision-271 endpoint identity check now refuses first), fixed in `a23018fc`; shard 1 still running. The next run covers the planner, AUTO-ADD and Vast merges together | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
+| CI run 4 (38138641044, `d0c1b4ec`) | 259, 269 | Failure, all classes fixed: shard 2 `test_wp12_b2d_settings` (`a23018fc`); shard 1 b3 capacity-one consumer shared one endpoint across two identities (271), the PowerShell transport sweep lacked the curator PIN DACL site, and the Ubuntu fresh-interpreter test resolved the venv symlink (`cfa4c973`). The next run covers the planner, AUTO-ADD and Vast merges together | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
 | R3-PLANNER-CONTRACT a2 (`sonnet-planimpl2`) | 265; R-206, R-244 | Running: a1 RETURN (Gemini: few-shot indices, fan-out binding, repair coarsening, sham fixtures, quoted signage; Opus: few-shot P2 + P3s); then a delta re-review and a live re-measure | `R3_PLANNER_CONTRACT_TASK.md` (worktree `r3-planimpl`) |
 | R3-AUTO-ADD + ADD-REVIEW-PAGE a2 (`sonnet-autoadd2`) | 264, 215, 216; R-163, R-190, R-193..R-195 | Running: a1 RETURN (guessed count from the model-named noun; ordinals end terminal, which narrows R-195); then a delta re-review | `R3_AUTO_ADD_TASK.md` (worktree `r3-autoadd`) |
 | Vast (b) kit a1 (`sonnet-vastb`) | 262, 265, 271, 274, 275 | Running: user answers 274/275 being applied (both SSH endpoints, cross-path host-key pin, one diffusion service resident, SGLang GGUF else bf16, references 2/4/10, idle 10 min, session 6 h target / 8 h max); then Opus + Gemini reviews | `R3_VAST_B_TASK.md` (worktree `r3-vastb`) |
@@ -23,7 +23,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 | Correction-on e2e | R-165 | `not_run`: needs the HTTP adapter | [R3_GPU_BATCH_TASK](R3_GPU_BATCH_TASK.md) |
 | Planner re-test with a larger VLM on Vast | 261 | After the rental (L40S): Qwen3.8-27B unsloth UD-Q2_K_XL + mmproj-F16 | [N079](../docs/note/N079-vast-gpu-host.md) |
 | Qwen 1536 HTTP images-edit | R2 requal | Unqualified on this host; retry in the requalification window with a fresh output directory per attempt | [R3_REQUAL_DIAG_TASK](R3_REQUAL_DIAG_TASK.md) |
-| CI hardening sweep | 259 | Queued: about 34 tests patch the shared `time` module | this file, PM decisions |
+| CI hardening sweep residual | 259 | Merged `87619a1a` (45 `time`/`asyncio`/`os` timing and process sites now patch a per-module view); residual: about 40 file-race `os.*` patches and global `select`/`signal`/`subprocess` patches remain process-wide (outside the brief) | [R3_CI_SWEEP_TASK](R3_CI_SWEEP_TASK.md) |
 | `.gitignore` F5 | plan | Lands with the R3 push | [IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md) |
 ## Done since the code freeze (details in the task files)
 
