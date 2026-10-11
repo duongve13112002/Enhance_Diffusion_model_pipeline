@@ -142,6 +142,8 @@ Matrix cells refreshed: text-to-image (Qwen, FLUX), mask edit, reference edit, g
 8. R-216 requires a live 8 GB run before renting Vast; the Vast kit is already merged. Confirm the order is still enforced by the PM.
 9. R-242 is postponed by the user (wiki references kept); consider `superseded` or an explicit "postponed" legend value.
 
+PM resolution (2026-10-12): 1-3 added as R-246 (276), R-247 (277), R-248 (278), and R-152 set `superseded (277)`. 4: no change; `le=8` is the per-call worker batch limit, and the product `n` is split across calls (`generation_registry.py`). 5: R-171 set `superseded (203)`. 6: the quotes are not in the decision archive; left as marked. 7 and 9: no change. 8: the PM keeps the order (live 8 GB run before Vast).
+
 ## Rows not verified (left unchanged unless listed above)
 
 - Rows already `met` with a pure R1/R2 reference (R-020, R-021, R-026, R-036, R-038, R-050..R-056, R-061, R-062, R-091, R-092, R-097, R-116, R-117, R-130, R-132, R-133, R-135, R-136, R-153..R-155, R-166, R-170, R-173, R-177, R-181): not re-derived, no later change found.

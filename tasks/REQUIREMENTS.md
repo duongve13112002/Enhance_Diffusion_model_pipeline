@@ -135,7 +135,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 278. Pr
 |---|---|---|---|---|
 | R-150 | `tasks/IMPLEMENTATION_PLAN.md` holds the detailed current plan. | s3 | met 2026-10-09: R3 table rebuilt from this register ([IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md)); update it with every decision | PM |
 | R-151 | User decisions, PM proposals and agent findings stay distinct; a proposal never becomes a requirement without the user. | s13 | partial (G-13, G-15) | PM |
-| R-152 | R3 code is pushed once at the R3 batch merge, then CI once. | 166, 175b | planned | PM |
+| R-152 | R3 code is pushed once at the R3 batch merge, then CI once. | 166, 175b | superseded (277) | PM |
 | R-153 | Every brief ends with the agent brief footer. | 183 | met | - |
 | R-154 | Lean live files and size budgets. | 165 | met | - |
 | R-155 | At most 8 agents; at most 4 test commands (2 during GPU jobs). | 197 | met by limiter; agent slots per 233; Codex exception void since 209 | PM |
@@ -156,7 +156,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 278. Pr
 | R-168 | Quality protocol (186) confirmed: user-judged against Nano Banana, GPT Image, Seedream; 8 GB first, H200 separately; hash and track it before labelling. | 202i | planned | PM (G-14) |
 | R-169 | H200 VLM is not fixed: several VLM families/models selectable by validated configuration; Qwen3.5-27B BF16 is one candidate; the committed H200 value comes from qualification evidence. | 202i, 204 | in-progress: H200 profile a2 merged; unqualified | R3-H200-PROFILE |
 | R-170 | PM pending items approved: prompt enhancement off by default, plain fallback, 512 tokens / 30 s; Claude audit role unsupported; stop after 20 API errors (Gemini, Haiku); R2 authorization re-pin; Codex test-limiter exception with PM scheduling; collector parameters. | 202j | met (decisions) | PM |
-| R-171 | Timing of `native_only` for Qwen/FLUX. | pending | resolved by R-172 (203a) | - |
+| R-171 | Timing of `native_only` for Qwen/FLUX. | pending | superseded (203): R-172 | - |
 
 ## Decision 203 (2026-10-09)
 
@@ -318,3 +318,11 @@ User words are quoted from the transcripts cited in [PIPELINE_REQUIREMENTS_AUDIT
 | R-243 | Claude verification escalation (decision 236) also applies to generation, with the shared per-job cap, day share and disagreement rules. | "Nối vào sinh ảnh" | 247 | met (CPU): GEN-VERIFY-ESC | GEN-PIPELINE follow-up |
 | R-244 | Tag-style prompts go through the VLM planner like any prompt so they can pass automatically (no planner-less shortcut). | "Cho qua VLM planner" | 247 | met (CPU): GEN-PIPELINE | GEN-PIPELINE follow-up |
 | R-245 | The generator prompt length budget uses the selected generator's real tokenizer from its local model snapshot (no byte-count proxy) before the 8 GB e2e run. | "Cần tokenizer thật ngay" | 247 | met (CPU): GEN-TOKENIZER (`ef6a189e`) | GEN-TOKENIZER |
+
+## Decisions 276-278 (2026-10-11)
+
+| ID | Requirement | User words | Source | Status | Owner |
+|---|---|---|---|---|---|
+| R-246 | Planner repair is strict: a repaired ledger is trusted only if every non-entity item (attribute, count, negative, relation, identity) of the first resolved reply keeps its kind and span; otherwise `needs_review`. | "Tui thấy ok với quyết định đó nha" | 276 | met (CPU): PLANNER-CONTRACT (`12e52988`); live requalification pending | R3-PLANNER-CONTRACT |
+| R-247 | The PM runs GitHub Actions when needed without asking, but rarely; the repository is public only during a run and private again when no run is in progress (270). | "bây giờ nào bạn chạy thì cứ chuyển repo sang public và xong thì chuyển về private ... khuyến khích check github action ít thui tại tốn time" | 277 | met: PM process | PM |
+| R-248 | No product cap on any user-requested quantity (objects, placements, images, ordinals); a request may end unsupported or unverified only for a named capability, feasibility or protocol limit, never a silent policy cap. Paid-call budgets come from other decisions (189, 236). | "ko nên có giới hạn nha tại user thích số lượng nhiêu là do user ý chặn thì system thật sự ko ok" | 278 | met (CPU): QUANTITY-CAPS (`e003e160`); live requalification pending | R3-QUANTITY-CAPS |
