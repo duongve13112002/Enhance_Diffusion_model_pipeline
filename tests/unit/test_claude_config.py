@@ -131,6 +131,28 @@ def test_boolean_switch_override_and_refusal(key: str) -> None:
         ClaudeSettings.model_validate(raw)
 
 
+def test_planner_primary_repair_attempts_override_and_refusals() -> None:
+    raw = profile()
+    assert raw["roles"]["planner_primary"]["repair_attempts"] == 0
+    assert ClaudeSettings.model_validate(raw).roles.planner_primary.repair_attempts == 0
+    raw["roles"]["planner_primary"]["repair_attempts"] = 1
+    assert ClaudeSettings.model_validate(raw).roles.planner_primary.repair_attempts == 1
+    for bad in (2, -1, "1", True, 1.0, None):
+        raw["roles"]["planner_primary"]["repair_attempts"] = bad
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(raw)
+    del raw["roles"]["planner_primary"]["repair_attempts"]
+    with pytest.raises(ValidationError, match="declare every setting"):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_planner_repair_requires_the_primary_role_to_be_enabled() -> None:
+    raw = profile()
+    raw["roles"]["planner_primary"].update(enabled=False, repair_attempts=1)
+    with pytest.raises(ValidationError, match="repair needs the primary planner role"):
+        ClaudeSettings.model_validate(raw)
+
+
 def test_enabled_thinking_budget_is_validated_and_not_ignored() -> None:
     raw = profile()
     raw.update(thinking_mode="enabled", thinking_budget_tokens=2048)
@@ -152,6 +174,7 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
     covered = (
         set(OVERRIDES)
         | {"enabled", "sdk_max_retries", "max_attempts_per_call", "thinking_budget_tokens"}
+        | {"roles.planner_primary.repair_attempts"}
         | {
             f"roles.{role}.enabled"
             for role in ("planner_primary", "planner_fallback", "audit", "verification")

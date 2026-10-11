@@ -73,6 +73,8 @@ GATE = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
 Item = tuple[str, str, Sequence[int] | None]
 _nfd = functools.partial(unicodedata.normalize, "NFD")
 
+FIXTURE_ATOMIC_LIMIT = 64
+
 
 def _prose(
     text: str, items: Sequence[Item], *, prompt_id: str = "original-prompt"
@@ -106,7 +108,9 @@ def _prose(
         extraction_method=ExtractionMethod.QWEN,
         provider_id="planner-double",
         attempts=(),
-        max_atomic_excerpt_units=PLANNER.max_atomic_excerpt_units,
+        # Test-only: these fixtures bind whole-sentence event excerpts to exercise index and
+        # number heads on a trusted ledger; the atomic coverage rule is tested elsewhere.
+        max_atomic_excerpt_units=FIXTURE_ATOMIC_LIMIT,
         min_blocking_uncovered_run_units=PLANNER.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=PLANNER.max_uncovered_unit_fraction,
     )

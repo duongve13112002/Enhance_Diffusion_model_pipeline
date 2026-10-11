@@ -1,6 +1,6 @@
 # Requirement planner payload v3 and wire v4
 
-New requests advertise `contract_version: "3"` and `requirement-planner-wire-v4`. The local validator still accepts v2, including omitted version, with historical inference. V2 refuses any `depends_on` field. Application wire 0.5/0.6 and ledger contract 2 remain unchanged.
+New requests advertise `contract_version: "3"` and `requirement-planner-wire-v4`. The local validator still accepts v2, including omitted version, with historical inference. V2 refuses any `depends_on` field. Application wire 0.5/0.6 is unchanged; the ledger contract is 3 (see below).
 
 An optional v3 `depends_on` array names zero-based indexes in this reply's immutable `requirements` array. Forward references are allowed. The application resolves exact source spans before deduplication and mints its existing durable IDs; indexes never escape their reply.
 
@@ -32,7 +32,7 @@ This example assumes segment 0 contains `red cup`. Exact copying, multilingual s
 | `planner_binding_unbound` | Dependent or target lacks an exact bound source span. |
 | `planner_binding_ambiguous` | An explicit dependent or target excerpt matches more than one source occurrence under the shared excerpt-matching rules, so its span cannot be bound without guessing. |
 | `planner_binding_duplicate_conflict` | Duplicate source obligation has different normalized declarations, including explicit versus absent. |
-| `planner_binding_inference_conflict` | A nonempty inferred target set differs from the complete explicit set, including empty or extra targets. |
+| `planner_binding_inference_conflict` | An explicit target set omits an entity the excerpt span contains, including an empty set. Extra same-segment entity targets are allowed (superset rule). |
 
 Schema failures use redacted fixed labels. The bounded Qwen repair receives the previous attempt's labels in `schema_validation_codes`, including the precise `planner_binding_*` code for each binding refusal. Domain binding failures are blocking repair feedback and produce `needs_review`, untrusted coverage and no executable requirements. They never drop or reattach an invalid binding. The bounded Qwen-first call sequence and edit-permission gates are unchanged.
 
@@ -40,6 +40,13 @@ Optional ledger `planner_payload_version: "3"` labels v3 replies, including omit
 
 Gemini Flash-Lite supports v3 via its projected schema and shared local validation, without granting fallback authorization or increasing call budgets. Qwen3.5-2B remains first. No endpoint was called.
 
-WP13 normalized records carry the version and item evidence. Every v3 row gets graph and inference validation, with or without item evidence: a dependent item without evidence must carry exactly the span-contained entities, and entity or global items carry none. A v3 dependent whose span contains no entity can bind same-segment entities outside it, and a missing or wrong binding fails. When the span contains an entity the ledger accepts only the contained entities, so gold participants outside the span are inexpressible and score `unscorable`, as in historical rows, not `failed`. Historical rows retain structural scoring. Cross-segment targets, non-entity targets and unnamed scopes remain `unscorable`, not missing. Score records never authorize edits.
+WP13 normalized records carry the version and item evidence. Every v3 row gets graph and inference validation, with or without item evidence: a dependent item without evidence must carry exactly the span-contained entities, and entity or global items carry none. A v3 dependent whose span contains no entity can bind same-segment entities outside it, and a missing or wrong binding fails. The ledger now accepts any superset of the contained entities (see below); the scorer is unchanged, so gold participants outside a span that contains an entity still score `unscorable`, as in historical rows, not `failed`. Historical rows retain structural scoring. Cross-segment targets, non-entity targets and unnamed scopes remain `unscorable`, not missing. Score records never authorize edits.
+
+## Superset binding, atomic coverage, ledger 3 (R3-PLANNER-CONTRACT, decision 265)
+
+- **Superset binding.** An explicit `depends_on` set must include every entity whose span the excerpt contains; extra same-segment entity targets are accepted. An extra target only widens what must hold or what review covers: a violated or unseen extra target routes the dependent to review (`observation_dependency_conflict`) and never authorizes an edit. Omitted `depends_on` still infers exactly the contained entities. Durable decoding applies the same rule.
+- **Atomic coverage.** Only application-typed spans and planner excerpts of at most `requirement_planner.max_atomic_excerpt_units` units cover words. A longer excerpt, a `global` catch-all and every `non_visual` audit entry cover nothing, so a ledger whose words are not all in atomic spans stays `needs_review`; `words_uncovered` names the words and feeds the repair feedback. No word list is involved.
+- **Ledger contract 3.** `LEDGER_CONTRACT_VERSION` is `"3"`; the hash covers it. A stored ledger of contract 1 or 2 decodes with `upgraded_from_version` set and `coverage_verdict: needs_review` (the ledger holds no raw prompt, so it cannot be re-evaluated); it is never trusted, and any other combination is refused. Cached trusted verdicts, golden pins and qualification reports bound to ledger contract 2 are stale and must be regenerated by the owning, separately authorized run.
+- **Claude primary repair.** `claude.roles.planner_primary.repair_attempts` (0 or 1, in every profile, default `0`) allows one `REPAIR` call after a readable reply that is a repairable failure or a complete-but-untrusted ledger. The repair replays the full contract on its own reply, so a repair that drops a requirement is not trusted. It is an evaluation-purpose call under the lifetime role and global limits; a refused call is recorded on the ledger and the first result stands. The setting applies only to a Claude primary.
 
 See [the task and audit](../tasks/R2_PLANNER_BINDING_TASK.md), [prompt guidance](../prompts/vlm/requirement-planner.md) and [N044](../docs/note/N044-wp13-phase-c-atomic-decomposition.md). CPU tests establish the contract; live quality and tokenizer/grammar qualification remain separate.

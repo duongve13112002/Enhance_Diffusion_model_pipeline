@@ -28,6 +28,11 @@ tasks/R3_AUTO_MODE_TASK.md, integration merge).
 The merge of R3-NATIVE-ONLY (R1 FLUX routes outside_support_mode: report) into the
 integration branch recomputes all nine pins from the merged settings with this procedure
 (attribution: tasks/R3_NATIVE_ONLY_TASK.md, integration merge).
+R3-PLANNER-CONTRACT (ledger contract version 3 and claude.roles.planner_primary.repair_attempts)
+changes the dev and h200 profile pins and the edit-bundle, edit-outcome and no-op-outcome
+gate pins, which embed the ledger contract version; the other seven profile pins are
+unchanged (attribution: tasks/R3_PLANNER_CONTRACT_TASK.md). Recomputed with this test's own
+procedure; no recorded run or qualification report is rewritten.
 R3-GEN-WIRE (decision 227c) adds a disabled ``reference_generation`` listener block to every
 FLUX/Qwen managed listener and a disabled client block to the profiles that carry a managed
 or external ``generation`` client; only dev, linux-h200, r1-c06 and r1-private carry them, so
@@ -107,8 +112,8 @@ ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_PROFILE_DIGESTS = {
     # Re-pinned for 9eef356c (R3 GPU batch run 2: SDXL evidence paths and hashes rebound in
     # dev.yaml, no other change); the previous digest 15de59d2... is the pre-rebind file.
-    "configs/dev.yaml": "7374f49eaa150013b878eba1b7155d2d16f5a5d82ce77fd2e327bbbfb0573012",
-    "configs/linux-h200.yaml": "676c0444dd63addda9cfded0806fb8504bc94c031d748aa059ce7de05e5d7291",
+    "configs/dev.yaml": "65f818e02b37520e0e79624232285d1f5979992987c2e54deadec04c9833b93a",
+    "configs/linux-h200.yaml": "68acd9df2a0c400aae50850156f1bb811cd7c9f4f2e6210ded66294434b2ba2e",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),
@@ -132,9 +137,9 @@ EXPECTED_PROFILE_DIGESTS = {
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).
-BASE_EDIT_BUNDLE = "e4bdfdcb036e5655ee13e00ba231bda5d59714cd6ac529e91013e94910535820"
-BASE_EDIT_OUTCOME = "d7eaaf40ea66f8c2d3a6b70fd20dc0228fed9c4e2044440c2d52a61ed5e07812"
-BASE_NO_OP_OUTCOME = "b4984302cfcf74433c79f069776544a56ae7b457b4a2201ba3e45838a36e8dd0"
+BASE_EDIT_BUNDLE = "22ec156ea23c75cb67ffe9007307f6edb7f2cb3ec2182a7b52cdb45fabf02cbb"
+BASE_EDIT_OUTCOME = "9ae0aca7fed0347ebce97450835188ff7cb02e4a6970473561a3568d9d36124f"
+BASE_NO_OP_OUTCOME = "c620daec0630132d445257fec824bd2001ac559d68182a9488ce11c1b17f5fe0"
 
 
 def _sha256(text: str) -> str:

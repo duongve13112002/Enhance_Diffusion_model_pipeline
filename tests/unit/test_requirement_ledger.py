@@ -51,7 +51,7 @@ def test_v1_ledger_is_explicitly_upgraded_to_review() -> None:
     legacy.pop("coverage_verdict")
     legacy.pop("upgraded_from_version")
     restored = RequirementLedger.model_validate(legacy)
-    assert restored.contract_version == "2"
+    assert restored.contract_version == "3"
     assert restored.upgraded_from_version == "1"
     assert restored.coverage_verdict.value == "needs_review"
     with pytest.raises(ValueError, match="upgraded ledger coverage requires review"):
@@ -66,7 +66,7 @@ def test_v1_ledger_is_explicitly_upgraded_to_review() -> None:
             RequirementLedger.model_validate(legacy | {field: value})
     with pytest.raises(ValueError, match="coverage_verdict"):
         RequirementLedger.model_validate(
-            {k: v for k, v in legacy.items() if k != "contract_version"} | {"contract_version": "2"}
+            {k: v for k, v in legacy.items() if k != "contract_version"} | {"contract_version": "3"}
         )
     with pytest.raises(ValueError, match="contract_version"):
         RequirementLedger.model_validate(

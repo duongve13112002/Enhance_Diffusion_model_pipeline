@@ -183,7 +183,7 @@ def test_explicit_binding_records_inference_agreement() -> None:
     )
 
 
-@pytest.mark.parametrize("depends", [[2], [], [0, 2]])
+@pytest.mark.parametrize("depends", [[2], []])
 def test_inference_conflict_refuses_entire_ledger(depends: list[int]) -> None:
     result = ledger(payload("red cup", depends=depends))
     assert result.status.value == "needs_review"
@@ -545,7 +545,23 @@ def test_relation_with_outside_participant_scores_unscorable_like_legacy(
     assert scorer.score(gold, legacy)["cases"][0]["binding_results"][relation_id] == "unscorable"
 
 
-def test_ledger_refuses_relation_binding_to_a_participant_outside_the_span() -> None:
+def test_ledger_refuses_relation_binding_that_omits_a_contained_entity() -> None:
+    reply = {
+        "contract_version": "3",
+        "requirements": [
+            {"segment": 0, "kind": "entity", "excerpt": "cup"},
+            {"segment": 0, "kind": "entity", "excerpt": "table"},
+            {"segment": 0, "kind": "relation", "excerpt": "on the table", "depends_on": [0]},
+        ],
+    }
+    result = ledger(reply, "cup on the table")
+    assert result.requirements == ()
+    assert [item.code for item in result.diagnostics] == ["planner_binding_inference_conflict"]
+
+
+def test_ledger_accepts_relation_binding_to_a_participant_outside_the_span() -> None:
+    # Superset rule: the target set includes every contained entity (table) and
+    # additionally the host entity (cup) that lies outside the relation excerpt.
     reply = {
         "contract_version": "3",
         "requirements": [
@@ -555,5 +571,8 @@ def test_ledger_refuses_relation_binding_to_a_participant_outside_the_span() -> 
         ],
     }
     result = ledger(reply, "cup on the table")
-    assert result.requirements == ()
-    assert [item.code for item in result.diagnostics] == ["planner_binding_inference_conflict"]
+    relation = next(item for item in result.requirements if item.kind.value == "relation")
+    assert result.status.value == "complete"
+    assert result.coverage_verdict.value == "trusted"
+    assert len(relation.depends_on) == 2
+    assert relation.binding_evidence == "explicit_agrees"

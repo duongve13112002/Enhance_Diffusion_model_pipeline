@@ -1569,7 +1569,7 @@ def test_review_c02_c05_synthetic_edits_and_irregular_plural(case: str, target: 
         new_boxes = [[100, 100, 200, 200], [400, 100, 500, 200], [700, 100, 800, 200]]
         anchor = None
     prompt = ", ".join(text for _, text in items)
-    ledger = make_ledger(prompt, items)
+    ledger = make_ledger(prompt, items, max_excerpt_units=16)
     answers = verdicts(SAT, MISSING, MISSING)
     proposals = {1: add(target), 2: add(target)}
     limits = replace(LIMITS, max_added_instances=3)
@@ -2450,7 +2450,9 @@ def _hosted_plan(
     # C2R Attempt 5: a bare "a cup" beside "a cup on the table" is two
     # frames and refuses, so the hosted plan rests on the relation requirement alone.
     ledger = make_ledger(
-        CUP_PROMPT, [("entity", "a intact table"), ("relation", "a cup on the table")]
+        CUP_PROMPT,
+        [("entity", "a intact table"), ("relation", "a cup on the table")],
+        max_excerpt_units=8,
     )
     assert [item.text for item in ledger.requirements] == ["a intact table", "a cup on the table"]
     verdict_tuple = verdicts(SAT, MISSING)

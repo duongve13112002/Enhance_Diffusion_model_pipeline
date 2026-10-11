@@ -32,7 +32,7 @@ from image_correction.reference_bundles import (
     FrozenReferenceEntry,
     _digest,
 )
-from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_ledger import LEDGER_CONTRACT_VERSION, RequirementLedger
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
 from image_correction.support_assembly import policy_sha256
@@ -86,7 +86,7 @@ def review_bundle(plan: ReviewedPlanReplay, context=None):
     provenance = plan.provenance
     ledger = RequirementLedger.model_validate(
         {
-            "contract_version": "2",
+            "contract_version": LEDGER_CONTRACT_VERSION,
             "ledger_id": "test-ledger",
             "original_prompt_id": "original_prompt",
             "original_prompt_sha256": provenance.prompt_sha256,

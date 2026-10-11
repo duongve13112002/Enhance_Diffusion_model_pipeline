@@ -2146,6 +2146,8 @@ claude:
   roles:
     planner_primary:
       enabled: false
+      # 0 or 1 repair call of a Claude primary planner; 1 needs enabled: true.
+      repair_attempts: 0
     planner_fallback:
       enabled: false
     audit:

@@ -111,6 +111,7 @@ from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import BoundReferenceContext, ReferencePipelineError
 from image_correction.requirement_ledger import (
+    LEDGER_CONTRACT_VERSION,
     QWEN_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     LedgerStatus,
@@ -2261,7 +2262,10 @@ def _parent_failure_outcome(
         or outcome.placement_proposal is not None
         or (
             ledger is not None
-            and (ledger.contract_version != "2" or ledger.upgraded_from_version is not None)
+            and (
+                ledger.contract_version != LEDGER_CONTRACT_VERSION
+                or ledger.upgraded_from_version is not None
+            )
         )
         or (
             not allow_reviewed_ledger

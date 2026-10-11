@@ -32,7 +32,7 @@ from image_correction.prompt_segments import (
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole
 
-LEDGER_CONTRACT_VERSION: Literal["2"] = "2"
+LEDGER_CONTRACT_VERSION: Literal["3"] = "3"
 MAX_LEDGER_REQUIREMENTS = 512
 MAX_LEDGER_TEXT = 4_096
 # Protocol identity of the provider selected by requirement_planner.provider.
@@ -258,7 +258,7 @@ class LedgerRequirement(LedgerModel):
 class RequirementLedger(LedgerModel):
     """Canonical mandatory obligations whose IDs are application-owned and stable."""
 
-    contract_version: Literal["2"]
+    contract_version: Literal["3"]
     planner_payload_version: Literal["3"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -275,7 +275,7 @@ class RequirementLedger(LedgerModel):
     enhanced_prompt_sha256: Sha256Digest | None = None
     status: LedgerStatus
     coverage_verdict: CoverageVerdict
-    upgraded_from_version: Literal["1"] | None = None
+    upgraded_from_version: Literal["1", "2"] | None = None
     requirements: Annotated[
         tuple[LedgerRequirement, ...], Field(max_length=MAX_LEDGER_REQUIREMENTS)
     ]
@@ -286,7 +286,19 @@ class RequirementLedger(LedgerModel):
 
     @model_validator(mode="before")
     @classmethod
-    def upgrade_v1_for_review(cls, value: Any) -> Any:
+    def upgrade_legacy_for_review(cls, value: Any) -> Any:
+        # Version 2 ledgers were minted before the superset binding and atomic
+        # coverage rules; the raw prompt is not stored, so the verdict cannot be
+        # recomputed and a stored trusted verdict is never kept.
+        if isinstance(value, dict) and value.get("contract_version") == "2":
+            if value.get("upgraded_from_version") is not None:
+                raise ValueError("a version 2 ledger cannot carry an upgrade marker")
+            return {
+                **value,
+                "contract_version": "3",
+                "coverage_verdict": CoverageVerdict.NEEDS_REVIEW,
+                "upgraded_from_version": "2",
+            }
         if isinstance(value, dict) and value.get("contract_version") == "1":
             v1_fields = set(cls.model_fields) - {
                 "coverage_verdict",
@@ -304,7 +316,7 @@ class RequirementLedger(LedgerModel):
                 raise ValueError("v1 ledger requirement contains fields outside the v1 schema")
             return {
                 **value,
-                "contract_version": "2",
+                "contract_version": "3",
                 "coverage_verdict": CoverageVerdict.NEEDS_REVIEW,
                 "upgraded_from_version": "1",
             }
@@ -372,7 +384,7 @@ class RequirementLedger(LedgerModel):
                 and item.source.start <= other.source.start < other.source.end <= item.source.end
                 and (item.source.start, item.source.end) != (other.source.start, other.source.end)
             }
-            if (inferred and inferred != set(item.depends_on)) or (
+            if (not inferred <= set(item.depends_on)) or (
                 (item.binding_evidence == "explicit_agrees") != bool(inferred)
             ):
                 raise ValueError("explicit binding evidence conflicts with span inference")
@@ -744,7 +756,9 @@ def resolve_planner_payload(
             and other.end <= item.end
             and (other.start, other.end) != (item.start, item.end)
         )
-        if inferred and set(inferred) != set(dependencies):
+        # Superset rule: the targets must include every contained entity; extra
+        # same-segment targets only widen the verification scope.
+        if not set(inferred) <= set(dependencies):
             issues.append(
                 PlannerIssue(
                     "binding_inference_conflict",
@@ -757,13 +771,10 @@ def resolve_planner_payload(
             explicit_dependencies=dependencies,
             binding_evidence="explicit_agrees" if inferred else "explicit_no_inference",
         )
-    non_visual: dict[int, list[tuple[int, int]]] = {item.index: [] for item in segments}
+    # Non-visual excerpts are located for advisory issues only; they never excuse
+    # uncovered words, so the advisory list agrees with the coverage verdict.
     for declared in payload.non_visual:
-        located = _locate(raw, by_index, declared.segment, declared.excerpt, issues)
-        if located is not None:
-            segment, start, end = located
-            if excerpt_units(raw[start:end]) <= max_atomic_excerpt_units:
-                non_visual[segment.index].append((start, end))
+        _locate(raw, by_index, declared.segment, declared.excerpt, issues)
     for segment in segments:
         if not atomic[segment.index]:
             code: PlannerIssueCode = (
@@ -771,9 +782,7 @@ def resolve_planner_payload(
             )
             issues.append(PlannerIssue(code, segment.index, segment.text))
             continue
-        missing = uncovered_alnum_runs(
-            raw, segment, [*atomic[segment.index], *non_visual[segment.index]]
-        )
+        missing = uncovered_alnum_runs(raw, segment, atomic[segment.index])
         if missing:
             issues.append(PlannerIssue("words_uncovered", segment.index, " ".join(missing)))
     ordered = tuple(
@@ -823,6 +832,7 @@ def ledger_from_planner_payload(
     coverage_verdict = assess_coverage(
         original,
         requirements,
+        max_atomic_excerpt_units=max_atomic_excerpt_units,
         min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=max_uncovered_unit_fraction,
     )
@@ -863,11 +873,19 @@ def assess_coverage(
     original: PromptEnvelope,
     requirements: tuple[BoundRequirement, ...],
     *,
+    max_atomic_excerpt_units: int,
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
 ) -> CoverageVerdict:
-    """Measure source spans without a language-specific vocabulary."""
+    """Measure atomic source spans without a language-specific vocabulary.
 
+    Only application-typed segments and planner excerpts of at most
+    ``max_atomic_excerpt_units`` units cover words; a long span would otherwise
+    excuse every word it contains, which is the hole this measure closes.
+    """
+
+    if type(max_atomic_excerpt_units) is not int or max_atomic_excerpt_units < 1:
+        raise ValueError("atomic excerpt unit limit must be a positive integer")
     if type(min_blocking_uncovered_run_units) is not int or min_blocking_uncovered_run_units < 1:
         raise ValueError("minimum blocking uncovered run must be a positive integer")
     if type(max_uncovered_unit_fraction) is not float or not 0 <= max_uncovered_unit_fraction < 1:
@@ -880,7 +898,13 @@ def assess_coverage(
         total += excerpt_units(segment.text)
         cursor = segment.start
         spans = sorted(
-            (item.start, item.end) for item in requirements if item.segment.index == segment.index
+            (item.start, item.end)
+            for item in requirements
+            if item.segment.index == segment.index
+            and (
+                not item.provider_authored
+                or excerpt_units(raw[item.start : item.end]) <= max_atomic_excerpt_units
+            )
         )
         for start, end in spans:
             if start > cursor:
