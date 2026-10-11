@@ -388,6 +388,10 @@ class RequirementLedger(LedgerModel):
                 (item.binding_evidence == "explicit_agrees") != bool(inferred)
             ):
                 raise ValueError("explicit binding evidence conflicts with span inference")
+            if item.kind in _SINGLE_SUBJECT_KINDS and _fans_out(
+                len(item.depends_on), len(inferred), set(item.depends_on) == inferred
+            ):
+                raise ValueError("explicit binding names more subjects than its excerpt describes")
         if self.status is LedgerStatus.COMPLETE:
             if not self.requirements:
                 raise ValueError("a complete ledger requires at least one requirement")
@@ -511,6 +515,8 @@ PlannerIssueCode = Literal[
     "binding_ambiguous",
     "binding_duplicate_conflict",
     "binding_inference_conflict",
+    "binding_fan_out",
+    "binding_entity_in_identity",
 ]
 # Missing atomic coverage and explicit binding refusals block the ledger. Other
 # unmatched excerpts and uncovered words remain advisory and visible to review.
@@ -522,6 +528,8 @@ BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
         "binding_ambiguous",
         "binding_duplicate_conflict",
         "binding_inference_conflict",
+        "binding_fan_out",
+        "binding_entity_in_identity",
     }
 )
 
@@ -552,6 +560,18 @@ class BoundRequirement:
     binding_evidence: Literal["explicit_agrees", "explicit_no_inference"] | None = None
 
 
+# Protocol-bound ceiling shared with RequirementPlannerSettings.max_atomic_excerpt_units.
+MAX_ATOMIC_EXCERPT_UNITS_CEILING = 64
+
+
+def _require_atomic_limit(value: int) -> None:
+    if type(value) is not int or not 1 <= value <= MAX_ATOMIC_EXCERPT_UNITS_CEILING:
+        raise ValueError(
+            "atomic excerpt unit limit must be an integer in "
+            f"[1, {MAX_ATOMIC_EXCERPT_UNITS_CEILING}]"
+        )
+
+
 def planner_segments(
     original: PromptEnvelope,
     *,
@@ -564,8 +584,7 @@ def planner_segments(
     so an explicit catch-all cannot bypass the atomicity rule.
     """
 
-    if type(max_atomic_excerpt_units) is not int or max_atomic_excerpt_units < 1:
-        raise ValueError("atomic excerpt unit limit must be a positive integer")
+    _require_atomic_limit(max_atomic_excerpt_units)
     return tuple(
         item
         if item.declared_kind is None or excerpt_units(item.text) <= max_atomic_excerpt_units
@@ -665,8 +684,7 @@ def resolve_planner_payload(
     application and never re-labelled.
     """
 
-    if type(max_atomic_excerpt_units) is not int or max_atomic_excerpt_units < 1:
-        raise ValueError("atomic excerpt unit limit must be a positive integer")
+    _require_atomic_limit(max_atomic_excerpt_units)
     raw = original.raw_content
     segments = planner_segments(original, max_atomic_excerpt_units=max_atomic_excerpt_units)
     by_index = {item.index: item for item in segments}
@@ -756,8 +774,10 @@ def resolve_planner_payload(
             and other.end <= item.end
             and (other.start, other.end) != (item.start, item.end)
         )
-        # Superset rule: the targets must include every contained entity; extra
-        # same-segment targets only widen the verification scope.
+        # Superset rule: the targets must include every contained entity. Extra
+        # same-segment targets are a participant list, which only relation, event and
+        # negative items have; an attribute, count or identity describes the entities
+        # its excerpt contains or, when it contains none, exactly one subject.
         if not set(inferred) <= set(dependencies):
             issues.append(
                 PlannerIssue(
@@ -766,11 +786,44 @@ def resolve_planner_payload(
                     "Explicit binding disagrees with span-contained entities.",
                 )
             )
+        elif item.kind in _SINGLE_SUBJECT_KINDS and _fans_out(
+            len(dependencies), len(inferred), set(dependencies) == set(inferred)
+        ):
+            issues.append(
+                PlannerIssue(
+                    "binding_fan_out",
+                    requirement.segment,
+                    "Explicit binding names more subjects than the excerpt describes.",
+                )
+            )
         bound[key] = replace(
             item,
             explicit_dependencies=dependencies,
             binding_evidence="explicit_agrees" if inferred else "explicit_no_inference",
         )
+    # Identity text (a name, a quoted sign) is not a scene: an object extracted from
+    # inside it would become a physical requirement the prompt never made.
+    refused_identity: set[tuple[int, int]] = set()
+    for identity in bound.values():
+        if identity.kind is not RequirementKind.IDENTITY:
+            continue
+        for other in bound.values():
+            if (
+                other.kind is RequirementKind.ENTITY
+                and other.segment.index == identity.segment.index
+                and identity.start <= other.start
+                and other.end <= identity.end
+                and (other.start, other.end) != (identity.start, identity.end)
+                and (identity.start, identity.end) not in refused_identity
+            ):
+                refused_identity.add((identity.start, identity.end))
+                issues.append(
+                    PlannerIssue(
+                        "binding_entity_in_identity",
+                        identity.segment.index,
+                        "An entity lies inside identity text.",
+                    )
+                )
     # Non-visual excerpts are located for advisory issues only; they never excuse
     # uncovered words, so the advisory list agrees with the coverage verdict.
     for declared in payload.non_visual:
@@ -884,8 +937,7 @@ def assess_coverage(
     excuse every word it contains, which is the hole this measure closes.
     """
 
-    if type(max_atomic_excerpt_units) is not int or max_atomic_excerpt_units < 1:
-        raise ValueError("atomic excerpt unit limit must be a positive integer")
+    _require_atomic_limit(max_atomic_excerpt_units)
     if type(min_blocking_uncovered_run_units) is not int or min_blocking_uncovered_run_units < 1:
         raise ValueError("minimum blocking uncovered run must be a positive integer")
     if type(max_uncovered_unit_fraction) is not float or not 0 <= max_uncovered_unit_fraction < 1:
@@ -923,6 +975,18 @@ def assess_coverage(
     ):
         return CoverageVerdict.NEEDS_REVIEW
     return CoverageVerdict.TRUSTED
+
+
+# Kinds with one subject: they bind the entities their excerpt contains, else one entity.
+_SINGLE_SUBJECT_KINDS = frozenset(
+    {RequirementKind.ATTRIBUTE, RequirementKind.COUNT, RequirementKind.IDENTITY}
+)
+
+
+def _fans_out(targets: int, contained: int, same_set: bool) -> bool:
+    """Return whether a single-subject item names subjects beyond its excerpt."""
+
+    return not same_set if contained else targets > 1
 
 
 # Kinds that state a property of, relation between or fact about entities.

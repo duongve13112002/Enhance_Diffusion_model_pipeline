@@ -150,7 +150,7 @@ def is_trusted(value: RequirementLedger) -> bool:
 
 
 def test_revision_and_prompt_carry_the_two_worked_examples() -> None:
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V12"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V13"
     prompt = render_requirement_planner_prompt(
         invocation(),
         attempt=PlannerAttemptKind.NORMAL,
@@ -226,13 +226,14 @@ def test_planner_payload_rejects_a_non_positive_unit_limit() -> None:
         build("red cup", [("red cup", "entity", None)], units=0)
 
 
-def test_superset_binding_accepts_extra_same_segment_targets() -> None:
+def test_superset_binding_accepts_a_participant_list_for_relation_event_and_negative() -> None:
     text = "A red sports car and a blue truck parked by a warehouse."
     items: list[Item] = [
         ("red sports car", "entity", None),
         ("blue truck", "entity", None),
         ("warehouse", "entity", None),
-        ("red", "attribute", [0, 1, 2]),
+        ("parked by", "relation", [0, 1, 2]),
+        ("parked", "event", [0, 1, 2]),
     ]
     assert blocking(text, items) == []
     stored = build(text, items).model_dump(mode="json")
@@ -247,15 +248,18 @@ def test_missing_contained_entity_still_conflicts() -> None:
     assert "binding_inference_conflict" in issues(text, wrong)
 
 
-def test_over_binding_only_makes_verification_stricter() -> None:
-    text = "red cup plate"
+def test_participant_over_binding_routes_more_to_review_and_authorizes_nothing() -> None:
+    # Only a relation, event or negative may list participants beyond its excerpt (attribute,
+    # count and identity fan-out is refused: test_planner_binding_fan_out). The wide binding
+    # adds entities to the set that must hold, so a violation can only route to review.
+    text = "cup near plate"
     strict = build(
         text,
-        [("cup", "entity", None), ("plate", "entity", None), ("red", "attribute", [0])],
+        [("cup", "entity", None), ("plate", "entity", None), ("near", "relation", [0])],
     )
     wide = build(
         text,
-        [("cup", "entity", None), ("plate", "entity", None), ("red", "attribute", [0, 1])],
+        [("cup", "entity", None), ("plate", "entity", None), ("near", "relation", [0, 1])],
     )
     assert is_trusted(strict) and is_trusted(wide)
 
@@ -283,14 +287,14 @@ def test_over_binding_only_makes_verification_stricter() -> None:
 
     # A violated extra target never passes under either binding; the wide binding adds the
     # dependent attribute to the set that must hold, so it can only route more to review.
-    for violated in ("cup", "plate", "red"):
+    for violated in ("cup", "plate", "near"):
         assert observed(strict, violated).outcome.value == "needs_review"
         assert observed(wide, violated).outcome.value == "needs_review"
         assert observed(wide, violated).edit_authorized is False
     assert "observation_dependency_conflict" in observed(wide, "plate").reason_codes
     assert "observation_dependency_conflict" not in observed(strict, "plate").reason_codes
-    red = next(item for item in wide.requirements if item.text == "red")
-    assert len(red.depends_on) == 2
+    near = next(item for item in wide.requirements if item.text == "near")
+    assert len(near.depends_on) == 2
 
 
 @pytest.mark.parametrize(
@@ -349,25 +353,101 @@ def test_neg_02_the_blocking_gap_threshold_is_profile_configured() -> None:
         assert loaded is not None and loaded.min_blocking_uncovered_run_units == 1
 
 
-def test_quantity_row_never_reaches_trusted() -> None:
-    text = "Exactly three red apples in a bowl."
-    assert not is_trusted(build(text, [("three red apples", "entity", None)]))
-    assert not is_trusted(
-        build(text, [("three red apples", "entity", None), ("bowl", "entity", None)])
-    )
+QUANTITY = "Exactly three red apples in a bowl."
+
+
+def test_quantity_row_uncovered_qualifier_never_reaches_trusted() -> None:
+    # NEG-04 variant the contract does catch: the qualifier "Exactly" sits in no atomic
+    # excerpt, so its word stays uncovered and the verdict is needs_review.
+    items: list[Item] = [
+        ("three red apples", "entity", None),
+        ("a bowl", "entity", None),
+        ("in", "relation", [0, 1]),
+    ]
+    result = build(QUANTITY, items)
+    assert not is_trusted(result)
+    assert "words_uncovered" in issues(QUANTITY, items)
+
+
+def test_quantity_row_absorbed_into_an_entity_is_the_recorded_neg_04_residual() -> None:
+    # RESIDUAL NEG-04 (R3_PLANNER_CONTRACT_DESIGN.md): with every word inside an atomic
+    # excerpt and no word list, "Exactly three" absorbed into an entity title with no count
+    # item is trusted. The contract cannot tell a quantity from an adjective structurally;
+    # the downstream observation stage and count verification are the only guard. A count
+    # item changes the ledger (it adds an obligation) but not the verdict.
+    absorbed: list[Item] = [
+        ("Exactly three red apples", "entity", None),
+        ("a bowl", "entity", None),
+        ("in", "relation", [0, 1]),
+    ]
+    explicit: list[Item] = [*absorbed, ("three", "count", [0])]
+    plain = build(QUANTITY, absorbed)
+    counted = build(QUANTITY, explicit)
+    assert issues(QUANTITY, absorbed) == [] and is_trusted(plain) and is_trusted(counted)
+    assert RequirementKind.COUNT not in {item.kind for item in plain.requirements}
+    assert RequirementKind.COUNT in {item.kind for item in counted.requirements}
+
+
+UNICODE_CONTROLS: dict[str, list[Item]] = {
+    "Một tách cà phê nóng": [
+        ("Một tách", "entity", None),
+        ("cà phê", "entity", None),
+        ("nóng", "attribute", [0]),
+    ],
+    "Ein weißes Pferd": [
+        ("Ein", "count", [2]),
+        ("weißes", "attribute", [2]),
+        ("Pferd", "entity", None),
+    ],
+    "A single cat on the afternoon porch.": [
+        ("A single cat", "entity", None),
+        ("on the", "relation", [0, 2]),
+        ("afternoon porch", "entity", None),
+    ],
+}
 
 
 @pytest.mark.parametrize(
-    ("text", "items"),
+    ("text", "items", "code"),
     [
-        ("Một tách cà phê nóng", [("tách", "entity", None), ("cà phê", "entity", None)]),
-        ("Ein weißes Pferd", [("WEISSES", "attribute", None), ("Pferd", "entity", None)]),
-        ("A single cat on the afternoon porch.", [("single cat", "entity", None)]),
+        (
+            # UNI-01: an NFD excerpt of an NFC prompt does not locate; the rest is covered.
+            "Một tách cà phê nóng",
+            [
+                ("Một tách", "entity", None),
+                ("ca\\u0300 phe\\u0302", "entity", None),
+                ("nóng", "attribute", [0]),
+            ],
+            "excerpt_not_found",
+        ),
+        (
+            # UNI-04: "WEISSES" does not fold onto "weißes"; "Ein" and "Pferd" are covered.
+            "Ein weißes Pferd",
+            [
+                ("Ein", "count", [2]),
+                ("WEISSES", "attribute", [2]),
+                ("Pferd", "entity", None),
+            ],
+            "excerpt_not_found",
+        ),
+        (
+            # UNI-05: "on" also occurs inside "afternoon", so the relation is ambiguous.
+            "A single cat on the afternoon porch.",
+            [
+                ("A single cat", "entity", None),
+                ("on", "relation", [0, 2]),
+                ("the afternoon porch", "entity", None),
+            ],
+            "binding_ambiguous",
+        ),
     ],
     ids=["UNI-01", "UNI-04", "UNI-05"],
 )
-def test_unicode_rows_fail_closed(text: str, items: list[Item]) -> None:
+def test_unicode_rows_fail_closed(text: str, items: list[Item], code: str) -> None:
+    assert code in issues(text, items)
     assert not is_trusted(build(text, items))
+    # Control: the same prompt with located, unambiguous excerpts is trusted.
+    assert is_trusted(build(text, UNICODE_CONTROLS[text]))
 
 
 def test_uni_02_substring_ambiguity_is_refused_not_guessed() -> None:
@@ -386,13 +466,68 @@ def test_uni_03_fullwidth_latin_cannot_under_count() -> None:
     assert excerpt_units("\uff32\uff25\uff24") >= 1
 
 
-def test_quoted_text_and_pronoun_and_repeated_entity_rows_fail_closed() -> None:
-    quoted = 'A sign that says "no entry" above a door.'
-    assert not is_trusted(build(quoted, [("sign", "entity", None)]))
-    repeated = "A cup and another cup and a third cup."
-    assert not is_trusted(build(repeated, [("cup", "entity", None)]))
-    pronoun = "A dog chasing a ball while it rolls away."
-    assert not is_trusted(build(pronoun, [("dog", "entity", None), ("ball", "entity", None)]))
+def test_repeated_entity_excerpt_is_ambiguous_and_never_trusted() -> None:
+    # BIND-03 shape: "cup" occurs twice, so an entity typed on the bare word cannot be
+    # located to one instance. Every prompt word is inside an atomic excerpt.
+    text = "A red cup beside another cup."
+    items: list[Item] = [
+        ("cup", "entity", None),
+        ("A red cup", "entity", None),
+        ("beside", "relation", [0, 1]),
+        ("another cup", "entity", None),
+    ]
+    assert "binding_ambiguous" in issues(text, items)
+    assert not is_trusted(build(text, items))
+    located: list[Item] = [
+        ("A red cup", "entity", None),
+        ("red", "attribute", [0]),
+        ("beside", "relation", [0, 3]),
+        ("another cup", "entity", None),
+    ]
+    assert is_trusted(build(text, located))
+
+
+def test_quoted_text_typed_as_an_entity_is_a_recorded_residual() -> None:
+    # RESIDUAL (no word list): quoted text that the planner types as an entity, rather than
+    # as identity, is trusted when it holds no nested entity. The nested case is refused
+    # (test_planner_binding_invariants.py::test_entity_inside_identity_text_is_refused).
+    text = 'A sign that says "no entry" above a door.'
+    typed_entity: list[Item] = [
+        ("A sign", "entity", None),
+        ("that says", "event", [0]),
+        ('"no entry"', "entity", None),
+        ("above", "relation", [0, 4]),
+        ("a door", "entity", None),
+    ]
+    typed_identity: list[Item] = [
+        ("A sign", "entity", None),
+        ("that says", "event", [0]),
+        ('"no entry"', "identity", [0]),
+        ("above", "relation", [0, 4]),
+        ("a door", "entity", None),
+    ]
+    assert is_trusted(build(text, typed_entity)) and is_trusted(build(text, typed_identity))
+    nested = [*typed_identity, ("entry", "entity", None)]
+    assert "binding_entity_in_identity" in issues(text, nested)
+    assert not is_trusted(build(text, nested))
+
+
+def test_pronoun_referent_mis_binding_is_the_recorded_bind_02_residual() -> None:
+    # RESIDUAL BIND-02: "it" is the ball, but the event is bound to the dog. The binding is
+    # inside the explicit contract (targets exist, one subject) and no structural rule can
+    # read a pronoun, so the ledger is trusted; the guard is the observation stage.
+    text = "A dog chasing a ball while it rolls away."
+    wrong: list[Item] = [
+        ("A dog", "entity", None),
+        ("chasing", "event", [0, 2]),
+        ("a ball", "entity", None),
+        ("while", "relation", [0, 2]),
+        ("it rolls away", "event", [0]),
+    ]
+    assert blocking(text, wrong) == [] and is_trusted(build(text, wrong))
+    # Dropping the pronoun clause leaves its words uncovered, which the contract refuses.
+    uncovered = [item for item in wrong if item[0] != "it rolls away"]
+    assert not is_trusted(build(text, uncovered))
 
 
 def downgrade(value: RequirementLedger, version: str) -> dict[str, Any]:
@@ -458,11 +593,43 @@ def reply(text: str, items: list[Item]) -> Any:
     return message(json.dumps(wire(items)))
 
 
+def without(items: list[Item], *excerpts: str) -> list[Item]:
+    """Drop items by excerpt (and every dependent of a dropped item), renumbering indexes."""
+
+    dropped = {index for index, item in enumerate(items) if item[0] in excerpts}
+    changed = True
+    while changed:
+        changed = False
+        for index, item in enumerate(items):
+            if index not in dropped and item[2] and dropped & set(item[2]):
+                dropped.add(index)
+                changed = True
+    kept = [index for index in range(len(items)) if index not in dropped]
+    position = {old: new for new, old in enumerate(kept)}
+    return [
+        (items[old][0], items[old][1], None if deps is None else [position[d] for d in deps])
+        for old in kept
+        for deps in [items[old][2]]
+    ]
+
+
 GLOBAL_VASE: list[Item] = [(VASE.rstrip("."), "global", None)]
-DROPPED_VASE: list[Item] = [
+# The first reply resolves into items but leaves the shelf words uncovered: complete, not
+# trusted, so a Claude primary repairs it. Its non-entity obligations are tall, glass,
+# three, red, with and "no water inside".
+PARTIAL_VASE: list[Item] = [
     ("A tall glass vase", "entity", None),
+    ("tall", "attribute", [0]),
+    ("glass", "attribute", [0]),
     ("three red tulips", "entity", None),
+    ("three", "count", [3]),
+    ("red", "attribute", [3]),
+    ("with", "relation", [0, 3]),
+    ("no water inside", "negative", [0]),
 ]
+# Covers every word on its own (trusted if it were the only reply) but drops "three"
+# and "red": the Opus F3 form.
+DROPPED_VASE: list[Item] = without(VASE_ITEMS, "three", "red")
 
 
 def claude_settings(repair: int) -> Any:
@@ -547,13 +714,38 @@ def test_rep_repair_that_drops_a_requirement_is_not_trusted(tmp_path: Path) -> N
     )
     # The first reply is already trusted: no repair is spent and nothing is dropped.
     assert len(fake.calls) == 1 and _trusted(result.ledger)
+    # The first reply resolved into items but is untrusted, so the repair fires; the
+    # repaired reply alone would be trusted, yet it lost the count and the colour.
+    assert is_trusted(build(VASE, DROPPED_VASE))
     result, fake, _ = run_claude(
-        tmp_path / "second", [reply(VASE, GLOBAL_VASE), reply(VASE, DROPPED_VASE)], repair=1
+        tmp_path / "second", [reply(VASE, PARTIAL_VASE), reply(VASE, DROPPED_VASE)], repair=1
     )
     assert len(fake.calls) == 2
     assert not _trusted(result.ledger)
+    assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert "planner_repair_dropped_requirement" in {d.code for d in result.ledger.diagnostics}
     kinds = {item.kind for item in result.ledger.requirements}
-    assert RequirementKind.NEGATIVE not in kinds
+    assert RequirementKind.COUNT not in kinds and RequirementKind.NEGATIVE in kinds
+
+
+def test_rep_repair_that_keeps_every_requirement_is_trusted(tmp_path: Path) -> None:
+    result, fake, _ = run_claude(
+        tmp_path, [reply(VASE, PARTIAL_VASE), reply(VASE, VASE_ITEMS)], repair=1
+    )
+    assert len(fake.calls) == 2 and _trusted(result.ledger)
+    assert "planner_repair_dropped_requirement" not in {d.code for d in result.ledger.diagnostics}
+
+
+def test_rep_succeeded_but_untrusted_first_reply_is_repaired(tmp_path: Path) -> None:
+    # The first outcome is SUCCEEDED (only advisory issues) yet the verdict is untrusted:
+    # the repair trigger must fire on the verdict, not only on a failure outcome.
+    result, fake, _ = run_claude(
+        tmp_path, [reply(VASE, PARTIAL_VASE), reply(VASE, VASE_ITEMS)], repair=1
+    )
+    first = result.ledger.planner_attempts[0]
+    assert first.outcome is PlannerAttemptOutcome.SUCCEEDED
+    assert first.attempt is PlannerAttemptKind.NORMAL and len(fake.calls) == 2
+    assert not _trusted(build(VASE, PARTIAL_VASE))
 
 
 def test_rep_unparsable_reply_has_nothing_to_repair(tmp_path: Path) -> None:
@@ -768,6 +960,8 @@ def test_property_strict_valid_binding_is_superset_valid_and_missing_entity_conf
     ]
     assert blocking(text, [*base, ("red", "attribute", [0])]) == []
     widened = sorted({0, *extra})
-    assert blocking(text, [*base, ("red", "attribute", widened)]) == []
+    # A relation lists participants; the same widening on an attribute is a fan-out.
+    assert blocking(text, [*base, ("beside", "relation", widened)]) == []
+    assert (blocking(text, [*base, ("red", "attribute", widened)]) == []) is (len(widened) == 1)
     spanning = [*base, ("cup beside a blue plate", "relation", [0])]
     assert "binding_inference_conflict" in issues(text, spanning)

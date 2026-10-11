@@ -352,6 +352,7 @@ async def test_parallel_qwen_failure_codes_are_fixed_private_and_request_isolate
         max_atomic_excerpt_units=4,
         qwen=provider,
         max_concurrency=2,
+        primary_repair_attempts=0,
     )
     before = tuple(project_tmp.iterdir())
 
@@ -498,6 +499,7 @@ async def test_managed_startup_failure_becomes_redacted_review_evidence() -> Non
         qwen=provider,
         timeout_seconds=0.05,
         cleanup_timeout_seconds=0.01,
+        primary_repair_attempts=0,
     )
 
     result = await service.plan(_invocation())
@@ -542,6 +544,7 @@ async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning(
         qwen=provider,
         timeout_seconds=0.5,
         cleanup_timeout_seconds=0.2,
+        primary_repair_attempts=0,
     )
     planner_started_at = asyncio.get_running_loop().time()
     task = asyncio.create_task(service.plan(_invocation()))
@@ -634,6 +637,7 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
         qwen=provider,
         timeout_seconds=0.6,
         cleanup_timeout_seconds=0.25,
+        primary_repair_attempts=0,
     )
     started = time.monotonic()
 

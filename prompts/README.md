@@ -17,7 +17,7 @@ Write runtime instructions and ordinary generated explanations in English. Origi
 | `LOCAL_NATIVE_MASK_APPENDIX_V06` | Explain tested native mask input | [edit-instruction](editor/edit-instruction.md) | Only in native mode. |
 | `VERIFY_V06` | Requirement completion and preservation | [verify](vlm/verify.md) | After an edit. |
 | `SCHEMA_REPAIR_V06` | Unambiguous structural repair | [schema-repair](vlm/schema-repair.md) | Bounded structural-error retry. |
-| `REQUIREMENT_LEDGER_V12` | Exact spans, reply-local entity bindings (superset rule) and atomic coverage (wire `requirement-planner-wire-v4`, payload v3) | Code: `requirement_planner.py`, `planner_wire_schema.py`; [guidance](vlm/requirement-planner.md) | Every planner call for a segment the application cannot type itself. |
+| `REQUIREMENT_LEDGER_V13` | Exact spans, reply-local entity bindings (superset rule restricted by kind) and atomic coverage (wire `requirement-planner-wire-v4`, payload v3) | Code: `requirement_planner.py`, `planner_wire_schema.py`; [guidance](vlm/requirement-planner.md) | Every planner call for a segment the application cannot type itself. |
 | `OBSERVATION_AUDIT_V01` | Per-requirement observations, then edit proposals for violated items | Code: `observation_audit.py` | When `requirement_planner.audit_protocol: observation_first_v1`. |
 | `OBSERVATION_VERIFY_V02` | Kind-bound per-requirement, per-preservation and damage observations of CANDIDATE | Code: `observation_verify.py` | Local calls when `verification.protocol: observation_first_v1`. |
 | `OBSERVATION_VERIFY_V03` | Global verification with SOURCE/CANDIDATE structural comparison | Code: `observation_verify.py` | Global calls when `verification.protocol: observation_first_v1`. |

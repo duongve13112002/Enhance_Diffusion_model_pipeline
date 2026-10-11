@@ -701,7 +701,10 @@ def _graphs(draw: st.DrawFn) -> tuple[list[str], list[Item]]:
     for index, kind in enumerate(kinds):
         depends: list[int] = []
         if kind != "entity" and entities:
-            depends = draw(st.lists(st.sampled_from(entities), unique=True, max_size=2))
+            # An attribute binds one entity (fan-out is refused); a relation or negative may
+            # list several participants.
+            limit = 1 if kind == "attribute" else 2
+            depends = draw(st.lists(st.sampled_from(entities), unique=True, max_size=limit))
         items.append((kind, words[index], depends))
     return words, items
 

@@ -229,6 +229,7 @@ async def v08_planning_evidence(
             include_source_image=False,
             max_atomic_excerpt_units=4,
             qwen=placement_tests.gate_tests.UnusedQwenProvider(),
+            primary_repair_attempts=0,
         ),
         auditor=placement_tests._service(root, transport, limits),
     )
