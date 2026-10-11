@@ -374,6 +374,27 @@ def test_default_return_siblings_raise_typed_depth_refusals(project_tmp: Path) -
         _is_json_object(raw)
 
 
+def test_preservation_readers_refuse_deep_json_with_their_typed_errors(project_tmp: Path) -> None:
+    from image_correction.preservation_calibration import CalibrationError, load_manifest
+    from image_correction.preservation_label_kit import (
+        LabelKitError,
+        _read_key,
+        load_round_config,
+    )
+
+    path = project_tmp / "deep.json"
+    path.write_bytes(b"[" * 65 + b"0" + b"]" * 65)
+    with pytest.raises(CalibrationError, match="JSON depth"):
+        load_manifest(path, expected_sha256="0" * 64)
+    with pytest.raises(LabelKitError, match="JSON depth"):
+        load_round_config(Path(__file__).resolve().parents[2], path)
+    with pytest.raises(LabelKitError, match="label key is invalid"):
+        _read_key(path, "route")
+    path.write_bytes(b"\xff\xfe")
+    with pytest.raises(LabelKitError, match="not UTF-8 JSON"):
+        load_round_config(Path(__file__).resolve().parents[2], path)
+
+
 def test_closed_capability_inventory() -> None:
     source = Path(image_correction.__file__).parent
     actual = inventory(source)

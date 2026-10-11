@@ -31,6 +31,13 @@ from pydantic import (
 )
 
 from image_correction.contracts import Sha256Digest
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    JsonEncodingError,
+    loads_bounded,
+    validate_json_bounded,
+)
 from image_correction.masking import MaskValidationError, validate_mask_png
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import (
@@ -173,7 +180,11 @@ def load_round_config(project_root: Path, path: Path) -> LabelRoundConfig:
         raw = _read_bounded(
             _contained(ProjectPaths(project_root), path, CONFIG_DIRECTORIES), MAX_INDEX_BYTES
         )
-        return LabelRoundConfig.model_validate_json(raw)
+        return validate_json_bounded(LabelRoundConfig, raw, max_depth=MAX_STORED_JSON_DEPTH)
+    except JsonDepthError as error:
+        raise LabelKitError("label round config exceeds the JSON depth bound") from error
+    except JsonEncodingError as error:
+        raise LabelKitError("label round config is invalid: not UTF-8 JSON") from error
     except ValidationError as error:
         raise LabelKitError(
             f"label round config is invalid: {error.error_count()} error(s)"
@@ -409,7 +420,9 @@ def _output_directory(paths: ProjectPaths, config: LabelRoundConfig) -> Path:
 def _load_index(paths: ProjectPaths, route: RouteRound) -> list[EvidenceRecord]:
     index_file = _contained(paths, route.evidence_index, EVIDENCE_DIRECTORIES)
     try:
-        payload = json.loads(_read_bounded(index_file, MAX_INDEX_BYTES))
+        payload = loads_bounded(
+            _read_bounded(index_file, MAX_INDEX_BYTES), max_depth=MAX_STORED_JSON_DEPTH
+        )
         if not isinstance(payload, list) or len(payload) > MAX_INDEX_RECORDS:
             raise LabelKitError("evidence index must be a bounded JSON list")
         records = [EvidenceRecord.model_validate(item) for item in payload]
@@ -569,7 +582,9 @@ KEY_EXCLUDED_ROW_FIELDS: Final = frozenset({"row_id", "metric_state", "reason_co
 
 def _read_key(path: Path, route_id: str) -> dict[str, Any]:
     try:
-        key: dict[str, Any] = json.loads(_read_bounded(path, MAX_SHEET_BYTES))
+        key: dict[str, Any] = loads_bounded(
+            _read_bounded(path, MAX_SHEET_BYTES), max_depth=MAX_STORED_JSON_DEPTH
+        )
         if not isinstance(key, dict) or set(key) != KEY_TOP_FIELDS:
             raise LabelKitError("label key fields are incomplete or unknown")
         if key["route_id"] != route_id or not isinstance(key["rows"], list):

@@ -95,6 +95,58 @@
     "upstream": "Qwen placement validator runs parse_placement_reply before this generated JSON copy; client input has the existing request depth bound."
   },
   {
+    "file": "automatic_add_review_page.py",
+    "function": "_candidate_image",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "automatic_placement.py",
+    "function": "decode_record",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "automatic_placement.py",
+    "function": "decode_record",
+    "parser": "AutomaticPlacementRecord.model_validate_json",
+    "ordinal": 1,
+    "call": "AutomaticPlacementRecord.model_validate_json(payload)",
+    "bounded": false,
+    "class": "GENERATED-from-bounded-source",
+    "reason": "Validates the same immutable payload bytes that loads_bounded depth-checked in this function.",
+    "upstream": "decode_record: loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH, ...) runs on the same bytes first; AUTOMATIC_PLACEMENT_MAX_BYTES caps them before that."
+  },
+  {
+    "file": "automatic_placement.py",
+    "function": "planning_inputs",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(planning_evidence, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "automatic_placement.py",
+    "function": "planning_inputs",
+    "parser": "image_correction.reviewed_placement.PendingPlacementEvidence.model_validate_json",
+    "ordinal": 1,
+    "call": "PendingPlacementEvidence.model_validate_json(canonical_data(raw['placement_proposal']))",
+    "bounded": false,
+    "class": "GENERATED-from-bounded-source",
+    "reason": "Re-serialized canonical form of a mapping already decoded by loads_bounded.",
+    "upstream": "planning_inputs: raw = loads_bounded(planning_evidence, max_depth=MAX_STORED_JSON_DEPTH, ...); canonical_data(raw['placement_proposal']) re-encodes that bounded value."
+  },
+  {
     "file": "automatic_review.py",
     "function": "read_ranking",
     "parser": "loads_bounded",
@@ -1470,6 +1522,46 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "preservation_calibration.py",
+    "function": "load_manifest",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(PreservationCalibrationManifest, raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "preservation_label_kit.py",
+    "function": "load_round_config",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(LabelRoundConfig, raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "preservation_label_kit.py",
+    "function": "_load_index",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_read_bounded(index_file, MAX_INDEX_BYTES), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "preservation_label_kit.py",
+    "function": "_read_key",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_read_bounded(path, MAX_SHEET_BYTES), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "private_flux_evaluation.py",
     "function": "load_flux_route_binding",
     "parser": "validate_json_bounded",
@@ -1893,6 +1985,16 @@
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(payload, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "reviewed_authorizations.py",
+    "function": "_stored_request_without_references",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(request_type, request_bytes, strict=True, extra='forbid', max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

@@ -29,6 +29,12 @@ from pydantic import (
 )
 
 from image_correction.contracts import Sha256Digest
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    JsonEncodingError,
+    validate_json_bounded,
+)
 from image_correction.preservation_metric import (
     PRESERVATION_METRIC_IMPLEMENTATION_VERSION,
     GateDecision,
@@ -248,9 +254,15 @@ def load_manifest(path: Path, *, expected_sha256: str) -> PreservationCalibratio
         if path.stat().st_size > MAX_MANIFEST_BYTES:
             raise CalibrationError("calibration manifest exceeds the size bound")
         raw = path.read_bytes()
-        manifest = PreservationCalibrationManifest.model_validate_json(raw)
+        manifest = validate_json_bounded(
+            PreservationCalibrationManifest, raw, max_depth=MAX_STORED_JSON_DEPTH
+        )
     except OSError as error:
         raise CalibrationError("calibration manifest could not be read") from error
+    except JsonDepthError as error:
+        raise CalibrationError("calibration manifest exceeds the JSON depth bound") from error
+    except JsonEncodingError as error:
+        raise CalibrationError("calibration manifest is invalid: not UTF-8 JSON") from error
     except ValidationError as error:
         raise CalibrationError(
             f"calibration manifest is invalid: {error.error_count()} error(s)"
