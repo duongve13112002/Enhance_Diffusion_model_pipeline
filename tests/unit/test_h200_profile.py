@@ -26,6 +26,7 @@ from image_correction.config import (
     RuntimeSettings,
     canonical_service_endpoint,
     load_runtime_settings,
+    served_model_key,
 )
 from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 
@@ -83,16 +84,15 @@ def _validate(payload: dict[str, Any]) -> RuntimeSettings:
     return RuntimeSettings.model_validate(payload)
 
 
-def test_profile_loads_and_declares_only_the_klein_h200_image_route(project_root: Path) -> None:
-    """No Qwen edit route is committed: its runtime is the operator's choice (task file)."""
+def test_profile_declares_the_klein_and_qwen_h200_image_routes(project_root: Path) -> None:
+    """User decision 271: Qwen-Image-2.1 (external SGLang) and Klein 4B, both unqualified."""
 
     settings = load_runtime_settings(PROFILE, project_root).settings
     routes = settings.editor.openai_images_routes
-    assert KLEIN_ROUTE in routes
-    assert KLEIN_ROUTE in settings.editor.services
+    assert {KLEIN_ROUTE, "qwen-image-2.1-images-edit"} <= set(routes)
+    assert {KLEIN_ROUTE, "qwen-image-2.1-images-edit"} <= set(settings.editor.services)
     assert routes[KLEIN_ROUTE].model_variant == "flux2-klein-4b"
-    assert not [name for name in routes if "qwen" in name]
-    assert not [name for name in settings.editor.services if "qwen" in name]
+    assert routes["qwen-image-2.1-images-edit"].model_variant == "qwen-image-2.1"
 
 
 def test_klein_route_is_unqualified_and_unadvertised(project_root: Path) -> None:
@@ -425,16 +425,239 @@ def test_generator_and_editor_route_of_one_model_share_one_endpoint(project_root
         _check_endpoints(_generator_on(settings, spelled, mode="qualification", route_model=model))
 
 
-def test_qwen_vllm_omni_generator_cannot_be_enabled_so_no_qwen_edit_route_is_declared(
+QWEN_ROUTE = "qwen-image-2.1-images-edit"
+QWEN_URL = "https://qwen-image.example.invalid:8443/v1"
+SGLANG_REVISION = "sglang:0.5.21"
+QWEN_SNAPSHOT = "b3179ad355be050328e483a9dfdd9e60cd62adfa"
+
+
+def _qwen_client(payload: dict[str, Any]) -> dict[str, Any]:
+    client: dict[str, Any] = payload["generation_pipeline"]["generators"][QWEN_GENERATOR]["client"]
+    return client
+
+
+def _enable_qwen_generator(payload: dict[str, Any]) -> dict[str, Any]:
+    _qwen_client(payload)["request"]["mode"] = "qualification"
+    return payload
+
+
+def test_qwen_edit_route_is_the_external_sglang_service_and_unqualified(
     project_root: Path,
 ) -> None:
-    """Fix 1: the R-245 prompt-budget refusal is why the profile has no Qwen edit route."""
+    """User decision 271: Qwen-Image-2.1 edits run on external SGLang Diffusion, unqualified."""
+
+    settings = load_runtime_settings(PROFILE, project_root).settings
+    binding = settings.editor.openai_images_routes[QWEN_ROUTE]
+    service = settings.editor.services[QWEN_ROUTE]
+    assert (binding.provider_id, binding.runtime_id, binding.runtime_revision) == (
+        "self-hosted-sglang-diffusion",
+        "sglang-diffusion",
+        SGLANG_REVISION,
+    )
+    assert binding.qwen_prompt_contract is not None
+    assert binding.qwen_prompt_contract.processor_revision == QWEN_SNAPSHOT
+    assert binding.model_license_acknowledgement is None
+    assert binding.production_qualification == "none"
+    assert binding.capability_evidence_sha256 == ZERO_DIGEST
+    assert binding.allow_remote_endpoint is True
+    assert service.evaluation_only is True
+    assert service.production_eligible is False
+
+
+def test_no_h200_route_is_in_any_candidate_order(project_root: Path) -> None:
+    """Decision 271: both routes stay outside every order until live qualification."""
+
+    settings = load_runtime_settings(PROFILE, project_root).settings
+    ordered = set(_correction(settings).candidate_policy.ordered_service_ids)
+    assert not ordered & {QWEN_ROUTE, KLEIN_ROUTE}
+    for name in (QWEN_ROUTE, KLEIN_ROUTE):
+        service = settings.editor.services[name]
+        assert service.evaluation_only and not service.production_eligible
+    # Each remote service is its own resource domain (separate hosts, no shared lease).
+    domains = {
+        name: settings.editor.services[name].resource_domain for name in (QWEN_ROUTE, KLEIN_ROUTE)
+    }
+    assert domains == {QWEN_ROUTE: "remote-qwen-image", KLEIN_ROUTE: "remote-flux2-klein"}
+
+
+def test_qwen_generator_and_edit_route_are_one_sglang_service(project_root: Path) -> None:
+    """Decision 271: one service, so the same URL, key, runtime and model snapshot."""
+
+    settings = load_runtime_settings(PROFILE, project_root).settings
+    binding = settings.editor.openai_images_routes[QWEN_ROUTE]
+    assert settings.generation_pipeline is not None
+    generators = settings.generation_pipeline.generators
+    client = generators[QWEN_GENERATOR].client  # type: ignore[union-attr]
+    assert client is not None
+    assert client.base_url == binding.base_url == QWEN_URL
+    assert canonical_service_endpoint(client.base_url) == canonical_service_endpoint(
+        binding.base_url
+    )
+    assert binding.service_api_key_file is not None
+    assert binding.service_api_key_file.removeprefix("./") == client.service_api_key_file
+    assert client.runtime == "sglang_diffusion"
+    assert client.identity["runtime_revision"] == binding.runtime_revision == SGLANG_REVISION
+    assert client.identity["model_revision"] == QWEN_SNAPSHOT
+    assert binding.qwen_prompt_contract is not None
+    assert binding.qwen_prompt_contract.processor_revision == client.identity["model_revision"]
+    assert served_model_key(client.identity["model"]) == served_model_key(binding.model)
+    assert client.request.mode == "disabled"
+    assert client.reference_generation is not None
+    assert client.reference_generation.enabled is False
+
+
+def test_qwen_reference_caps_are_the_sglang_documented_two(project_root: Path) -> None:
+    """Decision 271: SGLang documents no cap; the smallest documented figure is two (N081)."""
+
+    settings = load_runtime_settings(PROFILE, project_root).settings
+    assert settings.editor.openai_images_routes[QWEN_ROUTE].max_reference_images == 2
+    assert settings.generation_pipeline is not None
+    generators = settings.generation_pipeline.generators
+    client = generators[QWEN_GENERATOR].client  # type: ignore[union-attr]
+    assert client is not None and client.reference_generation is not None
+    assert client.reference_generation.max_reference_images == 2
+    references = _correction(settings).references
+    assert references is not None and references.total_reference_limit == 10
+
+
+def test_qwen_generator_can_be_enabled_on_the_shared_sglang_service(project_root: Path) -> None:
+    """The traced (qwen_image21_raw, sglang_diffusion) budget route admits the generator, and
+    the shared-endpoint check accepts the route and the enabled generator together."""
+
+    selected = _validate(_enable_qwen_generator(_payload(project_root)))
+    assert selected.generation_pipeline is not None
+    assert selected.generation_pipeline.generators[QWEN_GENERATOR].enabled is True
+    _check_endpoints(selected)
+
+
+def test_enabled_qwen_generator_cannot_share_the_service_with_another_model(
+    project_root: Path,
+) -> None:
+    payload = _enable_qwen_generator(_payload(project_root))
+    payload["editor"]["openai_images_routes"][KLEIN_ROUTE]["base_url"] = (
+        "HTTPS://QWEN-IMAGE.EXAMPLE.INVALID:8443/v1/"
+    )
+    with pytest.raises(ValidationError, match=r"cannot serve two model identities|share one image"):
+        _validate(payload)
+
+
+def test_qwen_generator_on_vllm_omni_cannot_be_enabled(project_root: Path) -> None:
+    """The vLLM-Omni Qwen prompt template is untraced (R-245): only the SGLang pair is traced."""
+
+    payload = _enable_qwen_generator(_payload(project_root))
+    _qwen_client(payload)["runtime"] = "vllm_omni"
+    with pytest.raises(ValidationError, match="generator_prompt_budget_unsupported"):
+        _validate(payload)
+
+
+@pytest.mark.parametrize("runtime_revision", ["unqualified-runtime-revision", "sglang:0.5.9"])
+def test_qwen_edit_route_refuses_an_unpinned_sglang_runtime_revision(
+    project_root: Path, runtime_revision: str
+) -> None:
+    """The SGLang prompt algorithm is bound to the released 0.5.21 source; nothing else loads."""
 
     payload = _payload(project_root)
-    payload["generation_pipeline"]["generators"][QWEN_GENERATOR]["client"]["request"]["mode"] = (
-        "qualification"
+    payload["editor"]["openai_images_routes"][QWEN_ROUTE]["runtime_revision"] = runtime_revision
+    with pytest.raises(ValidationError):
+        _validate(payload)
+
+
+@pytest.mark.parametrize("missing", ["provider_id", "model", "model_revision", "runtime_revision"])
+def test_qwen_generator_identity_requires_every_pin(project_root: Path, missing: str) -> None:
+    """A pin is a required configuration value: dropping one fails validation."""
+
+    payload = _payload(project_root)
+    del _qwen_client(payload)["identity"][missing]
+    with pytest.raises(ValidationError, match="generation identity incomplete"):
+        _validate(payload)
+
+
+def test_qwen_route_cap_timeout_and_concurrency_accept_non_default_values(
+    project_root: Path,
+) -> None:
+    payload = _payload(project_root)
+    route = payload["editor"]["openai_images_routes"][QWEN_ROUTE]
+    route.update(max_reference_images=1, max_concurrent_requests=1, request_timeout_seconds=600.0)
+    selected = _validate(payload).editor.openai_images_routes[QWEN_ROUTE]
+    assert (selected.max_reference_images, selected.max_concurrent_requests) == (1, 1)
+    assert selected.request_timeout_seconds == 600.0
+    for field, refused in (
+        ("max_reference_images", 65),
+        ("max_concurrent_requests", 0),
+        ("request_timeout_seconds", 0.0),
+    ):
+        mutated = _payload(project_root)
+        mutated["editor"]["openai_images_routes"][QWEN_ROUTE][field] = refused
+        with pytest.raises(ValidationError):
+            _validate(mutated)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "max_input_image_bytes",
+        "max_total_input_bytes",
+        "max_response_bytes",
+        "max_candidate_bytes",
+        "max_prompt_characters",
+    ],
+)
+def test_qwen_route_byte_limits_are_validated_and_overridable(
+    project_root: Path, field: str
+) -> None:
+    payload = _payload(project_root)
+    route = payload["editor"]["openai_images_routes"][QWEN_ROUTE]
+    halved = route[field] // 2
+    route[field] = halved
+    assert getattr(_validate(payload).editor.openai_images_routes[QWEN_ROUTE], field) == halved
+    route[field] = 0
+    with pytest.raises(ValidationError):
+        _validate(payload)
+
+
+def test_qwen_generator_reference_cap_and_limits_are_overridable(project_root: Path) -> None:
+    payload = _payload(project_root)
+    reference = _qwen_client(payload)["reference_generation"]
+    reference["max_reference_images"] = 1
+    reference["max_reference_bytes"] = 8388608
+    selected = _validate(payload).generation_pipeline
+    assert selected is not None
+    loaded = selected.generators[QWEN_GENERATOR].client  # type: ignore[union-attr]
+    assert loaded is not None and loaded.reference_generation is not None
+    assert loaded.reference_generation.max_reference_images == 1
+    for refused in (0, 65):
+        reference["max_reference_images"] = refused
+        with pytest.raises(ValidationError):
+            _validate(payload)
+
+
+def test_qwen_route_requires_the_remote_key_and_https(project_root: Path) -> None:
+    payload = _payload(project_root)
+    payload["editor"]["openai_images_routes"][QWEN_ROUTE]["service_api_key_file"] = None
+    with pytest.raises(ValidationError):
+        _validate(payload)
+    payload = _payload(project_root)
+    payload["editor"]["openai_images_routes"][QWEN_ROUTE]["base_url"] = (
+        "http://qwen-image.example.invalid:8443/v1"
     )
-    with pytest.raises(ValidationError, match="generator_prompt_budget_unsupported"):
+    with pytest.raises(ValidationError):
+        _validate(payload)
+
+
+def test_qwen_route_model_identity_must_match_its_service(project_root: Path) -> None:
+    payload = _payload(project_root)
+    payload["editor"]["services"][QWEN_ROUTE]["model_id"] = "flux.2-klein-4b"
+    with pytest.raises(ValidationError, match="model identity changed"):
+        _validate(payload)
+
+
+def test_qwen_production_eligibility_without_live_qualification_is_refused(
+    project_root: Path,
+) -> None:
+    payload = _payload(project_root)
+    service = payload["editor"]["services"][QWEN_ROUTE]
+    service.update(production_eligible=True, evaluation_only=False)
+    with pytest.raises(ValidationError, match="live endpoint qualification"):
         _validate(payload)
 
 

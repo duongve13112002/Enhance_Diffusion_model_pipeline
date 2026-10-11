@@ -223,15 +223,70 @@ editor:
       backend_extension_policy: forbid
       capability_evidence_path: ./runs/capability-evidence/sdxl-images-edit.json
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-    # R3-H200-PROFILE (R-134, R-167, R-180): the H200 Klein route is declared but NOT
-    # qualified. It is evaluation-only (see editor.services), absent from
+    # R3-H200-PROFILE (R-134, R-167, R-180): the H200 Qwen and Klein routes are declared but
+    # NOT qualified. Each is evaluation-only (see editor.services), absent from
     # correction.candidate_policy, and its all-zero evidence digest only matches the
     # placeholder: no evidence file hashes to it, so evidence verification refuses the route
     # until an H200 live qualification writes real evidence. The host is a placeholder.
-    # No Qwen-Image-2.1 Images Edit route is committed: it must share the Qwen generator's
-    # single service, and no inspected Qwen prompt mapping exists for that generator's
-    # runtime (qwen_prompt_contract.py); the operator selects the runtime explicitly
-    # (configs/external-sglang-qwen-image-2-1.example.yaml shows the only expressible one).
+    # R3-H200-PROFILE (user decision 271): the Qwen-Image-2.1 Images Edit route is the Images
+    # Edit half of the one external SGLang Diffusion service whose Images Generations half is
+    # generation_pipeline.generators.qwen-image-2.1 (same base URL, key file, runtime
+    # sglang:0.5.21 and model snapshot). Evaluation-only and unqualified like the Klein route.
+    # The contract is the one of configs/external-sglang-qwen-image-2-1.example.yaml.
+    qwen-image-2.1-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: https://qwen-image.example.invalid:8443/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: true
+      service_api_key_file: ./.secrets/qwen-image-sglang.api-key
+      data_boundary: self_hosted
+      model: qwen-image-2.1
+      model_variant: qwen-image-2.1
+      model_license_acknowledgement: null
+      provider_id: self-hosted-sglang-diffusion
+      runtime_id: sglang-diffusion
+      runtime_revision: sglang:0.5.21
+      mask_encoding: none
+      extension_fields: [seed]
+      prompt_projection: qwen_image_indexed_v1
+      reference_tag_style: picture_n
+      qwen_prompt_contract:
+        processor_repository: Qwen/Qwen-Image-2.1
+        processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+        processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+        algorithm_revision: qwen21-raw-template-rope-sglang-v1
+        max_prompt_tokens: 2048
+        condition_resolution: null
+      source_size_multiple: 32
+      reference_max_aspect_error: 0.02
+      production_qualification: none
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      # SGLang documents no condition-image cap (N030, N079); its Qwen-Image-2.1 cookbook shows
+      # an edit with two ordered references (N081). The smallest documented figure, not a
+      # proven limit (the model card says 10, the vLLM-Omni models page 4): live evidence
+      # must prove or lower it.
+      max_reference_images: 2
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: ./models/external/qwen-image-2.1-diffusers/processor
+      max_concurrent_requests: 2
+      request_timeout_seconds: 480.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 67108864
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/linux-h200-qwen-image/capability_evidence.json
+      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
     # Klein 9B is selected by overriding model_variant to flux2-klein-9b together with
     # model_license_acknowledgement: flux-non-commercial-license (13a); the committed
     # profile never acknowledges a licence on the operator's behalf.
@@ -681,6 +736,18 @@ editor:
       production_eligible: false
       evaluation_only: true
       resource_domain: remote-flux2-klein
+    qwen-image-2.1-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: qwen-image-2.1
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: false
+      evaluation_only: true
+      resource_domain: remote-qwen-image
 requirement_planner:
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
@@ -1122,16 +1189,18 @@ generation_pipeline:
       kind: openai_images
       host_scope: any
       client:
-        runtime: vllm_omni
-        base_url: https://qwen-image.example.invalid/v1
+        runtime: sglang_diffusion
+        # The Images Generations half of the one SGLang service that also serves the
+        # qwen-image-2.1-images-edit route (user decision 271): same base URL, key and runtime.
+        base_url: https://qwen-image.example.invalid:8443/v1
         allow_remote_endpoint: true
-        service_api_key_file: .secrets/qwen-generation.key
+        service_api_key_file: .secrets/qwen-image-sglang.api-key
         tls_ca_bundle_file: null
         identity:
           model: Qwen/Qwen-Image-2.1
-          provider_id: vllm_omni
+          provider_id: sglang_diffusion
           model_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
-          runtime_revision: unqualified-runtime-revision
+          runtime_revision: sglang:0.5.21
         server_fixed_fields: [precision]  # Explicit daemon values, pending runtime qualification.
         extension_map: {}
         request:
@@ -1167,17 +1236,22 @@ generation_pipeline:
         max_response_bytes: 67108864
         max_candidate_bytes: 16777216
         # R3 GEN-WIRE: reference-conditioned generation on the Images Edit endpoint. Off until the
-        # endpoint is qualified. The cap is the runtime's documented one, not the model card's:
-        # the vLLM-Omni models page lists up to 4 condition images for Qwen-Image-2.1 (N081;
-        # the card says 10, the SGLang cookbook shows 2). Raise it only from a qualified endpoint.
+        # endpoint is qualified. The cap equals the shared Images Edit route's: SGLang documents
+        # no cap, so it is the two-reference edit its Qwen-Image-2.1 cookbook shows (N081), not
+        # the model card's ten or the vLLM-Omni page's four. Raise it only from a qualified
+        # endpoint.
         reference_generation:
           enabled: false
-          max_reference_images: 4
+          max_reference_images: 2
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 167772160
-      # R-245: the vLLM-Omni Qwen-Image-2.1 prompt template and truncation are untraced, so
-      # this route has no prompt budget and cannot be enabled.
+      # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate); the
+      # (qwen_image21_raw, sglang_diffusion) route is traced (N079).
+      prompt_budget:
+        rule: qwen_image21_raw
+        tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
+        tokenizer_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
     flux2-klein:
       kind: openai_images
       host_scope: any

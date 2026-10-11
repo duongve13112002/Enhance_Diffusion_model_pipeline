@@ -110,7 +110,7 @@ EXPECTED_PROFILE_DIGESTS = {
     "configs/dev.yaml": "15de59d2e57bd943d24db99f72f0d8e97cbb9251e02ad91ab59cb864987b1a31",
     # Re-pinned for R3-H200-PROFILE a2: one unqualified Klein Images Edit route on GPU [0] and
     # Qwen generator reference cap 4; a1 digest a7385a29... (676c0444... is the pre-profile file).
-    "configs/linux-h200.yaml": "fda71d15b4637c47cafd6900a31fa986f1a644d3e0bb17d53afd9870b14099b1",
+    "configs/linux-h200.yaml": "db715567698c7eacc983c67bd870a90a5a009141a03490b26f94d9a34747eab7",
     "configs/services/correction.example.yaml": (
         "1741d4d7ec2895f7aec8ab2147c4bd3efdb1e2ea9361e50c0e41c6bb14616cd3"
     ),
