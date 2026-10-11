@@ -129,6 +129,12 @@ Read the Rules digest before every task (CLAUDE.md section 9). Each digest line 
 
 Add new full entries here (newest first).
 
+### 2026-10-11: reviewer basetemps escaped the project root; PM used a subagent
+
+- **Symptom:** empty folders `D:\bt-a`, `D:\bt-b`, `D:\bt-c` appeared outside the project (found by the user); the GEN-VERIFY-ESC Opus reviewer ran mutants with `--basetemp="$M/../bt-$1"`, and `..` from its scratch tree resolved to the drive root. Separately the PM ran a research question through the in-session Agent tool instead of a Claude Code CLI worker (decisions 232/233).
+- **Root cause:** a relative `..` path in a temp setting, and no check for new paths outside the root before handoff; the PM treated a read-only research question as exempt from the CLI-worker rule.
+- **Prevention rule:** every basetemp, TEMP, TMP and scratch path is an absolute path under `<worktree>/.tmp/<task>/`, never built with `..`; agents confirm before handoff that nothing was created outside the project root (footer rule 1). All delegated Claude work, research included, goes through `cli_worker.py` sessions, never the Agent tool.
+
 ### 2026-10-08 R3 SQLite fix runner compound PYTHONPATH
 
 - **Symptom:** the importing selection and retry delta timed out at peer startup; child origin assertions failed before test behavior ran.
