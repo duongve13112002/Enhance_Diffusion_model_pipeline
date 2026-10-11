@@ -18,6 +18,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 | Workflow tooling audit a2 (`sonnet-wfaudit2`) | 109, 232, 233 | Running: Gemini F-01 P1 (purge could delete ledgers / busy trees) and F-02..F-08 + Sonnet R-01..R-05 | `R3_WFTOOLS_AUDIT_TASK.md` (worktree `r3-wfaudit`) |
 | R3-PRES-REPORT a1 (`sonnet-presreport`) | 169b, 184, 264; R-059, R-060 | Running after a Gemini pre-mortem; report mode only, gate needs a hash-bound calibration manifest | `R3_PRES_REPORT_TASK.md` (worktree `r3-presreport`) |
 | R3-H200-PROFILE a1 (A/B arm B kept) | 264, 266; R-030, R-111, R-132, R-134, R-167, R-169 | Gemini review running; A/B result in [R3_ADVISOR_AB_REPORT](R3_ADVISOR_AB_REPORT.md) | worktree `r3-h200-base` |
+| Workflow ideas from claude-mem (decision 272) | 272 | Queued after the R3 items: decision digest at SessionStart, FTS5 note search, LLM-free tool journal, secret filtering in hook writes, quota-aware skipping; pushed to GitHub when done | `.tmp/claude-mem-research/report.md` |
 | R3-ADD-REVIEW-PAGE, R3-AUTO-ADD | 264, 215, 216; R-163, R-193..R-195 | Queued: Gemini pre-mortem first | [REQUIREMENTS](REQUIREMENTS.md) |
 | Planner contract implementation | 265; R-206, R-244 | Queued: Gemini pre-mortem, then implementation and live re-measure (<= 10 Haiku calls on 5 e2e prompts + 2B local on 60) | [R3_PLANNER_CONTRACT_DESIGN](R3_PLANNER_CONTRACT_DESIGN.md) |
 | Native-root nodes (16) and native precision nodes (8) | R-095, R-170 | Freeze nodes 24/24 PASS (`.tmp/pm-freeze/freeze-run.log`) | [R3_INTEGRATION_TASK](R3_INTEGRATION_TASK.md) |
@@ -48,7 +49,6 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 - Evidence produced before a code change is stale for the changed path; affected routes are requalified in the final GPU batch (SDXL rows 1-3 rebound in run 2; Qwen 1536 HTTP and Qwen refs/base routes remain).
 - CI sharding (269): files are balanced by size (shard 1 collects about 14.2K tests, shard 2 about 10.4K); rebalance from measured durations only if a shard nears its limit.
 - PRES-REPORT (user away): metric = N066 rank 1 (alignment-normalised tiled residual, CPU) pre-registered as a draft for user approval; calibration rows only from real user-labelled editor outputs (synthetic perturbations are sensitivity tests only); `gate` needs a hash-bound manifest meeting a one-sided 95 % Clopper-Pearson miss-rate bound <= 0.05 (198a style); profiles stay `off`/`report`; a global edit reports `not_applicable`.
-- H200/Vast Qwen-Image-2.1 (decision 271): edit on SGLang Diffusion per the user; the PM reads it as one SGLang service for both Generations and Edit (the H200 generator moves off vLLM-Omni) until the user confirms.
 - Advisor (266): keep `--advisor` off by default; one paired run is not enough for a rule ([R3_ADVISOR_AB_REPORT](R3_ADVISOR_AB_REPORT.md)).
 ## User actions open
 
