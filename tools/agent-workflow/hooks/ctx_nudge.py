@@ -37,6 +37,7 @@ PM_NOTE = ".tmp/pm-state/pm-continuation.md"
 # PM compaction point named in the nudge: the user's 400K window minus the measured offset of about 30K (configurable).
 PM_COMPACTION_NEAR = 370000
 DEFAULT_LOOP_WINDOW = {"worker": 5, "pm": 4}
+WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
 
 def parse_thresholds(text: str) -> list[int]:
@@ -180,6 +181,10 @@ def main() -> int:
     except ValueError:
         return 0
     if not isinstance(event, dict) or not event.get("session_id"):
+        return 0
+    # A cli_worker started in the canonical root also loads the PM's project hooks; it gets its own worker-role
+    # nudge through --settings, so the PM-role copy stays silent there (cli_worker sets this switch for workers only).
+    if a.role == "pm" and os.environ.get(WORKER_ENV_FLAG) == "1":
         return 0
     session = re.sub(r"[^A-Za-z0-9_-]", "_", str(event["session_id"]))[:80]
     state_file = Path(a.state_dir) / f"{'pm-' if a.role == 'pm' else ''}{session}.json"

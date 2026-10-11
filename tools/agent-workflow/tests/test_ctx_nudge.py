@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -39,8 +40,14 @@ def transcript(tmp_path: Path, *usages: int, sidechain_last: int | None = None) 
     return path
 
 
-def run(tmp_path: Path, event: dict | str, *args: str) -> tuple[int, str, str]:
+def run(
+    tmp_path: Path, event: dict | str, *args: str, worker_env: bool = False
+) -> tuple[int, str, str]:
     data = event if isinstance(event, str) else json.dumps(event)
+    # The suite may itself run inside a cli_worker, which sets the worker switch; control it explicitly.
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_DISABLE_AUTO_MEMORY"}
+    if worker_env:
+        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     proc = subprocess.run(
         [sys.executable, "-B", "-I", str(HOOK), "--state-dir", str(tmp_path / "state"), *args],
         input=data,
@@ -48,6 +55,7 @@ def run(tmp_path: Path, event: dict | str, *args: str) -> tuple[int, str, str]:
         text=True,
         timeout=30,
         cwd=tmp_path,
+        env=env,
     )
     return proc.returncode, proc.stdout, proc.stderr
 
@@ -278,6 +286,13 @@ def test_pm_nudge_rearms_after_compaction_in_the_same_session(tmp_path: Path) ->
     assert "300K" in message(run(tmp_path, event(tmp_path, transcript(tmp_path, 301_000)), *PM)[1])
     assert run(tmp_path, event(tmp_path, transcript(tmp_path, 310_000)), *PM)[1] == ""
     assert "350K" in message(run(tmp_path, event(tmp_path, transcript(tmp_path, 351_000)), *PM)[1])
+
+
+def test_pm_role_is_silent_in_a_cli_worker_and_worker_role_still_nudges(tmp_path: Path) -> None:
+    t = transcript(tmp_path, 355_000)
+    assert run(tmp_path, event(tmp_path, t), *PM, worker_env=True)[1] == ""
+    worker = run(tmp_path, event(tmp_path, t), "--thresholds", "120000", worker_env=True)
+    assert "120K" in message(worker[1])
 
 
 def test_partial_drop_rearms_only_the_thresholds_above_the_context(tmp_path: Path) -> None:
