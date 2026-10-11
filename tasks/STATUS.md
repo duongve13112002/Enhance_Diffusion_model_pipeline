@@ -2,7 +2,7 @@
 
 Current state only (budget in characters: [doc_budgets.json](../tools/agent-workflow/doc_budgets.json), decision 263). One short row per active, blocked or pending item; no history. Closed history, verbatim: [archive/STATUS-to-20261011.md](archive/STATUS-to-20261011.md) (everything to the R3 code freeze, 2026-10-11), [archive/STATUS_R3_2026-10-08.md](archive/STATUS_R3_2026-10-08.md), [archive/STATUS_R3_2026-10-07.md](archive/STATUS_R3_2026-10-07.md), [archive/STATUS_R3_EARLY.md](archive/STATUS_R3_EARLY.md), [archive/STATUS_THROUGH_R2.md](archive/STATUS_THROUGH_R2.md). Decisions: [DECISIONS_INDEX.md](DECISIONS_INDEX.md). Snapshot: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). Live PM state (workers, supervisor): `.tmp/pm-state/pm-continuation.md`.
 
-## Current state (2026-10-11 ~17:50 local)
+## Current state (2026-10-11 ~22:00 local)
 
 - **Phase:** R3 `TESTING` and `REVIEWING` after code freeze (2026-10-11). Batch branch `r3-batch-20261011`; main = release 0.23 docs (untouched since 2026-10-07).
 - **Mode:** Sonnet-first with Claude Code CLI workers (decisions 213, 232, 233); **user away**: the PM completes R3 per the completion list in `.tmp/pm-state/pm-continuation.md` and logs new choices below.
@@ -13,20 +13,17 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 
 | Item | R-IDs / decision | State | Link |
 |---|---|---|---|
-| CI run 3 (2 shards per OS + combined Ubuntu coverage gate) | 259, 261, 268, 269 | Running (38132808821) on `0f87214e`: CIFIX2 test fixes (no torchvision: lazy-import fix, 268), sharding (269), dev golden re-pin | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
-| Knowledge import a2 (`sonnet-kimport2`) | 238, 240, 257, 267; R-029, R-230, R-240 | Running: restricted `decide` with a user-set curator PIN, honest draft labels, R-230 licences; then Opus + Gemini delta review | `R3_KNOWLEDGE_IMPORT_TASK.md` (worktree `r3-kimport`) |
-| Workflow tooling audit a2 (`sonnet-wfaudit2`) | 109, 232, 233 | Running: Gemini F-01 P1 (purge could delete ledgers / busy trees) and F-02..F-08 + Sonnet R-01..R-05 | `R3_WFTOOLS_AUDIT_TASK.md` (worktree `r3-wfaudit`) |
-| R3-PRES-REPORT a1 (`sonnet-presreport`) | 169b, 184, 264; R-059, R-060 | Running after a Gemini pre-mortem; report mode only, gate needs a hash-bound calibration manifest | `R3_PRES_REPORT_TASK.md` (worktree `r3-presreport`) |
-| R3-H200-PROFILE a1 (A/B arm B kept) | 264, 266; R-030, R-111, R-132, R-134, R-167, R-169 | Gemini review running; A/B result in [R3_ADVISOR_AB_REPORT](R3_ADVISOR_AB_REPORT.md) | worktree `r3-h200-base` |
+| CI run 4 (38138641044, `d0c1b4ec`) | 259, 269 | Shard 2 on both OS: 1 failure each (`test_wp12_b2d_settings` expected the old refusal text; the decision-271 endpoint identity check now refuses first), fixed in `a23018fc`; shard 1 still running. The next run covers the planner, AUTO-ADD and Vast merges together | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
+| R3-PLANNER-CONTRACT a2 (`sonnet-planimpl2`) | 265; R-206, R-244 | Running: a1 RETURN (Gemini: few-shot indices, fan-out binding, repair coarsening, sham fixtures, quoted signage; Opus: few-shot P2 + P3s); then a delta re-review and a live re-measure | `R3_PLANNER_CONTRACT_TASK.md` (worktree `r3-planimpl`) |
+| R3-AUTO-ADD + ADD-REVIEW-PAGE a2 (`sonnet-autoadd2`) | 264, 215, 216; R-163, R-190, R-193..R-195 | Running: a1 RETURN (guessed count from the model-named noun; ordinals end terminal, which narrows R-195); then a delta re-review | `R3_AUTO_ADD_TASK.md` (worktree `r3-autoadd`) |
+| Vast (b) kit a1 (`sonnet-vastb`) | 262, 265, 271, 274, 275 | Running: user answers 274/275 being applied (both SSH endpoints, cross-path host-key pin, one diffusion service resident, SGLang GGUF else bf16, references 2/4/10, idle 10 min, session 6 h target / 8 h max); then Opus + Gemini reviews | `R3_VAST_B_TASK.md` (worktree `r3-vastb`) |
 | Workflow ideas from claude-mem (decision 272) | 272 | Queued after the R3 items: decision digest at SessionStart, FTS5 note search, LLM-free tool journal, secret filtering in hook writes, quota-aware skipping; pushed to GitHub when done | `.tmp/claude-mem-research/report.md` |
-| R3-ADD-REVIEW-PAGE, R3-AUTO-ADD | 264, 215, 216; R-163, R-193..R-195 | Queued: Gemini pre-mortem first | [REQUIREMENTS](REQUIREMENTS.md) |
-| Planner contract implementation | 265; R-206, R-244 | Queued: Gemini pre-mortem, then implementation and live re-measure (<= 10 Haiku calls on 5 e2e prompts + 2B local on 60) | [R3_PLANNER_CONTRACT_DESIGN](R3_PLANNER_CONTRACT_DESIGN.md) |
-| Native-root nodes (16) and native precision nodes (8) | R-095, R-170 | Freeze nodes 24/24 PASS (`.tmp/pm-freeze/freeze-run.log`) | [R3_INTEGRATION_TASK](R3_INTEGRATION_TASK.md) |
-| Reference e2e arm B | 257, R-029 | `not_run`: needs the user's PIN and curator approvals (minimum Basenji 4, hoopoe 2, Nyckelharpa 3) and an activated index | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
+| Requalification window, 8 GB GPU (user: "Ok nha bạn cứ chạy") | 260, 275 | After the planner and AUTO-ADD merges: F2 label patch, regenerate hash-scoped reports once, import the 285 drafts (the user approves), e2e, Qwen 1536 retry, correction-on e2e (R-165) | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
+| Reference e2e arm B | 257, R-029 | `not_run`: needs the import plus curator approvals (minimum Basenji 4, hoopoe 2, Nyckelharpa 3) and an activated index | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
 | Correction-on e2e | R-165 | `not_run`: needs the HTTP adapter | [R3_GPU_BATCH_TASK](R3_GPU_BATCH_TASK.md) |
-| Vast option (b) kit | 262, 265 | Queued: SSH tunnel to loopback services with service keys (section 8 exception, decision 265) + e2e step | [N079](../docs/note/N079-vast-gpu-host.md) |
 | Planner re-test with a larger VLM on Vast | 261 | After the rental (L40S): Qwen3.8-27B unsloth UD-Q2_K_XL + mmproj-F16 | [N079](../docs/note/N079-vast-gpu-host.md) |
-| Qwen 1536 HTTP images-edit | R2 requal | Unqualified on this host; retry with a fresh output directory per attempt | [R3_REQUAL_DIAG_TASK](R3_REQUAL_DIAG_TASK.md) |
+| Qwen 1536 HTTP images-edit | R2 requal | Unqualified on this host; retry in the requalification window with a fresh output directory per attempt | [R3_REQUAL_DIAG_TASK](R3_REQUAL_DIAG_TASK.md) |
+| CI hardening sweep | 259 | Queued: about 34 tests patch the shared `time` module | this file, PM decisions |
 | `.gitignore` F5 | plan | Lands with the R3 push | [IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md) |
 ## Done since the code freeze (details in the task files)
 
@@ -42,6 +39,10 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 | Decisions 258-270 | CI go-ahead rules, merge pre-approval, planner/Haiku/Vast answers, CI limits, document budgets, step-3 items, planner contract and SSH-tunnel exception, advisor pilot, curator PIN, CI torchvision/shards, repo visibility | [DECISIONS_INDEX](DECISIONS_INDEX.md) |
 | R3-DOCS-LEAN2 | Live docs leaner with no rule dropped (Gemini ACCEPT); budgets CLAUDE 27K, footer 4K, PM_POLICY 14.5K | `R3_DOCS_LEAN2_TASK.md` |
 | R3-CIFIX2 | CI run 2 classes fixed in tests (lazy Transformers alias scan, PYTHONPATH-free child env, UTF-8 IO guard, 4 POSIX-only fixes); merged 27086e68 | [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
+| R3-WFTOOLS-AUDIT, R3-KNOWLEDGE-IMPORT | Merged 1bf1096f and b4c2b9ff (restricted `decide` with the user-set curator PIN, decision 267); label patch F2 waits for the requalification window | `R3_WFTOOLS_AUDIT_TASK.md`, `R3_KNOWLEDGE_IMPORT_TASK.md` |
+| R3-H200-PROFILE a2 + decision 271 | Merged c868781e: GPU subset validator, canonical endpoint identity, Qwen-Image-2.1 generation and edit on one SGLang service | [R3_ADVISOR_AB_REPORT](R3_ADVISOR_AB_REPORT.md) |
+| R3-PRES-REPORT | Merged 30d60eaf: metric v2 (`report` mode; `gate` needs a calibration manifest), label kit; Opus N1 (sub-fraction tiles unscored) fixed by the PM in a3 after two review rounds: every tile with usable exterior pixels is scored for flags | `R3_PRES_REPORT_TASK.md` |
+| R3-WORKFLOW-DOCS (decision 272) | Merged 736cb9ba: `docs/agent-workflow.md`, Codex jobs page, hook settings template, closed workflow reviews archived | `R3_WORKFLOW_DOCS_TASK.md` |
 
 ## PM decisions pending user review (consolidated)
 
@@ -52,7 +53,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 - Knowledge import label fix (F2 patch, unapplied): knowledge_api.py is in four evidence hash scopes, so the patch is applied in the GPU requalification window, before the 285 drafts are imported, and the four reports are regenerated once.
 - Advisor (266): keep `--advisor` off by default; one paired run is not enough for a rule ([R3_ADVISOR_AB_REPORT](R3_ADVISOR_AB_REPORT.md)).
 - AUTO-ADD (264) evidence gate: every file the design needs (correction_runtime, placement/authorization/review modules, config, jobs) is hash-scoped by the qualification manifests; PM approved editing now and requalifying in the same GPU window (as R3_ENHANCE_WIRING); the exact stale list is in R3_AUTO_ADD_TASK.md. Provisional per decision 273 (final after Vast runs): count cap 3, un-hosted area 0.002-0.25 and aspect 0.25-4.0, unquantified plural terminal, static offline review page in the run output directory.
-- Vast (b) kit (262, 265, 271): the kit never calls the Vast API (no Vast key; it stops services, verifies VRAM release, closes the tunnel, scrubs, and tells the user to destroy the instance); per-session service keys generated locally and sent over SSH stdin, deleted at teardown; scrub by `rm -rf` plus instance destruction. User-decided (274): direct and proxy endpoints; host key pinned by the kit (cross-path check, fail closed); VLM, SAM 3 and embedding may stay resident beside at most one diffusion service under 45 GB, measured live; SGLang GGUF else bf16. Pending: warm-pool idle timeout 10 min.
+- Vast (b) kit (262, 265, 271): the kit never calls the Vast API (no Vast key; it stops services, verifies VRAM release, closes the tunnel, scrubs, and tells the user to destroy the instance); per-session service keys generated locally and sent over SSH stdin, deleted at teardown; scrub by `rm -rf` plus instance destruction. User-decided (274): direct and proxy endpoints; host key pinned by the kit (cross-path check, fail closed); VLM, SAM 3 and embedding may stay resident beside at most one diffusion service under 45 GB, measured live; SGLang GGUF else bf16; idle timeout 10 min and session 6 h target / 8 h max (275).
 - CI run 3 fix (PM, fix loop 259): `project_tmp` teardown now runs with the real `os` functions (Linux `rmtree` uses `dir_fd`, so a test-patched `os.open` broke cleanup); the 8 GB example now mirrors the dev SDXL evidence rebind; the Qwen comparison test uses a labelled version double for the uninstalled private runtime; the auto-reference timing tests patch only the module's own `time`/`asyncio` view. Sibling sweep open: about 34 other tests patch the shared `time` module (`monkeypatch.setattr(<module>.time, ...)`) and can record sleeps from unrelated threads; convert them in a follow-up CI-hardening task.
 
 ## User actions open

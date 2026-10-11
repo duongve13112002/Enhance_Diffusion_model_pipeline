@@ -3062,3 +3062,26 @@ Decisions 227c, 253 (R-008, R-165, R-233): `generation_pipeline.correction` (`mo
 ## 2026-10-11 R3-GEN-PIPELINE accepted
 
 Decisions 227, 247 (R-165, R-219, R-221..R-223, R-244): durable SQLite job store with immutable terminals, `POST /v1/generation/jobs` with `Idempotency-Key`, `deadlines.*`, `store.*`, `admission.*` (including `max_concurrent_heavy_stages`), `acceptance.max_identity_*`; manual selection wait outside the job deadline and restored after a restart (decision 247); tag prompts go through the VLM planner. [Task](tasks/R3_GEN_PIPELINE_TASK.md); [docs](docs/generation-pipeline.md).
+
+## 2026-10-11 R3-PRES-REPORT accepted (PM a3)
+
+Decisions 169b, 184, 264, 273 (R-059, R-060, R-072): exterior preservation metric `aligned_tiled_residual_v1`, implementation version 2.
+
+- **Modes:** `off`, `report` and `gate`; `gate` needs a hash-bound calibration manifest.
+- **Fail-closed coverage:**
+  - every tile holding a usable exterior pixel is scored for flags;
+  - only tiles at or above `min_tile_exterior_fraction` count as clean evidence and toward the `min_measured_exterior_fraction` floor;
+  - an empty or margin-swallowed exterior is `unverifiable`, and only a declared global edit is `not_applicable`.
+- **Label kit:** key v2 binds the metric id and version, the parameters digest, the pre-registration digest, the blanked-sheet digest and the per-row hashes. Unmeasurable rows are excluded and listed.
+- **Review history:** after two review rounds the PM fixed the Opus N1 false pass directly (decision 130). N1: a band beside an off-grid mask sat in sub-fraction tiles and passed.
+- **Residuals:**
+  - the key file is unauthenticated;
+  - the manifest does not bind the editor model identity, which must be fixed before the first gate profile;
+  - there is no minimum bad-row count (N082 Q1);
+  - `requirements.lock` lacks numpy.
+- **Evidence:** no live run, label round or gate profile exists yet.
+- **Links:** [task](tasks/R3_PRES_REPORT_TASK.md), [N082](docs/note/N082-preservation-metric-preregistration.md).
+
+## 2026-10-11 R3-WORKFLOW-DOCS accepted
+
+Decision 272: [docs/agent-workflow.md](docs/agent-workflow.md) (roles, lifecycle, tool map, guard hooks, hard rules), [CODEX_JOBS.md](tools/agent-workflow/CODEX_JOBS.md), hook template `tools/agent-workflow/settings.example.json`; closed workflow reviews moved verbatim to `tasks/archive/agent-workflow/`. The SessionStart and PreCompact template entries were not run live.
