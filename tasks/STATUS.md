@@ -48,6 +48,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 - Evidence produced before a code change is stale for the changed path; affected routes are requalified in the final GPU batch (SDXL rows 1-3 rebound in run 2; Qwen 1536 HTTP and Qwen refs/base routes remain).
 - CI sharding (269): files are balanced by size (shard 1 collects about 14.2K tests, shard 2 about 10.4K); rebalance from measured durations only if a shard nears its limit.
 - PRES-REPORT (user away): metric = N066 rank 1 (alignment-normalised tiled residual, CPU) pre-registered as a draft for user approval; calibration rows only from real user-labelled editor outputs (synthetic perturbations are sensitivity tests only); `gate` needs a hash-bound manifest meeting a one-sided 95 % Clopper-Pearson miss-rate bound <= 0.05 (198a style); profiles stay `off`/`report`; a global edit reports `not_applicable`.
+- H200/Vast Qwen-Image-2.1 (decision 271): edit on SGLang Diffusion per the user; the PM reads it as one SGLang service for both Generations and Edit (the H200 generator moves off vLLM-Omni) until the user confirms.
 - Advisor (266): keep `--advisor` off by default; one paired run is not enough for a rule ([R3_ADVISOR_AB_REPORT](R3_ADVISOR_AB_REPORT.md)).
 ## User actions open
 
