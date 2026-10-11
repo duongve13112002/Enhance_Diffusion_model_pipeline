@@ -17,6 +17,7 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -496,35 +497,92 @@ def test_scr_scrub_refuses_parent_segments_without_touching_the_target(
     assert (tmp_path / "models/w.bin").is_file()
 
 
-def test_scr_scrub_refuses_a_file_behind_a_link_out_of_the_root(tmp_path: Path) -> None:
-    outside = tmp_path / "models/keep"
-    outside.mkdir(parents=True)
-    (outside / "w.bin").write_bytes(b"w")
-    (tmp_path / "runs").mkdir()
+def _dir_link(link: Path, target: Path) -> None:
+    """A directory link: a symlink, else (Windows without the symlink privilege) a junction."""
+
     try:
-        os.symlink(outside, tmp_path / "runs/link", target_is_directory=True)
+        os.symlink(target, link, target_is_directory=True)
+        return
     except (OSError, NotImplementedError):
-        pytest.skip("symbolic links are not available here")
-    with pytest.raises(vh.VastHostError, match="outside its scrub root"):
-        vh.scrub_paths(tmp_path, ["runs/link/w.bin"], [])
-    assert (outside / "w.bin").is_file()
-    # The link itself (last component) is still removable without touching its target.
-    vh.scrub_paths(tmp_path, ["runs/link"], [])
-    assert not (tmp_path / "runs/link").exists() and (outside / "w.bin").is_file()
+        if os.name != "nt":
+            pytest.skip("symbolic links are not available here")
+    # Test-only junction: `mklink /J` needs no privilege; the arguments are fixed paths.
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _models_with_weight(root: Path) -> Path:
+    keep = root / "models/keep"
+    keep.mkdir(parents=True)
+    (keep / "w.bin").write_bytes(b"w")
+    return keep
+
+
+@pytest.mark.parametrize("target", ["runs/C:w.bin", "runs/x:stream", "runs/a/C:", "C:runs"])
+def test_scr_scrub_refuses_drive_and_stream_parts(tmp_path: Path, target: str) -> None:
+    (tmp_path / "runs").mkdir()
+    with pytest.raises(vh.VastHostError, match="scrub is limited"):
+        vh.scrub_paths(tmp_path, [target], [])
+
+
+@pytest.mark.parametrize("target", ["runs/link/w.bin", "runs/link", "runs/link/"])
+def test_scr_scrub_never_deletes_through_a_middle_link(tmp_path: Path, target: str) -> None:
+    keep = _models_with_weight(tmp_path)
+    (tmp_path / "runs").mkdir()
+    _dir_link(tmp_path / "runs/link", keep)
+    if target.rstrip("/") == "runs/link":
+        # The link is the last segment: it is removed itself, never its target.
+        vh.scrub_paths(tmp_path, [target], [])
+        assert not (tmp_path / "runs/link").exists()
+    else:
+        with pytest.raises(vh.VastHostError, match="crosses a link or junction"):
+            vh.scrub_paths(tmp_path, [target], [])
+    assert (keep / "w.bin").is_file()
+
+
+@pytest.mark.parametrize("root_name", ["runs", ".tmp"])
+def test_scr_scrub_root_that_is_a_link_is_never_followed(tmp_path: Path, root_name: str) -> None:
+    keep = _models_with_weight(tmp_path)
+    _dir_link(tmp_path / root_name, keep)
+    for target in (f"{root_name}/w.bin", f"{root_name}/sub"):
+        with pytest.raises(vh.VastHostError, match="crosses a link or junction"):
+            vh.scrub_paths(tmp_path, [target], [])
+    vh.scrub_paths(tmp_path, [root_name], [])
+    assert not (tmp_path / root_name).exists()
+    assert (keep / "w.bin").is_file()
+
+
+def test_scr_scrub_refuses_a_secrets_directory_that_is_a_link(tmp_path: Path) -> None:
+    keep = _models_with_weight(tmp_path)
+    _dir_link(tmp_path / ".secrets", keep)
+    with pytest.raises(vh.VastHostError, match="crosses a link or junction"):
+        vh.scrub_paths(tmp_path, [], ["w.bin"])
+    assert (keep / "w.bin").is_file()
 
 
 def test_scr_scrub_does_not_follow_links_out_of_the_roots(tmp_path: Path) -> None:
-    outside = tmp_path / "models/keep"
-    outside.mkdir(parents=True)
-    (outside / "w.bin").write_bytes(b"w")
-    (tmp_path / ".tmp").mkdir()
-    try:
-        os.symlink(outside, tmp_path / ".tmp/link", target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("symbolic links are not available here")
-    vh.scrub_paths(tmp_path, [".tmp"], [])
-    assert (outside / "w.bin").is_file()
+    keep = _models_with_weight(tmp_path)
+    (tmp_path / ".tmp/sub").mkdir(parents=True)
+    (tmp_path / ".tmp/sub/x.txt").write_bytes(b"x")
+    _dir_link(tmp_path / ".tmp/link", keep)
+    _dir_link(tmp_path / ".tmp/sub/deep-link", keep)
+    result = vh.scrub_paths(tmp_path, [".tmp"], [])
+    assert (keep / "w.bin").is_file()
     assert not (tmp_path / ".tmp").exists()
+    assert result == {"removed_files": 3, "removed_dirs": 2}
+
+
+def test_scr_scrub_validates_every_request_before_deleting_anything(tmp_path: Path) -> None:
+    (tmp_path / ".tmp").mkdir()
+    (tmp_path / ".tmp/x.txt").write_bytes(b"x")
+    with pytest.raises(vh.VastHostError):
+        vh.scrub_paths(tmp_path, [".tmp", "models"], [])
+    with pytest.raises(vh.VastHostError):
+        vh.scrub_paths(tmp_path, [".tmp"], ["../escape"])
+    assert (tmp_path / ".tmp/x.txt").is_file()
 
 
 def test_scr_scrub_of_a_missing_tree_is_a_no_op_and_the_command_prints_counts(

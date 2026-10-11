@@ -3758,55 +3758,72 @@ def scrub_paths(
 ) -> dict[str, int]:
     """Remove the given trees below the scrub roots and the named files in ``.secrets/``."""
 
-    removed_files = 0
-    removed_dirs = 0
+    # Every request is validated before anything is deleted, and no deletion ever follows a
+    # link: a symlink or junction in a middle segment (the scrub root and `.secrets`
+    # included) is refused, one in the last segment is removed without touching its target.
     base = resolve_in_root(root, ".")
+    targets: list[Path] = []
     for relative in relatives:
         parts = PurePosixPath(relative.replace("\\", "/")).parts
-        if not parts or parts[0] not in SCRUB_ROOTS or ".." in parts:
+        if (
+            not parts
+            or parts[0] not in SCRUB_ROOTS
+            or any(part in ("", ".", "..") or ":" in part for part in parts)
+        ):
             raise VastHostError(f"scrub is limited to {SCRUB_ROOTS}")
-        # Validate before any existence check or unlink: the parent is resolved (links
-        # included) and must stay inside its scrub root; only the last component may be
-        # a link, which is then removed without touching its target.
-        if len(parts) > 1:
-            scrub_root = resolve_in_root(root, parts[0])
-            parent = resolve_in_root(root, "/".join(parts[:-1]))
-            if parent != scrub_root and not parent.is_relative_to(scrub_root):
-                raise VastHostError("scrub target resolves outside its scrub root")
-        else:
-            parent = base
-        target = parent / parts[-1]
-        if not (target.exists() or target.is_symlink()):
-            continue
-        if target.is_symlink() or target.is_file():
-            target.unlink()
-            removed_files += 1
-            continue
-        resolved = resolve_in_root(root, "/".join(parts))
-        # Bottom-up walk that never follows a link: a link is removed, its target is untouched.
-        for current, directories, files in os.walk(resolved, topdown=False, followlinks=False):
-            for name in files:
-                (Path(current) / name).unlink()
-                removed_files += 1
-            for name in directories:
-                path = Path(current) / name
-                if path.is_symlink():
-                    path.unlink()
-                    removed_files += 1
-                else:
-                    path.rmdir()
-                    removed_dirs += 1
-        resolved.rmdir()
-        removed_dirs += 1
-    secrets_dir = resolve_in_root(root, ".secrets")
+        target = base.joinpath(*parts)
+        for depth in range(1, len(parts)):
+            if _is_link(base.joinpath(*parts[:depth])):
+                raise VastHostError("scrub path crosses a link or junction")
+        targets.append(target)
     for name in secret_names:
         if not _SECRET_NAME_PATTERN.fullmatch(name):
             raise VastHostError("a scrubbed secret must be a plain file name in .secrets/")
+    secrets_dir = base / ".secrets"
+    if secret_names and _is_link(secrets_dir):
+        raise VastHostError("scrub path crosses a link or junction")
+    counts = {"removed_files": 0, "removed_dirs": 0}
+    for target in targets:
+        _remove_without_following(target, counts)
+    for name in secret_names:
         path = secrets_dir / name
-        if path.is_symlink() or path.is_file():
+        if _is_link(path) or path.is_file():
+            _remove_without_following(path, counts)
+    return counts
+
+
+def _is_link(path: Path) -> bool:
+    """A symlink, or a Windows directory junction (which ``is_symlink`` does not report)."""
+
+    return path.is_symlink() or path.is_junction()
+
+
+def _remove_without_following(path: Path, counts: dict[str, int]) -> None:
+    """Delete ``path``; a link or junction is removed itself, never its target, at any depth."""
+
+    if _is_link(path):
+        try:
             path.unlink()
-            removed_files += 1
-    return {"removed_files": removed_files, "removed_dirs": removed_dirs}
+        except OSError:
+            if os.name != "nt":
+                raise
+            # Some Windows directory links and junctions are removable with rmdir only;
+            # rmdir on a link removes the link, never the directory it points to.
+            os.rmdir(path)
+        counts["removed_files"] += 1
+        return
+    if not path.exists():
+        return
+    if not path.is_dir():
+        path.unlink()
+        counts["removed_files"] += 1
+        return
+    with os.scandir(path) as entries:
+        children = [Path(entry.path) for entry in entries]
+    for child in children:
+        _remove_without_following(child, counts)
+    path.rmdir()
+    counts["removed_dirs"] += 1
 
 
 def _cmd_scrub(args: argparse.Namespace) -> int:
