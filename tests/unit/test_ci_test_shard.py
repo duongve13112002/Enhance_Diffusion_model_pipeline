@@ -1,0 +1,106 @@
+"""Tests for the CI test-file sharding script (decision 269)."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ci_test_shard.py"
+
+
+def _load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("ci_test_shard_under_test", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+shard = _load()
+
+
+def _tree(root: Path, sizes: dict[str, int]) -> Path:
+    for name, size in sizes.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * size)
+    return root
+
+
+def test_discovers_both_default_patterns_and_skips_helpers(tmp_path: Path) -> None:
+    root = _tree(
+        tmp_path,
+        {"unit/test_a.py": 1, "integ/b_test.py": 1, "conftest.py": 1, "support/helper.py": 1},
+    )
+    names = [p.relative_to(root).as_posix() for p in shard.discover_test_files(root)]
+    assert names == ["integ/b_test.py", "unit/test_a.py"]
+
+
+def test_shards_partition_files_and_balance_by_size(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {"test_big.py": 100, "test_m1.py": 50, "test_m2.py": 50, "test_s.py": 1})
+    first = shard.select_shard(root, 1, 2)
+    second = shard.select_shard(root, 2, 2)
+    assert {p.name for p in first} == {"test_big.py", "test_s.py"}
+    assert {p.name for p in second} == {"test_m1.py", "test_m2.py"}
+
+
+def test_non_default_shard_count_selects_every_file_once(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {f"test_{i}.py": i + 1 for i in range(7)})
+    picked = [p.name for i in range(1, 4) for p in shard.select_shard(root, i, 3)]
+    assert sorted(picked) == sorted(f"test_{i}.py" for i in range(7))
+
+
+@pytest.mark.parametrize(("index", "total"), [(0, 2), (3, 2), (1, 0), (1, 65), (-1, 2)])
+def test_invalid_index_or_total_fails(tmp_path: Path, index: int, total: int) -> None:
+    _tree(tmp_path, {"test_a.py": 1})
+    with pytest.raises(ValueError):
+        shard.select_shard(tmp_path, index, total)
+
+
+def test_missing_root_and_empty_root_fail(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="not a directory"):
+        shard.select_shard(tmp_path / "absent", 1, 1)
+    with pytest.raises(ValueError, match="no test files"):
+        shard.select_shard(tmp_path, 1, 1)
+
+
+def test_main_writes_argument_file_and_refuses_empty_shard(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _tree(tmp_path / "t", {"test_a.py": 3, "sub/test_b.py": 2})
+    out = tmp_path / "out" / "shard.txt"
+
+    def run(index: str, total: str) -> int:
+        argv = ["--index", index, "--total", total, "--test-root", str(root), "--output", str(out)]
+        return int(shard.main(argv))
+
+    assert run("2", "2") == 0
+    assert out.read_bytes() == (root / "sub" / "test_b.py").as_posix().encode() + b"\n"
+    # Three shards over two files leave one empty: refused rather than running nothing.
+    assert run("3", "3") == 2
+    assert "empty" in capsys.readouterr().err
+    assert run("9", "2") == 2
+
+
+@given(
+    weights=st.lists(st.integers(min_value=0, max_value=10_000), min_size=1, max_size=40),
+    total=st.integers(min_value=1, max_value=8),
+)
+def test_assignment_is_a_stable_partition(weights: list[int], total: int) -> None:
+    files = [Path(f"tests/test_{i:03d}.py") for i in range(len(weights))]
+    result = shard.assign_shards(files, total, weights)
+    flat = [p for part in result for p in part]
+    assert len(result) == total
+    assert sorted(flat) == sorted(files)
+    assert result == shard.assign_shards(list(reversed(files)), total, list(reversed(weights)))
+    # Greedy bound: no shard exceeds the ideal share by more than the largest file.
+    loads = [sum(max(weights[files.index(p)], 1) for p in part) for part in result]
+    ideal = sum(max(w, 1) for w in weights) / total
+    assert max(loads) <= ideal + max(max(w, 1) for w in weights)
