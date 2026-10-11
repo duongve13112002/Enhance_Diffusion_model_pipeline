@@ -45,7 +45,11 @@ from image_correction.sam3_adapter import (
     TransformersSam3RuntimeLoader,
 )
 from image_correction.sam3_contracts import SamProvenance
-from tests.support.precision import configured_cudnn, precision_backends
+from tests.support.precision import (
+    configured_cudnn,
+    precision_backends,
+    preserved_real_torch_precision,
+)
 from tests.unit.test_local_editor import backend_config, make_request
 from tests.unit.test_r3_precision import ROOT, fixture_snapshot
 
@@ -444,6 +448,16 @@ else:
         assert observed["tf32"] == configured_tf32(enabled)
 
 
+@pytest.fixture
+def restored_real_selectors():
+    # The boolean allow_tf32 and legacy matmul setters cannot put back an "ieee" or "none"
+    # selector exactly; the process-wide selectors outlive the test in the same worker and
+    # every later owned-precision baseline check would see them.
+    with preserved_real_torch_precision():
+        yield
+
+
+@pytest.mark.usefixtures("restored_real_selectors")
 @pytest.mark.parametrize("baseline", ["highest", "high", "medium"])
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("failure", [False, True])

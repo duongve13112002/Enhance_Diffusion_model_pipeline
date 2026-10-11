@@ -46,10 +46,9 @@ def configured_cudnn(torch: Any, enabled: bool) -> Iterator[None]:
     """Simulate an owned test process; never prove DEFAULT restoration with this harness."""
     import image_correction.resources as resources
 
-    original = (
-        torch.backends.cudnn.conv.fp32_precision,
-        torch.backends.cudnn.rnn.fp32_precision,
-    ) == ("tf32", "tf32")
+    conv_before = torch.backends.cudnn.conv.fp32_precision
+    rnn_before = torch.backends.cudnn.rnn.fp32_precision
+    original = (conv_before, rnn_before) == ("tf32", "tf32")
     names = (
         "_TF32_OWNER",
         "_TF32_STARTED",
@@ -74,6 +73,11 @@ def configured_cudnn(torch: Any, enabled: bool) -> Iterator[None]:
         yield
     finally:
         torch.backends.cudnn.allow_tf32 = original
+        # The boolean cannot express an owned "ieee" selector (real Torch maps False to
+        # "none"), so put the exact entry strings back; otherwise the restored owner of an
+        # earlier in-process startup sees a drifted baseline in every later test.
+        torch.backends.cudnn.conv.fp32_precision = conv_before
+        torch.backends.cudnn.rnn.fp32_precision = rnn_before
         for name, value in saved.items():
             setattr(resources, name, value)
 
