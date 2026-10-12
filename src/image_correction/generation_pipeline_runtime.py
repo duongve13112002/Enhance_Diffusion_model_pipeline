@@ -489,6 +489,9 @@ class ProductionGenerationStages:
             images=images,
             request_text=context.submission.prompt,
             ledger=plan.ledger,
+            bound_ledger_sha256=None
+            if plan.keyword_set is None
+            else plan.keyword_set.ledger_sha256,
             settings=settings,
             owner_run_id=context.job_id,
             remaining_seconds=remaining,

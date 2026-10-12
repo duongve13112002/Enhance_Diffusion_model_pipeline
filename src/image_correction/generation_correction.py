@@ -50,6 +50,7 @@ from image_correction.generation_pipeline import (
     CorrectionOutcome,
     StageFailureError,
 )
+from image_correction.generation_references import frozen_bundle_withheld
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 
@@ -183,15 +184,18 @@ class InProcessGenerationCorrector:
             raise GenerationCorrectionError("source_byte_hash_mismatch")
         settings = self._settings
         bundle = handoff.bundle
+        bundle_id, bundle_sha256 = handoff.frozen_service_ids
         metadata: dict[str, Any] = {
             "generation_job_id": handoff.job_id,
             "candidate_index": handoff.candidate_index,
             "candidate_sha256": handoff.candidate_sha256,
             "ledger_sha256": handoff.ledger.sha256,
             "generation_bundle_sha256": None if bundle is None else bundle.sha256,
-            "bundle_id": None if bundle is None else bundle.service_bundle_id,
-            "bundle_sha256": None if bundle is None else bundle.service_bundle_sha256,
+            "bundle_id": bundle_id,
+            "bundle_sha256": bundle_sha256,
         }
+        if handoff.frozen_bundle_withheld is not None:
+            metadata["frozen_bundle_withheld"] = handoff.frozen_bundle_withheld
         # The frozen contract mapping cannot be re-validated with a nested mapping inside.
         for key, value in sorted(handoff.generator_identity.items()):
             metadata[f"generator_{key}"] = value
@@ -231,10 +235,16 @@ class InProcessGenerationCorrector:
     @staticmethod
     def _frozen(handoff: CorrectionHandoff) -> FrozenBundleInput:
         """The generation job's service bundle, re-parsed and re-bound; None when it froze
-        none (the stage then records text-only and never retrieves)."""
+        none or the pipeline withheld it (the stage then records text-only and never
+        retrieves). A verified bundle whose service reply holds a reference the verification
+        did not keep is refused here as well, so no unkept reference reaches the editor."""
 
         bundle = handoff.bundle
-        if bundle is None or bundle.service_bundle_sha256 is None:
+        if (
+            bundle is None
+            or bundle.service_bundle_sha256 is None
+            or handoff.frozen_bundle_withheld is not None
+        ):
             return FrozenBundleInput(
                 retrieved=None,
                 owner_principal=GENERATION_PRINCIPAL_ID,
@@ -255,9 +265,13 @@ class InProcessGenerationCorrector:
             or service.ledger_sha256 != handoff.ledger.sha256
         ):
             raise GenerationCorrectionError("frozen_bundle_binding_mismatch")
-        member_ids = {
+        member_ids = frozenset(
             entry.blob.blob_id for keyword in service.keywords for entry in keyword.entries
-        }
+        )
+        if bundle.reference_verification is not None and (
+            frozen_bundle_withheld(bundle, member_ids, verification_on=True) is not None
+        ):
+            raise GenerationCorrectionError("frozen_bundle_unverified")
         blobs = {
             blob_id: data
             for blob_id, data in handoff.reference_blobs.items()

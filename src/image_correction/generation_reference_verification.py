@@ -10,13 +10,14 @@ and the trusted ledger, and answers one verdict per reference: ``keep``,
 Fail-closed invariant (an allowlist): a retrieved reference stays in the bundle only when
 the request text and ledger are the ones the bundle binds, its bytes are the bound blob
 within the configured bounds, and a strictly valid, digest-bound reply of every call
-answered ``keep`` for its wire id. Anything else (transport failure, timeout, refused or
-unbound reply, non-strict JSON, a missing, repeated or unknown id, an ``unknown``
-verdict, another reporting model) makes the whole verification ``unavailable``: no
-reference is sent, every one is ``dropped_reference_unverified`` and the job carries the
-cap ``reference_verification_unavailable``. A ``drop_*`` verdict removes that reference
-and is not a cap (R-225). Nothing here matches words: the judgement is the VLM's
-(decision 282g, R-050).
+answered ``keep`` for its wire id. Any call failure (transport failure, timeout, refused
+or unbound reply, non-strict JSON, a missing, repeated or invented id, another reporting
+model) makes the whole verification ``unavailable``: no reference is sent, every one is
+``dropped_reference_unverified`` and the job carries the cap
+``reference_verification_unavailable`` (decision 286a). A ``drop_*`` or ``unknown``
+verdict in a valid reply removes only that reference, with its own outcome, and is not a
+cap (R-225, decision 286c); a dropped reference is never refilled (286b). Nothing here
+matches words: the judgement is the VLM's (decision 282g, R-050).
 
 The template is code-owned (its digest is recorded); request and ledger text are user
 data and travel only inside the JSON payload. Wire ids are ``R`` + the retrieved roster
@@ -76,7 +77,7 @@ _SYSTEM: Final = (
 GENERATION_REFERENCE_VERIFY_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{GENERATION_REFERENCE_VERIFY_TEMPLATE_ID}\0{_SYSTEM}".encode()
 ).hexdigest()
-# Protocol-bound: the reply vocabulary of template v01 (``unknown`` is never a keep).
+# Protocol-bound: the reply vocabulary of template v01 (``unknown`` drops, never keeps).
 VERDICTS: Final = ("keep", "drop_conflict", "drop_off_concept", "unknown")
 # Protocol-bound: the owner stage label of the inline completion (evidence only).
 _CALL_STAGE: Final = "reference_verification"
@@ -101,7 +102,8 @@ class VerifierReply:
 
 
 class ReferenceVerifierError(RuntimeError):
-    """A verification call failed; ``reply_sha256s`` keeps any reply it had received."""
+    """A verification call failed; ``reply_sha256s`` keeps the replies it had received
+    (the verification binds only the last one)."""
 
     def __init__(self, code: str, reply_sha256s: Sequence[str] = ()) -> None:
         super().__init__(code)
@@ -151,14 +153,11 @@ def qwen_reference_verifier(
                     timeout_seconds=timeout_seconds,
                 )
         except QwenClientError as error:
-            raise ReferenceVerifierError(
-                error.code,
-                tuple(
-                    item.sha256
-                    for item in error.raw_responses
-                    if isinstance(item, OwnedRawResponse)
-                ),
-            ) from None
+            # One failed call binds at most its last received reply.
+            received = [
+                item.sha256 for item in error.raw_responses if isinstance(item, OwnedRawResponse)
+            ]
+            raise ReferenceVerifierError(error.code, received[-1:]) from None
         return VerifierReply(content=raw.content, sha256=raw.sha256, model=raw.model)
 
     return verify
@@ -199,6 +198,7 @@ def verify_generation_references(
     images: Mapping[str, bytes],
     request_text: str,
     ledger: RequirementLedger,
+    bound_ledger_sha256: str | None,
     settings: GenerationReferenceVerificationSettings,
     owner_run_id: str,
     remaining_seconds: Callable[[], float],
@@ -208,6 +208,7 @@ def verify_generation_references(
 
     Mode ``off`` and a bundle without references return the bundle unchanged. A bundle
     that already carries a verification is refused (it is verified once per job).
+    ``bound_ledger_sha256`` is the keyword set's ledger digest (None refuses the binding).
     """
 
     if settings.mode == "off":
@@ -217,7 +218,7 @@ def verify_generation_references(
     if not bundle.references:
         return ReferenceVerificationResult(bundle, "not_applicable")
     run = _Verification(bundle=bundle, settings=settings)
-    failure = _bind_request(bundle, request_text, ledger)
+    failure = _bind_request(bundle, request_text, ledger, bound_ledger_sha256)
     attachments: list[InlineImageAttachment] = []
     if failure is None:
         failure = _attachments(bundle, images, settings, attachments)
@@ -271,7 +272,7 @@ def apply_reference_verdicts(
     for item in bundle.references:
         wire_id = _wire_id(item.roster_index)
         verdict, reason = ("unverified", None) if verdicts is None else verdicts[wire_id]
-        if verdict not in {"keep", "drop_conflict", "drop_off_concept", "unverified"}:
+        if verdict not in {*VERDICTS, "unverified"}:
             raise GenerationReferenceError("a verdict outside the applied vocabulary")
         rows.append(
             {
@@ -365,16 +366,29 @@ def _wire_id(roster_index: int) -> str:
 
 
 def _bind_request(
-    bundle: GenerationReferenceBundle, request_text: str, ledger: RequirementLedger
+    bundle: GenerationReferenceBundle,
+    request_text: str,
+    ledger: RequirementLedger,
+    bound_ledger_sha256: str | None,
 ) -> str | None:
-    """The request text and ledger must be the ones the bundle binds (pre-mortem 1.4)."""
+    """The request text and ledger must be the ones the bundle binds (pre-mortem 1.4).
+
+    ``bound_ledger_sha256`` is the digest the retrieval request bound: the original ledger's,
+    or the combined digest of both ledgers when caller-enhanced keywords were retrieved
+    (``generation_retrieval.combined_ledger_sha256``); only that lineage may differ from it.
+    """
 
     # The ORIGINAL prompt digest is the SHA-256 of its UTF-8 text (prompts.build_prompt_envelope).
     digest = hashlib.sha256(request_text.encode("utf-8")).hexdigest()
     if (
         digest != bundle.original_prompt_sha256
         or ledger.original_prompt_sha256 != bundle.original_prompt_sha256
-        or ledger.sha256 != bundle.ledger_sha256
+        or bound_ledger_sha256 is None
+        or bound_ledger_sha256 != bundle.ledger_sha256
+        or (
+            bound_ledger_sha256 != ledger.sha256
+            and bundle.enhanced_keywords_source != "caller_enhanced"
+        )
     ):
         return "request_binding_mismatch"
     return None
@@ -484,9 +498,10 @@ class _Verification:
                     timeout_seconds=float(min(self.settings.timeout_seconds, remaining)),
                 )
             except ReferenceVerifierError as error:
-                self.reply_sha256s.extend(
-                    item for item in error.reply_sha256s if _SHA256.fullmatch(item)
-                )
+                # One digest per call at most (the last reply received), so the record
+                # never binds more replies than calls.
+                received = [item for item in error.reply_sha256s if _SHA256.fullmatch(item)]
+                self.reply_sha256s.extend(received[-1:])
                 return f"vlm_{error.code}"[:64] if _CODE.fullmatch(error.code) else "vlm_failed"
             except Exception:
                 return "vlm_failed"
@@ -499,8 +514,7 @@ class _Verification:
             parsed = parse_verdicts(reply.content, ids)
             if parsed is None:
                 return "vlm_reply_invalid"
-            if any(verdict == "unknown" for verdict, _ in parsed.values()):
-                return "verdict_unknown"
+            # An ``unknown`` verdict drops only its reference (decision 286c).
             self.verdicts.update(parsed)
         return None
 

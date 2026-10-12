@@ -84,6 +84,7 @@ AllocationOutcome = Literal[
     # R3-REF-VERIFY (R-250): the VLM judged the reference against the original request.
     "dropped_reference_conflict",
     "dropped_reference_off_concept",
+    "dropped_reference_unknown",
     "dropped_reference_unverified",
 ]
 # R3-REF-VERIFY: the verdict that removed a reference, by allocation outcome.
@@ -91,11 +92,14 @@ VERIFICATION_DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
     {
         "drop_conflict": "dropped_reference_conflict",
         "drop_off_concept": "dropped_reference_off_concept",
+        "unknown": "dropped_reference_unknown",
         "unverified": "dropped_reference_unverified",
     }
 )
 # Protocol-bound: a verification that could not complete sends no reference (R-250).
 REFERENCE_VERIFICATION_UNAVAILABLE: Final = "reference_verification_unavailable"
+# Protocol-bound: correction gets no frozen bundle that holds a reference the VLM did not keep.
+FROZEN_MEMBER_UNVERIFIED: Final = "frozen_member_unverified"
 RosterStyle = Literal["qwen_angle", "picture_n", "image_n", "caption"]
 ROSTER_STYLES: Final = frozenset({"qwen_angle", "picture_n", "image_n", "caption"})
 # Protocol-bound: tier of a keyword source in the allocation order (original first).
@@ -240,13 +244,14 @@ class GenerationReferenceVerdictRecord(_Model):
 
     ``reference_id`` is the wire id the VLM saw (``R`` + the retrieved roster index);
     the verdict is bound to the reference by its asset id and blob digest, never by name.
-    ``unverified`` means no valid verdict exists (it is never a keep).
+    ``unknown`` is the VLM's own answer (decision 286c: it drops only this reference);
+    ``unverified`` means no valid verdict exists. Neither is ever a keep.
     """
 
     reference_id: str = Field(pattern=r"^R[1-9][0-9]{0,2}$")
     reference_asset_id: RegistryId
     blob_id: Sha256Digest
-    verdict: Literal["keep", "drop_conflict", "drop_off_concept", "unverified"]
+    verdict: Literal["keep", "drop_conflict", "drop_off_concept", "unknown", "unverified"]
     reason: str | None = Field(min_length=1, max_length=MAX_VERDICT_REASON_CHARACTERS)
 
     @model_validator(mode="after")
@@ -523,6 +528,29 @@ class GenerationBundleMaterial:
                 or len(data) != sizes[blob_id]
             ):
                 raise GenerationReferenceError("stored blob digest differs")
+
+
+def frozen_bundle_withheld(
+    bundle: GenerationReferenceBundle,
+    member_blob_ids: frozenset[str],
+    *,
+    verification_on: bool,
+) -> str | None:
+    """Why correction may not reuse the frozen service bundle, or None (R3-REF-VERIFY).
+
+    Correction reuses every member of the knowledge-service bundle, so after a verification
+    it may do so only when each member is a reference the VLM kept for this request (an
+    allowlist). Without a record and with verification off the bundle is reused as before;
+    with verification on, a bundle without a record is reused only when it has no member.
+    """
+
+    record = bundle.reference_verification
+    if record is None and not verification_on:
+        return None
+    if record is not None and record.status != "verified":
+        return REFERENCE_VERIFICATION_UNAVAILABLE
+    kept = {item.blob_id for item in bundle.references} if record is not None else set()
+    return None if member_blob_ids <= kept else FROZEN_MEMBER_UNVERIFIED
 
 
 @dataclass(frozen=True, slots=True)
@@ -873,6 +901,7 @@ def _subject_noun(subject: str) -> str:
 
 __all__ = [
     "CAP_REASONS",
+    "FROZEN_MEMBER_UNVERIFIED",
     "GENERATION_BUNDLE_VERSION",
     "MAX_VERDICT_REASON_CHARACTERS",
     "REFERENCE_VERIFICATION_UNAVAILABLE",
@@ -900,6 +929,7 @@ __all__ = [
     "allocate_generation_references",
     "build_generation_bundle",
     "compile_generation_roster",
+    "frozen_bundle_withheld",
     "generation_bundle_sha256",
     "prompt_conflicts_with_roster",
 ]

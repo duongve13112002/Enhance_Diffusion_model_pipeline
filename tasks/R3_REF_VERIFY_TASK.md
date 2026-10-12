@@ -51,6 +51,17 @@ New block `generation_pipeline.retrieval.reference_verification` (schema `config
 - 17:40 ctx-nudge. DONE: config model + RuntimeSettings check + job-deadline validator (`config.py`); block in all 6 profiles (dev/8gb: 300 s, others 120 s); test factories (`REFERENCE_VERIFICATION` constant in `test_generation_retrieval.py`, factory default mode off; `_off` uses on); `generation_references.py`: 3 drop outcomes, `VERIFICATION_DROP_OUTCOMES`, cap `reference_verification_unavailable`, models `GenerationReferenceVerdictRecord`/`GenerationReferenceVerificationRecord`, bundle field `reference_verification` (exclude_if None) + `_validate_verification`. Decisions: VLM verdict enum adds `unknown` (= failure, whole verification unavailable); VLM identity = reported wire `model` (client already refuses `model != expected_model`); request digest = sha256(UTF-8 prompt) (`prompts.build_prompt_envelope`). NEXT: new module `generation_reference_verification.py` (template, `qwen_reference_verifier`, `_parse`, `verify_generation_references` + apply), runtime `verify_references`, orchestrator stage in `_retrieve`, prompt doc, depth row, tests, note.
 - 18:30 ctx-nudge. DONE: new module (`parse_verdicts`, `apply_reference_verdicts`, `is_verification_of` = orchestrator re-derives the result bundle from its record, `qwen_reference_verifier`); orchestrator `_verify_references` in `_retrieve` (heavy stage `reference_verification`, priority = enhancement; overrun -> `stage_timeout`, error -> `orchestrator_error`, wrong result -> `verification_binding_mismatch`, all unavailable+cap; Deadline/Cancel/StageFailure re-raised); runtime `ProductionGenerationStages.verify_references` (per-call timeout = min(stage end, job deadline)) + `reference_verifier` kwarg (None -> `verifier_not_configured` fail-closed) + wiring by `vlm_stage`; prompt doc `prompts/vlm/generation-reference-verify.md` + README row; depth row; `ScriptedStages.verify_references` double; CAP allowlist pin updated in `test_generation_references.py`; `tests/unit/test_generation_reference_verification.py` (53/54 pass; injection test needs a ledger-trusted text). Existing 6 generation suites green (352). NEXT: fix injection test; orchestrator tests (timeline heavy, overrun cap, cancel, stored bundle verified, R-225 in job); config override/refusal tests + profiles on; run json_depth/hash_scopes/8gb/http suites; ruff/mypy; mutants; note + task-file sections.
 
+### Attempt 2 progress (opus-refverify2)
+
+- Read both reviews and decision 286. F1 readers of the retrieved set: `_retrieve` return (`outcome.images`, all sent blobs) -> `_Pending.images` -> `CorrectionHandoff.reference_blobs`; stored `service_bundle` artifact (raw service reply, digest-bound, cannot be trimmed); `generation_correction._frozen` reuses every service member (`auto_references.audit_items` indexes `blobs[...]`, so a filtered blob map alone would KeyError). Correction echo of bundle ids comes from the correction job's stored auto-reference bundle (`generation_correction.py:322-331`); none stored -> echoes None.
+- F1 plan: `_retrieve` returns only kept blobs; correction reuses the frozen service bundle only when no verification record exists (mode off) or the record is `verified` and every service member blob is a kept reference; otherwise the correction runs as if no bundle was frozen (`retrieved=None`, `frozen_bundle_absent`, expected echoed ids None). One pure rule shared by every site.
+- F1 done in code (not yet tested): `generation_references.frozen_bundle_withheld` + `FROZEN_MEMBER_UNVERIFIED`; pipeline `_retrieve` returns kept blobs only; `_frozen_withheld` (parse + id check + rule) in `_correct`; `CorrectionHandoff.frozen_bundle_withheld` + `frozen_service_ids` property (expected echo); `_Pending.frozen_service_ids` feeds the claim facts in `_conclude_job`; adapter `_frozen` honours withheld, refuses `frozen_bundle_unverified` as defence; metadata ids follow `frozen_service_ids`.
+- Sibling found (binding class): `_bind_request` compares `ledger.sha256` with `bundle.ledger_sha256`, which is `combined_ledger_sha256(original, enhanced)` when caller-enhanced keywords were retrieved, so every such job is verification-unavailable (fail-closed, quality loss). Fix: bind the keyword-set ledger digest the pipeline already checked.
+- Done (code): F-01 `_restore_bundle` guard (`resume_reference_verification_missing`, ledger check honours caller-enhanced combined digest); F2 pin; 286c (`unknown` -> verdict `unknown`, outcome `dropped_reference_unknown`, `verdict_unknown` removed); F-04 (adapter and `ask` keep the last digest only). Gemini F-02 = false positive: stage `verification` has no role in `STAGE_TO_ROLE` and always uses the primary connection (`vlm_selection.role_settings` 342-348); `descriptor("verification")` raises. `config.py` left byte-identical; pin test `test_the_verification_stage_checks_the_primary_connection_and_audit_its_role`.
+- Done (tests, 150 passed): verification unit tests (unknown drop, all-unknown, F-04 digests, ledger mutant, caller-enhanced combined bind), config pin.
+- Done later: 286a terminal rule (`_correction_pass_is_bound` refuses when the job carries `reference_verification_unavailable`; property oracle + example test); StubCorrector echo; pipeline F1 tests (all kept reuse, conflict/off-concept/unknown withheld, timeout withheld + never a pass); adapter withheld/defence tests; F-01 resume tests (real 8 GB digest off vs on `config_changed`, guard `resume_reference_verification_missing`, foreign ledger/prompt `resume_retrieval_unavailable`; `crash()` helper gained `config_sha256`); prompt contract; N085 note (N084 deleted) and index row. 128 passed across the 4 touched test files.
+- Completed: see "Attempt 2" below.
+
 ## Design (written before code)
 
 - **Placement:** new orchestrator stage `reference_verification` in `GenerationPipelineService._retrieve`, after the bundle binding check and BEFORE artifacts are stored, so the stored bundle, resume and correction all see only the verified bundle. `_stage(..., heavy=True)` (GPU lease on 8 GB; VLM unload is the existing managed-pool idle lifecycle), stage seconds = `reference_verification.timeout_seconds`, timing in `run.timeline`.
@@ -122,7 +133,7 @@ Base commit `3a929196`; installed `.venv` packages unchanged.
 | 6 profiles | Block, `mode: "on"` |
 | `prompts/vlm/generation-reference-verify.md` (new), `prompts/README.md` | Contract plus row |
 | `tests/fixtures/r3_depth_inventory.json` | BOUNDED row `parse_verdicts` |
-| `docs/note/N084-generation-reference-verification.md` (new), `docs/note/README.md` | Note plus index row |
+| `docs/note/N085-generation-reference-verification.md` (new; was N084), `docs/note/README.md` | Note plus index row |
 | Tests | New `test_generation_reference_verification.py` (54), `test_generation_reference_verification_pipeline.py` (10); config tests in `test_generation_retrieval_config.py`; factories in `test_generation_retrieval.py`; double in `generation_pipeline_doubles.py`; CAP pin in `test_generation_references.py` |
 
 ## Tests and checks
@@ -193,10 +204,10 @@ Retained literals in the changed path:
 
 1. **No refill after a drop.** The frozen allocation is not re-queried. Recommend keeping it: a refill would need a second retrieval plus verification round inside the deadline.
 2. **Oversize reference is refused, not downscaled** (fail closed). Recommend keeping it: the VLM sees exactly what the generator receives. Revisit if the 8 GB live run shows frequent caps.
-3. **`unknown` verdict makes the whole verification unavailable.** Alternative: drop only that reference. Recommend keeping it, because the user asked that a wrong VLM never silently passes.
+3. **Decided (286c):** an `unknown` verdict drops only that reference (`dropped_reference_unknown`); a malformed or incomplete reply still makes the whole verification unavailable. (Q1 decided by 286b: no refill.)
 4. **Mode on while retrieval is off is allowed**: no call, record `not_applicable`. Recommend keeping it, so profiles carry the user default.
 5. **Stage overrun records `calls=0`**: the worker result is lost after the overrun. Recommend accepting it, since the cap and timeline carry the evidence.
-6. **Resume never re-verifies.** A job first run with mode off and resumed with mode on stays unverified. Recommend accepting it (once per job; frozen bundle).
+6. **Corrected (attempt 2):** resume never re-verifies, but a job frozen under mode off is never resumed under mode on: the mode is in the real configuration digest (`config_changed`), and independently `_restore_bundle` refuses a bundle with references and no `verified` record under mode on (`resume_reference_verification_missing`) and a bundle bound to another prompt or ledger (`resume_retrieval_unavailable`).
 
 ## not_run
 
@@ -206,14 +217,57 @@ Retained literals in the changed path:
 - Full suite: worktrees never run it.
 - Re-runs of the 2164-test lists after the final small test edits: superseded by the focused re-runs listed above.
 
+## Attempt 2 (opus-refverify2, decisions 286a-c)
+
+### Fixes per finding
+
+| Finding | Bug class | Fix | Siblings swept |
+|---|---|---|---|
+| F1 (P1) | unverified material reaches a downstream consumer | `_retrieve` returns kept blobs only; correction reuses the digest-bound service bundle only when every member is kept (`generation_references.frozen_bundle_withheld`, `_frozen_withheld`), else the handoff carries no reply, no blob, ids `(None, None)` and records `frozen_bundle_withheld`; adapter `_frozen` refuses an unkept member (`frozen_bundle_unverified`); 286a: `_correction_pass_is_bound` refuses any job capped `reference_verification_unavailable`, so a correction never completes it | Reader sweep below |
+| F-01 | evidence reuse across a changed policy or binding | `_restore_bundle` guard (`resume_reference_verification_missing`) and prompt/ledger binding (combined digest honoured for caller-enhanced); open question 6 corrected | config digest (real 8 GB profile, mode off vs on), `_bind_request` ledger binding (caller-enhanced combined digest, was always unavailable) |
+| F2 | stale pin | renamed and truthful pin in `test_r3_gen_enhance_deadline.py` | none |
+| 286c | verdict vocabulary to outcome mapping | `unknown` drops only its reference (`dropped_reference_unknown`, verdict record `unknown`); malformed or incomplete replies still fail whole | parser, `apply_reference_verdicts`, record Literal, `VERIFICATION_DROP_OUTCOMES`, Hypothesis property, prompt contract, N085 |
+| F-04 (P3) | multi-value evidence binding | at most the last well-formed reply digest per failed call | adapter `qwen_reference_verifier` and `_Verification.ask` |
+| Ledger-digest mutant (P3) | binding | test with same prompt, other requirements | combined-digest bind test |
+| Note text (P3) | doc truth | N085: correction reuse is conditional; resume and 286a rules stated | prompt contract, index row |
+| Gemini F-02 | none | `no_change_needed`: stage `verification` always uses the primary connection; pin test added | `config.py` byte-identical |
+| Gemini F-04 | as F-04 | as F-04 | as F-04 |
+
+Reader sweep (consumers of the retrieved set): generator `generate_args`, acceptance `references`, prompt composition (`bundle.references`), stored `bundle`/`reference` artifacts, resume `_restore_bundle`, stored `service_bundle` -> `CorrectionHandoff.service_bundle_bytes`, `_Pending.images` -> `reference_blobs`, correction adapter `_frozen`, terminal `_correction_pass_is_bound`, record `retrieval.references`. All see kept references only or nothing.
+
+### Tests and checks
+
+- New/changed tests: verification unit (unknown drop, all-unknown, digest per failed call, ledger mutant, caller-enhanced bind, `frozen_bundle_withheld` rule); pipeline (all-kept reuse, `drop_conflict`/`drop_off_concept`/`unknown` withheld with correction, timeout withheld and never a pass, real-digest `config_changed`, guard, foreign ledger/prompt); adapter (withheld = no bundle, unkept member refused); correction stage (286a oracle in the 600-example property plus an example); config pin. `crash()` helper gained `config_sha256`.
+- Focused suites (`test_slot.py`, `-n 2`): 19 files (touched modules plus `test_json_depth`, `test_evidence_hash_scopes`, `test_r3_gen_8gb_profile`, `test_generation_http_client`, `test_r3_gen_enhance_deadline`): **1157 passed, 1 warning**. The other 34 `test_generation_*`/`test_r3_e2e_generation*` files: **2933 passed, 2 warnings**.
+- `ruff check` (14 changed .py): `All checks passed!`; `ruff format --check`: `14 files already formatted`. mypy `src/image_correction`: `Success: no issues found in 266 source files`. The mypy fix (`_correct` local `stored_service`) came after the suite runs; only the mutant baseline (verification, pipeline and adapter files) ran on it: passed.
+
+### Mutants (scratch copy of `src tests prompts configs contracts scripts tasks`, focused files, `-n 2 -x`)
+
+M1 every reply digest kept, M2 correction rescues an unavailable job, M3 strict-subset reuse, M4 resume guard removed, M5 unknown recorded as conflict, M6 withheld handoff keeps blobs, M7 resume ignores the ledger, M8 adapter ignores withheld, M9 caller-enhanced exemption widened: **9/9 killed**. Attempt-1 mutants not replayed (their lines unchanged except M3, superseded by 286c tests).
+
+### Configuration audit and hash scope
+
+- Configuration impact: None. No setting added or changed; `config.py` and profiles byte-identical to HEAD.
+- New literals, all protocol-bound: `frozen_member_unverified`, `dropped_reference_unknown`, `resume_reference_verification_missing`, `frozen_bundle_unverified`, `frozen_bundle_unreadable`, `frozen_bundle_binding_mismatch`, record key `frozen_bundle_withheld`. Safety-bound: `received[-1:]` (one digest per failed call). Defect: none.
+- Hash scope: no top-scope file touched in attempt 2 (`test_evidence_hash_scopes` passed); attempt-1 staleness from `config.py` unchanged.
+
+### Residuals and not_run
+
+- Pre-existing, fail closed: `generation_correction._frozen` compares the bundle's combined ledger digest with the job ledger, so a caller-enhanced frozen bundle fails `frozen_bundle_binding_mismatch` (correction errors, generation result kept). Separate task.
+- Withholding the whole service bundle when one member was dropped can lower correction quality (the reply is digest-bound and cannot be trimmed).
+- `_frozen_withheld` `frozen_bundle_unreadable`/`frozen_bundle_binding_mismatch` branches have no dedicated test (the artifact digest check runs first; defence in depth).
+- `not_run`: mypy on tests (outside configured scope), live VLM, CI, full suite.
+
 ## Handoff
 
-- **Current status:** attempt 1 complete, uncommitted in the worktree; checks green as listed.
+- **Current status:** attempt 2 complete, uncommitted in the worktree; checks green as listed in Attempt 2.
+- **Superseded attempt-1 status:** attempt 1 complete, uncommitted in the worktree; checks green as listed.
 - **What was already done:**
   - stage, binding, runtime wiring, config, profiles, prompt contract, depth row and note;
   - 64 new tests plus config tests;
   - 8 mutants (7 killed, 1 equivalent).
 - **What the next agent must do:**
   - review (high risk: evidence binding, fail-closed path, heavy-slot lifecycle);
-  - PM: resolve the N084 number collision, decide the open questions, refresh the stale route manifests, run CI.
+  - re-review only the attempt-2 delta (each finding above, the 286a terminal rule);
+  - PM: N085 rename done (N084 deleted); open questions 2, 4, 5 remain; refresh the stale route manifests, run CI.
 - **What must not be repeated:** the research rows above, the hash-scope probe and the mutant set (replay only if the target lines change).

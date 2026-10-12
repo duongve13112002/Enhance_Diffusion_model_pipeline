@@ -15,6 +15,7 @@ import threading
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from types import EllipsisType
 from typing import Any
 
 import pytest
@@ -37,10 +38,12 @@ from image_correction.generation_reference_verification import (
     verify_generation_references,
 )
 from image_correction.generation_references import (
+    FROZEN_MEMBER_UNVERIFIED,
     REFERENCE_VERIFICATION_UNAVAILABLE,
     GenerationReferenceBundle,
     GenerationReferenceError,
     build_generation_bundle,
+    frozen_bundle_withheld,
 )
 from image_correction.qwen_client import InlineImageAttachment, OwnedRawResponse, QwenClientError
 from image_correction.requirement_ledger import RequirementLedger
@@ -144,13 +147,16 @@ def verify(
     remaining: Callable[[], float] = lambda: 60.0,
     cancelled: Callable[[], bool] = lambda: False,
     owner: str = "job-1",
+    bound: str | EllipsisType | None = ...,
 ) -> ReferenceVerificationResult:
+    # The keyword set binds the original ledger's digest unless a test names another one.
     return verify_generation_references(
         verifier,
         bundle=bundle,
         images=images,
         request_text=text,
         ledger=ledger,
+        bound_ledger_sha256=ledger.sha256 if bound is ... else bound,
         settings=settings,
         owner_run_id=owner,
         remaining_seconds=remaining,
@@ -243,6 +249,52 @@ def test_dropping_every_reference_is_text_only_and_still_not_a_cap() -> None:
     assert result.bundle.cap_reasons == ()
 
 
+def test_an_unknown_verdict_drops_only_its_reference_with_its_own_outcome() -> None:
+    """Decision 286c: ``unknown`` keeps the verified references and is not a cap (R-225)."""
+
+    bundle, images, ledger = retrieved()
+    result = verify(ScriptedVerifier(verdicts(R2="unknown")), bundle, images, ledger)
+    verified = result.bundle
+    record = verified.reference_verification
+    assert result.status == "verified" and result.failure is None and record is not None
+    assert verified.cap_reasons == bundle.cap_reasons == ()
+    first, second, third = bundle.references
+    assert [(item.blob_id, item.roster_index) for item in verified.references] == [
+        (first.blob_id, 1),
+        (third.blob_id, 2),
+    ]
+    outcome = {item.blob_id: item.outcome for item in verified.allocations}
+    assert outcome[second.blob_id] == "dropped_reference_unknown"
+    assert {item.blob_id: (item.verdict, item.reason) for item in record.verdicts}[
+        second.blob_id
+    ] == ("unknown", "reason R2")
+    assert result.evidence["verdicts"]["R2"] == "unknown"
+    assert is_verification_of(bundle, verified)
+
+
+def test_unknown_on_every_reference_is_text_only_verified_and_not_a_cap() -> None:
+    """286b/c: no refill; a keyword that loses every reference follows R-225."""
+
+    bundle, images, ledger = retrieved()
+    result = verify(
+        ScriptedVerifier(
+            _second_call(
+                lambda ids: reply([(i, "unknown", "unclear") for i in ids]),
+                lambda ids: reply([(i, "unknown", "unclear") for i in ids]),
+            )
+        ),
+        bundle,
+        images,
+        ledger,
+    )
+    assert result.status == "verified" and result.bundle.status == "text_only"
+    assert result.bundle.cap_reasons == ()
+    assert {item.outcome for item in result.bundle.allocations} <= {
+        "dropped_reference_unknown",
+        *(item.outcome for item in bundle.allocations if item.outcome != "sent"),
+    }
+
+
 # Failure kinds: never a keep (2.1, 2.2, 2.3, 2.4) -----------------------------------------
 
 
@@ -271,10 +323,6 @@ FAILURES: dict[str, tuple[Answer, str]] = {
     "repeated_id": (
         lambda ids, _c: reply([(ids[0], *KEEP_ALL)] * len(ids)),
         "vlm_reply_invalid",
-    ),
-    "unknown_verdict": (
-        lambda ids, _c: reply([(i, "unknown", "cannot tell") for i in ids]),
-        "verdict_unknown",
     ),
     "verdict_outside_vocabulary": (
         lambda ids, _c: reply([(i, "maybe", "unsure") for i in ids]),
@@ -306,10 +354,6 @@ FAILURES: dict[str, tuple[Answer, str]] = {
         _second_call(_keep, ReferenceVerifierError("timeout")),
         "vlm_timeout",
     ),
-    "second_chunk_unknown": (
-        _second_call(_keep, lambda ids: reply([(i, "unknown", "unclear") for i in ids])),
-        "verdict_unknown",
-    ),
     "other_model_on_second_call": (
         _second_call(_keep, lambda ids: reply([(i, *KEEP_ALL) for i in ids], model="other")),
         "vlm_model_inconsistent",
@@ -326,13 +370,46 @@ def test_every_failure_kind_sends_nothing_and_caps(kind: str) -> None:
     assert is_verification_of(bundle, result.bundle)
 
 
-def test_a_failed_call_keeps_only_well_formed_reply_digests() -> None:
+def test_correction_reuses_a_frozen_bundle_only_when_every_member_was_kept() -> None:
+    """F1: the one rule every correction consumer applies (pipeline and adapter)."""
+
     bundle, images, ledger = retrieved()
-    error = ReferenceVerifierError("model_mismatch", ("a" * 64, "not-a-digest"))
+    members = frozenset(item.blob_id for item in bundle.references)
+    assert frozen_bundle_withheld(bundle, members, verification_on=False) is None
+    # Mode on but never verified (a bundle frozen under mode off): withheld.
+    assert frozen_bundle_withheld(bundle, members, verification_on=True) == FROZEN_MEMBER_UNVERIFIED
+    assert frozen_bundle_withheld(bundle, frozenset(), verification_on=True) is None
+    kept = verify(ScriptedVerifier(), bundle, images, ledger).bundle
+    dropped = verify(ScriptedVerifier(verdicts(R2="unknown")), bundle, images, ledger).bundle
+    failed = verify(
+        ScriptedVerifier(lambda _i, _c: ReferenceVerifierError("timeout")), bundle, images, ledger
+    ).bundle
+    for on in (True, False):
+        assert frozen_bundle_withheld(kept, members, verification_on=on) is None
+        assert frozen_bundle_withheld(dropped, members, verification_on=on) == (
+            FROZEN_MEMBER_UNVERIFIED
+        )
+        assert frozen_bundle_withheld(failed, members, verification_on=on) == (
+            REFERENCE_VERIFICATION_UNAVAILABLE
+        )
+        assert frozen_bundle_withheld(failed, frozenset(), verification_on=on) == (
+            REFERENCE_VERIFICATION_UNAVAILABLE
+        )
+    kept_ids = frozenset(item.blob_id for item in dropped.references)
+    assert frozen_bundle_withheld(dropped, kept_ids, verification_on=True) is None
+
+
+def test_a_failed_call_binds_only_its_last_well_formed_reply_digest() -> None:
+    """Gemini F-04: one failed call binds at most one reply, so the record never holds more
+    reply digests than calls (``validate_record`` would refuse it)."""
+
+    bundle, images, ledger = retrieved()
+    error = ReferenceVerifierError("model_mismatch", ("a" * 64, "b" * 64, "not-a-digest"))
     result = verify(ScriptedVerifier(lambda _i, _c: error), bundle, images, ledger)
     record = result.bundle.reference_verification
     assert_unavailable(result, "vlm_model_mismatch")
-    assert record is not None and record.reply_sha256s == ("a" * 64,) and record.calls == 1
+    assert record is not None and record.reply_sha256s == ("b" * 64,) and record.calls == 1
+    assert is_verification_of(bundle, result.bundle)
 
 
 # Request and ledger binding (1.4), verbatim request (3.1-3.3), injection (3.4) -------------
@@ -355,6 +432,55 @@ def test_a_request_or_ledger_that_is_not_the_bundles_is_refused_before_any_call(
     )
     assert_unavailable(result, "request_binding_mismatch")
     assert verifier.calls == []
+
+
+def test_a_ledger_with_the_same_prompt_but_other_requirements_is_refused() -> None:
+    """Same prompt digest, different ledger digest: refused whether the keyword set binds
+    the new ledger or still names the bundle's (an original-only bundle)."""
+
+    bundle, images, ledger = retrieved()
+    other = ledger.model_copy(update={"requirements": ledger.requirements[:1]})
+    assert other.original_prompt_sha256 == ledger.original_prompt_sha256
+    assert other.sha256 != ledger.sha256 == bundle.ledger_sha256
+    for bound in (other.sha256, bundle.ledger_sha256, None):
+        verifier = ScriptedVerifier()
+        assert_unavailable(
+            verify(verifier, bundle, images, other, bound=bound), "request_binding_mismatch"
+        )
+        assert verifier.calls == []
+    assert_unavailable(
+        verify(ScriptedVerifier(), bundle, images, ledger, bound=None), "request_binding_mismatch"
+    )
+
+
+def _caller_enhanced(bundle: GenerationReferenceBundle, combined: str) -> GenerationReferenceBundle:
+    body = _body(bundle)
+    body |= {
+        "keyword_source": "original_plus_caller_enhanced",
+        "enhanced_keywords_source": "caller_enhanced",
+        "enhanced_prompt_sha256": "e" * 64,
+        "ledger_sha256": combined,
+    }
+    return build_generation_bundle(body)
+
+
+def test_a_caller_enhanced_bundle_binds_the_combined_ledger_digest() -> None:
+    """Sibling of the binding class: caller-enhanced keywords bind the combined digest of
+    both ledgers, so only the keyword set's bound digest may differ from the ledger's."""
+
+    plain, images, ledger = retrieved()
+    combined = "c" * 64
+    bundle = _caller_enhanced(plain, combined)
+    result = verify(ScriptedVerifier(), bundle, images, ledger, bound=combined)
+    assert result.status == "verified"
+    record = result.bundle.reference_verification
+    assert record is not None and record.ledger_sha256 == combined
+    for bound in (None, ledger.sha256, "d" * 64):
+        verifier = ScriptedVerifier()
+        assert_unavailable(
+            verify(verifier, bundle, images, ledger, bound=bound), "request_binding_mismatch"
+        )
+        assert verifier.calls == []
 
 
 def test_the_original_request_travels_verbatim_as_data_with_the_trusted_ledger() -> None:
@@ -620,7 +746,7 @@ def test_apply_refuses_ambiguous_or_incomplete_verdicts() -> None:
         apply_reference_verdicts(bundle, verdicts={"R1": KEEP_ALL}, failure=None, **common)
     with pytest.raises(GenerationReferenceError, match="vocabulary"):
         apply_reference_verdicts(
-            bundle, verdicts={**keep, "R2": ("unknown", "?")}, failure=None, **common
+            bundle, verdicts={**keep, "R2": ("maybe", "?")}, failure=None, **common
         )
 
 
@@ -685,10 +811,7 @@ def test_the_parser_never_raises_and_never_accepts_free_text_property(content: s
 def test_applied_verdicts_bind_each_wire_id_to_its_own_blob_property(data: st.DataObject) -> None:
     bundle, images, ledger = retrieved()
     by_id = {
-        f"R{item.roster_index}": data.draw(
-            st.sampled_from(("keep", "drop_conflict", "drop_off_concept"))
-        )
-        for item in bundle.references
+        f"R{item.roster_index}": data.draw(st.sampled_from(VERDICTS)) for item in bundle.references
     }
     order = data.draw(st.permutations(list(by_id)))
 
@@ -769,7 +892,9 @@ def test_the_qwen_adapter_leases_per_call_and_maps_client_errors() -> None:
     }
     got = qwen_reference_verifier(factory(owned))(**call)
     assert (got.content, got.sha256, got.model) == (owned.content, owned.sha256, MODEL)
-    error = QwenClientError("model_mismatch", "redacted", raw_responses=(owned, "junk"))
+    # A failed call binds only its last received reply (Gemini F-04).
+    earlier = _owned('{"verdicts": [1]}')
+    error = QwenClientError("model_mismatch", "redacted", raw_responses=(earlier, owned, "junk"))
     with pytest.raises(ReferenceVerifierError) as caught:
         qwen_reference_verifier(factory(error))(**call)
     assert caught.value.code == "model_mismatch"

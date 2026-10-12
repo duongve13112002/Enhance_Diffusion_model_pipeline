@@ -7,6 +7,7 @@ through the real loader; all keys named here are paths only, never key contents.
 
 from __future__ import annotations
 
+import copy
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -680,6 +681,22 @@ def test_reference_verification_must_fit_its_vlm_connection(
     # The same values are not checked while the stage is off.
     off = _dev_with_verification(**updates, mode="off")
     assert RuntimeSettings.model_validate(off).generation_pipeline is not None
+
+
+def test_the_verification_stage_checks_the_primary_connection_and_audit_its_role() -> None:
+    """``verification`` has no role and always calls the primary connection
+    (``vlm_selection.role_settings``); ``audit`` follows the planner role's connection."""
+
+    payload = _dev_with_verification(vlm_stage="verification")
+    limit = payload["generation_pipeline"]["retrieval"]["reference_verification"]["max_image_bytes"]
+    side = copy.deepcopy(payload["vision"])
+    side["max_image_bytes"] = limit - 1
+    payload["vlm"]["connections"] = {"side": side}
+    payload["vlm"]["providers"]["qwen-requirement-planner"]["connection"] = "side"
+    RuntimeSettings.model_validate(copy.deepcopy(payload))
+    payload["generation_pipeline"]["retrieval"]["reference_verification"]["vlm_stage"] = "audit"
+    with pytest.raises(ValidationError, match="image bytes exceed"):
+        RuntimeSettings.model_validate(payload)
 
 
 def test_reference_verification_counts_against_the_job_deadline() -> None:

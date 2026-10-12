@@ -108,6 +108,7 @@ async def crash(
     store: GenerationJobStore | None = None,
     seed: int | None = None,
     service_kwargs: dict[str, Any] | None = None,
+    config_sha256: str = CONFIG,
     **limits: int | str,
 ) -> Crashed:
     """Run a job until it blocks at ``at`` (plan, prepare, generate1, generate2, accept), then
@@ -130,7 +131,7 @@ async def crash(
         first,
         settings=chosen,
         store=job_store,
-        config_sha256=CONFIG,
+        config_sha256=config_sha256,
         **(service_kwargs or {}),
     )
     job, _ = await service.submit(
