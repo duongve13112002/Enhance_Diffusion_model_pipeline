@@ -90,3 +90,41 @@ Checks (scratch `.tmp/rerev3/scratch`; `image_correction` origin asserted; `test
   - Ruff/mypy (author ran them; no suspicion);
   - full suite (worktree rule);
   - live VLM, R-073 and GPU (not authorized).
+
+## Attempt 4 delta check
+
+Scope: `git diff f3b0e16d 1bfcb687`, excluding the a3 section. The changed code is:
+
+- `observation_audit.exact_count_total` (now routed through `trusted_count`);
+- `count_observation.attested_total` and `attested_match` (now take `bound_entities`);
+- `candidate_coordinator._count_attested` (resolves `depends_on` to ENTITY texts);
+- WP9 sources and their test;
+- the tests and N087.
+
+**Verdict: ACCEPT.** No P0-P2 finding remains. There is one new P3 (J1).
+
+| Point | Answer | Evidence |
+|---|---|---|
+| 1 H1 | **Fixed as a class.** The counted noun phrase must equal the whole certified nominal of an ENTITY text bound by `depends_on` id (`trusted_count` → `_same_phrase`; only the head may change number). <br>• **Never attest** with entity "apples": my 5 texts and "each", "extra", "max", "total", "lost", "taken", "eaten", "less", "fewer", "only" after the noun; "missing", "removed", "extra", "fewer", "other", "more", "remaining" and "red" before the noun; and "these 2 apples". <br>• **Still attest:** "2 apples are present", "the 2 apples", "exactly 2 apples" with entity "an apple", "2 apples on the table" with ledger entity "a table". <br>• **Coordinator (G17 cases):** a missing, empty, string, unknown-id or non-ENTITY `depends_on`; a duplicate ENTITY id; a non-string id or text. Each returns False, and a `KeyError` or `TypeError` is caught. <br>• **Property (`test_property_i3_only_the_bound_entity_is_ever_counted`) is sound:** it checks that the positive case attests. Every non-tail suffix, and every other noun outside the entity's word stems, is refused. Its `assume` filters drop only the two affirmative tails and nouns sharing the entity stem. They do not remove the H1 words | probe p1 (42 rows); coordinator tests read; mutants N3, N4 |
+| 2 WP9 | Fixed. `add_counts.py` is in `IMPLEMENTATION_SOURCES`, and `test_every_certified_implementation_source_exists` names it. The author's M3 (entry dropped) was killed. WP9 manifests need a refreeze (PM) | diff; grep |
+| 3 Regressions | None in the changed lines. <br>• `exact_count_total` has one non-test caller (`attested_total`). `trusted_count` is unchanged. <br>• The location tail is still bound to ledger ENTITY texts (`entities`). <br>• No setting, default, prompt revision, module or parse site was added. <br>• Positive paths (one bound entity, two bound entities with a place) still attest | probe p1; diff |
+| 4 Residuals | **Agree: all fail-closed.** "At most N", relative edits with a numeral and two-number texts only demote to `unverifiable`. An unbound COUNT, a non-ENTITY target and a modified noun ("2 red apples" bound to "apples") keep G17. Add one fail-closed sibling to the record: an ENTITY recorded as a phrase rather than a bare nominal ("a red apple on the table") never attests | probe p1 |
+
+| ID | Sev | Location | Input / probe | Observed vs expected | Impact | Fix (nonblocking) | Evidence |
+|---|---|---|---|---|---|---|---|
+| J1 | P3 | `exact_count_total` → `trusted_count` → `_certified_nominal(target)` (function-word denylist) | `attested_total("2 apples removed", ("apples removed",))` → 2; `attested_total("2 missing apples", ("missing apples",))` → 2. "Extra apples" is refused (it is a quantity word) | The allowlist is only as strong as the ENTITY's recorded text. That text is certified by the same denylist nominal, so an absence word is caught only if the planner keeps it out of the ENTITY itself | A false pass needs the planner to record an absence word as the ENTITY *and* as the COUNT noun, and the VLM to answer exactly N. An ENTITY "missing apples" is already a planner defect, and the same trust root (N5 `trusted_count`) gates placement today. So J1 is not this task's class regression | In a later ledger/N5 task, refuse absence and distributive participles in `_certified_nominal` for ENTITY texts, with a sweep of `trusted_count` callers | reproduced (probe p1) |
+
+Checks (scratch `.tmp/rerev4/scratch`; `image_correction` origin asserted; `test_slot.py`, `-n 2`):
+
+- Hypothesis `--hypothesis-profile=explore`, `-k property` over `test_count_observation.py` and `test_count_attestation.py`: **7 passed**, including the new I3 property.
+- Mutants:
+  - N3 (`_count_attested` ignores the `depends_on` ids, so every ledger ENTITY is a target): **killed** (3 failed, 222 passed).
+  - N4 (`exact_count_total` needs only a non-empty binding, not the bound noun): **killed** (17 failed, 208 passed).
+  - Sources restored, `diff -rq` clean.
+- Probe: p1 (42 texts and bindings through `attested_total` and `attested_match`).
+- `not_run`:
+  - the author's 3 mutants and 444-test focused run (decision 111);
+  - WP9 tests and `test_evidence_hash_scopes.py` (list entry checked by inspection);
+  - Ruff/mypy (author ran them; no suspicion);
+  - full suite (worktree rule);
+  - live VLM, R-073 and GPU (not authorized).
