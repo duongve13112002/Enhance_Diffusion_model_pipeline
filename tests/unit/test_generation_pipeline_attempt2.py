@@ -25,6 +25,7 @@ import pytest
 
 from image_correction.auto_reference_client import AutoReferenceClientError
 from image_correction.generation_jobs import (
+    MAX_RECORD_BYTES,
     GenerationJob,
     GenerationJobState,
     GenerationJobStore,
@@ -339,7 +340,8 @@ async def test_a_record_over_its_bound_ends_the_job_and_frees_its_queue_slot(
         send_references=False,
         cap_reasons=(),
         enhancer_saw=(),
-        lineage={"blob": "z" * 1_200_000},
+        # Over the record bound, which grows with the job's candidate bound (fix 1).
+        lineage={"blob": "z" * (MAX_RECORD_BYTES + 1)},
     )
     service, _, store = make_service(tmp_path, stages, settings=settings)
     for index in range(4):  # twice the capacity: every one is admitted and ends

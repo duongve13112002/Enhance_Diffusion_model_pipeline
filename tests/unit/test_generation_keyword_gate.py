@@ -17,19 +17,26 @@ from hypothesis import strategies as st
 
 from image_correction import auto_reference_safety as old_safety
 from image_correction.generation_keyword_gate import (
+    _ENGLISH_NEGATION,
+    _FOREIGN_PLAIN,
+    _LIFTABLE_CUES,
+    _ZERO_WORDS,
     COMPATIBILITY_FORM,
     CONTROL_CHARACTER,
     DEIXIS,
     EMPTY_TEXT,
     IMAGE_REFERENCE,
     NEGATION_CUE,
+    NEVER_LIFTED_REASONS,
     NUMERAL,
     SCRIPT_MIXED,
     SCRIPT_UNSUPPORTED,
     SUBJECT_CHARACTER,
     TEXT_TOO_LONG,
     ZERO_QUANTITY,
+    CueWaiver,
     KeywordGate,
+    _unfoldable_latin,
     denial_cue_spans,
     denial_cues,
     denial_refusal,
@@ -333,28 +340,110 @@ def test_a_word_the_reviewed_lexicon_matches_is_always_a_gate_cue_property(word:
     if re.fullmatch(r"[a-z]+(?:'[a-z]+)?", word) is None:
         return
     view = reviewed_fold(word)
-    # Decision 282g leaves only the glued privative forms ("afree", "sleeveless") to the ledger.
-    glued = re.fullmatch(r"[a-z']+(?:free|less)", view) is not None
-    whole = (_NEGATION_MARKERS, _UNSUPPORTED_DENIAL) if glued else _REVIEWED_PATTERNS
-    if any(pattern.fullmatch(view) for pattern in whole):
+    # Decision 282g (review F-4) leaves the reviewed lexicon's stem rules ("lackluster") and
+    # glued privative forms ("sleeveless") to the ledger: those match as listed words only.
+    if _REVIEWED_STEM.fullmatch(view) or re.fullmatch(r"[a-z']+(?:free|less)", view):
+        assert bool(denial_cue_spans(word)) == (view.replace("'", "") in _LISTED_WORDS), word
+    elif any(pattern.fullmatch(view) for pattern in _REVIEWED_PATTERNS):
         assert denial_cue_spans(word), word
+
+
+_REVIEWED_STEM = re.compile(r"(?:lack|absen|except|exclud|avoid|prohibit|forbid|omit)[a-z']*")
+# Every ASCII word cue of the gate (contractions are matched without the apostrophe too).
+_LISTED_WORDS = _ENGLISH_NEGATION | _LIFTABLE_CUES | _ZERO_WORDS | _FOREIGN_PLAIN
+_FOREIGN_REASON = "core negator, privative or exceptive word of a covered language"
+_ASCII_NEVER = (
+    _ENGLISH_NEGATION | _ZERO_WORDS | (_FOREIGN_PLAIN & NEVER_LIFTED_REASONS[_FOREIGN_REASON])
+)
 
 
 @pytest.mark.parametrize(
     ("text", "keys"),
     [
-        # Unnamed reviewed stems stay cues that nothing lifts; listed words stay liftable.
-        ("exceptional cake", [None]),
-        ("absentee ballot", [None]),
-        ("lackluster lamp", [None]),
+        # Review F-4: no stem rule, so a word extending a cue is no cue at all.
+        ("exceptional cake", []),
+        ("absentee ballot", []),
+        ("lackluster lamp", []),
+        ("prohibitive cost", []),
+        ("omnibus avoidant forbiddenness", []),
         ("lacking wheels", ["lacking"]),
         ("avoidance zone", ["avoidance"]),
+        ("an absent-minded exception", ["absent", "exception"]),
         ("removable lid", []),
         ("sleeveless shirt", []),
     ],
 )
-def test_unnamed_reviewed_stems_stay_unliftable_cues(text: str, keys: list[str | None]) -> None:
+def test_cues_are_whole_words_only(text: str, keys: list[str | None]) -> None:
     assert [key for _, _, key in denial_cues(text)] == keys
+
+
+@pytest.mark.parametrize(
+    "text", ["exceptional cake", "absentee ballot", "lackluster", "prohibitive cost"]
+)
+def test_a_former_stem_word_is_admitted_without_any_ledger(text: str) -> None:
+    assert refusal(text) is None
+    assert generation_subject_is_safe(text)
+
+
+def test_a_cat_without_a_hat_fails_closed_whatever_the_waiver() -> None:
+    text = "a cat without a hat"
+    assert refusal(text) == NEGATION_CUE  # no ledger waiver at all
+    ((start, end, key),) = denial_cues(text)
+    assert key is None  # "without" is never liftable, so no waiver can name it
+    forged = CueWaiver(spans=(frozenset({(start, end)}),), words=frozenset({"without"}))
+    assert keyword_refusal((text,), text, LATIN, cue_waiver=forged) == NEGATION_CUE
+
+
+def test_every_never_lifted_list_has_a_reason_and_holds_only_cues() -> None:
+    assert len(NEVER_LIFTED_REASONS) == 4
+    for reason, words in NEVER_LIFTED_REASONS.items():
+        assert reason.strip() and words, reason
+        for word in words:
+            cues = denial_cues(f"red {word} car")
+            assert cues and all(key is None for _, _, key in cues), (reason, word)
+
+
+def test_a_word_one_list_lifts_and_another_never_lifts_is_never_lifted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Labelled list double: no shipped word sits in both classes (attempt-2 mutant M1,
+    # all -> any, was data-equivalent), so a conflicting entry pins the rule that a word
+    # is liftable only when every list naming it agrees.
+    from image_correction import generation_keyword_gate as gate
+
+    (only,) = denial_cues("red ban car")
+    assert only[2] is not None
+    monkeypatch.setattr(gate, "_ACCENTED_CUES", gate._ACCENTED_CUES | {"bán"})
+    monkeypatch.setattr(gate, "_ACCENTED_NEVER_LIFTED", gate._ACCENTED_NEVER_LIFTED | {"bán"})
+    cues = denial_cues("red bán car")
+    assert cues and all(key is None for _, _, key in cues)
+
+
+_CUE_WORDS = st.sampled_from(sorted(_LISTED_WORDS))
+_AFFIXES = st.text(alphabet=st.sampled_from("abcdefghijklmnopqrstuvwxyz"), max_size=4)
+
+
+@given(cue=_CUE_WORDS, prefix=_AFFIXES, suffix=_AFFIXES)
+def test_property_an_ascii_word_is_a_cue_exactly_when_it_is_listed(
+    cue: str, prefix: str, suffix: str
+) -> None:
+    # Review F-4: no prefix, suffix or stem rule; whole listed words only.
+    word = prefix + cue + suffix
+    assert not _unfoldable_latin(word)
+    assert bool(denial_cues(word)) == (word in _LISTED_WORDS), word
+
+
+@given(_CUE_WORDS)
+def test_property_a_listed_cue_refuses_unwaived_and_lifts_only_when_liftable(cue: str) -> None:
+    text = f"red {cue} car"
+    assert keyword_refusal((text,), text, LATIN) in (NEGATION_CUE, ZERO_QUANTITY)
+    cues = denial_cues(text)
+    waiver = CueWaiver(
+        spans=(frozenset((start, end) for start, end, _ in cues),),
+        words=frozenset(key for _, _, key in cues if key is not None),
+    )
+    lifted = keyword_refusal((text,), text, LATIN, cue_waiver=waiver)
+    assert (lifted is None) == (cue not in _ASCII_NEVER), cue
 
 
 # Hypothesis property: no text containing a listed negation or zero cue, in any Unicode
@@ -721,3 +810,27 @@ def test_the_gate_refuses_everything_the_correction_denylists_refuse_property(
     except AutoBundleError:
         return
     assert keyword_refusal((text,), normalized, BOTH) is not None, text
+
+
+_CYRILLIC = KeywordGate(max_characters=128, scripts=frozenset({"latin", "han", "cyrillic"}))
+
+
+@pytest.mark.parametrize("word", _OLD_WORDS)
+def test_every_word_a_correction_denylist_refuses_alone_the_gate_refuses(word: str) -> None:
+    # Explore-profile finding of attempt 2: the Russian raw-view image nouns passed once
+    # Cyrillic keywords were admitted. The property samples; this pins every listed word.
+    if not _old_refuses(word):
+        return
+    assert generation_subject_refusal(word) is not None, word
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["Изображение", "изображениями", "картинке", "фотографию", "рисунком", "ФОТО"],
+)
+def test_russian_image_nouns_refuse_in_every_case_form(word: str) -> None:
+    assert generation_subject_refusal(word) == IMAGE_REFERENCE
+    normalized = normalize_ingress_text(word, field="keyword")
+    assert keyword_refusal((word,), normalized, _CYRILLIC) == IMAGE_REFERENCE
+    # A Russian content word stays admitted (no over-refusal of the whole script).
+    assert keyword_refusal(("кошка",), "кошка", _CYRILLIC) is None

@@ -1048,7 +1048,7 @@
     "call": "loads_bounded(str(row[12]), max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Job record column of the generation store: written only by _record_json, which refuses a record above MAX_RECORD_BYTES (1048576); read back with the stored depth ceiling MAX_STORED_JSON_DEPTH, and a ValueError maps to stored_job_state_unknown."
+    "reason": "Job record column of the generation store: written only by _record_json, which refuses a record above MAX_RECORD_BYTES (1 MiB plus RECORD_BYTES_PER_CANDIDATE per candidate a job can hold); read back with the stored depth ceiling MAX_STORED_JSON_DEPTH, and a ValueError maps to stored_job_state_unknown."
   },
   {
     "file": "generation_jobs.py",

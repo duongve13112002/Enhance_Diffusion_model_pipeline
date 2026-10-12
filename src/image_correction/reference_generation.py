@@ -60,6 +60,7 @@ from .image_generation import (
     GenerationSettings,
     decode_image,
     normalize_generation,
+    normalize_generation_calls,
     recheck_generation_evidence,
     require_generation_evidence,
     strict_generation_json,
@@ -107,7 +108,9 @@ REFERENCE_RUN_KIND = "run_reference_generation"
 _REFERENCE_TEXT_FIELDS = frozenset(
     {"prompt", "model", "n", "size", "seed", "response_format", "output_format", "stream"}
 )
-_N_TEXT = re.compile(r"[1-9][0-9]?")
+# Protocol-bound: the ``n`` text grammar, the same six digits as the Images Edit form
+# (``ROUTE_N_PARSER_BOUND``); not a product maximum (decision 278).
+_N_TEXT = re.compile(r"[1-9][0-9]{0,5}")
 _FILENAME_SUFFIX = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 # Protocol-bound vocabulary of fixed error codes the canvas-declared route can add to the
 # generation vocabulary; the client keeps only these codes from a server error.
@@ -260,7 +263,7 @@ class ReferenceGenerationWorkItem:
         require_reference_payloads(self.request, self.references)
 
 
-def build_reference_generation_request(
+def build_reference_generation_calls(
     upload: ImagesEditUpload,
     *,
     model_id: str,
@@ -270,13 +273,15 @@ def build_reference_generation_request(
     max_total_pixels: int,
     max_image_pixels: int,
     request_id: str,
-) -> tuple[ReferenceGenerationRequest, tuple[ImagePayload, ...]]:
+) -> tuple[tuple[ReferenceGenerationRequest, ...], tuple[ImagePayload, ...]]:
     """Validate one ``canvas=none`` upload against the listener and bind its references.
 
     Fail-closed allowlist: only the named text fields are accepted, ``canvas`` must be
     exactly ``none``, there is no mask or ``strength``, ``size`` is required and the
     reference count and the total reference pixels are refused, never truncated, above
-    the listener limits.
+    the listener limits. ``n`` above the per-call ``max_n`` is split into consecutive-seed
+    calls (``normalize_generation_calls``, decision 278); every call binds the same
+    ordered references.
     """
 
     fields = upload.fields
@@ -326,11 +331,12 @@ def build_reference_generation_request(
         > max_total_pixels
     ):
         raise ImagesEditInputError("reference_pixel_budget_exceeded")
-    text = normalize_generation(raw, settings, request_id=request_id)
-    request = ReferenceGenerationRequest(
-        **text.model_dump(), references=reference_bindings(payloads)
+    bindings = reference_bindings(payloads)
+    calls = tuple(
+        ReferenceGenerationRequest(**text.model_dump(), references=bindings)
+        for text in normalize_generation_calls(raw, settings, request_id=request_id)
     )
-    return request, payloads
+    return calls, payloads
 
 
 def reference_bindings(payloads: Sequence[ImagePayload]) -> tuple[ReferenceBinding, ...]:

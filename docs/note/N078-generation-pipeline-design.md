@@ -81,7 +81,7 @@ Contract details:
 ### `n` and the schema `le=8`
 
 - `image_generation.py:204` `max_n: StrictInt = Field(ge=1, le=8)` mirrors `editor_worker_protocol.py:20` `MAX_BATCH_ITEMS = 8`, enforced again at `config.py:2160` (`gen.max_n > max_batch_size` refuses) and `config.py:2006` (`max_batch_size ... le=8`). **Justification: it is a per-call worker batch limit (`protocol-bound`), not a product limit.** It stays, renamed in docs as "per-call max_n".
-- Product `n` (Q-3 "Không có tối đa nha chỉ có mặc dịnh là 2 nha"; Q-5 "Mặc định 2, giới hạn theo máy trong config") is decoupled: `generation_pipeline.n.default = 2`. The orchestrator splits n into ceil(n / per-call max_n) calls with consecutive seeds (`GenerationResult.effective_seeds = seed + i`, `image_generation.py:320`). **Superseded by decisions 278 and 282a (R3-FIX-282, [N083](N083-generation-n-batching-negation-scripts.md)):** there is no profile `n.max` and no `n_exceeds_profile_limit`; up to `generators.<id>.batch.parallel_calls` calls run at once and the rest queue. The only count refusals are `n_exceeds_job_protocol_bound` (one job holds at most 64 candidates, `protocol-bound`) and `generation_deadline_infeasible` (only from a measured `batch.seconds_per_call`).
+- Product `n` (Q-3 "Không có tối đa nha chỉ có mặc dịnh là 2 nha"; Q-5 "Mặc định 2, giới hạn theo máy trong config") is decoupled: `generation_pipeline.n.default = 2`. The orchestrator splits n into ceil(n / per-call max_n) calls with consecutive seeds (`GenerationResult.effective_seeds = seed + i`, `image_generation.py:320`). **Superseded by decisions 278 and 282a (R3-FIX-282, [N083](N083-generation-n-batching-negation-scripts.md)):** there is no profile `n.max` and no `n_exceeds_profile_limit`; up to `generators.<id>.batch.parallel_calls` calls run at once and the rest queue. The only count refusals are `n_exceeds_request_parser_bound` (n above the 10,000 job request parser bound `MAX_CANDIDATES_PER_JOB`, `protocol-bound`) and `generation_deadline_infeasible` (only from a measured `batch.seconds_per_call`).
 
 ## 3. Modules and interfaces
 
@@ -181,9 +181,9 @@ Changes:
 | `generation_pipeline.generators.<id>` | union `openai_images` / `gemini` | flux2-klein, qwen-image-2.1 | qwen-image-2.1, flux2-klein, turbo slot (Vast only) | id pattern; kind discriminator; no extra fields | configurable |
 | `...generators.<id>.reference_generation.enabled` | bool | false until qualified | false until qualified | true requires a qualification record | configurable |
 | `...generators.<id>.reference_generation.max_reference_images` | int | FLUX profile hard limit | Qwen 10 | 1..artifact limit (Qwen 10, external endpoint limit) | configurable within artifact-bound limit |
-| `generation_pipeline.n.default` | int | 2 | 2 | 1..64 | configurable |
+| `generation_pipeline.n.default` | int | 2 | 2 | 1..10000 | configurable |
 | `generation_pipeline.n.max` | removed (decision 278) | - | - | a profile declaring it is refused with a migration message | - |
-| `generators.<id>.batch` (`status`, `measurement_sha256`, `parallel_calls`, `seconds_per_call`) | block | provisional, 1 | provisional, 2 | N083 | configurable |
+| `generators.<id>.batch` (`status`, `measurement_sha256`, `measured_binding_sha256`, `parallel_calls`, `seconds_per_call`) | block | provisional, 1 | provisional, 2 | N083 | configurable |
 | per-call `max_n` (existing) | int | 2 | 8 | <= `MAX_BATCH_ITEMS` 8 | protocol-bound |
 | `generation_pipeline.retrieval.mode` | `off`/`auto` | off | off | auto requires knowledge principal configured | configurable |
 | `...retrieval.max_keywords` (k) | int | 4 | 8 | 1..service `max_keywords` | configurable |
@@ -232,7 +232,7 @@ Every new field also updates `tests/config_factories.py` (lesson) and gets an ov
 | Identity `unknown` / `mismatch` / `contradicts` | not passed | not passed | per candidate |
 | Job deadline | best existing candidate as `completed_unverified`, else `failed` | capped | `deadline_exceeded` |
 | Cancel | stop at next stage boundary, release resources | `cancelled` | stage |
-| n > 64 (job protocol bound) or measured calls exceed the generation deadline | refused at admission | refused | `n_exceeds_job_protocol_bound` / `generation_deadline_infeasible` |
+| n > 10,000 (job request parser bound) or measured calls exceed the generation deadline | refused at admission | refused | `n_exceeds_request_parser_bound` / `generation_deadline_infeasible` |
 | Unknown / disabled generator | refused | refused | `generator_unavailable` |
 | Cloud generator without `allow_cloud` | refused | refused | `cloud_not_allowed` |
 | Gemini budget exhausted | `failed`, no fallback | failed | `cloud_budget_exhausted` |
@@ -256,7 +256,7 @@ CPU unit/contract (default suite, labelled doubles):
 - planner: invocation without image; refusal when `include_source_image` and no image; each provider path.
 - retrieval: principal binding (wrong principal refused, both directions); keyword source option ordering; allocator property test vs correction allocator; over-cap >=1 per keyword; no match vs unavailable (cap only for unavailable); expiry.
 - enhancement: references reach `request_inline_completion`; additive check property tests (dropped, changed, negated, count added, binding changed rejected; added detail accepted); index-token refusal; budget on composed prompt; strict unchanged for correction.
-- wire: multipart `image[]` order, `canvas=none` capability selection, absent `size` refused, external endpoint unqualified -> capability not advertised; per-call n chunking and seeds; `n_exceeds_job_protocol_bound`.
+- wire: multipart `image[]` order, `canvas=none` capability selection, absent `size` refused, external endpoint unqualified -> capability not advertised; per-call n chunking and seeds; route splitting above the per-call limit; `n_exceeds_request_parser_bound`.
 - acceptance: verification without source; ranking determinism; unverifiable never passes; manual selection never changes a verdict.
 - correction chaining: no `retrieve` call (spy), same bundle id, original ledger reused.
 - config: every field override + refusal; migration refusal for root `generation`.

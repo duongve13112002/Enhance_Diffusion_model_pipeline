@@ -15,9 +15,10 @@ import json
 import math
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Final, Literal, Self
 
 from PIL import Image
 from pydantic import (
@@ -64,6 +65,17 @@ WIRE_FIELDS = frozenset(
 EXTENSION_FIELDS = frozenset(
     {"num_inference_steps", "true_cfg_scale", "negative_prompt", "seed", "precision"}
 )
+# Protocol-bound: the request parser bound of ``n`` on the service routes (six decimal
+# digits, the Images Edit form grammar); not a product maximum (decision 278). A route
+# splits a larger-than-``max_n`` request into per-call requests (``normalize_generation_calls``).
+ROUTE_N_PARSER_BOUND = 999_999
+# Protocol-bound: digits of a candidate index in the generation job candidate route
+# (``.../candidates/{index}``), so indexes 0..9999 are addressable. Owned here, beside the
+# route bound, so the generator registry reads it without importing the job store.
+CANDIDATE_INDEX_DIGITS: Final = 4
+# Protocol-bound: the most candidates one job can hold, every index the candidate route can
+# name. It is the request parser bound of a job's ``n``, not a product maximum (decision 278).
+MAX_CANDIDATES_PER_JOB: Final = 10**CANDIDATE_INDEX_DIGITS
 # Protocol-bound vocabulary shared by the server emitter and both client error mappers.
 # Status is carried by the HTTP response: a code can legitimately have multiple statuses.
 SERVER_ERROR_CODES = frozenset(
@@ -74,6 +86,7 @@ SERVER_ERROR_CODES = frozenset(
         "deadline_exceeded",
         "generation_batch_capacity",
         "generation_binding_mismatch",
+        "generation_deadline_infeasible",
         "generation_disabled",
         "generation_encoder_not_configured",
         "generation_evidence_invalid",
@@ -526,6 +539,118 @@ def validate_normalized(request: GenerationRequest, settings: GenerationSettings
         and request.plain_prompt_sha256 != hashlib.sha256(request.prompt.encode()).hexdigest()
     ):
         raise GenerationError("generation_binding_mismatch")
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationCall:
+    """One generator call of a split product request."""
+
+    seed: int
+    n: int
+
+
+def plan_generation_calls(
+    settings: GenerationSettings, n: int, seed: int | None = None
+) -> tuple[GenerationCall, ...]:
+    """Split a product ``n`` into calls of at most the generator's per-call ``max_n``.
+
+    Seeds are consecutive across the calls in order (call i starts where call i-1 ended),
+    so no seed repeats and the result matches ``effective_seeds = seed + i`` of a single
+    larger call. The whole range must stay inside the generator's seed bounds.
+    """
+
+    first = settings.seed if seed is None else seed
+    if (
+        type(n) is not int
+        or type(first) is not int
+        or n < 1
+        or first < settings.seed_minimum()
+        or first + n - 1 > settings.max_seed
+    ):
+        raise GenerationError("inference_setting_out_of_bounds", 400)
+    calls: list[GenerationCall] = []
+    offset = 0
+    while offset < n:
+        size = min(settings.max_n, n - offset)
+        calls.append(GenerationCall(first + offset, size))
+        offset += size
+    return tuple(calls)
+
+
+def normalize_generation_calls(
+    raw: dict[str, Any], settings: GenerationSettings, *, request_id: str
+) -> tuple[GenerationRequest, ...]:
+    """Normalize one service-route request whose ``n`` may exceed the per-call ``max_n``.
+
+    ``n`` (absent: the policy default) is refused only above the route parser bound
+    (decision 278). Up to ``max_n`` it is one unchanged request. Above, it is split by
+    ``plan_generation_calls`` into consecutive-seed calls, each normalized exactly like a
+    single request with request id ``<request_id>-<i>``, so every call is one the worker
+    accepts; the whole seed range is checked before any call runs.
+    """
+
+    if not isinstance(raw, dict):
+        raise GenerationError("invalid_request")
+    n = raw.get("n", settings.n)
+    if type(n) is not int or not 1 <= n <= ROUTE_N_PARSER_BOUND:
+        raise GenerationError(
+            "inference_setting_out_of_bounds",
+            detail=limit_detail("n", n, ROUTE_N_PARSER_BOUND, what="request parser bound")
+            if type(n) is int and n > ROUTE_N_PARSER_BOUND
+            else "",
+        )
+    if n <= settings.max_n:
+        return (normalize_generation(raw, settings, request_id=request_id),)
+    calls = plan_generation_calls(settings, n, raw.get("seed", settings.seed))
+    return tuple(
+        normalize_generation(
+            {**raw, "n": call.n, "seed": call.seed}, settings, request_id=f"{request_id}-{index}"
+        )
+        for index, call in enumerate(calls)
+    )
+
+
+def generation_calls_response(
+    finished: Sequence[tuple[GenerationRequest, GenerationResult]],
+    *,
+    identity: dict[str, str],
+    max_bytes: int,
+) -> dict[str, Any]:
+    """Return one Images body for the calls of one split request, ``data`` in seed order.
+
+    One call returns its own response unchanged. Several calls are each checked by
+    ``GenerationResult.validate_for`` (binding, count, seeds, image hashes); ``generation``
+    keeps every call's record under ``calls`` and lists all image hashes and, when every
+    call reports them, all seeds. A gap or overlap in the seeds is ``invalid_output``.
+    """
+
+    if not finished:
+        raise GenerationError("invalid_output", 502)
+    if len(finished) == 1:
+        request, result = finished[0]
+        return result.response(request, identity=identity, max_bytes=max_bytes)
+    first = finished[0][0]
+    expected = first.seed
+    for request, result in finished:
+        result.validate_for(request, identity=identity, max_bytes=max_bytes)
+        if request.seed != expected:
+            raise GenerationError("invalid_output", 502)
+        expected += request.n
+    results = [result for _, result in finished]
+    generation: dict[str, Any] = {
+        "identity": identity,
+        "image_sha256s": [value for result in results for value in result.image_sha256s],
+        "output_format": first.output_format,
+        "size": first.size,
+        "calls": [result.model_dump(mode="json", exclude={"images"}) for result in results],
+    }
+    if all(result.effective_seeds is not None for result in results):
+        generation["effective_seeds"] = list(range(first.seed, expected))
+    return {
+        "created": int(time.time()),
+        "data": [{"b64_json": value} for result in results for value in result.images],
+        "generation": generation,
+    }
 
 
 def decode_image(value: object, request: GenerationRequest, *, max_bytes: int) -> bytes:

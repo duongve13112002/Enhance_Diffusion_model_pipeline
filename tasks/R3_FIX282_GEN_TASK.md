@@ -109,10 +109,10 @@ The per-call batch size stays `client.request.max_n` (qualification-bound, `le=8
 
 ### Open questions (recommended answers)
 
-- Q1: n above 64 per job: recommended split into linked jobs in a later task (the job record and acceptance models bound 64); today it is a named protocol refusal.
+- Q1: closed by attempt 2 (fix 1): one job holds up to `MAX_CANDIDATES_PER_JOB` = 10,000 candidates (the candidate route's 4-digit index); linked jobs were rejected (each would plan, verify and select separately).
 - Q2: Commit conflict: the brief says commit on the branch, the footer forbids `.git` writes. Chosen: no git writes (footer security rule wins); the PM commits.
 - Q3: Images Edit `n` items could use the editor micro-batcher (`max_batch_size`) by submitting the items concurrently. Deferred: each item takes a service admission slot, so concurrent callers would be refused `overloaded`. Recommended: a later task reserves n admission slots when the capability is batched.
-- Q4 (PM decision pending user review): F1 amendments 1-2 (closed liftable class; `_CORE_STEMS` never lifted) and the D3 identical-bytes `invalid_output` rule are conservative readings of 282g/282a; see the progress log.
+- Q4 (PM decision pending user review): F1 as amended in attempt 2 (whole-word cues only, `_CORE_STEMS` removed; core negators, exceptives, contractions, zero words and CJK runs never lifted by role, `NEVER_LIFTED_REASONS`) and the D3 identical-bytes `invalid_output` rule are conservative readings of 282g/282a; content homographs are residual R-F4.
 
 ## Pre-mortem mapping (Gemini pre-mortem, B items; attempt-1 tests)
 
@@ -125,7 +125,7 @@ The per-call batch size stays `client.request.max_n` (qualification-bound, `le=8
 | 4.4 Images Edit n | `test_images_edit_n.py` (10, incl. property `test_property_n_is_a_canonical_positive_decimal_or_n_invalid`) |
 | 4.5 backpressure | `test_generation_jobs_api.py:273` (existing 429) |
 | 5.3 batch VRAM | not testable on CPU: the measured `max_n` comes from `scripts/generation_batch_measure.py` (live, not_run) |
-| 5.5 n range | `test_generation_pipeline.py:135`, `test_generation_jobs_api.py:135` (65 -> `n_exceeds_job_protocol_bound`); `test_n_default_override_takes_effect_and_large_n_is_admitted` |
+| 5.5 n range | attempt 2: `test_generation_n_bound.py` (65 served in one job; 10,001 -> `n_exceeds_request_parser_bound`); `test_n_default_override_takes_effect_and_large_n_is_admitted` |
 | I-CONC-3 incomplete never completes | `test_a_failed_call_in_the_window_fails_only_its_own_seeds`; `test_a_stage_overrun_fails_every_call_in_flight_and_keeps_finished_ones` |
 | Riskiest #3 lease starvation between sub-batches | `test_parallel_calls_bound_the_calls_in_flight` (one heavy hold for the stage; I-CONC-2) |
 | Riskiest #5 scripts | `test_generation_keyword_scripts.py` (35, property both directions) |
@@ -177,7 +177,7 @@ Configuration impact: new `generation_pipeline.generators.<id>.batch` block; `n.
 
 | Key | Config path | Validation | Example/profile | Override or failure test | Literal class |
 |---|---|---|---|---|---|
-| `n.default` | `generation_pipeline.n.default` | int 1..64, `extra=forbid` | dev 2, H200 2, r3-gen-8gb, qwen, sglang | `test_n_default_override_takes_effect_and_large_n_is_admitted` (3); refusals `:399-404` | configurable |
+| `n.default` | `generation_pipeline.n.default` | int 1..10000 (attempt 2), `extra=forbid` | dev 2, H200 2, r3-gen-8gb, qwen, sglang | `test_n_default_override_takes_effect_and_large_n_is_admitted` (3); refusals `:399-404` | configurable |
 | `n.max` | removed | migration error | removed from every profile | `test_removed_n_max_is_refused_with_the_migration_message` | n/a |
 | `batch.status` / `measurement_sha256` | `generators.<id>.batch` | measured needs 64-hex digest, provisional needs null | provisional everywhere | `test_batch_block_refusals`, `test_batch_overrides_take_effect` | configurable |
 | `batch.parallel_calls` | same | 1..1024, <= `client.max_concurrent_requests` | dev 1, H200 2 | `test_batch_overrides_take_effect`; `test_parallel_calls_bound_the_calls_in_flight` | configurable |
@@ -185,7 +185,7 @@ Configuration impact: new `generation_pipeline.generators.<id>.batch` block; `n.
 | `batch` presence | same | required iff `client` defined | every defined client | `test_batch_is_required_exactly_with_a_defined_client` | configurable |
 | `keyword_scripts` | `generation_pipeline.retrieval.keyword_scripts` | Literal of 22, unique, >= 1 | 22 in all five profiles | `test_the_configured_scripts_reach_the_keyword_set`; `test_generation_retrieval_config.py:300-303` | configurable (values: safety-bound allowlist) |
 
-Retained literals: safety-bound `_LIFTABLE_CUES`, `_CORE_STEMS`, `_LIFT_CONTAINERS`, `KeywordScript` (closed fail-closed allowlists); protocol-bound `MAX_CANDIDATES_PER_JOB` = 64 (acceptance models and 1 MiB job record), `_N_TEXT` parser bound (6 digits), `_FAMILY_SCRIPT` (Unicode family names), `RECORD_SCHEMA`; artifact/protocol-bound `request.max_n le=8` (worker `MAX_BATCH_ITEMS`); test-only doubles and fixture values. No `defect` literals found.
+Retained literals: safety-bound `_LIFTABLE_CUES`, `_CORE_STEMS`, `_LIFT_CONTAINERS`, `KeywordScript` (closed fail-closed allowlists); protocol-bound `MAX_CANDIDATES_PER_JOB` (64 in attempt 1; 10,000 since attempt 2, see below), `_N_TEXT` parser bound (6 digits), `_FAMILY_SCRIPT` (Unicode family names), `RECORD_SCHEMA`; artifact/protocol-bound `request.max_n le=8` (worker `MAX_BATCH_ITEMS`); test-only doubles and fixture values. No `defect` literals found.
 
 ## Qualification hash scope
 
@@ -206,9 +206,100 @@ Retained literals: safety-bound `_LIFTABLE_CUES`, `_CORE_STEMS`, `_LIFT_CONTAINE
 - Per-script retrieval quality with a real embedding model (both profiles set `knowledge.embedding_model: null`).
 - Ubuntu CI full suite (PM, after integration). Windows dispatch: PM at feature completion.
 
+## Attempt 2 (opus-fix282-gen2; fixes the full review list)
+
+Inputs: Opus review `.tmp/worktrees/r3-fix282-gen-rev/tasks/R3_FIX282_GEN_REVIEW_CLAUDE.md`, Gemini review `.tmp/agy-work/fix282-gen-review-g/out/review.md`, brief fix list 1-7.
+
+### Progress log (attempt 2)
+
+- 2026-10-12: read task file, both reviews, decisions 278/282. Fix-1 design analysis: a job is "best of n" (plan, retrieve, enhance once; verify all n; select ONE; correct it). Linked child jobs would each plan, verify and select separately (different ledgers, several deliverables) = a semantic change, so rejected. Chosen: lift the per-job bound inside one job; the only count bound left is the wire bound of the candidate route (`generation_jobs_api` candidate index is at most 4 digits, so indexes 0..9999, n <= 10000); the job record bound grows with n from a measured worst-case per-candidate record size. Next: measure per-candidate record bytes, implement fix 1, then 2, 3, 4, 5, 6.
+- 2026-10-12: probe (scratch, doubles) record JSON per requested seed: fail 550.6 B, resume 649.4 B (n=2: 3,389/3,907 B; n=64: 37,528/44,170 B).
+- Fix 1 DONE (tests green): `generation_jobs` owns `CANDIDATE_INDEX_DIGITS = 4`, `MAX_CANDIDATES_PER_JOB = 10**4`, `RECORD_BYTES_PER_CANDIDATE = 4096`, `MAX_RECORD_BYTES = 1 MiB + MAX x reserve`; registry imports it, `RequestParserBoundError` (`n_exceeds_request_parser_bound`) replaces `JobProtocolBoundError`; route digit check uses the constant; `generation_resume._MAX_ITEMS = MAX_CANDIDATES_PER_JOB` (sibling); acceptance comment; depth-inventory reason text; tests: new `tests/unit/test_generation_n_bound.py` (bounds tied, n=65 served via API with index 64 addressable, record slope <= reserve/2), registry/jobs_api/pipeline/resume tests updated (10_001 refused, 65 and 4096 admitted, 10000-seed progress doc parses).
+- Fix 3 DONE: `images_edit_items_response` keeps precision objects in a dict keyed by canonical text (no `json.loads`).
+- Fix 5 DONE: example mirrors EVERY dev evidence rebind of 88ce3fad (output_directory plus all capability/concurrency/http evidence path+sha pairs outside the documented flux listener fields); the test demands full equality, so output_directory alone still failed. `test_r3_gen_8gb_profile.py` 6 passed. dev.yaml untouched.
+- Fix 2 design: new `normalize_generation_calls` in `image_generation` (n checked against the route parser bound, then split into per-call requests with consecutive seeds by the shared splitter moved from the registry; `plan_generation_calls` delegates); service route and `canvas=none` path run the calls through one shared deadline-bounded all-or-nothing loop with `images_edit_many`. Next: fix 2, then 4, 6, docs, checks.
+- Fix 2 code DONE: `image_generation` gains `ROUTE_N_PARSER_BOUND = 999_999` (six-digit form grammar, protocol-bound), `generation_deadline_infeasible` (504), `GenerationCall`/`plan_generation_calls` (moved from the registry, re-exported there), `normalize_generation_calls`, `generation_calls_response` (one call = unchanged body; several = `generation.calls`, merged hashes, seed-gap check). `reference_generation.build_reference_generation_calls` replaces `build_reference_generation_request` (`_N_TEXT` widened to 6 digits; the client `_request` stays per-call: the job pipeline splits before it). `editor_service._run_items_in_order` (+ `_ItemsDeadlineInfeasible`, `_ItemRefused`) is shared by `images_edit_many`, the generations route and `canvas=none`. Tests: new `tests/unit/test_generation_route_split.py`; `test_reference_generation.py` builder split test, n bounds (`1000000` n_invalid, `94` seed range), listener `canvas=none` n=9 cases (must live there: conftest precision ownership list); `test_image_generation.py` `n: 3` refusal row removed (split test covers it, per-call refusal kept). Open: the in-process FLUX core is single-use, so the listener n=9 test needs a fresh core per worker start.
+- Fix 2 GREEN: labelled `FreshChildFlux` double (`__class__` swap, `unload` resets `_inference_consumed`) gives a fresh core per load; 11 `canvas_none` tests pass.
+- Fix 4 code (in progress): `_CORE_STEMS` and the stem line removed; `_word_cue` returns (code, liftable), liftable only when every list naming the word allows it. Never lifted by role (`NEVER_LIFTED_REASONS`): core negators, privative/exceptive words, contractions (English, foreign, marked `không chẳng chưa đừng chớ chả trừ` + accented foreign), zero words/numerals, all exceptive bigrams (+ new `rather than`), `w/o`, unprovable letter, CJK runs. Liftable added: non rather missing deny* ban* negative(s) negation exclusion(s) unwanted undesired absent absence(s) excepts excepted exception(s); foreign homographs sin salvo menos personne pas non nee mai ni ne nem nao ga; unmarked Vietnamese except ko/hok; marked não né vắng thiếu cấm tránh xóa xoá bỏ khỏi miễn ngoại. Reason for keeping exceptives never-lifted: ATK-NEG-05 ("trừ rượu" typed ENTITY) must stay refused; content homographs (sans serif, minus sign, không gian, thuốc trừ sâu, save for later) = residual R-F4. Next: update tests (`test_unnamed_reviewed_stems...`, negation_ledger trừ rows), Hypothesis properties, then fix 6/7, docs, checks, mutants.
+- Fix 4 GREEN: gate/ledger/retrieval/keyword tests 886 passed + 1 xfail-fixed; explore-profile properties 6 passed.
+- P3-c DONE: the embedded query is `knowledge_auto_bundles.normalize_ingress_text` (the gate only matches). `_caseless` keeps ς where Final_Sigma holds (probe via `str.lower` on capital Σ; length guard); id bumped to `nfc-blank-space-drop-ignorable-casefold-final-sigma-v3` (threshold set stamped per bundle from the constant, so no stored artifact goes stale; a v2 peer is refused by the Literal). Tests in `test_knowledge_auto_bundles.py` (parametrized, Hypothesis caseless property, all-code-point alignment check). 550 passed.
+- P3-e DONE: `batch.measured_binding_sha256` (required iff measured) must equal `batch_measurement_binding(client)` = digest of runtime, base_url, identity, request block; the script writes it into the record; all 8 batch blocks in 5 profiles + `config_factories`. Tests: registry stale (4 cases) + transport-limit-unbound + refusals.
+- P3-i DONE: the script reserves the record with `open("xb")` before building the client. Tests: existing file refused with 0 clients built; non-GenerationError keeps its own exception and the record still holds the binding.
+- Kana/Hangul: documented truthfully (HAN family admits kana, Hangul, Bopomofo, Ext up to U+323AF; Han-only CJK cue list; R-F2), no split.
+- Docs DONE: generation-pipeline.md, configs/README.md, scripts/README.md, editors.md, N078, N083, note index, dev.yaml comment.
+- Focused run 1 (61 files): 4091 passed, 18 failed: goldens (re-pinned dev `73074db1...`, H200 `52516a0a...`); hash scopes widened because generation_registry imported generation_jobs (TYPE_CHECKING closure pulls 4 modules) -> moved CANDIDATE_INDEX_DIGITS/MAX_CANDIDATES_PER_JOB to image_generation.py (re-exported by generation_jobs), scopes unchanged; attempt2 record-bound test used a 1.2 MB blob, now MAX_RECORD_BYTES + 1. Rerun of 11 files: 643 passed.
+- Explore profile: `test_the_gate_refuses_everything_the_correction_denylists_refuse_property` failed at seed 6 on 'изображение'. Root cause (bug class: the gate's copy of a correction denylist): attempt 1 admitted Cyrillic keywords but never copied `auto_reference_safety._RAW_IMAGE_NOUNS` (Russian). Sweep of every correction denylist set against the gate: exactly the 11 Russian words were missing. Fixed with `_RUSSIAN_IMAGE` (safety-bound, every case form of the 5 lemmas) on both the subject and the token path; tests below. Seed 6 rerun: 374 passed; explore seeds 11, 12, 13: 17 passed each; gate-dependent suites 1277 passed.
+- Ruff/mypy (once): 20 Ruff findings and 1 mypy error fixed (exception names `_ItemsDeadlineInfeasibleError`/`_ItemRefusedError`, PEP 695 parameters, sorted `__all__`, list literal, Greek fixtures `noqa: RUF001`, `generation_acceptance` imports the bound from `image_generation`). Focused rerun 1392 passed.
+- Mutants: 9 run; M1 survived (data-equivalent today), killed by a new tracked test; M7 survived only on the wrong test selection, killed by `test_generation_registry.py`.
+
+### Fixes and tests (attempt 2)
+
+| Finding | Fix | Tracked tests |
+|---|---|---|
+| 1 n bound | one job holds up to `MAX_CANDIDATES_PER_JOB` = 10,000 (`image_generation`, the candidate route's 4-digit index); record bound grows by `RECORD_BYTES_PER_CANDIDATE`; `n_exceeds_request_parser_bound`; Q1 closed | `test_generation_n_bound.py` (3); registry `test_n_above_the_former_job_bound_is_admitted`, `test_n_above_the_request_parser_bound_is_refused_by_name`; jobs_api, pipeline, resume updates; cancellation: attempt-1 `test_cancellation_mid_batch_aborts_every_started_call_and_releases_the_gpu_lease` |
+| 2 route split | `normalize_generation_calls` + `generation_calls_response` (seed-gap check); `editor_service._run_items_in_order` shared by generations, `canvas=none` and `images_edit_many`; 504 `generation_deadline_infeasible` | `test_generation_route_split.py` (11, incl. property); `test_reference_generation.py` builder split, listener `canvas=none` n=9 and seed-range refusal |
+| 3 depth inventory | precision objects keyed by canonical text, no `json.loads` | `test_json_depth.py` inventory; `test_images_edit_n.py:187` |
+| 4 negation cues | whole words only, `_CORE_STEMS` removed, never-lifted by role (`NEVER_LIFTED_REASONS`) | `test_generation_keyword_gate.py` (whole words, 2 properties, never-lifted reasons, list-conflict test); `test_generation_negation_ledger.py` (3) |
+| 5 8 GB example | mirrors every dev rebind | `test_r3_gen_8gb_profile.py` (6 passed) |
+| P3-c sigma | `_caseless` keeps Final_Sigma; query normalization v3 | `test_knowledge_auto_bundles.py` (sigma table, caseless property, alignment) |
+| P3-e binding | `batch.measured_binding_sha256` = `batch_measurement_binding(client)` | `test_a_measurement_goes_stale_with_the_backend_it_timed`, `test_transport_limits_leave_the_measurement_bound`, `test_batch_block_refusals` |
+| P3-i record | `open("xb")` before any call | `test_an_existing_record_is_refused_before_any_call`, `test_a_failed_run_keeps_its_own_error_and_writes_the_bound_record` |
+| kana/Hangul | documented (Han-only CJK cue lists; R-F2) | docs only |
+| explore finding | `_RUSSIAN_IMAGE` | `test_every_word_a_correction_denylist_refuses_alone_the_gate_refuses`, `test_russian_image_nouns_refuse_in_every_case_form` |
+
+Checks: focused runs above (4091 + 643 rerun, 1277, 1392 after lint); explore seeds 6, 11, 12, 13. `ruff format --check src tests scripts tools`: "805 files already formatted"; `ruff check`: "All checks passed!"; mypy: "Success: no issues found in 264 source files".
+
+### Mutants (attempt 2; scratch copy `.tmp/fix282-gen2/mut`, focused tests, `-n 2`)
+
+| Mutant | Result |
+|---|---|
+| M1 `_word_cue` `all(named)` -> `any` | survived (no shipped word is in both classes), killed by `test_a_word_one_list_lifts_and_another_never_lifts_is_never_lifted` |
+| M2 `_ACCENTED_NEVER_LIFTED` membership inverted | killed |
+| M3 ordered loop ignores the longest item | killed |
+| M4 route n bound + 1 | killed |
+| M5 merged-response seed-gap check removed | killed |
+| M6 final-sigma probe not capitalized | killed |
+| M7 measured binding not compared | survived on batch_measure/n_bound only (wrong selection); killed by `test_batch_block_refusals[fields4]` |
+| M8 record `xb` -> `wb` | killed |
+| M9 `_RUSSIAN_IMAGE` dropped (subject path) | killed |
+
+### Configuration audit (attempt 2)
+
+Configuration impact: new required `generation_pipeline.generators.<id>.batch.measured_binding_sha256` (null while provisional); `n.default` range 1..10000; no model, device, path or provider change.
+
+| Key | Config path | Validation | Example/profile | Override or failure test | Literal class |
+|---|---|---|---|---|---|
+| `n.default` | `generation_pipeline.n.default` | int 1..`MAX_CANDIDATES_PER_JOB` | dev 2, H200 2, r3-gen-8gb, qwen, sglang | `test_n_above_the_former_job_bound_is_admitted`; `test_n_default_override_takes_effect_and_large_n_is_admitted` | configurable |
+| `batch.measured_binding_sha256` | `generators.<id>.batch` | 64 lowercase hex, required exactly when `status: measured`, must equal `batch_measurement_binding(client)` | null in all 8 batch blocks of 5 profiles | `test_batch_block_refusals` (missing, extra, stale, pattern), `test_a_measurement_goes_stale_with_the_backend_it_timed` | configurable |
+
+Retained literals (changed path): protocol-bound `ROUTE_N_PARSER_BOUND` = 999,999 (six-digit form grammar), `CANDIDATE_INDEX_DIGITS` = 4 and `MAX_CANDIDATES_PER_JOB` = 10,000 (candidate route grammar), `NEVER_LIFTED_REASONS` keys, `BATCH_MEASUREMENT_BINDING_SCHEMA`, query normalization id v3; safety-bound `RECORD_BYTES_PER_CANDIDATE` = 4096 (measured worst case 649 B, slope test), the cue lists, `_SIGMAS`, `_RUSSIAN_IMAGE`; test-only doubles (`FreshChildFlux`, list-conflict monkeypatch) and fixture values. No `defect` literals.
+
+### Qualification hash scope (attempt 2, review P3-d)
+
+- Attempt 2 changed `editor_service.py`, `images_edit_endpoint.py`, `image_generation.py`, `reference_generation.py`, `generation_registry.py` and `knowledge_auto_bundles.py`, all in the capacity-one, flux-http, gemini-reference, qwen-http and served scopes; the first four are also in the qwen-service, flux-service and sdxl-service scopes, and `image_generation.py` and `reference_generation.py` are in qwen-base. Moving `MAX_CANDIDATES_PER_JOB` to `image_generation` kept every scope list unchanged (`test_evidence_hash_scopes.py` green).
+- Attempt 1 also changed `config.py`, which is in the embedding-smoke (`embedding_live_smoke`) and gemini-smoke scopes besides the five above.
+- Stale: capacity-one, flux-http, gemini-reference, served, flux-service, sdxl-service, embedding-smoke, gemini-smoke: requalify in the GPU round. qwen-http, qwen-service, qwen-base: stale, requalify off the dev machine (decision 280).
+
+### Residuals (attempt 2)
+
+- R-F4: content homographs of liftable cues (`sans serif`, `minus sign`, `không gian`, `thuốc trừ sâu`, `save for later`) need a ledger lift; never-lifted exceptives stay refused.
+- R-F2 (accepted): kana and Hangul negation (`ない`, `없는`) and every non-Latin, non-Han script rely on the ledger; Russian has image nouns only.
+- P3-g: `images_edit_many` keeps every finished item in memory until all n finish (deadline-bounded only).
+- P3-h: a stage overrun fails finished but not yet ingested calls (fail-closed, discards good images).
+- Large n: progress documents are saved per call (O(n^2) bytes over a job) and all candidates stay in memory; bounded by the deadline and the record bound, unmeasured above n = 65 on CPU.
+- `measured_binding_sha256` binds runtime, endpoint, identity and request, not the hardware behind the same URL; a GPU swap behind one endpoint needs a manual re-measure.
+- The in-process FLUX core is single-use; tests use the labelled `FreshChildFlux` double.
+- P3-f: owned by implementer A (not touched). Q3 stays open.
+
+### not_run (attempt 2)
+
+- Full suite and Ubuntu CI (PM, canonical); Windows dispatch (PM, feature completion).
+- Live batch measurement and GPU requalification (scopes above).
+- Probes promoted to tests (seed-6 property, record-size probe): superseded, not rerun.
+
 ## Handoff
 
-- **Current status:** every B row is implemented with tests: D1, D3, F1, F2, F4, F5 and the measurement script. Focused tests pass, Ruff and mypy are clean, and all 10 mutants are killed. Nothing is committed (Q2) and nothing is running.
-- **What was already done:** the design, the code, the tests, the docs (N078, N083 plus its index row, generation-pipeline, editors, configs/README, scripts/README), the golden re-pin, the lint and type checks, the mutants and the audit above. `.tmp/fix282-gen/` is deleted.
-- **What the next agent must do:** the PM integrates and commits. Check N083 against implementer A's note number. Run Ubuntu CI. Ask the user about Q1, Q3 and Q4. Then the GPU round: run `generation_batch_measure.py` on dev FLUX.2, set `max_n`, `status: measured`, `measurement_sha256` and `seconds_per_call`, and requalify Images Edit and generation.
-- **What must not be repeated:** the research table (tokenizer counts, model cards, SDK rules), the focused runs on these bytes, and the 10 mutants. Do not restore `n.max` or a suffix/stem negation rule.
+- **Current status:** attempt 2 fixes the full review list (1-5, P3-c, P3-e, P3-i, kana/Hangul docs) plus an explore-profile finding (Russian image nouns). Focused tests pass, Ruff and mypy are clean, and all 9 mutants are killed. Nothing is committed and nothing is running; `.tmp/fix282-gen2/` is deleted.
+- **What was already done:** the code, tracked tests, docs (generation-pipeline, editors, configs/README, scripts/README, N078, N083 and its index row, dev.yaml comment), golden re-pin (dev `73074db1...`, H200 `52516a0a...`), hash-scope analysis, audit and residuals above.
+- **What the next agent must do:** the PM integrates and commits, checks N083 against implementer A, reconciles P3-f with A, and runs Ubuntu CI. Ask the user about Q3, Q4, R-F2 and R-F4. GPU round: run `generation_batch_measure.py` on dev FLUX.2, set `max_n`, `status: measured`, `measurement_sha256`, `measured_binding_sha256` and `seconds_per_call`, then requalify the stale FLUX, served, Gemini and embedding scopes (Qwen off dev, decision 280).
+- **What must not be repeated:** the attempt-1 research, the focused runs and explore seeds on these bytes, and the 9 mutants. Do not restore a per-job bound below the route grammar, `n.max`, or a stem/suffix negation rule.

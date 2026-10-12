@@ -1640,7 +1640,8 @@ knowledge:
 # principal key above. Keywords are open-vocabulary (R3-VOCAB-WIDEN): max_keyword_characters
 # bounds the normalized keyword query (1..4096) and keyword_scripts lists the admitted letter
 # scripts from the gate's closed allowlist (all listed here; only latin and han have lexical
-# negation cue lists, the others rely on the planner ledger, decision 282g).
+# negation cue lists, han's for Han ideographs only, so kana, Hangul and the other scripts
+# rely on the planner ledger, decision 282g).
 generation_pipeline:
   enabled: false
   host_class: local
@@ -1770,11 +1771,13 @@ generation_pipeline:
       # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
       # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
       # Provisional until scripts/generation_batch_measure.py records a measurement: then
-      # status measured, its measurement_sha256 and seconds_per_call (only a measured time
-      # may refuse a request as generation_deadline_infeasible).
+      # status measured, its measurement_sha256, the record's measured_binding_sha256 and
+      # seconds_per_call (only a measured time may refuse a request as
+      # generation_deadline_infeasible).
       batch:
         status: provisional
         measurement_sha256: null
+        measured_binding_sha256: null
         parallel_calls: 1
         seconds_per_call: null
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
@@ -1853,11 +1856,13 @@ generation_pipeline:
       # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
       # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
       # Provisional until scripts/generation_batch_measure.py records a measurement: then
-      # status measured, its measurement_sha256 and seconds_per_call (only a measured time
-      # may refuse a request as generation_deadline_infeasible).
+      # status measured, its measurement_sha256, the record's measured_binding_sha256 and
+      # seconds_per_call (only a measured time may refuse a request as
+      # generation_deadline_infeasible).
       batch:
         status: provisional
         measurement_sha256: null
+        measured_binding_sha256: null
         parallel_calls: 1
         seconds_per_call: null
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).

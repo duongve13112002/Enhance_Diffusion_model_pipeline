@@ -4,7 +4,7 @@
 request names one generator id or takes ``default_generator``; an unknown or disabled id
 is refused and never rerouted to another generator (R-220). The product ``n`` has a
 profile default and no product maximum (R-221, decision 278): it is refused only by a
-named limit (the job protocol bound, a measured deadline feasibility or the job queue).
+named limit (the request parser bound, a measured deadline feasibility or the job queue).
 The per-call ``max_n`` of one generator is the backend batch size that splits a product
 ``n`` into calls; the remaining calls are queued (decision 282a).
 """
@@ -14,7 +14,6 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Annotated, Literal, Self
@@ -31,23 +30,25 @@ from pydantic import (
 
 from .gemini_call_ledger import GEMINI_GENERATION_CALL_SAFETY_MAXIMUM
 from .image_generation import (
+    MAX_CANDIDATES_PER_JOB,
     FluxGenerationSettings,
     GenerationError,
     GenerationModel,
-    GenerationSettings,
+    json_digest,
     limit_detail,
 )
+from .image_generation import GenerationCall as GenerationCall
+from .image_generation import plan_generation_calls as plan_generation_calls
 from .image_generation_client import GenerationClientSettings
 
 # Protocol-bound identifier grammar of a generator id (lowercase ASCII, bounded length);
 # the same grammar validates configuration keys and the id a request names.
 GENERATOR_ID_PATTERN = r"[a-z0-9][a-z0-9.-]{0,63}"
-# Protocol-bound: the most candidates one job can hold. The acceptance models use it as their
-# candidate bound and every candidate adds stage evidence to the job record, which is bounded
-# at 1 MiB (``generation_jobs.MAX_RECORD_BYTES``). A larger ``n`` is refused by this name
-# (``JobProtocolBoundError``), never truncated. It is not a product maximum (decision 278).
-MAX_CANDIDATES_PER_JOB = 64
-# Protocol-bound parser bound of ``n.default`` (the same job bound).
+# ``MAX_CANDIDATES_PER_JOB`` (protocol-bound, ``image_generation``): the request parser bound
+# of a job's ``n``, every index the candidate route can name; the job record bound grows with it.
+# A larger ``n`` is refused by name (``RequestParserBoundError``), never truncated. It is not a
+# product maximum (decision 278).
+# Protocol-bound parser bound of ``n.default`` (the same parser bound).
 PRODUCT_N_SANITY_BOUND = MAX_CANDIDATES_PER_JOB
 # Protocol-bound parser bound of a generator's dispatch window (``batch.parallel_calls``),
 # the same bound as the client's ``max_concurrent_requests``.
@@ -126,7 +127,7 @@ LEGACY_GENERATION_MESSAGE = (
 # Migration message of the removed profile limit (decision 278).
 REMOVED_N_MAX_MESSAGE = (
     "generation_pipeline.n.max is removed (decision 278: no product limit on images per "
-    "request); delete it. A request is refused only by a named limit: the job protocol bound, "
+    "request); delete it. A request is refused only by a named limit: the request parser bound, "
     "a measured deadline (generators.<id>.batch.seconds_per_call) or the job queue"
 )
 
@@ -137,14 +138,14 @@ def _valid_generator_id(value: object) -> bool:
     )
 
 
-class JobProtocolBoundError(GenerationError):
-    """A product ``n`` above the candidates one job can hold; carries both numbers."""
+class RequestParserBoundError(GenerationError):
+    """A product ``n`` above the request parser bound of a job; carries both numbers."""
 
     def __init__(self, requested: int, limit: int) -> None:
         super().__init__(
-            "n_exceeds_job_protocol_bound",
+            "n_exceeds_request_parser_bound",
             400,
-            detail=limit_detail("n", requested, limit, what="job protocol bound"),
+            detail=limit_detail("n", requested, limit, what="request parser bound"),
         )
         self.requested, self.limit = requested, limit
 
@@ -177,21 +178,49 @@ class ProductCountSettings(GenerationModel):
         return value
 
 
+# Protocol-bound schema id of the measurement binding digest.
+BATCH_MEASUREMENT_BINDING_SCHEMA = "generation_batch_binding_v1"
+
+
+def batch_measurement_binding(client: GenerationClientSettings) -> str:
+    """Digest of what a call time depends on: runtime, endpoint, identity and request.
+
+    The request block holds the per-call ``max_n``, the steps, the size and the guidance.
+    Transport limits (timeouts, byte bounds, concurrency) are left out: they bound a call
+    without changing how long the backend takes.
+    """
+
+    return json_digest(
+        {
+            "schema": BATCH_MEASUREMENT_BINDING_SCHEMA,
+            "runtime": client.runtime,
+            "base_url": client.base_url,
+            "identity": dict(client.identity),
+            "request": client.request.model_dump(mode="json"),
+        }
+    )
+
+
 class GeneratorBatchSettings(GenerationModel):
     """How one local generator serves a product ``n`` (decisions 281a, 282a).
 
     The per-call batch size is the client's ``request.max_n`` (qualification-bound);
     ``status`` says whether it and ``seconds_per_call`` come from a live measurement
     (``scripts/generation_batch_measure.py``), whose record digest is
-    ``measurement_sha256``. ``parallel_calls`` is how many calls of one job are in flight at
-    once (1 on one GPU, where the calls wait for the same lease; more when the endpoint
-    serves calls on several GPUs or micro-batches them). ``seconds_per_call`` is the
+    ``measurement_sha256``; the record's ``measured_binding_sha256``
+    (``batch_measurement_binding``) must equal the generator's current runtime, endpoint,
+    identity and request, so a measurement goes stale with the backend it timed (review
+    P3-e) and the profile is refused until it is measured again. ``parallel_calls`` is
+    how many calls of one job are in flight at once (1 on one GPU, where the calls wait
+    for the same lease; more when the endpoint serves calls on several GPUs or
+    micro-batches them). ``seconds_per_call`` is the
     measured time of one full call; only a measured value may refuse a request
     (``generation_deadline_infeasible``), so a provisional profile never refuses by guess.
     """
 
     status: Literal["provisional", "measured"]
     measurement_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
+    measured_binding_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
     parallel_calls: StrictInt = Field(ge=1, le=MAX_PARALLEL_CALLS)
     seconds_per_call: StrictFloat | None = Field(gt=0, le=86_400, allow_inf_nan=False)
 
@@ -206,6 +235,10 @@ class GeneratorBatchSettings(GenerationModel):
     def measurement_binds_the_values(self) -> Self:
         if (self.status == "measured") != (self.measurement_sha256 is not None):
             raise ValueError("batch.measurement_sha256 is required exactly when status is measured")
+        if (self.status == "measured") != (self.measured_binding_sha256 is not None):
+            raise ValueError(
+                "batch.measured_binding_sha256 is required exactly when status is measured"
+            )
         if self.seconds_per_call is not None and self.status != "measured":
             raise ValueError("batch.seconds_per_call needs status measured (never a guess)")
         return self
@@ -289,6 +322,16 @@ class GeneratorSettings(GenerationModel):
             and self.batch.parallel_calls > self.client.max_concurrent_requests
         ):
             raise ValueError("batch.parallel_calls cannot exceed client.max_concurrent_requests")
+        if (
+            self.client is not None
+            and self.batch is not None
+            and self.batch.measured_binding_sha256 is not None
+            and self.batch.measured_binding_sha256 != batch_measurement_binding(self.client)
+        ):
+            raise ValueError(
+                "batch.measured_binding_sha256 does not bind this generator's runtime, endpoint, "
+                "identity and request; measure it again (scripts/generation_batch_measure.py)"
+            )
         return self
 
     @model_validator(mode="after")
@@ -479,7 +522,7 @@ class GenerationPipelineSettings(GenerationModel):
     def resolve_count(self, n: object = None) -> int:
         """Return the product ``n`` (the profile default when absent) or refuse it.
 
-        Only named limits refuse: a malformed value and the job protocol bound. There is no
+        Only named limits refuse: a malformed value and the request parser bound. There is no
         profile maximum (decision 278).
         """
 
@@ -488,7 +531,7 @@ class GenerationPipelineSettings(GenerationModel):
         if type(n) is not int or n < 1:
             raise GenerationError("inference_setting_out_of_bounds", 400)
         if n > MAX_CANDIDATES_PER_JOB:
-            raise JobProtocolBoundError(n, MAX_CANDIDATES_PER_JOB)
+            raise RequestParserBoundError(n, MAX_CANDIDATES_PER_JOB)
         return n
 
 
@@ -514,39 +557,3 @@ def check_deadline_feasible(
     estimate = waves * seconds
     if estimate > generation_seconds:
         raise DeadlineInfeasibleError(n, math.ceil(estimate), generation_seconds)
-
-
-@dataclass(frozen=True, slots=True)
-class GenerationCall:
-    """One generator call of a split product request."""
-
-    seed: int
-    n: int
-
-
-def plan_generation_calls(
-    settings: GenerationSettings, n: int, seed: int | None = None
-) -> tuple[GenerationCall, ...]:
-    """Split a product ``n`` into calls of at most the generator's per-call ``max_n``.
-
-    Seeds are consecutive across the calls in order (call i starts where call i-1 ended),
-    so no seed repeats and the result matches ``effective_seeds = seed + i`` of a single
-    larger call. The whole range must stay inside the generator's seed bounds.
-    """
-
-    first = settings.seed if seed is None else seed
-    if (
-        type(n) is not int
-        or type(first) is not int
-        or n < 1
-        or first < settings.seed_minimum()
-        or first + n - 1 > settings.max_seed
-    ):
-        raise GenerationError("inference_setting_out_of_bounds", 400)
-    calls: list[GenerationCall] = []
-    offset = 0
-    while offset < n:
-        size = min(settings.max_n, n - offset)
-        calls.append(GenerationCall(first + offset, size))
-        offset += size
-    return tuple(calls)

@@ -6,8 +6,11 @@ the first failure. With ``--parallel`` above 1 it then sends that many concurren
 the largest passing n to show whether the endpoint overlaps them. The JSON record holds the
 profile digest, generator identity and runtime, the effective request of every call, per-call
 seconds, image hashes (no image bytes) and the exact failure code. The operator copies the
-record digest into ``generators.<id>.batch.measurement_sha256`` with ``status: measured``,
-``seconds_per_call`` and ``parallel_calls``; nothing here edits a profile.
+record digest into ``generators.<id>.batch.measurement_sha256`` and the record's
+``measured_binding_sha256`` (the generator's runtime, endpoint, identity and request, which the
+profile check recomputes) with ``status: measured``, ``seconds_per_call`` and
+``parallel_calls``; nothing here edits a profile. An existing output file is refused before
+any call.
 
 No service or model is started here; peak VRAM is not observable over the protocol and is
 recorded as ``not_reported``. Exit 1 on a setup failure or when no call passes.
@@ -27,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from image_correction.config import load_runtime_settings
-from image_correction.generation_registry import GeneratorSettings
+from image_correction.generation_registry import GeneratorSettings, batch_measurement_binding
 from image_correction.image_generation import GenerationError
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.paths import resolve_project_path
@@ -149,6 +152,7 @@ async def run(args: argparse.Namespace) -> int:
         "generator_id": generator_id,
         "runtime": config.runtime,
         "identity": dict(config.identity),
+        "measured_binding_sha256": batch_measurement_binding(config),
         "request_max_n": limit,
         "max_concurrent_requests": config.max_concurrent_requests,
         "peak_vram": "not_reported",
@@ -156,27 +160,29 @@ async def run(args: argparse.Namespace) -> int:
         "python": sys.version,
     }
     status = 1
-    try:
-        # The plain transport: prompt enhancement would add VLM time to every call.
-        async with AsyncImageGenerationClient.from_resolved(
-            resolved, generator_id=generator_id, with_enhancer=False
-        ) as client:
-            record["result"] = await measure(
-                client.generate,
-                prompt=args.prompt,
-                max_n=max_n,
-                base_seed=config.request.seed,
-                parallel=args.parallel,
-            )
-        status = 0 if record["result"]["largest_passing_n"] else 1
-    except GenerationError as error:
-        record["failure_code"] = error.code
-    finally:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        body = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
-        with output.open("xb") as handle:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Reserve the record before any call (review P3-i): an existing file is refused here,
+    # so it can neither waste the calls nor replace their exception in ``finally``.
+    with output.open("xb") as handle:
+        try:
+            # The plain transport: prompt enhancement would add VLM time to every call.
+            async with AsyncImageGenerationClient.from_resolved(
+                resolved, generator_id=generator_id, with_enhancer=False
+            ) as client:
+                record["result"] = await measure(
+                    client.generate,
+                    prompt=args.prompt,
+                    max_n=max_n,
+                    base_seed=config.request.seed,
+                    parallel=args.parallel,
+                )
+            status = 0 if record["result"]["largest_passing_n"] else 1
+        except GenerationError as error:
+            record["failure_code"] = error.code
+        finally:
+            body = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
             handle.write(body)
-        print(f"record {output} sha256 {hashlib.sha256(body).hexdigest()}")
+            print(f"record {output} sha256 {hashlib.sha256(body).hexdigest()}")
     return status
 
 

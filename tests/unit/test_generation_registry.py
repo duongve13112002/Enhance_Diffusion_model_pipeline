@@ -6,8 +6,8 @@ Fail-closed invariants under test (allowlists, not denylists):
   taking the profile default; every other id is refused (``generator_unknown`` /
   ``generator_disabled``) and never rerouted to another generator.
 * A product ``n`` is an ``int`` (not ``bool``) of at least 1 with no profile maximum
-  (decision 278); only the job protocol bound refuses it by name
-  (``n_exceeds_job_protocol_bound``). The split into per-call ``max_n`` chunks keeps
+  (decision 278); only the request parser bound refuses it by name
+  (``n_exceeds_request_parser_bound``). The split into per-call ``max_n`` chunks keeps
   consecutive, non-repeating seeds.
 * The old root ``generation`` block is refused with a precise migration message.
 
@@ -47,7 +47,8 @@ from image_correction.generation_registry import (
     REMOVED_N_MAX_MESSAGE,
     DeadlineInfeasibleError,
     GenerationCall,
-    JobProtocolBoundError,
+    RequestParserBoundError,
+    batch_measurement_binding,
     check_deadline_feasible,
     plan_generation_calls,
 )
@@ -377,13 +378,20 @@ def test_n_default_override_takes_effect_and_large_n_is_admitted() -> None:
     assert pipeline.resolve_count(MAX_CANDIDATES_PER_JOB) == MAX_CANDIDATES_PER_JOB
 
 
-def test_n_above_the_job_protocol_bound_is_refused_by_name() -> None:
+def test_n_above_the_former_job_bound_is_admitted() -> None:
+    # Decision 278 (review F-1): 65 and every n up to the request parser bound is served.
     pipeline = pipeline_of(profile("dev.yaml"))
-    with pytest.raises(JobProtocolBoundError) as error:
+    assert pipeline.resolve_count(65) == 65 and pipeline.resolve_count(4_096) == 4_096
+    assert MAX_CANDIDATES_PER_JOB == 10_000
+
+
+def test_n_above_the_request_parser_bound_is_refused_by_name() -> None:
+    pipeline = pipeline_of(profile("dev.yaml"))
+    with pytest.raises(RequestParserBoundError) as error:
         pipeline.resolve_count(MAX_CANDIDATES_PER_JOB + 1)
-    assert error.value.code == "n_exceeds_job_protocol_bound" and error.value.status == 400
-    assert (error.value.requested, error.value.limit) == (65, 64)
-    assert error.value.detail == "n: 65 requested, job protocol bound 64"
+    assert error.value.code == "n_exceeds_request_parser_bound" and error.value.status == 400
+    assert (error.value.requested, error.value.limit) == (10_001, 10_000)
+    assert error.value.detail == "n: 10001 requested, request parser bound 10000"
 
 
 @pytest.mark.parametrize("n", [0, -1, True, False, 2.0, "2", [2], b"2"])
@@ -409,7 +417,7 @@ def test_n_block_refusals() -> None:
             GenerationPipelineSettings.model_validate(changed)
     changed = copy.deepcopy(base)
     changed["n"] = {"default": PRODUCT_N_SANITY_BOUND}
-    assert GenerationPipelineSettings.model_validate(changed).resolve_count() == 64
+    assert GenerationPipelineSettings.model_validate(changed).resolve_count() == 10_000
 
 
 @pytest.mark.parametrize("n", [{"default": 2, "max": 4}, {"default": 2, "max": None}, {"max": 4}])
@@ -432,11 +440,24 @@ def _with_batch(**fields: Any) -> dict[str, Any]:
     return raw
 
 
+@functools.cache
+def _dev_binding() -> str:
+    """The measurement binding of the dev profile's ``flux2-klein`` client."""
+
+    client = pipeline_of(profile("dev.yaml")).generators["flux2-klein"].client
+    assert client is not None
+    return batch_measurement_binding(client)
+
+
 def test_batch_overrides_take_effect() -> None:
     digest = "a" * 64
     pipeline = pipeline_of(
         _with_batch(
-            status="measured", measurement_sha256=digest, parallel_calls=2, seconds_per_call=12.5
+            status="measured",
+            measurement_sha256=digest,
+            measured_binding_sha256=_dev_binding(),
+            parallel_calls=2,
+            seconds_per_call=12.5,
         )
     )
     batch = pipeline.generators["flux2-klein"].batch
@@ -448,17 +469,25 @@ def test_batch_overrides_take_effect() -> None:
 _MEASURED = {"status": "measured", "measurement_sha256": "a" * 64}
 
 
+def _measured(**fields: Any) -> dict[str, Any]:
+    return {**_MEASURED, "measured_binding_sha256": _dev_binding(), **fields}
+
+
 @pytest.mark.parametrize(
     ("fields", "message"),
     [
         ({"status": "measured"}, "measurement_sha256 is required"),
         ({"measurement_sha256": "a" * 64}, "measurement_sha256 is required"),
+        (_MEASURED, "measured_binding_sha256 is required"),
+        ({"measured_binding_sha256": "b" * 64}, "measured_binding_sha256 is required"),
+        ({**_MEASURED, "measured_binding_sha256": "b" * 64}, "measure it again"),
         ({"seconds_per_call": 3.0}, "needs status measured"),
         ({"parallel_calls": 3}, "cannot exceed client.max_concurrent_requests"),
         ({"parallel_calls": 0}, "greater than or equal to 1"),
         ({"parallel_calls": True}, "valid integer"),
         ({"status": "guessed"}, "provisional"),
         ({**_MEASURED, "measurement_sha256": "A" * 64}, "pattern"),
+        ({**_MEASURED, "measured_binding_sha256": "B" * 64}, "pattern"),
         ({**_MEASURED, "seconds_per_call": 0.0}, "greater than 0"),
         ({**_MEASURED, "seconds_per_call": float("inf")}, "finite"),
     ],
@@ -483,8 +512,38 @@ def test_batch_is_required_exactly_with_a_defined_client() -> None:
         pipeline_of(raw)
 
 
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("identity", "model_revision"), "another-revision"),
+        (("identity", "runtime_revision"), "another-runtime-build"),
+        (("base_url",), "http://127.0.0.1:9999/v1"),
+        (("request", "max_n"), 1),
+    ],
+)
+def test_a_measurement_goes_stale_with_the_backend_it_timed(
+    path: tuple[str, ...], value: Any
+) -> None:
+    # Review P3-e: a measured call time binds the runtime, endpoint, identity and request.
+    raw = _with_batch(**_measured(seconds_per_call=5.0))
+    target = raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    with pytest.raises(ValidationError, match="measure it again"):
+        pipeline_of(raw)
+
+
+def test_transport_limits_leave_the_measurement_bound() -> None:
+    raw = _with_batch(**_measured(seconds_per_call=5.0))
+    client = raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]
+    client["request_timeout_seconds"] = float(client["request_timeout_seconds"]) + 1.0
+    batch = pipeline_of(raw).generators["flux2-klein"].batch
+    assert batch is not None and batch.measured_binding_sha256 == _dev_binding()
+
+
 def _measured_generator(parallel_calls: int, seconds: float) -> Any:
-    raw = _with_batch(**_MEASURED, parallel_calls=parallel_calls, seconds_per_call=seconds)
+    raw = _with_batch(**_measured(parallel_calls=parallel_calls, seconds_per_call=seconds))
     return pipeline_of(raw).generators["flux2-klein"]
 
 

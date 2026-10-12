@@ -6,15 +6,19 @@ runs, so nothing here is a live measurement.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
 
+from image_correction.generation_registry import batch_measurement_binding
 from image_correction.image_generation import GenerationError
+from tests.unit.generation_pipeline_doubles import pipeline_settings
 
 
 def _script() -> ModuleType:
@@ -103,3 +107,79 @@ def test_no_probe_without_a_passing_n_or_with_one_call() -> None:
 def test_a_non_positive_bound_is_refused(max_n: int, parallel: int) -> None:
     with pytest.raises(ValueError, match="must be positive"):
         _measure(EndpointDouble(limit=8), max_n=max_n, parallel=parallel)
+
+
+class ClientDouble:
+    """Test double of ``AsyncImageGenerationClient.from_resolved``: counts the clients built."""
+
+    def __init__(self, generate: Any) -> None:
+        self.generate = generate
+        self.built = 0
+
+    def from_resolved(self, *_: Any, **__: Any) -> ClientDouble:
+        self.built += 1
+        return self
+
+    async def __aenter__(self) -> ClientDouble:
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        return None
+
+
+def _run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generate: Any
+) -> tuple[ModuleType, ClientDouble, Path, Any]:
+    """``run`` over the dev profile's generator with the client and the paths patched."""
+
+    script = _script()
+    settings = pipeline_settings()
+    resolved = SimpleNamespace(settings=SimpleNamespace(generation_pipeline=settings))
+    client = ClientDouble(generate)
+    output = tmp_path / "record.json"
+    monkeypatch.setattr(script, "load_runtime_settings", lambda *_: resolved)
+    monkeypatch.setattr(script, "resolve_project_path", lambda *_, **__: output)
+    monkeypatch.setattr(script, "runtime_config_sha256", lambda _: "c" * 64)
+    monkeypatch.setattr(script, "AsyncImageGenerationClient", client)
+    args = argparse.Namespace(
+        project_root=str(Path(__file__).resolve().parents[2]),
+        config="configs/dev.yaml",
+        generator=None,
+        prompt="a cat",
+        output="runs/record.json",
+        max_n=None,
+        parallel=1,
+    )
+    return script, client, output, args
+
+
+def test_an_existing_record_is_refused_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review P3-i: the record path is reserved before the client is built.
+    script, client, output, args = _run(tmp_path, monkeypatch, EndpointDouble(8).generate)
+    output.write_bytes(b"earlier record")
+    with pytest.raises(FileExistsError):
+        asyncio.run(script.run(args))
+    assert client.built == 0 and output.read_bytes() == b"earlier record"
+
+
+def test_a_failed_run_keeps_its_own_error_and_writes_the_bound_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("transport broke")
+
+    script, client, output, args = _run(tmp_path, monkeypatch, broken)
+    with pytest.raises(RuntimeError, match="transport broke"):
+        asyncio.run(script.run(args))
+    record = json.loads(output.read_text(encoding="utf-8"))
+    assert client.built == 1 and "result" not in record
+    generator = pipeline_settings().select_generator(None)[1]
+    assert record["measured_binding_sha256"] == batch_measurement_binding(generator.client)
+
+    passing = tmp_path / "pass"
+    passing.mkdir()
+    script, _, output, args = _run(passing, monkeypatch, EndpointDouble(8).generate)
+    assert asyncio.run(script.run(args)) == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["result"]["largest_passing_n"] == 2

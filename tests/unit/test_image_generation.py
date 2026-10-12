@@ -134,7 +134,7 @@ def generated(request: Any, identity: dict[str, str]) -> GenerationResult:
         ({"size": "032x32"}, "size_geometry_unsupported"),
         ({"size": None}, "size_geometry_unsupported"),
         ({"n": True}, "inference_setting_out_of_bounds"),
-        ({"n": 3}, "inference_setting_out_of_bounds"),
+        # n above max_n is split on the routes (test_generation_route_split, decision 278).
         ({"seed": None}, "inference_setting_out_of_bounds"),
         ({"seed": -1}, "inference_setting_out_of_bounds"),
         ({"seed": 99, "n": 2}, "inference_setting_out_of_bounds"),

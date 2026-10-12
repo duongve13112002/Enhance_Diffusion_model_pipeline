@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from image_correction.generation_jobs import MAX_CANDIDATES_PER_JOB
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 # Protocol-bound: schema names of the stored resume documents.
@@ -51,9 +52,10 @@ CLOUD_FINISHED: Final = "finished"
 
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
-# Safety-bound: the most seeds, failed seeds and hosted-call entries one progress document may
-# list; a larger one is not a document this orchestrator wrote.
-_MAX_ITEMS: Final = 4_096
+# Protocol-bound: the most seeds, failed seeds and hosted-call entries one progress document may
+# list, the most candidates one job can hold (hosted calls are far fewer: the per-job cloud cap);
+# a larger one is not a document this orchestrator wrote.
+_MAX_ITEMS: Final = MAX_CANDIDATES_PER_JOB
 
 
 class ResumeRefusedError(RuntimeError):

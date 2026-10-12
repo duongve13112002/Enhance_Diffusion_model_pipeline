@@ -610,7 +610,8 @@ def images_edit_items_response(
     if len(finished) < 2:
         raise ValueError("Images Edit multi-item response needs at least two items")
     data: list[dict[str, Any]] = []
-    precisions: set[str] = set()
+    # Canonical text -> the item's own precision object (compared by text, never re-parsed).
+    precisions: dict[str, Any] = {}
     digests: set[str] = set()
     for request, result in finished:
         single = images_edit_response(result, request, max_output_bytes=max_output_bytes)
@@ -619,7 +620,7 @@ def images_edit_items_response(
             item["x_qwen_geometry_record"] = single["x_qwen_geometry_record"]
         data.append(item)
         precision = single.get("x_torch_execution_precision")
-        precisions.add(json.dumps(precision, sort_keys=True))
+        precisions[json.dumps(precision, sort_keys=True)] = precision
         if result.candidate is not None:  # always, after images_edit_response
             digests.add(result.candidate.descriptor.sha256)
     if len(precisions) != 1:
@@ -631,7 +632,7 @@ def images_edit_items_response(
     if first is None or seeds != list(range(first, first + len(finished))):
         raise ValueError("Images Edit items are not in consecutive seed order")
     body: dict[str, Any] = {"created": int(time.time()), "data": data, "output_format": "png"}
-    precision = json.loads(precisions.pop())
+    precision = next(iter(precisions.values()))
     if precision is not None:
         body["x_torch_execution_precision"] = precision
     return body

@@ -400,6 +400,7 @@ def generator_batch_payload(**overrides: object) -> dict[str, object]:
     block: dict[str, object] = {
         "status": "provisional",
         "measurement_sha256": None,
+        "measured_binding_sha256": None,
         "parallel_calls": 1,
         "seconds_per_call": None,
     }

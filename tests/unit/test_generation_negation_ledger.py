@@ -1,11 +1,12 @@
 """R3-FIX-282-B F1: the planner ledger decides negation, not word suffixes (decision 282g).
 
 Fail-closed invariant I-NEG-1: a word is a denial detector only as a closed whole-word cue
-(no suffix, prefix or stem rule); a detector hit passes only when the trusted ledger
-accounts for it: inside a NEGATIVE span with a dependency that reaches the segment end, or
-a cue of the closed liftable class inside an affirmative ENTITY/ATTRIBUTE span of a
-planner-made prose ledger with no negative-scope overlap. Core negators, zero quantities,
-exclusions and CJK cues are never lifted. Ledgers come from the labelled planner double
+(no suffix, prefix or stem rule, review F-4); a detector hit passes only when the trusted
+ledger accounts for it: inside a NEGATIVE span with a dependency that reaches the segment
+end, or a liftable cue (one with a content sense) inside an affirmative ENTITY/ATTRIBUTE
+span of a planner-made prose ledger with no negative-scope overlap. Core negators,
+privative and exceptive words, zero quantities, exceptive bigrams and CJK runs are never
+lifted (``NEVER_LIFTED_REASONS``). Ledgers come from the labelled planner double
 ``_prose`` of ``test_generation_retrieval_attacks``; no model runs.
 """
 
@@ -35,8 +36,9 @@ from image_correction.generation_keywords import (
     generation_negative_scope,
     original_denied_texts,
 )
+from image_correction.generation_references import LEDGER_UNTRUSTED
 from image_correction.prompts import PromptEnvelope
-from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_ledger import CoverageVerdict, RequirementLedger
 from tests.unit.test_generation_retrieval import PLANNER, _tags
 
 GATE = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
@@ -77,6 +79,11 @@ def _excluded(
         ("all fruits except bananas", [None]),
         ("a mug w/o lid", [None]),
         ("bữa tiệc trừ rượu", [None]),
+        ("absent-minded professor", ["absent"]),
+        ("a rather tall man", ["rather"]),
+        ("a cat rather than a dog", [None, "rather"]),
+        ("con meo khong doi mu", ["khong"]),
+        ("con mèo không đội mũ", [None]),
         ("stainless steel", []),
         ("wireless earbuds", []),
         ("removable lid", []),
@@ -220,8 +227,35 @@ def test_a_user_typed_tag_lifts_nothing() -> None:
     assert not extraction.waived_cues
 
 
-_LIFTABLE = ("drop", "free", "remove", "skip", "avoid", "lacking", "forbidden", "less")
-_CORE = ("no", "not", "without", "never", "except", "excluding", "zero", "none", "w/o", "trừ")
+_LIFTABLE = (
+    "drop",
+    "free",
+    "remove",
+    "skip",
+    "avoid",
+    "lacking",
+    "forbidden",
+    "less",
+    "absent",
+    "exception",
+    "missing",
+    "non",
+)
+_CORE = (
+    "no",
+    "not",
+    "without",
+    "never",
+    "except",
+    "excluding",
+    "zero",
+    "none",
+    "w/o",
+    "trừ",
+    "sans",
+    "minus",
+    "không",
+)
 _NOUNS = ("earrings", "bread", "lamp", "garden", "cloth")
 
 
@@ -253,3 +287,45 @@ def test_a_waiver_for_another_offset_or_word_lifts_nothing() -> None:
     assert keyword_refusal((text,), text, GATE, cue_waiver=other_word) == NEGATION_CUE
     exact = CueWaiver(spans=(frozenset({(0, 4)}),), words=frozenset({"drop"}))
     assert keyword_refusal((text,), text, GATE, cue_waiver=exact) is None
+
+
+def test_a_former_stem_word_needs_no_lift_and_an_absent_minded_entity_is_lifted() -> None:
+    # Review F-4: "exceptional" is no cue; "absent" is liftable where the ledger types it.
+    _, _, extraction, by_id = _extract(
+        "An exceptional cake. An absent-minded professor.",
+        [("entity", "An exceptional cake", []), ("entity", "An absent-minded professor", [])],
+    )
+    assert _requested(extraction, by_id) == ["An exceptional cake", "An absent-minded professor"]
+    waived = {by_id[key]: words for key, words in extraction.waived_cues.items()}
+    assert waived == {"An absent-minded professor": frozenset({"absent"})}
+
+
+def test_an_untrusted_ledger_lifts_nothing() -> None:
+    original, ledger = _prose(
+        "An absent-minded professor.", [("entity", "An absent-minded professor", [])]
+    )
+    untrusted = ledger.model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW})
+    extraction = extract_generation_keywords(
+        untrusted, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=8
+    )
+    assert extraction.candidates == () and extraction.failure == LEDGER_UNTRUSTED
+    assert not extraction.waived_cues
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+def test_a_cat_without_a_hat_fails_closed(trusted: bool) -> None:
+    # The planner mistyped the denial as one ENTITY; "without" is never lifted, and an
+    # untrusted ledger requests nothing at all.
+    original, ledger = _prose("A cat without a hat.", [("entity", "A cat without a hat", [])])
+    if not trusted:
+        ledger = ledger.model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW})
+    extraction = extract_generation_keywords(
+        ledger, original=original, planner_settings=PLANNER, gate=GATE, max_keywords=8
+    )
+    by_id = {item.id: item.text for item in ledger.requirements}
+    assert _requested(extraction, by_id) == []
+    assert not extraction.waived_cues
+    if trusted:
+        assert _excluded(extraction, by_id) == [("A cat without a hat", NEGATION_SCOPE_UNPROVEN)]
+    else:
+        assert extraction.failure == LEDGER_UNTRUSTED

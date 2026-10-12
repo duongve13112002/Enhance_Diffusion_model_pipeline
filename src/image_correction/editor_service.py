@@ -11,7 +11,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -93,8 +93,9 @@ from .image_generation import (
     GenerationResult,
     GenerationSettings,
     GenerationWorkItem,
+    generation_calls_response,
     limit_detail,
-    normalize_generation,
+    normalize_generation_calls,
     read_generation_json,
     recheck_generation_evidence,
     require_generation_evidence,
@@ -139,7 +140,7 @@ from .reference_generation import (
     ReferenceGenerationLimits,
     ReferenceGenerationRequest,
     ReferenceGenerationWorkItem,
-    build_reference_generation_request,
+    build_reference_generation_calls,
     reference_generation_advertisement,
     require_reference_payloads,
 )
@@ -1797,7 +1798,7 @@ def create_editor_app(
                 if evidence is not None and sent - set(evidence["supported_fields"]):
                     unsupported = sorted(sent - set(evidence["supported_fields"]))
                     raise GenerationError("runtime_field_unsupported", param=unsupported[0])
-                reference_request, payloads = build_reference_generation_request(
+                reference_calls, payloads = build_reference_generation_calls(
                     upload,
                     model_id=service.capabilities.model_id,
                     settings=images_generations,
@@ -1807,18 +1808,30 @@ def create_editor_app(
                     max_image_pixels=service.config.max_image_pixels,
                     request_id=uuid4().hex,
                 )
-                result = await run_non_abandonable_thread(
-                    service.reference_generate,
-                    reference_request,
-                    payloads,
-                    timeout_seconds=_remaining_budget(deadline, service.config),
+
+                async def generate_one(call: ReferenceGenerationRequest) -> GenerationResult:
+                    return await run_non_abandonable_thread(
+                        service.reference_generate,
+                        call,
+                        payloads,
+                        timeout_seconds=_remaining_budget(deadline, service.config),
+                    )
+
+                finished = await _run_items_in_order(
+                    reference_calls,
+                    generate_one,
+                    deadline,
+                    requested=sum(call.n for call in reference_calls),
+                    images=lambda call: call.n,
                 )
-                body = result.response(
-                    reference_request,
+                body = generation_calls_response(
+                    finished,
                     identity=service.generation_identity(),
                     max_bytes=service.config.max_output_bytes,
                 )
                 return JSONResponse(body)
+            except _ItemsDeadlineInfeasibleError as stopped:
+                return refuse(504, "generation_deadline_infeasible", detail=stopped.detail)
             except GenerationError as error:
                 return refuse(error.status, error.code, error.param, error.detail)
 
@@ -1826,25 +1839,26 @@ def create_editor_app(
             """Serve ``n > 1`` as a bounded loop of single edits in seed order (R3-FIX-282-B
             D3): no editor backend takes a multi-candidate edit. Any failed item fails the
             whole request; before each further item, a remaining budget below the longest
-            finished item answers ``edit_deadline_infeasible`` and frees the GPU early."""
+            finished item answers ``edit_deadline_infeasible`` and frees the GPU early
+            (``_run_items_in_order``, shared with the split generation routes)."""
 
-            clock = asyncio.get_running_loop().time
-            finished: list[tuple[EditRequest, EditorResult]] = []
-            longest = 0.0
-            for item in images_edit_items(edit_request, count):
-                if finished and deadline - clock() < longest:
-                    detail = limit_detail("n", count, len(finished), what="finished in time")
-                    return openai_error(504, "edit_deadline_infeasible", detail)
-                started = clock()
+            async def edit_one(item: EditRequest) -> EditorResult:
                 result = await run_non_abandonable_thread(
                     service.edit,
                     item,
                     timeout_seconds=_remaining_budget(deadline, service.config),
                 )
-                longest = max(longest, clock() - started)
                 if result.status is not EditorResultStatus.COMPLETED:
-                    return openai_error(*result_failure_status(result))
-                finished.append((item, result))
+                    raise _ItemRefusedError(*result_failure_status(result))
+                return result
+
+            items = images_edit_items(edit_request, count)
+            try:
+                finished = await _run_items_in_order(items, edit_one, deadline, requested=count)
+            except _ItemsDeadlineInfeasibleError as stopped:
+                return openai_error(504, "edit_deadline_infeasible", stopped.detail)
+            except _ItemRefusedError as refused:
+                return openai_error(refused.status, refused.code)
             try:
                 body = images_edit_items_response(
                     finished, max_output_bytes=service.config.max_output_bytes
@@ -1997,20 +2011,32 @@ def create_editor_app(
                     if evidence is not None and set(raw) - set(evidence["supported_fields"]):
                         unsupported = sorted(set(raw) - set(evidence["supported_fields"]))
                         raise GenerationError("runtime_field_unsupported", param=unsupported[0])
-                    generated_request = normalize_generation(
+                    calls = normalize_generation_calls(
                         raw, images_generations, request_id=uuid4().hex
                     )
-                    result = await run_non_abandonable_thread(
-                        service.generate,
-                        generated_request,
-                        timeout_seconds=_remaining_budget(deadline, service.config),
+
+                    async def generate_one(call: GenerationRequest) -> GenerationResult:
+                        return await run_non_abandonable_thread(
+                            service.generate,
+                            call,
+                            timeout_seconds=_remaining_budget(deadline, service.config),
+                        )
+
+                    finished = await _run_items_in_order(
+                        calls,
+                        generate_one,
+                        deadline,
+                        requested=sum(call.n for call in calls),
+                        images=lambda call: call.n,
                     )
-                    body = result.response(
-                        generated_request,
+                    body = generation_calls_response(
+                        finished,
                         identity=service.generation_identity(),
                         max_bytes=service.config.max_output_bytes,
                     )
                     return JSONResponse(body)
+            except _ItemsDeadlineInfeasibleError as stopped:
+                return failure(504, "generation_deadline_infeasible", detail=stopped.detail)
             except GenerationError as error:
                 return failure(error.status, error.code, error.param, error.detail)
             except Exception as error:
@@ -2019,6 +2045,55 @@ def create_editor_app(
                 endpoint_admission.release()
 
     return app
+
+
+class _ItemsDeadlineInfeasibleError(Exception):
+    """The remaining budget cannot fit one more item; ``detail`` names the progress."""
+
+    def __init__(self, requested: int, finished: int) -> None:
+        super().__init__(requested, finished)
+        self.detail = limit_detail("n", requested, finished, what="finished in time")
+
+
+class _ItemRefusedError(Exception):
+    """One item of a multi-item request ended with a fixed HTTP failure."""
+
+    def __init__(self, status: int, code: str) -> None:
+        super().__init__(status, code)
+        self.status = status
+        self.code = code
+
+
+async def _run_items_in_order[Item, Result](
+    items: Iterable[Item],
+    run: Callable[[Item], Awaitable[Result]],
+    deadline: float,
+    *,
+    requested: int,
+    images: Callable[[Item], int] = lambda _: 1,
+) -> list[tuple[Item, Result]]:
+    """Run the items of one request one after another (``items`` may be lazy) and return
+    every pair, in order; ``requested`` and ``images(item)`` count images, not items.
+
+    All or nothing (decision 282a): an item that raises ends the request with that error
+    and no partial result. Before each further item, a remaining budget below the longest
+    finished item raises ``_ItemsDeadlineInfeasibleError``, freeing the device instead of
+    starting an item that cannot finish. The items run inside the caller's deadline
+    scope, so a cancellation stops at the running item and starts no further one.
+    """
+
+    clock = asyncio.get_running_loop().time
+    finished: list[tuple[Item, Result]] = []
+    longest = 0.0
+    for item in items:
+        if finished and deadline - clock() < longest:
+            done = sum(images(item) for item, _ in finished)
+            raise _ItemsDeadlineInfeasibleError(requested, done)
+        started = clock()
+        result = await run(item)
+        longest = max(longest, clock() - started)
+        finished.append((item, result))
+    return finished
 
 
 def _remaining_budget(deadline: float, config: EditorServiceConfig) -> float:

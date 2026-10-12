@@ -117,12 +117,14 @@ EXPECTED_PROFILE_DIGESTS = {
     # the R3-QUANTITY-CAPS merge (AUTO-ADD and placement count caps removed, decision 278;
     # 257c762c..., 8156246c... and a424cf45... are the pre-merge digests of these three), and
     # for R3-FIX-282-B (generator batch blocks, n.max removed, keyword script allowlist;
-    # 67722571... and 225bf115... are the pre-change dev and H200 digests).
-    "configs/dev.yaml": "d58e3ce8d7574af878515017d396b9f5f98021e3caa5c6eaadd19e9d10e6fcdd",
+    # 67722571... and 225bf115... are the pre-change dev and H200 digests), and again for its
+    # attempt 2 (batch.measured_binding_sha256 added; d58e3ce8... and 22c25fdd... are the
+    # attempt-1 dev and H200 digests).
+    "configs/dev.yaml": "73074db1ea0603623076e4f59fc69b79eaf613722b94d32b3514a3035d319732",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file).
-    "configs/linux-h200.yaml": "22c25fdd75bd5d3ef100f3d79d7d5a0348ddf1089a12f93a10d4eb7f2c504d33",
+    "configs/linux-h200.yaml": "52516a0ac408e8785902e4f436ff1e1ee1333461d7516bdfafdc3b0ce4e18b1e",
     "configs/services/correction.example.yaml": (
         "d117f2a1f6f9849f85bf1aa750ef12904826fbe84a5ebf848ec4b74b1e080085"
     ),
