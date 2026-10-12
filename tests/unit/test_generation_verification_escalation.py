@@ -98,6 +98,7 @@ from tests.unit.generation_acceptance_doubles import (
     UNCLEAR,
     ScriptedJudge,
     ScriptedTransport,
+    count_reading,
     generation_candidate,
     image_payload,
     real_verifier,
@@ -155,6 +156,8 @@ def claude_reply(
             "evidence": f"The image shows {key}.",
             "answer": (answers or {}).get(key, default),
         }
+        if item.kind.value == "count":
+            reply[key].update(count_reading(item.count_text or item.text, reply[key]["answer"]))
     reply["other"] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
     return message(json.dumps(reply, ensure_ascii=False))
 

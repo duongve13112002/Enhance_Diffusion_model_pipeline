@@ -20,6 +20,11 @@ from pydantic import (
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.count_observation import (
+    COMPARABLE_BOUNDS,
+    CountDirection,
+    CountObservation,
+)
 
 MAX_VERIFICATION_ITEMS = 512
 MAX_EVIDENCE_TEXT = 4_096
@@ -64,11 +69,30 @@ class RequirementCheck(VerificationModel):
     requirement_id: RegistryId
     status: RequirementStatus
     evidence: BoundedEvidence
+    # Decision 295 F1: the count reading of a COUNT check; absent everywhere else, so a
+    # check without one serializes exactly as before.
+    count: CountObservation | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("evidence")
     @classmethod
     def require_evidence(cls, value: str) -> str:
         return _require_nonblank(value)
+
+    @model_validator(mode="after")
+    def require_consistent_count(self) -> Self:
+        # A satisfied count needs an observed integer and, for a comparable bound, a match
+        # (a comparable bound with no number compares as unknown and is never satisfied).
+        count = self.count
+        if (
+            count is not None
+            and self.status is RequirementStatus.SATISFIED
+            and (
+                count.observed is None
+                or (count.form in COMPARABLE_BOUNDS and count.direction is not CountDirection.MATCH)
+            )
+        ):
+            raise ValueError("a satisfied count check must have a matching observed count")
+        return self
 
 
 class PreservationStatus(StrEnum):
@@ -425,8 +449,14 @@ class VerificationProvenance(VerificationModel):
     verifier_runtime_revision: RegistryId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # V04/V05 (decision 295 F1): V02/V03 with count fields on COUNT items.
     prompt_revision: Literal[
-        "V06", "OBSERVATION_VERIFY_V01", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"
+        "V06",
+        "OBSERVATION_VERIFY_V01",
+        "OBSERVATION_VERIFY_V02",
+        "OBSERVATION_VERIFY_V03",
+        "OBSERVATION_VERIFY_V04",
+        "OBSERVATION_VERIFY_V05",
     ]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest

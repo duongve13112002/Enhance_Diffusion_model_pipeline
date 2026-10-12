@@ -63,12 +63,14 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Final, Protocol, TypeVar
 
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
@@ -84,6 +86,8 @@ from image_correction.generation_acceptance import (
     GenerationCandidate,
     GenerationReferenceItem,
     GenerationSelection,
+    count_shortfall_only,
+    rank_candidates,
     references_sha256,
     resolve_selection,
     verdict_measurement_flags,
@@ -159,7 +163,7 @@ from image_correction.generation_resume import (
     request_document,
 )
 from image_correction.generation_retrieval import GenerationKeywordSet, GenerationRetrievalOutcome
-from image_correction.image_generation import GenerationError
+from image_correction.image_generation import MAX_CANDIDATES_PER_JOB, GenerationError
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.images_edit_endpoint import build_image_payload
 from image_correction.json_depth import (
@@ -214,6 +218,9 @@ _ITEM_CANDIDATE: Final = "candidate_bytes"
 _MAX_STORED_CAPS: Final = 128
 # Protocol-bound: record fields that carry charged-call and generator-cause evidence between writes.
 _CALL_EVIDENCE_KEYS: Final = ("cloud_generation", "generator_errors")
+# Safety-bound: random draws a ``new_seed`` count-reseed round makes for a start disjoint from
+# the planned seeds before it stops ``seed_range_exhausted`` (bounds the loop, decision 295 F3).
+_NEW_SEED_DRAWS: Final = 8
 
 
 class GenerationPipelineError(RuntimeError):
@@ -429,6 +436,16 @@ class StageContext:
     # finished candidates of such a call (kept only on an overrun or the job deadline).
     cloud_record: Callable[[dict[str, Any]], None] | None = None
     salvage: Callable[[GeneratedChunk], None] | None = None
+    # False in a count-reseed round (decision 295 F3): decision 248.1 allows one Claude
+    # escalation call per generation check, which the job's first acceptance has spent or
+    # declined, so a reseeded candidate passes on local verdicts only.
+    escalation: bool = True
+
+    @property
+    def may_escalate(self) -> bool:
+        """Whether acceptance may compose the cloud escalation (also needs ``allow_cloud``)."""
+
+        return self.escalation and self.submission.allow_cloud is True
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,6 +459,9 @@ class GeneratorLimits:
     # A hosted generator: its calls neither need nor take the local heavy-GPU slot (decision
     # 253); the generator bounds its own concurrency.
     cloud: bool = False
+    # Inclusive seed bounds of a self-hosted generator (decision 295 F3 ``new_seed``); None
+    # when unknown, which leaves a fresh-seed reseed round unplanned.
+    seed_range: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2467,6 +2487,11 @@ class GenerationPipelineService:
             raise _UnverifiedError(CAP_VERIFICATION_TIMEOUT) from None
         if result.job_id != run.job_id:
             raise StageFailureError("verdict_binding_mismatch")
+        reseed = settings.count_reseed
+        if reseed is not None and reseed.enabled:
+            result = await self._count_reseed(
+                run, plan, limits, prompt.generator_prompt, sent_images, items, accept_caps, result
+            )
         ranking = [verdict_summary(item, rank) for rank, item in enumerate(result.ranked, 1)]
         run.record["ranking"] = ranking
         run.record["automatic_passes"] = list(result.automatic_passes)
@@ -2490,6 +2515,158 @@ class GenerationPipelineService:
             await self._conclude(pending, selection)
             return
         await self._await_selection(pending)
+
+    async def _count_reseed(
+        self,
+        run: _Run,
+        plan: PlanOutcome,
+        limits: GeneratorLimits,
+        prompt: str,
+        sent_images: tuple[bytes, ...],
+        items: tuple[GenerationReferenceItem, ...],
+        accept_caps: tuple[str, ...],
+        result: GenerationAcceptanceResult,
+    ) -> GenerationAcceptanceResult:
+        """Extra generate-and-verify rounds while the only misses are typed count misses
+        (decision 295 F3, R-249). Each round runs new seeds through the same generator and
+        the same acceptance; the merged ranking is the real one, so a reseeded candidate
+        passes only on its own verdicts. A round never adds a cap: it either fits its
+        reserved budget or is not started, and every stop is recorded with its reason."""
+
+        reseed = self._settings.count_reseed
+        assert reseed is not None
+        deadlines = self._settings.deadlines
+        submission = run.submission
+        stages = self._stages
+        rounds: list[dict[str, Any]] = []
+        document: dict[str, Any] = {"seed_policy": reseed.seed_policy, "rounds": rounds}
+        run.record["count_reseed"] = document
+        round_seconds = deadlines.generation_seconds + deadlines.verification_seconds
+        share_seconds = reseed.deadline_share * deadlines.job_seconds
+        planned = stages.plan_calls(submission.generator_id, submission.n, submission.seed)
+        used = [(call.seed, call.n) for call in planned]
+        stopped: str | None = None
+        for _ in range(reseed.max_rounds):
+            stopped = self._reseed_refusal(limits, result)
+            if stopped is not None:
+                break
+            if (len(rounds) + 1) * round_seconds > share_seconds:
+                stopped = "deadline_share_spent"
+                break
+            if self._remaining(run) < round_seconds:
+                stopped = "job_deadline"
+                break
+            size = min(reseed.candidates_per_round, MAX_CANDIDATES_PER_JOB - len(run.candidates))
+            if size < 1:
+                stopped = "candidate_limit"
+                break
+            first = _reseed_first_seed(reseed.seed_policy, limits.seed_range, used, size)
+            if first is None:
+                stopped = (
+                    "seed_range_unknown" if limits.seed_range is None else "seed_range_exhausted"
+                )
+                break
+            try:
+                calls = stages.plan_calls(submission.generator_id, size, first)
+                _, generator = self._settings.select_generator(submission.generator_id)
+                check_deadline_feasible(generator, size, len(calls), deadlines.generation_seconds)
+            except ValueError:
+                # GenerationError is a ValueError: a seed range or size the generator refuses.
+                stopped = "round_infeasible"
+                break
+            used.extend((call.seed, call.n) for call in calls)
+            before = len(run.candidates)
+            entry: dict[str, Any] = {"seeds": [[call.seed, call.n] for call in calls]}
+            rounds.append(entry)
+            try:
+                failed, last_failure = await self._generate(
+                    run, limits, prompt, sent_images, reseed=calls
+                )
+            except _DeadlineExceededError:
+                entry["produced"] = len(run.candidates) - before
+                document["stopped"] = "job_deadline"
+                self._record_reseed_candidates(run, ())
+                raise
+            entry.update(
+                produced=len(run.candidates) - before,
+                failed_seeds=failed,
+                last_failure=last_failure,
+            )
+            self._record_reseed_candidates(run, failed)
+            fresh = run.candidates[before:]
+            if not fresh:
+                continue
+            candidates = tuple(
+                candidate_payload(
+                    item.index,
+                    item.seed,
+                    item.data,
+                    item.sha256,
+                    max_image_pixels=limits.candidate_max_pixels,
+                )
+                for item in fresh
+            )
+            # Local verdicts only: the job's one escalation call belongs to its first check.
+            verify = partial(
+                stages.accept,
+                replace(run.context(), escalation=False),
+                plan,
+                candidates=candidates,
+                references=items,
+                cap_reasons=accept_caps,
+            )
+            try:
+                second = await self._stage(
+                    run, "verification", deadlines.verification_seconds, verify, heavy=True
+                )
+            except _StageOverrunError:
+                # The new candidates stay unranked (never selectable); the earlier verdicts
+                # are the result, exactly as before this round.
+                stopped = "verification_timeout"
+                break
+            except _DeadlineExceededError:
+                document["stopped"] = "job_deadline"
+                raise
+            if second.job_id != run.job_id:
+                raise StageFailureError("verdict_binding_mismatch")
+            result = rank_candidates(
+                (*result.ranked, *second.ranked), identity_metric=result.identity_metric
+            )
+        else:
+            stopped = self._reseed_refusal(limits, result) or "max_rounds"
+        document["stopped"] = stopped
+        return result
+
+    def _reseed_refusal(
+        self, limits: GeneratorLimits, result: GenerationAcceptanceResult
+    ) -> str | None:
+        """Why no (further) count-reseed round may start, or None when one may."""
+
+        if limits.cloud:
+            # A hosted call is paid and budgeted per job (decision 247): never re-sent here.
+            return "cloud_generator"
+        if self._resume:
+            # Reseeded seeds lie outside the planned seeds a resume re-verifies.
+            return "resume_policy"
+        if result.automatic_passes:
+            return "automatic_pass"
+        if not count_shortfall_only(result):
+            return "not_count_only"
+        return None
+
+    @staticmethod
+    def _record_reseed_candidates(run: _Run, failed: Sequence[int]) -> None:
+        """Keep the ``generation`` record listing every stored candidate (the selected
+        digest and the candidate download read it); ``requested`` stays the job's ``n``."""
+
+        generation = run.record.get("generation")
+        if not isinstance(generation, dict):
+            return
+        current = _generation_document(run, (), None)
+        generation["produced"] = current["produced"]
+        generation["candidates"] = current["candidates"]
+        if failed:
+            generation["failed_seeds"] = [*generation.get("failed_seeds", ()), *failed]
 
     async def _prepare_prompt(
         self,
@@ -2736,7 +2913,9 @@ class GenerationPipelineService:
         prompt: str,
         references: tuple[bytes, ...],
         resume: _ResumePoint | None = None,
-    ) -> None:
+        *,
+        reseed: tuple[GenerationCall, ...] | None = None,
+    ) -> tuple[list[int], str | None]:
         """Run the generator calls of one job in one heavy hold, keeping every candidate
         produced so far if the deadline hits. The same generator serves every call.
 
@@ -2745,12 +2924,21 @@ class GenerationPipelineService:
         original seeds. A hosted generator is never called again after a restart: its calls
         that may have reached the provider stay charged (GEN-GEMINI-WIRING) and the rest are
         not sent without the rights the dead process held; those slots stay missing.
+
+        ``reseed`` is one count-reseed round (decision 295 F3): exactly these calls, never
+        resumed, and its outcome is returned for the round record. The first round's
+        ``generation`` record and caps stay as they were, and a job deadline is re-raised
+        with no cap so the caller keeps the verdicts it already has.
         """
 
         stages = self._stages
         submission = run.submission
         admission = self._settings.admission
-        calls = stages.plan_calls(submission.generator_id, submission.n, submission.seed)
+        calls = (
+            stages.plan_calls(submission.generator_id, submission.n, submission.seed)
+            if reseed is None
+            else reseed
+        )
         failed_seeds: list[int] = []
         last_failure: str | None = None
         if resume is not None and resume.entry == "generating":
@@ -2935,14 +3123,19 @@ class GenerationPipelineService:
                 )
         except _DeadlineExceededError:
             await salvage()
+            if reseed is not None:
+                raise
             run.caps.update({CAP_DEADLINE, CAP_N_INCOMPLETE})
             run.record["generation"] = _generation_document(run, failed_seeds, last_failure)
             raise
+        if reseed is not None:
+            return failed_seeds, last_failure
         run.record["generation"] = _generation_document(run, failed_seeds, last_failure)
         if not run.candidates:
             raise StageFailureError(last_failure or "generator_failed")
         if len(run.candidates) < submission.n:
             run.caps.add(CAP_N_INCOMPLETE)
+        return failed_seeds, last_failure
 
     async def _call_with_retry(
         self,
@@ -3801,6 +3994,37 @@ def _parallel_calls(settings: GenerationPipelineSettings, generator_id: str) -> 
     if not isinstance(generator, GeneratorSettings) or generator.batch is None:
         return 1
     return generator.batch.parallel_calls
+
+
+def _reseed_first_seed(
+    policy: str,
+    seed_range: tuple[int, int] | None,
+    used: Sequence[tuple[int, int]],
+    size: int,
+) -> int | None:
+    """The first seed of a count-reseed round of ``size`` consecutive seeds, disjoint from
+    every ``(seed, n)`` run already planned; None when the range is unknown or exhausted.
+
+    ``next_candidate`` continues after the highest planned seed (reproducible from the job
+    seed); ``new_seed`` draws a uniformly random start from the generator's seed range.
+    """
+
+    if policy == "next_candidate":
+        start = max(seed + n for seed, n in used)
+        if seed_range is not None and start + size - 1 > seed_range[1]:
+            return None
+        return start
+    if seed_range is None:
+        return None
+    low, high = seed_range
+    starts = high - size + 2 - low
+    if starts < 1:
+        return None
+    for _ in range(_NEW_SEED_DRAWS):
+        first = low + secrets.randbelow(starts)
+        if all(first + size <= seed or first >= seed + n for seed, n in used):
+            return first
+    return None
 
 
 def _generation_document(

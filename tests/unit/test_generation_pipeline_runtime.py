@@ -918,7 +918,9 @@ class RecordingEscalation:
         raise AssertionError("a usable local verdict must not be escalated")
 
 
-async def accept_with_escalation(allow_cloud: bool, factory: Any) -> Any:
+async def accept_with_escalation(
+    allow_cloud: bool, factory: Any, *, escalation: bool = True
+) -> Any:
     built, _, _ = stages()
     built._escalation_factory = factory
     candidates, _, ledger = acceptance_inputs()
@@ -927,6 +929,7 @@ async def accept_with_escalation(allow_cloud: bool, factory: Any) -> Any:
         submission=ResolvedSubmission(PROMPT_TAGS, None, 1, GENERATOR, None, allow_cloud),
         deadline_monotonic=1e12,
         cancelled=lambda: False,
+        escalation=escalation,
     )
     return await built.accept(
         ctx,
@@ -951,6 +954,19 @@ async def test_the_escalation_is_composed_only_for_a_job_that_allows_the_cloud()
     assert len(composed) == 1 and result.best is not None
     # A usable local verdict records one local success for the job; it is never window-routed.
     assert composed[0].calls == ["record_local:False"]
+
+
+@pytest.mark.asyncio
+async def test_a_count_reseed_round_composes_no_escalation() -> None:
+    composed: list[RecordingEscalation] = []
+
+    def factory() -> RecordingEscalation:
+        composed.append(RecordingEscalation())
+        return composed[-1]
+
+    # Decision 295 F3 under 248.1: a reseed round's context withholds the job's one call.
+    result = await accept_with_escalation(True, factory, escalation=False)
+    assert composed == [] and result.best is not None
 
 
 @pytest.mark.asyncio

@@ -84,6 +84,8 @@ COMPOSITE_EVIDENCE_UNBOUND = "composite_evidence_unbound"
 CANDIDATE_REVIEW_ROUTE_MISMATCH = "candidate_review_route_mismatch"
 # Protocol-bound reason: a placement child's candidate needs a human final count.
 PLACEMENT_FINAL_COUNT_REQUIRED = "placement_final_count_required"
+# Protocol-bound pass reason: a qualified verifier route attested the final count (295 F4).
+FINAL_COUNT_VERIFIER_ATTESTED = "final_count_verifier_attested"
 # Protocol-bound reason: a placement job (F4 child or automatic ADD) runs only the primary
 # route its record binds; a configured fallback list is skipped by this name (RR1).
 PLACEMENT_FALLBACK_NOT_APPLICABLE = "fallback_not_applicable_to_placement"
@@ -285,6 +287,8 @@ class CandidateCoordinatorSettings:
     allow_global_edit: bool = False
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
     automatic_global_pass: str | None = None
+    # Safety-bound: absent means a final count is never attested by the verifier (G17).
+    automatic_count_pass: str | None = None
     # Decision 287a: ``primary_only`` keeps an ADD placement job on the first route.
     placement_fallback: str = "primary_only"
 
@@ -299,6 +303,8 @@ class CandidateCoordinatorSettings:
             "structure_verified",
         ):
             raise ValueError("automatic global pass policy is invalid")
+        if self.automatic_count_pass not in (None, "completed_unverified_only", "count_verified"):
+            raise ValueError("automatic count pass policy is invalid")
         if not isinstance(self.policy_mode, CandidatePolicyMode):
             raise TypeError("candidate policy mode is invalid")
         if not isinstance(self.review_mode, CandidateReviewMode):
@@ -866,6 +872,7 @@ class CandidateCoordinator:
                 raise CandidateCoordinatorError("candidate job disappeared")
             # Relation and decision-148 count pauses precede every completion path,
             # including automatic unverified completion, in both modes.
+            count_attested = False
             if _is_reviewable(result):
                 if automatic_exits and result.relation_envelopes:
                     # No relation attestation is minted: the candidate is delivered as
@@ -879,6 +886,15 @@ class CandidateCoordinator:
                 # Automatic only: an editor-placed count lives in the result gate; a
                 # manual reviewer still counts by hand.
                 gate_counted = automatic_exits and self._editor_placed_counts(job_id, result)
+                # Decision 295 F4: a qualified verifier route attests the count itself;
+                # the editor-placed policy above keeps its own count (no double count).
+                count_attested = (
+                    automatic_exits
+                    and not gate_counted
+                    and self._requires_final_count(job_id, route.service_id)
+                    and self._count_attested(route, job_id, result)
+                )
+                gate_counted = gate_counted or count_attested
                 if (
                     automatic_exits
                     and self._requires_final_count(job_id, route.service_id)
@@ -1054,7 +1070,11 @@ class CandidateCoordinator:
                             self._store,
                             passed,
                             ordinal=ordinal,
-                            reason_codes=("candidate_accepted_automatically", *result.reason_codes),
+                            reason_codes=(
+                                "candidate_accepted_automatically",
+                                *((FINAL_COUNT_VERIFIER_ATTESTED,) if count_attested else ()),
+                                *result.reason_codes,
+                            ),
                         )
                     return passed
                 if (
@@ -1394,6 +1414,129 @@ class CandidateCoordinator:
             and technical.editor_placed
             and not self._is_placement_job(job_id)
         )
+
+    def _count_attested(
+        self, route: CandidateRoute, job_id: str, result: CorrectionPipelineResult
+    ) -> bool:
+        """Decision 295 F4 (R-073): the final count is attested by the verifier itself.
+
+        Fail-closed allowlist: the deployment declares the verifier route qualified
+        (``count_verified``); the result passed with trusted, live, count-revision evidence
+        bound to the retained candidate; the stored plan is not global (the G19/G20
+        structure checks skip final-count jobs); every edit that introduces content names
+        a COUNT requirement; and every COUNT check attests the exact total the application
+        reads from the requirement's stored text with the decision-278 grammar
+        (``attested_match``, I1: the reply's form and number can only refuse), counting
+        the recorded text of an ENTITY the requirement is bound to (I3). Anything unread,
+        untyped, unbound, lenient, comparative, negated or doubtful keeps G17. The ADD record
+        stores no per-requirement total (a count-reading group keeps ``required_total`` at
+        its default), so the application-read total is the one an ADD must reach.
+        """
+
+        from image_correction.audit_plan import RequirementKind, RequirementStatus
+        from image_correction.count_observation import attested_match, attested_total
+        from image_correction.observation_verify import COUNT_REVISIONS
+        from image_correction.placement_authority import (
+            edit_introduces_content,
+            payload_edit_facts,
+        )
+        from image_correction.verification_contracts import VerificationEvidenceSource
+
+        if self._settings.automatic_count_pass != "count_verified":
+            return False
+        decision, visual = result.final_decision, result.visual_report
+        if (
+            result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+            or decision is None
+            or decision.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
+            or not decision.trusted_visual_evidence
+            or visual is None
+            or result.multipass
+            or result.multipass_final_verifications
+        ):
+            return False
+        provenance = visual.provenance
+        if (
+            not provenance.is_trusted_verifier
+            or provenance.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
+            or provenance.prompt_revision not in COUNT_REVISIONS
+            or decision.candidate_retained_sha256 is None
+            or provenance.candidate_sha256 != decision.candidate_retained_sha256
+            or self._requires_global_structure(job_id, route.service_id)
+        ):
+            return False
+        try:
+            record = self._store.authorization_for_job_route(job_id, route.service_id)
+            if record is None:
+                return False
+            raw = loads_bounded(
+                self._store.read_artifact(record.payload_artifact_id),
+                object_pairs_hook=_reject_duplicate_keys,
+                max_depth=MAX_STORED_JSON_DEPTH,
+            )
+            plan = raw["support_request"]["reviewed_plan"]["plan"]
+            facts = payload_edit_facts(plan)
+            # I1: the exact total each COUNT requirement states, read by the application from
+            # the stored plan's text; the reply's own form and number never decide a pass.
+            # Ledger entities are the only places a count's location tail may name.
+            requirements = plan["requirements"]
+            if not isinstance(requirements, list):
+                return False
+            # I3: the counted noun must be the recorded text of an ENTITY the COUNT item is
+            # bound to by id (``depends_on``); an unbound or unknown target never attests.
+            entity_texts: dict[str, str] = {}
+            for item in requirements:
+                if item["kind"] == RequirementKind.ENTITY.value:
+                    if not isinstance(item["id"], str) or not isinstance(item["text"], str):
+                        return False
+                    if item["id"] in entity_texts:
+                        return False
+                    entity_texts[item["id"]] = item["text"]
+            entities = tuple(entity_texts.values())
+            texts: dict[str, str] = {}
+            bound: dict[str, tuple[str, ...]] = {}
+            for item in requirements:
+                if item["kind"] == RequirementKind.COUNT.value:
+                    targets = item["depends_on"]
+                    if not isinstance(item["id"], str) or not isinstance(item["text"], str):
+                        return False
+                    if item["id"] in texts or not isinstance(targets, list) or not targets:
+                        return False
+                    if not all(isinstance(t, str) and t in entity_texts for t in targets):
+                        return False
+                    bound[item["id"]] = tuple(entity_texts[t] for t in targets)
+                    if attested_total(item["text"], bound[item["id"]], entities) is None:
+                        return False
+                    texts[item["id"]] = item["text"]
+            count_ids = set(texts)
+            edits = plan["edits"]
+            if not isinstance(edits, list) or len(edits) != len(facts):
+                return False
+            matched = {
+                check.requirement_id
+                for check in visual.payload.checks
+                if check.requirement_id in count_ids
+                and check.status is RequirementStatus.SATISFIED
+                and attested_match(
+                    texts[check.requirement_id],
+                    check.count,
+                    bound[check.requirement_id],
+                    entities,
+                )
+            }
+            checked = {check.requirement_id for check in visual.payload.checks}
+            # Every COUNT requirement is checked and matched; at least one exists.
+            if not count_ids or not count_ids <= checked or matched != count_ids:
+                return False
+            for edit, fact in zip(edits, facts, strict=True):
+                named = edit["requirement_ids"]
+                if not isinstance(named, list) or not all(isinstance(i, str) for i in named):
+                    return False
+                if edit_introduces_content(fact) and not count_ids.intersection(named):
+                    return False
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+            return False
+        return True
 
     def first_eligible_route_index(self, job_id: str, *, start: int) -> int | None:
         """First route at or after ``start`` that can serve the job, else ``None``."""
@@ -2151,6 +2294,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
         automatic_global_pass=correction.review.automatic_global_pass,
+        automatic_count_pass=correction.review.automatic_count_pass,
         placement_fallback=(
             "primary_only"
             if correction.review.automatic_add is None
@@ -2594,6 +2738,7 @@ __all__ = [
     "CANDIDATE_REVIEW_ROUTE_MISMATCH",
     "COMPOSITE_EMPTY_MASK_JOB_REASON",
     "COMPOSITE_EVIDENCE_UNBOUND",
+    "FINAL_COUNT_VERIFIER_ATTESTED",
     "PLACEMENT_FINAL_COUNT_REQUIRED",
     "PLACEMENT_REPLAN_REQUIRED",
     "RELATION_ATTESTATION_INVALID",

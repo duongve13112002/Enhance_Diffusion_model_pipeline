@@ -22,7 +22,17 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any, Literal
 
+from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementKind, RequirementStatus
+from image_correction.count_observation import (
+    EDIT_FORMS,
+    GENERATION_FORMS,
+    NO_NUMBER,
+    UNKNOWN_COUNT,
+    CountObservation,
+    count_check_status,
+    observe_count,
+)
 from image_correction.observation_audit import EVIDENCE_PATTERN, MAX_EVIDENCE_CHARACTERS
 from image_correction.verification_contracts import (
     NewIssueSeverity,
@@ -38,7 +48,17 @@ STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V03"] = "OBSERVATION_VER
 GEN_OBSERVATION_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V01"] = (
     "GEN_OBSERVATION_VERIFY_V01"
 )
+# Decision 295 F1: a call that asks at least one COUNT item reads the count too. Only such
+# calls change, so a count-free prompt keeps its earlier revision and its evidence.
+COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V04"] = "OBSERVATION_VERIFY_V04"
+COUNT_STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V05"] = "OBSERVATION_VERIFY_V05"
+GEN_COUNT_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V02"] = "GEN_OBSERVATION_VERIFY_V02"
+# The revisions whose COUNT checks carry an application-compared count reading.
+COUNT_REVISIONS: frozenset[str] = frozenset(
+    {COUNT_VERIFY_REVISION, COUNT_STRUCTURAL_VERIFY_REVISION, GEN_COUNT_VERIFY_REVISION}
+)
 OTHER_KEY = "other"
+_COUNT_KEYS = ("requirement", "evidence", "requested_form", "requested_number", "counted", "answer")
 
 _REQUIREMENT_ANSWERS: dict[str, RequirementStatus] = {
     "yes - clearly shown": RequirementStatus.SATISFIED,
@@ -104,8 +124,60 @@ GEN_VERIFY_SYSTEM_TEXT = (
 )
 
 
+COUNT_SYSTEM_TEXT = (
+    "Every rN item that has a counted field is a number requirement. Before answering it, "
+    "write requested_form (how the requirement bounds the number: exactly, at least, at "
+    "most, more or fewer than in SOURCE when it asks for a change against SOURCE, or no "
+    'number), requested_number (the number it asks for as digits, or "none" when it '
+    "states no number) and counted (how many of the counted things CANDIDATE shows, "
+    'counted one by one, or "unknown" when you cannot count them). Then answer.'
+)
+GEN_COUNT_SYSTEM_TEXT = (
+    "Every rN item that has a counted field is a number requirement. Before answering it, "
+    "write requested_form (how the requirement bounds the number: exactly, at least, at "
+    'most, or no number), requested_number (the number it asks for as digits, or "none" '
+    "when it states no number) and counted (how many of the counted things CANDIDATE "
+    'shows, counted one by one, or "unknown" when you cannot count them). Then answer.'
+)
+
+
 class ObservationVerifyError(ValueError):
     """A reply did not satisfy the observation-first verification contract."""
+
+
+def asks_count(requirements: tuple[tuple[str, bool, RequirementKind], ...]) -> bool:
+    """Whether a call asks at least one COUNT item (and so reads counts)."""
+
+    return any(applicable and kind is RequirementKind.COUNT for _, applicable, kind in requirements)
+
+
+EditRevision = Literal[
+    "OBSERVATION_VERIFY_V02",
+    "OBSERVATION_VERIFY_V03",
+    "OBSERVATION_VERIFY_V04",
+    "OBSERVATION_VERIFY_V05",
+]
+GenerationRevision = Literal["GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"]
+
+
+def edit_revision(
+    requirements: tuple[tuple[str, bool, RequirementKind], ...], *, structural: bool
+) -> EditRevision:
+    """The protocol revision of one edit verification call."""
+
+    if asks_count(requirements):
+        return COUNT_STRUCTURAL_VERIFY_REVISION if structural else COUNT_VERIFY_REVISION
+    return STRUCTURAL_VERIFY_REVISION if structural else OBSERVATION_VERIFY_REVISION
+
+
+def generation_revision(
+    requirements: tuple[tuple[str, bool, RequirementKind], ...],
+) -> GenerationRevision:
+    """The protocol revision of one generation verification call."""
+
+    return (
+        GEN_COUNT_VERIFY_REVISION if asks_count(requirements) else GEN_OBSERVATION_VERIFY_REVISION
+    )
 
 
 def _requirement_key(index: int) -> str:
@@ -134,23 +206,51 @@ def _item(label: str, answers: Mapping[str, object]) -> dict[str, Any]:
     }
 
 
+def _bounded_integer() -> dict[str, Any]:
+    return {"type": "integer", "minimum": 0, "maximum": COUNT_VALUE_MAX}
+
+
+def _count_item(label: str, *, generation: bool) -> dict[str, Any]:
+    forms = GENERATION_FORMS if generation else EDIT_FORMS
+    # The count fields come before the answer, so the answer follows the count.
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": list(_COUNT_KEYS),
+        "properties": {
+            "requirement": {"type": "string", "const": label},
+            "evidence": {"type": "string", "pattern": EVIDENCE_PATTERN},
+            "requested_form": {"type": "string", "enum": list(forms)},
+            "requested_number": {
+                "anyOf": [_bounded_integer(), {"type": "string", "enum": [NO_NUMBER]}]
+            },
+            "counted": {"anyOf": [_bounded_integer(), {"type": "string", "enum": [UNKNOWN_COUNT]}]},
+            "answer": {"type": "string", "enum": list(_REQUIREMENT_ANSWERS)},
+        },
+    }
+
+
 def verification_schema(
     requirements: tuple[tuple[str, bool, RequirementKind], ...],
     preservation_goals: tuple[str, ...],
     *,
     require_global_structure: bool = False,
+    generation: bool = False,
 ) -> dict[str, Any]:
     """Return the grammar-ready schema.
 
     ``requirements`` holds ``(text, applicable, kind)`` rows in registry order;
-    inapplicable requirements are not asked and are recorded as not applicable.
+    inapplicable requirements are not asked and are recorded as not applicable. An
+    applicable COUNT item also reads the count (``generation`` drops the SOURCE form).
     """
 
     if not requirements:
         raise ObservationVerifyError("verification requires at least one requirement")
     properties: dict[str, Any] = {}
     for index, (text, applicable, kind) in enumerate(requirements):
-        if applicable:
+        if applicable and kind is RequirementKind.COUNT:
+            properties[_requirement_key(index)] = _count_item(text, generation=generation)
+        elif applicable:
             properties[_requirement_key(index)] = _item(text, _answers_for(kind))
     for index, text in enumerate(preservation_goals):
         properties[_preservation_key(index)] = _item(
@@ -194,9 +294,7 @@ def render_verification_user_text(
     """Render the canonical user payload; the schema is also sent as the grammar."""
 
     payload = {
-        "protocol_revision": (
-            STRUCTURAL_VERIFY_REVISION if require_global_structure else OBSERVATION_VERIFY_REVISION
-        ),
+        "protocol_revision": edit_revision(requirements, structural=require_global_structure),
         "original_prompt": original_prompt,
         "requirements": [
             {"key": _requirement_key(index), "requirement": text}
@@ -226,7 +324,7 @@ def render_generation_verification_user_text(
     """Render the canonical generation payload: no SOURCE, no keep list, no change scope."""
 
     payload = {
-        "protocol_revision": GEN_OBSERVATION_VERIFY_REVISION,
+        "protocol_revision": generation_revision(requirements),
         "original_prompt": original_prompt,
         "requirements": [
             {"key": _requirement_key(index), "requirement": text}
@@ -277,6 +375,51 @@ def _answered(
     return answers[answer], _evidence(item)
 
 
+def _wire_count(value: object, token: str, key: str) -> int | None:
+    """An integer, or ``None`` for the token or an integer outside ``0..COUNT_VALUE_MAX``.
+
+    The Claude projection drops the integer bounds, so an out-of-range number is read as
+    no number (the check cannot pass); any other type refuses the reply.
+    """
+
+    if isinstance(value, str) and value == token:
+        return None
+    if type(value) is not int:
+        raise ObservationVerifyError(f"verification count for {key} is malformed")
+    return value if 0 <= value <= COUNT_VALUE_MAX else None
+
+
+def _counted(
+    payload: Mapping[str, Any],
+    key: str,
+    label: str,
+    count_text: str,
+    *,
+    generation: bool,
+    canonical_restatement: bool,
+) -> tuple[RequirementStatus, str, CountObservation]:
+    item = payload.get(key)
+    if not isinstance(item, Mapping) or set(item) != set(_COUNT_KEYS):
+        raise ObservationVerifyError(f"verification item {key} is malformed")
+    if not _restated(item["requirement"], label, canonical=canonical_restatement):
+        raise ObservationVerifyError(f"verification item {key} did not restate its text")
+    answer = item["answer"]
+    if not isinstance(answer, str) or answer not in _REQUIREMENT_ANSWERS:
+        raise ObservationVerifyError(f"verification answer for {key} is not allowed")
+    forms = GENERATION_FORMS if generation else EDIT_FORMS
+    form = item["requested_form"]
+    if not isinstance(form, str) or form not in forms:
+        raise ObservationVerifyError(f"verification count form for {key} is not allowed")
+    observation = observe_count(
+        count_text,
+        forms[form],
+        _wire_count(item["requested_number"], NO_NUMBER, key),
+        _wire_count(item["counted"], UNKNOWN_COUNT, key),
+    )
+    status = count_check_status(_REQUIREMENT_ANSWERS[answer], count_text, observation)
+    return status, _evidence(item), observation
+
+
 def assemble_verification_payload(
     payload: Mapping[str, Any],
     *,
@@ -284,18 +427,24 @@ def assemble_verification_payload(
     preservation_goals: tuple[tuple[str, str, bool], ...],
     require_global_structure: bool = False,
     canonical_restatement: bool = False,
+    generation: bool = False,
+    count_texts: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Map one reply to the unchanged ``VerificationPayload`` wire shape.
+    """Map one reply to the ``VerificationPayload`` wire shape.
 
     ``requirements`` holds ``(requirement_id, text, mandatory, applicable, kind)`` and
     ``preservation_goals`` holds ``(preservation_id, text, mandatory)``.
     ``canonical_restatement`` (generation only) compares the restated text after NFC.
+    ``count_texts`` names, per COUNT requirement id, the text whose numerals type the
+    requested number (default: the judged text).
     """
 
     schema = verification_schema(
         tuple((text, applicable, kind) for _, text, _, applicable, kind in requirements),
         tuple(text for _, text, _ in preservation_goals),
+        generation=generation,
     )
+    count_texts = count_texts or {}
     # Missing structural evidence is unknown, never an implicit pass.
     allowed = set(schema["properties"])
     actual = set(payload) if isinstance(payload, Mapping) else set()
@@ -317,16 +466,27 @@ def assemble_verification_payload(
                 }
             )
             continue
-        status, evidence = _answered(
-            payload,
-            _requirement_key(index),
-            text,
-            _answers_for(kind),
-            canonical_restatement=canonical_restatement,
-        )
-        checks.append(
-            {"requirement_id": requirement_id, "status": status.value, "evidence": evidence}
-        )
+        check: dict[str, Any] = {"requirement_id": requirement_id}
+        if kind is RequirementKind.COUNT:
+            status, evidence, observation = _counted(
+                payload,
+                _requirement_key(index),
+                text,
+                count_texts.get(requirement_id, text),
+                generation=generation,
+                canonical_restatement=canonical_restatement,
+            )
+            check["count"] = observation.model_dump(mode="json")
+        else:
+            status, evidence = _answered(
+                payload,
+                _requirement_key(index),
+                text,
+                _answers_for(kind),
+                canonical_restatement=canonical_restatement,
+            )
+        check.update(status=status.value, evidence=evidence)
+        checks.append(check)
         if status is not RequirementStatus.SATISFIED:
             complete = False
             if status is RequirementStatus.UNVERIFIABLE:
@@ -393,6 +553,7 @@ def assemble_generation_verification_payload(
     payload: Mapping[str, Any],
     *,
     requirements: tuple[tuple[str, str, bool, bool, RequirementKind], ...],
+    count_texts: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Map one generation reply (no preservation goals, no structure) to the wire shape."""
 
@@ -402,4 +563,6 @@ def assemble_generation_verification_payload(
         preservation_goals=(),
         require_global_structure=False,
         canonical_restatement=True,
+        generation=True,
+        count_texts=count_texts,
     )

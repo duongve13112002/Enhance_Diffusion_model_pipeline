@@ -62,9 +62,11 @@ from image_correction.observation_audit import (
     render_observation_prompt,
 )
 from image_correction.observation_verify import (
-    OBSERVATION_VERIFY_REVISION,
+    COUNT_SYSTEM_TEXT,
     VERIFY_SYSTEM_TEXT,
+    asks_count,
     assemble_verification_payload,
+    edit_revision,
     render_verification_user_text,
     verification_schema,
 )
@@ -1661,9 +1663,8 @@ def verification_stage(
     requirements = verification_requirements(ledger)
     kinds = {item.id: item.kind for item in ledger.requirements}
     goals = tuple(preservation_goals)
-    schema = verification_schema(
-        tuple((text, True, kinds[identifier]) for identifier, text in requirements), goals
-    )
+    rows = tuple((text, True, kinds[identifier]) for identifier, text in requirements)
+    schema = verification_schema(rows, goals)
     manifest = [
         {
             "order": order,
@@ -1677,7 +1678,7 @@ def verification_stage(
     ]
     user_text = render_verification_user_text(
         original_prompt=original_prompt,
-        requirements=tuple((text, True, kinds[identifier]) for identifier, text in requirements),
+        requirements=rows,
         preservation_goals=goals,
         change_scope=dict(change_scope),
         image_manifest=manifest,
@@ -1686,8 +1687,8 @@ def verification_stage(
     request = VlmStageRequest.build(
         stage_role="verification",
         stage_name="verify",
-        prompt_revision=OBSERVATION_VERIFY_REVISION,
-        system_text=VERIFY_SYSTEM_TEXT,
+        prompt_revision=edit_revision(rows, structural=False),
+        system_text=VERIFY_SYSTEM_TEXT + ("\n\n" + COUNT_SYSTEM_TEXT if asks_count(rows) else ""),
         user_text=user_text,
         images=(source, candidate),
         response_schema=schema,
