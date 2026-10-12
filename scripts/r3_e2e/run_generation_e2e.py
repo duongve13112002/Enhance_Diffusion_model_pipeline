@@ -12,8 +12,13 @@ folder per case under ``runs/``. It is the evaluation harness for the final 8 GB
 
 Rules the driver keeps:
 
-* Nothing is retried. Each case gets one idempotency key and one submission; a paid call is
-  never repeated by this script.
+* This script never repeats a submission: each case gets one idempotency key and one submit
+  call. In HTTP mode the client may re-send that same call, with the same key, after a transport
+  error or a 429/502/503/504 (the service deduplicates by key, so no paid call repeats).
+* A step whose outcome cannot be proven stops the run: an unknown submit outcome (timeout,
+  transport error, 5xx, an unparseable reply), a job that will not answer or cancel, a record
+  the service omitted or that cannot be read (the paid-call count is then unknowable). Only a
+  refusal the service proved (a 4xx with its own error code) lets the next case start.
 * The hosted-image budget counts successful Gemini image calls across the whole run (failed
   calls are not counted). A case that may call the cloud is skipped when the remaining budget
   cannot cover its worst case (``n`` images), and the run stops if a job overspends.
@@ -57,6 +62,7 @@ from image_correction.config import (
 from image_correction.generation_http_client import (
     GenerationHttpClientError,
     GenerationHttpClientSettings,
+    GenerationRefusedError,
     HttpGenerationService,
     RemoteGenerationJob,
     load_generation_http_client_settings,
@@ -379,9 +385,12 @@ def gemini_successes(record: Mapping[str, Any]) -> tuple[int, int]:
     """``(successful image calls, unfinished or failed dispatches)`` the job record shows.
 
     A call counts as successful when the provider returned a response id for it. A record
-    that cannot be read is a fail-closed error: a paid budget never rests on a guess.
+    that cannot be read is a fail-closed error: a paid budget never rests on a guess. A record
+    the service replaced by a ``record_omitted`` marker (response limit) shows no calls at all.
     """
 
+    if "record_omitted" in record:
+        raise E2EError("cloud_call_record_unreadable")
     entries = record.get("cloud_generation")
     if entries is None:
         return 0, 0
@@ -652,8 +661,16 @@ async def _write_deliverable(
             document["deliverable_kind"] = "generation"
             document["deliverable_file"] = name
             document["deliverable_sha256"] = raw
+        elif type(selected) is int:
+            # The record selects a candidate that was not downloaded and verified.
+            document["deliverable_error"] = "selected_candidate_unverified"
         return document
     if not isinstance(digest, str):
+        document["deliverable_error"] = "deliverable_digest_missing"
+        return document
+    mismatch = _deliverable_binding_error(declared, kind, digest, selected, raw)
+    if mismatch is not None:
+        document["deliverable_error"] = mismatch
         return document
     try:
         data, media_type = await service.deliverable_bytes(ACTOR_ID, job.job_id)
@@ -674,6 +691,25 @@ async def _write_deliverable(
     return document
 
 
+def _deliverable_binding_error(
+    declared: Mapping[str, Any], kind: object, digest: str, selected: object, raw: str | None
+) -> str | None:
+    """Why the record's deliverable does not belong to its selected candidate, else ``None``.
+
+    The server builds both documents, so a mismatch means a buggy or lying server: the pair
+    written beside each other must be one candidate and its correction."""
+
+    if type(selected) is not int or declared.get("candidate_index") != selected or raw is None:
+        return "deliverable_selection_mismatch"
+    if kind == "generation":
+        return None if digest == raw else "deliverable_source_mismatch"
+    if kind == "correction":
+        if declared.get("source_sha256") != raw:
+            return "deliverable_source_mismatch"
+        return "deliverable_not_corrected" if digest == raw else None
+    return "deliverable_kind_unknown"
+
+
 async def _run_case(
     case: CaseSpec,
     *,
@@ -691,10 +727,11 @@ async def _run_case(
     case_dir = run_dir / case.case_id
     case_dir.mkdir()
     started = clock()
+    idempotency_key = f"{run_id}-{case.case_id}"
     try:
         job, _created = await service.submit(
             actor_id=ACTOR_ID,
-            idempotency_key=f"{run_id}-{case.case_id}",
+            idempotency_key=idempotency_key,
             submission=GenerationSubmission(
                 prompt=case.prompt,
                 n=case.n,
@@ -704,6 +741,17 @@ async def _run_case(
             ),
         )
     except GenerationPipelineError as error:
+        if isinstance(service, DeliverableService) and not isinstance(
+            error, GenerationRefusedError
+        ):
+            # HTTP mode: the call ended without a refusal the service proved, so a job may
+            # exist (and hold the GPU or spend a paid call). The key lets the PM look it up.
+            row = _skipped(case, "service_error")
+            row["reason_code"] = error.code
+            row["idempotency_key"] = idempotency_key
+            _write_json(case_dir / "terminal.json", row)
+            totals.abort_code = "service_error"
+            return row
         row = _skipped(case, "submit_refused")
         row["reason_code"] = error.code
         _write_json(case_dir / "terminal.json", row)

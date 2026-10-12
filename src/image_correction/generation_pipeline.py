@@ -1566,7 +1566,10 @@ class GenerationPipelineService:
         if not isinstance(digest, str) or type(index) is not int:
             raise GenerationPipelineError("job_has_no_deliverable", 409)
         if deliverable.get("kind") == "generation":
-            return await self.candidate_bytes(actor_id, job_id, index)
+            data, media_type = await self.candidate_bytes(actor_id, job_id, index)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise GenerationPipelineError("deliverable_digest_mismatch", 500)
+            return data, media_type
         correction_job_id = deliverable.get("correction_job_id")
         if (
             deliverable.get("kind") != "correction"

@@ -120,6 +120,15 @@ class GenerationHttpClientError(RuntimeError):
         self.code = code
 
 
+class GenerationRefusedError(GenerationPipelineError):
+    """A call the service provably refused: a 4xx whose body carried the service's own error
+    code, on an exchange where no earlier attempt left the outcome unknown.
+
+    Every other failure of a call (timeout, transport error, 5xx, a reply that cannot be
+    parsed, a refusal that follows a lost attempt) leaves it unknown whether the service acted,
+    so a caller that must not guess (the R3 driver after a submit) stops on those."""
+
+
 class GenerationHttpClientSettings(FrozenConfigModel):
     """Outbound client of one ``correction-serve`` generation listener.
 
@@ -605,6 +614,8 @@ class HttpGenerationService:
             sent["Authorization"] = self._authorization
         deadline = self._monotonic() + settings.request_deadline_seconds
         last_code = "generation_unavailable"
+        # True once an attempt ended without a status that proves the service did not act.
+        unknown = False
         for attempt in range(settings.max_attempts):
             if attempt:
                 pause = min(settings.retry_backoff_seconds, deadline - self._monotonic())
@@ -626,18 +637,25 @@ class HttpGenerationService:
                         return await self._accept(response, limit, media_types, deadline)
                     if status in _RETRYABLE_STATUSES:
                         last_code = f"generation_http_{status}"
+                        unknown = unknown or status != 429
                         continue
                     if 300 <= status < 400:
                         raise GenerationPipelineError("generation_redirect_refused", 502)
+                    served = await _error_code(response, deadline, self._monotonic)
+                    if served is not None and 400 <= status < 500 and status != 408 and not unknown:
+                        raise GenerationRefusedError(served, status)
                     raise GenerationPipelineError(
-                        await _error_code(response, status), status if 400 <= status < 600 else 502
+                        served or f"generation_http_{status}",
+                        status if 400 <= status < 600 else 502,
                     )
             except GenerationPipelineError:
                 raise
             except httpx.TimeoutException:
                 last_code = "generation_timeout"
+                unknown = True
             except httpx.HTTPError:
                 last_code = "generation_transport_failed"
+                unknown = True
         raise GenerationPipelineError(last_code, 503)
 
 
@@ -669,10 +687,13 @@ async def _read_bounded(
     declared = response.headers.get("content-length")
     if declared is not None:
         try:
-            if int(declared) > limit:
-                raise GenerationPipelineError("generation_reply_too_large", 502)
+            length = int(declared)
         except ValueError:
             raise GenerationPipelineError("generation_reply_length_invalid", 502) from None
+        if length < 0:
+            raise GenerationPipelineError("generation_reply_length_invalid", 502)
+        if length > limit:
+            raise GenerationPipelineError("generation_reply_too_large", 502)
     body = bytearray()
     async for chunk in response.aiter_bytes():
         if monotonic() >= deadline:
@@ -683,23 +704,26 @@ async def _read_bounded(
     return bytes(body)
 
 
-async def _error_code(response: httpx.Response, status: int) -> str:
-    """The server's fixed ``error`` code, or a status-derived one; never body text."""
+async def _error_code(
+    response: httpx.Response, deadline: float, monotonic: Monotonic
+) -> str | None:
+    """The server's fixed ``error`` code, read within the exchange's deadline; ``None`` when
+    the body is missing, late, oversized or not the service's error document. Never body text."""
 
-    fallback = f"generation_http_{status}"
     try:
-        data = await _read_bounded(response, _MAX_SMALL_BODY_BYTES, math.inf, time.monotonic)
+        data = await _read_bounded(response, _MAX_SMALL_BODY_BYTES, deadline, monotonic)
         payload = _json_object(data)
     except (GenerationPipelineError, httpx.HTTPError):
-        return fallback
+        return None
     code = payload.get("error")
-    return code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else fallback
+    return code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else None
 
 
 __all__ = [
     "CONTRACT",
     "GenerationHttpClientError",
     "GenerationHttpClientSettings",
+    "GenerationRefusedError",
     "HttpGenerationService",
     "RemoteGenerationJob",
     "ServiceIdentity",

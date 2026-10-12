@@ -120,3 +120,31 @@ The brief asks for commits on the branch while the footer says the PM commits; I
 - **What was already done:** everything under "Work completed"; scratch under `.tmp/r3-correct-http/` removed.
 - **What the next agent must do:** (1) PM: integrate, run Ubuntu CI; (2) add a `result_bytes` stub to `StubCorrector` and `remaining_cloud_calls` to `ScriptedStages` in `tests/unit/test_generation_correction_stage.py` if the project wants tests mypy-clean; (3) run the live Arm C of the runbook (D2) on the 8 GB machine and record the residency sequence outcome; read the server Claude ledger; (4) consider a profile `extends` mechanism to avoid the copied example.
 - **What must not be repeated:** research on route/auth/deliverable (see table); re-running the mutants unless the changed lines move; re-deriving why corrected bytes needed a deliverable route; running the full suite in a worktree.
+
+## Attempt 2 (review findings F1-F8 + Gemini F-02)
+
+**Invariant (fail-closed, decision 130).** In HTTP mode a case may end and the next start only after a *proven* outcome: a terminal job whose paid-call record was read, or a refusal the service proved (4xx other than 408, the service's own `error` code, no earlier attempt of unknown outcome). Any step whose outcome cannot be proven (submit timeout/transport/5xx/unparsed 4xx/exhausted retries, omitted record, unanswered poll or cancel) stops the run with `service_error` or `cloud_call_record_unreadable`; later cases are `skipped_after_abort`. Bug class: "unproven step treated as proven".
+
+| Finding | Root cause | Class sweep | Change | Test |
+|---|---|---|---|---|
+| F1 P2 omitted record = 0 Gemini calls | `gemini_successes` read a `record_omitted` marker as "no calls" | `_candidates` already made `record_omitted` `evidence_incomplete`; Claude counts live in the same record | `gemini_successes` raises `cloud_call_record_unreadable` on the marker | `test_gemini_successes_counts_response_ids_only` (unit), `test_an_omitted_record_...stops_the_run` (route) |
+| F2 P2 unknown submit = `submit_refused` | driver mapped every submit `GenerationPipelineError` to a refusal | poll/cancel already `service_error`; download errors follow a terminal job with a known count (correct); malformed receipt covered | new `GenerationRefusedError`, raised by the client only when proven; driver HTTP mode: any other submit error -> `service_error` row (+`idempotency_key`) and abort | `test_a_submit_with_an_unknown_outcome_stops_the_run` (7), `test_only_a_proven_refusal_lets_the_next_case_start`; client: `..._proven_refusal` (9), `..._after_an_attempt_of_unknown_outcome...` (4), `test_exhausted_retries_are_never_a_refusal`, Hypothesis `test_property_a_call_is_a_refusal_only_when_proven` |
+| F3 P3 untested `evidence_incomplete` | declared deliverable without digest had no explicit error or test | - | explicit `deliverable_digest_missing` | `..._is_never_written[...digest_missing]` (null and non-string) |
+| F4 P3 deliverable not bound to candidate | no check against selected candidate | all deliverable kinds | `_deliverable_binding_error`: index, source, not-corrected, unknown kind; generation kind must equal raw; selected-but-unverified -> `selected_candidate_unverified` | `..._is_never_written` (7), `test_a_generation_deliverable_must_be_the_selected_candidate_itself`, `test_a_selected_candidate_that_was_never_verified_...` |
+| F5 P3 error body unbounded in time | `_error_code` used `math.inf` | other body reads already carry the deadline | `_error_code` takes the exchange deadline | `test_a_slow_error_body_is_bounded_by_the_request_deadline` |
+| F6 P3 docstring vs code | generation branch of `deliverable_bytes` did not compare | correction branch already compares | digest check added (`deliverable_digest_mismatch`, 500) | `test_a_generation_deliverable_is_checked_against_the_recorded_digest` |
+| F7 P3 | `StubCorrector` lacked `result_bytes` | other stubs have it | added (raises `NotImplementedError`) | used by the F6 test |
+| F8 P3 "Nothing is retried" | false in HTTP mode | README had the same line | driver docstring and README reworded | docs only |
+| Gemini F-02 P3 negative Content-Length | `int()` accepted `-1`, bypassing the bound | all `_read_bounded` callers | negative -> `generation_reply_length_invalid` | `test_a_negative_content_length_is_refused_as_an_invalid_length` |
+
+**Checks (once, final bytes).**
+- Focused set (http, driver, client, adapter, jobs_api, correction_stage, gpu_runbook_profiles): `384 passed`.
+- `ruff check`: `All checks passed!`; `ruff format --check`: `7 files already formatted`; mypy (`src/image_correction` + driver, `MYPYPATH=src`): `Success: no issues found in 266 source files`.
+- Mutants (in place, restored byte-identical, 9/9 KILLED): M1 drop `record_omitted` check; M2 submit always `submit_refused`; M3 refusal ignores unknown outcome; M4 408 as refusal; M5 drop `candidate_index` binding; M6 drop negative-length check; M7 error body read with an infinite deadline; M8 drop generation digest compare; M9 5xx not an unknown outcome.
+- `not_run`: full suite (Ubuntu CI is canonical); GPU and live models; Windows CI. The old `evidence_incomplete` status clause is kept (now mostly shadowed by the explicit errors); no mutant on it.
+- Configuration audit: no new knobs; new literals are fixed error codes and status sets (`protocol-bound`); attempt-1 rows unchanged.
+
+**Current status:** attempt 2 implemented and checked; uncommitted, nothing staged.
+**What was already done:** F1-F8 and Gemini F-02 fixed with tests; class sweep above; README line fixed.
+**What the next agent must do:** review the delta only (each listed finding, no regression); PM commits and updates docs, notes and lessons once at acceptance (candidate lesson: an unproven step stops the run, it is never recorded as a refusal).
+**What must not be repeated:** the full suite in a worktree; re-running the nine mutants unless the changed lines move; re-researching route/auth/deliverable (attempt-1 table).

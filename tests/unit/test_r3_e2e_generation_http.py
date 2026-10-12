@@ -450,3 +450,250 @@ def test_the_cli_flag_reaches_run_live(monkeypatch: pytest.MonkeyPatch, tmp_path
     seen.clear()
     assert drv.main(base) == 0
     assert seen["service_client"] is None
+
+
+# --- attempt 2: a step whose outcome cannot be proven stops the run -----------------------------
+#
+# Fail-closed invariant: in HTTP mode the next case starts only after a case ended with a proven
+# outcome (a terminal job whose paid-call record was read, or a refusal the service proved with
+# a 4xx and its own error code). An unknown submit outcome, an omitted record or an unanswered
+# poll sets `abort_code` and every later case is `skipped_after_abort`.
+
+
+def _two_cases(tmp_path: Path) -> None:
+    path = tmp_path / "configs" / "plan.json"
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    second = {**plan["cases"][0], "case_id": "e2e-b"}
+    plan["cases"] = [plan["cases"][0], second]
+    path.write_text(json.dumps(plan), encoding="utf-8")
+
+
+def _json_reply(status: int, body: Any) -> httpx.Response:
+    return httpx.Response(
+        status, json=body, headers={"content-type": "application/json", "cache-control": "no-store"}
+    )
+
+
+class SubmitTransport(httpx.AsyncBaseTransport):
+    """A network that misbehaves on the first submit only (the first case)."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, behaviour: str) -> None:
+        self.inner = inner
+        self.behaviour = behaviour
+        self.submits = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        is_submit = request.method == "POST" and request.url.path == "/v1/generation/jobs"
+        if not is_submit:
+            return await self.inner.handle_async_request(request)
+        self.submits += 1
+        if self.submits > 1 and self.behaviour == "refuse_once":
+            return await self.inner.handle_async_request(request)
+        if self.behaviour == "reply_lost":
+            await self.inner.handle_async_request(request)  # the server admitted the job
+            raise httpx.ReadTimeout("the reply never arrived")
+        if self.behaviour == "timeout":
+            raise httpx.ReadTimeout("no answer")
+        if self.behaviour == "transport":
+            raise httpx.ConnectError("reset")
+        if self.behaviour == "http_503":
+            return _json_reply(503, {"error": "busy"})
+        if self.behaviour == "http_500":
+            return _json_reply(500, {"error": "boom"})
+        if self.behaviour == "refused_unparsed":
+            return _json_reply(400, {"detail": "no error key"})
+        if self.behaviour == "malformed_receipt":
+            return _json_reply(202, {"job_id": "gen-" + "a" * 24})
+        return _json_reply(409, {"error": "queue_full"})  # refuse / refuse_once
+
+
+@pytest.mark.parametrize(
+    ("behaviour", "reason"),
+    [
+        ("reply_lost", "generation_timeout"),
+        ("timeout", "generation_timeout"),
+        ("transport", "generation_transport_failed"),
+        ("http_503", "generation_http_503"),
+        ("http_500", "boom"),
+        ("refused_unparsed", "generation_http_400"),
+        ("malformed_receipt", "generation_reply_malformed"),
+    ],
+)
+def test_a_submit_with_an_unknown_outcome_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, behaviour: str, reason: str
+) -> None:
+    service, wiring, _runtime = _setup(monkeypatch, tmp_path)
+    _two_cases(tmp_path)
+    transport = SubmitTransport(wiring.transport, behaviour)
+    wiring.transport = transport
+    code, summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    run = tmp_path / RUN_DIR
+    first = _read(run / "e2e-a" / "terminal.json")
+    assert code != 0 and summary["abort_code"] == "service_error"
+    assert first["status"] == "service_error" and first["reason_code"] == reason
+    assert first["idempotency_key"] == "live-1-e2e-a"  # the PM can look the job up by this key
+    assert _read(run / "e2e-b" / "terminal.json")["status"] == "skipped_after_abort"
+    assert transport.submits <= 3  # the client's own bounded retries; no second case submitted
+    assert wiring.all_closed()
+
+
+def test_only_a_proven_refusal_lets_the_next_case_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service, wiring, _runtime = _setup(monkeypatch, tmp_path)
+    _two_cases(tmp_path)
+    wiring.transport = SubmitTransport(wiring.transport, "refuse_once")
+    code, summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    run = tmp_path / RUN_DIR
+    first = _read(run / "e2e-a" / "terminal.json")
+    assert (first["status"], first["reason_code"]) == ("submit_refused", "queue_full")
+    assert _read(run / "e2e-b" / "terminal.json")["status"] == "completed"
+    assert summary["abort_code"] is None and code == 1  # a finished run with one refused case
+    assert wiring.all_closed()
+
+
+class RecordRewriter(httpx.AsyncBaseTransport):
+    """A server whose job record differs from the real one: ``edit`` rewrites each job reply."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, edit: Any) -> None:
+        self.inner = inner
+        self.edit = edit
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        reply = await self.inner.handle_async_request(request)
+        path = request.url.path
+        if request.method != "GET" or "/candidates/" in path or path.endswith("/deliverable"):
+            return reply
+        if not path.startswith("/v1/generation/jobs/gen-"):
+            return reply
+        await reply.aread()
+        body = json.loads(reply.content)
+        self.edit(body)
+        return _json_reply(reply.status_code, body)
+
+
+def _omit_record(body: dict[str, Any]) -> None:
+    body["record"] = {"record_omitted": "response_limit"}
+
+
+def test_an_omitted_record_makes_the_paid_call_count_unknowable_and_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service, wiring, _runtime = _setup(monkeypatch, tmp_path)
+    _two_cases(tmp_path)
+    wiring.transport = RecordRewriter(wiring.transport, _omit_record)
+    code, summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    run = tmp_path / RUN_DIR
+    first = _read(run / "e2e-a" / "terminal.json")
+    calls = _read(run / "e2e-a" / "calls.json")
+    assert code != 0 and summary["abort_code"] == "cloud_call_record_unreadable"
+    assert first["status"] == "evidence_incomplete" and first["error"] == "record_omitted"
+    assert calls["gemini"]["call_record"] == "cloud_call_record_unreadable"
+    assert _read(run / "e2e-b" / "terminal.json")["status"] == "skipped_after_abort"
+    assert wiring.all_closed()
+
+
+def _edit_deliverable(**changes: Any) -> Any:
+    def edit(body: dict[str, Any]) -> None:
+        declared = body["record"].get("deliverable")
+        if declared is not None:
+            declared.update(changes)
+
+    return edit
+
+
+def _same_as_raw(body: dict[str, Any]) -> None:
+    record = body["record"]
+    declared = record.get("deliverable")
+    if declared is not None:
+        raw = record["generation"]["candidates"][declared["candidate_index"]]["sha256"]
+        declared["sha256"] = raw
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        (_edit_deliverable(sha256=None), "deliverable_digest_missing"),
+        (_edit_deliverable(sha256=7), "deliverable_digest_missing"),
+        (_edit_deliverable(candidate_index=7), "deliverable_selection_mismatch"),
+        (_edit_deliverable(candidate_index=None), "deliverable_selection_mismatch"),
+        (_edit_deliverable(source_sha256="0" * 64), "deliverable_source_mismatch"),
+        (_edit_deliverable(kind="weird"), "deliverable_kind_unknown"),
+        (_same_as_raw, "deliverable_not_corrected"),
+    ],
+)
+def test_a_deliverable_that_is_not_the_selected_candidates_correction_is_never_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, edit: Any, expected: str
+) -> None:
+    service, wiring, _runtime = _setup(monkeypatch, tmp_path)
+    wiring.transport = RecordRewriter(wiring.transport, edit)
+    code, _summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    case = tmp_path / RUN_DIR / "e2e-a"
+    terminal = _read(case / "terminal.json")
+    assert code != 0 and terminal["status"] == "evidence_incomplete"
+    assert terminal["deliverable_error"] == expected
+    assert not list(case.glob("deliverable.*"))
+    assert wiring.all_closed()
+
+
+def test_a_generation_deliverable_must_be_the_selected_candidate_itself(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service, wiring, _runtime = _setup(
+        monkeypatch,
+        tmp_path,
+        server_pipeline=pipeline_settings(),
+        profile=_pipeline("off"),
+        identity=_identity(correction_mode="off"),
+        corrector=None,
+    )
+
+    def declare_generation(body: dict[str, Any]) -> None:
+        result = body["record"].get("result")
+        selected = result.get("selected_candidate") if isinstance(result, dict) else None
+        if type(selected) is int:
+            body["record"]["deliverable"] = {
+                "kind": "generation",
+                "candidate_index": selected,
+                "sha256": "0" * 64,
+            }
+
+    wiring.transport = RecordRewriter(wiring.transport, declare_generation)
+    code, _summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    case = tmp_path / RUN_DIR / "e2e-a"
+    terminal = _read(case / "terminal.json")
+    assert code != 0 and terminal["status"] == "evidence_incomplete"
+    assert terminal["deliverable_error"] == "deliverable_source_mismatch"
+    assert not list(case.glob("deliverable.*"))
+
+
+def test_a_selected_candidate_that_was_never_verified_is_incomplete_not_a_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service, wiring, _runtime = _setup(
+        monkeypatch,
+        tmp_path,
+        server_pipeline=pipeline_settings(),
+        profile=_pipeline("off"),
+        identity=_identity(correction_mode="off"),
+        corrector=None,
+    )
+
+    def hide_candidates(body: dict[str, Any]) -> None:
+        generation = body["record"].get("generation")
+        if generation is not None:
+            generation["produced"] = 0
+
+    wiring.transport = RecordRewriter(wiring.transport, hide_candidates)
+    code, _summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    case = tmp_path / RUN_DIR / "e2e-a"
+    terminal = _read(case / "terminal.json")
+    assert code != 0 and terminal["status"] == "evidence_incomplete"
+    assert terminal["deliverable_error"] == "selected_candidate_unverified"
+    assert not list(case.glob("deliverable.*"))

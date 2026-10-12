@@ -132,7 +132,8 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   `timing.json` (VLM load, GPU wait, rewrite call; decision 250b), `calls.json` (Gemini
   and Claude counts), `candidates/`, `deliverable.<ext>`. Per run: `environment.json`,
   `plan.json`, `run-summary.json`.
-- Nothing is retried. Gemini successes (provider response ids) count against the
+- The script never repeats a submission (HTTP mode: the client may re-send a call with the same
+  idempotency key after a transport error or 429/5xx; the service deduplicates). Gemini successes (provider response ids) count against the
   budget; failures do not. A case that could overspend is skipped; an overspend stops the
   run. A job that ignores the deadline cancel stops the run.
 - No file says a result is quality-accepted: `run-summary.json` records
@@ -160,8 +161,12 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   and the deliverable (the corrected image when the record names one, else the selected
   candidate), verifies each byte digest against the job record and writes `deliverable.<ext>`
   with `deliverable_kind`, `deliverable_sha256` and `raw_candidate_sha256` in `terminal.json`.
-  A digest it cannot verify ends the case `evidence_incomplete`; a service that cannot be
-  reached after the bounded retries ends it `service_error` and stops the run. The Claude
+  A digest or a deliverable/selected-candidate binding it cannot verify ends the case
+  `evidence_incomplete`. Any step whose outcome cannot be proven ends the run `service_error`
+  (or `cloud_call_record_unreadable` for an omitted or unreadable record): a submit that times
+  out, fails in transport or answers 5xx (the row keeps the `idempotency_key`; the job may exist
+  on the server), a poll or cancel the service cannot answer. Only a 4xx refusal carrying the
+  service's own error code (`submit_refused`) lets the next case start. The Claude
   ledger is the server's, so HTTP mode reads no counter (`claude_job_escalation` is
   `not_configured`); the PM reads the server ledger.
 

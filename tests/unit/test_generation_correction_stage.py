@@ -31,6 +31,7 @@ from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
     CorrectionHandoff,
     CorrectionOutcome,
+    GenerationPipelineError,
     GenerationPipelineService,
     GenerationSubmission,
     StageFailureError,
@@ -125,6 +126,9 @@ class StubCorrector:
     async def abandon(self, job_id: str) -> None:
         self.abandoned.append(job_id)
 
+    async def result_bytes(self, correction_job: str, sha256: str) -> tuple[bytes, str]:
+        raise NotImplementedError("test-owned: this stub serves no corrected image")
+
     async def aclose(self) -> None:
         self.closed += 1
 
@@ -178,6 +182,31 @@ async def test_pol02_always_keeps_a_passing_generation_beside_a_failed_correctio
         "candidate_index": job.record["result"]["selected_candidate"],
         "sha256": job.record["correction"]["source_sha256"],
     }
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_generation_deliverable_is_checked_against_the_recorded_digest(
+    tmp_path: Path,
+) -> None:
+    """The record's digest is the only authority, also when the deliverable is the candidate."""
+
+    corrector = StubCorrector(state="failed")
+    service, _stages, _store = make_service(
+        tmp_path, settings=corrected(correct_when="always"), corrector=corrector
+    )
+    job = await run_job(service)
+    assert job.record["deliverable"]["kind"] == "generation"
+    data, _media = await service.deliverable_bytes(ACTOR, job.job_id)
+    assert hashlib.sha256(data).hexdigest() == job.record["deliverable"]["sha256"]
+
+    async def other_bytes(*_arguments: Any) -> tuple[bytes, str]:
+        return b"not-the-candidate", "image/png"
+
+    service.candidate_bytes = other_bytes  # type: ignore[method-assign]
+    with pytest.raises(GenerationPipelineError) as caught:
+        await service.deliverable_bytes(ACTOR, job.job_id)
+    assert caught.value.code == "deliverable_digest_mismatch"
     await service.aclose()
 
 

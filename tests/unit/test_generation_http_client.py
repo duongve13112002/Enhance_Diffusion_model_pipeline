@@ -28,6 +28,7 @@ from image_correction.correction_jobs_api import CorrectionAuthenticationError
 from image_correction.generation_http_client import (
     GenerationHttpClientError,
     GenerationHttpClientSettings,
+    GenerationRefusedError,
     HttpGenerationService,
     bearer_authorization,
     load_generation_http_client_settings,
@@ -1025,3 +1026,164 @@ def test_the_runtime_digest_the_driver_compares_is_the_digest_the_server_reports
     assert correction_settings_from_runtime(resolved).config_sha256 == runtime_config_sha256(
         resolved
     )
+
+
+# --- attempt 2: what a failed call proves (refusal vs unknown outcome) ----------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "refused"),
+    [
+        (400, {"error": "n_exceeds_profile_limit"}, True),
+        (401, {"error": "generation_authentication_required"}, True),
+        (404, {"error": "generation_job_not_found"}, True),
+        (409, {"error": "idempotency_key_reused"}, True),
+        (408, {"error": "request_timeout"}, False),
+        (418, {"detail": "no error key"}, False),
+        (422, ["not", "an", "object"], False),
+        (500, {"error": "boom"}, False),
+        (501, {"error": "not_implemented"}, False),
+    ],
+)
+async def test_only_a_4xx_with_the_services_own_error_code_is_a_proven_refusal(
+    status: int, body: Any, refused: bool
+) -> None:
+    http = await started(scripted([json_reply(status, body)]))
+    try:
+        with pytest.raises(GenerationPipelineError) as caught:
+            await http.get("x", JOB)
+        assert isinstance(caught.value, GenerationRefusedError) is refused
+    finally:
+        await http.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "refused"),
+    [
+        (httpx.ReadTimeout("lost reply"), False),
+        (httpx.ConnectError("reset"), False),
+        (json_reply(503, {"error": "busy"}), False),
+        (json_reply(429, {"error": "slow_down"}), True),
+    ],
+)
+async def test_a_refusal_after_an_attempt_of_unknown_outcome_is_not_a_proof(
+    first: httpx.Response | Exception, refused: bool
+) -> None:
+    """The first attempt may have been admitted; a later 4xx (for example an idempotency
+    conflict) then says nothing about whether the job exists. A 429 proves it was not."""
+
+    seen: list[httpx.Request] = []
+    http = await started(scripted([first, json_reply(409, {"error": "idempotency_busy"})], seen))
+    try:
+        with pytest.raises(GenerationPipelineError) as caught:
+            await http.get("x", JOB)
+        assert len(seen) == 2
+        assert caught.value.code == "idempotency_busy" and caught.value.status == 409
+        assert isinstance(caught.value, GenerationRefusedError) is refused
+    finally:
+        await http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_exhausted_retries_are_never_a_refusal() -> None:
+    http = await started(scripted([json_reply(429, {"error": "slow_down"})]), max_attempts=2)
+    try:
+        with pytest.raises(GenerationPipelineError) as caught:
+            await http.get("x", JOB)
+        assert not isinstance(caught.value, GenerationRefusedError)
+        assert (caught.value.code, caught.value.status) == ("generation_http_429", 503)
+    finally:
+        await http.aclose()
+
+
+@settings(max_examples=120, deadline=None)
+@given(
+    status=st.integers(min_value=400, max_value=599).filter(
+        lambda value: value not in {429, 502, 503, 504}
+    ),
+    code=st.none() | st.from_regex(r"[a-z][a-z0-9_]{0,63}", fullmatch=True),
+    lost_first=st.booleans(),
+)
+def test_property_a_call_is_a_refusal_only_when_proven(
+    status: int, code: str | None, lost_first: bool
+) -> None:
+    """Invariant: refused  <=>  4xx (not 408) with a valid service code and no lost attempt."""
+
+    async def attempt() -> GenerationPipelineError:
+        final = json_reply(status, {"error": code} if code is not None else {"detail": "x"})
+        script: list[httpx.Response | Exception] = [httpx.ReadTimeout("t")] if lost_first else []
+        http = await started(scripted([*script, final]))
+        try:
+            with pytest.raises(GenerationPipelineError) as caught:
+                await http.get("x", JOB)
+            return caught.value
+        finally:
+            await http.aclose()
+
+    error = asyncio.run(attempt())
+    proven = code is not None and 400 <= status < 500 and status != 408 and not lost_first
+    assert isinstance(error, GenerationRefusedError) is proven
+    assert error.status == status
+
+
+@pytest.mark.asyncio
+async def test_a_negative_content_length_is_refused_as_an_invalid_length() -> None:
+    http = await started(
+        scripted(
+            [
+                httpx.Response(
+                    200,
+                    content=b"{}",
+                    headers={"content-type": "application/json", "content-length": "-1"},
+                )
+            ]
+        )
+    )
+    try:
+        with pytest.raises(GenerationPipelineError) as caught:
+            await http.get("x", JOB)
+        assert caught.value.code == "generation_reply_length_invalid"
+    finally:
+        await http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_error_body_is_bounded_by_the_request_deadline() -> None:
+    """The error body is read within the exchange's deadline; a late body is not the service's
+    answer, so the call is an unknown outcome (not a refusal) with the status-derived code."""
+
+    clock = [0.0]
+    produced: list[int] = []
+
+    async def trickle() -> Any:
+        for index in range(50):
+            clock[0] += 4.0  # each chunk takes four (fake) seconds
+            produced.append(index)
+            yield b" "
+
+    async def sleep(_seconds: float) -> None:
+        return None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, content=trickle(), headers={"content-type": "application/json"})
+
+    transport = httpx.MockTransport(handler)
+    http = HttpGenerationService(
+        client_settings(request_deadline_seconds=10.0, max_attempts=1),
+        authorization=f"Bearer {KEY}",
+        ca_bundle=None,
+        transport=transport,
+        sleep=sleep,
+        monotonic=lambda: clock[0],
+    )
+    http._client = httpx.AsyncClient(base_url="http://127.0.0.1:8070", transport=transport)
+    try:
+        with pytest.raises(GenerationPipelineError) as caught:
+            await http.get("x", JOB)
+        assert caught.value.code == "generation_http_409"
+        assert not isinstance(caught.value, GenerationRefusedError)
+        assert len(produced) <= 3  # stopped at the deadline, not after all 50 chunks
+    finally:
+        await http.aclose()
