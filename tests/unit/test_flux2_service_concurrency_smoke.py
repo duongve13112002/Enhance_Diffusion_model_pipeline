@@ -239,7 +239,8 @@ def test_reference_enabled_profile_qualifies_only_no_reference_base_authority() 
         EditorManagedService(config, capabilities, registry_factory)
     with pytest.raises(ValueError, match="exact evidence-bound capability"):
         EditorManagedService.for_concurrency_qualification(
-            replace(config, reference_hard_limit=4),
+            # Above the documented Klein limit 4 (R3-ADD-OPTIONS artifact bound).
+            replace(config, reference_hard_limit=5),
             capabilities,
             registry_factory,
             batch_observer=observations.append,

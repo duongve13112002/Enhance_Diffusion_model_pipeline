@@ -73,6 +73,16 @@
     "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
   },
   {
+    "file": "auto_reference_negation_judge.py",
+    "function": "parse_negation_verdicts",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "R3-ADD-OPTIONS option 4 VLM negation reply: request wire depth after a 65,536-character cap; duplicate keys and non-finite constants refused."
+  },
+  {
     "file": "auto_reference_synthesis.py",
     "function": "_synthesize_absent",
     "parser": "json.loads",
@@ -145,6 +155,26 @@
     "class": "GENERATED-from-bounded-source",
     "reason": "Re-serialized canonical form of a mapping already decoded by loads_bounded.",
     "upstream": "planning_inputs: raw = loads_bounded(planning_evidence, max_depth=MAX_STORED_JSON_DEPTH, ...); canonical_data(raw['placement_proposal']) re-encodes that bounded value."
+  },
+  {
+    "file": "automatic_placement.py",
+    "function": "planning_route",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(planning_evidence, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "automatic_placement.py",
+    "function": "replan_bundle_artifact",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(_owned_artifact_bytes(store, job_id, item), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
     "file": "automatic_review.py",
@@ -441,6 +471,16 @@
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(data, parse_constant=reject_constant, object_pairs_hook=unique_object, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_production.py",
+    "function": "_repairs_spent",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

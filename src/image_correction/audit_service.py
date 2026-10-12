@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -440,6 +441,116 @@ class QwenAuditService:
             placement_proposal=placement_proposal,
         )
 
+    def replan_placement(
+        self,
+        invocation: AuditInvocation,
+        *,
+        verdicts: tuple[ObservationVerdict, ...],
+        proposals: Mapping[int, EditProposal],
+        route_index: int,
+        budget_seconds: float,
+        extra_call_budget: int,
+    ) -> AuditExecution:
+        """Decision 287a: spend fresh placement calls for fallback route ``route_index``.
+
+        The observation and edit readings are route 0's stored, validated ones (the request
+        and SOURCE are unchanged); only the placement replies are new. The result has the
+        shape of a first plan, so the caller stores it as route-k planning evidence. No
+        admitted call, or a reply that fails any check, leaves ``placement_proposal`` empty.
+        """
+
+        ledger = invocation.trusted_requirement_ledger
+        if (
+            self._protocol != "observation_first_v1"
+            or self._placement is None
+            or ledger is None
+            or ledger.status is not LedgerStatus.COMPLETE
+            or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+            or ledger.upgraded_from_version is not None
+        ):
+            raise AuditExecutionError("placement-replan-unsupported")
+        violated = violated_indices(verdicts)
+        if (
+            type(route_index) is not int
+            or route_index < 1
+            or not violated
+            or not math.isfinite(budget_seconds)
+            or budget_seconds <= 0
+            or type(extra_call_budget) is not int
+            or extra_call_budget < 0
+        ):
+            raise AuditExecutionError("placement-replan-unsupported")
+        request = invocation.request
+        responses: list[OwnedRawResponse] = []
+        started = time.monotonic()
+        prompt, _ = render_edit_prompt(
+            ledger=ledger,
+            verdicts=verdicts,
+            violated_indices=violated,
+            original_prompt=request.original_prompt,
+            policy=request.policy,
+            source=invocation.source_image.manifest,
+        )
+        try:
+            with self._service_context(), self._client_context() as client:
+                with self._active_lock:
+                    if request.request_id in self._active_clients:
+                        raise AuditExecutionError("duplicate-active-audit")
+                    self._active_clients[request.request_id] = client
+                try:
+                    placements, prompt, placement_proposal = self._place_missing_objects(
+                        client,
+                        invocation,
+                        ledger=ledger,
+                        verdicts=verdicts,
+                        proposals=proposals,
+                        responses=responses,
+                        prompt=prompt,
+                        started=started,
+                        budget_seconds=budget_seconds,
+                        extra_call_budget=extra_call_budget,
+                    )
+                finally:
+                    with self._active_lock:
+                        self._active_clients.pop(request.request_id, None)
+            plan = AuditPlan.validate_payload(
+                assemble_audit_plan(
+                    ledger=ledger,
+                    verdicts=verdicts,
+                    proposals=proposals,
+                    placements=placements,
+                ),
+                context=invocation.validation_context(),
+            )
+        except QwenClientError as error:
+            artifacts = self._persist_raw_responses_redacted(
+                request, (*responses, *error.raw_responses), route_index=route_index
+            )
+            raise AuditExecutionError(error.code, artifacts) from error
+        except (ObservationAuditError, ValidationError) as error:
+            artifacts = self._persist_raw_responses_redacted(
+                request, responses, route_index=route_index
+            )
+            raise AuditExecutionError("observation-audit-plan-invalid", artifacts) from error
+        if not responses:
+            # No placement call was spent (none fitted the remaining budget, or the plan
+            # has nothing placeable): a named refusal without evidence.
+            raise AuditExecutionError(
+                "placement-replan-deadline-exceeded"
+                if PlacementCode.DEADLINE_EXCEEDED.value in placements.review_reason_codes()
+                else "placement-replan-not-admitted"
+            )
+        return self._finish(
+            invocation,
+            plan=plan,
+            prompt=prompt,
+            raw_responses=tuple(responses),
+            repaired=False,
+            review_reason_codes=placements.review_reason_codes(),
+            placement_proposal=placement_proposal,
+            route_index=route_index,
+        )
+
     def _place_missing_objects(
         self,
         client: QwenClient,
@@ -451,6 +562,8 @@ class QwenAuditService:
         responses: list[OwnedRawResponse],
         prompt: RenderedVlmPrompt,
         started: float,
+        budget_seconds: float | None = None,
+        extra_call_budget: int | None = None,
     ) -> tuple[PlacementOutcome, RenderedVlmPrompt, PlacementProposalEvidence | None]:
         """Spend the placement calls of the plan, each with at most the configured repair.
 
@@ -459,6 +572,9 @@ class QwenAuditService:
         grammar spends one call; a ``count_reading`` plan spends the calls of its
         ``PlacementSession`` (kinds batched by context, D4 chunks), each admitted only while
         its worst case fits the planning budget.
+
+        A re-plan (decision 287a) passes ``budget_seconds`` (planning budget capped by the
+        remaining job deadline) and ``extra_call_budget`` (repairs the first plan left).
         """
 
         request = invocation.request
@@ -486,8 +602,10 @@ class QwenAuditService:
         )
         reply_payloads: list[Mapping[str, Any]] = []
         # Repairs share the request's extra-call budget across every placement call.
-        remaining_extra_calls = request.policy.max_extra_vlm_calls
-        budget = limits.planning_budget_seconds
+        remaining_extra_calls = (
+            request.policy.max_extra_vlm_calls if extra_call_budget is None else extra_call_budget
+        )
+        budget = limits.planning_budget_seconds if budget_seconds is None else budget_seconds
         while (call := session.next_call()) is not None:
             # The request policy may lower, never raise, the configured repairs.
             repairs = min(limits.max_schema_repairs, remaining_extra_calls)
@@ -598,8 +716,11 @@ class QwenAuditService:
         repaired: bool,
         review_reason_codes: tuple[str, ...] = (),
         placement_proposal: PlacementProposalEvidence | None = None,
+        route_index: int | None = None,
     ) -> AuditExecution:
-        artifacts = self._persist_raw_responses_redacted(invocation.request, raw_responses)
+        artifacts = self._persist_raw_responses_redacted(
+            invocation.request, raw_responses, route_index=route_index
+        )
         if not artifacts or len(artifacts) != len(raw_responses):
             raise AuditExecutionError("qwen-audit-response-artifact-missing")
         final_response = raw_responses[-1]
@@ -652,9 +773,11 @@ class QwenAuditService:
         self,
         request: CorrectionRequest,
         responses: Sequence[OwnedRawResponse],
+        *,
+        route_index: int | None = None,
     ) -> tuple[ArtifactRecord, ...]:
         try:
-            return self._persist_raw_responses(request, responses)
+            return self._persist_raw_responses(request, responses, route_index=route_index)
         except AuditExecutionError:
             raise
         except (ArtifactRegistrationError, OSError, ValueError) as error:
@@ -664,12 +787,20 @@ class QwenAuditService:
         self,
         request: CorrectionRequest,
         responses: Sequence[OwnedRawResponse],
+        *,
+        route_index: int | None = None,
     ) -> tuple[ArtifactRecord, ...]:
         run_directory = self._paths.resolve(
             request.output_dir,
             approved_directories={"runs"},
         )
         response_directory = run_directory / "vlm"
+        id_prefix = "vlm"
+        if route_index is not None:
+            # Decision 287a: a re-plan's replies may repeat route 0's bytes (greedy decoding),
+            # so each route keeps its own directory and identifier namespace.
+            response_directory = response_directory / f"replan-{route_index:02d}"
+            id_prefix = f"vlm-r{route_index}"
         response_directory.mkdir(parents=True, exist_ok=True)
         artifacts: list[ArtifactRecord] = []
         for index, response in enumerate(responses, start=1):
@@ -688,7 +819,7 @@ class QwenAuditService:
                 request.request_id.encode("utf-8") + b"\x00" + digest.encode("ascii")
             ).hexdigest()
             artifact = ArtifactRecord(
-                artifact_id=f"vlm-{owned_digest[:24]}-{index}",
+                artifact_id=f"{id_prefix}-{owned_digest[:24]}-{index}",
                 owner_job_id=request.request_id,
                 kind=ArtifactKind.AUDIT_RECORD,
                 run_directory=request.output_dir,

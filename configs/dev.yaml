@@ -742,6 +742,9 @@ editor:
       reference_soft_limit: 0
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
+      # N086 proposal 2: the largest reference_hard_limit this listener accepts
+      # (1..4, BFL documents 4). 3 is the default; a higher limit needs a live report.
+      flux_reference_ceiling: 3
       max_pixels_per_reference: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
@@ -2050,6 +2053,9 @@ correction:
       max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
+      # Decision 287a (optional key): primary_only runs the first route only; replan
+      # re-plans fresh VLM boxes for each fallback route and needs a fallback service.
+      placement_fallback: primary_only
   candidate_policy:
     mode: ordered
     # Decision 280: the 8 GB dev GPU runs FLUX.2 Klein only; the Qwen-Image and SDXL
@@ -2176,6 +2182,12 @@ correction:
       max_passes: 2
       object_overflow_policy: refuse
       pass_timeout_seconds: 60.0
+    # R3-ADD-OPTIONS option 4: word_list (default) proves keyword negation with the
+    # closed word list; vlm asks the audit-stage VLM once per job in any language
+    # (needs mode auto and timeout_seconds; an unknown or failed reply refuses).
+    negation_judgement:
+      mode: word_list
+      timeout_seconds: null
     knowledge: null
 
 # Claude production option; enable only with policy.allow_cloud and explicit roles.

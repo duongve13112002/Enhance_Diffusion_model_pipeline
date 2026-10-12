@@ -459,6 +459,19 @@ def correction_production_from_settings(
         )
         if _automatic_add_enabled(resolved)
         else None,
+        automatic_placement_replanner=(
+            lambda job: _replan_automatic_placement(
+                resolved,
+                runtime,
+                registry,
+                requirement_runtime,
+                runtime_settings.config_sha256,
+                capability_ids,
+                job,
+            )
+        )
+        if _replans_automatic_placement(resolved)
+        else None,
         terminal_observer=(
             lambda job: observe_terminal_job(
                 store=store,
@@ -662,6 +675,189 @@ def _accept_automatic_placement(
         config_sha256=config_sha256,
         service_id=service_id,
         capability_id=capability_ids[service_id],
+        editor_seed=correction.review.placement_editor_seed,
+    )
+
+
+def _replans_automatic_placement(resolved: ResolvedRuntimeSettings) -> bool:
+    correction = resolved.settings.correction
+    settings = None if correction is None else correction.review.automatic_add
+    return settings is not None and settings.enabled and settings.placement_fallback == "replan"
+
+
+# Protocol-bound: the file-name stage prefix ``audit_service`` gives a schema-repair reply.
+_SCHEMA_REPAIR_PREFIX = "schema_repair-"
+
+
+def _repairs_spent(planning_payloads: list[bytes]) -> int:
+    """Schema repairs already named by stored planning evidence (route 0 and re-plans).
+
+    Observation-call repairs count too, so the re-plan budget can only be smaller.
+    """
+
+    spent = 0
+    for data in planning_payloads:
+        raw = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
+        paths = raw.get("placement_response_paths") if isinstance(raw, dict) else None
+        if not isinstance(paths, list) or not all(isinstance(item, str) for item in paths):
+            raise ValueError("planning evidence response paths are invalid")
+        spent += sum(1 for item in paths if Path(item).name.startswith(_SCHEMA_REPAIR_PREFIX))
+    return spent
+
+
+def _replan_automatic_placement(
+    resolved: ResolvedRuntimeSettings,
+    runtime: DurableCorrectionRuntime,
+    registry: ReviewedExecutionRegistry,
+    requirement_runtime: RequirementAuditRuntime,
+    config_sha256: str,
+    capability_ids: Mapping[str, str],
+    job: Any,
+) -> object:
+    """Decision 287a: fresh VLM boxes for fallback route k, bound to route k only.
+
+    Route 0's stored observation and edit readings are reused (request and SOURCE are
+    unchanged); only placement calls are spent, within ``min(planning timeout, remaining
+    job deadline)`` and the repairs left by earlier plans. A resumed re-plan reuses its
+    stored evidence. Every refusal is a named ``AutomaticRefusal``.
+    """
+    from image_correction.audit_service import AuditExecutionError, QwenAuditService
+    from image_correction.automatic_placement import (
+        PLACEMENT_REPLAN_UNAVAILABLE,
+        PLACEMENT_ROUTE_BINDING_MISMATCH,
+        REASON_DEADLINE_EXCEEDED,
+        REASON_PROPOSAL_INVALID,
+        AutomaticPlacementError,
+        PlacementRoute,
+        accept_replanned_placement,
+        automatic_reason_for_codes,
+        planning_inputs,
+        planning_readings,
+        replan_evidence_bytes,
+        stored_replan_evidence,
+    )
+    from image_correction.automatic_review import AutomaticRefusal
+    from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
+    from image_correction.reviewed_placement import PendingPlacementEvidence
+
+    settings = resolved.settings
+    correction = settings.correction
+    if (
+        correction is None
+        or correction.review.automatic_add is None
+        or settings.placement_planning is None
+    ):
+        raise CorrectionProductionError("automatic placement settings are unavailable")
+    chain = correction.candidate_policy.route_chain
+    index = job.candidate_index
+    if type(index) is not int or not 1 <= index < len(chain):
+        raise AutomaticRefusal("G25", PLACEMENT_ROUTE_BINDING_MISMATCH)
+    route = PlacementRoute(
+        index=index, service_id=chain[index], capability_id=capability_ids[chain[index]]
+    )
+    store = runtime.store
+    assets = runtime.load_request_assets(
+        job.job_id, cloud_editor=False, evaluated_at=job.updated_at
+    )
+    try:
+        planning_bytes = stored_replan_evidence(store, job.job_id, route)
+    except AutomaticPlacementError as error:
+        raise AutomaticRefusal("G25", error.reason_code) from None
+    if planning_bytes is None:
+        auditor = requirement_runtime.auditor
+        artifacts = store.artifacts_for_job(job.job_id)
+        route0 = [i for i in artifacts if i.kind is CorrectionArtifactKind.PLANNING_EVIDENCE]
+        sources = [i for i in artifacts if i.kind is CorrectionArtifactKind.SOURCE_IMAGE]
+        if type(auditor) is not QwenAuditService or len(route0) != 1 or len(sources) != 1:
+            raise AutomaticRefusal("G25", PLACEMENT_REPLAN_UNAVAILABLE)
+        earlier = [store.read_artifact(route0[0].artifact_id)] + [
+            store.read_artifact(i.artifact_id)
+            for i in artifacts
+            if i.kind is CorrectionArtifactKind.REPLAN_PLANNING_EVIDENCE
+        ]
+        try:
+            ledger, evidence, _ = planning_inputs(earlier[0])
+            verdicts, proposals = planning_readings(ledger, evidence)
+            spent = _repairs_spent(earlier)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise AutomaticRefusal("G25", PLACEMENT_REPLAN_UNAVAILABLE) from None
+        remaining = (job.deadline_at - datetime.now(UTC)).total_seconds()
+        budget = min(float(correction.service.planning_timeout_seconds), remaining)
+        if budget <= 0:
+            # No placement call is admitted past the job deadline.
+            raise AutomaticRefusal("G37", REASON_DEADLINE_EXCEEDED)
+        request = _planning_request(assets.request)
+        invocation = AuditInvocation(
+            request=request,
+            source_image=LocalImageAttachment(
+                ImageManifestEntry(
+                    label="SOURCE",
+                    image_id=request.source_image_id,
+                    sha256=request.source_sha256,
+                    width=request.source_size.width,
+                    height=request.source_size.height,
+                ),
+                store.artifact_path(sources[0].artifact_id),
+            ),
+            trusted_requirement_ledger=ledger,
+        )
+        try:
+            execution = auditor.replan_placement(
+                invocation,
+                verdicts=verdicts,
+                proposals=proposals,
+                route_index=index,
+                budget_seconds=budget,
+                extra_call_budget=max(0, request.policy.max_extra_vlm_calls - spent),
+            )
+        except AuditExecutionError as error:
+            raise AutomaticRefusal(
+                "G37" if error.code == "placement-replan-deadline-exceeded" else "G25",
+                REASON_DEADLINE_EXCEEDED
+                if error.code == "placement-replan-deadline-exceeded"
+                else PLACEMENT_REPLAN_UNAVAILABLE,
+            ) from None
+        if execution.placement_proposal is None or execution.qwen_live_receipt is None:
+            raise AutomaticRefusal(
+                "G02",
+                automatic_reason_for_codes(execution.review_reason_codes, ledger)
+                or REASON_PROPOSAL_INVALID,
+            )
+        outcome = PreEditorOutcome(
+            status=PreEditorStatus.NEEDS_REVIEW,
+            reason_codes=("placement_not_permitted",),
+            request_id=request.request_id,
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=execution.qwen_live_receipt.plan_sha256,
+            placement_proposal=PendingPlacementEvidence.from_execution(
+                execution.placement_proposal
+            ),
+            placement_receipt=execution.qwen_live_receipt,
+            placement_prompt_sha256=hashlib.sha256(
+                (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
+            ).hexdigest(),
+            placement_response_sha256s=tuple(
+                item.sha256 for item in execution.raw_response_artifacts
+            ),
+            placement_response_paths=tuple(
+                item.relative_path for item in execution.raw_response_artifacts
+            ),
+        )
+        planning_bytes = replan_evidence_bytes(outcome, route)
+        if len(planning_bytes) > correction.service.max_metadata_bytes:
+            raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
+    return accept_replanned_placement(
+        store=store,
+        registry=registry,
+        request=assets.request,
+        job=job,
+        route=route,
+        planning_bytes=planning_bytes,
+        planning=settings.placement_planning,
+        guard=settings.placement_semantic_guard,
+        limits=correction.review.automatic_add,
+        config_sha256=config_sha256,
         editor_seed=correction.review.placement_editor_seed,
     )
 

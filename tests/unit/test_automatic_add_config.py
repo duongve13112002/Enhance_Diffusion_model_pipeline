@@ -34,6 +34,7 @@ FIELDS = (
     "review_page_enabled",
     "review_page_name",
 )
+OPTIONAL_FIELDS = frozenset({"placement_fallback"})
 
 
 def payload(path: str = "configs/dev.yaml") -> dict[str, Any]:
@@ -50,7 +51,8 @@ def automatic_add(data: dict[str, Any]) -> dict[str, Any]:
 def test_committed_profiles_declare_every_automatic_add_value(path: str) -> None:
     raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
     block = raw["correction"]["review"]["automatic_add"]
-    assert set(block) == set(FIELDS)
+    # R3-ADD-OPTIONS optional keys may be declared at their default (tested separately).
+    assert set(block) - OPTIONAL_FIELDS == set(FIELDS)
     settings = load_runtime_settings(path, ROOT).settings
     assert settings.correction is not None
     declared = settings.correction.review.automatic_add

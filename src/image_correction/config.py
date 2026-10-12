@@ -303,6 +303,12 @@ QWEN21_ROPE_POSITION_LIMIT = 8_192
 # Artifact-bound: the Qwen-Image-2.1 model card documents up to ten input images,
 # which include the SOURCE image, so at most nine ordered references.
 QWEN21_MAX_REFERENCE_IMAGES = 9
+# Artifact-bound: BFL documents FLUX.2 [klein] editing with up to four references (N086
+# E2). ``LocalEditorSettings.flux_reference_ceiling`` selects the operator's bound below it.
+FLUX2_KLEIN_MAX_REFERENCE_IMAGES = 4
+# Documented default of ``flux_reference_ceiling`` (N086 proposal 2): the earlier
+# provisional bound; a higher one is advertised only with a live report exercising it.
+FLUX2_DEFAULT_REFERENCE_CEILING = 3
 # ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and the wire bounds of the reference
 # list are defined in ``reference_generation`` and imported above (``config`` imports that
 # module's clients, so the constants cannot live here without a cycle). The FLUX.2 Klein
@@ -1894,6 +1900,7 @@ _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
         "flux_prompt_projections",
         "qwen_prompt_contract",
         "negative_prompt",
+        "flux_reference_ceiling",
     }
 )
 
@@ -2057,6 +2064,17 @@ class LocalEditorSettings(FrozenConfigModel):
     reference_soft_limit: StrictInt = Field(default=0, ge=0, le=64)
     reference_overflow_mode: Literal["strict", "warning"] = "strict"
     max_total_reference_pixels: StrictInt = Field(default=1, ge=1, le=67_108_864)
+    # R3-ADD-OPTIONS (N086 proposal 2): the largest ``reference_hard_limit`` a FLUX.2 Klein
+    # listener accepts. The default keeps the earlier bound and is left out of dumps, so
+    # existing digests and edit evidence stay unchanged; another value is refused on
+    # every other backend. The route advertises only the hard limit its live report
+    # exercised (``flux2_private_http``). Optional key (``_LOCAL_EDITOR_OPTIONAL_KEYS``).
+    flux_reference_ceiling: StrictInt = Field(
+        default=FLUX2_DEFAULT_REFERENCE_CEILING,
+        ge=1,
+        le=FLUX2_KLEIN_MAX_REFERENCE_IMAGES,
+        exclude_if=lambda value: value == FLUX2_DEFAULT_REFERENCE_CEILING,
+    )
     # R2 WP12-B2c decision 59: the largest single reference a managed FLUX.2 Klein
     # reference listener admits. A larger one is refused with ``reference_too_large`` and
     # never resized by the provider. Required key with no default; null on every other
@@ -2541,6 +2559,11 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("editor request budget cannot be smaller than one image")
         if self.reference_soft_limit > self.reference_hard_limit:
             raise ValueError("editor reference soft limit exceeds hard limit")
+        if (
+            self.flux_reference_ceiling != FLUX2_DEFAULT_REFERENCE_CEILING
+            and self.backend != "flux2_klein_native_mask"
+        ):
+            raise ValueError("flux_reference_ceiling applies only to a FLUX.2 Klein listener")
         if self.reference_evaluation_enabled:
             if (
                 self.backend not in WEELLM_EDITOR_BACKENDS
@@ -2550,8 +2573,11 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError(
                     "editor references require a managed FLUX or Qwen-Image route with a hard limit"
                 )
-            if self.backend == "flux2_klein_native_mask" and self.reference_hard_limit > 3:
-                raise ValueError("reference_hard_limit exceeds provisional FLUX ceiling")
+            if (
+                self.backend == "flux2_klein_native_mask"
+                and self.reference_hard_limit > self.flux_reference_ceiling
+            ):
+                raise ValueError("reference_hard_limit exceeds the configured FLUX ceiling")
             if (
                 self.backend == "qwen_image_2_1"
                 and self.reference_hard_limit > QWEN21_MAX_REFERENCE_IMAGES
@@ -5189,6 +5215,9 @@ class CorrectionStoreSettings(SqliteSettings):
     recovery_policy: Literal["pause_incomplete"]
 
 
+_OPTIONAL_AUTOMATIC_ADD_KEYS = frozenset({"placement_fallback"})
+
+
 class AutomaticAddSettings(FrozenConfigModel):
     """R-193..R-195: automatic ADD placement without a human attestation.
 
@@ -5230,11 +5259,22 @@ class AutomaticAddSettings(FrozenConfigModel):
     review_page_enabled: StrictBool
     # A bare file name below the job's run output directory.
     review_page_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.html$")
+    # Decision 287a: ``primary_only`` places with the first ordered route alone and skips the
+    # rest of the chain as ``fallback_not_applicable_to_placement``; ``replan`` re-plans after
+    # a failed route, with fresh VLM boxes bound to the next route of the chain, within the
+    # job deadline. Optional key, left out of dumps (and every digest) at the default.
+    placement_fallback: Literal["primary_only", "replan"] = Field(
+        default="primary_only", exclude_if=lambda value: value == "primary_only"
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        # Optional keys added after records were stored: a stored ``limits`` dump omits them
+        # at their default and must keep re-validating.
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(
+            value, _OPTIONAL_AUTOMATIC_ADD_KEYS
+        ):
             raise ValueError("automatic ADD profile must declare every setting explicitly")
         return value
 
@@ -5663,6 +5703,39 @@ class CorrectionReferenceMultipassSettings(FrozenConfigModel):
     pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
 
 
+class CorrectionNegationJudgementSettings(FrozenConfigModel):
+    """Who proves a correction keyword's clause negation-free (T4; N086 proposal 4).
+
+    ``word_list`` (the documented default) keeps the closed per-language negation lexicon
+    of ``auto_reference_negation``. ``vlm`` asks the VLM stage that serves the reference
+    audit, once per job and in any language, whether each pending keyword is negated in
+    the ORIGINAL request; ``timeout_seconds`` bounds that one call. Only ``vlm`` takes a
+    timeout, so no setting is silently ignored.
+    """
+
+    mode: Literal["word_list", "vlm"]
+    timeout_seconds: StrictInt | None = Field(ge=1, le=86_400)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("correction negation judgement must declare every setting")
+        return value
+
+    @model_validator(mode="after")
+    def validate_mode(self) -> Self:
+        if (self.mode == "vlm") != (self.timeout_seconds is not None):
+            raise ValueError("only negation judgement mode vlm takes timeout_seconds")
+        return self
+
+
+# The documented default: the word-list proof, omitted from dumps (configuration digest).
+DEFAULT_NEGATION_JUDGEMENT = CorrectionNegationJudgementSettings(
+    mode="word_list", timeout_seconds=None
+)
+
+
 class CorrectionReferenceSettings(FrozenConfigModel):
     """Automatic reference retrieval in correction (R3-A3, decisions 155-157).
 
@@ -5693,6 +5766,10 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     dispatch (decision 190c). The flag stays ``false`` in every tracked profile until the
     A5 on/off evaluation (decision 162b). With a flag off the keyword stays text-only
     and caps the job.
+
+    ``negation_judgement`` (optional, R3-ADD-OPTIONS option 4) selects the T4 clause
+    proof; an omitted block is the word-list default and is left out of dumps, so every
+    existing digest stays the same. ``vlm`` needs mode ``auto``.
     """
 
     mode: Literal["off", "auto"]
@@ -5712,13 +5789,18 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     )
     knowledge: CorrectionReferenceKnowledgeSettings | None
     multipass: CorrectionReferenceMultipassSettings
+    negation_judgement: CorrectionNegationJudgementSettings = Field(
+        default=DEFAULT_NEGATION_JUDGEMENT,
+        exclude_if=lambda value: value == DEFAULT_NEGATION_JUDGEMENT,
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value):
+        # ``negation_judgement`` is optional: its default is today's behaviour.
+        if set(cls.model_fields) - {"negation_judgement"} - set(value):
             raise ValueError("correction references must declare every setting explicitly")
         return value
 
@@ -5729,6 +5811,8 @@ class CorrectionReferenceSettings(FrozenConfigModel):
         if self.mode == "off":
             if self.knowledge is not None:
                 raise ValueError("references mode off cannot claim a knowledge client")
+            if self.negation_judgement.mode != "word_list":
+                raise ValueError("negation judgement mode vlm needs references mode auto")
             return self
         if self.knowledge is None:
             raise ValueError("references mode auto requires the knowledge client block")
@@ -7216,6 +7300,15 @@ class RuntimeSettings(FrozenConfigModel):
             ):
                 raise ValueError(
                     "automatic ADD area bounds must stay inside the placement_planning bounds"
+                )
+            if (
+                automatic_add.placement_fallback == "replan"
+                and self.correction is not None
+                and len(self.correction.candidate_policy.route_chain) < 2
+            ):
+                # Pre-mortem 6.2C: a re-plan needs a route to re-plan for.
+                raise ValueError(
+                    "automatic ADD placement_fallback replan requires a fallback route"
                 )
             references = None if self.correction is None else self.correction.references
             # A plan with more kinds than ``multipass.max_passes`` (sized by the candidate

@@ -538,6 +538,10 @@ editor:
       reference_soft_limit: 1
       reference_overflow_mode: warning
       max_total_reference_pixels: 4718592
+      # N086 proposal 2: the largest reference_hard_limit this listener accepts
+      # (1..4, BFL documents 4). Raising it needs a live report exercising the new
+      # hard limit before the route advertises it.
+      flux_reference_ceiling: 3
       # R2 WP12-B2c decision 59: the listener refuses (reference_too_large)
       # any reference above this area instead of resizing it; clients
       # downscale to their binding's reference_max_pixels first.

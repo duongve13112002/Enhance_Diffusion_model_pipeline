@@ -33,6 +33,7 @@ from .concurrency import (
 )
 from .config import (
     FLUX2_KLEIN_COMPONENT_SNAPSHOT_PATH,
+    FLUX2_KLEIN_MAX_REFERENCE_IMAGES,
     FLUX2_KLEIN_TEXT_ENCODER_PATH,
     FLUX2_KLEIN_TRANSFORMER_PATH,
     QWEN21_MAX_REFERENCE_IMAGES,
@@ -163,7 +164,7 @@ STEP_TELEMETRY_SCHEMA = "editor-step-telemetry-v1"
 # route binding (protocol-bound), with the provider and the artifact-bound reference
 # ceiling of that backend: the service admits references only for these.
 _REFERENCE_CAPABILITY_PREFIXES = {
-    FLUX2_BACKEND_ID: ("flux2-references-", 3),
+    FLUX2_BACKEND_ID: ("flux2-references-", FLUX2_KLEIN_MAX_REFERENCE_IMAGES),
     QWEN21_BACKEND_ID: ("qwen21-references-", QWEN21_MAX_REFERENCE_IMAGES),
 }
 # Protocol-bound providers of a managed FLUX.2 Klein or Qwen-Image-2.1 package: streamed

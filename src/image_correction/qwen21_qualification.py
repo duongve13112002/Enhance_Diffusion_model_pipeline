@@ -380,6 +380,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "auto_reference_execution.py",
     "auto_reference_keywords.py",
     "auto_reference_negation.py",
+    "auto_reference_negation_judge.py",
     "auto_reference_safety.py",
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",

@@ -26,6 +26,7 @@ from image_correction.auto_reference_client import (
     AutoReferenceKnowledgeClient,
     knowledge_bearer_authorization,
 )
+from image_correction.auto_reference_negation_judge import qwen_negation_judge
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.auto_reference_synthesis import qwen_placement_transport
 from image_correction.claude_audit import ClaudeAuditService
@@ -415,7 +416,8 @@ def auto_reference_stage_from_settings(
     one retrieval, and the audit judge leases the same Qwen client factory as the
     auditor (Qwen first; there is no other judge). Absent-object ADD synthesis
     (decision 162b) reuses the configured placement planning limits, prompt
-    renderer and Qwen client; with it off, no placement path is composed.
+    renderer and Qwen client; with it off, no placement path is composed. Negation
+    judgement mode ``vlm`` composes the option-4 judge on the same audit-stage client.
     """
 
     correction = resolved.settings.correction
@@ -457,6 +459,12 @@ def auto_reference_stage_from_settings(
         planner_settings=planner_settings,
         client_factory=client_factory or configured_client,
         judge=qwen_inline_judge(client_context, stage="audit"),
+        # Option 4: the negation judge leases the same audit-stage client.
+        negation_judge=(
+            qwen_negation_judge(client_context)
+            if references.negation_judgement.mode == "vlm"
+            else None
+        ),
         project_root=resolved.project_paths.root,
         max_source_bytes=resolved.settings.require_vision().max_image_bytes,
         placement_limits=placement_limits,

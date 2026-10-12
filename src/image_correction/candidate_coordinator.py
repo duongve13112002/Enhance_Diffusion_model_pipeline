@@ -23,6 +23,7 @@ from image_correction.automatic_review import (
     settle_automatic_exit,
 )
 from image_correction.correction_jobs import (
+    PLACEMENT_REPLAN_REQUIRED,
     AutoReferenceRevokedError,
     CandidateAttemptRecord,
     CorrectionArtifactKind,
@@ -272,10 +273,14 @@ class CandidateCoordinatorSettings:
     allow_global_edit: bool = False
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
     automatic_global_pass: str | None = None
+    # Decision 287a: ``primary_only`` keeps an ADD placement job on the first route.
+    placement_fallback: str = "primary_only"
 
     def __post_init__(self) -> None:
         if type(self.allow_global_edit) is not bool:
             raise ValueError("deployment global permission must be boolean")
+        if self.placement_fallback not in ("primary_only", "replan"):
+            raise ValueError("automatic ADD placement fallback policy is invalid")
         if self.automatic_global_pass not in (
             None,
             "completed_unverified_only",
@@ -532,6 +537,16 @@ class CandidateCoordinator:
                     and datetime.now(UTC) >= authorization.expires_at
                 )
             ):
+                if automatic_exits and ordinal >= 1 and self._replans_placement(job_id):
+                    # Decision 287a: the next route needs its own selection, so the job
+                    # rests for the automatic re-plan (``authorize_automatically``).
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+                        expected_etag=job.etag,
+                        reason_code=PLACEMENT_REPLAN_REQUIRED,
+                        candidate_index=ordinal,
+                    )
                 if automatic_exits:
                     return self._automatic_exit(
                         job_id,
@@ -1516,14 +1531,34 @@ class CandidateCoordinator:
             for item in self._store.artifacts_for_job(job_id)
         )
 
+    def _replans_placement(self, job_id: str) -> bool:
+        """Decision 287a ``replan``: an automatic ADD job (never an F4 child) runs the chain,
+        each later route with its own freshly planned, route-bound selection."""
+
+        return (
+            self._settings.placement_fallback == "replan"
+            and self._store.placement_for_child(job_id) is None
+            and any(
+                item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+                for item in self._store.artifacts_for_job(job_id)
+            )
+        )
+
     def _placement_route_note(self, job_id: str) -> str | None:
         """The named skip of a configured fallback list on a placement job (RR1), if any."""
 
-        if len(self._routes) > 1 and self._is_placement_job(job_id):
+        if (
+            len(self._routes) > 1
+            and self._is_placement_job(job_id)
+            and not self._replans_placement(job_id)
+        ):
             return PLACEMENT_FALLBACK_NOT_APPLICABLE
         return None
 
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
+        if self._replans_placement(job_id):
+            # Each route past the first runs only after its own re-plan has been minted.
+            return self._routes
         if self._is_placement_job(job_id):
             # The placement record and its reviewed boxes bind route 0's service; the
             # configured fallbacks are skipped by name (``_placement_route_note``).
@@ -2044,6 +2079,11 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
         automatic_global_pass=correction.review.automatic_global_pass,
+        placement_fallback=(
+            "primary_only"
+            if correction.review.automatic_add is None
+            else correction.review.automatic_add.placement_fallback
+        ),
     )
 
 
@@ -2471,6 +2511,7 @@ __all__ = [
     "COMPOSITE_EMPTY_MASK_JOB_REASON",
     "COMPOSITE_EVIDENCE_UNBOUND",
     "PLACEMENT_FINAL_COUNT_REQUIRED",
+    "PLACEMENT_REPLAN_REQUIRED",
     "RELATION_ATTESTATION_INVALID",
     "RELATION_ATTESTATION_REQUIRED",
     "RELATION_ATTESTATION_UNEXPECTED",
