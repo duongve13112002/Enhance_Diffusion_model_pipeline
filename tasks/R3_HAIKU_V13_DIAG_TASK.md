@@ -80,3 +80,62 @@ Suggested next step (PM decision, not done): rerun only the 3 truncated prompts 
 - **What was already done:** 5 live first-call plans through the production primary path, offline replay of the 2 finished replies, call-ledger accounting, blocker ranking.
 - **What the next agent must do:** on the PM's decision, rerun only e2e-001/022/027 with a higher `claude.max_output_tokens` (3 calls, same harness in the evidence directory), then write the escalation diff if at least 4 of 5 are trusted.
 - **What must not be repeated:** the 2 completed prompts (replies stored in `results.json`); the V11 measurements; any call at the 4096 budget for the 3 truncated prompts.
+
+## Rerun (2026-10-12)
+
+Agent `sonnet-haiku-v13b` (Sonnet 5.5, effort high), head `4766b65b`. Requirements R-206, R-236, R-244; decisions 293 (1), 294. Evidence: `runs/r3-planner-diag/20261012T161109Z-rerun/` (`results.json`, `haiku_v13b_diag.py`, `make_profile.py`; `sk-ant` grep = 0). Same harness as section 3, edited only for case IDs (3), call cap 3 and profile name. Git-ignored temp profile = round-3 profile E + `policy.allow_cloud true`, `claude.enabled true`, `planner_primary {enabled true, repair_attempts 0}`, **`claude.max_output_tokens 8192`**; deleted afterwards. Exactly 3 calls, no retry, no error.
+
+### Result
+
+**Escalation gate not met: 3 of 5 trusted (needs 4).** The truncation is fixed: all three calls ended `end_turn` (output 3594-5540 tokens, so the 4096 cap was the cause and 8192 is enough). Two of the three finished replies are still untrusted because of reply defects, not budget.
+
+| Case | Trusted | Ledger / coverage | Req. | Codes | stop_reason | Latency | Tokens in/out | Replay (`resolve_planner_payload`) |
+|---|---|---|---|---|---|---|---|---|
+| e2e-001 | **yes** | complete / trusted | 15 | none | `end_turn` | 19.0 s | 2579/3925 | 15 bound, 0 issues |
+| e2e-022 | no | complete / `needs_review` | 12 | none on the ledger; replay: `excerpt_not_found` "and no pedestrians" and `words_uncovered` "no pedestrians" (both non-blocking) | `end_turn` | 25.2 s | 2590/5540 | 12 bound, 2 non-blocking issues |
+| e2e-027 | no | `needs_review` / `needs_review` | 0 | `planner_binding_ambiguous`, `planner_binding_unbound`, `trusted_ledger_incomplete` (replay: blocking `binding_ambiguous`, `binding_unbound`; `words_uncovered` "in") | `end_turn` | 16.5 s | 2581/3594 | blocking issues |
+
+Root causes (reasoned from the stored excerpts in `results.json`): e2e-022 returned the excerpt "and no pedestrians", which is not a contiguous substring of "no people, no pedestrians, and no animals", so "no pedestrians" stays uncovered. e2e-027 returned bare relation excerpts (`with`, `in`) whose explicit bindings match several source occurrences or lack a source-bound item. Both ran with `repair_attempts 0`; whether a REPAIR attempt would fix them is `not_run`. The atomic rule held (every excerpt <= 4 units). n=1 per prompt, so variance is unknown.
+
+Combined with the earlier run: e2e-001, 006, 033 trusted; e2e-022, 027 not.
+
+### Research evidence
+
+| Question | Source | Class | Finding |
+|---|---|---|---|
+| Is the 10 per day a config value or a code literal? | `configs/claude-vlm.example.yaml:131-132`, `configs/evaluation/r3-gen-8gb-e2e.local.yaml:2225-2226` (`claude.escalation.budget`: `max_calls_per_job 3`, `max_calls_per_day 10`); validation `claude_settings.py:174-175`; ceilings `claude_settings.py:37-38` (`CLAUDE_ESCALATION_JOB_CEILING 3`, `CLAUDE_ESCALATION_DAY_CEILING 20`, safety-bound; comment: "raising a cap needs the user's instruction") | code inspection + live load | The 10 is a **config value**. **25 is refused**: a profile with `max_calls_per_day` 25 (or 26) fails `ConfigurationError: configuration did not pass validation`; 20 and 10 load. Setting 25 needs a **PM code change**: `CLAUDE_ESCALATION_DAY_CEILING 20 -> 25` at `claude_settings.py:38`, plus the over-ceiling probe `(2, 21)` at `tests/unit/test_claude_escalation.py:285`. Not applied. The temp profile kept 10 |
+| Does the day budget gate these calls? | `claude_call_ledger.py:337,344,349` (count only `purpose='escalation'`); live ledger rows are `purpose 'evaluation'` | code inspection + live ledger | These calls are `evaluation` purpose: they count against the lifetime planner budget (cap 60), not the escalation day budget. Planner 15 -> 18 of 60. Rolling-24 h Haiku calls on this host: 5 + 3 = 8, within 10 and 25 (evidence-file basis; the H200 host's share is not visible: assumption) |
+| Do thinking tokens count toward `max_tokens` for `claude-haiku-5-5` with adaptive thinking? | anthropic SDK 1.12.1 (`CLAUDE_SDK_VERSION`), `.venv/Lib/site-packages/anthropic/types/message_create_params.py:187-191` (thinking "counts towards your `max_tokens` limit"); `claude_client.py:601,612-621` sends `max_tokens = max_output_tokens` and `thinking {type adaptive, display omitted}` | SDK source docstring | Documented for thinking in general; the docstring names neither adaptive mode nor Haiku and I did not read the Anthropic platform docs (the Claude Docs connector is for user documents): **adaptive-mode accounting is an assumption**. Consistent with the evidence: earlier cut-offs were exactly 4096 output tokens. The receipt (`input_tokens`, `output_tokens`, `stop_reason`, ...) does **not** split thinking from reply tokens |
+| Smallest accepted `max_output_tokens` above 4096 | `claude_settings.py:240` (`ge=1`, no upper bound); `claude_capabilities.py:137` (<= snapshot `max_output_tokens 128000`, `configs/providers/claude-capabilities-20261008.json:20`); `claude_client.py:643` (prompt + output <= `max_input_tokens 1000000`); `claude_settings.py:303` (thinking-budget rule applies only to `enabled`) | code + config inspection, live load | Any integer 4097..128000 validates. 8192 chosen (preferred; loads; all 3 finished; observed maximum 5540). Smaller values were not tested |
+
+### Ledger
+
+| | planner succeeded | verification api_error | Evidence files | Haiku calls in rolling 24 h (evidence-file basis) |
+|---|---|---|---|---|
+| Before | 15 (cap 60) | 3 | 18 | 5 |
+| After | 18 (cap 60) | 3 | 21 | 8 |
+
+### Config diff: not written (gate not met)
+
+Per the brief no escalation diff is produced at 3 of 5. Enabling per-request Haiku planner escalation now would leave 2 of 5 prompts untrusted after the single call. Blockers, ranked:
+
+| Rank | Blocker | Share |
+|---|---|---|
+| 1 | Reply defects with no repair path: a non-verbatim joined excerpt (e2e-022) and bare relation excerpts with ambiguous/unbound bindings (e2e-027) | 2 of 5 |
+| 2 | Code ceiling `CLAUDE_ESCALATION_DAY_CEILING 20` refuses the user's 25 (PM change above) | config blocker, independent of the gate |
+| 3 | Output budget 4096 | resolved by 8192: 3 of 3 finished |
+
+For the PM: (a) a Claude REPAIR attempt is untested on these two replies (`claude_requirement_provider.py:56-66` offers REPAIR when `repair_attempts >= 1`); a `repair_attempts 1` rerun of e2e-022/027 costs up to 4 calls (2 prompts x normal + repair), or 2 if only the repair path is replayed, which needs the stored replies; (b) when a diff is eventually written, `claude.max_output_tokens 4096 -> 8192` touches every profile that carries the Claude block (`configs/evaluation/r3-gen-8gb*.yaml`, `configs/dev.yaml`, `configs/linux-h200.yaml`, `configs/claude-vlm.example.yaml`) and any golden digest that binds the Claude profile; the affected digests and tests were not enumerated (`not_run`).
+
+### Audit and not_run
+
+- Configuration audit: no runtime change; no tracked file touched except this appended section. The temp profile used existing keys and was deleted. Retained script literals are `test-only` (case IDs, call cap 3, profile name).
+- `not_run`: a Claude REPAIR attempt; a thinking-disabled run; any budget below 8192; the other 55 prompts; variance; the production FALLBACK escalation call (needs the Qwen primary and the GPU); pytest, mutants, Ruff/mypy (no tracked code changed); the Anthropic platform-docs check of adaptive-thinking accounting.
+- Cleanup: `.tmp/haikuv13b/` and the temp profile deleted; scripts archived in the evidence directory. No process left running, no GPU, no git write.
+
+### Handoff
+
+- **Current status:** the 3 truncated prompts reran at 8192: all finished; 1 trusted (e2e-001), 2 untrusted by reply defects. Overall 3 of 5 trusted; escalation gate not met; no diff written. The user's day cap of 25 is refused by the code ceiling 20.
+- **What was already done:** 3 live calls through the production Claude-primary path, replay through `resolve_planner_payload` and `is_trusted_generation_ledger`, ledger accounting, budget and bound research.
+- **What the next agent must do:** on the PM's decision, either (a) test repair on e2e-022/027 (`repair_attempts 1`), or (b) tighten the planner prompt for contiguous verbatim excerpts and two-endpoint relation bindings, then re-measure; raise `CLAUDE_ESCALATION_DAY_CEILING` to 25 with its tests; only then write the escalation diff with `max_output_tokens 8192`.
+- **What must not be repeated:** e2e-001 at 8192 (stored); the 4096-budget calls; e2e-006/033 (trusted earlier); the V11 measurements.
