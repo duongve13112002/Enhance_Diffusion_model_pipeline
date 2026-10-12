@@ -3,16 +3,17 @@
 ``generation_pipeline.generators`` replaces the old single root ``generation`` block. A
 request names one generator id or takes ``default_generator``; an unknown or disabled id
 is refused and never rerouted to another generator (R-220). The product ``n`` has a
-profile default and a profile limit (R-221): ``n.default`` and ``n.max`` are user-owned
-configuration, while the per-call ``max_n`` of one generator stays a worker batch limit
-that only decides how a product ``n`` is split into calls.
+profile default and no product maximum (R-221, decision 278): it is refused only by a
+named limit (the request parser bound, a measured deadline feasibility or the job queue).
+The per-call ``max_n`` of one generator is the backend batch size that splits a product
+``n`` into calls; the remaining calls are queued (decision 282a).
 """
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Annotated, Literal, Self
@@ -29,21 +30,29 @@ from pydantic import (
 
 from .gemini_call_ledger import GEMINI_GENERATION_CALL_SAFETY_MAXIMUM
 from .image_generation import (
+    MAX_CANDIDATES_PER_JOB,
     FluxGenerationSettings,
     GenerationError,
     GenerationModel,
-    GenerationSettings,
+    json_digest,
     limit_detail,
 )
+from .image_generation import GenerationCall as GenerationCall
+from .image_generation import plan_generation_calls as plan_generation_calls
 from .image_generation_client import GenerationClientSettings
 
 # Protocol-bound identifier grammar of a generator id (lowercase ASCII, bounded length);
 # the same grammar validates configuration keys and the id a request names.
 GENERATOR_ID_PATTERN = r"[a-z0-9][a-z0-9.-]{0,63}"
-# Protocol-bound parser sanity bound of ``n.default`` and ``n.max``. It is not a product
-# maximum: each profile sets its own limit below it, and a request above that limit is
-# refused with both numbers (``ProductCountError``).
-PRODUCT_N_SANITY_BOUND = 64
+# ``MAX_CANDIDATES_PER_JOB`` (protocol-bound, ``image_generation``): the request parser bound
+# of a job's ``n``, every index the candidate route can name; the job record bound grows with it.
+# A larger ``n`` is refused by name (``RequestParserBoundError``), never truncated. It is not a
+# product maximum (decision 278).
+# Protocol-bound parser bound of ``n.default`` (the same parser bound).
+PRODUCT_N_SANITY_BOUND = MAX_CANDIDATES_PER_JOB
+# Protocol-bound parser bound of a generator's dispatch window (``batch.parallel_calls``),
+# the same bound as the client's ``max_concurrent_requests``.
+MAX_PARALLEL_CALLS = 1024
 # Protocol-bound registry size bound (parser sanity, not a product limit).
 MAX_GENERATORS = 16
 # Protocol-bound prompt-budget rule ids (R-245): each names one encoder template and one
@@ -113,7 +122,13 @@ LEGACY_GENERATION_MESSAGE = (
     "legacy root generation is refused; migrate the client to "
     "generation_pipeline.generators.<id> (kind, host_scope, client), name "
     "generation_pipeline.default_generator and set generation_pipeline.enabled, "
-    "host_class, n.default and n.max"
+    "host_class and n.default"
+)
+# Migration message of the removed profile limit (decision 278).
+REMOVED_N_MAX_MESSAGE = (
+    "generation_pipeline.n.max is removed (decision 278: no product limit on images per "
+    "request); delete it. A request is refused only by a named limit: the request parser bound, "
+    "a measured deadline (generators.<id>.batch.seconds_per_call) or the job queue"
 )
 
 
@@ -123,30 +138,109 @@ def _valid_generator_id(value: object) -> bool:
     )
 
 
-class ProductCountError(GenerationError):
-    """A product ``n`` above the profile limit; carries the limit for the precise reason."""
+class RequestParserBoundError(GenerationError):
+    """A product ``n`` above the request parser bound of a job; carries both numbers."""
 
     def __init__(self, requested: int, limit: int) -> None:
         super().__init__(
-            "n_exceeds_profile_limit",
+            "n_exceeds_request_parser_bound",
             400,
-            detail=limit_detail("n", requested, limit, what="profile limit"),
+            detail=limit_detail("n", requested, limit, what="request parser bound"),
         )
         self.requested, self.limit = requested, limit
 
 
+class DeadlineInfeasibleError(GenerationError):
+    """The measured call time cannot fit ``n`` inside the generation stage deadline."""
+
+    def __init__(self, n: int, estimate_seconds: int, limit_seconds: int) -> None:
+        super().__init__(
+            "generation_deadline_infeasible",
+            400,
+            detail=(
+                f"n: {n} requested needs about {estimate_seconds} s at the measured call time; "
+                f"generation stage limit {limit_seconds} s"
+            ),
+        )
+        self.n, self.estimate_seconds, self.limit_seconds = n, estimate_seconds, limit_seconds
+
+
 class ProductCountSettings(GenerationModel):
-    """Profile default and profile limit of images per generation request."""
+    """Profile default of images per generation request; there is no product maximum."""
 
     default: StrictInt = Field(ge=1, le=PRODUCT_N_SANITY_BOUND)
-    max: StrictInt = Field(ge=1, le=PRODUCT_N_SANITY_BOUND)
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_removed_limit(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "max" in value:
+            raise ValueError(REMOVED_N_MAX_MESSAGE)
+        return value
+
+
+# Protocol-bound schema id of the measurement binding digest.
+BATCH_MEASUREMENT_BINDING_SCHEMA = "generation_batch_binding_v1"
+
+
+def batch_measurement_binding(client: GenerationClientSettings) -> str:
+    """Digest of what a call time depends on: runtime, endpoint, identity and request.
+
+    The request block holds the per-call ``max_n``, the steps, the size and the guidance.
+    Transport limits (timeouts, byte bounds, concurrency) are left out: they bound a call
+    without changing how long the backend takes.
+    """
+
+    return json_digest(
+        {
+            "schema": BATCH_MEASUREMENT_BINDING_SCHEMA,
+            "runtime": client.runtime,
+            "base_url": client.base_url,
+            "identity": dict(client.identity),
+            "request": client.request.model_dump(mode="json"),
+        }
+    )
+
+
+class GeneratorBatchSettings(GenerationModel):
+    """How one local generator serves a product ``n`` (decisions 281a, 282a).
+
+    The per-call batch size is the client's ``request.max_n`` (qualification-bound);
+    ``status`` says whether it and ``seconds_per_call`` come from a live measurement
+    (``scripts/generation_batch_measure.py``), whose record digest is
+    ``measurement_sha256``; the record's ``measured_binding_sha256``
+    (``batch_measurement_binding``) must equal the generator's current runtime, endpoint,
+    identity and request, so a measurement goes stale with the backend it timed (review
+    P3-e) and the profile is refused until it is measured again. ``parallel_calls`` is
+    how many calls of one job are in flight at once (1 on one GPU, where the calls wait
+    for the same lease; more when the endpoint serves calls on several GPUs or
+    micro-batches them). ``seconds_per_call`` is the
+    measured time of one full call; only a measured value may refuse a request
+    (``generation_deadline_infeasible``), so a provisional profile never refuses by guess.
+    """
+
+    status: Literal["provisional", "measured"]
+    measurement_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
+    measured_binding_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
+    parallel_calls: StrictInt = Field(ge=1, le=MAX_PARALLEL_CALLS)
+    seconds_per_call: StrictFloat | None = Field(gt=0, le=86_400, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generator batch must declare every setting explicitly")
+        return value
 
     @model_validator(mode="after")
-    def default_within_limit(self) -> Self:
-        if self.default > self.max:
+    def measurement_binds_the_values(self) -> Self:
+        if (self.status == "measured") != (self.measurement_sha256 is not None):
+            raise ValueError("batch.measurement_sha256 is required exactly when status is measured")
+        if (self.status == "measured") != (self.measured_binding_sha256 is not None):
             raise ValueError(
-                "generation_pipeline.n.default cannot exceed generation_pipeline.n.max"
+                "batch.measured_binding_sha256 is required exactly when status is measured"
             )
+        if self.seconds_per_call is not None and self.status != "measured":
+            raise ValueError("batch.seconds_per_call needs status measured (never a guess)")
         return self
 
 
@@ -209,12 +303,36 @@ class GeneratorSettings(GenerationModel):
     # Required by an enabled generator. ``null`` is written out in a profile that has no
     # approved tokenizer for the route; such a generator cannot be enabled.
     prompt_budget: GeneratorPromptBudgetSettings | None = None
+    # Required exactly when ``client`` is defined (a reserved slot has no endpoint to batch).
+    batch: GeneratorBatchSettings | None = None
 
     @property
     def enabled(self) -> bool:
         """Usable only with a defined client whose generation policy is not ``disabled``."""
 
         return self.client is not None and self.client.request.mode != "disabled"
+
+    @model_validator(mode="after")
+    def batch_binds_the_client(self) -> Self:
+        if (self.client is None) != (self.batch is None):
+            raise ValueError("generator batch is required exactly when client is defined")
+        if (
+            self.client is not None
+            and self.batch is not None
+            and self.batch.parallel_calls > self.client.max_concurrent_requests
+        ):
+            raise ValueError("batch.parallel_calls cannot exceed client.max_concurrent_requests")
+        if (
+            self.client is not None
+            and self.batch is not None
+            and self.batch.measured_binding_sha256 is not None
+            and self.batch.measured_binding_sha256 != batch_measurement_binding(self.client)
+        ):
+            raise ValueError(
+                "batch.measured_binding_sha256 does not bind this generator's runtime, endpoint, "
+                "identity and request; measure it again (scripts/generation_batch_measure.py)"
+            )
+        return self
 
     @model_validator(mode="after")
     def prompt_budget_binds_the_route(self) -> Self:
@@ -402,48 +520,40 @@ class GenerationPipelineSettings(GenerationModel):
         return name, generator
 
     def resolve_count(self, n: object = None) -> int:
-        """Return the product ``n`` (the profile default when absent) or refuse it."""
+        """Return the product ``n`` (the profile default when absent) or refuse it.
+
+        Only named limits refuse: a malformed value and the request parser bound. There is no
+        profile maximum (decision 278).
+        """
 
         if n is None:
             return self.n.default
         if type(n) is not int or n < 1:
             raise GenerationError("inference_setting_out_of_bounds", 400)
-        if n > self.n.max:
-            raise ProductCountError(n, self.n.max)
+        if n > MAX_CANDIDATES_PER_JOB:
+            raise RequestParserBoundError(n, MAX_CANDIDATES_PER_JOB)
         return n
 
 
-@dataclass(frozen=True, slots=True)
-class GenerationCall:
-    """One generator call of a split product request."""
+def check_deadline_feasible(
+    generator: GeneratorSettings | GeminiGeneratorSettings,
+    n: int,
+    calls: int,
+    generation_seconds: int,
+) -> None:
+    """Refuse ``n`` whose measured time cannot fit the generation stage (feasibility).
 
-    seed: int
-    n: int
-
-
-def plan_generation_calls(
-    settings: GenerationSettings, n: int, seed: int | None = None
-) -> tuple[GenerationCall, ...]:
-    """Split a product ``n`` into calls of at most the generator's per-call ``max_n``.
-
-    Seeds are consecutive across the calls in order (call i starts where call i-1 ended),
-    so no seed repeats and the result matches ``effective_seeds = seed + i`` of a single
-    larger call. The whole range must stay inside the generator's seed bounds.
+    Only a measured ``seconds_per_call`` refuses: ``ceil(calls / parallel_calls)`` waves of
+    one call each must fit inside ``generation_seconds``. Without a measurement nothing is
+    refused here; a run that overruns ends ``n_incomplete`` and never passes.
     """
 
-    first = settings.seed if seed is None else seed
-    if (
-        type(n) is not int
-        or type(first) is not int
-        or n < 1
-        or first < settings.seed_minimum()
-        or first + n - 1 > settings.max_seed
-    ):
-        raise GenerationError("inference_setting_out_of_bounds", 400)
-    calls: list[GenerationCall] = []
-    offset = 0
-    while offset < n:
-        size = min(settings.max_n, n - offset)
-        calls.append(GenerationCall(first + offset, size))
-        offset += size
-    return tuple(calls)
+    if not isinstance(generator, GeneratorSettings) or generator.batch is None:
+        return
+    seconds = generator.batch.seconds_per_call
+    if seconds is None:
+        return
+    waves = -(-calls // generator.batch.parallel_calls)
+    estimate = waves * seconds
+    if estimate > generation_seconds:
+        raise DeadlineInfeasibleError(n, math.ceil(estimate), generation_seconds)

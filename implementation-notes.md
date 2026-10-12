@@ -3096,3 +3096,23 @@ Decisions 264, 273, 276 (R-163, R-190, R-193..R-195): `correction.review.automat
 - **Links:** [task](tasks/R3_AUTO_ADD_TASK.md); [note](docs/note/R3-auto-add.md).
 
 R3-CORRECT-HTTP (R-165, R-003, R-175, R-216): correction-on e2e runs through the real `correction-serve`. Decisions: (1) the corrected image gets a digest-checked server route (`.../deliverable`) because the existing API could not serve it; (2) `GET /v1/generation/service-info` reports contract, `service_id`, runtime digest and correction route, and the driver refuses a server whose digest or correction route is not its profile's; (3) the client reuses the knowledge-client conventions with every setting required and no hidden defaults; (4) correction-on without `--service-client` is refused, never turned off; (5) new code lives in `generation_*` modules and the driver because the correction service/CLI modules sit inside the qualified evidence scopes. Rejected: a polling shim in the driver (would hide server errors), a shared filesystem read of corrected images (decision 265 forbids it). Residual: the 8 GB SAM 3 + VLM + FLUX residency sequence is an unverified assumption; Claude ledger counts are the server's and not read by the driver. Links: [task](tasks/R3_CORRECT_HTTP_TASK.md); [note](docs/note/R3-correct-http.md).
+
+## 2026-10-12 R3-FIX-282-B accepted (generation; a2)
+
+Decisions 278, 282a, 282g (R-221, R-216, R-219, R-225, R-226, R-239, R-050):
+- **`n` (278, 282a):**
+  - `n` is served by per-backend `batch` blocks (`provisional` until measured by `scripts/generation_batch_measure.py`, with the measurement bound to the generator runtime through `measured_binding_sha256`) plus `parallel_calls` windows through the existing scheduler.
+  - `n.max` is removed. The only refusals are the 4-digit candidate index route bound (10,000), a measured deadline infeasibility, and backpressure.
+  - The Images Generations route and Images Edit (`canvas=none` and `n` > 1) split into consecutive-seed calls, all-or-nothing and deadline-bounded (504).
+- **Negation (282g):**
+  - The planner ledger decides.
+  - The lexical cues are whole words only (Latin, Han ideographs, Russian image nouns), are liftable by a trusted affirmative ledger, and fail closed without one.
+  - The prefix, suffix and stem rules are removed.
+- **Retrieval scripts:** 22 families matching the embeddinggemma-2 tokenizer coverage.
+- **H200:** an explicit `correction` block.
+- **Review history:** Opus and Gemini RETURN a1, then ACCEPT the a2 delta.
+- **Residuals:**
+  - RR-1 to RR-5 and R-F2 are listed in STATUS.
+  - The stale evidence (capacity-one, flux-http, served, gemini-reference, embedding and Gemini smoke) is requalified in the FLUX-only GPU round.
+  - The Qwen scopes are requalified off the dev machine (280).
+- **Links:** [task](tasks/R3_FIX282_GEN_TASK.md); [note](docs/note/N083-generation-n-batching-negation-scripts.md); reviews `tasks/R3_FIX282_GEN_{REVIEW,REREVIEW}_{CLAUDE,GEMINI}.md`.

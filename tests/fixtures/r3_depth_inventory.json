@@ -1041,6 +1041,26 @@
     "reason": "Planning-evidence and plan-review artifacts of the correction job store: bytes re-hashed and size-capped by the store's read_artifact; read only to copy the closed cap-reason list and any parse error skips the artifact."
   },
   {
+    "file": "generation_http_client.py",
+    "function": "load_generation_http_client_settings",
+    "parser": "yaml.load",
+    "ordinal": 1,
+    "call": "yaml.load(encoded.decode('utf-8'), Loader=UniqueKeySafeLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned client configuration; UniqueKeySafeLoader rejects duplicates, caps container depth at 64 and refuses cycles; the reader takes at most MAX_CONFIG_BYTES + 1 and refuses above MAX_CONFIG_BYTES."
+  },
+  {
+    "file": "generation_http_client.py",
+    "function": "_json_object",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, parse_constant=reject_constant, object_pairs_hook=unique, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "correction-serve reply bodies read at most 65536 bytes; request wire depth MAX_REQUEST_JSON_DEPTH; unique keys and constant refusal."
+  },
+  {
     "file": "generation_jobs.py",
     "function": "_load",
     "parser": "loads_bounded",
@@ -1048,7 +1068,7 @@
     "call": "loads_bounded(str(row[12]), max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Job record column of the generation store: written only by _record_json, which refuses a record above MAX_RECORD_BYTES (1048576); read back with the stored depth ceiling MAX_STORED_JSON_DEPTH, and a ValueError maps to stored_job_state_unknown."
+    "reason": "Job record column of the generation store: written only by _record_json, which refuses a record above MAX_RECORD_BYTES (1 MiB plus RECORD_BYTES_PER_CANDIDATE per candidate a job can hold); read back with the stored depth ceiling MAX_STORED_JSON_DEPTH, and a ValueError maps to stored_job_state_unknown."
   },
   {
     "file": "generation_jobs.py",

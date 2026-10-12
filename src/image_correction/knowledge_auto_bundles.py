@@ -35,7 +35,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Final, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -94,8 +94,10 @@ AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-re
 # (``extra="forbid"``), so the version names the schema and a mismatch is refused precisely.
 AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v3"] = "auto_reference_bundle_v3"
 AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v3"] = "auto-threshold-set-v3"
-QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-v2"] = (
-    "nfc-blank-space-drop-ignorable-casefold-v2"
+# v3 (R3-FIX-282-B P3-c): casefolding keeps the Greek final sigma, so the embedded query
+# is a standard spelling ("χωρίς", not "χωρίσ"); a v2 peer is refused by the literal.
+QUERY_NORMALIZATION: Literal["nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"] = (
+    "nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"
 )
 # Artifact-bound: NFC and casefolding follow the runtime's Unicode data, so its version
 # is bound into the threshold set beside the normalization id.
@@ -244,7 +246,7 @@ class AutoThresholdSet(_AutoModel):
     dimensions: StrictInt = Field(ge=1, le=65_536)
     embedding_identity: EmbeddingRunIdentity
     record_text_form: TextProjection
-    query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-v2"]
+    query_normalization: Literal["nfc-blank-space-drop-ignorable-casefold-final-sigma-v3"]
     unicode_version: str = Field(pattern=r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
     facet_policy: Literal["stated-must-match-unstated-unconstrained-v1"]
     multiplicity_policy: Literal["same-identity-or-top1-v2"]
@@ -465,7 +467,10 @@ def normalize_ingress_text(value: str, *, field: Literal["keyword", "facet"]) ->
     ``Cc``, ``Cf`` and Default_Ignorable_Code_Point characters (zero-width characters,
     the combining grapheme joiner, variation selectors) are removed. Then canonical
     caseless folding (NFD, casefold, NFC) and whitespace collapse. Casefolding is
-    locale-independent. The whole pass is applied again and must be a fixpoint.
+    locale-independent; it keeps the Greek final sigma where Unicode's Final_Sigma context
+    holds (``str.lower`` decides it), because the folded query is also the embedded text.
+    Every sigma form still folds to one spelling per position, so matching stays caseless.
+    The whole pass is applied again and must be a fixpoint.
     """
 
     normalized = _normalize_once(value, field)
@@ -1207,8 +1212,28 @@ def _normalize_once(value: str, field: Literal["keyword", "facet"]) -> str:
     return _collapse_spaces(_caseless("".join(characters)))
 
 
+_SIGMAS: Final = frozenset("Σσς")
+
+
 def _caseless(text: str) -> str:
-    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold())
+    """Casefold ``text``, keeping a final sigma (``ς``) where Final_Sigma holds."""
+
+    decomposed = unicodedata.normalize("NFD", text)
+    if _SIGMAS.isdisjoint(decomposed):
+        return unicodedata.normalize("NFC", decomposed.casefold())
+    # ``str.lower`` applies Final_Sigma to a capital sigma only, so every sigma form is
+    # probed as a capital; casefold alone maps every form to the medial sigma (U+03C3). The only
+    # code point whose lowercase is longer than one character (U+0130) decomposes under
+    # NFD, so the probe stays aligned; a future Unicode version that breaks this is refused.
+    probe = "".join("Σ" if character in _SIGMAS else character for character in decomposed)
+    probe = probe.lower()
+    if len(probe) != len(decomposed):
+        raise RuntimeError("str.lower changed the length of an NFD text; Final_Sigma unproven")
+    folded = "".join(
+        probe[index] if character in _SIGMAS else character.casefold()
+        for index, character in enumerate(decomposed)
+    )
+    return unicodedata.normalize("NFC", folded)
 
 
 def _collapse_spaces(text: str) -> str:

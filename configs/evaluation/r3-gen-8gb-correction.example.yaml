@@ -248,8 +248,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r3-gpu/20261011-073448/sdxl-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "975a76bc1aeb003b88beaf31992a95f9c3e315b70e8384cf997eee0959758a4c"
+      capability_evidence_path: ./runs/r3-gpu/20261011-200332/sdxl-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "b5f3d04918774c3a5874967eb60c85132d2b28538aaff562d70fa2db09bb57e6"
     flux2-klein-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -303,8 +303,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r3-gpu/20261011-025305/flux-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "f1d230f1e2c8f64f908d60fd5674acd285561f6fb3313222ab77588f2aaf4597"
+      capability_evidence_path: ./runs/r3-gpu/20261011-200332/flux-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "8a271fc2ba8b6b5a32bd3be4cec780954409cb1ee4eda1d951e206c6b97b00d0"
     qwen-image-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -361,8 +361,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261006-122105/qwen-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "ac8ed65aee016b23789359ef8b2a55a0b6925a483d386526352d5e250997920b"
+      capability_evidence_path: ./runs/r3-gpu/20261011-200332/qwen-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "603d5ba606f9bdbc8e79d592bbbbc4973d4ec5d1274ebc12b3ce628571013378"
     # R2 user decision 142: the zero-reference base route on the same 1536x1024 listener
     # (qwen-image, port 8102, capacity 2). WP8 admits Qwen only through a base profile
     # that sends no references (max_reference_images 0), and the evidence binds the
@@ -422,8 +422,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-final/20261006-122105/qwen-base-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "a2ac2d3a9e82bff8eed8fdac4b7c870799a6ffaab705d9dd5c8bb3bcd9d2743d"
+      capability_evidence_path: ./runs/r3-gpu/20261011-200332/qwen-base-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "13311943f984e7eb21c9d1a6061a0a21fbe69bddbd4a0e1ce81d4e5bb28ec8da"
     # R2 WP12-B2b decision 56: the capacity-one 2048x2048 Qwen-Image listener. It is
     # not in the correction candidate order (config refuses a capacity-one route there);
     # its evidence comes from images_edit_capacity_one_qualification.
@@ -620,8 +620,8 @@ editor:
       server_header_enabled: false
       capability_evidence_path: ./runs/r3-gpu/20261011-073448/sdxl-base/sdxl-editor-qualification.json
       capability_evidence_sha256: 218963607430ec49f59e0119f95ca08573a66c738f414348b5d928551d65b778
-      concurrency_evidence_path: ./runs/r3-gpu/20261011-073448/sdxl-service/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: b4706df45ea2e9de11ff0b6cc86ef437df19805bf90496bbe6e52b317788b3aa
+      concurrency_evidence_path: ./runs/r3-gpu/20261011-200332/sdxl-service/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: c5da71d10242b62276a71abbe17ef5aa9618018262ca1a98cfc45df46c2a53bc
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
@@ -1010,10 +1010,10 @@ editor:
           private_key_file: null
           trusted_proxy_addresses: []
         server_header_enabled: false
-        capability_evidence_path: ./runs/r3-gpu/20261011-025305/qwen-base-1536x1024/qwen21-qualification.json
-        capability_evidence_sha256: dd54ed801b8c3d81b5802a6bc26e292c9b491c2ce367d86e3bb54e8809dd3a28
-        concurrency_evidence_path: ./runs/r3-gpu/20261011-025305/qwen-service-1536x1024/qwen21-service-concurrency.json
-        concurrency_evidence_sha256: c2c78f6f00e6bd3a014f3fdc61654114b8ad617ea0a855f281235c9d4b9a482f
+        capability_evidence_path: ./runs/r3-gpu/20261011-200332/qwen-base-1536x1024/qwen21-qualification.json
+        capability_evidence_sha256: 1e94b675d009d3e133cf67c612051e5dc0005a43740ad00af2bcf641d30817c7
+        concurrency_evidence_path: ./runs/r3-gpu/20261011-200332/qwen-service-1536x1024/qwen21-service-concurrency.json
+        concurrency_evidence_sha256: e3065b0a33b230ccb459e88148e50c2b06dd3b0b651102f3a53fef2217496cab
     qwen-image-2048:
       backend: qwen_image_2_1
       qwen_prompt_contract:
@@ -1204,8 +1204,8 @@ editor:
         server_header_enabled: false
         # Capacity one binds its base report alone; nothing overlaps, so there is no
         # service-concurrency report (decision 56).
-        capability_evidence_path: ./runs/r3-gpu/20261011-025305/qwen-base-2048/qwen21-qualification.json
-        capability_evidence_sha256: "ec3e5b0916d4e347187cd11b1601fc6618693878a976d0e864e91133ebf7012a"
+        capability_evidence_path: ./runs/r3-gpu/20261011-200332/qwen-base-2048/qwen21-qualification.json
+        capability_evidence_sha256: "93a8f933faa9b2a5109a5e2ea1770b319b4fca93c675b3bc4085c521def22e1d"
         concurrency_evidence_path: null
         concurrency_evidence_sha256: null
   services:
@@ -1221,10 +1221,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r3-gpu/20261011-025305/flux-http/flux2-http-qualification.json
-      http_evidence_sha256: 9674e71bd050bc3d067f6ab8a1eb534599f47c61ba9326cdb0995ef8d5ad880b
+      http_evidence_path: ./runs/r3-gpu/20261011-200332/flux-http/flux2-http-qualification.json
+      http_evidence_sha256: cec406d57e9ba8543e0b28ce4b6c801b570934adbb8fa64cd72957915b636859
       http_qualification:
-        output_directory: ./runs/r3-gpu/20261011-025305/flux-http
+        output_directory: ./runs/r3-gpu/20261011-200332/flux-http
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -1253,10 +1253,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: true
-      http_evidence_path: ./runs/r2-final/20261006-122105/qwen-http/qwen21-http-qualification.json
-      http_evidence_sha256: 233644a640b05f20712cf5aa358d158022fe773431b32fd44456dfe8a8832d65
+      http_evidence_path: ./runs/r3-gpu/20261011-200332/qwen-http/qwen21-http-qualification.json
+      http_evidence_sha256: dbba286b47a0fd28f1595737ea9446acc29cdc1185462ff8584e717fd9373865
       http_qualification:
-        output_directory: ./runs/r3-gpu/20261011-025305/qwen-http
+        output_directory: ./runs/r3-gpu/20261011-200332/qwen-http
         startup_timeout_seconds: 240.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -1615,9 +1615,9 @@ knowledge:
         - image/webp
 # R3 GEN-CONFIG: the generator registry replaces the root generation block (N078 3.4).
 # A request names one generator id or takes default_generator; an unknown or disabled id is
-# refused and never rerouted. n.default is the images per request; n.max is this machine's
-# limit (provisional until the R-216 measurement); per-call max_n inside each client stays
-# the worker batch limit that only splits a larger n into calls. Committed profiles keep the
+# refused and never rerouted. n.default is the images per request; there is no product
+# maximum (decision 278). Per-call max_n inside each client is the worker batch limit that
+# splits a larger n into calls, queued per generators.<id>.batch (decisions 281a, 282a). Committed profiles keep the
 # pipeline and every generator off until a live qualification.
 # GEN-RETRIEVAL (R-219, R-225): automatic reference retrieval for generation under the
 # generation_retrieval principal. Off in every committed profile (R-233); an evaluation
@@ -1636,7 +1636,6 @@ generation_pipeline:
   default_generator: flux2-klein
   n:
     default: 2
-    max: 4
   # GEN-PIPELINE (R-165, R-219): job and stage deadlines in seconds (the stage times must fit in
   # job_seconds; a manual selection wait is outside the job, see acceptance), the durable job store
   # (project-contained; idempotency and byte retention TTLs), concurrent admission, and how each
@@ -1757,6 +1756,18 @@ generation_pipeline:
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 67108864
+      # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
+      # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
+      # Provisional until scripts/generation_batch_measure.py records a measurement: then
+      # status measured, its measurement_sha256, the record's measured_binding_sha256 and
+      # seconds_per_call (only a measured time may refuse a request as
+      # generation_deadline_infeasible).
+      batch:
+        status: provisional
+        measurement_sha256: null
+        measured_binding_sha256: null
+        parallel_calls: 1
+        seconds_per_call: null
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
       prompt_budget:
         rule: flux2_klein_4b_chat
@@ -1830,6 +1841,18 @@ generation_pipeline:
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 167772160
+      # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
+      # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
+      # Provisional until scripts/generation_batch_measure.py records a measurement: then
+      # status measured, its measurement_sha256, the record's measured_binding_sha256 and
+      # seconds_per_call (only a measured time may refuse a request as
+      # generation_deadline_infeasible).
+      batch:
+        status: provisional
+        measurement_sha256: null
+        measured_binding_sha256: null
+        parallel_calls: 1
+        seconds_per_call: null
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
       prompt_budget:
         rule: qwen_image21_raw
@@ -1850,7 +1873,10 @@ generation_pipeline:
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
     max_keyword_characters: 128
-    keyword_scripts: [latin]
+    keyword_scripts:
+      [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
+      malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
+      armenian, gurmukhi]
     knowledge: null
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off

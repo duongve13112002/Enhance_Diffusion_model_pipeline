@@ -363,17 +363,18 @@ def generation_pipeline_payload(
     *,
     generator_id: str = "qwen-image-2.1",
     default: int = 2,
-    maximum: int = 4,
     enabled: bool = False,
     host_class: str = "local",
     host_scope: str = "any",
     prompt_budget: dict[str, object] | None = None,
+    batch: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """A raw ``generation_pipeline`` block holding one registered generator.
 
     ``prompt_budget`` defaults to the approved tokenizer binding of the client's family,
     because an enabled generator is refused without one (R-245); a disabled-policy client
-    keeps it too, so enabling a test generator is a one-field change.
+    keeps it too, so enabling a test generator is a one-field change. ``batch`` defaults to
+    the provisional block of the tracked dev profile when a client is defined.
     """
 
     entry: dict[str, object] = {"kind": "openai_images", "host_scope": host_scope, "client": client}
@@ -382,13 +383,29 @@ def generation_pipeline_payload(
         budget = generator_prompt_budget_payload(client)
     if budget is not None:
         entry["prompt_budget"] = budget
+    if client is not None:
+        entry["batch"] = generator_batch_payload() if batch is None else batch
     return {
         "enabled": enabled,
         "host_class": host_class,
         "default_generator": generator_id,
-        "n": {"default": default, "max": maximum},
+        "n": {"default": default},
         "generators": {generator_id: entry},
     }
+
+
+def generator_batch_payload(**overrides: object) -> dict[str, object]:
+    """The raw ``generators.<id>.batch`` block of the tracked dev profile (provisional)."""
+
+    block: dict[str, object] = {
+        "status": "provisional",
+        "measurement_sha256": None,
+        "measured_binding_sha256": None,
+        "parallel_calls": 1,
+        "seconds_per_call": None,
+    }
+    block.update(overrides)
+    return block
 
 
 def generator_prompt_budget_payload(client: dict[str, object]) -> dict[str, object] | None:

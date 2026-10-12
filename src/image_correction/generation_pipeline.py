@@ -107,7 +107,11 @@ from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
 )
-from image_correction.generation_registry import GenerationCall
+from image_correction.generation_registry import (
+    GenerationCall,
+    GeneratorSettings,
+    check_deadline_feasible,
+)
 from image_correction.generation_resume import (
     CANDIDATE_TAMPERED,
     CANDIDATE_UNAVAILABLE,
@@ -1322,7 +1326,8 @@ class GenerationPipelineService:
         try:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
             n = pipeline.resolve_count(submission.n)
-            self._stages.plan_calls(generator_id, n, submission.seed)
+            calls = self._stages.plan_calls(generator_id, n, submission.seed)
+            check_deadline_feasible(generator, n, len(calls), pipeline.deadlines.generation_seconds)
             # A hosted generator is cloud work: the request must opt in (policy.allow_cloud is
             # the profile-level switch, this is the per-job one); refused before any job exists.
             if generator.kind == "gemini" and not submission.allow_cloud:
@@ -1332,7 +1337,7 @@ class GenerationPipelineService:
         except GenerationPipelineError:
             raise
         except ValueError as error:
-            # ProductCountError and a seed range outside the generator's bounds.
+            # A seed range outside the generator's bounds.
             code = getattr(error, "code", "request_invalid")
             raise GenerationPipelineError(str(code), 400) from None
         # The prompt contract (length, characters, format) decides what a prompt is.
@@ -2685,8 +2690,55 @@ class GenerationPipelineService:
                     seed for seed in range(call.seed, call.seed + call.n) if seed not in kept
                 )
 
-        async def loop() -> None:
+        async def settle(call: GenerationCall, chunk: GeneratedChunk | str) -> None:
+            """Account one finished call: a failure code fails its seeds, a chunk is kept."""
+
             nonlocal last_failure
+            if isinstance(chunk, str):
+                last_failure = chunk
+                failed_seeds.extend(range(call.seed, call.seed + call.n))
+            else:
+                await ingest(call, chunk)
+
+        async def windowed(width: int) -> None:
+            """Keep up to ``width`` local calls in flight (decision 282a: the rest queued),
+            ingesting strictly in plan order so candidate indexes and seeds stay deterministic.
+
+            Every started call is awaited or cancelled before this returns or raises, so none
+            outlives the heavy hold (job cancel, deadline, overrun or a failure).
+            """
+
+            queued = list(calls)
+            started: list[tuple[GenerationCall, asyncio.Task[GeneratedChunk | str]]] = []
+            try:
+                while queued or started:
+                    if run.cancel.is_set():
+                        raise asyncio.CancelledError
+                    while queued and len(started) < width:
+                        call = queued.pop(0)
+                        task = asyncio.create_task(
+                            self._call_with_retry(run, call, prompt, references, admission)
+                        )
+                        started.append((call, task))
+                        inflight.append(call)
+                    call, task = started[0]
+                    chunk = await task
+                    started.pop(0)
+                    await settle(call, chunk)
+                    inflight.remove(call)
+                    if self._resume:
+                        await self._save_progress(run, failed_seeds, last_failure)
+            finally:
+                for _, task in started:
+                    task.cancel()
+                if started:
+                    await asyncio.gather(*(task for _, task in started), return_exceptions=True)
+
+        async def loop() -> None:
+            width = _parallel_calls(self._settings, submission.generator_id)
+            if not limits.cloud and width > 1:
+                await windowed(width)
+                return
             for call in calls:
                 if run.cancel.is_set():
                     raise asyncio.CancelledError
@@ -2699,11 +2751,7 @@ class GenerationPipelineService:
                     )
                     await self._save_progress(run, failed_seeds, last_failure)
                 chunk = await self._call_with_retry(run, call, prompt, references, admission)
-                if isinstance(chunk, str):
-                    last_failure = chunk
-                    failed_seeds.extend(range(call.seed, call.seed + call.n))
-                else:
-                    await ingest(call, chunk)
+                await settle(call, chunk)
                 inflight.clear()
                 if self._resume:
                     for entry in run.cloud_calls:
@@ -3563,6 +3611,19 @@ def _stored_caps(value: object) -> frozenset[str]:
     ):
         raise ResumeRefusedError(PROGRESS_UNREADABLE)
     return frozenset(value)
+
+
+def _parallel_calls(settings: GenerationPipelineSettings, generator_id: str) -> int:
+    """Calls of one job kept in flight together (``generators.<id>.batch.parallel_calls``).
+
+    A hosted generator has no batch block and stays sequential: its dispatch ledger records
+    one call at a time (GEN-GEMINI-WIRING).
+    """
+
+    generator = settings.generators.get(generator_id)
+    if not isinstance(generator, GeneratorSettings) or generator.batch is None:
+        return 1
+    return generator.batch.parallel_calls
 
 
 def _generation_document(

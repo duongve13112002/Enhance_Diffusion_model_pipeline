@@ -14,11 +14,23 @@ roster subject):
    Word segmentation is an allowlist: a word is a maximal run of letters, and every other
    character (apostrophes and their look-alikes, modifier letters, hyphens, dots, digits,
    invisible characters) splits it. Every list of rules 1 and 3 reads these split words;
-   the joined forms (``don't``, ``n<ZWNJ>o``) are read in addition, never instead.
+   the joined forms (``don't``, ``n<ZWNJ>o``) are read in addition, never instead. No
+   suffix, prefix or stem rule exists (decision 282g, review F-4): ``sleeveless``,
+   ``stainless``, ``exceptional`` or ``absentee`` is no cue. Every word cue with a content
+   sense (``drop``, ``free``, ``absent``, ``rather``, ``thiếu``, unmarked ``cho``) is
+   liftable: lifted only at the offsets a ``CueWaiver`` names, which ``generation_keywords``
+   derives from an affirmative ENTITY/ATTRIBUTE span of a planner-made prose ledger. Never
+   lifted, because they deny what they govern or cannot be bound to one word: the core
+   negators, privative and exceptive words and contractions of ``NEVER_LIFTED_REASONS``
+   (``no``, ``without``, ``except``, ``trừ``), zero words and zero numerals (a count the
+   ledger's COUNT typing decides), the exceptive bigrams, ``w/o``, an unprovable letter and
+   CJK runs (substring match, residual R-F1-CJK).
 2. Structure: no control, format, private-use, unassigned or default-ignorable
    character; the normalized text is stable under NFKC, non-empty and within the
-   configured length; its letters belong to exactly one admitted script family and to
-   the letter ranges whose cues are listed (Latin up to Vietnamese, CJK ideographs). A
+   configured length; its letters belong to exactly one configured family of the
+   ``KeywordScript`` allowlist, and a Latin letter lies in the ranges whose cues are listed
+   (Latin up to Vietnamese). Only Latin and CJK runs have cue lists; the other admitted
+   scripts (kana and Hangul included) rely on the planner ledger alone (residual R-F2). A
    Latin letter that does not fold to an ASCII letter ("ŋ") makes a cue unprovable and
    refuses as a denial.
 3. Reference safety: no image noun, index marker, numeral, number word, ordinal, Roman
@@ -39,8 +51,9 @@ roster subject):
    ``generation_index_heads`` (one concept table, every covered language).
 
 The cue lists are safety-bound literals, not deployment choices. Provenance: the English,
-Vietnamese and Chinese cues are a superset of the reviewed-ledger lexicon
-(``reviewed_ledger._NEGATION_MARKERS``, ``_UNSUPPORTED_DENIAL``, ``_ABSENCE_TAINT``, N054);
+Vietnamese and Chinese cues cover the whole words of the reviewed-ledger lexicon
+(``reviewed_ledger._NEGATION_MARKERS``, ``_UNSUPPORTED_DENIAL``, N054) but not its glued
+``*free``/``*less`` taint, which decision 282g leaves to the ledger;
 the other covered languages reuse ``auto_reference_negation`` (``FOREIGN_NEGATORS``,
 ``ACCENTED_NEGATORS``, ``VIETNAMESE_EXCLUSIONS``); image nouns and deixis follow
 ``auto_reference_safety``. Accented Vietnamese syllables are matched exactly, so the cue
@@ -75,10 +88,40 @@ from image_correction.generation_index_heads import (
 from image_correction.knowledge_auto_bundles import letter_script_families
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
 
-KeywordScript = Literal["latin", "han"]
+# Safety-bound allowlist (R3-FIX-282 F2): letter-script families the local embedding
+# tokenizers cover (docs/note/N083). Lexical cue lists exist only for Latin (English,
+# Vietnamese and the covered foreign negators) and CJK; every other listed script relies on
+# the planner ledger alone (decision 282g, residual R-F2). Any other family is unsupported.
+KeywordScript = Literal[
+    "latin",
+    "han",
+    "cyrillic",
+    "greek",
+    "arabic",
+    "hebrew",
+    "devanagari",
+    "bengali",
+    "tamil",
+    "thai",
+    "malayalam",
+    "telugu",
+    "gujarati",
+    "kannada",
+    "georgian",
+    "ethiopic",
+    "khmer",
+    "sinhala",
+    "lao",
+    "myanmar",
+    "armenian",
+    "gurmukhi",
+]
 KEYWORD_SCRIPTS: Final = frozenset(get_args(KeywordScript))
-# Protocol-bound: the knowledge-table family name of each admitted script.
-_FAMILY_SCRIPT: Final = {"LATIN": "latin", "HAN": "han"}
+# Protocol-bound: the knowledge-table family name of each admitted script ("LAOO" is the
+# table's name for Lao).
+_FAMILY_SCRIPT: Final = {
+    ("LAOO" if script == "lao" else script.upper()): script for script in KEYWORD_SCRIPTS
+}
 
 # Protocol-bound refusal codes. Denial codes exclude the requirement with
 # ``negation_scope_unproven`` (a capped verification gap); the others make the keyword
@@ -106,39 +149,91 @@ def _nfc(words: Iterable[str]) -> frozenset[str]:
     return frozenset(unicodedata.normalize("NFC", word) for word in words)
 
 
-# Safety-bound: English negation, exclusion and absence cues, matched on the ASCII
-# skeleton of every token, so a diacritic or confusable variant ("nö", Cyrillic o) is
-# the same cue. Contractions are matched with and without the apostrophe.
-_ENGLISH_NEGATION = _words(
-    "no not nor never neither without non sans minus instead rather devoid missing",
-    "deny denied denies cannot unable ban banned bans banning negative negatives negation",
-    "neg exclusion exclusions unwanted undesired unless absent absence",
+# Safety-bound (decision 282g, R3-FIX-282-B review F-4): the word cues no ledger may lift.
+# A core negator, a privative or exceptive preposition and a negated auxiliary deny the
+# words they govern, so an affirmative span holding one is a mis-typed denial that no
+# word-level check tells from a content compound (ATK-NEG-05: "trừ rượu" typed ENTITY);
+# their rare content homographs over-refuse (residual R-F4: "sans serif", "minus sign",
+# "không gian", "thuốc trừ sâu", "Dr. No"). Every other word cue is an open-class word or a
+# content homograph in a covered language and is lifted where a trusted planner ledger
+# types it affirmatively (``CueWaiver``).
+_ENGLISH_NEVER_LIFTED = _words(
+    "no not nor never neither without sans minus unless instead except excepting",
+    "excluding devoid cannot unable neg",
+)
+_CONTRACTIONS = _words(
     "isnt arent wasnt werent dont doesnt didnt wont cant couldnt shouldnt wouldnt",
     "havent hasnt hadnt mustnt neednt aint",
-    # Removal verbs (R3-VOCAB-WIDEN a2, review F4/F-05); "drops" also over-refuses
-    # "water drops" and "drop earrings".
-    "skip skips skipped skipping drop drops dropped dropping delete deletes deleted",
-    "deleting deletion erase erases erased erasing",
 )
-# Safety-bound: zero-quantity words of English and the covered languages (skeleton forms).
+# Skeletons of ``FOREIGN_NEGATORS`` and ``_VIETNAMESE_PLAIN``. Liftable on purpose, as a
+# covered language gives them an open-class sense: sin, salvo (English nouns), menos
+# (less), personne (person), pas (step), non, nee (née), and the unmarked spellings mai,
+# ni, ne, nem, nao, ga and every unmarked Vietnamese cue but the slang "ko" and "hok"
+# (an unmarked syllable is several words: "cho" dog, "vang" gold, "bo" cow, "tru" pillar).
+_FOREIGN_NEVER_LIFTED = _words(
+    "nicht kein keine keinen keinem keiner keines ohne nie niemals nichts weder nirgends",
+    "niemand ausser nein ausgenommen nunca ningun ninguna ninguno ningunos ningunas nada",
+    "jamas tampoco nadie excepto senza nessun nessuna nessuno niente nulla neanche",
+    "nemmeno neppure tranne eccetto fuorche tidak tak tanpa bukan jangan belum tiada",
+    "nggak gak enggak kecuali selain jamais aucun aucune aucuns aucunes rien nul nulle",
+    "sauf hormis sans excepte guere sem nenhum nenhuma nenhuns nenhumas ninguem exceto",
+    "sequer niet geen zonder nooit niets nergens noch nimmer behalve uitgezonderd ko hok",
+)
+# Marked forms of ``_ACCENTED_CUES`` (NFC), by the same rule. Liftable: "não" (brain),
+# "né" (dodge) and the Vietnamese verbs and nouns "vắng", "thiếu" ("thiếu nữ"), "cấm"
+# ("Tử Cấm Thành"), "tránh", "xóa", "xoá", "bỏ", "khỏi", "miễn" ("miễn phí"), "ngoại"
+# ("bà ngoại").
+_ACCENTED_NEVER_LIFTED = _nfc(
+    (
+        "ninguém",
+        "jamás",
+        "ningún",
+        "fuorché",
+        "excepté",
+        "guère",
+        "không",
+        "chẳng",
+        "chưa",
+        "đừng",
+        "chớ",
+        "chả",
+        "trừ",
+    )
+)
+# Protocol-bound (documentation and tests): each never-lifted list with its reason.
+NEVER_LIFTED_REASONS: Final = {
+    "English core negator, privative or exceptive word": _ENGLISH_NEVER_LIFTED,
+    "English negated auxiliary (contraction)": _CONTRACTIONS,
+    "core negator, privative or exceptive word of a covered language": _FOREIGN_NEVER_LIFTED,
+    "marked core negator or exceptive of a covered language": _ACCENTED_NEVER_LIFTED,
+}
+# Safety-bound: the English cues that are never lifted, matched on the ASCII skeleton of
+# every token, so a diacritic or confusable variant ("nö", Cyrillic o) is the same cue.
+# Contractions are matched with and without the apostrophe.
+_ENGLISH_NEGATION = _ENGLISH_NEVER_LIFTED | _CONTRACTIONS
+# Safety-bound: the English negation, exclusion, removal, absence and privative cues with
+# a content sense, as closed whole words. No prefix, suffix or stem rule exists (decision
+# 282g, review F-4): "stainless", "removable", "exceptional", "absentee", "lackluster" and
+# "prohibitive" are no cues.
+_LIFTABLE_CUES = _words(
+    "skip skips skipped skipping drop drops dropped dropping delete deletes deleted",
+    "deleting deletion erase erases erased erasing remove removes removed removing",
+    "removal removals omit omits omitted omitting omission omissions avoid avoids",
+    "avoided avoiding avoidance exclude excludes excluded lack lacks lacked lacking",
+    "prohibit prohibits prohibited prohibiting prohibition prohibitions forbid forbids",
+    "forbade forbidden forbidding free less non rather missing deny denied",
+    "denies ban banned bans banning negative negatives negation exclusion exclusions",
+    "unwanted undesired absent absence absences excepts excepted exception exceptions",
+)
+# Safety-bound: zero-quantity words of English and the covered languages (skeleton forms),
+# never lifted: a zero count is the ledger's COUNT typing (``count_zero``), not an
+# affirmative span.
 _ZERO_WORDS = _words(
     "zero zeros zeroes none nothing nobody nowhere nil naught nought null nul nulla cero nol"
 )
-# Safety-bound: stems and privative suffixes of the reviewed lexicon (lack*, absen*,
-# except*, exclud*, avoid*, prohibit*, forbid*, omit*, remov*; *less and *free).
-_NEGATION_STEMS = (
-    "lack",
-    "absen",
-    "except",
-    "exclud",
-    "avoid",
-    "prohibit",
-    "forbid",
-    "omit",
-    "remov",
-)
-_PRIVATIVE_SUFFIXES = ("less", "free")
-# Safety-bound: two-word exclusion cues (skeleton tokens in order).
+# Safety-bound: two-word exclusion cues (skeleton tokens in order), never lifted: as a
+# phrase each is exceptive ("rather than" makes the word "rather" alone liftable); other
+# parses ("save for retirement", "set apart from") over-refuse (residual R-F4).
 _CUE_BIGRAMS = frozenset(
     {
         ("other", "than"),
@@ -147,6 +242,7 @@ _CUE_BIGRAMS = frozenset(
         ("save", "for"),
         ("but", "for"),
         ("all", "but"),
+        ("rather", "than"),
     }
 )
 # Safety-bound: Vietnamese negation, exclusion and absence cues with their marks (NFC,
@@ -180,12 +276,15 @@ _VIETNAMESE_PLAIN = _words(
 _FOREIGN_PLAIN: Final = frozenset(FOREIGN_NEGATORS) | _VIETNAMESE_PLAIN
 _ACCENTED_CUES: Final = frozenset(ACCENTED_NEGATORS) | _VIETNAMESE_ACCENTED
 # Safety-bound: Chinese cues of the reviewed lexicon plus the zero numeral words, matched
-# as substrings of a CJK run (CJK has no word spaces).
+# as substrings of a CJK run (CJK has no word spaces). The only substring rule of the gate:
+# the cue is the whole run, which may also hold a pure negator, so no ledger lifts it
+# (residual R-F1-CJK: "不锈钢" stainless steel, "非洲" Africa over-refuse).
 _CJK_NEGATION = ("没有", "沒有", "不", "没", "沒", "别", "別", "无", "無", "非", "勿", "莫", "未")
 # "去掉"/"拿掉" (take away) and the Cantonese "冇" (have not) were added in a2.
 _CJK_NEGATION_MORE = ("免", "毋", "甭", "否", "缺", "禁", "除", "去掉", "拿掉", "冇")
 _CJK_CUES: Final = (*_CJK_NEGATION, *_CJK_NEGATION_MORE)
-# Safety-bound: the "w/o" abbreviation of the reviewed lexicon (slash inside the cue).
+# Safety-bound: the "w/o" abbreviation of the reviewed lexicon (slash inside the cue),
+# never lifted: it only abbreviates "without".
 _SLASH_CUE = re.compile(r"(?<![a-z])w/o(?:ut)?(?![a-z])")
 
 # Reference safety. The lists below are a superset of the denylist families of
@@ -266,6 +365,52 @@ _ROMAN = re.compile(r"(?:xl|l?x{0,3})(?:ix|iv|v?i{0,3})")
 # Safety-bound: Vietnamese image nouns, number words, ordinal marker, deixis and weak nouns
 # with their marks (exact match on the folded token). "tranh" (painting) is unmarked.
 _VIETNAMESE_IMAGE = _nfc(("ảnh", "hình", "tranh"))
+# Safety-bound: Russian image nouns (exact match on the folded token), every case form of
+# the ``auto_reference_safety`` raw-view lemmas, since Cyrillic keywords are admitted
+# (R3-FIX-282-B explore-profile finding: "изображение" passed the gate).
+_RUSSIAN_IMAGE = _nfc(
+    (
+        "изображение",
+        "изображения",
+        "изображению",
+        "изображением",
+        "изображении",
+        "изображений",
+        "изображениям",
+        "изображениями",
+        "изображениях",
+        "картинка",
+        "картинки",
+        "картинке",
+        "картинку",
+        "картинкой",
+        "картинкою",
+        "картинок",
+        "картинкам",
+        "картинками",
+        "картинках",
+        "фотография",
+        "фотографии",
+        "фотографию",
+        "фотографией",
+        "фотографиею",
+        "фотографий",
+        "фотографиям",
+        "фотографиями",
+        "фотографиях",
+        "фото",
+        "рисунок",
+        "рисунка",
+        "рисунку",
+        "рисунком",
+        "рисунке",
+        "рисунки",
+        "рисунков",
+        "рисункам",
+        "рисунками",
+        "рисунках",
+    )
+)
 _VIETNAMESE_CARDINALS = _nfc(
     (
         "hai",
@@ -325,8 +470,10 @@ _APOSTROPHES = frozenset(
     "\N{ACUTE ACCENT}"
 )
 _CONTRACTION = re.compile(r"[a-z]+n't")
-# Safety-bound: letter ranges whose cues are listed (the reviewed ledger's Latin set and
-# the CJK unified ideographs). Any other letter of an admitted family is unsupported.
+# Safety-bound: the Latin letters whose cues are listed (the reviewed ledger's Latin set);
+# any other Latin letter is unsupported. Other admitted families are read from the
+# knowledge family table. ``_CJK_RANGE`` (the unified ideographs) marks the CJK runs whose
+# cue characters are listed.
 _LATIN_RANGES = (
     (0x41, 0x5A),
     (0x61, 0x7A),
@@ -417,12 +564,31 @@ class NumberWaiver:
     words: frozenset[str]
 
     def __post_init__(self) -> None:
-        if not isinstance(self.spans, tuple) or not all(
-            isinstance(item, frozenset) for item in self.spans
-        ):
-            raise TypeError("spans must be a tuple of frozensets")
-        if not isinstance(self.words, frozenset):
-            raise TypeError("words must be a frozenset")
+        _check_waiver(self.spans, self.words)
+
+
+@dataclass(frozen=True, slots=True)
+class CueWaiver:
+    """Liftable denial cues a trusted planner ledger accounted for in one keyword (282g).
+
+    Same shape as ``NumberWaiver``: per raw text the offsets of the lifted cue tokens, and
+    their keys for the normalized query and the roster subject. Only a liftable cue (one
+    with a content sense, ``denial_cues``) is ever lifted; zero-quantity and every
+    never-lifted cue still refuse.
+    """
+
+    spans: tuple[frozenset[tuple[int, int]], ...]
+    words: frozenset[str]
+
+    def __post_init__(self) -> None:
+        _check_waiver(self.spans, self.words)
+
+
+def _check_waiver(spans: object, words: object) -> None:
+    if not isinstance(spans, tuple) or not all(isinstance(item, frozenset) for item in spans):
+        raise TypeError("spans must be a tuple of frozensets")
+    if not isinstance(words, frozenset):
+        raise TypeError("words must be a frozenset")
 
 
 @dataclass(frozen=True, slots=True)
@@ -611,26 +777,37 @@ def skeleton_text(text: str) -> str:
     return " ".join(words)
 
 
-def _word_denial(token: _Token) -> str | None:
+def _word_cue(token: _Token) -> tuple[str, bool] | None:
+    """The denial code of one word and whether a ledger may lift it, or None (no cue).
+
+    Every list matches whole words only. A word is liftable only when each list that names
+    it calls it liftable; an unprovable letter, a zero word and a never-lifted cue are not.
+    """
+
     folded, skeleton = token.folded, token.skeleton
     if _unfoldable_latin(folded):
-        return NEGATION_CUE
+        return NEGATION_CUE, False
     # English cues refuse in every spelling variant, including a Vietnamese syllable
     # whose skeleton is "no" or "not" (documented over-refusal).
     if skeleton in _ZERO_WORDS:
-        return ZERO_QUANTITY
+        return ZERO_QUANTITY, False
     if skeleton in _ENGLISH_NEGATION or _CONTRACTION.fullmatch(folded):
-        return NEGATION_CUE
-    if skeleton.startswith(_NEGATION_STEMS) or skeleton.endswith(_PRIVATIVE_SUFFIXES):
-        return NEGATION_CUE
+        return NEGATION_CUE, False
+    named: list[bool] = [True] if skeleton in _LIFTABLE_CUES else []
     if folded in _ACCENTED_CUES:
-        return NEGATION_CUE
-    if folded.isascii():
-        return NEGATION_CUE if folded in _FOREIGN_PLAIN else None
-    if vietnamese_syllable(folded):
+        named.append(folded not in _ACCENTED_NEVER_LIFTED)
+    elif folded.isascii():
+        if folded in _FOREIGN_PLAIN:
+            named.append(folded not in _FOREIGN_NEVER_LIFTED)
+    elif not vietnamese_syllable(folded) and skeleton in _FOREIGN_PLAIN:
         # A marked Vietnamese syllable is matched exactly ("chó" is not "chớ").
-        return None
-    return NEGATION_CUE if skeleton in _FOREIGN_PLAIN else None
+        named.append(skeleton not in _FOREIGN_NEVER_LIFTED)
+    return (NEGATION_CUE, all(named)) if named else None
+
+
+def _word_denial(token: _Token) -> str | None:
+    cue = _word_cue(token)
+    return None if cue is None else cue[0]
 
 
 def _zero_numerals(text: str) -> list[tuple[int, int]]:
@@ -652,36 +829,48 @@ def _zero_numerals(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def denial_cue_spans(text: str) -> tuple[tuple[int, int], ...]:
-    """Offsets into ``text`` of every negation, exclusion or zero-quantity cue."""
+def denial_cues(text: str) -> tuple[tuple[int, int, str | None], ...]:
+    """Every negation, exclusion or zero-quantity cue of ``text`` in every view.
+
+    Each cue is its offsets into ``text`` and, for a liftable word only, its skeleton;
+    ``None`` marks a cue that nothing may lift.
+    """
 
     if not isinstance(text, str):
         raise TypeError("text must be a string")
-    spans: list[tuple[int, int]] = []
+    cues: list[tuple[int, int, str | None]] = []
     for tokens in _views(text):
         for token in tokens:
             if token.kind == "cjk":
                 # A CJK run has no word spaces: a cue anywhere in it reports the run.
                 if any(cue in token.folded for cue in _CJK_CUES):
-                    spans.append((token.start, token.end))
-            elif _word_denial(token) is not None:
-                spans.append((token.start, token.end))
+                    cues.append((token.start, token.end, None))
+            elif (cue := _word_cue(token)) is not None:
+                cues.append((token.start, token.end, token.skeleton if cue[1] else None))
         words = [token for token in tokens if token.kind == "word"]
         for left, right in itertools.pairwise(words):
             if (left.skeleton, right.skeleton) in _CUE_BIGRAMS:
-                spans.append((left.start, right.end))
+                cues.append((left.start, right.end, None))
     folded = _fold(text)
     for match in _SLASH_CUE.finditer(folded):
         # Offsets are exact only when folding kept the length; otherwise the whole text
         # is reported, so a cue is never placed inside a span that does not hold it.
-        spans.append((match.start(), match.end()) if len(folded) == len(text) else (0, len(text)))
-    spans.extend(_zero_numerals(text))
-    return tuple(sorted(set(spans)))
+        start, end = (match.start(), match.end()) if len(folded) == len(text) else (0, len(text))
+        cues.append((start, end, None))
+    cues.extend((start, end, None) for start, end in _zero_numerals(text))
+    return tuple(sorted(set(cues), key=lambda cue: (cue[0], cue[1], cue[2] or "")))
 
 
-def denial_refusal(text: str) -> str | None:
-    """``negation_cue`` or ``zero_quantity`` when ``text`` carries a denial cue, else None."""
+def denial_cue_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Offsets into ``text`` of every negation, exclusion or zero-quantity cue."""
 
+    return tuple(sorted({(start, end) for start, end, _ in denial_cues(text)}))
+
+
+CueLift = Callable[[int, int, str], bool]
+
+
+def _denial(text: str, lifted: CueLift | None) -> str | None:
     if _zero_numerals(text) or any(
         _word_denial(token) == ZERO_QUANTITY
         for tokens in _views(text)
@@ -689,7 +878,18 @@ def denial_refusal(text: str) -> str | None:
         if token.kind == "word"
     ):
         return ZERO_QUANTITY
-    return NEGATION_CUE if denial_cue_spans(text) else None
+    cues = denial_cues(text)
+    if lifted is None:
+        return NEGATION_CUE if cues else None
+    if any(key is None or not lifted(start, end, key) for start, end, key in cues):
+        return NEGATION_CUE
+    return None
+
+
+def denial_refusal(text: str) -> str | None:
+    """``negation_cue`` or ``zero_quantity`` when ``text`` carries a denial cue, else None."""
+
+    return _denial(text, None)
 
 
 def _control_refusal(text: str) -> bool:
@@ -711,15 +911,14 @@ def _script_refusal(text: str, scripts: frozenset[str]) -> str | None:
     script = _FAMILY_SCRIPT.get(next(iter(families)))
     if script is None or script not in scripts:
         return SCRIPT_UNSUPPORTED
+    if script != "latin":
+        # The single family above holds every letter (kana, Hangul and Bopomofo are HAN).
+        return None
     for character in text:
         if not character.isalpha():
             continue
         code = ord(character)
-        if script == "latin":
-            inside = any(first <= code <= last for first, last in _LATIN_RANGES)
-        else:
-            inside = _CJK_RANGE[0] <= code <= _CJK_RANGE[1]
-        if not inside:
+        if not any(first <= code <= last for first, last in _LATIN_RANGES):
             return SCRIPT_UNSUPPORTED
     return None
 
@@ -912,7 +1111,12 @@ def _cjk_reference(folded: str) -> str | None:
 
 def _word_reference(token: _Token) -> str | None:
     skeleton, folded = token.skeleton, token.folded
-    if skeleton in _IMAGE_NOUNS or folded in _VIETNAMESE_IMAGE or _glued_image_noun(skeleton):
+    if (
+        skeleton in _IMAGE_NOUNS
+        or folded in _VIETNAMESE_IMAGE
+        or folded in _RUSSIAN_IMAGE
+        or _glued_image_noun(skeleton)
+    ):
         return IMAGE_REFERENCE
     if skeleton in _DEIXIS_WORDS or folded in _VIETNAMESE_DEIXIS:
         return DEIXIS
@@ -1004,6 +1208,14 @@ def _word_waiver(words: frozenset[str]) -> Callable[[_Token], bool]:
     return lambda token: token.skeleton in words
 
 
+def _cue_span_lift(spans: frozenset[tuple[int, int]]) -> CueLift:
+    return lambda start, end, _key: (start, end) in spans
+
+
+def _cue_word_lift(words: frozenset[str]) -> CueLift:
+    return lambda _start, _end, key: key in words
+
+
 def _refusal(
     raw_texts: Sequence[str],
     text: str,
@@ -1011,10 +1223,21 @@ def _refusal(
     max_characters: int,
     scripts: frozenset[str],
     waiver: NumberWaiver | None = None,
+    cue_waiver: CueWaiver | None = None,
     raw_by_words: bool = False,
 ) -> str | None:
-    for candidate in (*raw_texts, text):
-        denial = denial_refusal(candidate)
+    for index, candidate in enumerate((*raw_texts, text)):
+        lifted: CueLift | None = None
+        if cue_waiver is not None:
+            # Offsets exist only for a raw prompt span; the query and the roster subject
+            # are read by skeleton (proven for every occurrence by the ledger side).
+            by_words = raw_by_words or index == len(raw_texts)
+            lifted = (
+                _cue_word_lift(cue_waiver.words)
+                if by_words
+                else _cue_span_lift(cue_waiver.spans[index])
+            )
+        denial = _denial(candidate, lifted)
         if denial is not None:
             return denial
     if any(_control_refusal(candidate) for candidate in (*raw_texts, text)):
@@ -1047,26 +1270,35 @@ def keyword_refusal(
     gate: KeywordGate,
     *,
     waiver: NumberWaiver | None = None,
+    cue_waiver: CueWaiver | None = None,
 ) -> str | None:
     """Why a normalized keyword ``query`` (from the prompt spans ``raw_texts``) is refused.
 
     ``None`` admits it. A code in ``DENIAL_REFUSALS`` means the text itself carries a
     denial; any other code means the query is unsupported. ``waiver`` (built only by
     ``generation_keywords`` from a trusted ledger) lifts the numeral refusal of exactly
-    the cardinal and Roman tokens it names; it never lifts any other rule.
+    the cardinal and Roman tokens it names; ``cue_waiver`` (same origin) lifts exactly
+    the liftable denial cues it names. Neither lifts any other rule.
     """
 
     if not isinstance(query, str) or isinstance(raw_texts, str):
         raise TypeError("query must be a string and raw_texts a sequence of strings")
     if not all(isinstance(item, str) for item in raw_texts):
         raise TypeError("raw_texts must hold strings only")
-    if waiver is not None:
-        if not isinstance(waiver, NumberWaiver):
-            raise TypeError("waiver must be a NumberWaiver")
-        if len(waiver.spans) != len(raw_texts):
+    for given, kind in ((waiver, NumberWaiver), (cue_waiver, CueWaiver)):
+        if given is None:
+            continue
+        if not isinstance(given, kind):
+            raise TypeError(f"waiver must be a {kind.__name__}")
+        if len(given.spans) != len(raw_texts):
             raise ValueError("waiver must hold one span set per raw text")
     return _refusal(
-        raw_texts, query, max_characters=gate.max_characters, scripts=gate.scripts, waiver=waiver
+        raw_texts,
+        query,
+        max_characters=gate.max_characters,
+        scripts=gate.scripts,
+        waiver=waiver,
+        cue_waiver=cue_waiver,
     )
 
 
@@ -1155,6 +1387,7 @@ def _reference_noun(token: _Token) -> bool:
     return (
         token.skeleton in _IMAGE_NOUNS
         or token.folded in _VIETNAMESE_IMAGE
+        or token.folded in _RUSSIAN_IMAGE
         or _glued_image_noun(token.skeleton)
         or token.skeleton in _WEAK_NOUNS
         or token.folded in _VIETNAMESE_WEAK
@@ -1336,7 +1569,10 @@ def number_in_name_position(
 
 
 def generation_subject_refusal(
-    subject: object, *, waived_numbers: frozenset[str] = frozenset()
+    subject: object,
+    *,
+    waived_numbers: frozenset[str] = frozenset(),
+    waived_cues: frozenset[str] = frozenset(),
 ) -> str | None:
     """Why a roster subject (the ENTITY text the ledger bound) cannot name a reference.
 
@@ -1345,11 +1581,12 @@ def generation_subject_refusal(
     since the configured script set already bounded the keyword query that holds it.
     ``waived_numbers`` are the skeletons the keyword's ledger sense waived inside this
     same ENTITY text (``GenerationKeyword.waived_numbers``); only their numeral refusal
-    is lifted.
+    is lifted. ``waived_cues`` are the liftable cue skeletons the ledger accounted for in
+    it (``GenerationKeyword.waived_cues``); only their denial refusal is lifted.
     """
 
-    if not isinstance(waived_numbers, frozenset):
-        raise TypeError("waived_numbers must be a frozenset")
+    if not isinstance(waived_numbers, frozenset) or not isinstance(waived_cues, frozenset):
+        raise TypeError("waived_numbers and waived_cues must be frozensets")
     if not isinstance(subject, str) or not subject.strip():
         return EMPTY_TEXT
     if len(subject) > MAX_REFERENCE_SUBJECT:
@@ -1362,20 +1599,28 @@ def generation_subject_refusal(
         return SUBJECT_CHARACTER
     normalized = unicodedata.normalize("NFC", subject)
     waiver = NumberWaiver(spans=(frozenset(),), words=waived_numbers)
+    cue_waiver = CueWaiver(spans=(frozenset(),), words=waived_cues)
     return _refusal(
         (subject,),
         normalized,
         max_characters=MAX_REFERENCE_SUBJECT,
         scripts=KEYWORD_SCRIPTS,
         waiver=waiver if waived_numbers else None,
+        cue_waiver=cue_waiver if waived_cues else None,
         raw_by_words=True,
     )
 
 
 def generation_subject_is_safe(
-    subject: object, *, waived_numbers: frozenset[str] = frozenset()
+    subject: object,
+    *,
+    waived_numbers: frozenset[str] = frozenset(),
+    waived_cues: frozenset[str] = frozenset(),
 ) -> bool:
-    return generation_subject_refusal(subject, waived_numbers=waived_numbers) is None
+    return (
+        generation_subject_refusal(subject, waived_numbers=waived_numbers, waived_cues=waived_cues)
+        is None
+    )
 
 
 __all__ = [
@@ -1393,10 +1638,13 @@ __all__ = [
     "SUBJECT_CHARACTER",
     "TEXT_TOO_LONG",
     "ZERO_QUANTITY",
+    "CueLift",
+    "CueWaiver",
     "KeywordGate",
     "KeywordScript",
     "NumberWaiver",
     "denial_cue_spans",
+    "denial_cues",
     "denial_refusal",
     "generation_subject_is_safe",
     "generation_subject_refusal",

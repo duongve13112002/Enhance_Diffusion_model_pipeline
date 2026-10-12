@@ -26,7 +26,7 @@ from image_correction.correction_jobs_api import (
     CorrectionAuthenticationError,
     CorrectionJobsApiLimits,
 )
-from image_correction.generation_jobs import GenerationJob
+from image_correction.generation_jobs import CANDIDATE_INDEX_DIGITS, GenerationJob
 from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationPipelineService,
@@ -318,7 +318,7 @@ def create_generation_jobs_router(
 
     @router.get(ROUTE_PREFIX + "/{job_id}/candidates/{index}")
     async def candidate(job_id: str, index: str, request: Request) -> Response:
-        if not index.isascii() or not index.isdigit() or len(index) > 4:
+        if not index.isascii() or not index.isdigit() or len(index) > CANDIDATE_INDEX_DIGITS:
             return _error(400, "candidate_index_invalid", limits)
 
         def success(result: tuple[bytes, str]) -> Response:

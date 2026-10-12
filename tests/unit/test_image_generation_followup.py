@@ -162,6 +162,7 @@ SERVER_CODE_STATUSES = (
     ("generation_binding_mismatch", 400),
     ("generation_binding_mismatch", 502),
     ("generation_disabled", 503),
+    ("generation_deadline_infeasible", 504),
     ("generation_encoder_not_configured", 503),
     ("generation_evidence_invalid", 503),
     ("generation_scope_missing", 503),

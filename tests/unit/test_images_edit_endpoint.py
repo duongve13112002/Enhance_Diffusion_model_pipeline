@@ -107,7 +107,11 @@ class RecordingBackend:
         self.loaded = True
         time.sleep(self.record.get("delay", 0.0))
         outcome = self.record.get("outcome", "complete")
-        return tuple(_result(item.request, outcome) for item in work_items)
+        # Optional per-seed outcomes (R3-FIX-282-B D3 n > 1 item failures).
+        outcomes = self.record.get("outcomes", {})
+        return tuple(
+            _result(item.request, outcomes.get(item.request.seed, outcome)) for item in work_items
+        )
 
     def unload(self) -> None:
         self.loaded = False
@@ -120,9 +124,11 @@ def _png(size: tuple[int, int], color: tuple[int, int, int], image_format: str =
 
 
 def _result(request: EditRequest, outcome: str) -> EditorResult:
-    if outcome == "complete":
+    if outcome in {"complete", "seeded"}:
         size = request.source.descriptor.size
-        data = _png((size.width, size.height), (9, 8, 7))
+        # ``seeded``: the candidate depends on the seed, as a diffusion backend's does.
+        blue = 7 if outcome == "complete" else (request.seed or 0) % 256
+        data = _png((size.width, size.height), (9, 8, blue))
         digest = hashlib.sha256(data).hexdigest()
         return EditorResult(
             request_id=request.request_id,
@@ -368,7 +374,11 @@ async def _get_info(app: Any) -> dict[str, Any]:
     [
         ({"quality": "high"}, "unsupported_field", 400),
         ({"model": "another-model"}, "model_mismatch", 400),
-        ({"n": "2"}, "n_unsupported", 400),
+        ({"n": "0"}, "n_invalid", 400),
+        ({"n": "02"}, "n_invalid", 400),
+        ({"n": "-1"}, "n_invalid", 400),
+        ({"n": "2.0"}, "n_invalid", 400),
+        ({"n": "1234567"}, "n_invalid", 400),
         ({"response_format": "url"}, "response_format_unsupported", 400),
         ({"output_format": "jpeg"}, "output_format_unsupported", 400),
         ({"stream": "true"}, "stream_unsupported", 400),
@@ -395,13 +405,7 @@ async def test_invalid_form_fields_are_rejected_before_the_service(
         response = await _post(app, data, files)
         assert response.status_code == status, response.text
         assert response.json()["error"]["code"] == code
-        expected = "Images Edit request failed."
-        if code == "n_unsupported":
-            expected = (
-                "Images Edit request failed: n: 2 requested; "
-                "this edit service returns 1 image per call"
-            )
-        assert response.json()["error"]["message"] == expected
+        assert response.json()["error"]["message"] == "Images Edit request failed."
         assert not record["batches"]
     finally:
         managed.close()

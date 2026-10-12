@@ -15,6 +15,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from image_correction.generation_jobs import MAX_CANDIDATES_PER_JOB
 from image_correction.generation_resume import (
     PLAN_UNAVAILABLE,
     PROGRESS_UNREADABLE,
@@ -178,6 +179,13 @@ def test_a_progress_document_round_trips_through_json() -> None:
     assert parsed.cloud_calls == ({"seed": 5, "n": 2, "status": "finished"},)
 
 
+def test_a_progress_document_holds_as_many_seeds_as_a_job_holds_candidates() -> None:
+    # Decision 278: the progress bound follows the job's candidate bound, not a smaller one.
+    failed = list(range(100, 100 + MAX_CANDIDATES_PER_JOB))
+    stored = json.loads(json.dumps(progress(failed_seeds=failed)))
+    assert parse_progress(stored).failed_seeds == tuple(failed)
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -200,7 +208,7 @@ def test_a_progress_document_round_trips_through_json() -> None:
         lambda d: d["cloud_calls"][0].update(n=True),
         lambda d: d["cloud_calls"][0].update(seed=-2),
         lambda d: d["cloud_calls"].append("x"),
-        lambda d: d.update(failed_seeds=list(range(100, 100 + 4_097))),
+        lambda d: d.update(failed_seeds=list(range(100, 100 + MAX_CANDIDATES_PER_JOB + 1))),
     ],
 )
 def test_a_malformed_progress_document_is_refused(mutation: Any) -> None:

@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
+from image_correction.image_generation import CANDIDATE_INDEX_DIGITS, MAX_CANDIDATES_PER_JOB
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
@@ -52,8 +53,14 @@ if TYPE_CHECKING:
 
 # Protocol-bound: schema version of the store file; a different version is refused.
 SCHEMA_VERSION: Final = 1
-# Protocol-bound: bound of the structured job record (stage evidence documents).
-MAX_RECORD_BYTES: Final = 1_048_576
+# Protocol-bound: record bytes reserved per candidate. Measured with labelled doubles at about
+# 550 B (``interruption_policy: fail``) and 650 B (``resume``) per seed; the reserve keeps room
+# for an escalation block, generator retry codes and failed seeds
+# (``test_generation_n_bound.test_record_bytes_per_candidate_stay_within_the_reserve``).
+RECORD_BYTES_PER_CANDIDATE: Final = 4_096
+# Protocol-bound: bound of the structured job record (stage evidence documents): 1 MiB of
+# job-level evidence plus the per-candidate reserve for the most candidates a job can hold.
+MAX_RECORD_BYTES: Final = 1_048_576 + MAX_CANDIDATES_PER_JOB * RECORD_BYTES_PER_CANDIDATE
 # Protocol-bound: bound of one stored artifact (a candidate is bounded far below this by the
 # generator client's own ``max_candidate_bytes``).
 MAX_ARTIFACT_BYTES: Final = 268_435_456
@@ -1222,11 +1229,14 @@ def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationRe
 
 __all__ = [
     "ARTIFACT_KINDS",
+    "CANDIDATE_INDEX_DIGITS",
     "MAX_ARTIFACT_BYTES",
+    "MAX_CANDIDATES_PER_JOB",
     "MAX_RECORD_BYTES",
     "MAX_RESUMES_BOUND",
     "NON_TERMINAL_ORDER",
     "PURGED_KINDS",
+    "RECORD_BYTES_PER_CANDIDATE",
     "RESUMABLE_STATES",
     "SCHEMA_VERSION",
     "TERMINAL_STATES",

@@ -14,7 +14,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 278. Pr
 | Mask (local) edit | met (CPU): `native_only` (`correction.preservation`); mask-less model, region in words; live requalification pending | met, native mask (Klein inpaint), `native_only`; GPU run 1 requalified | soft region guide only (s10) | met, native mask; `deterministic_composite`; GPU run 1 not requalified (artifact marker) |
 | Reference edit (ordered refs) | met, 2 refs on dev (edit route `max_reference_images: 2`); GPU run 1 not requalified | missing: dev route refs 0; `reference_generation.enabled: false`; no task (R-029) | capability advertised 0 until evidence | unsupported (0) |
 | Global / instruction edit | met (CPU): `policy.allow_global_edit: true`, `preservation_mode: semantic`; live requalification pending | met (CPU): same policy; `flux_global_edit.mode: disabled` on dev | not qualified | judged bad for relight (169) |
-| Served endpoints | Images Edit + Images Generations | Images Edit only | n/a (cloud SDK) | Images Edit only |
+| Served endpoints | Images Edit + Images Generations (code); both unqualified | Images Edit + Images Generations (code); both unqualified | n/a (cloud SDK) | Images Edit only |
 | 8 GB qualification | Edit: R2 qualified, requalify at R3 batch; Generation: pending | Edit: R2 qualified; Generation/global/refs: none | n/a | Edit: qualified |
 | H200 qualification | in-progress: route `qwen-image-2.1-images-edit` added, `production_qualification: none` | in-progress: route `flux2-klein-4b-images-edit` added, unqualified; variant per Q-08 | n/a | placeholder, not qualified (`sdxl-images-edit`, zero digest) |
 | Multi-pass references (199b) | in-progress R3-A3-MULTIPASS (backend-neutral) | same | same | same |

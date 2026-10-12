@@ -55,6 +55,7 @@ from image_correction.dino_identity_client import (
 )
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.generation_planning import is_trusted_generation_ledger
+from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
@@ -85,9 +86,9 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 _REASON_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # Protocol-bound: the reason of the one fully passing verdict.
 PASS_REASON = "all_automated_checks_passed"
-# Safety-bound: candidate and reference counts are bounded by the verifier request model
-# (64 references); candidates are bounded by the product limit of the profile.
-_MAX_CANDIDATES = 64
+# Protocol-bound: candidates of one job; admission refuses a larger ``n`` by name
+# (``generation_registry.RequestParserBoundError``), so this never truncates.
+_MAX_CANDIDATES = MAX_CANDIDATES_PER_JOB
 
 
 class GenerationAcceptanceError(ValueError):

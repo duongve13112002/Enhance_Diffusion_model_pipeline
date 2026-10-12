@@ -59,6 +59,7 @@ from image_correction.editor_contracts import ImageRole
 from image_correction.editor_process import EditorProcessAdapter
 from image_correction.editor_service import EditorManagedService, create_editor_app
 from image_correction.editor_worker_protocol import minimum_reference_request_frame_bytes
+from image_correction.flux2_image_backend import Flux2ImageBackend
 from image_correction.image_generation import (
     WIRE_FIELDS,
     GenerationError,
@@ -97,7 +98,7 @@ from image_correction.reference_generation import (
     ReferenceGenerationLimits,
     ReferenceGenerationRequest,
     ReferenceGenerationWorkItem,
-    build_reference_generation_request,
+    build_reference_generation_calls,
     parse_reference_requests,
     reference_batch_payload,
     reference_bindings,
@@ -166,7 +167,19 @@ def build(
     policy_settings: Any = None,
     total: int = TOTAL_PIXELS,
 ) -> Any:
-    return build_reference_generation_request(
+    calls, payloads = build_calls(upload, limit=limit, policy_settings=policy_settings, total=total)
+    assert len(calls) == 1
+    return calls[0], payloads
+
+
+def build_calls(
+    upload: ImagesEditUpload,
+    *,
+    limit: int = 4,
+    policy_settings: Any = None,
+    total: int = TOTAL_PIXELS,
+) -> Any:
+    return build_reference_generation_calls(
         upload,
         model_id=MODEL,
         settings=text_settings() if policy_settings is None else policy_settings,
@@ -230,7 +243,7 @@ def test_builder_requires_explicit_size_and_never_takes_reference_geometry() -> 
         ({"prompt": "   "}, "prompt_required"),
         ({"prompt": "a\x00b"}, "prompt_required"),
         ({"n": "0"}, "n_invalid"),
-        ({"n": "100"}, "n_invalid"),
+        ({"n": "1000000"}, "n_invalid"),
         ({"n": "-1"}, "n_invalid"),
         ({"n": "1.0"}, "n_invalid"),
         ({"n": "٣"}, "n_invalid"),
@@ -251,7 +264,7 @@ def test_builder_refuses_a_mask_and_an_unlisted_seed_field() -> None:
         build(masked)
     no_seed = ImagesEditEndpointConfig(mask_encoding="none", extension_fields=frozenset())
     with pytest.raises(ImagesEditInputError, match="unsupported_field"):
-        build_reference_generation_request(
+        build_reference_generation_calls(
             upload_of(COLORS[:1]),
             model_id=MODEL,
             settings=text_settings(),
@@ -274,8 +287,27 @@ def test_builder_over_limit_is_refused_never_truncated() -> None:
 def test_builder_n_within_policy_and_seed_sequence() -> None:
     request, _ = build(upload_of(COLORS[:1], n="2"))
     assert request.n == 2 and request.seed == 7
-    with pytest.raises(GenerationError):
-        build(upload_of(COLORS[:1], n="9"))
+
+
+def test_builder_splits_n_above_max_n_into_consecutive_seed_calls() -> None:
+    # Decision 278 (review F-2): n above the per-call max_n is split, never refused; every
+    # call binds the same ordered references and the seeds are consecutive.
+    calls, payloads = build_calls(upload_of(COLORS[:2], n="9"))
+    assert [(call.n, call.seed) for call in calls] == [(2, 7), (2, 9), (2, 11), (2, 13), (1, 15)]
+    assert [call.request_id for call in calls] == [f"req-1-{index}" for index in range(5)]
+    assert {call.references for call in calls} == {calls[0].references}
+    assert len(calls[0].references) == len(payloads) == 2
+    wide = text_settings(max_seed=2_000_000, max_n=8)
+    calls, _ = build_calls(upload_of(COLORS[:1], n="999999"), policy_settings=wide)
+    assert sum(call.n for call in calls) == 999_999
+    assert calls[-1].seed + calls[-1].n - 1 == 7 + 999_998
+    assert len(build_calls(upload_of(COLORS[:1], n="93"))[0]) == 47  # seeds 7..99 fit
+    with pytest.raises(GenerationError) as caught:
+        build_calls(upload_of(COLORS[:1], n="94"))  # seed 100 is past max_seed 99
+    assert caught.value.code == "inference_setting_out_of_bounds"
+    for text in ("1000000", "0", "09", "+9", "9.0"):
+        with pytest.raises((GenerationError, ImagesEditInputError)):
+            build_calls(upload_of(COLORS[:1], n=text))
 
 
 def test_builder_refuses_an_oversized_reference_pixel_count() -> None:
@@ -432,6 +464,16 @@ def test_property_field_parsing_is_an_exact_allowlist(canvas: str, n: str, seed:
 # ---------------------------------------------------------------------------------------
 
 
+class FreshChildFlux(Flux2ImageBackend):
+    """Labelled double: ``unload`` ends the transient child, so the next load is fresh."""
+
+    __slots__ = ()
+
+    def unload(self) -> None:
+        super().unload()
+        self._inference_consumed = False
+
+
 def listener(
     root: Path,
     *,
@@ -440,9 +482,15 @@ def listener(
     total: int = TOTAL_PIXELS,
     block: bool = True,
     extension_fields: tuple[str, ...] = ("seed", "strength"),
+    fresh_child_per_load: bool = False,
 ) -> tuple[Any, Any, RegularPipeline]:
     pipe = RegularPipeline()
     core = flux_core(root, pipe, limit if block and enabled else None, total)
+    if fresh_child_per_load:
+        # Labelled double of the production transient child: the in-process FLUX core is
+        # single-use, so each unload stands for the child exit and the next load for a
+        # fresh child (several consecutive calls of one split request).
+        core.__class__ = FreshChildFlux
     managed = flux_service(core)
     settings = (
         ReferenceGenerationListenerSettings(
@@ -533,7 +581,7 @@ def test_listener_reference_generation_order_geometry_seeds_and_receipt(
         expected = ReferenceGenerationRequest(
             **text.model_dump(),
             references=reference_bindings(
-                build_reference_generation_request(
+                build_reference_generation_calls(
                     upload_of(COLORS[:3], size="48x32", n="2", model=managed.capabilities.model_id),
                     model_id=managed.capabilities.model_id,
                     settings=policy(),
@@ -559,6 +607,33 @@ def test_listener_n_greater_than_one_runs_in_one_pipeline_call(project_tmp: Path
     run_listener(project_tmp, scenario)
 
 
+# Decision 278 (review F-2): n above max_n is split into consecutive-seed calls.
+def test_listener_canvas_none_serves_n_9_with_batch_2_in_five_calls(project_tmp: Path) -> None:
+    async def scenario(app: Any, managed: Any, pipe: RegularPipeline) -> None:
+        response = await post(app, form(managed, n="9"), parts(COLORS[:2]))
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert len(body["data"]) == 9 and len(body["generation"]["calls"]) == 5
+        seeds = [generator.seed for call in pipe.calls for generator in call["generator"]]
+        assert seeds == list(range(7, 16))
+        assert [len(call["prompt"]) for call in pipe.calls] == [2, 2, 2, 2, 1]
+        assert all(len(call["image"]) == 2 for call in pipe.calls)
+
+    run_listener(project_tmp, scenario, fresh_child_per_load=True)
+
+
+def test_listener_canvas_none_seed_range_past_the_bound_is_refused_before_any_call(
+    project_tmp: Path,
+) -> None:
+    async def scenario(app: Any, managed: Any, pipe: RegularPipeline) -> None:
+        response = await post(app, form(managed, n="94"), parts(COLORS[:1]))
+        assert response.status_code == 400, response.text
+        assert response.json()["error"]["code"] == "inference_setting_out_of_bounds"
+        assert not pipe.calls
+
+    run_listener(project_tmp, scenario)
+
+
 @pytest.mark.parametrize(
     ("change", "count", "status", "code"),
     [
@@ -569,7 +644,7 @@ def test_listener_n_greater_than_one_runs_in_one_pipeline_call(project_tmp: Path
         ({"strength": "0.5"}, 1, 400, "unsupported_field"),
         ({"model": "unknown-model"}, 1, 400, "model_mismatch"),
         ({"n": "0"}, 1, 400, "n_invalid"),
-        ({"n": "9"}, 1, 400, None),
+        ({"n": "94"}, 1, 400, "inference_setting_out_of_bounds"),
         ({"prompt": "x" * 100}, 1, 400, None),
         ({}, 5, 400, "reference_limit_exceeded"),
     ],

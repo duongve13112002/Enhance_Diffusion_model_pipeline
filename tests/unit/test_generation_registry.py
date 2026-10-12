@@ -5,9 +5,10 @@ Fail-closed invariants under test (allowlists, not denylists):
 * A request reaches a generator only by naming a registered, enabled id exactly or by
   taking the profile default; every other id is refused (``generator_unknown`` /
   ``generator_disabled``) and never rerouted to another generator.
-* A product ``n`` is an ``int`` (not ``bool``) from 1 to ``n.max``; above it is refused with
-  ``n_exceeds_profile_limit``. The split into per-call ``max_n`` chunks keeps consecutive,
-  non-repeating seeds.
+* A product ``n`` is an ``int`` (not ``bool``) of at least 1 with no profile maximum
+  (decision 278); only the request parser bound refuses it by name
+  (``n_exceeds_request_parser_bound``). The split into per-call ``max_n`` chunks keeps
+  consecutive, non-repeating seeds.
 * The old root ``generation`` block is refused with a precise migration message.
 
 Doubles are labelled: no transport, no model and no service is started here.
@@ -18,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import functools
 from pathlib import Path
 from typing import Any
 
@@ -39,10 +41,15 @@ from image_correction.flux2_editor import FLUX2_MODEL_ID
 from image_correction.generation_registry import (
     GENERATOR_ID_PATTERN,
     LEGACY_GENERATION_MESSAGE,
+    MAX_CANDIDATES_PER_JOB,
     MAX_GENERATORS,
     PRODUCT_N_SANITY_BOUND,
+    REMOVED_N_MAX_MESSAGE,
+    DeadlineInfeasibleError,
     GenerationCall,
-    ProductCountError,
+    RequestParserBoundError,
+    batch_measurement_binding,
+    check_deadline_feasible,
     plan_generation_calls,
 )
 from image_correction.image_generation import GenerationError, normalize_generation
@@ -50,6 +57,7 @@ from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from tests.config_factories import (
     generation_pipeline_payload,
+    generator_batch_payload,
     generator_client,
     generator_prompt_budget_payload,
 )
@@ -91,13 +99,27 @@ def test_committed_profiles_keep_the_pipeline_and_every_generator_off() -> None:
         assert not any(generator.enabled for generator in pipeline.generators.values())
 
 
-def test_n_default_is_two_with_a_per_profile_limit() -> None:
-    # Q-3 "Mặc định 2" and Q-5 "giới hạn theo máy trong config": 2 is the default everywhere,
-    # the limit is each profile's own (dev 4 provisional, decision 227c).
+def test_n_default_is_two_and_profiles_carry_no_product_maximum() -> None:
+    # Q-3 "Mặc định 2"; decision 278 removes the per-profile maximum.
     for name in ("dev.yaml", "linux-h200.yaml", "qwen-image-2-1.example.yaml"):
-        assert pipeline_of(profile(name)).n.default == 2
-    assert pipeline_of(profile("dev.yaml")).n.max == 4
-    assert pipeline_of(profile("linux-h200.yaml")).n.max == 8
+        pipeline = pipeline_of(profile(name))
+        assert pipeline.n.default == 2
+        assert set(type(pipeline.n).model_fields) == {"default"}
+
+
+def test_committed_profiles_declare_a_provisional_batch_per_defined_client() -> None:
+    # Decisions 281a, 282a: every defined client has a batch block, provisional until measured;
+    # dev serves one call at a time (one 8 GB GPU), H200 keeps two calls in flight.
+    expected = {"dev.yaml": 1, "linux-h200.yaml": 2, "evaluation/r3-gen-8gb.example.yaml": 1}
+    for name, width in expected.items():
+        for generator in pipeline_of(profile(name)).generators.values():
+            if generator.client is None:
+                assert generator.batch is None
+                continue
+            batch = generator.batch
+            assert batch is not None and batch.status == "provisional"
+            assert batch.measurement_sha256 is None and batch.seconds_per_call is None
+            assert batch.parallel_calls == width
 
 
 def test_turbo_slot_is_vast_only_reserved_and_disabled_outside_vast() -> None:
@@ -310,6 +332,7 @@ def test_vast_only_slot_is_enabled_only_on_a_vast_host() -> None:
     slot["prompt_budget"] = copy.deepcopy(
         raw["generation_pipeline"]["generators"]["flux2-klein"]["prompt_budget"]
     )
+    slot["batch"] = generator_batch_payload()
     slot["client"]["request"]["mode"] = "qualification"
     with pytest.raises(ValidationError, match="Vast-only"):
         pipeline_of(raw)
@@ -345,25 +368,30 @@ def test_registry_entries_and_the_block_are_strict() -> None:
 # --- product n ----------------------------------------------------------------------------
 
 
-def test_n_default_and_limit_overrides_take_effect() -> None:
+def test_n_default_override_takes_effect_and_large_n_is_admitted() -> None:
     raw = profile("dev.yaml")
-    raw["generation_pipeline"]["n"] = {"default": 3, "max": 6}
+    raw["generation_pipeline"]["n"] = {"default": 3}
     pipeline = pipeline_of(raw)
     assert pipeline.resolve_count() == 3 and pipeline.resolve_count(None) == 3
-    assert pipeline.resolve_count(6) == 6 and pipeline.resolve_count(1) == 1
-    with pytest.raises(GenerationError, match="n_exceeds_profile_limit"):
-        pipeline.resolve_count(7)
+    # No product maximum (decision 278): the former dev limit 4 no longer refuses.
+    assert pipeline.resolve_count(5) == 5 and pipeline.resolve_count(1) == 1
+    assert pipeline.resolve_count(MAX_CANDIDATES_PER_JOB) == MAX_CANDIDATES_PER_JOB
 
 
-def test_n_above_the_limit_is_refused_with_the_limit_attached() -> None:
+def test_n_above_the_former_job_bound_is_admitted() -> None:
+    # Decision 278 (review F-1): 65 and every n up to the request parser bound is served.
     pipeline = pipeline_of(profile("dev.yaml"))
-    assert pipeline.resolve_count(4) == 4
-    with pytest.raises(ProductCountError) as error:
-        pipeline.resolve_count(5)
-    assert error.value.code == "n_exceeds_profile_limit" and error.value.status == 400
-    assert (error.value.requested, error.value.limit) == (5, 4)
-    # G1: the refusal names the requested number and the profile limit, nothing else.
-    assert error.value.detail == "n: 5 requested, profile limit 4"
+    assert pipeline.resolve_count(65) == 65 and pipeline.resolve_count(4_096) == 4_096
+    assert MAX_CANDIDATES_PER_JOB == 10_000
+
+
+def test_n_above_the_request_parser_bound_is_refused_by_name() -> None:
+    pipeline = pipeline_of(profile("dev.yaml"))
+    with pytest.raises(RequestParserBoundError) as error:
+        pipeline.resolve_count(MAX_CANDIDATES_PER_JOB + 1)
+    assert error.value.code == "n_exceeds_request_parser_bound" and error.value.status == 400
+    assert (error.value.requested, error.value.limit) == (10_001, 10_000)
+    assert error.value.detail == "n: 10001 requested, request parser bound 10000"
 
 
 @pytest.mark.parametrize("n", [0, -1, True, False, 2.0, "2", [2], b"2"])
@@ -376,24 +404,191 @@ def test_n_must_be_a_positive_int(n: Any) -> None:
 def test_n_block_refusals() -> None:
     base = profile("dev.yaml")["generation_pipeline"]
     for n in (
-        {"default": 5, "max": 4},
-        {"default": 0, "max": 4},
-        {"default": 1, "max": 0},
-        {"default": 1, "max": PRODUCT_N_SANITY_BOUND + 1},
-        {"default": True, "max": 4},
-        {"default": 2.0, "max": 4},
-        {"default": 2},
-        {"max": 4},
-        {"default": 2, "max": 4, "unlimited": True},
+        {"default": 0},
+        {"default": PRODUCT_N_SANITY_BOUND + 1},
+        {"default": True},
+        {"default": 2.0},
+        {},
+        {"default": 2, "unlimited": True},
     ):
         changed = copy.deepcopy(base)
         changed["n"] = n
         with pytest.raises(ValidationError):
             GenerationPipelineSettings.model_validate(changed)
-    # The sanity bound itself is a valid limit; it is a parser bound, not a product maximum.
     changed = copy.deepcopy(base)
-    changed["n"] = {"default": 2, "max": PRODUCT_N_SANITY_BOUND}
-    assert GenerationPipelineSettings.model_validate(changed).resolve_count(64) == 64
+    changed["n"] = {"default": PRODUCT_N_SANITY_BOUND}
+    assert GenerationPipelineSettings.model_validate(changed).resolve_count() == 10_000
+
+
+@pytest.mark.parametrize("n", [{"default": 2, "max": 4}, {"default": 2, "max": None}, {"max": 4}])
+def test_removed_n_max_is_refused_with_the_migration_message(n: dict[str, Any]) -> None:
+    changed = copy.deepcopy(profile("dev.yaml")["generation_pipeline"])
+    changed["n"] = n
+    with pytest.raises(ValidationError, match=r"n\.max is removed"):
+        GenerationPipelineSettings.model_validate(changed)
+    assert "decision 278" in REMOVED_N_MAX_MESSAGE
+
+
+# --- batch: per-generator dispatch window and measured deadline ----------------------------
+
+
+def _with_batch(**fields: Any) -> dict[str, Any]:
+    raw = profile("dev.yaml")
+    raw["generation_pipeline"]["generators"]["flux2-klein"]["batch"] = generator_batch_payload(
+        **fields
+    )
+    return raw
+
+
+@functools.cache
+def _dev_binding() -> str:
+    """The measurement binding of the dev profile's ``flux2-klein`` client."""
+
+    client = pipeline_of(profile("dev.yaml")).generators["flux2-klein"].client
+    assert client is not None
+    return batch_measurement_binding(client)
+
+
+def test_batch_overrides_take_effect() -> None:
+    digest = "a" * 64
+    pipeline = pipeline_of(
+        _with_batch(
+            status="measured",
+            measurement_sha256=digest,
+            measured_binding_sha256=_dev_binding(),
+            parallel_calls=2,
+            seconds_per_call=12.5,
+        )
+    )
+    batch = pipeline.generators["flux2-klein"].batch
+    assert batch is not None
+    assert (batch.status, batch.measurement_sha256) == ("measured", digest)
+    assert (batch.parallel_calls, batch.seconds_per_call) == (2, 12.5)
+
+
+_MEASURED = {"status": "measured", "measurement_sha256": "a" * 64}
+
+
+def _measured(**fields: Any) -> dict[str, Any]:
+    return {**_MEASURED, "measured_binding_sha256": _dev_binding(), **fields}
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"status": "measured"}, "measurement_sha256 is required"),
+        ({"measurement_sha256": "a" * 64}, "measurement_sha256 is required"),
+        (_MEASURED, "measured_binding_sha256 is required"),
+        ({"measured_binding_sha256": "b" * 64}, "measured_binding_sha256 is required"),
+        ({**_MEASURED, "measured_binding_sha256": "b" * 64}, "measure it again"),
+        ({"seconds_per_call": 3.0}, "needs status measured"),
+        ({"parallel_calls": 3}, "cannot exceed client.max_concurrent_requests"),
+        ({"parallel_calls": 0}, "greater than or equal to 1"),
+        ({"parallel_calls": True}, "valid integer"),
+        ({"status": "guessed"}, "provisional"),
+        ({**_MEASURED, "measurement_sha256": "A" * 64}, "pattern"),
+        ({**_MEASURED, "measured_binding_sha256": "B" * 64}, "pattern"),
+        ({**_MEASURED, "seconds_per_call": 0.0}, "greater than 0"),
+        ({**_MEASURED, "seconds_per_call": float("inf")}, "finite"),
+    ],
+)
+def test_batch_block_refusals(fields: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        pipeline_of(_with_batch(**fields))
+
+
+def test_batch_is_required_exactly_with_a_defined_client() -> None:
+    raw = profile("dev.yaml")
+    raw["generation_pipeline"]["generators"]["flux2-klein"].pop("batch")
+    with pytest.raises(ValidationError, match="required exactly when client"):
+        pipeline_of(raw)
+    raw = profile("dev.yaml")
+    raw["generation_pipeline"]["generators"][TURBO]["batch"] = generator_batch_payload()
+    with pytest.raises(ValidationError, match="required exactly when client"):
+        pipeline_of(raw)
+    raw = profile("dev.yaml")
+    del raw["generation_pipeline"]["generators"]["flux2-klein"]["batch"]["seconds_per_call"]
+    with pytest.raises(ValidationError, match="every setting explicitly"):
+        pipeline_of(raw)
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("identity", "model_revision"), "another-revision"),
+        (("identity", "runtime_revision"), "another-runtime-build"),
+        (("base_url",), "http://127.0.0.1:9999/v1"),
+        (("request", "max_n"), 1),
+    ],
+)
+def test_a_measurement_goes_stale_with_the_backend_it_timed(
+    path: tuple[str, ...], value: Any
+) -> None:
+    # Review P3-e: a measured call time binds the runtime, endpoint, identity and request.
+    raw = _with_batch(**_measured(seconds_per_call=5.0))
+    target = raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    with pytest.raises(ValidationError, match="measure it again"):
+        pipeline_of(raw)
+
+
+def test_transport_limits_leave_the_measurement_bound() -> None:
+    raw = _with_batch(**_measured(seconds_per_call=5.0))
+    client = raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]
+    client["request_timeout_seconds"] = float(client["request_timeout_seconds"]) + 1.0
+    batch = pipeline_of(raw).generators["flux2-klein"].batch
+    assert batch is not None and batch.measured_binding_sha256 == _dev_binding()
+
+
+def _measured_generator(parallel_calls: int, seconds: float) -> Any:
+    raw = _with_batch(**_measured(parallel_calls=parallel_calls, seconds_per_call=seconds))
+    return pipeline_of(raw).generators["flux2-klein"]
+
+
+@functools.cache
+def _base_measured_generator() -> Any:
+    return _measured_generator(1, 1.0)
+
+
+def test_deadline_feasibility_refuses_only_on_a_measured_time() -> None:
+    provisional = pipeline_of(profile("dev.yaml")).generators["flux2-klein"]
+    # Provisional: never refused by a guess, whatever n.
+    check_deadline_feasible(provisional, 64, 32, 1)
+    measured = _measured_generator(2, 100.0)
+    # 5 calls, 2 in flight: 3 waves of 100 s.
+    check_deadline_feasible(measured, 10, 5, 300)
+    with pytest.raises(DeadlineInfeasibleError) as error:
+        check_deadline_feasible(measured, 10, 5, 299)
+    assert error.value.code == "generation_deadline_infeasible" and error.value.status == 400
+    assert (error.value.n, error.value.estimate_seconds, error.value.limit_seconds) == (
+        10,
+        300,
+        299,
+    )
+    assert error.value.detail is not None and "299" in error.value.detail
+
+
+@given(
+    calls=st.integers(min_value=1, max_value=64),
+    width=st.integers(min_value=1, max_value=2),
+    seconds=st.floats(min_value=0.5, max_value=500.0, allow_nan=False),
+    limit=st.integers(min_value=1, max_value=86_400),
+)
+def test_deadline_feasibility_matches_waves_times_seconds(
+    calls: int, width: int, seconds: float, limit: int
+) -> None:
+    # One validated profile, re-bound per example (model_copy skips re-parsing the YAML).
+    base = _base_measured_generator()
+    batch = base.batch.model_copy(update={"parallel_calls": width, "seconds_per_call": seconds})
+    generator = base.model_copy(update={"batch": batch})
+    waves = -(-calls // width)
+    if waves * seconds > limit:
+        with pytest.raises(DeadlineInfeasibleError):
+            check_deadline_feasible(generator, calls, calls, limit)
+    else:
+        check_deadline_feasible(generator, calls, calls, limit)
 
 
 # --- chunking: per-call max_n and consecutive seeds -----------------------------------
@@ -561,6 +756,7 @@ def test_enhancement_evidence_is_required_for_every_enabled_managed_generator(
         "host_scope": "any",
         "client": second,
         "prompt_budget": generator_prompt_budget_payload(second),
+        "batch": generator_batch_payload(),
     }
     settings = RuntimeSettings.model_validate(raw)
     assert len(settings.enabled_generation_clients()) == 2
@@ -590,6 +786,7 @@ def test_c01_an_external_generator_registered_first_does_not_skip_a_later_manage
             "host_scope": "any",
             "client": external,
             "prompt_budget": generator_prompt_budget_payload(external),
+            "batch": generator_batch_payload(),
         },
         **generators,
     }
