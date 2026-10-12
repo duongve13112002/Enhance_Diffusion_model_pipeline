@@ -1,0 +1,508 @@
+"""Decision 295 F1: count observation, the application comparison and the verifier wiring.
+
+CPU only. Verifier replies are hand-written dictionaries or the labelled
+``ScriptedTransport`` double; nothing here is live inference.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from image_correction.add_counts import COUNT_VALUE_MAX
+from image_correction.audit_plan import RequirementKind, RequirementStatus
+from image_correction.count_observation import (
+    CountBound,
+    CountDirection,
+    CountObservation,
+    attested_match,
+    compare_count,
+    contradicts_text,
+    count_check_status,
+    is_typed,
+    observe_count,
+)
+from image_correction.generation_acceptance import build_generation_verification_request
+from image_correction.observation_verify import (
+    COUNT_REVISIONS,
+    COUNT_SYSTEM_TEXT,
+    GEN_COUNT_SYSTEM_TEXT,
+    GEN_OBSERVATION_VERIFY_REVISION,
+    OBSERVATION_VERIFY_REVISION,
+    STRUCTURAL_VERIFY_REVISION,
+    VERIFY_SYSTEM_TEXT,
+    ObservationVerifyError,
+    assemble_generation_verification_payload,
+    assemble_verification_payload,
+    edit_revision,
+    generation_revision,
+    verification_schema,
+)
+from image_correction.verification_contracts import RequirementCheck
+from tests.unit.generation_acceptance_doubles import (
+    JOB_ID,
+    ScriptedTransport,
+    generation_candidate,
+    observation_reply,
+    real_verifier,
+    tags_ledger,
+)
+
+YES = "yes - clearly shown"
+DIFFERENT = "no - shown but different"
+UNCLEAR = "cannot tell - hidden or unclear"
+_STATUS_RANK = {
+    RequirementStatus.SATISFIED: 0,
+    RequirementStatus.UNVERIFIABLE: 1,
+    RequirementStatus.VIOLATED: 2,
+}
+
+counts = st.integers(min_value=0, max_value=COUNT_VALUE_MAX)
+maybe_counts = st.none() | counts
+any_ints = st.none() | st.integers(min_value=-5, max_value=COUNT_VALUE_MAX + 5)
+bounds = st.sampled_from(list(CountBound))
+answers = st.sampled_from(
+    [RequirementStatus.SATISFIED, RequirementStatus.VIOLATED, RequirementStatus.UNVERIFIABLE]
+)
+texts = st.sampled_from(["5", "5 apples", "three", "1,200", "3-4", "5 or 6", "五", "0", "1000"])
+
+
+# --- the application comparison ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("bound", "requested", "observed", "expected"),
+    [
+        (CountBound.EXACT, 5, 7, (CountDirection.SURPLUS, 2)),
+        (CountBound.EXACT, 5, 3, (CountDirection.DEFICIT, -2)),
+        (CountBound.EXACT, 5, 5, (CountDirection.MATCH, 0)),
+        (CountBound.AT_LEAST, 5, 9, (CountDirection.MATCH, 0)),
+        (CountBound.AT_LEAST, 5, 4, (CountDirection.DEFICIT, -1)),
+        (CountBound.AT_MOST, 5, 2, (CountDirection.MATCH, 0)),
+        (CountBound.AT_MOST, 5, 6, (CountDirection.SURPLUS, 1)),
+        (CountBound.EXACT, 0, 0, (CountDirection.MATCH, 0)),
+        (CountBound.RELATIVE, 2, 2, (CountDirection.UNKNOWN, None)),
+        (CountBound.UNQUANTIFIED, None, 3, (CountDirection.UNKNOWN, None)),
+        (CountBound.EXACT, None, 3, (CountDirection.UNKNOWN, None)),
+        (CountBound.EXACT, 3, None, (CountDirection.UNKNOWN, None)),
+        (CountBound.EXACT, 3, COUNT_VALUE_MAX + 1, (CountDirection.UNKNOWN, None)),
+        (CountBound.EXACT, -1, 3, (CountDirection.UNKNOWN, None)),
+    ],
+)
+def test_compare_count_table(
+    bound: CountBound,
+    requested: int | None,
+    observed: int | None,
+    expected: tuple[CountDirection, int | None],
+) -> None:
+    assert compare_count(bound, requested, observed) == expected
+
+
+@given(bound=bounds, requested=any_ints, observed=any_ints)
+def test_property_comparison_is_the_bound_and_never_matches_without_two_numbers(
+    bound: CountBound, requested: int | None, observed: int | None
+) -> None:
+    direction, delta = compare_count(bound, requested, observed)
+    in_range = all(
+        value is not None and 0 <= value <= COUNT_VALUE_MAX for value in (requested, observed)
+    )
+    comparable = bound in {CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST}
+    if not (comparable and in_range):
+        assert (direction, delta) == (CountDirection.UNKNOWN, None)
+        return
+    assert requested is not None and observed is not None
+    holds = {
+        CountBound.EXACT: observed == requested,
+        CountBound.AT_LEAST: observed >= requested,
+        CountBound.AT_MOST: observed <= requested,
+    }[bound]
+    assert (direction is CountDirection.MATCH) is holds
+    if holds:
+        assert delta == 0
+    else:
+        assert delta == observed - requested != 0
+        assert direction is (CountDirection.SURPLUS if delta > 0 else CountDirection.DEFICIT)
+
+
+# --- typing against the requirement's own numerals ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "bound", "requested", "typed", "contradicted"),
+    [
+        ("5", CountBound.EXACT, 5, True, False),
+        ("5 apples", CountBound.AT_MOST, 5, True, False),
+        ("五", CountBound.EXACT, 5, True, False),
+        ("5", CountBound.EXACT, 4, False, True),
+        ("5", CountBound.UNQUANTIFIED, None, False, True),
+        ("5 or 6", CountBound.EXACT, 5, False, True),
+        ("1000", CountBound.EXACT, 999, False, True),
+        ("three", CountBound.EXACT, 3, False, False),
+        ("three", CountBound.UNQUANTIFIED, None, False, False),
+        ("1,200", CountBound.EXACT, 200, False, False),
+        ("3-4", CountBound.EXACT, 3, False, False),
+        ("2", CountBound.RELATIVE, 2, False, False),
+    ],
+)
+def test_typing_needs_every_readable_numeral_to_be_the_number(
+    text: str, bound: CountBound, requested: int | None, typed: bool, contradicted: bool
+) -> None:
+    assert is_typed(text, bound, requested) is typed
+    assert contradicts_text(text, bound, requested) is contradicted
+
+
+@given(answer=answers, text=texts, bound=bounds, requested=maybe_counts, observed=maybe_counts)
+def test_property_the_count_reading_only_ever_demotes_a_satisfied_answer(
+    answer: RequirementStatus,
+    text: str,
+    bound: CountBound,
+    requested: int | None,
+    observed: int | None,
+) -> None:
+    observation = observe_count(text, bound, requested, observed)
+    status = count_check_status(answer, text, observation)
+    assert status in {answer, RequirementStatus.UNVERIFIABLE}
+    assert _STATUS_RANK[status] >= _STATUS_RANK[answer]
+    if status is RequirementStatus.SATISFIED:
+        # A pass needs a count, no contradiction and, for a stated bound, a match.
+        assert observation.observed is not None
+        assert not contradicts_text(text, bound, requested)
+        if bound in {CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST} and (
+            requested is not None
+        ):
+            assert observation.direction is CountDirection.MATCH
+    if attested_match(observation):
+        assert observation.typed and observation.direction is CountDirection.MATCH
+
+
+@pytest.mark.parametrize(
+    ("text", "bound", "requested", "observed", "expected"),
+    [
+        ("5", CountBound.EXACT, 5, 5, RequirementStatus.SATISFIED),
+        ("5", CountBound.EXACT, 5, 7, RequirementStatus.UNVERIFIABLE),
+        ("5", CountBound.EXACT, 5, None, RequirementStatus.UNVERIFIABLE),
+        ("5", CountBound.EXACT, 4, 4, RequirementStatus.UNVERIFIABLE),
+        ("5", CountBound.UNQUANTIFIED, None, 5, RequirementStatus.UNVERIFIABLE),
+        ("three", CountBound.EXACT, 3, 3, RequirementStatus.SATISFIED),
+        ("three", CountBound.EXACT, 3, 4, RequirementStatus.UNVERIFIABLE),
+        ("three", CountBound.UNQUANTIFIED, None, 3, RequirementStatus.SATISFIED),
+        ("2", CountBound.RELATIVE, 2, 6, RequirementStatus.SATISFIED),
+    ],
+)
+def test_a_satisfied_answer_stands_only_on_a_consistent_count(
+    text: str,
+    bound: CountBound,
+    requested: int | None,
+    observed: int | None,
+    expected: RequirementStatus,
+) -> None:
+    observation = observe_count(text, bound, requested, observed)
+    assert count_check_status(RequirementStatus.SATISFIED, text, observation) is expected
+
+
+def test_attested_match_needs_a_typed_match() -> None:
+    assert attested_match(observe_count("5", CountBound.EXACT, 5, 5))
+    assert not attested_match(observe_count("three", CountBound.EXACT, 3, 3))
+    assert not attested_match(observe_count("5", CountBound.EXACT, 5, 6))
+    assert not attested_match(observe_count("5", CountBound.EXACT, 5, None))
+    assert not attested_match(None)
+
+
+# --- the recorded observation ------------------------------------------------------------
+
+
+def _observation(**update: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "form": "exact",
+        "requested": 5,
+        "observed": 7,
+        "typed": True,
+        "direction": "surplus",
+        "delta": 2,
+    }
+    values.update(update)
+    return values
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"direction": "match", "delta": 0},
+        {"delta": 3},
+        {"direction": "deficit", "delta": -2},
+        {"typed": True, "form": "unquantified", "requested": None, "direction": "unknown"},
+        {"observed": True},
+        {"observed": 7.0},
+        {"observed": "7"},
+        {"requested": COUNT_VALUE_MAX + 1},
+        {"observed": -1},
+        {"typed": 1},
+        {"extra": "field"},
+    ],
+)
+def test_a_forged_or_malformed_observation_is_refused(update: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        CountObservation.model_validate(_observation(**update))
+
+
+def test_the_observation_round_trips_through_json() -> None:
+    observation = observe_count("5", CountBound.EXACT, 5, 7)
+    dumped = observation.model_dump(mode="json")
+    assert dumped == _observation()
+    assert CountObservation.model_validate(dumped) == observation
+
+
+def test_a_check_cannot_pass_a_surplus_or_an_uncounted_reading() -> None:
+    def check(status: str, observation: dict[str, Any]) -> RequirementCheck:
+        return RequirementCheck.model_validate(
+            {"requirement_id": "req_a", "status": status, "evidence": "e", "count": observation}
+        )
+
+    with pytest.raises(ValidationError, match="count"):
+        check("satisfied", _observation())
+    unknown = _observation(observed=None, direction="unknown", delta=None)
+    with pytest.raises(ValidationError, match="count"):
+        check("satisfied", unknown)
+    assert check("violated", _observation()).count is not None
+    assert check("unverifiable", unknown).count is not None
+    plain = RequirementCheck.model_validate(
+        {"requirement_id": "req_a", "status": "satisfied", "evidence": "e"}
+    )
+    assert "count" not in plain.model_dump(mode="json")
+
+
+# --- schema, revisions and assembly ------------------------------------------------------
+
+_COUNT_ROWS = (
+    ("req_a", "a fox", True, True, RequirementKind.ENTITY),
+    ("req_b", "5", True, True, RequirementKind.COUNT),
+)
+
+
+def _rows(rows: tuple[tuple[str, str, bool, bool, RequirementKind], ...]) -> Any:
+    return tuple((text, applicable, kind) for _, text, _, applicable, kind in rows)
+
+
+def _reply(**count: Any) -> dict[str, Any]:
+    item = {
+        "requirement": "5",
+        "evidence": "Seven foxes are visible.",
+        "requested_form": "exactly",
+        "requested_number": 5,
+        "counted": 5,
+        "answer": YES,
+    }
+    item.update(count)
+    return {
+        "r0": {"requirement": "a fox", "evidence": "A fox is visible.", "answer": YES},
+        "r1": item,
+        "other": {"evidence": "Nothing else.", "answer": "no other damage"},
+    }
+
+
+def _assemble(reply: dict[str, Any], *, generation: bool = False) -> dict[str, Any]:
+    if generation:
+        return assemble_generation_verification_payload(reply, requirements=_COUNT_ROWS)
+    return assemble_verification_payload(reply, requirements=_COUNT_ROWS, preservation_goals=())
+
+
+def test_count_items_read_the_count_before_the_answer() -> None:
+    edit = verification_schema(_rows(_COUNT_ROWS), ())["properties"]
+    generation = verification_schema(_rows(_COUNT_ROWS), (), generation=True)["properties"]
+    assert edit["r1"]["required"] == [
+        "requirement",
+        "evidence",
+        "requested_form",
+        "requested_number",
+        "counted",
+        "answer",
+    ]
+    assert "more or fewer than in SOURCE" in edit["r1"]["properties"]["requested_form"]["enum"]
+    forms = generation["r1"]["properties"]["requested_form"]["enum"]
+    assert "more or fewer than in SOURCE" not in forms
+    assert set(edit["r0"]["properties"]) == {"requirement", "evidence", "answer"}
+
+
+def test_only_a_call_that_asks_a_count_changes_revision() -> None:
+    plain = (("a fox", True, RequirementKind.ENTITY),)
+    skipped = (*plain, ("5", False, RequirementKind.COUNT))
+    for rows in (plain, skipped):
+        assert edit_revision(rows, structural=False) == OBSERVATION_VERIFY_REVISION
+        assert edit_revision(rows, structural=True) == STRUCTURAL_VERIFY_REVISION
+        assert generation_revision(rows) == GEN_OBSERVATION_VERIFY_REVISION
+    counted = _rows(_COUNT_ROWS)
+    assert edit_revision(counted, structural=False) == "OBSERVATION_VERIFY_V04"
+    assert edit_revision(counted, structural=True) == "OBSERVATION_VERIFY_V05"
+    assert generation_revision(counted) == "GEN_OBSERVATION_VERIFY_V02"
+    assert {
+        "OBSERVATION_VERIFY_V04",
+        "OBSERVATION_VERIFY_V05",
+        "GEN_OBSERVATION_VERIFY_V02",
+    } == COUNT_REVISIONS
+
+
+@pytest.mark.parametrize(
+    ("count", "status", "direction", "delta"),
+    [
+        ({}, "satisfied", "match", 0),
+        ({"counted": 7}, "unverifiable", "surplus", 2),
+        ({"counted": 7, "answer": DIFFERENT}, "violated", "surplus", 2),
+        ({"counted": 3, "answer": DIFFERENT}, "violated", "deficit", -2),
+        ({"counted": "unknown"}, "unverifiable", "unknown", None),
+        ({"counted": COUNT_VALUE_MAX + 1}, "unverifiable", "unknown", None),
+        ({"requested_number": 4, "counted": 4}, "unverifiable", "match", 0),
+        (
+            {"requested_form": "no number", "requested_number": "none"},
+            "unverifiable",
+            "unknown",
+            None,
+        ),
+        ({"answer": UNCLEAR}, "unverifiable", "match", 0),
+        ({"requested_form": "at least", "counted": 9}, "satisfied", "match", 0),
+    ],
+)
+def test_the_application_compares_and_records_the_count(
+    count: dict[str, Any], status: str, direction: str, delta: int | None
+) -> None:
+    check = _assemble(_reply(**count))["checks"][1]
+    assert check["status"] == status
+    assert check["count"]["direction"] == direction
+    assert check["count"]["delta"] == delta
+
+
+def test_a_surplus_answered_yes_never_accepts() -> None:
+    assembled = _assemble(_reply(counted=7))
+    assert assembled["recommendation"] == "review"
+    assert assembled["uncertainties"]
+
+
+@pytest.mark.parametrize(
+    "count",
+    [
+        {"counted": True},
+        {"counted": 5.0},
+        {"counted": "5"},
+        {"counted": "none"},
+        {"requested_number": "unknown"},
+        {"requested_number": None},
+        {"requested_form": "exact"},
+        {"requested_form": "about"},
+        {"answer": "yes - forbidden item absent"},
+    ],
+)
+def test_a_malformed_count_refuses_the_reply(count: dict[str, Any]) -> None:
+    with pytest.raises(ObservationVerifyError):
+        _assemble(_reply(**count))
+
+
+def test_a_count_item_without_its_count_fields_refuses_the_reply() -> None:
+    reply = _reply()
+    for key in ("requested_form", "requested_number", "counted"):
+        partial = json.loads(json.dumps(reply))
+        partial["r1"].pop(key)
+        with pytest.raises(ObservationVerifyError, match="malformed"):
+            _assemble(partial)
+
+
+def test_generation_refuses_the_relative_source_form() -> None:
+    relative = _reply(requested_form="more or fewer than in SOURCE")
+    assert _assemble(relative)["checks"][1]["status"] == "satisfied"
+    with pytest.raises(ObservationVerifyError, match="form"):
+        _assemble(relative, generation=True)
+
+
+def test_count_texts_type_against_the_ledger_text_not_the_label() -> None:
+    # The judged label adds a subject whose numeral must not type or contradict the count.
+    rows = (("req_b", "three (about: 2 litre bottle)", True, True, RequirementKind.COUNT),)
+    item = {
+        "requirement": "three (about: 2 litre bottle)",
+        "evidence": "Three bottles.",
+        "requested_form": "exactly",
+        "requested_number": 3,
+        "counted": 3,
+        "answer": YES,
+    }
+    reply = {"r0": item, "other": {"evidence": "Nothing.", "answer": "no other damage"}}
+    by_label = assemble_generation_verification_payload(reply, requirements=rows)
+    assert by_label["checks"][0]["status"] == "unverifiable"
+    by_text = assemble_generation_verification_payload(
+        reply, requirements=rows, count_texts={"req_b": "three"}
+    )
+    assert by_text["checks"][0]["status"] == "satisfied"
+
+
+# --- verifier call wiring ----------------------------------------------------------------
+
+
+def _generation_request(tags: str) -> Any:
+    prompt, ledger = tags_ledger(tags)
+    return build_generation_verification_request(
+        job_id=JOB_ID,
+        candidate=generation_candidate(0, "red"),
+        ledger=ledger,
+        original_prompt=prompt,
+        references=(),
+        planner_provider_id="qwen",
+        planner_model_id="qwen-planner",
+    )
+
+
+def test_generation_request_types_counts_against_the_raw_ledger_text() -> None:
+    request = _generation_request("entity:horse, count:5 horses")
+    counted = [item for item in request.requirements if item.kind is RequirementKind.COUNT]
+    assert counted and all(item.count_text for item in counted)
+    _prompt, ledger = tags_ledger("entity:horse, count:5 horses")
+    raw = {item.id: item.text for item in ledger.requirements}
+    assert all(item.count_text == raw[item.requirement_id] for item in counted)
+    assert all(
+        item.count_text is None
+        for item in request.requirements
+        if item.kind is not RequirementKind.COUNT
+    )
+
+
+def test_count_free_generation_call_is_unchanged() -> None:
+    request = _generation_request("entity:horse, attribute:black fur")
+    call = real_verifier(ScriptedTransport()).build_generation_call(request)
+    assert call.prompt_revision == GEN_OBSERVATION_VERIFY_REVISION
+    assert GEN_COUNT_SYSTEM_TEXT not in call.system_text
+    assert all(
+        "counted" not in item["properties"] for item in call.response_schema["properties"].values()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_live_generation_surplus_is_recorded_and_never_passes() -> None:
+    request = _generation_request("entity:horse, count:5 horses")
+    index = next(
+        i for i, item in enumerate(request.requirements) if item.kind is RequirementKind.COUNT
+    )
+
+    def per_call(call: Any) -> str:
+        reply = json.loads(observation_reply(call, None))
+        reply[f"r{index}"].update(requested_number=5, counted=7, answer=YES)
+        return json.dumps(reply)
+
+    transport = ScriptedTransport(per_call=per_call)
+    report = await real_verifier(transport).verify_generation_live(request)
+    assert report.provenance.prompt_revision == "GEN_OBSERVATION_VERIFY_V02"
+    assert transport.calls[0].system_text.endswith(GEN_COUNT_SYSTEM_TEXT)
+    check = report.payload.checks[index]
+    assert check.status is RequirementStatus.UNVERIFIABLE
+    assert check.count is not None
+    assert (check.count.direction, check.count.delta, check.count.typed) == (
+        CountDirection.SURPLUS,
+        2,
+        True,
+    )
+    assert report.payload.recommendation.value != "accept"
+
+
+def test_edit_system_text_gains_the_count_text_only_for_counts() -> None:
+    assert COUNT_SYSTEM_TEXT not in VERIFY_SYSTEM_TEXT
+    assert "SOURCE" in COUNT_SYSTEM_TEXT and "SOURCE" not in GEN_COUNT_SYSTEM_TEXT

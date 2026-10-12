@@ -166,6 +166,7 @@ class ScriptedStages:
             reference_limit=self.reference_limit,
             candidate_max_pixels=client.request.max_pixels,
             reference_max_pixels=client.request.max_pixels,
+            seed_range=(client.request.seed_minimum(), client.request.max_seed),
         )
 
     def plan_calls(self, generator_id: str, n: int, seed: int | None) -> tuple[GenerationCall, ...]:

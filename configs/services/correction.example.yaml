@@ -426,6 +426,12 @@ correction:
     # completed_unverified_only: global edits never auto-pass.
     # structure_verified: needs a qualified, calibrated structural metric set.
     automatic_global_pass: completed_unverified_only
+    # Optional (decision 295 F4, R-073); absent = completed_unverified_only: a job that
+    # needs a final count never auto-passes (G17). count_verified declares this verifier
+    # route qualified to attest counts: a trusted live count reading whose every COUNT
+    # check is a typed match then passes. No route is qualified yet; set it only after
+    # the count-verifier qualification run.
+    # automatic_count_pass: count_verified
     # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:

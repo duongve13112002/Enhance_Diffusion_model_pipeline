@@ -1,0 +1,359 @@
+"""Decision 295 F4 (R-073, R-050): the verifier attests a final count only on a qualified route.
+
+The route returns the coordinator suite's passed pipeline result with a test-only count
+reading copied onto its verifier check, and the stored authorization is a test-only plan
+stand-in. These are labelled doubles: no live editor, verifier or count evidence.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_automatic_config import AUTOMATIC_PROFILES, ROOT
+from test_automatic_coordinator import automatic_settings
+from test_automatic_mode import disposition
+from test_candidate_coordinator import (
+    _with_job,
+    job_store,
+    passed_result,
+    queue_candidate,
+    route,
+    settings,
+)
+
+from image_correction.audit_plan import RequirementStatus
+from image_correction.candidate_coordinator import (
+    FINAL_COUNT_VERIFIER_ATTESTED,
+    PLACEMENT_FINAL_COUNT_REQUIRED,
+    CandidateCoordinator,
+    CandidateExecutionContext,
+    candidate_settings_from_runtime,
+)
+from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
+from image_correction.correction_pipeline import CorrectionPipelineResult
+from image_correction.count_observation import CountBound, CountObservation, observe_count
+
+SERVICE = "route0"
+
+
+def count_plan(
+    *,
+    kind: str = "count",
+    named: tuple[str, ...] = ("q1",),
+    extra_requirements: tuple[dict[str, str], ...] = (),
+    global_edit: bool = False,
+) -> dict[str, Any]:
+    """A test-only stored plan: one ADD of an unobserved entity bound to requirement q1."""
+
+    regions = [{"id": "r1", "kind": "placement", "target_entity_ids": ["e1"]}]
+    edits: list[dict[str, Any]] = [
+        {
+            "operation": "add",
+            "target_entity_ids": ["e1"],
+            "region_ids": ["r1"],
+            "requirement_ids": list(named),
+        }
+    ]
+    if global_edit:
+        regions.append({"id": "r2", "kind": "global", "target_entity_ids": []})
+        edits.append(
+            {
+                "operation": "global",
+                "target_entity_ids": [],
+                "region_ids": ["r2"],
+                "requirement_ids": ["q1"],
+            }
+        )
+    return {
+        "requirements": [{"id": "q1", "kind": kind}, *extra_requirements],
+        "entities": [{"id": "e1", "visibility": "not_observed"}],
+        "regions": regions,
+        "edits": edits,
+    }
+
+
+def payload_for(plan: dict[str, Any]):
+    def build(service_id: str) -> bytes:
+        return json.dumps(
+            {"service": service_id, "support_request": {"reviewed_plan": {"plan": plan}}}
+        ).encode()
+
+    return build
+
+
+def counted_result(
+    job_id: str,
+    *,
+    text: str = "2 apples",
+    bound: CountBound = CountBound.EXACT,
+    requested: int | None = 2,
+    observed: int | None = 2,
+    provenance: dict[str, Any] | None = None,
+    count: CountObservation | bool | None = True,
+    multipass: bool = False,
+) -> CorrectionPipelineResult:
+    """The suite's passed result whose q1 check carries a count reading (test-only).
+
+    ``count=True`` records ``observe_count`` of the arguments; any other value is copied
+    unvalidated (``model_copy``), standing for a forged or corrupted in-memory result.
+    """
+
+    base = passed_result(job_id)
+    visual = base.visual_report
+    assert visual is not None
+    reading = observe_count(text, bound, requested, observed) if count is True else count
+    checks = tuple(
+        check.model_copy(update={"count": reading}) if check.requirement_id == "q1" else check
+        for check in visual.payload.checks
+    )
+    # Validated again so the relation is re-derived from the verifier identities.
+    trusted = type(visual.provenance).model_validate(
+        {
+            **visual.provenance.model_dump(exclude={"relation"}),
+            "prompt_revision": "OBSERVATION_VERIFY_V04",
+            **(provenance or {}),
+        }
+    )
+    report = visual.model_copy(
+        update={
+            "payload": visual.payload.model_copy(update={"checks": checks}),
+            "provenance": trusted,
+        }
+    )
+    update: dict[str, Any] = {"visual_report": report}
+    if multipass:
+        update["multipass"] = (base,)
+    return _with_job(base.model_copy(update=update), job_id)
+
+
+async def run(
+    project_tmp: Path,
+    job_id: str,
+    result: CorrectionPipelineResult,
+    *,
+    plan: dict[str, Any] | None = None,
+    count_pass: str | None = "count_verified",
+    automatic: bool = True,
+    placement: bool = False,
+) -> tuple[Any, Any]:
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        job_id,
+        SERVICE,
+        authorization_payload=payload_for(plan or count_plan()),
+        candidate_review_mode="automatic" if automatic else None,
+    )
+    if placement:
+        store.add_artifact(
+            job.job_id, CorrectionArtifactKind.AUTOMATIC_PLACEMENT, "application/json", b"{}"
+        )
+
+    def execute(ctx: CandidateExecutionContext) -> CorrectionPipelineResult:
+        return _with_job(result, ctx.job_id)
+
+    chosen = (
+        automatic_settings(SERVICE, automatic_count_pass=count_pass)
+        if automatic
+        else replace(settings(SERVICE), automatic_count_pass=count_pass)
+    )
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route(SERVICE, execute, lambda: None),),
+        settings=chosen,
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    return store, final
+
+
+def assert_g17(store: Any, final: Any) -> None:
+    assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED
+    assert final.reason_code == PLACEMENT_FINAL_COUNT_REQUIRED
+    record = disposition(store, final.job_id)
+    assert record["gate_id"] == "G17"
+    assert record["passed_automated_checks"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placement", [False, True])
+async def test_a_typed_match_on_a_count_verified_route_passes(
+    project_tmp: Path, placement: bool
+) -> None:
+    store, final = await run(
+        project_tmp, f"f4-pass-{placement}", counted_result("j"), placement=placement
+    )
+    assert final.state is CorrectionJobState.COMPLETED
+    assert final.reason_code == "candidate_accepted_automatically"
+    record = disposition(store, final.job_id)
+    assert record["gate_id"] == "automatic_pass"
+    assert record["passed_automated_checks"] is True
+    assert FINAL_COUNT_VERIFIER_ATTESTED in record["reason_codes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count_pass", [None, "completed_unverified_only"])
+async def test_an_undeclared_route_keeps_g17(project_tmp: Path, count_pass: str | None) -> None:
+    store, final = await run(
+        project_tmp, f"f4-off-{count_pass}", counted_result("j"), count_pass=count_pass
+    )
+    assert_g17(store, final)
+
+
+@pytest.mark.asyncio
+async def test_a_manual_reviewer_still_counts_by_hand(project_tmp: Path) -> None:
+    _, final = await run(project_tmp, "f4-manual", counted_result("j"), automatic=False)
+    assert final.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert final.reason_code == PLACEMENT_FINAL_COUNT_REQUIRED
+
+
+RESULTS = {
+    # Word numerals are unreadable by the 282 reader: a match, but untyped.
+    "untyped": lambda: counted_result("j", text="two apples"),
+    "unquantified": lambda: counted_result(
+        "j", text="apples", bound=CountBound.UNQUANTIFIED, requested=None
+    ),
+    "relative": lambda: counted_result("j", bound=CountBound.RELATIVE),
+    "no_count": lambda: counted_result("j", count=None),
+    # RequirementCheck refuses SATISFIED with a surplus or no observed count.
+    "surplus": lambda: counted_result("j", count=observe_count("2 apples", CountBound.EXACT, 2, 4)),
+    "unknown": lambda: counted_result(
+        "j", count=observe_count("2 apples", CountBound.EXACT, 2, None)
+    ),
+    "v02": lambda: counted_result("j", provenance={"prompt_revision": "OBSERVATION_VERIFY_V02"}),
+    "v06": lambda: counted_result("j", provenance={"prompt_revision": "V06"}),
+    "replay": lambda: counted_result(
+        "j", provenance={"evidence_source": "reviewed_replay", "replay_reviewed": True}
+    ),
+    "same_model": lambda: counted_result(
+        "j", provenance={"verifier_provider_id": "qwen", "verifier_model_id": "qwen3.5-2b"}
+    ),
+    "other_candidate": lambda: counted_result("j", provenance={"candidate_sha256": "f" * 64}),
+    "multipass": lambda: counted_result("j", multipass=True),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(RESULTS))
+async def test_any_doubtful_reading_or_provenance_keeps_g17(project_tmp: Path, name: str) -> None:
+    store, final = await run(project_tmp, f"f4-{name}", RESULTS[name]())
+    assert_g17(store, final)
+
+
+PLANS = {
+    "edit_names_no_count": lambda: count_plan(named=()),
+    "requirement_not_count": lambda: count_plan(kind="attribute"),
+    "unchecked_count": lambda: count_plan(extra_requirements=({"id": "q9", "kind": "count"},)),
+    "global_edit": lambda: count_plan(global_edit=True),
+    "named_as_string": lambda: {
+        **count_plan(),
+        "edits": [{**count_plan()["edits"][0], "requirement_ids": "q1"}],
+    },
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(PLANS))
+async def test_a_plan_the_reading_does_not_cover_keeps_g17(project_tmp: Path, name: str) -> None:
+    store, final = await run(
+        project_tmp, f"f4-plan-{name}", counted_result("j"), plan=PLANS[name]()
+    )
+    assert_g17(store, final)
+
+
+@pytest.mark.asyncio
+async def test_an_editor_placed_pass_is_not_counted_twice(project_tmp: Path) -> None:
+    # Decision 291a owns the editor-placed count inside the result gate; F4 never adds its
+    # own attestation on top (the pass carries no verifier-count reason).
+    from test_editor_placed_coordinator import add_authorization, editor_placed_result
+
+    store = job_store(project_tmp)
+    job = queue_candidate(
+        store,
+        "f4-editor-placed",
+        SERVICE,
+        authorization_payload=add_authorization,
+        candidate_review_mode="automatic",
+    )
+    result = editor_placed_result("visual")
+
+    def execute(ctx: CandidateExecutionContext) -> CorrectionPipelineResult:
+        return _with_job(result, ctx.job_id)
+
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route(SERVICE, execute, lambda: None, mask_free=True),),
+        settings=automatic_settings(SERVICE, automatic_count_pass="count_verified"),
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.COMPLETED
+    record = disposition(store, final.job_id)
+    assert record["passed_automated_checks"] is True
+    assert FINAL_COUNT_VERIFIER_ATTESTED not in record["reason_codes"]
+
+
+def test_the_status_of_the_counted_check_is_satisfied() -> None:
+    # Guards the positive fixture: the passing case is a real SATISFIED, typed match.
+    visual = counted_result("j").visual_report
+    assert visual is not None
+    (check,) = [item for item in visual.payload.checks if item.requirement_id == "q1"]
+    assert check.status is RequirementStatus.SATISFIED
+    assert check.count is not None and check.count.typed
+
+
+@pytest.mark.parametrize("value", ["always", "", "COUNT_VERIFIED", True])
+def test_the_coordinator_refuses_an_unknown_count_pass_policy(value: Any) -> None:
+    with pytest.raises(ValueError, match="automatic count pass policy is invalid"):
+        automatic_settings(SERVICE, automatic_count_pass=value)
+
+
+def _dev_payload() -> dict[str, Any]:
+    return load_runtime_settings("configs/dev.yaml", ROOT).settings.model_dump(mode="python")
+
+
+@pytest.mark.parametrize("path", AUTOMATIC_PROFILES)
+def test_committed_profiles_leave_the_count_pass_absent(path: str) -> None:
+    # Default unchanged: no committed profile declares a qualified count verifier.
+    resolved = load_runtime_settings(path, ROOT)
+    assert resolved.settings.correction is not None
+    assert resolved.settings.correction.review.automatic_count_pass is None
+    assert "automatic_count_pass" not in resolved.settings.model_dump()["correction"]["review"]
+    assert candidate_settings_from_runtime(resolved).automatic_count_pass is None
+
+
+@pytest.mark.parametrize("value", ["completed_unverified_only", "count_verified"])
+def test_a_count_pass_override_reaches_the_coordinator(value: str) -> None:
+    payload = _dev_payload()
+    payload["correction"]["review"]["automatic_count_pass"] = value
+    resolved = replace(
+        load_runtime_settings("configs/dev.yaml", ROOT),
+        settings=RuntimeSettings.model_validate(payload),
+    )
+    assert candidate_settings_from_runtime(resolved).automatic_count_pass == value
+
+
+@pytest.mark.parametrize("value", ["always", "", "COUNT_VERIFIED", True, 1])
+def test_an_invalid_count_pass_is_refused(value: Any) -> None:
+    payload = _dev_payload()
+    payload["correction"]["review"]["automatic_count_pass"] = value
+    with pytest.raises(ValueError, match="automatic_count_pass"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_the_count_pass_is_refused_outside_automatic_mode() -> None:
+    payload = copy.deepcopy(_dev_payload())
+    review = payload["correction"]["review"]
+    review["mode"] = "always_review"
+    del review["automatic_protected_evidence"], review["automatic_global_pass"]
+    del review["automatic_add"]
+    # Without automatic count reading one object kind is placed (I1, decision 282b).
+    payload["placement_planning"]["max_placements_per_audit"] = 1
+    RuntimeSettings.model_validate(payload)
+    review["automatic_count_pass"] = "count_verified"
+    with pytest.raises(ValueError, match="require review mode automatic"):
+        RuntimeSettings.model_validate(payload)

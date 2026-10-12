@@ -48,6 +48,7 @@ from image_correction.auto_reference_audit import (
     run_identity_judgement,
 )
 from image_correction.config import GenerationAcceptanceSettings
+from image_correction.count_observation import CountDirection
 from image_correction.dino_identity_client import (
     DinoIdentityClient,
     DinoIdentityClientError,
@@ -615,6 +616,9 @@ def build_generation_verification_request(
         raise GenerationAcceptanceError("ledger_not_trusted_original")
     if generation_prompt_sha256(original_prompt) != ledger.original_prompt_sha256:
         raise GenerationAcceptanceError("original_prompt_ledger_mismatch")
+    # Decision 295 F1: a COUNT label appends its subject, whose numerals must not type the
+    # requested number, so the count is typed against the ledger text alone.
+    raw_texts = {item.id: item.text for item in ledger.requirements}
     requirements = tuple(
         VerificationRequirementInput(
             requirement_id=requirement_id,
@@ -622,6 +626,7 @@ def build_generation_verification_request(
             text=text,
             mandatory=True,
             applicable=True,
+            count_text=raw_texts[requirement_id] if kind is RequirementKind.COUNT else None,
         )
         for requirement_id, kind, text in _ledger_rows(ledger)
     )
@@ -1181,6 +1186,43 @@ def verdict_measurement_flags(verdict: CandidateVerdict) -> tuple[bool, bool]:
     return passed, unverifiable
 
 
+def count_shortfall_only(result: GenerationAcceptanceResult) -> bool:
+    """Whether no candidate passed but one missed only on its counts (decision 295 F3).
+
+    That candidate has a trusted report with no new issue and no uncertainty, every
+    reference matched, no cap, and every check it did not satisfy is a typed count
+    reading the application compared as a surplus or a deficit. Only then can a new
+    seed help; any other miss would fail a new candidate the same way. It decides only
+    whether to reseed, never a verdict.
+    """
+
+    if not isinstance(result, GenerationAcceptanceResult):
+        raise TypeError("result must be a GenerationAcceptanceResult")
+    return not result.automatic_passes and any(_count_only_miss(item) for item in result.ranked)
+
+
+def _count_only_miss(verdict: CandidateVerdict) -> bool:
+    report = verdict.verification
+    if (
+        report is None
+        or verdict.cap_reasons
+        or verdict.identity_matches != verdict.identity_total
+        or not report.provenance.is_trusted_verifier
+        or report.payload.new_issues
+        or report.payload.uncertainties
+    ):
+        return False
+    missed = [
+        item for item in report.payload.checks if item.status is not RequirementStatus.SATISFIED
+    ]
+    return bool(missed) and all(
+        item.count is not None
+        and item.count.typed
+        and item.count.direction in (CountDirection.SURPLUS, CountDirection.DEFICIT)
+        for item in missed
+    )
+
+
 # --- driver ------------------------------------------------------------------------------
 
 
@@ -1555,6 +1597,7 @@ __all__ = [
     "build_generation_verification_request",
     "candidate_request_id",
     "cosine_similarity",
+    "count_shortfall_only",
     "judge_candidate",
     "judge_reference_identity",
     "ledger_requirements_sha256",

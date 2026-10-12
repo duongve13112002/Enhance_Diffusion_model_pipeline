@@ -38,7 +38,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallRole,
 )
 from image_correction.observation_audit import observation_schema
-from image_correction.observation_verify import verification_schema
+from image_correction.observation_verify import COUNT_SYSTEM_TEXT, verification_schema
 from image_correction.qwen_client import InlineImageAttachment, QwenClient
 from image_correction.requirement_ledger import LedgerStatus
 from image_correction.secrets import LoadedSecret
@@ -1134,10 +1134,16 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
         entry = {"evidence": "Looks right.", "answer": answer}
         if "requirement" in item["properties"]:
             entry["requirement"] = item["properties"]["requirement"]["const"]
+        if "counted" in item["properties"]:
+            # "with exactly two tails": a word numeral, read as exactly 2 and counted 2.
+            entry.update(requested_form="exactly", requested_number=2, counted=2)
         reply_payload[key] = entry
     reply_payload["other"]["answer"] = "no other damage"
     report = verify_validator(reply_payload)
     assert report.recommendation.value == "accept"
+    # The ledger has a COUNT item, so the diagnostic call reads counts (decision 295 F1).
+    assert verify.prompt_revision == "OBSERVATION_VERIFY_V04"
+    assert verify.system_text.endswith(COUNT_SYSTEM_TEXT)
     assert any(text.startswith("must NOT appear") for text in json.dumps(schema).split('"'))
     with pytest.raises(ValueError, match="SOURCE and CANDIDATE"):
         verification_stage(

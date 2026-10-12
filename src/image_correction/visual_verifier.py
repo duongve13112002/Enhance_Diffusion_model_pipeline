@@ -10,7 +10,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal, Self, cast
 
 from pydantic import (
     Field,
@@ -41,14 +41,18 @@ from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.observation_verify import (
-    GEN_OBSERVATION_VERIFY_REVISION,
+    COUNT_SYSTEM_TEXT,
+    GEN_COUNT_SYSTEM_TEXT,
     GEN_VERIFY_SYSTEM_TEXT,
-    OBSERVATION_VERIFY_REVISION,
-    STRUCTURAL_VERIFY_REVISION,
     VERIFY_SYSTEM_TEXT,
+    EditRevision,
+    GenerationRevision,
     ObservationVerifyError,
+    asks_count,
     assemble_generation_verification_payload,
     assemble_verification_payload,
+    edit_revision,
+    generation_revision,
     render_generation_verification_user_text,
     render_verification_user_text,
     verification_schema,
@@ -93,6 +97,11 @@ class VerificationRequirementInput(VerificationModel):
     text: str = Field(min_length=1, max_length=4_096)
     mandatory: StrictBool
     applicable: StrictBool = True
+    # Decision 295 F1, COUNT only: the text whose numerals type the requested number when
+    # ``text`` adds context (generation names the subject); absent means ``text``.
+    count_text: str | None = Field(
+        default=None, min_length=1, max_length=4_096, exclude_if=lambda value: value is None
+    )
 
     @field_validator("text")
     @classmethod
@@ -100,6 +109,14 @@ class VerificationRequirementInput(VerificationModel):
         if not value.strip():
             raise ValueError("requirement text must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def require_count_text_on_count(self) -> Self:
+        if self.count_text is not None and (
+            self.kind is not RequirementKind.COUNT or not self.count_text.strip()
+        ):
+            raise ValueError("count_text belongs to a non-blank COUNT requirement only")
+        return self
 
 
 class VerificationPreservationInput(VerificationModel):
@@ -429,7 +446,8 @@ class GenerationVerificationProvenance(VerificationModel):
     planner_provider_id: RegistryId
     planner_model_id: RegistryId
     evidence_source: Literal[VerificationEvidenceSource.LIVE_SERVICE]
-    prompt_revision: Literal["GEN_OBSERVATION_VERIFY_V01"]
+    # V02 (decision 295 F1) is the same call with count fields on COUNT items.
+    prompt_revision: Literal["GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"]
     prompt_sha256: Sha256Digest
     ledger_sha256: Sha256Digest
     requirements_sha256: Sha256Digest
@@ -633,9 +651,7 @@ class VisualVerifierCall:
     image_manifest_sha256: str
     images: tuple[VisualImageAttachment, ...]
     response_schema: Mapping[str, JsonValue]
-    prompt_revision: Literal[
-        "V06", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03", "GEN_OBSERVATION_VERIFY_V01"
-    ] = "V06"
+    prompt_revision: Literal["V06"] | EditRevision | GenerationRevision = "V06"
     allow_cloud: bool = False
     deadline_monotonic: float | None = None
 
@@ -775,7 +791,7 @@ class VisualVerifier:
                 planner_provider_id=request.planner_provider_id,
                 planner_model_id=request.planner_model_id,
                 evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
-                prompt_revision=GEN_OBSERVATION_VERIFY_REVISION,
+                prompt_revision=_generation_prompt_revision(call),
                 prompt_sha256=call.prompt_sha256,
                 ledger_sha256=request.ledger_sha256,
                 requirements_sha256=generation_requirements_sha256(
@@ -925,6 +941,8 @@ class VisualVerifier:
         system_text = VERIFY_SYSTEM_TEXT
         if request.requires_global_structure:
             system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
+        if asks_count(requirements):
+            system_text += "\n\n" + COUNT_SYSTEM_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
@@ -937,10 +955,8 @@ class VisualVerifier:
         return VisualVerifierCall(
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
-            prompt_revision=(
-                STRUCTURAL_VERIFY_REVISION
-                if request.requires_global_structure
-                else OBSERVATION_VERIFY_REVISION
+            prompt_revision=edit_revision(
+                requirements, structural=request.requires_global_structure
             ),
             evidence_source="claude_live"
             if self._settings.verifier_provider_id == "claude-api"
@@ -988,7 +1004,7 @@ class VisualVerifier:
             (item.text, item.applicable, item.kind) for item in request.requirements
         )
         try:
-            response_schema = verification_schema(requirements, ())
+            response_schema = verification_schema(requirements, (), generation=True)
             user_text = render_generation_verification_user_text(
                 original_prompt=request.original_prompt,
                 requirements=requirements,
@@ -1001,6 +1017,8 @@ class VisualVerifier:
                 "Visual verification data is not finite canonical JSON.",
             ) from error
         system_text = GEN_VERIFY_SYSTEM_TEXT
+        if asks_count(requirements):
+            system_text += "\n\n" + GEN_COUNT_SYSTEM_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
@@ -1013,7 +1031,7 @@ class VisualVerifier:
         return VisualVerifierCall(
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
-            prompt_revision=GEN_OBSERVATION_VERIFY_REVISION,
+            prompt_revision=generation_revision(requirements),
             evidence_source="claude_live"
             if self._settings.verifier_provider_id == "claude-api"
             else "qwen_live",
@@ -1189,6 +1207,7 @@ def _validate_observation_output(
                 for item in request.preservation_goals
             ),
             require_global_structure=request.requires_global_structure,
+            count_texts=_count_texts(request.requirements),
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:
@@ -1198,17 +1217,36 @@ def _validate_observation_output(
         ) from error
 
 
-def _edit_prompt_revision(
-    call: VisualVerifierCall,
-) -> Literal["V06", "OBSERVATION_VERIFY_V02", "OBSERVATION_VERIFY_V03"]:
+def _edit_prompt_revision(call: VisualVerifierCall) -> Literal["V06"] | EditRevision:
     """The edit-path revision of a call; a generation revision never reaches edit provenance."""
 
     revision = call.prompt_revision
-    if revision == "GEN_OBSERVATION_VERIFY_V01":
+    if revision in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"}:
         raise VisualVerifierError(
             "visual_prompt_revision_invalid", "An edit verification used a generation prompt."
         )
+    return cast("Literal['V06'] | EditRevision", revision)
+
+
+def _generation_prompt_revision(call: VisualVerifierCall) -> GenerationRevision:
+    """The generation revision of a call; an edit revision never reaches generation provenance."""
+
+    revision = call.prompt_revision
+    if revision not in {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"}:
+        raise VisualVerifierError(
+            "visual_prompt_revision_invalid", "A generation verification used an edit prompt."
+        )
     return revision
+
+
+def _count_texts(
+    requirements: Sequence[VerificationRequirementInput],
+) -> dict[str, str]:
+    """Per COUNT requirement id, the text whose numerals type the requested number."""
+
+    return {
+        item.requirement_id: item.count_text for item in requirements if item.count_text is not None
+    }
 
 
 def _validate_generation_output(
@@ -1227,6 +1265,7 @@ def _validate_generation_output(
                 (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
                 for item in request.requirements
             ),
+            count_texts=_count_texts(request.requirements),
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:

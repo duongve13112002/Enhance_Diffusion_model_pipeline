@@ -5357,6 +5357,13 @@ class CorrectionReviewSettings(FrozenConfigModel):
     automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
     )
+    # Decision 295 F4 (R-073): ``count_verified`` declares the configured verifier route
+    # qualified to attest a final count, so a passed result whose every COUNT check is a
+    # typed match no longer needs the human final count (G17). Optional in automatic mode;
+    # absent behaves as ``completed_unverified_only`` (G17 unchanged).
+    automatic_count_pass: Literal["completed_unverified_only", "count_verified"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # R-193..R-195: null keeps the automatic ADD terminal (G02) unchanged.
     automatic_add: AutomaticAddSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -5373,7 +5380,7 @@ class CorrectionReviewSettings(FrozenConfigModel):
                     "automatic review requires automatic_protected_evidence and "
                     "automatic_global_pass"
                 )
-        elif any(value is not None for value in automatic_keys):
+        elif any(value is not None for value in (*automatic_keys, self.automatic_count_pass)):
             raise ValueError("automatic_* review settings require review mode automatic")
         return self
 
@@ -6856,6 +6863,36 @@ def generation_correction_output_root(artifact_root: str) -> str:
     return "/".join(parts)
 
 
+class GenerationCountReseedSettings(FrozenConfigModel):
+    """Extra generate-and-verify rounds for a count-only shortfall (decision 295 F3, R-249).
+
+    With ``enabled`` true, a self-hosted job in which no candidate passed, but some
+    candidate missed a pass only on typed count readings (a surplus or a deficit), runs up
+    to ``max_rounds`` more rounds. Each round generates ``candidates_per_round`` new
+    candidates and verifies only them, and the verdicts are ranked together. Every pass
+    rule is unchanged. ``seed_policy`` ``next_candidate`` continues the request's
+    consecutive seeds; ``new_seed`` draws a fresh in-range seed per round and records it.
+    A round starts only if its worst case (``generation_seconds + verification_seconds``)
+    still fits inside ``deadline_share`` of ``job_seconds`` and inside the time the job has
+    left. Absent or disabled, generation runs exactly one round. The extra rounds are
+    outside the R-249 normal-path latency target and are reported in the job record.
+    """
+
+    enabled: StrictBool
+    # Sanity bounds; the material values live in the profile.
+    max_rounds: StrictInt = Field(ge=1, le=4)
+    candidates_per_round: StrictInt = Field(ge=1, le=64)
+    deadline_share: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    seed_policy: Literal["next_candidate", "new_seed"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation count_reseed must declare every setting explicitly")
+        return value
+
+
 class GenerationPipelineSettings(GeneratorRegistrySettings):
     """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
     product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
@@ -6874,15 +6911,38 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     correction: GenerationCorrectionSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 295 F3: absent means one round (no reseed); omitted from dumps while absent so
+    # the settings hash of an undeclared profile stays put.
+    count_reseed: GenerationCountReseedSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value) - {"correction"}:
+        if set(cls.model_fields) - set(value) - {"correction", "count_reseed"}:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_count_reseed(self) -> Self:
+        reseed = self.count_reseed
+        if reseed is None or not reseed.enabled:
+            return self
+        if self.store.interruption_policy == "resume":
+            # A resumed job re-checks its stored seeds against the request's planned seeds
+            # (decision 246); reseeded seeds are outside that plan.
+            raise ValueError("generation count_reseed cannot run with interruption_policy resume")
+        deadlines = self.deadlines
+        round_seconds = deadlines.generation_seconds + deadlines.verification_seconds
+        if round_seconds > reseed.deadline_share * deadlines.job_seconds:
+            raise ValueError(
+                "generation count_reseed deadline_share cannot fit one round of "
+                "generation_seconds + verification_seconds"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_correction_output_location(self) -> Self:

@@ -1685,6 +1685,18 @@ generation_pipeline:
     max_edit_rounds: 2
     max_reference_images: 4
     max_extra_vlm_calls: 1
+  # Decision 295 F3 (R-249): optional count reseed, absent (off) by default. When no candidate
+  # passed and every miss is a typed count miss, a self-hosted job generates up to max_rounds
+  # extra rounds of candidates_per_round new seeds and verifies them with the same acceptance.
+  # Each round reserves generation_seconds + verification_seconds inside
+  # deadline_share * job_seconds; next_candidate continues after the planned seeds, new_seed
+  # draws a random disjoint start. Refused with interruption_policy resume.
+  # count_reseed:
+  #   enabled: true
+  #   max_rounds: 1
+  #   candidates_per_round: 2
+  #   deadline_share: 0.75
+  #   seed_policy: next_candidate  # next_candidate | new_seed
   generators:
     flux2-klein:
       kind: openai_images

@@ -372,6 +372,11 @@ class ProductionGenerationStages:
             candidate_max_pixels=binding.candidate_max_pixels,
             reference_max_pixels=binding.reference_max_pixels,
             cloud=binding.gemini is not None,
+            seed_range=(
+                None
+                if binding.request is None
+                else (binding.request.seed_minimum(), binding.request.max_seed)
+            ),
         )
 
     def plan_calls(self, generator_id: str, n: int, seed: int | None) -> tuple[GenerationCall, ...]:

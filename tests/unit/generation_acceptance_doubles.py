@@ -17,7 +17,9 @@ from typing import Any
 
 from PIL import Image
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.contracts import ImageSize
+from image_correction.count_observation import text_numerals
 from image_correction.editor_contracts import (
     ImageDescriptor,
     ImageMediaType,
@@ -34,8 +36,8 @@ from image_correction.generation_acceptance import (
     references_sha256,
 )
 from image_correction.observation_verify import (
-    GEN_OBSERVATION_VERIFY_REVISION,
     assemble_generation_verification_payload,
+    generation_revision,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import InlineImageAttachment
@@ -67,6 +69,20 @@ NEGATIVE_VIOLATED = "no - forbidden item present"
 DIFFERENT = "no - shown but different"
 MISSING = "no - missing"
 UNCLEAR = "cannot tell - hidden or unclear"
+
+
+def count_reading(text: str, answer: str) -> dict[str, Any]:
+    """The count fields an honest reader gives a COUNT item (decision 295 F1).
+
+    A readable numeral is read as an exact number, counted as shown when the answer is
+    satisfied and one more otherwise; a word numeral is read as no number, counted once.
+    """
+
+    values = text_numerals(text)
+    if not values:
+        return {"requested_form": "no number", "requested_number": "none", "counted": 1}
+    shown = values[0] if answer == SATISFIED else values[0] + 1
+    return {"requested_form": "exactly", "requested_number": values[0], "counted": shown}
 
 
 def png_bytes(color: str, size: tuple[int, int] = (8, 6)) -> bytes:
@@ -180,6 +196,8 @@ def observation_reply(
             "evidence": f"The image shows it ({key}).",
             "answer": chosen,
         }
+        if "counted" in prop["properties"]:
+            reply[key].update(count_reading(label, chosen))
     return json.dumps(reply, ensure_ascii=False)
 
 
@@ -277,13 +295,21 @@ def report_for_request(
             "evidence": f"The image shows {key}.",
             "answer": (statuses or {}).get(key, default),
         }
+        if item.kind is RequirementKind.COUNT:
+            reply[key].update(count_reading(item.count_text or item.text, reply[key]["answer"]))
     reply["other"] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
+    rows = tuple(
+        (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
+        for item in request.requirements
+    )
     assembled = assemble_generation_verification_payload(
         reply,
-        requirements=tuple(
-            (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
+        requirements=rows,
+        count_texts={
+            item.requirement_id: item.count_text
             for item in request.requirements
-        ),
+            if item.kind is RequirementKind.COUNT and item.count_text is not None
+        },
     )
     payload = VerificationPayload.validate_payload(assembled, context=request.validation_context())
     return GenerationVerificationReport(
@@ -297,7 +323,9 @@ def report_for_request(
             planner_provider_id="qwen",
             planner_model_id=planner_model,
             evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
-            prompt_revision=GEN_OBSERVATION_VERIFY_REVISION,
+            prompt_revision=generation_revision(
+                tuple((text, applicable, kind) for _, text, _, applicable, kind in rows)
+            ),
             prompt_sha256="a" * 64,
             ledger_sha256=request.ledger_sha256,
             requirements_sha256=generation_requirements_sha256(
