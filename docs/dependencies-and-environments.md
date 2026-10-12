@@ -76,6 +76,8 @@ R2 WP12-B2e (2026-09-27) makes a dependency change stale served Images Edit evid
 
 Verify exact classes, arguments and returned structures before pinning versions. Record actual Python, library, server, driver/runtime and checkpoint revisions in research/implementation notes. A documentation URL ending in main is not a production version pin. A successful import is not an inference benchmark.
 
+`tzdata` (pinned in `requirements.txt`) supplies the IANA zone data on Windows, which has no system database; the Claude USD budget resolves `usd.time_zone` (for example `Asia/Ho_Chi_Minh`) with `zoneinfo` and fails closed when the zone is unknown.
+
 ## CPU and GPU profiles
 
 Default agent tests must be CPU-bounded and runnable without model downloads, CUDA or paid API access. Optional GPU environments are still isolated virtual environments. Installing or testing a GPU build does not grant permission to run heavy workloads or expose secrets.

@@ -778,13 +778,15 @@ class ClaudeCallLedger:
         await run_non_abandonable_thread(self.settle, reservation, state, receipt)
 
 
-def _settled_usage(receipt_json: str) -> tuple[int, int, int, int] | None:
+def _settled_usage(receipt_json: object) -> tuple[int, int, int, int] | None:
     """Reported (input, output, cache write, cache read) tokens, or ``None`` without usage.
 
     The SDK leaves a cache counter unset when caching was not used, so an absent cache key is
     zero; missing input or output tokens mean no usage arrived and the call costs its worst case.
     """
 
+    if not isinstance(receipt_json, str):
+        return None
     try:
         record = json.loads(receipt_json)
     except ValueError:

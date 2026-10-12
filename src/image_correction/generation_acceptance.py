@@ -1409,7 +1409,11 @@ async def _escalate(
     except Exception as error:
         if is_release_refusal(error):
             raise
-        target.escalation_failure = "failed_escalation_error"
+        # A Claude budget refusal (call cap or USD) keeps its closed code.
+        code = getattr(error, "escalation_failure_code", None)
+        target.escalation_failure = (
+            "failed_escalation_error" if code is None else f"failed_{_code(str(code.value))}"
+        )
         return None
     target.error = None
     target.failure = None

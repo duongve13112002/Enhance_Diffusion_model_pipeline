@@ -1029,3 +1029,89 @@ def test_every_leaf_row_runs_without_the_property_helpers_leaking_state() -> Non
     settle: Callable[..., None] = settle_with
     assert settle is settle_with
     assert asyncio.iscoroutinefunction(drv._claude_snapshot)
+
+
+# --- attempt 2: review findings ------------------------------------------------------------
+
+
+def test_a_row_between_local_midnight_and_utc_midnight_counts_today() -> None:
+    # 00:30 +07 on the 16th is still the 15th in UTC; it belongs to the local day.
+    usd = credit_budget(100.0)
+    result = status(usd, at(16, 20), [UsdSpend(at(16, 0, minute=30), Fraction(2))])
+    assert result.today_spend == 2 and result.spend_before_today == 0
+    assert result.allowance == Fraction(100, 16)
+
+
+def test_a_resume_exempted_crash_row_still_costs_its_worst_case_but_the_job_cap_applies(
+    tmp_path: Path, fixed_zone: None
+) -> None:
+    budget = budget_for({"2026-10": 2.5}, max_calls_per_job=1)
+    store = ledger_at(tmp_path, Clock(at(10)))
+    crashed = reserve_at(store, budget, "crashed", job="job-resume")
+    store.dispatch(crashed)  # The process dies here: the row stays dispatch_started.
+    before = spent(store, budget)
+    assert before == 1
+    store.exempt_interrupted_escalation_calls("job-resume")
+    assert spent(store, budget) == before  # Exemption frees the job cap, never the money.
+    reserve_at(store, budget, "resumed", job="job-resume")  # 1 + 1 <= 2.5, job cap freed.
+    assert spent(store, budget) == 2
+    with pytest.raises(ClaudeUsdBudgetExhaustedError):
+        reserve_at(store, budget, "third", job="job-other")  # 2 + 1 > 2.5.
+
+
+@pytest.mark.parametrize("receipt", [None, 5, b'{"input_tokens": 1}', ["x"]])
+def test_a_non_string_receipt_is_missing_usage(receipt: Any) -> None:
+    from image_correction.claude_call_ledger import _settled_usage
+
+    assert _settled_usage(receipt) is None
+
+
+def test_the_read_out_refusal_is_documented_as_for_a_zero_cost_call() -> None:
+    assert "zero-cost call" in (usd_module.UsdStatus.__doc__ or "")
+
+
+def test_the_status_script_reports_an_unreadable_config_as_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from scripts import claude_usd_status
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["x", "--project-root", str(tmp_path), "--config", str(tmp_path / "missing.yaml")],
+    )
+    assert claude_usd_status.main() == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "unreadable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "label"),
+    [
+        (PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED, "claude_usd_budget_exhausted"),
+        (PlannerEscalationFailureCode.BUDGET_EXHAUSTED, "claude_budget_exhausted"),
+        (None, "claude_rate_limited"),
+    ],
+)
+async def test_prompt_enhancement_records_the_closed_budget_code(
+    monkeypatch: pytest.MonkeyPatch, code: PlannerEscalationFailureCode | None, label: str
+) -> None:
+    from image_correction import claude_escalation
+    from image_correction.prompt_enhancement import PromptEnhancer
+
+    async def refused(*_args: Any, **_kwargs: Any) -> Any:
+        raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED, escalation_failure_code=code)
+
+    monkeypatch.setattr(claude_escalation, "ClaudeEnhancementClient", lambda *a, **k: object())
+    holder = SimpleNamespace(settings=SimpleNamespace(timeout_seconds=30.0), _calls=refused)
+    escalation = SimpleNamespace(provider_id="claude-api", model_id=MODEL, runtime_revision="r")
+    outcome = await PromptEnhancer._escalated(
+        holder,  # type: ignore[arg-type]
+        escalation,  # type: ignore[arg-type]
+        "per_request",
+        "job-1",
+        {},
+        {},
+    )
+    assert outcome == (None, label)

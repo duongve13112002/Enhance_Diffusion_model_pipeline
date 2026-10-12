@@ -28,11 +28,11 @@ New validated block `claude.escalation.budget.usd`: `time_zone` (IANA), `pacing`
 | Thinking billing | https://platform.claude.com/docs/en/build-with-claude/extended-thinking, read 2026-10-13 | raw | `usage.output_tokens_details.thinking_tokens` "reports how many of the billed output tokens were internal reasoning": thinking is billed as output and counts toward `max_tokens`. | documented |
 | Ledger settle content | `claude_call_ledger.py:385-455`, `claude_client.py:868-894` | source | settle stores `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` in `receipt_json` only when a message object arrived; `ClaudeHttp200Error` and API-validation errors settle `succeeded` with no tokens. | source-verified |
 | Un-settled rows | `claude_call_ledger.py:49` | source | `reserved`, `dispatch_started`, `ambiguous`, `succeeded` are spend states; `api_error` (non-200), `cancelled` are not billed; `no_response` is dispatched with no status line. | source-verified |
-| Time zone data on this machine | `zoneinfo.ZoneInfo('UTC')` and `('Asia/Ho_Chi_Minh')` in the project `.venv` | experiment | Both raise `ZoneInfoNotFoundError`: Windows has no tz database and `tzdata` is not installed or in requirements. | experiment |
+| Time zone data on this machine | `zoneinfo.ZoneInfo('UTC')` and `('Asia/Ho_Chi_Minh')` in the project `.venv` | experiment | Attempt 1 found no tz database. The PM then pinned `tzdata==2026.5` in `requirements.txt` and installed it; `ZoneInfo('Asia/Ho_Chi_Minh')` resolves and the real-zone test passes (reviewer-confirmed). | experiment |
 
 ## Decisions and deviations (PM decision pending user review)
 
-- **No `tzdata` here.** Config validates the zone name syntactically; the guard resolves it with `zoneinfo` and fails closed with a setup error when absent. The PM should add `tzdata` (Windows) to the requirements. CPU tests use a fixed +07:00 stand-in (Ho Chi Minh has no DST) through a labelled resolver patch; a real-zone test skips when tz data is missing.
+- **`tzdata==2026.5` is pinned** in `requirements.txt` (PM) and installed. Config validates the zone name syntactically; the guard resolves it with `zoneinfo` and fails closed with a setup error when absent. CPU tests use a fixed +07:00 stand-in (Ho Chi Minh has no DST) through a labelled resolver patch; one real-zone test runs against the installed data.
 - **USD credit is per ledger (per host).** The 8 GB host and the H200 keep separate ledger DBs, so one shared USD 100 cannot be enforced across them. 8 GB example: 100.0; `dev.yaml` and `linux-h200.yaml`: 0.0 (fail closed while escalation is off) until the user splits the credit.
 - **Only escalation rows are priced.** Evaluation-purpose rows have no timestamp (lifetime budget, at most 60 calls) and are not part of the month's spend.
 - **`no_response` is charged at worst case** (the request may have been processed); `api_error` and `cancelled` cost 0.
@@ -68,19 +68,37 @@ Retained literals: `_MTOK = 1_000_000` (price unit, protocol-bound); `CLAUDE_USD
 
 - **Work done:** hard monthly cap and even-daily pacing in the same `BEGIN IMMEDIATE` transaction as the call caps, before every escalation reservation (repair and prompt enhancement included); closed code `usd_budget_exhausted` (`RATE_LIMITED`, `prompt_or_system`, in the precedence sweep); e2e summary `claude.before/after.usd`; `scripts/claude_usd_status.py`; six profiles; docs once (configs/README, generation-pipeline, N070, scripts README, r3_e2e README).
 - **Checks run once (CPU, no network):**
-  - `tests/unit/test_claude_usd_budget.py` plus the 10 Claude/attribution/e2e/profile files: 669 passed, 1 skipped (real-zone test, no tz database).
+  - `tests/unit/test_claude_usd_budget.py` plus the 10 Claude/attribution/e2e/profile files: 669 passed, 1 skipped when attempt 1 ran (real-zone test, before `tzdata` was installed; it now passes).
   - 11 config/profile test files: 549 passed, 24 skipped (existing skips).
   - `ruff format --check` (16 changed Python files): `16 files already formatted`.
   - `ruff check` (same files): `All checks passed!`.
   - `mypy` (project config, 271 source files): `Success: no issues found in 271 source files`.
   - Hypothesis properties ran on the default `ci` profile.
 - **Mutants (scratch copy, focused tests):** 12, all killed (M1 hard cap `>=`; M2 days left without `+1`; M3 month start ignored; M4 tier boundary; M5 cache write at the cheaper TTL; M6 pacing ignoring the call; M7 cancelled rows charged; M8 guard never refuses; M9 pre-guard row costs 0; M10 input bound drops images; M11 US never priced; M12 US skipped when settled). M10 and M11 first survived; two client-level tests were added and both are now killed.
-- **not_run:** live Claude call, full suite (the Ubuntu CI is canonical), real-zone test (skips without tzdata), Windows CI.
+- **not_run:** live Claude call, full suite (the Ubuntu CI is canonical), Windows CI.
 - **Problems and risks:** no tz data here; credit is per host; evaluation rows are unpriced; the prices are a point-in-time read of the pricing page (see Decisions).
 
 ## Handoff
 
 - **Current status:** implemented and self-reviewed; waiting for review. Nothing committed (the PM commits).
 - **What was already done:** everything in the completion report; scratch trees under `.tmp/r3-usd-budget` removed.
-- **What the next agent must do:** review the delta; add `tzdata` to `requirements.txt` (Windows) so `Asia/Ho_Chi_Minh` resolves; decide the per-host credit split and whether evaluation rows are priced; record decisions 296a/297c outcome in STATUS and the plan; run the Ubuntu CI.
-- **What must not be repeated:** the price research, tz-data probe, mutant replay (all 12 killed) and ruff/mypy runs on these bytes.
+- **What the next agent must do:** review the delta; (`tzdata` is now pinned); decide the per-host credit split and whether evaluation rows are priced; record decisions 296a/297c outcome in STATUS and the plan; run the Ubuntu CI.
+- **What must not be repeated:** the price research, mutant replay (all 12 killed) and ruff/mypy runs on these bytes.
+
+## Attempt 2 (`sonnet-usd-a2`, Claude Sonnet 5.5, medium): review P3 fixes
+
+| Finding | Fix |
+|---|---|
+| F1 | `test_a_row_between_local_midnight_and_utc_midnight_counts_today` (row at 00:30 +07 counts in today). |
+| F2 | `test_a_resume_exempted_crash_row_still_costs_its_worst_case_but_the_job_cap_applies`: exemption frees the job cap, spend unchanged, the credit still refuses. |
+| F3 | `prompt_enhancement.py` `_escalated` records `claude_{escalation_failure_code or outcome}`; `generation_acceptance.py` records `failed_{code}` (label `claude_escalation_failed_usd_budget_exhausted` / `..._budget_exhausted`). Tests: `test_prompt_enhancement_records_the_closed_budget_code` (3 cases) and `test_a_claude_budget_refusal_keeps_its_closed_code_...` (2 cases, candidate stays `UNVERIFIED`). |
+| F4 | Documented, not computed: `UsdStatus` docstring says `refusal` is the verdict for a zero-cost call. A next-call worst case depends on the model and request size, which the read-out does not have. Test asserts the wording. |
+| F5 | PM; no `*.local.yaml` touched. |
+| F6 | Stale tzdata rows updated above; one `tzdata` line in `docs/dependencies-and-environments.md`. |
+| Gemini F-01 | `_settled_usage(object)` returns `None` for a non-string receipt (worst case is charged). Test: 4 receipts. |
+| Gemini F-02 | `scripts/claude_usd_status.py` loads the config inside the `try`: JSON `unreadable`, exit 1. Test with a missing config. |
+
+- **Checks (once):** `test_claude_usd_budget.py`, `test_generation_verification_escalation.py`, `test_haiku_escalation.py`, `-n 2`: 225 passed. `ruff check`: All checks passed. `ruff format --check`: 7 files already formatted. mypy on the changed `src` files: no error; the test files carry old errors on unchanged lines only, none on the new lines (the script is not checkable with `src` in one run: duplicate module name, pre-existing layout).
+- **Mutants (scratch copy, focused tests), 5 of 5 killed:** m1 enhancement uses `outcome` only; m2 verification always `failed_escalation_error`; m3 drop the non-string guard in `_settled_usage`; m4 UTC day start; m5 config load moved outside the `try` (a first m5 that removed the load was invalid and was discarded).
+- **not_run:** live Claude call, full suite (Ubuntu CI), Windows CI, replay of the 12 attempt-1 mutants (targets unchanged), F4 computed next-call worst case (by design).
+- **Current status:** all 8 items done; no source behaviour change except the two labels, the `_settled_usage` guard and the script `try`. **What was already done:** see attempt 1. **What the next agent must do:** PM handles F5 (local profiles) and November's credit key; run the Ubuntu CI. **What must not be repeated:** the above mutants, ruff, and focused tests on these bytes.

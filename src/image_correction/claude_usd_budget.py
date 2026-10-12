@@ -67,6 +67,12 @@ class UsdSpend:
 
 @dataclass(frozen=True, slots=True)
 class UsdStatus:
+    """One evaluation of the month's credit.
+
+    ``refusal`` is the verdict for a zero-cost call (the read-out has no request to price); a
+    real call is refused earlier when its worst case exceeds the remainder or the allowance.
+    """
+
     month: str
     credit: Fraction | None
     month_spend: Fraction

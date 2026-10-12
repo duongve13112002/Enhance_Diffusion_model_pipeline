@@ -32,8 +32,8 @@ def main() -> int:
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--config", required=True)
     args = parser.parse_args()
-    resolved = load_runtime_settings(args.config, args.project_root)
     try:
+        resolved = load_runtime_settings(args.config, args.project_root)
         report = usd_report(resolved)
     except Exception as error:
         print(json.dumps({"status": "unreadable", "error_type": type(error).__name__}))
