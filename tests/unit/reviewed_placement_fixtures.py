@@ -241,7 +241,8 @@ def placement_fixture(
             **{
                 key: value
                 for key, value in asdict(limits).items()
-                if key not in {"semantic_vetoes", "ordinal_requests"}
+                if key
+                not in {"semantic_vetoes", "ordinal_requests", "count_reading", "max_context_bytes"}
             },
         ),
         semantic_guard=TEST_GUARD if schema_version == "placement-proposal-v2" else None,

@@ -179,7 +179,9 @@ def dev_placement_limits() -> PlacementLimits:
 
     settings_ = load_runtime_settings("configs/dev.yaml", placement_tests.ROOT).settings
     limits = placement_limits_from_settings(settings_.placement_planning)
-    assert limits is not None and limits.max_placements_per_audit == 1
+    # These are the F4 limits: without count reading they place one object kind (I1),
+    # whatever the automatic ADD kind count of the profile (decision 282b).
+    assert limits is not None and limits.count_reading is False
     return limits
 
 

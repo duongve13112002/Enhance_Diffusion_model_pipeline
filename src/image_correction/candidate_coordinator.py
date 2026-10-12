@@ -22,7 +22,6 @@ from image_correction.automatic_review import (
     record_automatic_pass,
     settle_automatic_exit,
 )
-from image_correction.config import route_window
 from image_correction.correction_jobs import (
     AutoReferenceRevokedError,
     CandidateAttemptRecord,
@@ -254,6 +253,7 @@ class CandidateCoordinatorSettings:
     """Operational policy injected from validated correction configuration."""
 
     policy_mode: CandidatePolicyMode
+    # The whole route chain: configured order, then the editor fallback list (282c).
     ordered_service_ids: tuple[str, ...]
     review_mode: CandidateReviewMode
     max_concurrent_jobs: int
@@ -264,7 +264,6 @@ class CandidateCoordinatorSettings:
     max_editor_logical_calls: int
     max_safe_transport_attempts: int
     retry_ambiguous_outcomes: bool
-    max_edit_rounds: int
     gpu_ids: tuple[int, ...]
     max_gpu_workers: int
     allow_global_edit: bool = False
@@ -319,8 +318,6 @@ class CandidateCoordinatorSettings:
             raise ValueError("safe transport-attempt ceiling is invalid")
         if type(self.retry_ambiguous_outcomes) is not bool or self.retry_ambiguous_outcomes:
             raise ValueError("ambiguous provider outcomes cannot be retried")
-        if type(self.max_edit_rounds) is not int or self.max_edit_rounds < 1:
-            raise ValueError("candidate edit-round limit is invalid")
         if len(self.gpu_ids) != len(set(self.gpu_ids)) or any(
             type(item) is not int or item < 0 for item in self.gpu_ids
         ):
@@ -1516,13 +1513,9 @@ class CandidateCoordinator:
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
         if self._is_placement_job(job_id):
             return self._routes[:1]
-        try:
-            window = route_window(
-                [route.service_id for route in self._routes], self._settings.max_edit_rounds
-            )
-        except ValueError as error:
-            raise CandidateCoordinatorError(str(error)) from None
-        return self._routes[: len(window)]
+        # Edit rounds are route-owned same-editor re-edits (282c), so every chained route
+        # stays eligible; a route runs only after the earlier ones ended uncompleted.
+        return self._routes
 
     def _persist_candidate(
         self,
@@ -1545,7 +1538,7 @@ class CandidateCoordinator:
                 candidate.data,
             )
             raw_artifact_id = raw_artifact.artifact_id
-        for pass_result in result.multipass:
+        for pass_result in (*result.multipass, *result.edit_rounds):
             pass_candidate = pass_result.final_candidate
             raw = None if pass_result.editor_result is None else pass_result.editor_result.candidate
             if raw is not None:
@@ -2022,7 +2015,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
     cloud = correction.cloud_budget
     return CandidateCoordinatorSettings(
         policy_mode=CandidatePolicyMode(correction.candidate_policy.mode),
-        ordered_service_ids=correction.candidate_policy.ordered_service_ids,
+        ordered_service_ids=correction.candidate_policy.route_chain,
         review_mode=CandidateReviewMode(correction.review.mode),
         max_concurrent_jobs=service.max_concurrent_jobs,
         max_queue_jobs=service.max_queue_jobs,
@@ -2032,7 +2025,6 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         max_editor_logical_calls=cloud.max_editor_logical_calls,
         max_safe_transport_attempts=cloud.max_safe_transport_attempts,
         retry_ambiguous_outcomes=cloud.retry_ambiguous_outcomes,
-        max_edit_rounds=resolved.settings.execution.max_edit_rounds,
         gpu_ids=resolved.settings.execution.gpu_ids,
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
@@ -2056,7 +2048,7 @@ def candidate_routes_from_runtime(
     correction = resolved.settings.correction
     if correction is None:
         raise ValueError("correction runtime is not configured")
-    ordered = correction.candidate_policy.ordered_service_ids
+    ordered = correction.candidate_policy.route_chain
     if set(callbacks) != set(ordered):
         raise ValueError("candidate callbacks must cover exactly the configured routes")
     routes: list[CandidateRoute] = []
@@ -2432,6 +2424,11 @@ def _result_summary(
             for item in result.multipass_final_verifications
         ]
         summary["multipass_whole_verified"] = result.multipass_whole_verified
+    if result.edit_rounds:
+        # Decision 282c: every same-editor round, the full first round first.
+        summary["edit_rounds"] = [
+            _result_summary(item, composite_artifact_id=None) for item in result.edit_rounds
+        ]
     if result.multipass_verification_reference_inputs:
         summary["multipass_verification_reference_inputs"] = [
             item.model_dump(mode="json") for item in result.multipass_verification_reference_inputs

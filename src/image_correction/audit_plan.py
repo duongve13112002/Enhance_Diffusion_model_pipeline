@@ -737,13 +737,26 @@ class PlacementPlanData(_PlanData):
     """Non-executable candidate data sharing every structural plan validation."""
 
     @model_validator(mode="after")
-    def require_one_placement_group(self) -> Self:
-        # F4's single-group restriction is an explicit safety-bound invariant.
+    def require_add_placement_groups(self) -> Self:
+        # Safety-bound: every edit is an ADD on its own placement footprints, so no other
+        # operation inherits a placement acceptance. One group per object kind; only a
+        # count-reading plan carries more than one (decision 282b), the F4 human path
+        # still re-derives exactly one group.
+        placement_ids = {
+            region.id for region in self.regions if region.kind is RegionKind.PLACEMENT
+        }
+        owned = [
+            [region_id for region_id in edit.region_ids if region_id in placement_ids]
+            for edit in self.edits
+        ]
+        flattened = [region_id for item in owned for region_id in item]
         if (
             self.recommendation is not Recommendation.EDIT
-            or len(self.edits) != 1
-            or self.edits[0].operation is not EditOperationKind.ADD
-            or not any(region.kind is RegionKind.PLACEMENT for region in self.regions)
+            or not self.edits
+            or any(edit.operation is not EditOperationKind.ADD for edit in self.edits)
+            or any(not item for item in owned)
+            or len(flattened) != len(set(flattened))
+            or set(flattened) != placement_ids
         ):
-            raise ValueError("placement proposal requires one ADD group")
+            raise ValueError("placement proposal requires ADD groups only")
         return self

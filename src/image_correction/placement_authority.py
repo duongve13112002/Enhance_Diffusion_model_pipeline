@@ -258,8 +258,8 @@ def placement_authorizes_plan(
         or time.monotonic() >= authority._expires_monotonic
         or policy.placement_approval != "review_required"
         or policy_sha256(policy) != authority.policy_sha256
-        or len(plan.edits) != 1
-        or plan.edits[0].operation is not EditOperationKind.ADD
+        or not plan.edits
+        or any(edit.operation is not EditOperationKind.ADD for edit in plan.edits)
         or frozenset(edit.id for edit in plan.edits) != authority.edit_ids
         or frozenset(region.id for region in plan.regions if region.kind is RegionKind.PLACEMENT)
         != authority.region_ids

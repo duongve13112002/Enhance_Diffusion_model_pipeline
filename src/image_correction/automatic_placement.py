@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
+from image_correction.add_counts import CountForm
 from image_correction.audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
@@ -51,10 +52,12 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     MAX_ADDED_INSTANCES,
+    MAX_PLACEMENT_GROUPS,
     PLACEMENT_COORDINATE_SCALE,
     EditProposal,
     ObservationVerdict,
     PlacementCode,
+    PlacementDecision,
     PlacementGroup,
     PlacementLimits,
     SemanticVetoTable,
@@ -102,6 +105,8 @@ REASON_PROTECTED_OVERLAP: Final = "automatic_add_protected_overlap"
 REASON_BOXES_OVERLAP: Final = "automatic_add_boxes_overlap"
 REASON_AUTO_REFERENCE_UNSUPPORTED: Final = "automatic_add_auto_reference_unsupported"
 REASON_NOT_ADD: Final = "automatic_add_not_applicable"
+# Decision 282e: an ordinal request whose instance is already visible adds nothing.
+REASON_NOTHING_TO_ADD: Final = "automatic_add_nothing_to_add"
 AUTOMATIC_ADD_REASONS: Final = frozenset(
     {
         REASON_PROPOSAL_INVALID,
@@ -120,6 +125,7 @@ AUTOMATIC_ADD_REASONS: Final = frozenset(
         REASON_BOXES_OVERLAP,
         REASON_AUTO_REFERENCE_UNSUPPORTED,
         REASON_NOT_ADD,
+        REASON_NOTHING_TO_ADD,
     }
 )
 # Protocol-bound mapping of a C2 refusal to the fine-grained automatic reason; any code
@@ -136,6 +142,7 @@ _PLACEMENT_CODE_REASONS: Final[dict[str, str]] = {
     PlacementCode.SIZE_OUT_OF_BOUNDS.value: REASON_AREA_OUT_OF_RANGE,
     PlacementCode.TOUCHES_PROTECTED.value: REASON_PROTECTED_OVERLAP,
     PlacementCode.RELATION_UNSATISFIED.value: REASON_OUT_OF_HOST_OR_REGION,
+    PlacementCode.BOXES_OVERLAP.value: REASON_BOXES_OVERLAP,
 }
 
 IntBox = tuple[int, int, int, int]
@@ -169,6 +176,14 @@ class _RecordData(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 
+class AutomaticPlacementKind(_RecordData):
+    """One further object kind of a multi-kind selection (decision 282b)."""
+
+    reply_sha256: Sha256Digest
+    host_region_id: RegistryId | None
+    box_count: int = Field(ge=1, le=MAX_ADDED_INSTANCES)
+
+
 class AutomaticPlacementRecord(_RecordData):
     """Automatic ADD selection bound to one job; never a human attestation."""
 
@@ -187,9 +202,18 @@ class AutomaticPlacementRecord(_RecordData):
     config_sha256: Sha256Digest
     policy_sha256: Sha256Digest
     ledger_sha256: Sha256Digest
-    # Selected footprints on the 0..1000 wire grid, in plan order.
-    boxes: Annotated[tuple[_RecordBox, ...], Field(min_length=1, max_length=MAX_ADDED_INSTANCES)]
+    # Selected footprints on the 0..1000 wire grid, in plan order; the first kind's boxes
+    # come first, then each entry of ``additional_kinds`` in order.
+    boxes: Annotated[
+        tuple[_RecordBox, ...],
+        Field(min_length=1, max_length=MAX_ADDED_INSTANCES * MAX_PLACEMENT_GROUPS),
+    ]
+    # ``reply_sha256`` and ``host_region_id`` describe the first object kind.
     host_region_id: RegistryId | None
+    # Omitted while empty, so a single-kind record keeps its exact v1 bytes.
+    additional_kinds: Annotated[
+        tuple[AutomaticPlacementKind, ...], Field(max_length=MAX_PLACEMENT_GROUPS - 1)
+    ] = Field(default=(), exclude_if=lambda value: not value)
     # The single route a placement job may run (ordered_service_ids[0]) and its frozen seed.
     service_id: RegistryId
     capability_id: RegistryId
@@ -204,10 +228,12 @@ class DerivedSelection:
 
     plan_payload: dict[str, Any]
     plan_sha256: str
-    reply_sha256: str
+    # One entry per object kind, in group order (decision 282b).
+    reply_sha256s: tuple[str, ...]
+    host_region_ids: tuple[str | None, ...]
+    box_counts: tuple[int, ...]
     boxes: tuple[IntBox, ...]
     protected_boxes: tuple[tuple[float, float, float, float], ...]
-    host_region_id: str | None
     expected_count: int
 
 
@@ -280,11 +306,15 @@ def placement_limits(
     guard: PlacementSemanticGuardSettings | None,
     *,
     ordinal_requests: bool = False,
+    count_reading: bool = False,
+    max_context_bytes: int | None = None,
 ) -> PlacementLimits:
     return PlacementLimits(
         **settings.model_dump(exclude={"enabled"}),
         semantic_vetoes=_vetoes(guard),
         ordinal_requests=ordinal_requests,
+        count_reading=count_reading,
+        max_context_bytes=max_context_bytes,
     )
 
 
@@ -433,7 +463,9 @@ def derive_selection(
 
     Mirrors ``reviewed_placement.revalidate_proposal`` without any human proposal: groups,
     strict reply parse, geometry, finalization and plan regeneration must all agree with
-    the stopped plan. The size, aspect, disjointness and mask checks are then added.
+    the stopped plan. The size, aspect, disjointness and mask checks are then added. A
+    ``vlm_reading`` plan may hold one group per object kind (decision 282b); every kind
+    must pass, and the checks run over the union of their boxes.
     """
 
     if len(evidence.observations) != len(ledger.requirements):
@@ -451,7 +483,14 @@ def derive_selection(
         item.index: EditProposal(item.scope, item.target, item.operation, item.instruction)
         for item in evidence.edits
     }
-    placement_limit = placement_limits(planning, guard, ordinal_requests=limits.ordinal_requests)
+    reading = limits.count_reading == "vlm_reading"
+    placement_limit = placement_limits(
+        planning,
+        guard,
+        ordinal_requests=limits.ordinal_requests,
+        count_reading=reading,
+        max_context_bytes=limits.max_placement_context_bytes if reading else None,
+    )
     grouped = placement_proposal_groups(
         ledger=ledger,
         verdicts=verdicts,
@@ -459,7 +498,7 @@ def derive_selection(
         policy=request.policy,
         limits=placement_limit,
     )
-    if len(grouped.groups) != 1 or grouped.failures:
+    if not grouped.groups or grouped.failures:
         failed = set(grouped.failures.values())
         # A named bound is reported as itself: it is a statement about the request, not a
         # failure to read it.
@@ -469,29 +508,29 @@ def derive_selection(
                     reason_for_placement_code(code.value),
                     next((text for text in grouped.details.values() if text), ""),
                 )
+        if PlacementCode.COUNT_UNESTABLISHED not in failed:
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
         raise AutomaticPlacementError(
-            _text_reason(ledger, REASON_COUNT_UNESTABLISHED)
-            if PlacementCode.COUNT_UNESTABLISHED in failed
-            else REASON_PROPOSAL_INVALID
+            REASON_COUNT_UNESTABLISHED
+            if placement_limit.count_reading
+            else _text_reason(ledger, REASON_COUNT_UNESTABLISHED)
         )
-    group = grouped.groups[0]
-    if not _total_established(ledger, group):
-        raise AutomaticPlacementError(REASON_COUNT_UNQUANTIFIED)
-    try:
-        reply = parse_placement_reply(ledger, group, placement_limit, evidence.reply_payload)
-    except (ValidationError, ValueError, TypeError) as error:
-        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
-    # O1: "a second mug" is accepted only with exactly n - 1 visible, and then adds exactly
-    # one object: "a fourth mug" with three visible places one, like "exactly 4 mugs" does.
-    if group.ordinal and reply.visible_count != group.required_total - 1:
-        raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
-    decision = validate_placement(ledger, group, reply, placement_limit)
-    if decision.code is not None:
-        raise AutomaticPlacementError(
-            reason_for_placement_code(decision.code.value), decision.detail
+    payloads = evidence.reply_payloads
+    if len(payloads) != len(grouped.groups):
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    decisions: list[PlacementDecision] = []
+    expected_counts: list[int] = []
+    for group, payload in zip(grouped.groups, payloads, strict=True):
+        decision, expected = _derive_group(
+            ledger, group, payload, placement_limit, original_prompt=request.original_prompt
         )
-    outcome = finalize_placements(grouped, (decision,), placement_limit)
-    if not outcome.accepted_by_index():
+        decisions.append(decision)
+        expected_counts.append(expected)
+    outcome = finalize_placements(grouped, tuple(decisions), placement_limit)
+    refused = next((item.code for item in outcome.decisions if item.code is not None), None)
+    if refused is not None:
+        raise AutomaticPlacementError(reason_for_placement_code(refused.value))
+    if len(outcome.accepted()) != len(grouped.groups):
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
     regenerated = assemble_audit_plan(
         ledger=ledger, verdicts=verdicts, proposals=edits, placements=outcome
@@ -512,36 +551,88 @@ def derive_selection(
     except (ValidationError, ValueError) as error:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
     placement_regions = tuple(item for item in data.regions if item.kind is RegionKind.PLACEMENT)
-    host_ids = {item.parent_region_id for item in placement_regions}
-    if len(data.edits) != 1 or len(host_ids) != 1:
+    if not placement_regions or len(data.edits) != len(decisions):
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
-    host_region_id = next(iter(host_ids))
-    selected = tuple(_to_wire_box(box) for box in decision.new_boxes)
+    by_id = {item.id: item for item in placement_regions}
+    host_region_ids: list[str | None] = []
+    for edit in data.edits:
+        hosts = {by_id[item].parent_region_id for item in edit.region_ids if item in by_id}
+        if len(hosts) != 1:
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+        host_region_ids.append(next(iter(hosts)))
+    selected = tuple(_to_wire_box(box) for item in decisions for box in item.new_boxes)
+    protected = tuple(box for item in decisions for box in item.protected)
     region_boxes: list[IntBox] = []
     for region in placement_regions:
         if region.box_xyxy_norm is None:
             raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
         corner = region.box_xyxy_norm
         region_boxes.append(_to_wire_box(corner))
-    expected_count = group.required_total - reply.visible_count
+    expected_count = sum(expected_counts)
     check_selection(
         selected,
         expected_count=expected_count,
         width=request.source_size.width,
         height=request.source_size.height,
         limits=limits,
-        protected_boxes=decision.protected,
+        protected_boxes=protected,
         plan_region_boxes=tuple(region_boxes),
     )
     return DerivedSelection(
         plan_payload=regenerated,
         plan_sha256=plan_sha256,
-        reply_sha256=hashlib.sha256(canonical_data(evidence.reply_payload)).hexdigest(),
+        reply_sha256s=tuple(
+            hashlib.sha256(canonical_data(payload)).hexdigest() for payload in payloads
+        ),
+        host_region_ids=tuple(host_region_ids),
+        box_counts=tuple(len(item.new_boxes) for item in decisions),
         boxes=selected,
-        protected_boxes=decision.protected,
-        host_region_id=host_region_id,
+        protected_boxes=protected,
         expected_count=expected_count,
     )
+
+
+def _derive_group(
+    ledger: RequirementLedger,
+    group: PlacementGroup,
+    payload: dict[str, Any],
+    limits: PlacementLimits,
+    *,
+    original_prompt: str,
+) -> tuple[PlacementDecision, int]:
+    """Validate one group's stored reply; return its decision and how many it adds."""
+
+    # Decision 282d: a reading group takes its count from the cross-checked reply, so the
+    # English total grammar neither fixes nor refuses it.
+    if not group.count_reading and not _total_established(ledger, group):
+        raise AutomaticPlacementError(REASON_COUNT_UNQUANTIFIED)
+    try:
+        reply = parse_placement_reply(ledger, group, limits, payload)
+    except (ValidationError, ValueError, TypeError) as error:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    # O1: "a second mug" is accepted only with exactly n - 1 visible, and then adds exactly
+    # one object: "a fourth mug" with three visible places one, like "exactly 4 mugs" does.
+    if group.ordinal and reply.visible_count != group.required_total - 1:
+        raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
+    decision = validate_placement(ledger, group, reply, limits, original_prompt=original_prompt)
+    if decision.code is not None:
+        if (
+            decision.code is PlacementCode.COUNT_INCONSISTENT
+            and reply.reading is not None
+            and reply.reading.form is CountForm.ORDINAL
+        ):
+            raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
+        raise AutomaticPlacementError(
+            reason_for_placement_code(decision.code.value), decision.detail
+        )
+    # A reading group adds what ``validate_placement`` derived from the cross-checked
+    # reading; it already equals the number of new boxes.
+    expected = (
+        len(decision.new_boxes)
+        if group.count_reading
+        else group.required_total - reply.visible_count
+    )
+    return decision, expected
 
 
 def protected_mask_pngs(
@@ -593,7 +684,7 @@ def build_record(
         planning_evidence_sha256=planning_evidence_sha256,
         stopped_plan_sha256=stopped_plan_sha256,
         plan_sha256=derived.plan_sha256,
-        reply_sha256=derived.reply_sha256,
+        reply_sha256=derived.reply_sha256s[0],
         source_sha256=request.source_sha256,
         source_width=request.source_size.width,
         source_height=request.source_size.height,
@@ -601,7 +692,16 @@ def build_record(
         policy_sha256=policy_sha256,
         ledger_sha256=ledger.sha256,
         boxes=derived.boxes,
-        host_region_id=derived.host_region_id,
+        host_region_id=derived.host_region_ids[0],
+        additional_kinds=tuple(
+            AutomaticPlacementKind(reply_sha256=digest, host_region_id=host, box_count=count)
+            for digest, host, count in zip(
+                derived.reply_sha256s[1:],
+                derived.host_region_ids[1:],
+                derived.box_counts[1:],
+                strict=True,
+            )
+        ),
         service_id=service_id,
         capability_id=capability_id,
         editor_seed=editor_seed,

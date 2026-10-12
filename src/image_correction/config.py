@@ -8,7 +8,7 @@ import ipaddress
 import math
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
@@ -5030,7 +5030,9 @@ class ExecutionSettings(FrozenConfigModel):
     gpu_count: StrictInt = Field(default=1, ge=0)
     max_gpu_workers: StrictInt = Field(default=1, ge=0)
     max_concurrent_requests: StrictInt = Field(default=1, ge=1)
-    max_edit_rounds: StrictInt = Field(default=1, ge=1)
+    # Decision 282c: the maximum number of same-editor edit rounds per candidate route
+    # (edit, verify, re-edit only the failed part); editor fallback is a separate list.
+    max_edit_rounds: StrictInt = Field(default=2, ge=1, le=100)
     max_extra_vlm_calls: StrictInt = Field(default=1, ge=0)
     resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
     idle_grace_seconds: Literal[0] = 0
@@ -5206,6 +5208,20 @@ class AutomaticAddSettings(FrozenConfigModel):
     # R-195: read "a second mug" (2nd..999th) as a final total n and add exactly one object
     # when n - 1 are visible; false keeps it terminal.
     ordinal_requests: StrictBool
+    # Decision 282d: ``vlm_reading`` lets the placement call read the count from the
+    # original prompt in any language, with a deterministic numeral cross-check
+    # (``add_counts``); ``closed_grammar`` keeps the English count grammar of C2.
+    count_reading: Literal["closed_grammar", "vlm_reading"]
+    # Decision 282b: how a plan that adds several object kinds is edited. ``one_pass`` sends
+    # every kind in one editor call; ``sequential`` runs one route-owned pass per kind
+    # (``correction.references.multipass``) and then one whole-request verification. Only
+    # ``vlm_reading`` places more than one kind.
+    multi_kind_mode: Literal["one_pass", "sequential"]
+    # D6: UTF-8 bytes of keep and must-not-appear context (prompt lists and their schema
+    # sections) one ``vlm_reading`` placement call may carry; more refuses as
+    # ``placement_context_limit_exceeded``. Size it inside the VLM context window per slot.
+    # Null exactly when ``closed_grammar`` keeps the item caps of the F4 protocol.
+    max_placement_context_bytes: StrictInt | None = Field(ge=256, le=262_144)
     review_page_enabled: StrictBool
     # A bare file name below the job's run output directory.
     review_page_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.html$")
@@ -5221,6 +5237,13 @@ class AutomaticAddSettings(FrozenConfigModel):
     def bounds_are_ordered(self) -> AutomaticAddSettings:
         if self.min_area_fraction >= self.max_area_fraction:
             raise ValueError("automatic ADD minimum area must be below the maximum")
+        if (self.max_placement_context_bytes is None) != (self.count_reading == "closed_grammar"):
+            raise ValueError(
+                "automatic ADD max_placement_context_bytes is required for vlm_reading and "
+                "null for closed_grammar"
+            )
+        if self.multi_kind_mode == "sequential" and self.count_reading != "vlm_reading":
+            raise ValueError("automatic ADD sequential multi-kind mode requires vlm_reading")
         return self
 
 
@@ -5264,10 +5287,24 @@ class CorrectionReviewSettings(FrozenConfigModel):
 
 
 class CorrectionCandidatePolicySettings(FrozenConfigModel):
+    """Primary editor order plus the separate editor fallback list (decision 282c).
+
+    The route chain is ``ordered_service_ids`` then ``fallback_service_ids``; a later
+    route runs only after every earlier route ended without a completed result. Edit
+    rounds (``execution.max_edit_rounds``) re-edit with the same route and never count
+    routes. Tracked profiles state ``fallback_service_ids`` explicitly, even when empty.
+    """
+
     mode: Literal["single", "ordered", "capability_aware"]
     ordered_service_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    # Absent means no fallback (fail closed, never an implied route). An empty list is
+    # left out of dumps and the settings hash so evidence bound to a profile without
+    # fallback routes stays current and dumped settings still validate.
+    fallback_service_ids: tuple[str, ...] = Field(
+        default=(), max_length=64, exclude_if=lambda value: not value
+    )
 
-    @field_validator("ordered_service_ids")
+    @field_validator("ordered_service_ids", "fallback_service_ids")
     @classmethod
     def validate_service_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) != len(set(value)):
@@ -5278,9 +5315,19 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_mode(self) -> CorrectionCandidatePolicySettings:
-        if self.mode == "single" and len(self.ordered_service_ids) != 1:
+        if self.mode == "single" and (
+            len(self.ordered_service_ids) != 1 or self.fallback_service_ids
+        ):
             raise ValueError("single candidate policy requires exactly one service")
+        if set(self.ordered_service_ids).intersection(self.fallback_service_ids):
+            raise ValueError("editor fallback list repeats an ordered editor service")
         return self
+
+    @property
+    def route_chain(self) -> tuple[str, ...]:
+        """Every route a correction job may try, primary order first."""
+
+        return (*self.ordered_service_ids, *self.fallback_service_ids)
 
 
 # Bounded parser limit for one technical-verification canvas.
@@ -6131,19 +6178,20 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
 class PlacementPlanningSettings(FrozenConfigModel):
     """Bounded Qwen placement of an object that a requirement adds (user decision 123).
 
-    ``max_placements_per_audit`` is pinned to the safety invariant
-    ``MAX_AUTONOMOUS_PLACEMENT_GROUPS``; a unit test keeps both equal. How many instances of
-    one object a request adds has no setting (decision 278): the VLM reply protocol bound
-    ``MAX_ADDED_INSTANCES`` in ``observation_audit`` is the only limit besides feasibility.
-    Every setting must be declared explicitly.
+    ``max_placements_per_audit`` above 1 is accepted only for automatic ADD with
+    ``count_reading: vlm_reading`` (decision 282b); its ceiling is the protocol bound
+    ``observation_audit.MAX_PLACEMENT_GROUPS`` (a unit test keeps them equal). How many
+    instances of one object a request adds has no setting (decision 278): the VLM reply
+    protocol bound ``MAX_ADDED_INSTANCES`` in ``observation_audit`` is the only limit besides
+    feasibility. Every setting must be declared explicitly.
     """
 
     enabled: StrictBool
-    # Objects to add that one audit may place; one Qwen call (plus repair) each. Autonomous
-    # placement is single-object in this release (safety invariant I1: no pairwise proof
-    # that two texts name different objects), so 1 is the only accepted value and any
-    # larger one fails at load. Two or more objects in a plan go to review.
-    max_placements_per_audit: StrictInt = Field(ge=1, le=1)
+    # Object kinds one audit may place; one VLM call (plus repair) each, all inside the
+    # correction planning stage. The closed English grammar and human F4 place one kind
+    # (safety invariant I1); only the automatic ``vlm_reading`` planner places several,
+    # refusing kinds that cite one count phrase or whose footprints touch (decision 282b).
+    max_placements_per_audit: StrictInt = Field(ge=1, le=8)
     # Footprint area of one added instance, as a fraction of the image area.
     min_box_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
     max_box_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
@@ -6558,7 +6606,8 @@ class GenerationCorrectionSettings(FrozenConfigModel):
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$", min_length=1, max_length=128
     )
     preservation_mode: Literal["semantic", "pixel_exact"]
-    max_edit_rounds: StrictInt = Field(ge=0, le=100)
+    # Same-editor edit rounds the correction request asks for (decision 282c, at least 1).
+    max_edit_rounds: StrictInt = Field(ge=1, le=100)
     max_reference_images: StrictInt = Field(ge=0, le=64)
     max_extra_vlm_calls: StrictInt = Field(ge=0, le=100)
 
@@ -7074,6 +7123,43 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "automatic ADD area bounds must stay inside the placement_planning bounds"
                 )
+            references = None if self.correction is None else self.correction.references
+            if automatic_add.multi_kind_mode == "sequential" and (
+                references is None or not references.multipass.enabled
+            ):
+                raise ValueError(
+                    "automatic ADD sequential multi-kind mode requires enabled "
+                    "correction.references.multipass"
+                )
+            if (
+                automatic_add.multi_kind_mode == "sequential"
+                and references is not None
+                and references.multipass.max_passes < placement.max_placements_per_audit
+            ):
+                # One pass per kind: a smaller pass limit would refuse every plan that
+                # uses the configured kind count.
+                raise ValueError(
+                    "automatic ADD sequential multi-kind mode needs multipass max_passes of "
+                    "at least max_placements_per_audit"
+                )
+        reading = (
+            automatic_add is not None
+            and automatic_add.enabled
+            and automatic_add.count_reading == "vlm_reading"
+        )
+        if (
+            placement is not None
+            and placement.enabled
+            and placement.max_placements_per_audit > 1
+            and not reading
+        ):
+            # I1: only the automatic count-reading planner can place a second kind, so a
+            # larger value would be an ignored setting everywhere else. A disabled block
+            # places nothing, so it keeps its declared value.
+            raise ValueError(
+                "max_placements_per_audit above 1 requires enabled automatic ADD with "
+                "count_reading vlm_reading"
+            )
         # A declared placement_semantic_guard stays inert while placement is off: no
         # proposal exists for it to qualify, so disabling placement keeps the guard block.
         if placement is None or not placement.enabled:
@@ -7088,9 +7174,9 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("placement call timeout cannot exceed the vision request timeout")
         correction = self.correction
         if correction is not None:
-            # Worst case: every object to add spends its call and its repair at the full
-            # per-call timeout, all inside the correction planning stage. The object count is
-            # the validated ``max_placements_per_audit``, which is always 1 in this release.
+            # Worst case: every object kind to add spends its call and its repair at the full
+            # per-call timeout, all inside the correction planning stage; the kind count is
+            # the validated ``max_placements_per_audit``.
             worst_case = (
                 placement.max_placements_per_audit
                 * (1 + placement.max_schema_repairs)
@@ -7347,7 +7433,7 @@ class RuntimeSettings(FrozenConfigModel):
             return self
         if not correction.service.enabled:
             raise ValueError("configured correction runtime must enable its service")
-        ordered = correction.candidate_policy.ordered_service_ids
+        ordered = correction.candidate_policy.route_chain
         missing = set(ordered).difference(self.editor.services)
         if missing:
             raise ValueError("candidate policy references an unknown editor service")
@@ -7386,8 +7472,6 @@ class RuntimeSettings(FrozenConfigModel):
             # reproductions; their correction composition refuses the same routes
             # before any store opens (PM decision pending user review).
             raise ValueError("standalone correction orders editors only through Images Edit routes")
-        if self.execution.max_edit_rounds < len(ordered):
-            raise ValueError("execution edit-round limit cannot cover candidate policy")
         if self.execution.max_concurrent_requests < correction.service.max_concurrent_jobs:
             raise ValueError("execution concurrency cannot undercut correction admission")
         if not self.execution.save_artifacts:
@@ -7501,15 +7585,19 @@ class RuntimeSettings(FrozenConfigModel):
             for service_id in ordered
             if (images := self.editor.openai_images_for_route(service_id)) is not None
         )
+        # Decision 282c: one candidate stage runs up to max_edit_rounds same-editor rounds.
         if editor_budgets and service.candidate_timeout_seconds < (
-            service.support_timeout_seconds + max(editor_budgets) + service.cleanup_timeout_seconds
+            service.support_timeout_seconds
+            + self.execution.max_edit_rounds * max(editor_budgets)
+            + service.cleanup_timeout_seconds
         ):
             raise ValueError(
-                "correction candidate stage must cover support, one editor worker startup plus "
-                "request deadline, and cleanup"
+                "correction candidate stage must cover support, every edit round's editor "
+                "worker startup plus request deadline, and cleanup"
             )
-        # R2 WP5 carry-over (a): the ordered routes run one after another inside one job,
-        # so the job budget must cover planning plus one candidate stage per route.
+        # R2 WP5 carry-over (a): the chained routes (ordered, then fallback) run one after
+        # another inside one job, so the job budget covers planning plus one candidate
+        # stage per route.
         if service.job_timeout_seconds < (
             service.planning_timeout_seconds + len(ordered) * service.candidate_timeout_seconds
         ):
@@ -8141,22 +8229,6 @@ def project_service_secret_loader(resolved: ResolvedRuntimeSettings) -> SecretLo
     if expected != resolved.service_credential_root:
         raise ConfigurationError("service credential context does not match its profile")
     return SecretLoader(paths if expected is None else ProjectPaths(expected))
-
-
-def route_window(ordered: Sequence[str], max_edit_rounds: int) -> tuple[str, ...]:
-    """Every ordered candidate route, or a failure naming both numbers.
-
-    Configuration already requires ``execution.max_edit_rounds`` to cover the order, so a
-    shortfall means the two were built apart; a silent slice would run fewer routes than
-    the profile declares.
-    """
-
-    if len(ordered) > max_edit_rounds:
-        raise ValueError(
-            f"{len(ordered)} candidate routes are configured but "
-            f"execution.max_edit_rounds allows {max_edit_rounds}"
-        )
-    return tuple(ordered)
 
 
 def outbound_ca_forbidden_secret_root(resolved: object) -> Path | None:

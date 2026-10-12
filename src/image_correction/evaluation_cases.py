@@ -220,7 +220,8 @@ class EvaluationCase(EvaluationModel):
         for reference in self.references:
             if not set(reference.requirement_ids).issubset(requirement_ids):
                 raise ValueError("reference binds an unknown requirement")
-        if len(self.references) > self.policy.max_reference_images:
+        budget = self.policy.max_reference_images
+        if budget is not None and len(self.references) > budget:
             raise ValueError("case references exceed the policy budget")
 
         editor_route = self.expected_route in {ExpectedRoute.LOCAL_EDITOR, ExpectedRoute.GEMINI}

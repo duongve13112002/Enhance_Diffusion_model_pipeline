@@ -993,7 +993,8 @@ execution:
   gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 16
-  max_edit_rounds: 1
+  # Decision 282c: same-editor edit rounds maximum (edit, verify, re-edit the missing part).
+  max_edit_rounds: 2
   max_extra_vlm_calls: 1
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
@@ -1003,7 +1004,8 @@ correction:
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
-    max_plural_candidates: 8
+    # Decision 278 / audit D5: the SAM response ceiling, not a product cap.
+    max_plural_candidates: 128
     preview_max_side: 256
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
@@ -1071,17 +1073,33 @@ correction:
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:
       enabled: true
+      # Decision 273 / audit D8: the area and aspect ranges are provisional and
+      # uncalibrated; replace them from measured R3-E2E placements.
       min_area_fraction: 0.002
       max_area_fraction: 0.25
       min_aspect: 0.25
       max_aspect: 4.0
       # R-195: "a second mug" adds one object when exactly one mug is visible.
       ordinal_requests: true
+      # Decision 282d: the placement call reads the count from the original prompt in
+      # any language, cross-checked over every numeral system; closed_grammar keeps
+      # the English count grammar.
+      count_reading: vlm_reading
+      # Decision 282b: several object kinds are added in one editor call; sequential
+      # runs one pass per kind and needs correction.references.multipass enabled.
+      multi_kind_mode: one_pass
+      # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+      # must-not-appear items; it must stay inside the VLM context of one slot.
+      max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
   candidate_policy:
     mode: ordered
     ordered_service_ids: [sdxl-images-edit]
+    # Decision 282c: the H200 editor fallback list. Empty (PM decision pending user
+    # review) because the other H200 routes are evaluation-only and automatic review
+    # refuses non-production routes; a qualified route is added here, not to the order.
+    fallback_service_ids: []
   technical_verification:
     sdxl-images-edit:
       max_candidate_bytes: 33554432
@@ -1093,16 +1111,18 @@ correction:
       fixed_canvas_width: null
       fixed_canvas_height: null
   # R2 WP11: explicit per-route strategy (native_only | deterministic_composite),
-  # no default and no fallback. native_only keeps the raw candidate as the final
-  # image; the PM switches a route to deterministic_composite after the real-raster
-  # review (docs/editors.md, "Deterministic composite").
+  # no default and no fallback. Decision 203a: SDXL uses deterministic_composite as on
+  # dev (hard edge, inner_feather_px 0, N035); the raw candidate stays evidence and the
+  # composite never claims editor preservation (docs/editors.md, "Deterministic
+  # composite"). candidate_color_metadata is undeclared because the H200 editor's PNG
+  # colour chunks are not inspected yet, so only the post-call comparison applies.
   preservation:
     sdxl-images-edit:
-      strategy: native_only
-      inner_feather_px: null
-      png_compress_level: null
-      max_feather_pixel_passes: null
-      candidate_color_metadata: null
+      strategy: deterministic_composite
+      inner_feather_px: 0
+      png_compress_level: 6
+      max_feather_pixel_passes: 1073741824
+      candidate_color_metadata: undeclared
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -1385,8 +1405,10 @@ generation_pipeline:
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
 # F4: retain bounded box proposals for exact human acceptance through the W2 fork.
-# The 60 s call and one repair fit this profile's 600 s planning stage. These are
-# configured limits, not measured H200 qualification or placement quality evidence.
+# Up to 4 object kinds (automatic vlm_reading, decision 282b; provisional, PM decision
+# pending user review), each a 60 s call and one repair: 480 s of the 600 s planning
+# stage. These are configured limits, not measured H200 qualification or placement
+# quality evidence.
 policy:
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.
@@ -1395,7 +1417,7 @@ policy:
   placement_approval: review_required
 placement_planning:
   enabled: true
-  max_placements_per_audit: 1
+  max_placements_per_audit: 4
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3

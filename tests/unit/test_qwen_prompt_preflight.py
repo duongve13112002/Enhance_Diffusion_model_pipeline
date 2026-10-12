@@ -732,7 +732,7 @@ def test_production_composition_wires_qwen_review_guard(
     )
     correction = SimpleNamespace(
         service=service,
-        candidate_policy=SimpleNamespace(ordered_service_ids=("qwen",)),
+        candidate_policy=SimpleNamespace(ordered_service_ids=("qwen",), route_chain=("qwen",)),
         preservation={"qwen": SimpleNamespace(max_resolution=None)},
     )
     resolved = SimpleNamespace(settings=SimpleNamespace(correction=correction, editor=editor))

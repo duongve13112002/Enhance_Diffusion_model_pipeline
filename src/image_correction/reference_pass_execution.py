@@ -86,11 +86,16 @@ def run_reference_passes(
         if capabilities.reference_support is ReferenceSupport.NONE
         else capabilities.max_reference_images
     )
-    cap = min(route_cap, support.policy.max_reference_images)
+    cap = support.policy.reference_budget(route_cap)
     if settings.mode == "auto":
         cap = min(cap, settings.total_reference_limit)
-    if len(all_refs) <= cap:
+    sequential = _sequential_add(resolved, plan)
+    if len(all_refs) <= cap and not sequential:
         return None
+    if sequential and not all_refs:
+        # A reference-free object pass sends no reference, so the route's reference
+        # capacity is not a constraint on it.
+        cap = max(cap, 1)
 
     def refusal(code: str) -> CorrectionPipelineResult:
         # Capability absence guarantees no editor call, even before support is assembled.
@@ -383,6 +388,26 @@ def run_reference_passes(
             return _chain(checked, results, final_verifications)
         final = checked
     return _chain(final, results, final_verifications)
+
+
+def _sequential_add(resolved: ResolvedRuntimeSettings, plan: Any) -> bool:
+    """Whether ``automatic_add.multi_kind_mode: sequential`` splits this plan (282b).
+
+    Only a plan of two or more ADD edits, as the automatic count-reading planner builds,
+    runs one pass per object kind; every other plan keeps its own path.
+    """
+
+    from image_correction.audit_plan import EditOperationKind
+
+    correction = resolved.settings.correction
+    automatic = None if correction is None else correction.review.automatic_add
+    return (
+        automatic is not None
+        and automatic.enabled
+        and automatic.multi_kind_mode == "sequential"
+        and len(plan.edits) > 1
+        and all(edit.operation is EditOperationKind.ADD for edit in plan.edits)
+    )
 
 
 def _persist_pass(

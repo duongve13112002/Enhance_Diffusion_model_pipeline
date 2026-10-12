@@ -75,7 +75,7 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 |---|---|---|---|---|---|---|
 | 3.1 | Ordered correction routes | mandatory-config | `correction.candidate_policy.ordered_service_ids` | main dev `[flux2-klein-images-edit, sdxl-images-edit]` (D:1447); integration dev `[qwen-image-images-edit, flux2-klein-images-edit, sdxl-images-edit]` (I:dev.yaml:1538); H `[sdxl-images-edit]` (H:635) | main (YAML) / r3-integration (Qwen first, decision 169a) | C:4208, DI:185 |
 | 3.2 | Candidate policy mode | choice | `correction.candidate_policy.mode` single / ordered / capability_aware | ordered (D:1446); no src default | main | C:4207 |
-| 3.3 | Edit rounds | mandatory-config | `execution.max_edit_rounds` (must be >= number of ordered routes) | D 2 (D:1383), I 3 (I:dev.yaml:1468), H 1 (H:571); src default 1 (C:4056) | main / r3-integration | R:284 |
+| 3.3 | Edit rounds | mandatory-config | `execution.max_edit_rounds` (same-editor re-edit rounds since decision 282c; no longer tied to the route count) | D 2 (D:1383), I 3 (I:dev.yaml:1468), H 1 (H:571); src default 1 (C:4056) | main / r3-integration | R:284 |
 | 3.4 | SDXL inpainting route (managed) | optional-default-on | `editor.local_services.sdxl`, `editor.services.sdxl-images-edit`, `editor.openai_images_routes.sdxl-images-edit` | enabled, production_eligible, 20 steps, guidance 8.0, strength 0.99, CPU offload true (D:464-508, D:1076-1087); SDXL repo/revision pinned (C:139) | main | D:464-520, E:20 |
 | 3.5 | SDXL negative prompt | optional-default-off | `editor.local.negative_prompt` | null (I:dev.yaml:546); src default null | r3-integration | I:config.py:1861-1862 |
 | 3.6 | FLUX.2 Klein 4B route (managed, native mask) | optional-default-on | `editor.local_services.flux2-klein`, `editor.services.flux2-klein-images-edit` | enabled, production_eligible true, references off, 4 steps, guidance 8.0, strength 0.8 (D:585-661, D:1088-1099) | main | D:585-661, DI:16 (decision 2) |
@@ -115,7 +115,7 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 | 4.7 | Preservation policy | choice | `policy.preservation_mode` pixel_exact / semantic | pixel_exact (D:1373); src default pixel_exact (C:4037) | main | C:4037 |
 | 4.8 | Global edit, pose, layout permissions | optional-default-off | `policy.{allow_global_edit,allow_pose_change,allow_layout_change}` | false (D:1369-1371); src false (C:4033-4035) | main | C:4033-4035 |
 | 4.9 | Same-size output | optional-default-on | `policy.require_same_size` | true (D:1374); src true (C:4038) | main | C:4038 |
-| 4.10 | Support-preview envelope | mandatory-config | `correction.support_preview.{envelope_dilation_px,max_envelope_fraction,max_plural_candidates,preview_max_side}` | 8 / 0.4 / 8 / 256 (D:1390-1394) | main | C:4342-4346 |
+| 4.10 | Support-preview envelope | mandatory-config | `correction.support_preview.{envelope_dilation_px,max_envelope_fraction,max_plural_candidates,preview_max_side}` | 8 / 0.4 / 128 / 256 (D5: plural bound is the SAM ceiling) | main | C:4342-4346 |
 | 4.11 | Reviewed relation envelope | choice | `correction.support_preview.relation_envelope_mode` disabled / reviewed_hull | disabled (I:dev.yaml:1482); no src default | r3-integration | I:config.py:4693 |
 | 4.12 | Preservation report mode `off` / `report` / `gate` | optional-default-off | per-route mode (key name not yet defined); `gate` refused until calibrated | default `off` (decision 184a) | planned (not implemented) | DI:200, ST:298 |
 

@@ -84,17 +84,31 @@ class CorrectionPolicy(ContractModel):
     require_same_size: StrictBool = True
     reference_asset_paste: Literal[False] = False
     generated_region_reinsert: Literal[False] = False
-    max_edit_rounds: StrictInt = Field(default=1, ge=0, le=100)
-    allow_partial_result: StrictBool = False
-    max_reference_images: StrictInt = Field(default=8, ge=0, le=1_000)
+    # Same-editor edit rounds this request allows (decision 282c); None means the
+    # deployment maximum ``execution.max_edit_rounds``, a larger value is refused.
+    max_edit_rounds: StrictInt | None = Field(default=None, ge=1, le=100)
+    # Safety-bound and retained only so stored request hashes keep their wire shape: a
+    # partial result is never delivered as success (rule 5, AUDIT-EDIT cleanup).
+    allow_partial_result: Literal[False] = False
+    # None follows the selected route's declared reference capability (audit D7).
+    max_reference_images: StrictInt | None = Field(default=None, ge=0, le=1_000)
     max_extra_vlm_calls: StrictInt = Field(default=1, ge=0, le=100)
 
-    @field_validator("reference_asset_paste", "generated_region_reinsert", mode="before")
+    @field_validator(
+        "reference_asset_paste", "generated_region_reinsert", "allow_partial_result", mode="before"
+    )
     @classmethod
     def require_exact_false(cls, value: object) -> object:
         if value is not False:
             raise ValueError("safety invariant must be the boolean false")
         return value
+
+    def reference_budget(self, route_max_reference_images: int) -> int:
+        """References an edit may send: the route capability, narrowed by the request."""
+
+        if self.max_reference_images is None:
+            return route_max_reference_images
+        return min(route_max_reference_images, self.max_reference_images)
 
 
 class GeneratedImageRegistryMetadata(ContractModel):
@@ -210,7 +224,9 @@ class _CorrectionRequestBase(ContractModel):
 
     @model_validator(mode="after")
     def enforce_reference_budget(self) -> Self:
-        if len(self.explicit_reference_ids) > self.policy.max_reference_images:
+        budget = self.policy.max_reference_images
+        # An unset budget is enforced against the route capability before any edit.
+        if budget is not None and len(self.explicit_reference_ids) > budget:
             raise ValueError("explicit references exceed policy.max_reference_images")
         return self
 

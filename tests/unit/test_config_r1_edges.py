@@ -207,7 +207,7 @@ def test_editor_route_rejects_ambiguous_identity_transport_and_eligibility(
             ["not-registered"],
             "unknown editor service",
         ),
-        ("editor.services.sdxl-images-edit.enabled", False, "disabled editor service"),
+        ("editor.services.flux2-klein-images-edit.enabled", False, "disabled editor service"),
         ("correction.technical_verification", {}, "requires technical verification profiles"),
         ("execution.max_concurrent_requests", 1, "cannot undercut correction admission"),
         ("execution.save_artifacts", False, "require artifact retention"),
@@ -456,20 +456,25 @@ def test_disabled_correction_service_rejects_durable_runtime_composition() -> No
         RuntimeSettings.model_validate(payload)
 
 
-def test_edit_round_budget_must_cover_every_explicit_editor_candidate() -> None:
+def test_edit_rounds_are_decoupled_from_routes_and_bound_the_candidate_budget() -> None:
+    """Decision 282c: rounds re-edit with one route; each round must fit the stage."""
+
     payload = _profile_payload("configs/dev.yaml")
-    # Three ordered routes require three rounds; acceptance may end the job sooner.
-    assert list(payload["correction"]["candidate_policy"]["ordered_service_ids"]) == [
-        "flux2-klein-images-edit",
-        "qwen-image-images-edit",
-        "sdxl-images-edit",
-    ]
-    assert payload["execution"]["max_edit_rounds"] == 3
+    policy = payload["correction"]["candidate_policy"]
+    assert list(policy["ordered_service_ids"]) == ["flux2-klein-images-edit"]
+    assert payload["execution"]["max_edit_rounds"] == 2
     RuntimeSettings.model_validate(payload)
+    # One round no longer has to cover a route count.
     payload["execution"]["max_edit_rounds"] = 1
-    with pytest.raises(ValueError, match="edit-round limit cannot cover candidate policy"):
-        RuntimeSettings.model_validate(payload)
+    RuntimeSettings.model_validate(payload)
+    # 300 s support + 3 x 480 s editor deadline + 20 s cleanup exceeds the 1400 s stage.
     payload["execution"]["max_edit_rounds"] = 3
+    with pytest.raises(ValueError, match="every edit round's editor"):
+        RuntimeSettings.model_validate(payload)
+    payload["correction"]["service"]["candidate_timeout_seconds"] = 1_760.0
+    payload["correction"]["service"]["job_timeout_seconds"] = 3_000.0
+    assert RuntimeSettings.model_validate(payload).execution.max_edit_rounds == 3
+    payload["execution"]["max_edit_rounds"] = 2
     del payload["correction"]["technical_verification"]["flux2-klein-images-edit"]
     del payload["correction"]["preservation"]["flux2-klein-images-edit"]
     with pytest.raises(ValueError, match="lacks technical verification settings"):
@@ -571,19 +576,33 @@ def test_dev_candidate_order_rejects_invalid_element(element: object) -> None:
 
 
 @pytest.mark.parametrize(
-    ("route_id", "error"),
+    ("field", "route_ids", "error"),
     [
-        ("sdxl-images-edit", "must be unique"),
-        ("unknown-images-edit", "unknown editor service"),
+        ("ordered_service_ids", ["flux2-klein-images-edit"] * 2, "must be unique"),
+        ("ordered_service_ids", ["unknown-images-edit"], "unknown editor service"),
+        ("fallback_service_ids", ["flux2-klein-images-edit"], "repeats an ordered editor"),
+        ("fallback_service_ids", ["sdxl-images-edit"] * 2, "must be unique"),
+        ("fallback_service_ids", ["unknown-images-edit"], "unknown editor service"),
+        ("fallback_service_ids", ["../sdxl-images-edit"], "service ID is invalid"),
+        ("fallback_service_ids", [7], "string_type"),
     ],
 )
-def test_dev_candidate_order_rejects_duplicate_or_unknown_id(route_id: str, error: str) -> None:
+def test_dev_route_chain_rejects_duplicate_unknown_or_invalid_ids(
+    field: str, route_ids: list[object], error: str
+) -> None:
     payload = _profile_payload("configs/dev.yaml")
-    ordered = list(payload["correction"]["candidate_policy"]["ordered_service_ids"])
-    ordered[0] = route_id
-    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ordered
+    payload["correction"]["candidate_policy"][field] = route_ids
     with pytest.raises(ValueError, match=error):
         RuntimeSettings.model_validate(payload)
+
+
+def test_single_candidate_policy_refuses_a_fallback_list() -> None:
+    with pytest.raises(ValueError, match="exactly one service"):
+        CorrectionCandidatePolicySettings(
+            mode="single",
+            ordered_service_ids=("local-primary",),
+            fallback_service_ids=("local-fallback",),
+        )
 
 
 @pytest.mark.parametrize(
@@ -591,27 +610,39 @@ def test_dev_candidate_order_rejects_duplicate_or_unknown_id(route_id: str, erro
     [
         (0, "greater_than_equal"),
         (-1, "greater_than_equal"),
+        (101, "less_than_equal"),
         (3.0, "int_type"),
         (3.5, "int_type"),
         ("3", "int_type"),
         (True, "int_type"),
-        (1, "edit-round limit cannot cover candidate policy"),
-        (2, "edit-round limit cannot cover candidate policy"),
+        (3, "every edit round's editor"),
     ],
 )
-def test_dev_edit_rounds_refuse_invalid_or_insufficient_values(rounds: object, error: str) -> None:
+def test_dev_edit_rounds_refuse_invalid_or_unbudgeted_values(rounds: object, error: str) -> None:
     payload = _profile_payload("configs/dev.yaml")
     payload["execution"]["max_edit_rounds"] = rounds
     with pytest.raises(ValueError, match=error):
         RuntimeSettings.model_validate(payload)
 
 
-def test_dev_non_default_rounds_and_route_order_are_preserved() -> None:
+def test_dev_non_default_rounds_route_order_and_fallback_are_preserved() -> None:
     payload = _profile_payload("configs/dev.yaml")
-    ordered = ("sdxl-images-edit", "qwen-image-images-edit", "flux2-klein-images-edit")
+    ordered = ("sdxl-images-edit",)
+    fallback = ("qwen-image-images-edit", "flux2-klein-images-edit")
     payload["correction"]["candidate_policy"]["ordered_service_ids"] = ordered
-    payload["execution"]["max_edit_rounds"] = 4
+    payload["correction"]["candidate_policy"]["fallback_service_ids"] = fallback
+    payload["execution"]["max_edit_rounds"] = 1
+    # Three ordered candidate stages leave the 4500 s dev job no room for the 720 s
+    # multi-kind planning stage (decision 282b), so this override places one kind.
+    payload["placement_planning"]["max_placements_per_audit"] = 1
+    payload["correction"]["service"]["planning_timeout_seconds"] = 240.0
     settings = RuntimeSettings.model_validate(payload)
     assert settings.correction is not None
-    assert settings.correction.candidate_policy.ordered_service_ids == ordered
-    assert settings.execution.max_edit_rounds == 4
+    policy = settings.correction.candidate_policy
+    assert policy.ordered_service_ids == ordered
+    assert policy.fallback_service_ids == fallback
+    assert policy.route_chain == (*ordered, *fallback)
+    assert settings.execution.max_edit_rounds == 1
+    # A populated fallback list is part of the dumped settings (and so the hash).
+    dumped = settings.model_dump(mode="json")["correction"]["candidate_policy"]
+    assert dumped["fallback_service_ids"] == list(fallback)

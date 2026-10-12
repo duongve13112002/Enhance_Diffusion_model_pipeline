@@ -229,7 +229,7 @@ def test_candidate_type_cannot_relax_other_permissions_or_single_group() -> None
         PlacementPlanData.validate_payload(payload, context=validation_context())
     payload = placement_payload()
     payload["edits"].append({**payload["edits"][0], "id": "ed2"})
-    with pytest.raises(ValidationError, match="one ADD group"):
+    with pytest.raises(ValidationError, match="ADD groups only"):
         PlacementPlanData.validate_payload(payload, context=validation_context())
 
 

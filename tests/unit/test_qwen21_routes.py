@@ -36,7 +36,36 @@ def _dev_payload(project_root: Path) -> dict[str, Any]:
     )
 
 
-def test_dev_profile_defines_flux_first_then_qwen_in_the_production_order(
+def _single_kind_planning(payload: dict[str, Any]) -> dict[str, Any]:
+    """Pin one placement kind and its 240 s planning stage.
+
+    Dev plans 3 kinds in 720 s (decision 282b); 720 s plus three 1400 s candidate stages
+    exceeds the 4500 s job budget, so a three-route dev variant plans one kind.
+    """
+
+    payload["placement_planning"]["max_placements_per_audit"] = 1
+    payload["correction"]["service"]["planning_timeout_seconds"] = 240.0
+    return payload
+
+
+def _three_route_payload(project_root: Path) -> dict[str, Any]:
+    """Dev with Qwen and SDXL as configured fallbacks and one edit round.
+
+    Decision 280 makes the dev chain FLUX-only; the Qwen floors below are exercised through
+    the decision-282c fallback list. One round keeps Qwen's 1080 s deadline inside the
+    1400 s candidate stage.
+    """
+
+    payload = _single_kind_planning(_dev_payload(project_root))
+    payload["correction"]["candidate_policy"]["fallback_service_ids"] = (
+        "qwen-image-images-edit",
+        "sdxl-images-edit",
+    )
+    payload["execution"]["max_edit_rounds"] = 1
+    return payload
+
+
+def test_dev_profile_keeps_qwen_defined_outside_the_flux_only_chain(
     project_root: Path,
 ) -> None:
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
@@ -44,12 +73,13 @@ def test_dev_profile_defines_flux_first_then_qwen_in_the_production_order(
     local = settings.editor.local_services["qwen-image"]
     route = settings.editor.services["qwen-image"]
     assert settings.correction is not None
-    ordered = settings.correction.candidate_policy.ordered_service_ids
-    # R-164 (decision 202e): FLUX.2 Klein first on the 8 GB dev profile.
-    assert ordered == ("flux2-klein-images-edit", "qwen-image-images-edit", "sdxl-images-edit")
+    ordered = settings.correction.candidate_policy.route_chain
+    # Decision 280: the 8 GB dev chain is FLUX.2 Klein only; Qwen stays defined and
+    # qualified so a configured order or fallback list can select it.
+    assert ordered == ("flux2-klein-images-edit",)
     assert route.enabled and route.production_eligible and not route.evaluation_only
     assert "qwen-image-images-edit" in settings.correction.technical_verification
-    assert settings.execution.max_edit_rounds == len(ordered)
+    assert settings.execution.max_edit_rounds == 2
     assert route.backend == local.backend == "qwen_image_2_1"
     assert local.qwen_image is not None
     assert local.qwen_image.use_kv_cache is False
@@ -198,20 +228,23 @@ def test_dev_qwen_reference_bounds_fail_closed(project_root: Path) -> None:
 
 
 def test_qwen_production_order_is_overridable_by_config_only(project_root: Path) -> None:
-    payload = _dev_payload(project_root)
-    # Qwen-last remains an explicit, supported override of the Qwen-first default.
+    payload = _single_kind_planning(_dev_payload(project_root))
+    # A three-route order remains an explicit, supported override of the FLUX-only default.
     ordered = ("flux2-klein-images-edit", "sdxl-images-edit", "qwen-image-images-edit")
     payload["correction"]["candidate_policy"]["ordered_service_ids"] = ordered
+    payload["execution"]["max_edit_rounds"] = 1
     settings = RuntimeSettings.model_validate(payload)
     assert settings.correction is not None
-    assert settings.correction.candidate_policy.ordered_service_ids == ordered
+    assert settings.correction.candidate_policy.route_chain == ordered
+    # Two Qwen rounds (2 x 1080 s) no longer fit the 1400 s candidate stage.
     payload["execution"]["max_edit_rounds"] = 2
-    with pytest.raises(ValueError, match="edit-round limit cannot cover candidate policy"):
+    with pytest.raises(ValueError, match="every edit round's editor"):
         RuntimeSettings.model_validate(payload)
 
 
 def test_job_budget_must_cover_every_ordered_candidate_stage(project_root: Path) -> None:
-    payload = _dev_payload(project_root)
+    # The fallback routes count: one candidate stage per chained route.
+    payload = _three_route_payload(project_root)
     service = payload["correction"]["service"]
     service["job_timeout_seconds"] = (
         service["planning_timeout_seconds"] + 3 * service["candidate_timeout_seconds"] - 1
@@ -222,12 +255,8 @@ def test_job_budget_must_cover_every_ordered_candidate_stage(project_root: Path)
         service["planning_timeout_seconds"] + 3 * service["candidate_timeout_seconds"]
     )
     RuntimeSettings.model_validate(payload)
-    # Removing the Qwen route lowers the requirement (non-default override).
-    payload["correction"]["candidate_policy"]["ordered_service_ids"] = [
-        "flux2-klein-images-edit",
-        "sdxl-images-edit",
-    ]
-    payload["execution"]["max_edit_rounds"] = 2
+    # Removing the Qwen fallback lowers the requirement (non-default override).
+    payload["correction"]["candidate_policy"]["fallback_service_ids"] = ["sdxl-images-edit"]
     service["job_timeout_seconds"] = (
         service["planning_timeout_seconds"] + 2 * service["candidate_timeout_seconds"]
     )
@@ -235,7 +264,7 @@ def test_job_budget_must_cover_every_ordered_candidate_stage(project_root: Path)
 
 
 def test_candidate_budget_must_cover_the_slowest_editor_route(project_root: Path) -> None:
-    payload = _dev_payload(project_root)
+    payload = _three_route_payload(project_root)
     local = payload["editor"]["local_services"]["qwen-image"]
     binding = payload["editor"]["openai_images_routes"]["qwen-image-images-edit"]
     end_to_end = local["worker_startup_timeout_seconds"] + local["request_deadline_seconds"]
@@ -244,7 +273,7 @@ def test_candidate_budget_must_cover_the_slowest_editor_route(project_root: Path
     with pytest.raises(ValueError, match="timeout undercuts its managed editor"):
         RuntimeSettings.model_validate(payload)
     binding["request_timeout_seconds"] = end_to_end
-    # Qwen is already ordered, so its transport budget sets the dev candidate floor.
+    # Qwen is a configured fallback, so its transport budget sets the candidate floor.
     RuntimeSettings.model_validate(payload)
     payload["correction"]["service"]["candidate_timeout_seconds"] -= 1.0
     with pytest.raises(ValueError, match="candidate stage must cover support"):
@@ -695,13 +724,7 @@ def test_reference_enabled_qwen_route_is_refused_for_correction(project_root: Pa
 def test_dev_three_route_deadline_floor_boundaries(
     project_root: Path, field: str, seconds: float, error: str | None
 ) -> None:
-    payload = _dev_payload(project_root)
-    # R-164 (decision 202e): dev is FLUX-first; the three-route floors are unchanged by the order.
-    assert payload["correction"]["candidate_policy"]["ordered_service_ids"] == (
-        "flux2-klein-images-edit",
-        "qwen-image-images-edit",
-        "sdxl-images-edit",
-    )
+    payload = _three_route_payload(project_root)
     service = payload["correction"]["service"]
     # Freeze the companion budget: neither floor can be masked by the other.
     service.update(candidate_timeout_seconds=1400.0, job_timeout_seconds=4440.0)
@@ -713,6 +736,25 @@ def test_dev_three_route_deadline_floor_boundaries(
         settings = RuntimeSettings.model_validate(payload)
         assert settings.correction is not None
         assert getattr(settings.correction.service, field) == seconds
+
+
+@pytest.mark.parametrize(
+    ("seconds", "error"), [(2479.0, "every edit round's editor"), (2480.0, None)]
+)
+def test_two_qwen_edit_rounds_need_their_own_candidate_floor(
+    project_root: Path, seconds: float, error: str | None
+) -> None:
+    # Decision 282c: 300 s support + 2 x 1080 s Qwen deadline + 20 s cleanup = 2480 s.
+    payload = _three_route_payload(project_root)
+    payload["execution"]["max_edit_rounds"] = 2
+    service = payload["correction"]["service"]
+    service.update(candidate_timeout_seconds=seconds, job_timeout_seconds=240.0 + 3 * 2480.0)
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            RuntimeSettings.model_validate(payload)
+    else:
+        settings = RuntimeSettings.model_validate(payload)
+        assert settings.execution.max_edit_rounds == 2
 
 
 def test_dev_non_default_candidate_and_job_deadlines_are_preserved(project_root: Path) -> None:

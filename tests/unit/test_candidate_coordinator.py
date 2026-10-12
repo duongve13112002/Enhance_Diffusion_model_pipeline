@@ -202,7 +202,6 @@ def settings(
         max_editor_logical_calls=1,
         max_safe_transport_attempts=3,
         retry_ambiguous_outcomes=False,
-        max_edit_rounds=len(service_ids),
         gpu_ids=(0,),
         max_gpu_workers=1,
     )
@@ -449,7 +448,6 @@ async def test_candidate_editor_prompt_evidence_binds_the_sent_request(
         ({"max_editor_logical_calls": 2}, "one logical call"),
         ({"max_safe_transport_attempts": 4}, "transport-attempt ceiling"),
         ({"retry_ambiguous_outcomes": True}, "cannot be retried"),
-        ({"max_edit_rounds": 0}, "edit-round limit"),
         ({"gpu_ids": (0, 0)}, "GPU identities"),
         ({"gpu_ids": (-1,)}, "GPU identities"),
         ({"max_gpu_workers": 2}, "must match selected devices"),
@@ -2375,7 +2373,7 @@ async def test_resumed_later_composite_route_rechecks_durable_evidence(project_t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["max_edit_rounds", "strategy", "service", "unchanged"])
+@pytest.mark.parametrize("change", ["strategy", "service", "unchanged"])
 async def test_review_accept_binds_persisted_route_after_configuration_change(
     project_tmp, change: str
 ) -> None:
@@ -2402,9 +2400,7 @@ async def test_review_accept_binds_persisted_route_after_configuration_change(
     assert paused.reason_code == "candidate_review_required"
     assert paused.candidate_index == 1
     changed_settings = original_settings
-    if change == "max_edit_rounds":
-        changed_settings = replace(original_settings, max_edit_rounds=1)
-    elif change == "strategy":
+    if change == "strategy":
         second = replace(second, preservation_strategy=PreservationStrategyName.NATIVE_ONLY)
     elif change == "service":
         second = replace(second, service_id="replacement")
@@ -2417,13 +2413,6 @@ async def test_review_accept_binds_persisted_route_after_configuration_change(
             job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
         )
         assert accepted.state is CorrectionJobState.COMPLETED
-    elif change == "max_edit_rounds":
-        with pytest.raises(CandidateCoordinatorError, match=r"2 candidate routes .* allows 1"):
-            reloaded.review_candidate(
-                job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
-            )
-        assert store.get_job(job.job_id) == paused
-        assert store.candidates_for_job(job.job_id) == records
     else:
         with pytest.raises(CandidateCoordinatorError, match=r"^candidate_review_route_mismatch$"):
             reloaded.review_candidate(

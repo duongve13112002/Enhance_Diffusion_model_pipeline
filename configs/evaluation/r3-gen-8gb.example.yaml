@@ -1339,14 +1339,15 @@ requirement_planner:
     sampling_temperature: null
     response_format_mode: provider_json_schema
 # C2 (user decisions 123, 124b): Qwen proposes a footprint for an object a
-# requirement adds, and the application validates it before any edit. Conservative
-# development values: one object per audit, at most 90 s per call plus one repair
-# (180 s, inside the 240 s planning stage). policy.placement_approval stays
-# review_required: proposal-only work may spend this budget, but execution needs
-# the exact human-accepted F4 proposal through the W2 reviewed fork.
+# requirement adds, and the application validates it before any edit. Development
+# values: up to 3 object kinds per audit for automatic vlm_reading (decision 282b;
+# provisional, PM decision pending user review), at most 90 s per call plus one
+# repair each (540 s, inside the 720 s planning stage). policy.placement_approval
+# stays review_required: proposal-only work may spend this budget, but execution
+# needs the exact human-accepted F4 proposal through the W2 reviewed fork.
 placement_planning:
   enabled: true
-  max_placements_per_audit: 1
+  max_placements_per_audit: 3
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.2
@@ -1880,7 +1881,8 @@ execution:
   gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 2
-  max_edit_rounds: 3
+  # Decision 282c: same-editor edit rounds maximum.
+  max_edit_rounds: 2
   max_extra_vlm_calls: 1
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
@@ -1890,7 +1892,8 @@ correction:
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
-    max_plural_candidates: 8
+    # Decision 278 / audit D5: the SAM response ceiling, not a product cap.
+    max_plural_candidates: 128
     preview_max_side: 256
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
@@ -1929,7 +1932,8 @@ correction:
     max_concurrent_jobs: 2
     max_queue_jobs: 16
     job_timeout_seconds: 4500.0
-    planning_timeout_seconds: 240.0
+    # Decision 282b: holds 3 placement kinds x (call + repair) x 90 s = 540 s.
+    planning_timeout_seconds: 720.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
     candidate_timeout_seconds: 1400.0
@@ -1958,18 +1962,31 @@ correction:
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:
       enabled: true
+      # Decision 273 / audit D8: the area and aspect ranges are provisional and
+      # uncalibrated; replace them from measured R3-E2E placements.
       min_area_fraction: 0.002
       max_area_fraction: 0.25
       min_aspect: 0.25
       max_aspect: 4.0
       # R-195: "a second mug" adds one object when exactly one mug is visible.
       ordinal_requests: true
+      # Decision 282d: the placement call reads the count from the original prompt in
+      # any language, cross-checked over every numeral system; closed_grammar keeps
+      # the English count grammar.
+      count_reading: vlm_reading
+      # Decision 282b: several object kinds are added in one editor call; sequential
+      # runs one pass per kind and needs correction.references.multipass enabled.
+      multi_kind_mode: one_pass
+      # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+      # must-not-appear items; it must stay inside the VLM context of one slot.
+      max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
   candidate_policy:
     mode: ordered
-    # R-164 / decision 202e: the 8 GB dev profile tries FLUX.2 Klein first.
-    ordered_service_ids: [flux2-klein-images-edit, qwen-image-images-edit, sdxl-images-edit]
+    # Decision 280: the 8 GB dev GPU runs FLUX.2 Klein only (mirrors configs/dev.yaml).
+    ordered_service_ids: [flux2-klein-images-edit]
+    fallback_service_ids: []
   technical_verification:
     flux2-klein-images-edit:
       max_candidate_bytes: 33554432

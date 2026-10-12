@@ -1492,9 +1492,7 @@ def _reference_bindings(
     capabilities = request.capabilities
     if capabilities.reference_support is ReferenceSupport.NONE:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "references_unsupported")
-    if len(ordered_assets) > min(
-        capabilities.max_reference_images, request.policy.max_reference_images
-    ):
+    if len(ordered_assets) > request.policy.reference_budget(capabilities.max_reference_images):
         return _SupportFailure(SupportStatus.UNSUPPORTED, "reference_limit_exceeded")
     bindings_by_asset: dict[str, list[ReferenceBinding]] = {}
     for binding in request.evidence.reference_bindings:

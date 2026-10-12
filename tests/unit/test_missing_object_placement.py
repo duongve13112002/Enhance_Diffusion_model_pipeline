@@ -2800,7 +2800,8 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     assert dev.placement_planning is not None
     assert dev.placement_planning.model_dump() == {
         "enabled": True,
-        "max_placements_per_audit": 1,
+        # Decision 282b: up to 3 kinds for automatic vlm_reading; F4 still places one.
+        "max_placements_per_audit": 3,
         "min_box_area_fraction": 0.002,
         "max_box_area_fraction": 0.25,
         "max_occlusion_fraction": 0.2,
@@ -2813,8 +2814,17 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
     # approved_scope is enabled only after the PM's live grounding check (decision 124b).
     assert dev.policy.placement_approval == "review_required"
     production = loaded["configs/linux-h200.yaml"]
-    assert production.placement_planning == loaded[CORRECTION_PROFILE].placement_planning
     assert production.placement_planning is not None
+    standalone = loaded[CORRECTION_PROFILE].placement_planning
+    assert standalone is not None
+    # The H200 host places up to 4 kinds (decision 282b); the standalone example keeps 1.
+    assert (
+        production.placement_planning.max_placements_per_audit,
+        standalone.max_placements_per_audit,
+    ) == (4, 1)
+    assert production.placement_planning == standalone.model_copy(
+        update={"max_placements_per_audit": 4}
+    )
     assert production.placement_planning.request_timeout_seconds == 60.0
     assert production.correction is not None and production.vision is not None
     assert 2 * production.placement_planning.request_timeout_seconds <= (
@@ -2843,6 +2853,8 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         # These overrides are independent of automatic ADD, whose cross-checks have
         # their own tests (test_automatic_add_config).
         override["correction"]["review"].pop("automatic_add")
+        # Without automatic count reading only one object kind is accepted (282b).
+        override["placement_planning"]["max_placements_per_audit"] = 1
         override["placement_planning"][field] = value
         settings = RuntimeSettings.model_validate(override)
         assert settings.placement_planning is not None
@@ -2853,9 +2865,12 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         else:
             assert limits is not None and getattr(limits, field) == value
     multiple_groups = _raw("configs/linux-h200.yaml")
-    multiple_groups["placement_planning"]["max_placements_per_audit"] = 2
-    with pytest.raises(ValueError, match="less than or equal to 1"):
+    multiple_groups["correction"]["review"]["automatic_add"]["count_reading"] = "closed_grammar"
+    multiple_groups["correction"]["review"]["automatic_add"]["max_placement_context_bytes"] = None
+    with pytest.raises(ValueError, match="requires enabled automatic ADD with count_reading"):
         RuntimeSettings.model_validate(multiple_groups)
+    multiple_groups["placement_planning"]["max_placements_per_audit"] = 1
+    assert RuntimeSettings.model_validate(multiple_groups).placement_planning is not None
 
 
 def test_every_correction_profile_declares_the_placement_key() -> None:
@@ -2920,18 +2935,31 @@ def test_placement_worst_case_must_fit_the_planning_stage_deadline() -> None:
     assert RuntimeSettings.model_validate(no_repair).placement_planning is not None
 
 
+def _without_count_reading(payload: dict[str, Any]) -> dict[str, Any]:
+    review = (payload.get("correction") or {}).get("review") or {}
+    if review.get("automatic_add") is not None:
+        review["automatic_add"]["count_reading"] = "closed_grammar"
+        review["automatic_add"]["max_placement_context_bytes"] = None
+    return payload
+
+
 @pytest.mark.parametrize("value", [2, 3, MAX_PLACEMENT_GROUPS])
 @pytest.mark.parametrize("profile", [EXAMPLE_PROFILE, CORRECTION_PROFILE])
 def test_c2r4_h2_placement_capacity_is_pinned_to_one_object(profile: str, value: int) -> None:
-    """H2: autonomous placement is single-object, so a larger value fails at load, loudly.
+    """H2/I1: without automatic count reading a second object kind fails at load, loudly.
 
-    The field used to accept 1-8 while planning behaved as 1 for every value; the schema
-    now says what planning does, and the message names the field.
+    Only the automatic ``vlm_reading`` planner places more than one kind (decision 282b);
+    every other profile would ignore a larger value, so the message names the field.
     """
-    payload = _example_payload(profile)
+    payload = _without_count_reading(_example_payload(profile))
     assert payload["placement_planning"]["max_placements_per_audit"] == 1
     payload["placement_planning"]["max_placements_per_audit"] = value
-    with pytest.raises(ValueError, match=r"max_placements_per_audit[\s\S]*less than or equal to 1"):
+    with pytest.raises(
+        ValueError, match="max_placements_per_audit above 1 requires enabled automatic ADD"
+    ):
+        RuntimeSettings.model_validate(payload)
+    payload["placement_planning"]["max_placements_per_audit"] = MAX_PLACEMENT_GROUPS + 1
+    with pytest.raises(ValueError, match="less than or equal to 8"):
         RuntimeSettings.model_validate(payload)
     payload["placement_planning"]["max_placements_per_audit"] = 0
     with pytest.raises(ValueError, match="greater than or equal to 1"):
@@ -2943,16 +2971,36 @@ def test_c2r4_h2_placement_capacity_is_pinned_to_one_object(profile: str, value:
     assert limits is not None and limits.max_placements_per_audit == 1
 
 
-def test_c2r4_h2_every_tracked_profile_declares_one_placement_object() -> None:
-    checked = 0
+def test_count_reading_profile_places_several_kinds_inside_the_planning_stage() -> None:
+    """282b: the standalone example accepts 2 kinds (2 x 2 x 60 s = 240 s) but not 3."""
+    payload = _example_payload(CORRECTION_PROFILE)
+    payload["placement_planning"]["max_placements_per_audit"] = 2
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.placement_planning is not None
+    limits = placement_limits_from_settings(settings.placement_planning)
+    assert limits is not None and limits.max_placements_per_audit == 2
+    payload["placement_planning"]["max_placements_per_audit"] = 3
+    with pytest.raises(ValueError, match="planning stage deadline"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_c2r4_h2_only_count_reading_profiles_declare_several_placement_kinds() -> None:
+    checked = several = 0
     for path in sorted((ROOT / "configs").rglob("*.yaml")):
         if path.name.endswith(".local.yaml"):
             continue
-        block = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("placement_planning")
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        block = raw.get("placement_planning")
         if isinstance(block, dict):
-            assert block["max_placements_per_audit"] == 1, path.name
             checked += 1
-    assert checked >= 3
+            if block["max_placements_per_audit"] != 1:
+                automatic = ((raw.get("correction") or {}).get("review") or {}).get(
+                    "automatic_add"
+                ) or {}
+                assert automatic.get("enabled") is True, path.name
+                assert automatic.get("count_reading") == "vlm_reading", path.name
+                several += 1
+    assert checked >= 3 and several >= 2
 
 
 @pytest.mark.parametrize(
@@ -2990,7 +3038,7 @@ def test_each_placement_setting_is_overridable_and_reaches_the_limits(
     [
         ({"min_box_area_fraction": 0.3}, "minimum box area"),
         ({"max_schema_repairs": 2}, "less than or equal"),
-        ({"max_placements_per_audit": 2}, "less than or equal to 1"),
+        ({"max_placements_per_audit": 2}, "requires enabled automatic ADD"),
         ({"max_placements_per_audit": 9}, "less than or equal"),
         ({"request_timeout_seconds": 121.0}, "vision request timeout"),
         ({"max_occlusion_fraction": "0.3"}, "valid number"),
@@ -3119,12 +3167,13 @@ def test_configuration_bounds_match_the_protocol_limits() -> None:
     def upper(name: str) -> int:
         return cast(int, next(item.le for item in fields[name].metadata if hasattr(item, "le")))
 
-    # H2: the one-object capacity is the safety invariant, not the wire ceiling.
+    # H2/I1: one kind stays the closed-grammar safety invariant; the configurable ceiling
+    # is the wire bound, reachable only by the count-reading planner (decision 282b).
     # The constant is read from the module so the base-commit differential probe, which
     # imports this file against the old module, still loads it.
     autonomous = observation_module.MAX_AUTONOMOUS_PLACEMENT_GROUPS
-    assert upper("max_placements_per_audit") == autonomous == 1
-    assert autonomous <= MAX_PLACEMENT_GROUPS
+    assert autonomous == 1
+    assert upper("max_placements_per_audit") == MAX_PLACEMENT_GROUPS == 8
     assert "max_added_instances" not in fields
 
 
@@ -3163,12 +3212,25 @@ def test_runtime_passes_the_configured_limits_to_the_auditor(project_tmp: Path) 
     try:
         guard = resolved.settings.placement_semantic_guard
         assert guard is not None
-        # The dev profile enables automatic ADD with ordinal requests, which only the planner reads.
+        # The dev profile enables automatic ADD with ordinal requests and the any-language
+        # count reading (decision 282d), which only the planner reads.
+        correction = resolved.settings.correction
+        assert correction is not None
+        automatic = correction.review.automatic_add
+        assert automatic is not None
         assert runtime.auditor._placement == placement_limits_from_settings(
-            changed, guard, ordinal_requests=True
+            changed,
+            guard,
+            ordinal_requests=True,
+            count_reading=True,
+            max_context_bytes=automatic.max_placement_context_bytes,
         )
+        # D6: the configured context bound reaches the auditor (decision 282b).
+        placed = runtime.auditor._placement
+        assert placed is not None and placed.max_context_bytes == 4096
         assert runtime.auditor._placement is not None
         assert runtime.auditor._placement.ordinal_requests is True
+        assert runtime.auditor._placement.count_reading is True
         assert runtime.auditor._placement.max_occlusion_fraction == 0.05
         # R3: the configured veto table reaches the auditor, not the empty default.
         assert runtime.auditor._placement != placement_limits_from_settings(changed)

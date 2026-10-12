@@ -12,7 +12,7 @@ Every tracked correction profile declares `SupportPreviewSettings` under `correc
 |---|---|---|---|
 | `envelope_dilation_px` | Strict integer 0–64 | 8 | Square binary dilation after the hull. |
 | `max_envelope_fraction` | Finite strict float, greater than zero and at most one | 0.4 | Maximum finalized envelope area/canvas area. |
-| `max_plural_candidates` | Strict integer 1–128 | 8 | Complete exact-set cap, ALL retrieves cap plus one, limited to the SAM protocol ceiling 128, and refuses truncation; checked again at assembly. |
+| `max_plural_candidates` | Strict integer 1–128 | 128 (decision 278, audit D5) | Complete exact-set cap, ALL retrieves cap plus one, limited to the SAM protocol ceiling 128, and refuses truncation; checked again at assembly. |
 | `preview_max_side` | Strict integer 1–4096 | 256 | Overlay thumbnail size; masks/envelopes remain source-sized. |
 | `expected_external_sam_provenance` | Pinned `SamProvenance` or null | null | Explicit remote backend/revision/version/device/dtype expectation; missing external identity refuses before existing-region SAM inference. Global-only and placement-only previews need neither provenance nor a client. Managed previews derive their identity and reject an external override. |
 

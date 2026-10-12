@@ -55,6 +55,7 @@ from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     MAX_ADDED_INSTANCES,
     MAX_EXISTING_INSTANCES,
+    MAX_PLACEMENT_GROUPS,
     PLACEMENT_COORDINATE_SCALE,
     PLACEMENT_REVISION,
     EditProposal,
@@ -167,11 +168,23 @@ class PendingPlacementEvidence(_PlacementData):
     edits: Annotated[tuple[PlacementEdit, ...], Field(min_length=1, max_length=64)]
     reply_payload: dict[str, JsonValue]
     candidate_plan_payload: dict[str, JsonValue]
+    # Decision 282b: replies of the second and later object kinds of a count-reading plan,
+    # in group order. Omitted while empty, so single-kind evidence keeps its exact bytes;
+    # only automatic placement reads them, the human F4 path refuses them.
+    additional_reply_payloads: Annotated[
+        tuple[dict[str, JsonValue], ...], Field(max_length=MAX_PLACEMENT_GROUPS - 1)
+    ] = Field(default=(), exclude_if=lambda value: not value)
+
+    @property
+    def reply_payloads(self) -> tuple[dict[str, JsonValue], ...]:
+        """Every original placement reply, in group order."""
+        return (self.reply_payload, *self.additional_reply_payloads)
 
     @classmethod
     def from_execution(cls, evidence: PlacementProposalEvidence) -> PendingPlacementEvidence:
-        if len(evidence.placement_reply_payloads) != 1:
-            raise ValueError("a placement proposal requires exactly one original reply")
+        replies = evidence.placement_reply_payloads
+        if not 1 <= len(replies) <= MAX_PLACEMENT_GROUPS:
+            raise ValueError("a placement proposal requires one original reply per group")
         return cls(
             observations=tuple(
                 PlacementObservation(
@@ -191,8 +204,9 @@ class PendingPlacementEvidence(_PlacementData):
                 )
                 for index, item in sorted(evidence.proposals.items())
             ),
-            reply_payload=deep_thaw(evidence.placement_reply_payloads[0]),
+            reply_payload=deep_thaw(replies[0]),
             candidate_plan_payload=deep_thaw(evidence.candidate_plan_payload),
+            additional_reply_payloads=tuple(deep_thaw(item) for item in replies[1:]),
         )
 
 
@@ -338,6 +352,9 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
     """Reconstruct groups and run original C2 parsing, geometry and finalization."""
     evidence = proposal.evidence
     ledger = proposal.ledger
+    if evidence.additional_reply_payloads:
+        # Human F4 reviews one object kind; multi-kind evidence is automatic only (282b).
+        raise ValueError("placement proposal carries more than one group")
     if len(evidence.observations) != len(ledger.requirements):
         raise ValueError("placement observation coverage changed")
     indices = tuple(item.index for item in evidence.edits)

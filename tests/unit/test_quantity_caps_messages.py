@@ -1,6 +1,6 @@
 """R-195: limits that remain are named, quantitative and free of user text.
 
-Covers the E2 route window (no silent slice), the A13 preservation list (no clamp), the G5
+Covers the E2 route chain (no silent slice), the A13 preservation list (no clamp), the G5
 generation details, and the R2 reference-budget message. A10, A15, G1, G4, P2, P3 and E1
 messages are asserted beside their existing tests.
 """
@@ -16,24 +16,33 @@ from hypothesis import strategies as st
 from test_audit_plan import valid_plan, validate
 from test_flux2_generation import policy
 
-from image_correction.config import route_window
+from image_correction.config import CorrectionCandidatePolicySettings
 from image_correction.correction_production import _qwen_budget_refusal, _QwenRouteBudget
 from image_correction.image_generation import GenerationError, limit_detail, normalize_generation
 from image_correction.observation_audit import preservation_goals
 from tests.unit.test_missing_object_placement import SAT, make_ledger, verdicts
 
+_ROUTE_IDS = st.lists(st.sampled_from([f"r{index}" for index in range(80)]), unique=True)
 
-@given(st.lists(st.text(alphabet="abc", min_size=1, max_size=3), max_size=12), st.integers(0, 14))
-def test_the_route_window_is_the_whole_order_or_a_failure_naming_both_numbers(
-    ordered: list[str], rounds: int
+
+@given(
+    _ROUTE_IDS.filter(lambda ids: 1 <= len(ids) <= 64),
+    _ROUTE_IDS.filter(lambda ids: len(ids) <= 64),
+)
+def test_the_route_chain_is_the_whole_order_then_fallback_or_a_named_refusal(
+    ordered: list[str], fallback: list[str]
 ) -> None:
-    if len(ordered) > rounds:
-        with pytest.raises(
-            ValueError, match=rf"{len(ordered)} candidate routes .* allows {rounds}"
-        ):
-            route_window(ordered, rounds)
+    # Decision 282c: edit rounds never slice the chain; an overlap is refused, not merged.
+    if set(ordered) & set(fallback):
+        with pytest.raises(ValueError, match="fallback list repeats an ordered editor service"):
+            CorrectionCandidatePolicySettings(
+                mode="ordered", ordered_service_ids=ordered, fallback_service_ids=fallback
+            )
         return
-    assert route_window(ordered, rounds) == tuple(ordered)
+    policy = CorrectionCandidatePolicySettings(
+        mode="ordered", ordered_service_ids=ordered, fallback_service_ids=fallback
+    )
+    assert policy.route_chain == (*ordered, *fallback)
 
 
 def test_every_satisfied_requirement_is_a_preservation_goal_without_a_clamp() -> None:

@@ -145,8 +145,8 @@ requirement_planner:
 # adds; the application validates it before any edit. Placement edits still need
 # exact human acceptance through the F4/W2 reviewed fork. review_required allows
 # bounded proposal-only work and never grants execution permission itself.
-# Autonomous placement is single-object in this release (safety invariant I1), so
-# max_placements_per_audit accepts only 1; two or more objects go to review.
+# max_placements_per_audit above 1 (up to 8) needs automatic ADD with count_reading
+# vlm_reading (decision 282b); the closed grammar and F4 place one object kind (I1).
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
@@ -346,7 +346,8 @@ correction:
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
-    max_plural_candidates: 8
+    # Decision 278 / audit D5: the SAM response ceiling, not a product cap.
+    max_plural_candidates: 128
     preview_max_side: 256
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
@@ -392,7 +393,8 @@ correction:
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
-    candidate_timeout_seconds: 900.0
+    # Decision 282c: covers support + max_edit_rounds x editor deadline + cleanup.
+    candidate_timeout_seconds: 1400.0
     cleanup_timeout_seconds: 20.0
   store:
     sqlite_driver: pysqlite3
@@ -428,18 +430,33 @@ correction:
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:
       enabled: true
+      # Decision 273 / audit D8: the area and aspect ranges are provisional and
+      # uncalibrated; replace them from measured R3-E2E placements.
       min_area_fraction: 0.002
       max_area_fraction: 0.25
       min_aspect: 0.25
       max_aspect: 4.0
       # R-195: "a second mug" adds one object when exactly one mug is visible.
       ordinal_requests: true
+      # Decision 282d: the placement call reads the count from the original prompt in
+      # any language, cross-checked over every numeral system; closed_grammar keeps
+      # the English count grammar.
+      count_reading: vlm_reading
+      # Decision 282b: several object kinds are added in one editor call; sequential
+      # runs one pass per kind and needs correction.references.multipass enabled.
+      multi_kind_mode: one_pass
+      # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+      # must-not-appear items; it must stay inside the VLM context of one slot.
+      max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
   candidate_policy:
     mode: ordered
     ordered_service_ids:
     - editor-images-edit
+    # Decision 282c: editor fallback list (route IDs tried after the order), separate
+    # from execution.max_edit_rounds.
+    fallback_service_ids: []
   technical_verification:
     editor-images-edit:
       max_candidate_bytes: 33554432

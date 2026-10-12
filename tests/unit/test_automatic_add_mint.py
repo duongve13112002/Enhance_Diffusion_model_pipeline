@@ -65,6 +65,10 @@ def automatic_resolved(project_root: Path, fx: Any) -> Any:
         "automatic_add",
     ):
         review[key] = declared[key]
+    # The stored fixture replies use the closed English count grammar (decision 282d reading
+    # is covered by ``test_fix282_count_reading``).
+    review["automatic_add"]["count_reading"] = "closed_grammar"
+    review["automatic_add"]["max_placement_context_bytes"] = None
     payload["placement_planning"] = fx.proposal.placement_settings.model_dump(mode="python")
     payload["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)

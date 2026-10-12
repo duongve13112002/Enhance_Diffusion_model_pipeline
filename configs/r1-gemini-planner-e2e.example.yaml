@@ -590,7 +590,8 @@ correction:
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
-    max_plural_candidates: 8
+    # Decision 278 / audit D5: the SAM response ceiling, not a product cap.
+    max_plural_candidates: 128
     preview_max_side: 256
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
@@ -659,6 +660,7 @@ correction:
   candidate_policy:
     mode: ordered
     ordered_service_ids: [sdxl]
+    fallback_service_ids: []
   technical_verification:
     sdxl:
       max_candidate_bytes: 33554432

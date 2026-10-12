@@ -473,6 +473,12 @@ class QwenAuditService:
         remaining_extra_calls = request.policy.max_extra_vlm_calls
         for group in plan.groups:
             assert limits is not None
+            if any(item.code is not None for item in decisions):
+                # Kinds are accepted only together, so a refused kind ends the calls.
+                decisions.append(PlacementDecision(group, PlacementCode.NOT_ATTEMPTED))
+                continue
+            # Decision 282b: a later kind is told where earlier kinds were placed.
+            reserved = tuple(box for item in decisions for box in item.new_boxes)
             prompt, schema = render_placement_prompt(
                 ledger=ledger,
                 verdicts=verdicts,
@@ -481,6 +487,7 @@ class QwenAuditService:
                 limits=limits,
                 original_prompt=request.original_prompt,
                 source=invocation.source_image.manifest,
+                reserved_boxes=reserved,
             )
             captured_payload: Mapping[str, Any] | None = None
 
@@ -518,15 +525,25 @@ class QwenAuditService:
                 continue
             responses.extend(placed.raw_responses)
             remaining_extra_calls -= len(placed.raw_responses) - 1
-            decisions.append(validate_placement(ledger, group, placed.value, limits))
+            decisions.append(
+                validate_placement(
+                    ledger,
+                    group,
+                    placed.value,
+                    limits,
+                    original_prompt=request.original_prompt,
+                )
+            )
             assert captured_payload is not None
             reply_payloads.append(captured_payload)
         outcome = finalize_placements(plan, tuple(decisions), limits)
         evidence = None
-        # Safety-bound single-group admission: no partially resolved audit becomes a
-        # reviewable exact proposal, and no non-ADD operation inherits its acceptance.
+        # Safety-bound admission: no partially resolved audit becomes a reviewable exact
+        # proposal, and no non-ADD operation inherits its acceptance. Only a count-reading
+        # plan carries more than one group (decision 282b), and then every group must pass.
         if (
-            len(plan.groups) == 1
+            plan.groups
+            and (len(plan.groups) == 1 or (limits is not None and limits.count_reading))
             and not outcome.failures
             and len(outcome.accepted()) == len(plan.groups)
             and len(reply_payloads) == len(plan.groups)
