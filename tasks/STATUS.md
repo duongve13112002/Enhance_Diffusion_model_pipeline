@@ -16,7 +16,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 | CI run 7/8 (batch after the planner, Vast, quantity-caps and requirements merges) | 259, 277 | CI run 6 (38158702607) failed: test doubles and an SDK deadline (fixed `1aa0c310`, `b602535e`) and a real Vast scrub wrong-deletion bug (R3-VAST-SCRUB-FIX); run 7 (38164255745) tests `b602535e`; run 8 follows on the final head | [R3_VAST_SCRUB_FIX_TASK](R3_VAST_SCRUB_FIX_TASK.md) |
 | Workflow ideas from claude-mem (decision 272) | 272 | Queued after the R3 items: decision digest at SessionStart, FTS5 note search, LLM-free tool journal, secret filtering in hook writes, quota-aware skipping; pushed to GitHub when done | `.tmp/claude-mem-research/report.md` |
 | Requalification window, 8 GB GPU (user: "Ok nha bạn cứ chạy") | 260, 275 | After green batch CI: regenerate stale hash-scoped reports once (F2 applied `db574d4e`), knowledge index build and activation, e2e arms A and B, Qwen 1536 retry, correction-on e2e (R-165) | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
-| Reference e2e arm B | 257, R-029, R-234 | `not_run`: references approved 2026-10-11 (Basenji 3, hoopoe 2, Nyckelharpa 2); needs the index build and activation in the requalification window | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
+| Reference e2e arm B | 257, R-029, R-234 | `not_run`: references approved 2026-10-11 (Basenji 3, hoopoe 2, Nyckelharpa 2); key file `.secrets/generation-retrieval.api-key` created by the PM 2026-10-12 (decision 279); index build and activation by the PM after the GPU batch | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
 | Correction-on e2e | R-165 | `not_run`: needs the HTTP adapter | [R3_GPU_BATCH_TASK](R3_GPU_BATCH_TASK.md) |
 | Planner re-test with a larger VLM on Vast | 261 | After the rental (L40S): Qwen3.8-27B unsloth UD-Q2_K_XL + mmproj-F16 | [N079](../docs/note/N079-vast-gpu-host.md) |
 | Qwen 1536 HTTP images-edit | R2 requal | Unqualified on this host; retry in the requalification window with a fresh output directory per attempt | [R3_REQUAL_DIAG_TASK](R3_REQUAL_DIAG_TASK.md) |
@@ -64,7 +64,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 ## User actions open
 
 - Curator PIN: set by the user (2026-10-11). Next: review the PRES-REPORT pre-registration draft N082 after the live runs.
-- Curator: references approved 2026-10-11 (24 groups; Basenji 3, hoopoe 2, Nyckelharpa 2; the other 15 not selected). Next: index build and activation in the requalification window.
+- Curator: references approved by the user 2026-10-11, verified in the knowledge store (decision 281): 24 reference-image sources approved by `local-curator` (Basenji 3, hoopoe 2, Nyckelharpa 2, 9 other concepts), 180 approved heads in total, 105 `pending_review`. Never ask the user to approve these again. Next: index build and activation in the requalification window.
 - App restart and `claude update`: the PM says "an toàn để restart" when running workers finish and their results are committed.
 - Later label rounds (184b, E2E); `takeown` of sandbox-locked dirs in old worktree `.tmp/` trees.
 
