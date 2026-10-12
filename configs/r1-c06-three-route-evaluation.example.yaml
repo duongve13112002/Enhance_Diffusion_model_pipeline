@@ -808,7 +808,9 @@ execution:
   gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 2
-  max_edit_rounds: 3
+  # Decision 282c: rounds are same-editor re-edits, no longer one per route; the
+  # recorded R1 three-route reproduction keeps one edit per route.
+  max_edit_rounds: 1
   max_extra_vlm_calls: 1
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
@@ -818,7 +820,8 @@ correction:
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
-    max_plural_candidates: 8
+    # Decision 278 / audit D5: the SAM response ceiling, not a product cap.
+    max_plural_candidates: 128
     preview_max_side: 256
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
@@ -884,6 +887,7 @@ correction:
   candidate_policy:
     mode: ordered
     ordered_service_ids: [flux2-klein, sdxl, gemini-c06]
+    fallback_service_ids: []
   technical_verification:
     sdxl:
       max_candidate_bytes: 33554432

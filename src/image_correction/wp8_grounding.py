@@ -90,6 +90,12 @@ PLACEMENT_WIRE_CODES: tuple[str, ...] = (
     "placement_relation_unsatisfied",
     "placement_occlusion_exceeded",
     "placement_scale_implausible",
+    # Decision 282e: an automatic ordinal request whose instance is already visible.
+    "placement_nothing_to_add",
+    # Decision 282b: footprints of two object kinds touch each other or a kept object.
+    "placement_boxes_overlap",
+    # Q4: a further placement call would overrun the planning budget.
+    "placement_deadline_exceeded",
 )
 PLACEMENT_NOT_PERMITTED = "placement_not_permitted"
 # Safety-bound (decision 126): only the anchor host of an on/in relation whose boxes

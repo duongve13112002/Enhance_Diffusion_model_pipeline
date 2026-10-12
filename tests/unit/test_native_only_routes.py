@@ -192,7 +192,15 @@ def _base_dump() -> dict[str, Any]:
 
 
 def _payload() -> dict[str, Any]:
-    return copy.deepcopy(_base_dump())
+    payload = copy.deepcopy(_base_dump())
+    # These tests vary the route chain, not edit rounds; one round keeps Qwen's 1080 s
+    # editor deadline inside the dev candidate stage (decision 282c budget).
+    payload["execution"]["max_edit_rounds"] = 1
+    # Three routes need one placement kind: dev's 720 s three-kind planning stage plus
+    # three 1400 s candidate stages exceeds the 4500 s job budget (decision 282b).
+    payload["placement_planning"]["max_placements_per_audit"] = 1
+    payload["correction"]["service"]["planning_timeout_seconds"] = 240.0
+    return payload
 
 
 def _validated(payload: dict[str, Any]) -> RuntimeSettings:
@@ -285,14 +293,21 @@ def test_sglang_example_route_blocks_validate_and_refuse_defects() -> None:
         )
 
 
-def test_dev_chain_mixes_strategies_in_the_configured_order() -> None:
+def test_dev_chain_is_flux_only_and_a_mixed_override_keeps_its_order() -> None:
     resolved = _base_resolved()
     correction = resolved.settings.correction
     assert correction is not None
-    order = correction.candidate_policy.ordered_service_ids
-    # R-164 (decision 202e): dev tries FLUX.2 Klein first.
-    assert order == (FLUX, QWEN, SDXL)
-    routes = candidate_routes_from_runtime(resolved, _callbacks(order))
+    # Decision 280: the dev GPU chain is FLUX.2 Klein only, with no fallback.
+    assert correction.candidate_policy.route_chain == (FLUX,)
+    routes = candidate_routes_from_runtime(resolved, _callbacks((FLUX,)))
+    assert [(item.service_id, item.preservation_strategy) for item in routes] == [
+        (FLUX, PreservationStrategyName.NATIVE_ONLY),
+    ]
+    # A configured mixed chain (order plus fallback) binds each route's own strategy.
+    payload = _payload()
+    payload["correction"]["candidate_policy"]["fallback_service_ids"] = (QWEN, SDXL)
+    mixed = _resolved(_validated(payload))
+    routes = candidate_routes_from_runtime(mixed, _callbacks((FLUX, QWEN, SDXL)))
     assert [(item.service_id, item.preservation_strategy) for item in routes] == [
         (FLUX, PreservationStrategyName.NATIVE_ONLY),
         (QWEN, PreservationStrategyName.NATIVE_ONLY),

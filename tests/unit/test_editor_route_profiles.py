@@ -44,11 +44,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 # example that is not a durable-correction profile).
 _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
     "configs/claude-vlm.example.yaml": None,
-    "configs/dev.yaml": (
-        "flux2-klein-images-edit",
-        "qwen-image-images-edit",
-        "sdxl-images-edit",
-    ),
+    # Decision 280: the dev GPU runs FLUX.2 Klein only.
+    "configs/dev.yaml": ("flux2-klein-images-edit",),
     "configs/linux-h200.yaml": ("sdxl-images-edit",),
     "configs/external-editor.example.yaml": None,
     "configs/external-embeddings.example.yaml": None,
@@ -118,30 +115,29 @@ def test_profile_orders_its_intended_routes_and_backends(
     assert correction is not None, f"{profile_path} is missing its correction section"
     ordered = correction.candidate_policy.ordered_service_ids
     assert ordered == expected, profile_path
+    # Every tracked profile states its editor fallback list; none is populated yet.
+    assert correction.candidate_policy.fallback_service_ids == (), profile_path
     for route_id in ordered:
         route = resolved.settings.editor.services[route_id]
         assert route.backend == _EXPECTED_BACKEND[route_id], (profile_path, route_id)
 
 
-def test_dev_profile_orders_flux_first_with_mixed_preservation(project_root: Path) -> None:
-    """R-164 (decision 202e): FLUX.2 Klein, then Qwen, then SDXL (R-024: mixed)."""
+def test_dev_profile_runs_flux_only_with_two_edit_rounds(project_root: Path) -> None:
+    """Decisions 280 and 282c: FLUX.2 Klein only, no fallback, two same-editor rounds."""
 
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     settings = resolved.settings
     assert settings.correction is not None
-    ordered = settings.correction.candidate_policy.ordered_service_ids
-    assert ordered == (
-        "flux2-klein-images-edit",
-        "qwen-image-images-edit",
-        "sdxl-images-edit",
+    policy = settings.correction.candidate_policy
+    assert policy.route_chain == ("flux2-klein-images-edit",)
+    assert policy.fallback_service_ids == ()
+    assert set(policy.route_chain).issubset(settings.correction.technical_verification)
+    assert settings.correction.preservation["flux2-klein-images-edit"].strategy == "native_only"
+    # SDXL stays defined for qualification and keeps its composite strategy (R-024).
+    assert settings.correction.preservation["sdxl-images-edit"].strategy == (
+        "deterministic_composite"
     )
-    assert set(ordered).issubset(settings.correction.technical_verification)
-    assert [settings.correction.preservation[route].strategy for route in ordered] == [
-        "native_only",
-        "native_only",
-        "deterministic_composite",
-    ]
-    assert settings.execution.max_edit_rounds == 3
+    assert settings.execution.max_edit_rounds == 2
     assert settings.correction.service.candidate_timeout_seconds == 1400.0
     assert settings.correction.service.job_timeout_seconds == 4500.0
     qwen_route = settings.editor.services["qwen-image"]
@@ -321,13 +317,28 @@ def test_reference_example_images_edit_route_is_bound_and_fails_closed_without_e
 
 
 def test_removing_an_ordered_route_fails_with_the_existing_message(project_root: Path) -> None:
-    """Negative case: an ``ordered_service_ids`` entry with no matching route fails closed."""
+    """Negative case: a route-chain entry with no matching route fails closed.
 
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
-    assert "sdxl-images-edit" in payload["correction"]["candidate_policy"]["ordered_service_ids"]
-    del payload["editor"]["services"]["sdxl-images-edit"]
-    del payload["editor"]["openai_images_routes"]["sdxl-images-edit"]
-    with pytest.raises(ValueError, match="candidate policy references an unknown editor service"):
-        RuntimeSettings.model_validate(payload)
+    Covers the primary order and the decision-282c fallback list.
+    """
+
+    for field, route_id in (
+        ("ordered_service_ids", "flux2-klein-images-edit"),
+        ("fallback_service_ids", "sdxl-images-edit"),
+    ):
+        payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+            mode="python"
+        )
+        # Placement planning binds the primary route on its own; isolate the chain check.
+        payload["placement_planning"] = None
+        payload["correction"]["review"]["automatic_add"]["enabled"] = False
+        policy = payload["correction"]["candidate_policy"]
+        if field == "fallback_service_ids":
+            policy[field] = [route_id]
+        assert route_id in policy[field]
+        del payload["editor"]["services"][route_id]
+        del payload["editor"]["openai_images_routes"][route_id]
+        with pytest.raises(
+            ValueError, match="candidate policy references an unknown editor service"
+        ):
+            RuntimeSettings.model_validate(payload)

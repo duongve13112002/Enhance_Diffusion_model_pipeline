@@ -133,7 +133,7 @@ def qwen_dispatch(
     executor._prompt_token_counter = counter
     executor._resolved = SimpleNamespace(
         settings=SimpleNamespace(
-            execution=SimpleNamespace(gpu_ids=(), max_gpu_workers=1),
+            execution=SimpleNamespace(gpu_ids=(), max_gpu_workers=1, max_edit_rounds=1),
             placement_planning=None,
             correction=None,
         )

@@ -13,7 +13,7 @@ import pytest
 from PIL import Image
 
 import image_correction.support_assembly as assembly
-from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, EditOperationKind
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
@@ -35,7 +35,7 @@ from image_correction.editor_contracts import (
     reference_input_manifest,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
-from image_correction.reference_pass_execution import run_reference_passes
+from image_correction.reference_pass_execution import _sequential_add, run_reference_passes
 from image_correction.references import BindingDecision, BindingStrength
 from image_correction.support_assembly import ReferenceImageEvidence
 from image_correction.verification_contracts import (
@@ -305,6 +305,8 @@ def execute(
     registry_override: Any = None,
     deadline_seconds: float = 30.0,
     allow_single: bool = False,
+    automatic_add: Any = None,
+    edit_rounds: int = 1,
 ) -> Any:
     support = support_override or support_request()
     admissions: list[Any] = []
@@ -364,7 +366,12 @@ def execute(
         },
     )
     resolved: Any = SimpleNamespace(
-        settings=SimpleNamespace(correction=SimpleNamespace(references=references))
+        settings=SimpleNamespace(
+            correction=SimpleNamespace(
+                references=references, review=SimpleNamespace(automatic_add=automatic_add)
+            ),
+            execution=SimpleNamespace(max_edit_rounds=edit_rounds),
+        )
     )
     authorization: Any = SimpleNamespace(
         authorization_id="authorization",
@@ -493,6 +500,80 @@ def test_original_preservation_detects_or_reconstitutes_raw_background_drift(
             for check in result.technical_report.checks
         )
         assert "technical_verifier_failed" not in result.reason_codes
+
+
+def _two_reference_route() -> Any:
+    support = support_request()
+    assert support.capabilities is not None
+    capabilities = support.capabilities.model_copy(
+        update={"max_reference_images": 2, "reference_support": ReferenceSupport.MULTIPLE}
+    )
+    return replace(support, capabilities=capabilities)
+
+
+def _automatic_add(mode: str, *, enabled: bool = True) -> Any:
+    return SimpleNamespace(enabled=enabled, multi_kind_mode=mode)
+
+
+@pytest.mark.parametrize(
+    "automatic_add",
+    [None, _automatic_add("one_pass"), _automatic_add("sequential", enabled=False)],
+)
+def test_fitting_references_keep_one_edit_unless_sequential_add(
+    monkeypatch: Any, automatic_add: Any
+) -> None:
+    result, editor, *_ = execute(
+        monkeypatch,
+        support_override=_two_reference_route(),
+        automatic_add=automatic_add,
+        allow_single=True,
+    )
+    assert result is None and not editor.requests
+
+
+def test_sequential_add_runs_one_object_pass_per_kind_and_verifies_the_whole(
+    monkeypatch: Any,
+) -> None:
+    """Decision 282b sequential mode: object passes although every reference fits one call."""
+
+    result, editor, visual, admissions, _ = execute(
+        monkeypatch,
+        support_override=_two_reference_route(),
+        automatic_add=_automatic_add("sequential"),
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert len(editor.requests) == len(result.multipass) == 2
+    assert all(len(plan.edits) == 2 for plan in admissions)
+    assert result.multipass_whole_verified and len(visual.calls) == 3
+
+
+def test_sequential_add_refuses_a_plan_with_a_non_add_edit(monkeypatch: Any) -> None:
+    support = _two_reference_route()
+    payload = support.reviewed_plan.plan.model_dump(mode="json")
+    assert {edit["operation"] for edit in payload["edits"]} == {"add"}
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            correction=SimpleNamespace(
+                review=SimpleNamespace(automatic_add=_automatic_add("sequential"))
+            )
+        )
+    )
+    plan = support.reviewed_plan.plan
+    assert _sequential_add(cast(Any, resolved), plan)
+    relation = plan.model_copy(
+        update={
+            "edits": (
+                plan.edits[0].model_copy(update={"operation": EditOperationKind.RELATION}),
+                plan.edits[1],
+            )
+        }
+    )
+    assert not _sequential_add(cast(Any, resolved), relation)
+    assert not _sequential_add(
+        cast(Any, resolved), plan.model_copy(update={"edits": plan.edits[:1]})
+    )
+    no_correction = SimpleNamespace(settings=SimpleNamespace(correction=None))
+    assert not _sequential_add(cast(Any, no_correction), plan)
 
 
 def test_unverifiable_intermediate_halts_chain(monkeypatch: Any) -> None:

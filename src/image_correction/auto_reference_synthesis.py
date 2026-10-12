@@ -863,7 +863,9 @@ def _synthesize_absent(
     if cancelled():
         item.refuse("placement_rejected", PlacementCode.NOT_ATTEMPTED.value)
         return received, None, None
-    decision = validate_placement(ledger, group, placed.value, limits)
+    decision = validate_placement(
+        ledger, group, placed.value, limits, original_prompt=placement.original_prompt
+    )
     outcome = finalize_placements(grouped, (decision,), limits)
     accepted = outcome.accepted()
     if len(accepted) != 1 or not received:

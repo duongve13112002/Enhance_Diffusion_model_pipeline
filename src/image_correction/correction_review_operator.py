@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Self, cast
@@ -60,7 +60,6 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     SegmentationSettings,
     SupportPreviewSettings,
-    route_window,
 )
 from image_correction.contracts import (
     CorrectionRequest,
@@ -1326,12 +1325,6 @@ def _automatic_refusal(error: OperatorSupportRefusal) -> AutomaticRefusal:
     )
 
 
-def automatic_route_bound(ordered: Sequence[str], max_edit_rounds: int) -> tuple[str, ...]:
-    """Every ordered route an automatic mint covers; a smaller round budget fails by name."""
-
-    return route_window(ordered, max_edit_rounds)
-
-
 def register_automatic_plan(
     composition: CorrectionProductionComposition,
     job_id: str,
@@ -1388,11 +1381,8 @@ def register_automatic_plan(
     except ReviewedAuthorizationError:
         raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED) from None
     placement_job = facts is not None
-    ordered = correction.candidate_policy.ordered_service_ids
-    try:
-        routes = automatic_route_bound(ordered, settings.execution.max_edit_rounds)
-    except ValueError as error:
-        raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED, str(error)) from None
+    # The whole route chain (ordered, then the editor fallback list, decision 282c).
+    routes = correction.candidate_policy.route_chain
     if placement_job:
         # A placement job only ever runs route 0 (the same window as an F4 child).
         routes = routes[:1]
@@ -1439,15 +1429,19 @@ def register_automatic_plan(
     if not placement_job and any(item.kind is RegionKind.PLACEMENT for item in plan_regions):
         raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
     existing = tuple(item for item in plan_regions if item.kind is RegionKind.EXISTING)
-    # The only plural region an automatic ADD may carry is the host of its own placements
-    # (a location constraint; the candidate set is bound, never an envelope).
-    host_region_id = None if facts is None else facts.derived.host_region_id
+    # The only plural regions an automatic ADD may carry are the hosts of its own placements
+    # (location constraints; the candidate set is bound, never an envelope), one per kind.
+    host_region_ids = (
+        frozenset() if facts is None else frozenset(facts.derived.host_region_ids) - {None}
+    )
     if any(
-        item.selection is RegionSelection.ALL and item.id != host_region_id for item in existing
+        item.selection is RegionSelection.ALL and item.id not in host_region_ids
+        for item in existing
     ):
         raise AutomaticRefusal("G29", AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE)
     if placement_job and any(
-        item.kind is not RegionKind.PLACEMENT and item.id != host_region_id for item in plan_regions
+        item.kind is not RegionKind.PLACEMENT and item.id not in host_region_ids
+        for item in plan_regions
     ):
         raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
     if (
@@ -1906,11 +1900,7 @@ def _route_window(resolved: ResolvedRuntimeSettings, *, placement: bool) -> tupl
     correction = resolved.settings.correction
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
-    ordered = correction.candidate_policy.ordered_service_ids
-    try:
-        window = route_window(ordered, resolved.settings.execution.max_edit_rounds)
-    except ValueError as error:
-        raise OperatorReviewError(str(error)) from None
+    window = correction.candidate_policy.route_chain
     return window[:1] if placement else window
 
 

@@ -43,6 +43,11 @@ LIMITS = AutomaticAddSettings(
     min_aspect=0.25,
     max_aspect=4.0,
     ordinal_requests=True,
+    # These fixtures exercise the closed English count grammar; the any-language reading
+    # (decision 282d) is covered by ``test_fix282_count_reading``.
+    count_reading="closed_grammar",
+    multi_kind_mode="one_pass",
+    max_placement_context_bytes=None,
     review_page_enabled=True,
     review_page_name="add-review.html",
 )

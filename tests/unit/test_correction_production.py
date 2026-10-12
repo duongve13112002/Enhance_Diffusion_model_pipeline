@@ -251,7 +251,9 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 service=service,
-                candidate_policy=SimpleNamespace(ordered_service_ids=("sdxl",)),
+                candidate_policy=SimpleNamespace(
+                    ordered_service_ids=("sdxl",), route_chain=("sdxl",)
+                ),
             ),
             editor=SimpleNamespace(
                 services={"sdxl": selected},
@@ -410,7 +412,9 @@ def test_managed_editor_project_route_is_refused_before_any_store_opens(
                     trusted_gateway_required=False,
                     gateway_actor_id=None,
                 ),
-                candidate_policy=SimpleNamespace(ordered_service_ids=("images", "local")),
+                candidate_policy=SimpleNamespace(
+                    ordered_service_ids=("images", "local"), route_chain=("images", "local")
+                ),
             ),
             editor=SimpleNamespace(
                 services={
@@ -708,7 +712,9 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),
-                candidate_policy=SimpleNamespace(ordered_service_ids=("gemini",)),
+                candidate_policy=SimpleNamespace(
+                    ordered_service_ids=("gemini",), route_chain=("gemini",)
+                ),
             ),
             editor=SimpleNamespace(services={"gemini": selected}),
         )
@@ -848,7 +854,9 @@ def _pre_review_budget_check(
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),
-                candidate_policy=SimpleNamespace(ordered_service_ids=route_ids),
+                candidate_policy=SimpleNamespace(
+                    ordered_service_ids=route_ids, route_chain=route_ids
+                ),
                 preservation={
                     route_id: SimpleNamespace(max_resolution=None) for route_id in route_ids
                 },

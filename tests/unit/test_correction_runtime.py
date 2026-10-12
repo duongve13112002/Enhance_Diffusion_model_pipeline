@@ -178,7 +178,6 @@ def candidate_settings() -> CandidateCoordinatorSettings:
         max_editor_logical_calls=1,
         max_safe_transport_attempts=3,
         retry_ambiguous_outcomes=False,
-        max_edit_rounds=1,
         gpu_ids=(0,),
         max_gpu_workers=1,
     )
@@ -1024,6 +1023,9 @@ def test_configuration_factories_consume_non_default_operational_values(
     payload["correction"]["technical_verification"]["sdxl-images-edit"][
         "pixel_change_threshold"
     ] = 7
+    # Decision 282c: a non-default fallback list extends the bound route chain.
+    payload["correction"]["candidate_policy"]["fallback_service_ids"] = ("sdxl-images-edit",)
+    payload["execution"]["max_edit_rounds"] = 1
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 
     job_store = correction_store_from_runtime(resolved)
@@ -1042,7 +1044,7 @@ def test_configuration_factories_consume_non_default_operational_values(
             execute=unused,  # type: ignore[arg-type]
             cancel_and_cleanup=lambda _job_id: None,
         )
-        for service_id in resolved.settings.correction.candidate_policy.ordered_service_ids
+        for service_id in resolved.settings.correction.candidate_policy.route_chain
     }
     routes = candidate_routes_from_runtime(resolved, callbacks)
 
@@ -1054,12 +1056,13 @@ def test_configuration_factories_consume_non_default_operational_values(
     assert runtime.job_timeout_seconds == 4600.0
     assert api.request_timeout_seconds == 111.0
     assert runtime.reference_timeout_seconds == 77.0
-    assert candidate.max_edit_rounds == resolved.settings.execution.max_edit_rounds
+    assert runtime.max_edit_rounds == 1
     assert candidate.gpu_ids == resolved.settings.execution.gpu_ids
     assert profiles["sdxl-images-edit"].pixel_change_threshold == 7
-    assert [route.service_id for route in routes] == list(
-        resolved.settings.correction.candidate_policy.ordered_service_ids
-    )
+    assert [route.service_id for route in routes] == [
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    ]
     assert (
         routes[-1].resource_domain
         == resolved.settings.editor.services["sdxl-images-edit"].resource_domain

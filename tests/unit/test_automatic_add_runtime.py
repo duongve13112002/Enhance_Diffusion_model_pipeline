@@ -18,7 +18,10 @@ import pytest
 
 from image_correction.automatic_placement import REASON_COUNT_MISMATCH, REASON_PROTECTED_OVERLAP
 from image_correction.automatic_review import AutomaticRefusal
-from image_correction.candidate_coordinator import PLACEMENT_FINAL_COUNT_REQUIRED
+from image_correction.candidate_coordinator import (
+    PLACEMENT_FALLBACK_NOT_APPLICABLE,
+    PLACEMENT_FINAL_COUNT_REQUIRED,
+)
 from image_correction.correction_gate import PreEditorStatus
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_runtime import CorrectionRuntimeError
@@ -221,3 +224,57 @@ async def test_a_placement_job_exhausting_its_route_ends_terminal_not_in_review(
     assert final.state is CorrectionJobState.FAILED
     assert calls == ["route0"]
     assert final.state not in HUMAN_STATES
+
+
+def event_reasons(store: Any, job_id: str, to_state: CorrectionJobState) -> list[str | None]:
+    """Reason codes of one state's timeline events (test-only SQL read)."""
+
+    with store._connection() as connection:
+        rows = connection.execute(
+            "SELECT reason_code FROM correction_events WHERE job_id = ? AND to_state = ? "
+            "ORDER BY job_version",
+            (job_id, to_state.value),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kinds", "state"),
+    [
+        (("technical_failure", "passed"), CorrectionJobState.FAILED),
+        (("passed", "passed", "passed"), CorrectionJobState.COMPLETED_UNVERIFIED),
+        (("unsupported", "passed"), CorrectionJobState.FAILED),
+    ],
+)
+async def test_a_configured_fallback_on_a_placement_job_is_skipped_by_name(
+    project_tmp: Path, kinds: tuple[str, ...], state: CorrectionJobState
+) -> None:
+    # RR1: the fallback routes never run, and the timeline and disposition both say why.
+    store = job_store(project_tmp)
+    job, coordinator, calls = build(store, f"auto-add-fallback-{len(kinds)}-{kinds[0]}", kinds)
+    add_placement_record(store, job.job_id)
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is state
+    assert calls == ([] if kinds[0] == "unsupported" else ["route0"])
+    assert event_reasons(store, job.job_id, CorrectionJobState.CANDIDATE_RUNNING) == [
+        PLACEMENT_FALLBACK_NOT_APPLICABLE
+    ]
+    assert PLACEMENT_FALLBACK_NOT_APPLICABLE in disposition(store, job.job_id)["reason_codes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placement", [True, False])
+async def test_no_fallback_note_without_a_fallback_or_a_placement(
+    project_tmp: Path, placement: bool
+) -> None:
+    # One configured route has nothing to skip; a plain job may use every fallback.
+    store = job_store(project_tmp)
+    kinds = ("technical_failure",) if placement else ("technical_failure", "technical_failure")
+    job, coordinator, calls = build(store, f"auto-no-note-{placement}", kinds)
+    if placement:
+        add_placement_record(store, job.job_id)
+    await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert calls == [f"route{index}" for index in range(len(kinds))]
+    assert set(event_reasons(store, job.job_id, CorrectionJobState.CANDIDATE_RUNNING)) == {None}
+    assert PLACEMENT_FALLBACK_NOT_APPLICABLE not in disposition(store, job.job_id)["reason_codes"]

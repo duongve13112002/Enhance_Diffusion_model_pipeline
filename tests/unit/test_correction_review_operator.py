@@ -148,6 +148,8 @@ def _resolved(project_root: Path):
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
     review.pop("automatic_add", None)
+    # Without automatic count reading one object kind is placed (I1, decision 282b).
+    payload["placement_planning"]["max_placements_per_audit"] = 1
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
 
 

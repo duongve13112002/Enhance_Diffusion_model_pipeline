@@ -36,6 +36,7 @@ from image_correction.correction_composition import (
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import DurableCorrectionRuntime
 from image_correction.edit_compiler import CompiledEditorInstruction
+from image_correction.edit_rounds import run_edit_rounds
 from image_correction.editor_contracts import (
     EditorCapabilities,
     EditorResult,
@@ -616,7 +617,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             work = binding.work.model_copy(
                 update={"deadline_monotonic": context.deadline_monotonic}
             )
-            return finalize_auto_reference_result(
+            first = finalize_auto_reference_result(
                 binding.runner(work),
                 auto_references,
                 registry=self._registry,
@@ -626,6 +627,20 @@ class OpenAIImagesCorrectionRouteExecutor:
                 judge=None if auto_references is None else visual.complete_inline,
                 owner_run_id=f"{context.job_id}.auto-reference-identity",
                 deadline_monotonic=context.deadline_monotonic,
+            )
+            # Decision 282c: same-editor rounds re-edit only the failed edits.
+            return run_edit_rounds(
+                first=first,
+                first_binding=binding,
+                auto_references=auto_references,
+                composer=composer,
+                registry=self._registry,
+                authorization=authorization,
+                resolved=self._resolved,
+                support=support,
+                deadline_monotonic=context.deadline_monotonic,
+                cancelled=cancelled,
+                select_transport_source=select_pass_source,
             )
         finally:
             try:

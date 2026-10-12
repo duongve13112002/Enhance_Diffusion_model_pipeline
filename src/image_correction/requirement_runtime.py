@@ -351,6 +351,9 @@ def requirement_audit_runtime_from_settings(
                 settings.placement_planning,
                 settings.placement_semantic_guard,
                 ordinal_requests=_ordinal_requests_enabled(resolved),
+                count_reading=_count_reading_enabled(resolved),
+                max_context_bytes=_placement_context_bytes(resolved),
+                planning_budget_seconds=_placement_budget_seconds(resolved),
             )
         ),
     )
@@ -475,17 +478,51 @@ def _ordinal_requests_enabled(resolved: ResolvedRuntimeSettings) -> bool:
     return automatic is not None and automatic.enabled and automatic.ordinal_requests
 
 
+def _count_reading_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the enabled automatic ADD profile reads counts in any language (282d)."""
+
+    correction = resolved.settings.correction
+    automatic = None if correction is None else correction.review.automatic_add
+    return automatic is not None and automatic.enabled and automatic.count_reading == "vlm_reading"
+
+
+def _placement_context_bytes(resolved: ResolvedRuntimeSettings) -> int | None:
+    """The D6 context byte bound of the enabled count-reading automatic ADD profile."""
+
+    if not _count_reading_enabled(resolved):
+        return None
+    correction = resolved.settings.correction
+    assert correction is not None and correction.review.automatic_add is not None
+    return correction.review.automatic_add.max_placement_context_bytes
+
+
+def _placement_budget_seconds(resolved: ResolvedRuntimeSettings) -> float | None:
+    """Q4: the planning stage timeout that bounds the placement calls of a count reading."""
+
+    if not _count_reading_enabled(resolved):
+        return None
+    correction = resolved.settings.correction
+    assert correction is not None
+    return correction.service.planning_timeout_seconds
+
+
 def placement_limits_from_settings(
     settings: PlacementPlanningSettings | None,
     semantic_guard: PlacementSemanticGuardSettings | None = None,
     *,
     ordinal_requests: bool = False,
+    count_reading: bool = False,
+    max_context_bytes: int | None = None,
+    planning_budget_seconds: float | None = None,
 ) -> PlacementLimits | None:
     """Map validated placement settings; absent or disabled keeps added objects in review.
 
     The runtime composition always passes the configured ``placement_semantic_guard``;
     omitting it equals a profile without that section (no extra veto). ``ordinal_requests``
-    is the automatic ADD planner's switch (``automatic_add.ordinal_requests``) only.
+    is the automatic ADD planner's switch (``automatic_add.ordinal_requests``) only, and so
+    is ``count_reading`` (``automatic_add.count_reading: vlm_reading``) with its D6
+    ``max_context_bytes`` (``automatic_add.max_placement_context_bytes``) and its Q4
+    ``planning_budget_seconds`` (``correction.service.planning_timeout_seconds``).
     """
 
     if settings is None or not settings.enabled:
@@ -493,6 +530,9 @@ def placement_limits_from_settings(
     return PlacementLimits(
         semantic_vetoes=semantic_vetoes_from_settings(semantic_guard),
         ordinal_requests=ordinal_requests,
+        count_reading=count_reading,
+        max_context_bytes=max_context_bytes,
+        planning_budget_seconds=planning_budget_seconds,
         max_placements_per_audit=settings.max_placements_per_audit,
         min_box_area_fraction=settings.min_box_area_fraction,
         max_box_area_fraction=settings.max_box_area_fraction,

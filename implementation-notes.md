@@ -3135,3 +3135,27 @@ Decisions 284, 285c and 286 (R-250, R-222, R-225, R-229, R-232, R-249).
   - The two `_frozen_withheld` branches are untested; a probe shows they fail closed.
   - Live Qwen3.5-2B verdict quality is unmeasured; the GPU round measures it.
 - **Links:** [task](tasks/R3_REF_VERIFY_TASK.md); [note](docs/note/N085-generation-reference-verification.md); reviews `tasks/R3_REF_VERIFY_*`.
+
+## 2026-10-12 R3-FIX-282-A accepted (editing; a3)
+
+Decisions 281, 282, 283a and 287a ([A task](tasks/R3_FIX282_EDIT_TASK.md), note [N084](docs/note/N084-r3-fix282-editing-rounds-multikind.md)).
+- **Edit rounds:** the configured maximum applies (default 2). A round is edit, verify, then re-edit the missing part with the same editor. Reference-overflow multipass also gets rounds. Every path that ends without a further round records a named reason (for example `edit_round_scope_unsupported`); the task file lists the 11 paths.
+- **Editor fallback:** a separate ordered list, FLUX.2 only on dev (280). The H200 list is `[]` until its routes qualify (283a, 287b).
+  - Automatic ADD placement uses only the primary route, because the VLM placement boxes are bound to that route. When a fallback list is configured, the job records `fallback_not_applicable_to_placement` in its timeline and disposition (287a default).
+  - The optional re-plan mode is task R3-ADD-FALLBACK-REPLAN.
+- **ADD counts:** multilingual. The VLM reads the original text plus the image in one call, with a digit cross-check over all numeral systems. "add 3 X" means 3 more.
+- **Multi-kind ADD:** `one_pass` (default) or `sequential`. A missing kind is retried alone in the next round, and the present kinds are kept. Chunk conflicts refuse (`CONFLICTS_WITH_NEGATION`, `COUNT_INCONSISTENT`).
+- **Audit items D4-D8:** for D5, the plural candidate cap is 128.
+- **H200:** SDXL uses `deterministic_composite` (203a).
+- **Review history:** a Gemini pre-mortem came first. Opus and Gemini returned attempt 1, which had a P1 count cross-check bypass. Opus returned the attempt-2 delta (RR1 and RR2, both P2, silent skips) and accepted the attempt-3 delta in the last round. The reviews are in `tasks/R3_FIX282_EDIT_{REVIEW,REREVIEW,REREVIEW3}_*.md`.
+- **Residuals:**
+  - RR3 fails closed.
+  - RR4 is open and not deterministically fail-closed: a swapped two-kind numeral reading, or a context numeral, passes the cross-check, and only the VLM visual check stands behind it.
+  - R3-3 is about reason-code wording.
+- **Merge fixes (PM):**
+  - re-pinned the golden digests (pre-merge dev `13943e43...`, H200 `30bebd60...`);
+  - rebuilt the correction example from the merged generator example;
+  - `test_fix282_policy` skips the ignored `*.local.yaml` profiles;
+  - repaired three stale doubles in the model-gated Qwen preflight tests.
+- **Open:** `test_production_composition_wires_qwen_review_guard` still fails locally (only when the Qwen processor is present). It is a follow-up before Vast.
+- **PM reading pending user review:** in automatic mode, a placement job whose primary editor fails ends `FAILED` or `COMPLETED_UNVERIFIED` with the named reason, not in human review.

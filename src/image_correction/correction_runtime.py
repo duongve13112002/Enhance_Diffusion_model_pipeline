@@ -1843,7 +1843,10 @@ class DurableCorrectionRuntime:
         request: CorrectionRequest | CorrectionRequestV06,
     ) -> None:
         policy = request.policy
-        if policy.max_edit_rounds > self._settings.max_edit_rounds:
+        if (
+            policy.max_edit_rounds is not None
+            and policy.max_edit_rounds > self._settings.max_edit_rounds
+        ):
             raise CorrectionRuntimeError(
                 f"request edit rounds exceed deployment policy: {policy.max_edit_rounds} "
                 f"requested, deployment allows {self._settings.max_edit_rounds}"

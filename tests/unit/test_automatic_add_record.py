@@ -87,6 +87,10 @@ def resolved_settings(fx: PlacementFixture, **automatic: Any) -> ResolvedRuntime
     payload = load_runtime_settings("configs/dev.yaml", ROOT).settings.model_dump(mode="python")
     payload["placement_planning"] = fx.proposal.placement_settings.model_dump(mode="python")
     payload["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
+    # The stored fixture replies use the closed English count grammar; the any-language
+    # reading (decision 282d) is covered by ``test_fix282_count_reading``.
+    payload["correction"]["review"]["automatic_add"]["count_reading"] = "closed_grammar"
+    payload["correction"]["review"]["automatic_add"]["max_placement_context_bytes"] = None
     payload["correction"]["review"]["automatic_add"].update(automatic)
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), ROOT)
 

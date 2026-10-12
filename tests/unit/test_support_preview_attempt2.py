@@ -462,6 +462,9 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
             return replace(binding, runner=lambda work: work)
 
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", ObservingComposer)
+    # The identity runner returns no pipeline result, so edit rounds (decision 282c,
+    # covered in test_fix282_edit_rounds.py) pass the first round through unchanged.
+    monkeypatch.setattr(route_module, "run_edit_rounds", lambda *, first, **_kw: first)
     # This executes the real route and composer/assembly. Only the pipeline runner is
     # replaced to keep every editor/provider call outside this CPU-only regression.
     result = executor.execute(context)

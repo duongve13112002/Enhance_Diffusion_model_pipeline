@@ -786,7 +786,7 @@ def validate_loopback_dependencies(resolved: ResolvedRuntimeSettings, route: Rou
     if correction is None:
         raise WP8DependencyError()
     editors = [item for item in route.owned_services if item.command is ServeCommand.EDITOR]
-    for service_id in correction.candidate_policy.ordered_service_ids:
+    for service_id in correction.candidate_policy.route_chain:
         binding = runtime.editor.openai_images_for_route(service_id)
         if binding is not None and _loopback_endpoint(binding.base_url):
             if len(editors) != 1 or editors[0].service_id is None:

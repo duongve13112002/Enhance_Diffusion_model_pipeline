@@ -28,6 +28,9 @@ FIELDS = (
     "min_aspect",
     "max_aspect",
     "ordinal_requests",
+    "count_reading",
+    "multi_kind_mode",
+    "max_placement_context_bytes",
     "review_page_enabled",
     "review_page_name",
 )
@@ -55,6 +58,9 @@ def test_committed_profiles_declare_every_automatic_add_value(path: str) -> None
     assert (declared.min_area_fraction, declared.max_area_fraction) == (0.002, 0.25)
     assert (declared.min_aspect, declared.max_aspect) == (0.25, 4.0)
     assert declared.ordinal_requests is True
+    assert declared.count_reading == "vlm_reading"
+    assert declared.multi_kind_mode == "one_pass"
+    assert declared.max_placement_context_bytes == 4096
     assert declared.review_page_enabled is True
     assert declared.review_page_name == "add-review.html"
 
@@ -90,6 +96,18 @@ def test_an_unknown_value_is_refused() -> None:
         ("max_aspect", 1_001.0),
         ("ordinal_requests", 1),
         ("ordinal_requests", "true"),
+        ("count_reading", "VLM_READING"),
+        ("count_reading", "any_language"),
+        ("count_reading", True),
+        ("count_reading", None),
+        ("multi_kind_mode", "SEQUENTIAL"),
+        ("multi_kind_mode", "parallel"),
+        ("multi_kind_mode", None),
+        ("max_placement_context_bytes", 255),
+        ("max_placement_context_bytes", 262_145),
+        ("max_placement_context_bytes", "4096"),
+        ("max_placement_context_bytes", 4096.0),
+        ("max_placement_context_bytes", None),
         ("review_page_enabled", 1),
         ("review_page_name", "../escape.html"),
         ("review_page_name", "sub/page.html"),
@@ -172,9 +190,13 @@ def test_non_default_values_are_accepted_and_reach_the_settings() -> None:
         min_aspect=0.5,
         max_aspect=2.0,
         ordinal_requests=False,
+        count_reading="closed_grammar",
+        max_placement_context_bytes=None,
         review_page_enabled=False,
         review_page_name="other-page.html",
     )
+    # The closed grammar places one object kind (I1, decision 282b).
+    data["placement_planning"]["max_placements_per_audit"] = 1
     loaded = RuntimeSettings.model_validate(data)
     assert loaded.correction is not None
     declared = loaded.correction.review.automatic_add
@@ -182,12 +204,81 @@ def test_non_default_values_are_accepted_and_reach_the_settings() -> None:
     assert (declared.min_area_fraction, declared.max_area_fraction) == (0.01, 0.2)
     assert (declared.min_aspect, declared.max_aspect) == (0.5, 2.0)
     assert declared.ordinal_requests is False
+    assert declared.count_reading == "closed_grammar"
     assert declared.review_page_enabled is False
     assert declared.review_page_name == "other-page.html"
+
+
+def test_closed_grammar_refuses_a_context_byte_bound() -> None:
+    data = payload()
+    automatic_add(data).update(count_reading="closed_grammar", max_placement_context_bytes=4096)
+    data["placement_planning"]["max_placements_per_audit"] = 1
+    with pytest.raises(ValueError, match="required for vlm_reading and null for closed_grammar"):
+        RuntimeSettings.model_validate(data)
+
+
+def test_the_context_byte_bound_override_reaches_the_settings() -> None:
+    data = payload()
+    automatic_add(data)["max_placement_context_bytes"] = 8192
+    loaded = RuntimeSettings.model_validate(data)
+    assert loaded.correction is not None
+    declared = loaded.correction.review.automatic_add
+    assert declared is not None and declared.max_placement_context_bytes == 8192
+
+
+def _with_multipass(data: dict[str, Any], max_passes: int) -> dict[str, Any]:
+    # The loaded dump omits the off-mode reference block, so take the declared one.
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    references = raw["correction"]["references"]
+    references["multipass"].update(enabled=True, max_passes=max_passes)
+    data["correction"]["references"] = references
+    return data
+
+
+@pytest.mark.parametrize("max_passes", [1, 3])
+def test_sequential_mode_loads_without_a_kind_count(max_passes: int) -> None:
+    # Decision 282b: no kind cap at load; a plan with more kinds than max_passes refuses
+    # at run time (test_reference_multipass_a2, multipass_pass_limit_exceeded).
+    data = _with_multipass(payload(), max_passes)
+    automatic_add(data)["multi_kind_mode"] = "sequential"
+    loaded = RuntimeSettings.model_validate(data)
+    assert loaded.correction is not None
+    declared = loaded.correction.review.automatic_add
+    assert declared is not None and declared.multi_kind_mode == "sequential"
+
+
+def test_sequential_mode_requires_enabled_multipass() -> None:
+    data = payload()
+    automatic_add(data)["multi_kind_mode"] = "sequential"
+    with pytest.raises(ValueError, match=r"requires enabled correction.references.multipass"):
+        RuntimeSettings.model_validate(data)
+
+
+def test_sequential_mode_requires_the_count_reading() -> None:
+    data = _with_multipass(payload(), 3)
+    automatic_add(data).update(
+        multi_kind_mode="sequential",
+        count_reading="closed_grammar",
+        max_placement_context_bytes=None,
+    )
+    data["placement_planning"]["max_placements_per_audit"] = 1
+    with pytest.raises(ValueError, match="sequential multi-kind mode requires vlm_reading"):
+        RuntimeSettings.model_validate(data)
+
+
+def test_the_object_kind_setting_stays_one_with_the_count_reading() -> None:
+    # I1 holds for the F4 path and the closed grammar; the reading planner ignores it.
+    data = payload()
+    assert data["placement_planning"]["max_placements_per_audit"] == 1
+    assert automatic_add(data)["count_reading"] == "vlm_reading"
+    data["placement_planning"]["max_placements_per_audit"] = 2
+    with pytest.raises(ValueError, match="less than or equal to 1"):
+        RuntimeSettings.model_validate(data)
 
 
 def test_profiles_without_the_block_keep_automatic_add_off() -> None:
     data = payload()
     del data["correction"]["review"]["automatic_add"]
+    data["placement_planning"]["max_placements_per_audit"] = 1
     loaded = RuntimeSettings.model_validate(data)
     assert loaded.correction is not None and loaded.correction.review.automatic_add is None

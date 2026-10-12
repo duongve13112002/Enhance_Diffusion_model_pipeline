@@ -2853,6 +2853,8 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         else:
             assert limits is not None and getattr(limits, field) == value
     multiple_groups = _raw("configs/linux-h200.yaml")
+    # Decision 282b: even with automatic count reading the setting stays one kind; the
+    # reading planner has no kind count (test_fix282_multi_kind).
     multiple_groups["placement_planning"]["max_placements_per_audit"] = 2
     with pytest.raises(ValueError, match="less than or equal to 1"):
         RuntimeSettings.model_validate(multiple_groups)
@@ -2926,7 +2928,8 @@ def test_c2r4_h2_placement_capacity_is_pinned_to_one_object(profile: str, value:
     """H2: autonomous placement is single-object, so a larger value fails at load, loudly.
 
     The field used to accept 1-8 while planning behaved as 1 for every value; the schema
-    now says what planning does, and the message names the field.
+    now says what planning does, and the message names the field. Decision 282b keeps it:
+    the automatic ``vlm_reading`` planner places every kind without this setting.
     """
     payload = _example_payload(profile)
     assert payload["placement_planning"]["max_placements_per_audit"] == 1
@@ -3163,12 +3166,28 @@ def test_runtime_passes_the_configured_limits_to_the_auditor(project_tmp: Path) 
     try:
         guard = resolved.settings.placement_semantic_guard
         assert guard is not None
-        # The dev profile enables automatic ADD with ordinal requests, which only the planner reads.
+        # The dev profile enables automatic ADD with ordinal requests and the any-language
+        # count reading (decision 282d), which only the planner reads.
+        correction = resolved.settings.correction
+        assert correction is not None
+        automatic = correction.review.automatic_add
+        assert automatic is not None
         assert runtime.auditor._placement == placement_limits_from_settings(
-            changed, guard, ordinal_requests=True
+            changed,
+            guard,
+            ordinal_requests=True,
+            count_reading=True,
+            max_context_bytes=automatic.max_placement_context_bytes,
+            planning_budget_seconds=correction.service.planning_timeout_seconds,
         )
+        # D6: the configured context bound reaches the auditor (decision 282b); Q4: the
+        # planning stage deadline bounds the placement calls.
+        placed = runtime.auditor._placement
+        assert placed is not None and placed.max_context_bytes == 4096
+        assert placed.planning_budget_seconds == 720.0
         assert runtime.auditor._placement is not None
         assert runtime.auditor._placement.ordinal_requests is True
+        assert runtime.auditor._placement.count_reading is True
         assert runtime.auditor._placement.max_occlusion_fraction == 0.05
         # R3: the configured veto table reaches the auditor, not the empty default.
         assert runtime.auditor._placement != placement_limits_from_settings(changed)

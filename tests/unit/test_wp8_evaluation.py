@@ -201,6 +201,10 @@ def single_route(
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
     review.pop("automatic_add", None)
+    # Without automatic count reading one object kind is placed (I1, decision 282b), so
+    # the frozen WP8 deadlines keep the single-kind 240 s planning stage.
+    raw["placement_planning"]["max_placements_per_audit"] = 1
+    correction["service"]["planning_timeout_seconds"] = 240.0
     for field in ("technical_verification", "preservation"):
         correction[field] = {route_id: correction[field][route_id]}
     # R-024/R-172: dev.yaml now runs the Qwen and FLUX routes native_only, but the WP8
@@ -221,6 +225,9 @@ def single_route(
         # cleanup (the config validator requires it).
         editor["openai_images_routes"][route_id]["max_reference_images"] = 0
         correction["service"]["candidate_timeout_seconds"] = 1800.0
+        # Decision 282c: each edit round needs its own 1080 s editor budget; the WP8
+        # harness evaluates one candidate, so one round keeps the 1800 s stage valid.
+        raw["execution"]["max_edit_rounds"] = 1
     if references:
         binding = editor["openai_images_routes"][route_id]
         binding.update(
@@ -1419,7 +1426,6 @@ def test_non_default_supplement_policy_reaches_the_diagnostic_request(wp8_root: 
             preservation_mode="pixel_exact",
             require_same_size=False,
             max_edit_rounds=2,
-            allow_partial_result=True,
             max_reference_images=2,
             max_extra_vlm_calls=0,
         )
@@ -1435,11 +1441,27 @@ def test_non_default_supplement_policy_reaches_the_diagnostic_request(wp8_root: 
     policy = request.policy
     assert policy == run.settings.suite.supplement_policy
     assert (policy.max_edit_rounds, policy.preservation_mode) == (2, "pixel_exact")
-    assert policy.allow_pose_change and policy.allow_partial_result and not policy.require_same_size
+    assert policy.allow_pose_change and not policy.require_same_size
+    assert policy.allow_partial_result is False
     assert policy.max_reference_images == 2 and request.explicit_reference_ids == ()
     diagnostic = [item for item in run.slots if item.generation_phase is GenerationPhase.DIAGNOSTIC]
     assert diagnostic and {item.seed for item in diagnostic} == {77}
     assert policy.allow_cloud is False and policy.placement_approval == "review_required"
+
+
+def test_supplement_policy_cannot_request_a_partial_result(wp8_root: Path) -> None:
+    # The supplement names every policy field; a partial result is a safety invariant.
+    write_settings(
+        wp8_root, lambda raw: raw["suite"]["supplement_policy"].update(allow_partial_result=True)
+    )
+    with pytest.raises(WP8EvaluationError, match="profile is invalid") as caught:
+        prepare(wp8_root)
+    causes = []
+    error: BaseException | None = caught.value
+    while error is not None:
+        causes.append(str(error))
+        error = error.__cause__
+    assert any("allow_partial_result" in item for item in causes), causes
 
 
 def _slot(disposition: Disposition, *, thinking: bool = False) -> MatrixSlot:

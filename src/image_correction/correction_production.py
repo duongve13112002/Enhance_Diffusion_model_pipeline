@@ -284,7 +284,7 @@ def correction_production_from_settings(
         raise CorrectionTrustedGatewayIntegrationRequiredError(
             "trusted-gateway correction mode requires an injected authorizer"
         )
-    for service_id in correction.candidate_policy.ordered_service_ids:
+    for service_id in correction.candidate_policy.route_chain:
         selected = settings.editor.services[service_id]
         if selected.protocol not in _CORRECTION_ROUTE_PROTOCOLS:
             # R2 WP12-A2 (QA P2-3, user decision 9): correction reaches every editor,
@@ -305,7 +305,7 @@ def correction_production_from_settings(
     capability_ids: dict[str, str] = {}
     flux_budget_routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]] = {}
     qwen_budget_routes: dict[str, _QwenRouteBudget] = {}
-    for service_id in correction.candidate_policy.ordered_service_ids:
+    for service_id in correction.candidate_policy.route_chain:
         selected = settings.editor.services[service_id]
         capabilities = _load_route_capabilities(resolved, service_id)
         capability_id = capabilities.capability_id
@@ -384,7 +384,7 @@ def correction_production_from_settings(
     def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool | str:
         input_refusal: InputRefusalCode | None = None
         compiler_refusal: str | None = None
-        for route_id in correction.candidate_policy.ordered_service_ids:
+        for route_id in correction.candidate_policy.route_chain:
             if route_id not in flux_budget_routes and route_id not in qwen_budget_routes:
                 return True
             try:

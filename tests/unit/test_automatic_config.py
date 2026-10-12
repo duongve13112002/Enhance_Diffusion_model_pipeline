@@ -132,6 +132,8 @@ def test_automatic_keys_are_refused_outside_automatic_mode(mode: str) -> None:
     payload["correction"]["review"].pop("automatic_protected_evidence")
     payload["correction"]["review"].pop("automatic_global_pass")
     payload["correction"]["review"].pop("automatic_add")
+    # Without automatic count reading one object kind is placed (I1, decision 282b).
+    payload["placement_planning"]["max_placements_per_audit"] = 1
     loaded = RuntimeSettings.model_validate(payload)
     assert loaded.correction is not None and loaded.correction.review.mode == mode
 
@@ -145,6 +147,8 @@ def test_overriding_the_default_to_a_human_mode_is_possible_per_profile() -> Non
         review["mode"] = mode
         del review["automatic_protected_evidence"], review["automatic_global_pass"]
         del review["automatic_add"]
+        # Without automatic count reading one object kind is placed (I1, decision 282b).
+        payload["placement_planning"]["max_placements_per_audit"] = 1
         resolved = replace(
             load_runtime_settings("configs/dev.yaml", ROOT),
             settings=RuntimeSettings.model_validate(payload),
@@ -153,10 +157,14 @@ def test_overriding_the_default_to_a_human_mode_is_possible_per_profile() -> Non
         assert candidate_settings_from_runtime(resolved).automatic_global_pass is None
 
 
-def test_automatic_mode_still_refuses_a_non_production_route() -> None:
+@pytest.mark.parametrize("chain", ["ordered", "fallback"])
+def test_automatic_mode_still_refuses_a_non_production_route(chain: str) -> None:
     payload = _payload()
-    payload["editor"]["services"]["sdxl-images-edit"].update(
-        production_eligible=False, evaluation_only=True
-    )
+    policy = payload["correction"]["candidate_policy"]
+    # Decision 282c: a fallback route runs inside the same automatic job, so it is guarded too.
+    if chain == "fallback":
+        policy["fallback_service_ids"] = ["sdxl-images-edit"]
+    service = policy["ordered_service_ids"][0] if chain == "ordered" else "sdxl-images-edit"
+    payload["editor"]["services"][service].update(production_eligible=False, evaluation_only=True)
     with pytest.raises(ValueError, match="automatic review cannot use non-production"):
         RuntimeSettings.model_validate(payload)

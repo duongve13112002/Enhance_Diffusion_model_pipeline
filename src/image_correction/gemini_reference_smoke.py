@@ -189,6 +189,7 @@ IMPLEMENTATION_FILES = (
     "audit_service.py",
     # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
     "automatic_add_review_page.py",
+    "add_counts.py",
     "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",
@@ -208,6 +209,7 @@ IMPLEMENTATION_FILES = (
     "auto_references.py",
     "reference_multipass.py",
     "reference_pass_execution.py",
+    "edit_rounds.py",
     "candidate_coordinator.py",
     "cli.py",
     "commit_identity.py",

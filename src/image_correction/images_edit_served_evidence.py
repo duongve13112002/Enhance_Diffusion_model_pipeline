@@ -253,6 +253,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "audit_service.py",
     # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
     "automatic_add_review_page.py",
+    "add_counts.py",
     "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",
@@ -272,6 +273,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "auto_references.py",
     "reference_multipass.py",
     "reference_pass_execution.py",
+    "edit_rounds.py",
     "commit_identity.py",
     "correction_api.py",
     "correction_gate.py",

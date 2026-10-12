@@ -14,6 +14,7 @@ import hashlib
 import html
 import html.entities
 import json
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -845,6 +846,7 @@ def test_r3_autonomous_policy_spends_no_call_even_for_a_bindable_singular() -> N
         proposals=proposals,
         responses=[],
         prompt=cast(Any, None),
+        started=time.monotonic(),
     )
     assert evidence is None
     assert not outcome.accepted()
@@ -1299,6 +1301,7 @@ def test_r3_heldout_autonomous_stop_regression(record_property: Any) -> None:
                         proposals=proposals,
                         responses=[],
                         prompt=cast(Any, None),
+                        started=time.monotonic(),
                     )
                     assert evidence is None
                     assert not outcome.accepted()
@@ -2046,6 +2049,7 @@ def test_r3_absent_guard_spends_no_placement_call(project_tmp: Path) -> None:
         proposals=c2.cat_case()[2],
         responses=[],
         prompt=cast(Any, None),
+        started=time.monotonic(),
     )
     assert evidence is None and not outcome.accepted()
     assert set(outcome.failures.values()) == {PlacementCode.NOT_CONFIGURED}

@@ -1646,6 +1646,10 @@ def test_correction_profile_consumes_non_default_service_and_store_overrides(
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
     review.pop("automatic_add", None)
+    placement = payload["placement_planning"]
+    assert isinstance(placement, dict)
+    # Without automatic count reading one object kind is placed (I1, decision 282b).
+    placement["max_placements_per_audit"] = 1
     execution["max_concurrent_requests"] = 3
 
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
@@ -1714,14 +1718,18 @@ def test_correction_request_timeout_is_explicit_and_bounded() -> None:
         RuntimeSettings.model_validate(payload)
 
 
-def test_dev_route_order_is_flux_first_and_a_qwen_first_override_loads() -> None:
-    """R-164 (decision 202e): FLUX.2 Klein first on dev; the order stays configurable."""
+def test_dev_route_order_is_flux_only_and_a_qwen_first_override_loads() -> None:
+    """Decision 280: FLUX.2 Klein only on dev; the order stays configurable."""
     payload = _profile_payload("configs/dev.yaml")
     assert tuple(payload["correction"]["candidate_policy"]["ordered_service_ids"]) == (
         "flux2-klein-images-edit",
-        "qwen-image-images-edit",
-        "sdxl-images-edit",
     )
+    # One round keeps Qwen's 1080 s editor deadline inside the dev candidate stage.
+    payload["execution"]["max_edit_rounds"] = 1
+    # Three ordered candidate stages leave the 4500 s dev job no room for the 720 s
+    # multi-kind planning stage (decision 282b), so this override places one kind.
+    payload["placement_planning"]["max_placements_per_audit"] = 1
+    payload["correction"]["service"]["planning_timeout_seconds"] = 240.0
     payload["correction"]["candidate_policy"]["ordered_service_ids"] = (
         "qwen-image-images-edit",
         "flux2-klein-images-edit",

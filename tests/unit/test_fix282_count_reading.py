@@ -1,0 +1,480 @@
+"""Decision 282d: automatic ADD reads the count in any language (``count_reading``).
+
+Every placement reply here is a labelled CPU double of the placement VLM; nothing here is
+live VLM, SAM or editor evidence.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from functools import cache
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from image_correction.add_counts import CountForm, CountReading, objects_to_add, reading_supported
+from image_correction.automatic_placement import (
+    AUTOMATIC_ADD_REASONS,
+    REASON_COUNT_MISMATCH,
+    REASON_COUNT_UNESTABLISHED,
+    REASON_NOTHING_TO_ADD,
+    REASON_ORDINAL_COUNT_MISMATCH,
+    REASON_PROPOSAL_INVALID,
+    AutomaticPlacementError,
+    derive_selection,
+    planning_inputs,
+)
+from image_correction.config import AutomaticAddSettings
+from image_correction.observation_audit import (
+    PLACEMENT_READING_REVISION,
+    PlacementCode,
+    PlacementLimits,
+    parse_placement_reply,
+    placement_proposal_groups,
+    placement_schema,
+    render_placement_prompt,
+    validate_placement,
+)
+from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_runtime import (
+    _count_reading_enabled,
+    placement_limits_from_settings,
+)
+from tests.unit import test_missing_object_placement as c2
+from tests.unit.reviewed_placement_fixtures import TEST_GUARD, PlacementFixture, placement_fixture
+
+READING = replace(
+    c2.LIMITS,
+    max_placements_per_audit=1,
+    ordinal_requests=True,
+    count_reading=True,
+    max_context_bytes=4096,
+)
+CLOSED = replace(READING, count_reading=False, max_context_bytes=None)
+AUTOMATIC = AutomaticAddSettings(
+    enabled=True,
+    min_area_fraction=0.002,
+    max_area_fraction=0.25,
+    min_aspect=0.25,
+    max_aspect=4.0,
+    ordinal_requests=True,
+    count_reading="vlm_reading",
+    multi_kind_mode="one_pass",
+    max_placement_context_bytes=4096,
+    review_page_enabled=True,
+    review_page_name="add-review.html",
+)
+
+
+def plan_for(
+    items: list[tuple[str, str]],
+    target: str,
+    *,
+    limits: PlacementLimits = READING,
+    add: tuple[int, ...] = (0,),
+) -> tuple[str, RequirementLedger, Any]:
+    prompt = " ".join(text for _, text in items)
+    ledger = c2.make_ledger(prompt, items, max_excerpt_units=16)
+    pairs = [
+        c2.MISSING if index in add else c2.ABSENT if kind == "negative" else c2.SAT
+        for index, (kind, _) in enumerate(items)
+    ]
+    plan = placement_proposal_groups(
+        ledger=ledger,
+        verdicts=c2.verdicts(*pairs),
+        proposals={index: c2.add(target) for index in add},
+        policy=c2.approved(placement_approval="review_required"),
+        limits=limits,
+    )
+    return prompt, ledger, plan
+
+
+def reading_reply(
+    form: str, value: int, span: str, *, target: str, visible: int = 0, new: int = 1
+) -> dict[str, Any]:
+    return {
+        "object": target,
+        "count_form": form,
+        "count_value": value,
+        "count_span": span,
+        "visible_count": visible,
+        "existing_boxes": [[i * 80, 0, i * 80 + 70, 70] for i in range(visible)],
+        "scene_objects": [],
+        "new_boxes": [[100 + i * 110, 400, 200 + i * 110, 500] for i in range(new)],
+        "status": "proposed",
+    }
+
+
+def closed_reply(total: int, *, target: str) -> dict[str, Any]:
+    reply = reading_reply("delta", total, "unused", target=target, new=total)
+    for key in ("count_form", "count_value", "count_span"):
+        del reply[key]
+    return {"required_total": total, **reply}
+
+
+def decide(
+    text: str,
+    target: str,
+    reply: dict[str, Any],
+    *,
+    limits: PlacementLimits = READING,
+    original_prompt: str | None = "",
+) -> PlacementCode | None:
+    prompt, ledger, plan = plan_for([("entity", text)], target, limits=limits)
+    (group,) = plan.groups
+    parsed = parse_placement_reply(ledger, group, limits, reply)
+    supplied = prompt if original_prompt == "" else original_prompt
+    return validate_placement(ledger, group, parsed, limits, original_prompt=supplied).code
+
+
+# Pre-mortem class "Unicode/spelling": the count is read in the prompt's own language and
+# numeral system, never through the closed English grammar.
+@pytest.mark.parametrize(
+    ("text", "target", "form", "value", "span", "visible", "new"),
+    [
+        ("thêm 3 cái cốc", "cốc", "delta", 3, "3 cái cốc", 1, 3),
+        ("thêm ba cái cốc", "cốc", "unquantified", 3, "ba cái cốc", 2, 3),
+        ("桌上要有三个杯子", "杯子", "total", 3, "三个杯子", 1, 2),
+        ("أضف ٣ أكواب", "أكواب", "delta", 3, "٣ أكواب", 0, 3),
+        ("füge zwei Tassen hinzu", "tassen", "unquantified", 2, "zwei Tassen", 0, 2),
+        ("thêm vài cái cốc", "cốc", "unquantified", 2, "vài cái cốc", 0, 2),
+        ("a second mug", "mug", "ordinal", 2, "a second mug", 1, 1),
+        ("add 3 mugs", "mugs", "delta", 3, "3 mugs", 4, 3),
+        ("make it 3 mugs", "mugs", "total", 3, "3 mugs", 1, 2),
+    ],
+)
+def test_a_cross_checked_reading_decides_how_many_to_add(
+    text: str, target: str, form: str, value: int, span: str, visible: int, new: int
+) -> None:
+    reply = reading_reply(form, value, span, target=target, visible=visible, new=new)
+    assert decide(text, target, reply) is None
+    wrong = reading_reply(form, value, span, target=target, visible=visible, new=new + 1)
+    assert decide(text, target, wrong) is PlacementCode.COUNT_INCONSISTENT
+
+
+# Pre-mortem class "negation/quantity": a reading the prompt does not support never counts.
+@pytest.mark.parametrize(
+    ("text", "target", "form", "value", "span"),
+    [
+        ("thêm 3 cái cốc", "cốc", "delta", 2, "3 cái cốc"),
+        ("أضف ٣ أكواب", "أكواب", "delta", 4, "٣ أكواب"),
+        ("桌上要有三个杯子", "杯子", "total", 2, "三个杯子"),
+        ("thêm 3 cái cốc", "cốc", "delta", 3, "4 cái cốc"),
+        ("thêm 3 cái cốc", "cốc", "unquantified", 3, "3 cái cốc"),
+        ("thêm 3 cái cốc", "cốc", "delta", 3, "3 cái cốc nữa"),
+        ("add ③ mugs", "mugs", "delta", 3, "③ mugs"),
+        ("add 2 or 3 mugs", "mugs", "delta", 2, "2 or 3 mugs"),
+        # F1: a digit-free span never establishes a delta or total count.
+        ("thêm ba cái cốc", "cốc", "delta", 3, "ba cái cốc"),
+        ("füge zwei Tassen hinzu", "tassen", "total", 2, "zwei Tassen"),
+        ("add three mugs", "mugs", "delta", 3, "three mugs"),
+        # F2: a span never starts or ends inside a numeral token.
+        ("add 12 mugs", "mugs", "delta", 2, "2 mugs"),
+        ("再加十一个杯子", "杯子", "delta", 1, "一个杯子"),
+        ("أضف ١٣ أكواب", "أكواب", "delta", 3, "٣ أكواب"),
+    ],
+)
+def test_an_unsupported_reading_is_count_unestablished(
+    text: str, target: str, form: str, value: int, span: str
+) -> None:
+    reply = reading_reply(form, value, span, target=target, new=value)
+    assert decide(text, target, reply) is PlacementCode.COUNT_UNESTABLISHED
+
+
+def test_without_the_original_prompt_no_reading_is_trusted() -> None:
+    reply = reading_reply("delta", 2, "2 mugs", target="mugs", new=2)
+    assert decide("add 2 mugs", "mugs", reply) is None
+    assert (
+        decide("add 2 mugs", "mugs", reply, original_prompt=None)
+        is PlacementCode.COUNT_UNESTABLISHED
+    )
+    assert (
+        decide("add 2 mugs", "mugs", reply, original_prompt="add 3 mugs")
+        is PlacementCode.COUNT_UNESTABLISHED
+    )
+
+
+# Decision 282e: an ordinal adds the n-th instance only; one already there adds nothing.
+@pytest.mark.parametrize(
+    ("visible", "new", "expected"),
+    [
+        (1, 1, None),
+        (2, 0, PlacementCode.NOTHING_TO_ADD),
+        (5, 0, PlacementCode.NOTHING_TO_ADD),
+        (0, 1, PlacementCode.COUNT_INCONSISTENT),
+        (0, 2, PlacementCode.COUNT_INCONSISTENT),
+    ],
+)
+def test_ordinal_reading_adds_one_nothing_or_routes_to_review(
+    visible: int, new: int, expected: PlacementCode | None
+) -> None:
+    reply = reading_reply("ordinal", 2, "a second mug", target="mug", visible=visible, new=new)
+    assert decide("a second mug", "mug", reply) is expected
+
+
+def test_total_already_met_is_review_not_a_silent_no_op() -> None:
+    reply = reading_reply("total", 2, "2 mugs", target="mugs", visible=2, new=0)
+    assert decide("make it 2 mugs", "mugs", reply) is PlacementCode.COUNT_INCONSISTENT
+
+
+def test_listed_existing_boxes_must_match_the_visible_count() -> None:
+    reply = reading_reply("delta", 1, "1 mug", target="mug", visible=1)
+    reply["existing_boxes"] = []
+    assert decide("add 1 mug", "mug", reply) is PlacementCode.COUNT_INCONSISTENT
+
+
+def test_ordinal_form_exists_only_where_ordinal_requests_are_enabled() -> None:
+    no_ordinal = replace(READING, ordinal_requests=False)
+    prompt, ledger, plan = plan_for([("entity", "a second mug")], "mug", limits=no_ordinal)
+    (group,) = plan.groups
+    schema = placement_schema(ledger, group, no_ordinal)
+    assert schema["properties"]["count_form"]["enum"] == ["delta", "total", "unquantified"]
+    reply = reading_reply("ordinal", 2, "a second mug", target="mug", visible=1)
+    with pytest.raises(ValidationError):
+        parse_placement_reply(ledger, group, no_ordinal, reply)
+    # A reply built around the parser still cannot carry a disabled form.
+    parsed = parse_placement_reply(
+        ledger, group, no_ordinal, reading_reply("delta", 2, "a second mug", target="mug")
+    )
+    forged = replace(parsed, reading=CountReading(CountForm.ORDINAL, 2, "a second mug"))
+    decision = validate_placement(ledger, group, forged, no_ordinal, original_prompt=prompt)
+    assert decision.code is PlacementCode.COUNT_UNESTABLISHED
+
+
+def test_reading_schema_and_prompt_replace_the_trusted_total() -> None:
+    prompt, ledger, plan = plan_for([("entity", "thêm 3 cái cốc")], "cốc")
+    (group,) = plan.groups
+    assert group.count_reading and group.required_total == 1 and group.relation is None
+    schema = placement_schema(ledger, group, READING)
+    properties = schema["properties"]
+    assert "required_total" not in properties and "required_total" not in schema["required"]
+    assert properties["count_form"]["enum"] == ["delta", "total", "unquantified", "ordinal"]
+    assert properties["count_value"]["minimum"] == 1
+    assert {"count_form", "count_value", "count_span"} <= set(schema["required"])
+    rendered, rendered_schema = render_placement_prompt(
+        ledger=ledger,
+        verdicts=c2.verdicts(c2.MISSING),
+        proposals={0: c2.add("cốc")},
+        group=group,
+        limits=READING,
+        original_prompt=prompt,
+        source=c2._manifest(),
+    )
+    payload = json.loads(rendered.user_text)
+    assert rendered_schema == schema
+    assert payload["protocol_revision"] == PLACEMENT_READING_REVISION
+    assert payload["original_prompt"] == prompt and "required_total" not in payload
+    assert "count_span" in rendered.system_text
+    # A closed-mode reply (``required_total``, no reading) is a schema failure here.
+    with pytest.raises(ValidationError):
+        parse_placement_reply(ledger, group, READING, closed_reply(1, target="cốc"))
+
+
+def test_group_and_limits_must_agree_on_the_reading_mode() -> None:
+    prompt, ledger, plan = plan_for([("entity", "add 2 mugs")], "mugs")
+    (group,) = plan.groups
+    reply = parse_placement_reply(
+        ledger, group, READING, reading_reply("delta", 2, "2 mugs", target="mugs", new=2)
+    )
+    assert validate_placement(ledger, group, reply, READING, original_prompt=prompt).code is None
+    for forged_group, limits in ((group, CLOSED), (replace(group, count_reading=False), READING)):
+        decision = validate_placement(ledger, forged_group, reply, limits, original_prompt=prompt)
+        assert decision.code is PlacementCode.COUNT_UNESTABLISHED
+    # A closed group never accepts a reply that carries a reading.
+    _, closed_ledger, closed_plan = plan_for([("entity", "two mugs")], "mugs", limits=CLOSED)
+    (closed_group,) = closed_plan.groups
+    parsed = parse_placement_reply(
+        closed_ledger, closed_group, CLOSED, closed_reply(2, target="mugs")
+    )
+    assert validate_placement(closed_ledger, closed_group, parsed, CLOSED).code is None
+    smuggled = replace(parsed, reading=CountReading(CountForm.DELTA, 2, "two mugs"))
+    decision = validate_placement(closed_ledger, closed_group, smuggled, CLOSED)
+    assert decision.code is PlacementCode.COUNT_UNESTABLISHED
+
+
+# Pre-mortem class "identity/binding": the reading binder only refuses; it never invents an
+# owner, a relation or an anchor the requirement text does not carry.
+def test_reading_binder_refuses_a_target_the_requirement_does_not_name() -> None:
+    _, _, plan = plan_for([("entity", "thêm ba con mèo")], "chó")
+    assert not plan.groups and plan.failures[0] is PlacementCode.TARGET_UNBOUND
+    _, _, plan = plan_for([("entity", "thêm ba con mèo")], "mèo\u0000")
+    assert not plan.groups and plan.failures[0] is PlacementCode.TARGET_UNBOUND
+
+
+@pytest.mark.parametrize(
+    ("items", "target"),
+    [
+        ([("entity", "thêm hai con chó"), ("negative", "không có chó đen")], "chó"),
+        ([("entity", "再加两只狗"), ("negative", "不要狗")], "狗"),
+        ([("entity", "add two dogs"), ("negative", "no dogs")], "dogs"),
+    ],
+)
+def test_reading_binder_refuses_a_target_that_a_negation_names(
+    items: list[tuple[str, str]], target: str
+) -> None:
+    _, _, plan = plan_for(items, target)
+    assert not plan.groups and plan.failures[0] is PlacementCode.CONFLICTS_WITH_NEGATION
+
+
+def test_a_parsed_relation_binds_and_unparsed_text_places_without_an_anchor() -> None:
+    items = [("entity", "a intact table"), ("relation", "a cup on the table")]
+    _, _, plan = plan_for(items, "cup", add=(1,))
+    (group,) = plan.groups
+    assert (group.relation, group.anchor_name) == ("on", "table")
+    # The target as the relation's anchor is refused, never re-read as its subject.
+    _, _, plan = plan_for(items, "table", add=(1,))
+    assert not plan.groups and 1 in plan.failures
+    vietnamese = [("entity", "một cái bàn"), ("relation", "một cái cốc trên bàn")]
+    _, _, plan = plan_for(vietnamese, "cốc", add=(1,))
+    (group,) = plan.groups
+    assert group.relation is None and group.anchor_name is None
+
+
+def test_the_reading_binder_accepts_text_the_closed_grammar_refuses() -> None:
+    for text, target in (("thêm 3 cái cốc", "cốc"), ("桌上要有三个杯子", "杯子")):
+        _, _, closed = plan_for([("entity", text)], target, limits=CLOSED)
+        assert not closed.groups
+        _, _, reading = plan_for([("entity", text)], target)
+        assert len(reading.groups) == 1
+
+
+@cache
+def _property_case() -> tuple[str, RequirementLedger, Any]:
+    prompt, ledger, plan = plan_for([("entity", "more mugs please")], "mugs")
+    (group,) = plan.groups
+    return prompt, ledger, group
+
+
+# Property: a reading group adds exactly ``objects_to_add`` and nothing else.
+@settings(max_examples=80, deadline=None)
+@given(
+    form=st.sampled_from(list(CountForm)),
+    value=st.integers(1, 6),
+    visible=st.integers(0, 6),
+    new=st.integers(0, 8),
+)
+def test_a_reading_group_adds_exactly_the_derived_count_property(
+    form: CountForm, value: int, visible: int, new: int
+) -> None:
+    prompt, ledger, group = _property_case()
+    reply = parse_placement_reply(
+        ledger,
+        group,
+        READING,
+        reading_reply(form.value, value, "mugs please", target="mugs", visible=visible, new=new),
+    )
+    code = validate_placement(ledger, group, reply, READING, original_prompt=prompt).code
+    reading = CountReading(form, value, "mugs please")
+    expected = objects_to_add(reading, visible)
+    # F1: the digit-free span supports only unquantified and ordinal readings.
+    assert reading_supported(reading, prompt) is (
+        form in {CountForm.UNQUANTIFIED, CountForm.ORDINAL}
+    )
+    if not reading_supported(reading, prompt):
+        assert code is PlacementCode.COUNT_UNESTABLISHED
+    elif expected.outcome == "add" and expected.count == new:
+        assert code is None
+    elif expected.outcome == "nothing":
+        assert code is PlacementCode.NOTHING_TO_ADD
+    else:
+        assert code is PlacementCode.COUNT_INCONSISTENT
+
+
+def _derive(fx: PlacementFixture, reply: dict[str, Any], automatic: AutomaticAddSettings) -> Any:
+    ledger, evidence, stopped = planning_inputs(fx.stopped_evidence_bytes)
+    return derive_selection(
+        request=fx.proposal.parent_request,
+        ledger=ledger,
+        evidence=evidence.model_copy(update={"reply_payload": reply}),
+        stopped_plan_sha256=stopped,
+        planning=fx.proposal.placement_settings,
+        guard=TEST_GUARD,
+        limits=automatic,
+    )
+
+
+def stored_reading(
+    fx: PlacementFixture, form: str, value: int, span: str, *, visible: int | None = None
+) -> dict[str, Any]:
+    """The fixture's stored reply, boxes unchanged, re-stated as a reading reply."""
+
+    _, evidence, _ = planning_inputs(fx.stopped_evidence_bytes)
+    reply = {key: item for key, item in evidence.reply_payload.items() if key != "required_total"}
+    reply |= {"count_form": form, "count_value": value, "count_span": span}
+    if visible is not None:
+        reply["visible_count"] = visible
+        reply["existing_boxes"] = [[i * 80, 0, i * 80 + 70, 70] for i in range(visible)]
+    return reply
+
+
+def _derive_reason(fx: PlacementFixture, reply: dict[str, Any]) -> str:
+    with pytest.raises(AutomaticPlacementError) as caught:
+        _derive(fx, reply, AUTOMATIC)
+    assert caught.value.reason_code in AUTOMATIC_ADD_REASONS
+    return caught.value.reason_code
+
+
+def test_automatic_selection_takes_the_count_from_the_reading() -> None:
+    fx = placement_fixture("A3")
+    derived = _derive(fx, stored_reading(fx, "unquantified", 1, "a hat"), AUTOMATIC)
+    assert derived.expected_count == 1 and len(derived.boxes) == 1
+    # The same stored reply without a reading is refused in reading mode.
+    _, evidence, _ = planning_inputs(fx.stopped_evidence_bytes)
+    assert _derive_reason(fx, dict(evidence.reply_payload)) == REASON_PROPOSAL_INVALID
+    # A digit-free span cannot refute a word count; the box count still has to agree.
+    assert _derive_reason(fx, stored_reading(fx, "unquantified", 2, "a hat")) == (
+        REASON_COUNT_MISMATCH
+    )
+    # F1: a digit-free span never establishes a total or a delta.
+    for form in ("total", "delta"):
+        assert _derive_reason(fx, stored_reading(fx, form, 1, "a hat")) == (
+            REASON_COUNT_UNESTABLISHED
+        )
+    assert _derive_reason(fx, stored_reading(fx, "delta", 1, "two hats")) == (
+        REASON_COUNT_UNESTABLISHED
+    )
+
+
+def test_automatic_ordinal_reading_reasons() -> None:
+    fx = placement_fixture("ORD", ordinal=2)
+    span = "a second hat"
+    assert _derive(fx, stored_reading(fx, "ordinal", 2, span), AUTOMATIC).expected_count == 1
+    already = stored_reading(fx, "ordinal", 2, span, visible=2)
+    assert _derive_reason(fx, already) == REASON_NOTHING_TO_ADD
+    none_visible = stored_reading(fx, "ordinal", 2, span, visible=0)
+    assert _derive_reason(fx, none_visible) == REASON_ORDINAL_COUNT_MISMATCH
+
+
+def test_count_reading_reaches_only_the_enabled_automatic_planner_limits() -> None:
+    def resolved(automatic: Any) -> Any:
+        review = SimpleNamespace(automatic_add=automatic)
+        return SimpleNamespace(settings=SimpleNamespace(correction=SimpleNamespace(review=review)))
+
+    assert _count_reading_enabled(resolved(AUTOMATIC)) is True
+    closed = AUTOMATIC.model_copy(update={"count_reading": "closed_grammar"})
+    assert _count_reading_enabled(resolved(closed)) is False
+    disabled = AUTOMATIC.model_copy(update={"enabled": False})
+    assert _count_reading_enabled(resolved(disabled)) is False
+    assert _count_reading_enabled(resolved(None)) is False
+    assert _count_reading_enabled(SimpleNamespace(settings=SimpleNamespace(correction=None))) is (
+        False
+    )
+    planning = placement_fixture("A3").proposal.placement_settings
+    default = placement_limits_from_settings(planning)
+    assert default is not None and default.count_reading is False
+    override = placement_limits_from_settings(planning, count_reading=True, max_context_bytes=512)
+    assert override is not None and override.count_reading is True
+    assert override.max_context_bytes == 512
+    # D6: a reading planner without a context bound fails closed (decision 282b).
+    with pytest.raises(ValueError, match="context byte bound"):
+        placement_limits_from_settings(planning, count_reading=True)
+
+
+def test_placement_limits_reject_a_non_bool_reading_flag() -> None:
+    with pytest.raises((TypeError, ValueError)):
+        replace(READING, count_reading=1)  # type: ignore[arg-type]

@@ -5,7 +5,8 @@ in ``auto_reference_synthesis`` (decision D13 revised in attempt 2); this module
 the audit items, the material integrity check (I5), allocation and finalization.
 
 Execution side (``allocate_references``, decision D14): one frozen bundle is allocated
-per ordered route attempt with ``cap = min(policy, route qualified max, total limit)``.
+per chained route attempt with ``cap = min(route qualified max, total limit)``, narrowed by
+the policy only when it sets ``max_reference_images`` (audit D7).
 Every editor-projection entry of a reference-edit keyword gets exactly one recorded
 outcome; ties break by fusion score, raw cosine, record id and requirement id
 (ATK-FAIL-07). ``finalize_result`` runs the identity judgement on a PASSED candidate,
@@ -403,7 +404,7 @@ def allocate_references(
         if capabilities.reference_support is ReferenceSupport.NONE
         else capabilities.max_reference_images
     )
-    cap = min(policy.max_reference_images, route_max, total_reference_limit)
+    cap = min(policy.reference_budget(route_max), total_reference_limit)
     edited = [
         item
         for item in evidence.keywords

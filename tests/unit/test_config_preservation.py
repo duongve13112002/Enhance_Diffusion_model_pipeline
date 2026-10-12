@@ -24,7 +24,8 @@ from image_correction.deterministic_composite import (
 
 ROOT = Path(__file__).resolve().parents[2]
 # R-024/R-172 (decision 203a): Qwen and FLUX.2 Klein routes are native_only and SDXL keeps
-# the composite, so dev mixes both. tests/unit/test_native_only_routes.py owns the full
+# the composite, so dev mixes both; H200 composites SDXL (decision 203a, FIX-282).
+# tests/unit/test_native_only_routes.py owns the full
 # strategy and drift-mode table. The SGLang Qwen example refuses validation since P3
 # (tests/support/tracked_profiles.py).
 COMPOSITE_PROFILES = {
@@ -32,18 +33,19 @@ COMPOSITE_PROFILES = {
         {"flux2-klein-images-edit", "sdxl-images-edit", "qwen-image-images-edit"},
         {"sdxl-images-edit"},
     ),
+    "configs/linux-h200.yaml": ({"sdxl-images-edit"}, {"sdxl-images-edit"}),
 }
 NATIVE_PROFILES = (
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml",
     "configs/external-vllm-omni-flux2-klein.example.yaml",
-    "configs/linux-h200.yaml",
     "configs/r1-c06-three-route-evaluation.example.yaml",
     "configs/r1-gemini-planner-e2e.example.yaml",
     "configs/r1-private-flux-evaluation.example.yaml",
     "configs/r1-white-mug-e2e.example.yaml",
 )
 # The managed SDXL route writes untagged PNGs (P3-A).
-COMPOSITE_COLOR = {"configs/dev.yaml": "untagged"}
+# H200 SDXL colour output is not measured yet, so only the post-call comparison applies.
+COMPOSITE_COLOR = {"configs/dev.yaml": "untagged", "configs/linux-h200.yaml": "undeclared"}
 
 
 def _payload(path: str = "configs/dev.yaml") -> dict[str, object]:
@@ -302,8 +304,8 @@ def test_invalid_transform_settings_fail(updates: dict[str, object], message: st
 
 @pytest.mark.parametrize("updates", [{"mask_dilation_px": 1}, {"max_resolution": 1024}])
 def test_native_only_refuses_a_transform(updates: dict[str, object]) -> None:
-    payload = _payload("configs/linux-h200.yaml")
-    _preservation(payload)["sdxl-images-edit"].update(updates)
+    payload = _payload()
+    _preservation(payload)["flux2-klein-images-edit"].update(updates)
     with pytest.raises(ValueError, match="require deterministic_composite"):
         RuntimeSettings.model_validate(payload)
 
@@ -391,7 +393,8 @@ def test_automatic_review_still_refuses_non_production(strategy) -> None:
     payload = _payload()
     correction = payload["correction"]
     correction["review"]["mode"] = "automatic"
-    payload["editor"]["services"]["sdxl-images-edit"].update(
+    # The FLUX.2 Klein route is the dev chain (decision 280).
+    payload["editor"]["services"]["flux2-klein-images-edit"].update(
         production_eligible=False,
         evaluation_only=True,
     )

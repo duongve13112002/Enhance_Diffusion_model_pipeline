@@ -80,7 +80,7 @@ An independent review (`.tmp/pm-input/n075-review-gemini-20261009.md`, PM-triage
 5. Relation envelopes and candidates: never approved automatically.
 6. Structural thresholds for 153b: no calibrated metric set exists, so the default is `completed_unverified_only`.
 7. Result schema: `completed_unverified` plus the `AUTOMATIC_DISPOSITION` artifact (reason, ranking inputs, verifier relation, false-pass fields).
-8. Retry and ranking: bounded by the configured route order and `max_edit_rounds`; ranking is mandatory-check count, then fraction, then outside-support drift, then earliest ordinal.
+8. Retry and ranking: bounded by the configured route chain (order then fallback) and, per route, `max_edit_rounds` same-editor rounds (decision 282c); ranking is mandatory-check count, then fraction, then outside-support drift, then earliest ordinal.
 
 ## Validation
 

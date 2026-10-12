@@ -358,11 +358,18 @@ def test_processor_requires_exact_project_local_files(
 
 def test_descriptor_omission_and_managed_override_validation(counter: QwenPromptCounter) -> None:
     _assert_source_origin()
-    for key in QwenPromptContract.model_fields:
+    for key, field in QwenPromptContract.model_fields.items():
+        # condition_size_policy is optional: its runtime_default value is omitted from the
+        # dump so pre-R3-GEN-WIRE contract digests stay stable.
+        if not field.is_required():
+            continue
         data = counter.contract.model_dump()
         data.pop(key)
         with pytest.raises(ValidationError):
             QwenPromptContract.model_validate(data)
+    omitted = counter.contract.model_dump()
+    assert "condition_size_policy" not in omitted
+    assert QwenPromptContract.model_validate(omitted).condition_size_policy == "runtime_default"
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
     route["qwen_prompt_contract"]["max_prompt_tokens"] = 1536
@@ -389,11 +396,8 @@ def test_descriptor_omission_and_managed_override_validation(counter: QwenPrompt
     route["source_size_multiple"] = 16
     with pytest.raises(ValidationError, match="source geometry requires multiple 32"):
         RuntimeSettings.model_validate(raw)
-    external = yaml.safe_load(
-        (ROOT / "configs/external-sglang-qwen-image-2-1.example.yaml").read_text(encoding="utf-8")
-    )
-    with pytest.raises(ValidationError, match="Qwen Images Edit route requires"):
-        RuntimeSettings.model_validate(external)
+    # The SGLang example carries its own prompt contract since R3-VAST-READY a2 and now
+    # loads; test_auto_reference_off_golden covers it.
 
 
 def test_qwen_route_uses_sent_geometry_and_refuses_unknown_references(
@@ -732,10 +736,13 @@ def test_production_composition_wires_qwen_review_guard(
     )
     correction = SimpleNamespace(
         service=service,
-        candidate_policy=SimpleNamespace(ordered_service_ids=("qwen",)),
+        candidate_policy=SimpleNamespace(ordered_service_ids=("qwen",), route_chain=("qwen",)),
         preservation={"qwen": SimpleNamespace(max_resolution=None)},
+        review=SimpleNamespace(automatic_add=None),
     )
-    resolved = SimpleNamespace(settings=SimpleNamespace(correction=correction, editor=editor))
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(correction=correction, editor=editor, generation_pipeline=None)
+    )
     route_config = SimpleNamespace(
         model_variant="qwen-image-2.1",
         prompt_projection="qwen_image_indexed_v1",
@@ -781,7 +788,7 @@ def test_production_composition_wires_qwen_review_guard(
     monkeypatch.setattr(
         production,
         "_load_route_capabilities",
-        lambda _r, _id: SimpleNamespace(capability_id="capability-1"),
+        lambda _r, _id: SimpleNamespace(capability_id="capability-1", supports_pixel_exact=False),
     )
     monkeypatch.setattr(production, "_openai_images_route_config", lambda _r, _id: route_config)
     monkeypatch.setattr(production, "_openai_images_token_counter", lambda _r, _id: counter)

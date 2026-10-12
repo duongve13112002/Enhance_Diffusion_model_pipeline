@@ -372,6 +372,62 @@ class CorrectionPipelineResult(PipelineModel):
     multipass_verification_reference_inputs: tuple[ReferenceInputProvenance, ...] = Field(
         default=(), max_length=64, exclude_if=lambda value: not value
     )
+    # Decision 282c: every same-editor round of this candidate, the full first round first;
+    # bounded by the request schema's own round limit.
+    edit_rounds: tuple[CorrectionPipelineResult, ...] = Field(
+        default=(), max_length=100, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def edit_rounds_are_chained(self) -> Self:
+        if not self.edit_rounds:
+            return self
+        source = self.replay_key.source_sha256
+        if self.multipass or len(self.edit_rounds) < 2:
+            raise ValueError("edit rounds need two or more rounds and exclude multipass")
+        previous = source
+        last_index = len(self.edit_rounds) - 1
+        for index, item in enumerate(self.edit_rounds):
+            if item.edit_rounds or item.multipass or item.job_id != self.job_id:
+                raise ValueError("edit-round evidence must be flat and job-bound")
+            if item.replay_key.source_sha256 != source:
+                raise ValueError("edit-round preservation source differs")
+            scope = item.reference_pass
+            if (scope is None) != (index == 0) or (
+                scope is not None and scope.object_id != f"edit-round-{index + 1}"
+            ):
+                raise ValueError("edit-round scope differs from its ordinal")
+            compiled = item.compiled_instruction
+            if compiled is None:
+                if index == 0 or item.editor_result is not None:
+                    raise ValueError("edit-round compiled source is missing")
+            elif compiled.images[0].descriptor.sha256 != previous:
+                raise ValueError("edit-round source chain differs")
+            if item.technical_report is not None and item.technical_report.source_sha256 != source:
+                raise ValueError("edit-round technical preservation source differs")
+            candidate = item.final_candidate
+            if index < last_index:
+                if candidate is None or item.status is not PipelineStatus.NOT_COMPLETED:
+                    raise ValueError("an edit round continued after a terminal outcome")
+                previous = candidate.descriptor.sha256
+        last = self.edit_rounds[-1].final_candidate
+        final = self.final_candidate
+        if (final is None) != (last is None) or (
+            final is not None
+            and last is not None
+            and final.descriptor.sha256 != last.descriptor.sha256
+        ):
+            raise ValueError("edit-round terminal candidate differs")
+        if self.status is PipelineStatus.PASSED_AUTOMATED_CHECKS and (
+            self.edit_rounds[-1].status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+            or final is None
+            or self.final_decision is None
+            or self.visual_report is None
+            or self.visual_report.provenance.source_sha256 != source
+            or self.visual_report.provenance.candidate_sha256 != final.descriptor.sha256
+        ):
+            raise ValueError("edit rounds cannot pass without whole-request verification")
+        return self
 
     @model_validator(mode="after")
     def preservation_provenance_is_paired(self) -> Self:
@@ -473,7 +529,8 @@ class CorrectionPipelineResult(PipelineModel):
                 or len(self.multipass_final_verifications) != len(self.multipass)
                 or any(
                     item.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
-                    for item in self.multipass
+                    and not _re_edited(item, later)
+                    for item, later in zip(self.multipass, (*self.multipass[1:], None), strict=True)
                 )
                 or any(
                     item.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -575,6 +632,23 @@ class CorrectionPipelineResult(PipelineModel):
                 None,
             )
         return candidate
+
+
+def _re_edited(item: CorrectionPipelineResult, later: CorrectionPipelineResult | None) -> bool:
+    """Whether a failed pass (either multipass mode) was re-edited by the next entry (282c).
+
+    The chain validator already binds the next entry's source to this candidate; the last
+    entry of each object scope must still pass on its own.
+    """
+
+    return (
+        later is not None
+        and item.status is PipelineStatus.NOT_COMPLETED
+        and item.final_candidate is not None
+        and item.reference_pass is not None
+        and later.reference_pass is not None
+        and later.reference_pass.object_id == item.reference_pass.object_id
+    )
 
 
 def _with_sent_references(
