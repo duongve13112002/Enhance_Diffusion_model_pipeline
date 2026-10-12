@@ -139,3 +139,104 @@ For the PM: (a) a Claude REPAIR attempt is untested on these two replies (`claud
 - **What was already done:** 3 live calls through the production Claude-primary path, replay through `resolve_planner_payload` and `is_trusted_generation_ledger`, ledger accounting, budget and bound research.
 - **What the next agent must do:** on the PM's decision, either (a) test repair on e2e-022/027 (`repair_attempts 1`), or (b) tighten the planner prompt for contiguous verbatim excerpts and two-endpoint relation bindings, then re-measure; raise `CLAUDE_ESCALATION_DAY_CEILING` to 25 with its tests; only then write the escalation diff with `max_output_tokens 8192`.
 - **What must not be repeated:** e2e-001 at 8192 (stored); the 4096-budget calls; e2e-006/033 (trusted earlier); the V11 measurements.
+
+## Repair probe (2026-10-12)
+
+Agent `sonnet-haiku-v13c` (Sonnet 5.5, effort high), head `316f40d2`. Requirements R-206, R-236, R-244, R-246; decisions 293 (1), 294, 276. Evidence: `runs/r3-planner-diag/20261012T162000Z-repair/` (`results.json`, `haiku_v13c_diag.py`, `make_profile.py`, `oblig.py`; `sk-ant` grep = 0). Harness = the rerun harness, edited for 2 case IDs, at most 2 calls per prompt and 4 in total, and capture of every reply. Git-ignored temp profile = round-3 profile E + `allow_cloud true`, `claude.enabled true`, `planner_primary {enabled true, repair_attempts 1}`, `claude.max_output_tokens 8192`; deleted afterwards. Production decided about the repair; nothing was forced. **3 paid calls** (1 of the 4 unused).
+
+### Result
+
+**Gate met: 5 of 5 trusted, with the caveats below.** e2e-022 was trusted on the normal call (the defect of the earlier sample did not recur, so no repair was sent). e2e-027 failed on the normal call and the single strict repair made it trusted.
+
+| Case | Final | Calls (production) | Codes after | Strict repair (R-246) | stop_reason | Tokens in/out per call | Latency (total) |
+|---|---|---|---|---|---|---|---|
+| e2e-022 | **trusted**, complete/trusted, 16 req | 1 normal; no repair sent | none | n/a (not sent) | `end_turn` | 2590/4864 | 23.9 s |
+| e2e-027 | **trusted**, complete/trusted, 16 req | normal + 1 repair | none | **kept**: 11 non-entity obligations of the first reply, 0 unmet; no `planner_repair_dropped_requirement` | `end_turn`, `end_turn` | 2581/3587; 3626/4231 | 35.2 s (per-call split not recorded) |
+
+### Ledger before and after repair (e2e-027)
+
+| | Normal reply `8b4ad9a8` | Repair reply `b7ebd546` |
+|---|---|---|
+| Attempt outcome | `incomplete_coverage` | `succeeded` |
+| Replay (`resolve_planner_payload`) | 15 bound; blocking `binding_ambiguous`, `binding_unbound`; non-blocking `words_uncovered` "in" | 16 bound, 0 issues |
+| Relation excerpts | bare `with`, bare `in` (depends_on [7, 11]) | `with` kept; `in` became `'BAKERY' in` (contiguous, source-bound) |
+| Final ledger | not trusted | trusted, diagnostics `[]` |
+
+Strict repair check (offline, `oblig.py`): `_reply_obligations` of the first reply gave 11 items (attributes, relation `with`, event, count, identity); `_unmet_obligations` against the repaired bound items = empty. The unbound `in` relation was never an obligation because it did not bind, so fixing it does not violate decision 276.
+
+### Combined gate
+
+| Case | Trusted | Sample used |
+|---|---|---|
+| e2e-001 | yes | 8192, repair 0 |
+| e2e-006, e2e-033 | yes | 4096, repair 0 (finished) |
+| e2e-022 | yes | 8192, repair 1 (no repair needed). The earlier sample at repair 0 was untrusted (non-verbatim "and no pedestrians") |
+| e2e-027 | yes | 8192, repair 1 (repair needed) |
+
+Caveats: n=1 per cell; 3 of the 5 samples were taken under other settings; e2e-022 is 1 trusted of 2 samples and the repair path was **not** exercised on its failure mode (a 4th call on the old reply would have been forced, so it was not made); this run used the Claude primary NORMAL/REPAIR path, not the escalation FALLBACK call.
+
+### Research evidence
+
+| Question | Source | Class | Finding |
+|---|---|---|---|
+| Does a Claude primary repair, and when? | `requirement_planner.py:588-614` (`_primary_repair_due`: Claude primary, `previous_content` present, a repairable outcome or a complete untrusted ledger), `:686-711` | code + live | e2e-027's normal reply was a complete-but-untrusted ledger (`incomplete_coverage`), so production sent exactly one REPAIR; e2e-022 was trusted, so none was sent |
+| Is the repair held to the first reply? | `requirement_planner.py:1019-1031` (`_hold_repair_to_first_reply` inside `_attempt` for every REPAIR), `:1112-1131`, `:1134-1169` | code + offline probe | Provider-agnostic; kept here with 0 unmet obligations |
+| Does repair exist after an escalation call? | `requirement_planner.py:756-776` (one FALLBACK `_attempt`, its `previous_content` discarded as `_`, any COMPLETE escalated ledger returned even if untrusted); `claude_requirement_provider.py:134-138` (`ClaudeEscalationPlannerProvider.complete` raises `PROVIDER_FAILURE` unless `attempt is FALLBACK`) | code inspection | **No repair after escalation today** |
+| Would a second escalation call collide? | `claude_requirement_provider.py:146-148` (call id from job, request, trigger only); `claude_call_ledger.py:326-330` (`reserve_escalation` refuses an existing `call_id`) | code inspection | A repair needs the attempt label in its call id or the ledger refuses it |
+| Which counters do these probe calls hit? | `claude_call_ledger.py:337-349` (day and job counts use `purpose='escalation'`); `:213-222` (`_budget_hash` covers only `ClaudeLedgerSettings`) | code inspection + live ledger | Probe calls are `evaluation`: planner 18 -> 21 of 60; escalation day/job counts untouched; changing `max_output_tokens` or `escalation.budget` does not reset the ledger |
+| Day ceiling | `claude_settings.py:38` (`CLAUDE_ESCALATION_DAY_CEILING 20`), `:175` (`le=` the ceiling); decision 241 (per key, shared by hosts) | code + decision | 25 is refused until the ceiling changes |
+| Which golden digests bind the Claude block? | `tests/unit/test_auto_reference_off_golden.py:130,135` (`configs/dev.yaml`, `configs/linux-h200.yaml`); the other 7 pinned examples have no `claude:` block (grep `^claude:` = 0) | code inspection | Only those two pins move if their Claude block changes |
+
+### Ledger
+
+| | planner succeeded | verification api_error | Evidence files | Haiku calls rolling 24 h (evidence-file basis) |
+|---|---|---|---|---|
+| Before | 18 (cap 60) | 3 | 21 | 8 |
+| After | 21 (cap 60) | 3 | 24 | 11 (per-key 20 includes the H200 share, not visible: assumption) |
+
+### Config diff for per-request Haiku planner escalation (NOT applied)
+
+Local run profile (git-ignored, e.g. `r3-gen-8gb-e2e.local.yaml`, `claude:` at line 2152) or an overlay applied to `dev.yaml`:
+
+```
+ policy.allow_cloud: true
+ claude.enabled: true
+-claude.max_output_tokens: 4096
++claude.max_output_tokens: 8192          # shared by every Claude role; validated <= snapshot 128000
+ claude.roles.planner_primary: {enabled: false, repair_attempts: 0}   # unchanged: escalation needs a Qwen primary
+ claude.escalation.enabled: true
+ claude.escalation.roles.planner.enabled: true
+ claude.escalation.triggers.per_request.enabled: true
+ claude.escalation.budget.max_calls_per_job: 3                        # unchanged
+-claude.escalation.budget.max_calls_per_day: 10
++claude.escalation.budget.max_calls_per_day: 25                       # refused until the ceiling change below
+```
+
+Recommended placement: add `claude.max_output_tokens: 8192` to `configs/overlays/claude-escalation.example.yaml` (a fragment, not hashed) and to the local profile, and leave the committed profiles at 4096. Then **no golden digest moves**. Editing `configs/dev.yaml:2192`, `configs/linux-h200.yaml:1524`, `configs/claude-vlm.example.yaml:69`, `configs/evaluation/r3-gen-8gb.example.yaml:2162` or `r3-gen-8gb-correction.example.yaml:2170` instead re-pins `test_auto_reference_off_golden.py:130,135` (dev, H200) and nothing else; `tests/unit/test_claude_escalation.py` also asserts the committed defaults (3, 10, 20; shares 10/10/10 at `:408-430`).
+
+**Code change 1, day ceiling (PM; the comment at `claude_settings.py:36-37` requires the user's instruction, which decision 294 gives):**
+- `claude_settings.py:38` `CLAUDE_ESCALATION_DAY_CEILING 20 -> 25` (and the comment at `:36-37`).
+- `tests/unit/test_claude_escalation.py:285`: refusal probe `(2, 21)` -> `(2, 26)`, and add the accepted override 25 in the same row.
+- The overlay text "at most 20" and the assertion at `test_claude_escalation.py:441`: update to 25.
+- Open question for the user: is 25 per API key (decision 241: the 8 GB and H200 shares must sum to the ceiling; today 10 + 10) or for the 8 GB host alone? If per key, `test_host_day_shares_fit_the_per_key_cap` (`:430`) forces a split such as 15 + 10. Not guessed here.
+
+**Code change 2, repair after escalation (ledger-diag row 6; needed to make e2e-027 trusted in the escalation path):**
+- `requirement_planner.py:761-776`: keep the FALLBACK `previous_content` and `feedback` (now `_`) and, when `escalated` is COMPLETE but not `_trusted`, run one `_attempt(..., attempt=REPAIR, escalation_trigger="per_request")` with the escalation provider; `_attempt` already applies the strict hold (`:1019-1031`).
+- `claude_requirement_provider.py:134-138`: let `ClaudeEscalationPlannerProvider.complete` admit REPAIR; `:146-148`: add the attempt label to the call id for REPAIR only (keeps the FALLBACK id stable), else `claude_call_ledger.py:326-330` refuses it.
+- Config: a repair count is a deployment choice, so it needs a validated key, e.g. `claude.escalation.triggers.per_request.repair_attempts` 0/1 (`claude_settings.py:169` is a plain `ClaudeRoleSwitch`; `explicit_profile` requires every profile with a `claude:` block to declare it, which re-pins the dev and H200 digests). The repair call consumes the per-job (3) and day caps, so a failing request spends up to 2 of the 3.
+- Tests: repair kept, repair rejected (`planner_repair_dropped_requirement`), budget refusal after the first call, duplicate call id, override and refusal for the new key.
+
+Without code change 2 the escalation path makes one Haiku call per failing request: e2e-027 stays untrusted, so the gate rests on e2e-022 repeating its trusted sample (4 of 5).
+
+### Audit and not_run
+
+- Configuration audit: no runtime change; only this section was added to a tracked file. The temp profile used existing keys and was deleted. Retained script literals are `test-only` (case IDs, caps 2 and 4, profile name).
+- `not_run`: the production escalation FALLBACK call (needs the Qwen primary and the GPU); a repair on the old non-verbatim e2e-022 reply; variance beyond n=1; the other 55 prompts; thinking-off and budgets below 8192; Anthropic platform-docs check of adaptive-thinking accounting; per-call latency split for e2e-027; pytest, mutants, Ruff/mypy (no tracked code changed). The prompt-template fix was not proposed because the gate is met.
+- Cleanup: `.tmp/haikuv13c/` and the temp profile deleted; scripts archived in the evidence directory; no process, GPU or git write.
+
+### Handoff
+
+- **Current status:** gate met (5 of 5) with n=1 caveats; e2e-027 needed and got one strict repair; no config applied.
+- **What was already done:** 3 live calls on the Claude primary path (`repair_attempts 1`, 8192), replay of all replies, strict-repair obligation check, code/test/digest impact of the diff.
+- **What the next agent must do:** on the user's answer (25 per key or per host), apply the ceiling change and its tests, then code change 2 with its config key; then run the Qwen-primary + Haiku-escalation path once (GPU) to confirm FALLBACK plus REPAIR.
+- **What must not be repeated:** these five prompts at 4096 or without repair; the e2e-027 repair already sampled (stored in `results.json`).
