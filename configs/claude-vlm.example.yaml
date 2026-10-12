@@ -66,7 +66,8 @@ claude:
   max_attempts_per_call: 1
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
-  max_output_tokens: 4096
+  # Planner replies with thinking can exceed 4096 (decision 294); thinking counts toward it.
+  max_output_tokens: 8192
   thinking_mode: adaptive
   thinking_budget_tokens: null
   thinking_display: omitted
@@ -105,8 +106,8 @@ claude:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
   # Decision 236 escalation; see configs/overlays/claude-escalation.example.yaml.
-  # Decision 241: this local example replaces dev.yaml on the 8 GB host and shares
-  # its ledger, so it carries the same share of 10 of the per-key 20 per rolling 24 h.
+  # Decision 296a: this local example replaces dev.yaml on the 8 GB host and shares
+  # its ledger, so it carries the same share of 15 of the per-key 25 per rolling 24 h.
   escalation:
     enabled: false
     model_id: claude-haiku-5-5
@@ -122,6 +123,8 @@ claude:
     triggers:
       per_request:
         enabled: false
+        # 0 or 1 strict Claude repair after an untrusted escalated reply (R-246, decision 296b).
+        repair_attempts: 0
       failure_rate_window:
         enabled: false
         window_jobs: 10
@@ -129,7 +132,7 @@ claude:
         cooldown_jobs: 10
     budget:
       max_calls_per_job: 3
-      max_calls_per_day: 10
+      max_calls_per_day: 15
       max_api_errors: 20
     disagreement_directory: ./runs/claude-provider/escalation-disagreements
 

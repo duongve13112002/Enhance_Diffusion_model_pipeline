@@ -501,11 +501,19 @@ def test_happy_path_writes_the_evidence_folder(tmp_path: Path) -> None:
     stored = _read(run_dir / "run-summary.json")
     assert stored["claude"]["before"]["counts"] == {"calls": 1}
     assert stored["claude"]["after"]["counts"] == {"calls": 2}
+    # Decision 296e: the run summary reconciles the planner attribution with the job rows; the
+    # scripted jobs carry no planner evidence, so both count as unattributed.
+    attribution = stored["planner_attribution"]
+    assert attribution["jobs_total"] == attribution["unattributed"] == 2
+    assert attribution["untrusted_total"] == 0
+    assert _read(case_dir / "job.json")["record"].get("planner_attribution") is None
     # The driver never accepts quality: the user judges the registered criteria.
     assert stored["quality"] == {"judged": False, "judge": "user", "criteria": "test set"}
     assert "accepted" not in json.dumps(stored).lower().replace("completed_unverified", "")
     assert [item[1] for item in service.submissions] == ["run-1-e2e-a", "run-1-e2e-b"]
-    assert service.submissions[0][2] == GenerationSubmission(prompt="prompt a", n=2)
+    assert service.submissions[0][2] == GenerationSubmission(
+        prompt="prompt a", n=2, allow_cloud=False
+    )
 
 
 def test_submission_carries_the_case_settings(tmp_path: Path) -> None:

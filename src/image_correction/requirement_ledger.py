@@ -35,6 +35,9 @@ from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, 
 LEDGER_CONTRACT_VERSION: Literal["3"] = "3"
 MAX_LEDGER_REQUIREMENTS = 512
 MAX_LEDGER_TEXT = 4_096
+# Protocol-bound: local normal and retry, one Claude escalation and its one repair. A
+# service with escalation allows no other fallback, so no sequence is longer.
+MAX_PLANNER_ATTEMPTS = 4
 # Protocol identity of the provider selected by requirement_planner.provider.
 QWEN_PLANNER_PROVIDER_ID = "qwen-requirement-planner"
 # Fixed schema-failure labels. The wire-v1 labels remain valid so that durable
@@ -123,6 +126,13 @@ class PlannerQwenFailureCode(StrEnum):
     OTHER_QWEN_FAILURE = "other_qwen_failure"
 
 
+class PlannerEscalationFailureCode(StrEnum):
+    """Fixed Claude failure labels that tell a model failure from a prompt/system one."""
+
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    OUTPUT_TRUNCATED = "output_truncated"
+
+
 class LedgerDiagnostic(LedgerModel):
     code: RegistryId
     message: Annotated[str, Field(min_length=1, max_length=256)]
@@ -151,11 +161,20 @@ class PlannerAttemptEvidence(LedgerModel):
     escalation_trigger: Literal["per_request", "failure_rate_window"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Why a Claude call failed when the outcome alone cannot say (decision 296e).
+    escalation_failure_code: PlannerEscalationFailureCode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_schema_error_evidence(self) -> Self:
-        if self.escalation_trigger is not None and self.attempt is not PlannerAttemptKind.FALLBACK:
-            raise ValueError("an escalated planner attempt must be the fallback attempt")
+        if self.escalation_trigger is not None and self.attempt not in {
+            PlannerAttemptKind.FALLBACK,
+            PlannerAttemptKind.REPAIR,
+        }:
+            raise ValueError("an escalated planner attempt must be the fallback or repair attempt")
+        if not escalation_failure_code_matches_outcome(self.escalation_failure_code, self.outcome):
+            raise ValueError("escalation failure code does not match planner outcome")
         if not qwen_failure_code_matches_outcome(self.qwen_failure_code, self.outcome):
             raise ValueError("Qwen failure code does not match planner outcome")
         if (
@@ -176,6 +195,17 @@ class PlannerAttemptEvidence(LedgerModel):
         ):
             raise ValueError("schema error location is invalid")
         return self
+
+
+def escalation_failure_code_matches_outcome(
+    code: PlannerEscalationFailureCode | None,
+    outcome: PlannerAttemptOutcome,
+) -> bool:
+    if code is None:
+        return True
+    if code is PlannerEscalationFailureCode.BUDGET_EXHAUSTED:
+        return outcome is PlannerAttemptOutcome.RATE_LIMITED
+    return outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
 
 
 def qwen_failure_code_matches_outcome(
@@ -282,7 +312,9 @@ class RequirementLedger(LedgerModel):
     diagnostics: Annotated[
         tuple[LedgerDiagnostic, ...], Field(default=(), max_length=MAX_LEDGER_REQUIREMENTS)
     ]
-    planner_attempts: Annotated[tuple[PlannerAttemptEvidence, ...], Field(default=(), max_length=3)]
+    planner_attempts: Annotated[
+        tuple[PlannerAttemptEvidence, ...], Field(default=(), max_length=MAX_PLANNER_ATTEMPTS)
+    ]
 
     @model_validator(mode="before")
     @classmethod

@@ -46,7 +46,7 @@ from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientError, parse_single_json_object
-from image_correction.requirement_ledger import PlannerAttemptOutcome
+from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
@@ -791,7 +791,10 @@ class ClaudeStageClient:
                 ) from None
             return ClaudeStageCompletion(value, content, digest, receipt)
         except ClaudeBudgetExhaustedError:
-            raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED) from None
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.RATE_LIMITED,
+                escalation_failure_code=PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+            ) from None
         finally:
             # Settlement and close are owned tasks: repeated cancellation cannot
             # abandon either. Ledger failure keeps in-flight charged and propagates.
@@ -897,6 +900,12 @@ def _response_text(message: Any, settings: ClaudeSettings) -> str:
     stop = getattr(message, "stop_reason", None)
     if stop == "refusal":
         raise PlannerProviderError(PlannerAttemptOutcome.SAFETY_BLOCKED)
+    if stop == "max_tokens":
+        # Thinking counts toward max_output_tokens; a cut reply is never read or repaired.
+        raise PlannerProviderError(
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            escalation_failure_code=PlannerEscalationFailureCode.OUTPUT_TRUNCATED,
+        )
     if stop != "end_turn":
         raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
     blocks = getattr(message, "content", None)

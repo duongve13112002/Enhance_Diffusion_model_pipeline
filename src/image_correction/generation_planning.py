@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Final
 
+from image_correction.planner_attribution import attribute_ledger
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.requirement_planner import (
@@ -19,7 +20,7 @@ from image_correction.requirement_planner import (
 )
 
 # Protocol bounds of the persisted planner evidence: a planner sequence is one call plus at most
-# one retry plus one escalation, and a ledger keeps a handful of diagnostics.
+# one retry plus one escalation and its repair, and a ledger keeps a handful of diagnostics.
 MAX_EVIDENCE_ATTEMPTS: Final = 8
 MAX_EVIDENCE_DIAGNOSTICS: Final = 8
 
@@ -145,11 +146,14 @@ def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
             item["schema_error_codes"] = list(attempt.schema_error_codes)
         if attempt.escalation_trigger is not None:
             item["escalation_trigger"] = attempt.escalation_trigger
+        if attempt.escalation_failure_code is not None:
+            item["escalation_failure_code"] = attempt.escalation_failure_code.value
         attempts.append(item)
+    trusted = is_trusted_generation_ledger(ledger)
     return {
         "ledger_status": ledger.status.value,
         "coverage_verdict": ledger.coverage_verdict.value,
-        "trusted": is_trusted_generation_ledger(ledger),
+        "trusted": trusted,
         "requirement_count": len(ledger.requirements),
         "requirement_provider_ids": sorted(
             {
@@ -160,4 +164,6 @@ def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
         )[:MAX_EVIDENCE_ATTEMPTS],
         "diagnostic_codes": [item.code for item in ledger.diagnostics[:MAX_EVIDENCE_DIAGNOSTICS]],
         "attempts": attempts,
+        # Decision 296e: who authored the final ledger and, if untrusted, model vs prompt/system.
+        "attribution": attribute_ledger(ledger, trusted=trusted).as_record(),
     }

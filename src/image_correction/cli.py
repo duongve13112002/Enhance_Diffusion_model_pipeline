@@ -493,7 +493,10 @@ def _build_parser() -> argparse.ArgumentParser:
     generation_run.add_argument("--n", type=int, default=None)
     generation_run.add_argument("--generator-id", default=None)
     generation_run.add_argument("--seed", type=int, default=None)
-    generation_run.add_argument("--allow-cloud", action="store_true")
+    # Unset takes the profile's admission.default_allow_cloud (decision 296d).
+    generation_run.add_argument(
+        "--allow-cloud", action=argparse.BooleanOptionalAction, default=None
+    )
     generation_run.add_argument("--idempotency-key", required=True)
     generation_run.add_argument("--output-dir", type=Path, required=True)
     generation_run.add_argument("--confirm-live", action="store_true")

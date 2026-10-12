@@ -13,6 +13,8 @@ policy:
 claude:
   enabled: true
   model_id: claude-haiku-5-5
+  # Planner replies with thinking can exceed 4096 (decision 294); thinking counts toward it.
+  max_output_tokens: 8192
   escalation:
     enabled: true
     model_id: claude-haiku-5-5
@@ -30,6 +32,9 @@ claude:
       # (a) after the bounded local attempt (one call plus at most one repair) fails.
       per_request:
         enabled: true
+        # One strict repair after an untrusted escalated reply (R-246, decision 296b); the
+        # H200 profile keeps 0.
+        repair_attempts: 1
       # (b) at least failure_threshold of the last window_jobs local jobs failed: the
       # next cooldown_jobs new jobs use Claude, then routing returns to local.
       failure_rate_window:
@@ -40,12 +45,12 @@ claude:
     # User caps (decision 236): raising one needs the user's instruction.
     # Calls with no response count toward nothing; API errors count toward
     # max_api_errors only; both caps and the error stop use a rolling 24 h window.
-    # Decision 241: 20 calls per rolling 24 h is per API key, not per host. Each host
+    # Decision 296a: 25 calls per rolling 24 h is per API key, not per host. Each host
     # counts only its own ledger, so every host using the same key carries a share and
-    # the shares must sum to at most 20: the 8 GB host 10, the H200 host 10.
+    # the shares must sum to at most 25: the 8 GB host 15, the H200 host 10.
     budget:
       max_calls_per_job: 3
-      max_calls_per_day: 10
+      max_calls_per_day: 15
       max_api_errors: 20
     # Decision 242: one JSON record per local/Claude verification disagreement, for
     # review; the disagreeing check never passes.
