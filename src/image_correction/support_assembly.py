@@ -108,8 +108,6 @@ _MAX_RELATION_GROUPS = 1
 # Safety-bound closed allowlist: participant dependencies a relation group may bind.
 # Counts, negatives, events, attributes and global obligations never join a group.
 _RELATION_DEPENDENCY_KINDS = frozenset({RequirementKind.ENTITY, RequirementKind.IDENTITY})
-# Protocol-bound refusal: an editor-placed plan (289a) on a route that sends a mask.
-EDITOR_PLACED_ROUTE_MASK_BOUND = "editor_placed_route_mask_bound"
 
 
 class SamSupportExecutor(Protocol):
@@ -708,19 +706,19 @@ def _preflight(
     placement_ids = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
     global_ids = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
     editor_ids = {item.id for item in plan.regions if item.kind is RegionKind.EDITOR_PLACED}
-    # Decision 289a: with no box there is no mask to send, so a mask-bound route would
-    # edit an unapproved area or none; only a route that sends no mask may place content.
-    if editor_ids and capabilities.mask_transport is not MaskTransport.NONE:
-        return _SupportFailure(SupportStatus.UNSUPPORTED, EDITOR_PLACED_ROUTE_MASK_BOUND)
     # The shared eligibility rule (coordinator skip, operator authorization and this
     # refusal can never disagree): a composite delivers exact outside pixels only for a
     # local edit; a global edit keeps the raw candidate, which only a certified native
-    # backend could make exact.
+    # backend could make exact. Decision 289a: with no box there is no mask to send, so
+    # a mask-bound route would edit an unapproved area or none; only a route that sends
+    # no mask may place content (``editor_placed_route_mask_bound``).
     ineligible = route_ineligibility(
         strategy=strategy.name,
         supports_pixel_exact=capabilities.supports_pixel_exact,
         preservation_mode=request.policy.preservation_mode,
         global_edit=bool(global_ids),
+        editor_placed=bool(editor_ids),
+        mask_free=capabilities.mask_transport is MaskTransport.NONE,
     )
     if ineligible is not None:
         return _SupportFailure(SupportStatus.UNSUPPORTED, ineligible)

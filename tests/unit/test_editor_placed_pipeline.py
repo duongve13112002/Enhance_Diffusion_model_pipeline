@@ -33,6 +33,7 @@ from image_correction.editor_contracts import (
     RawCandidateProvenance,
 )
 from image_correction.editor_placed_exterior import EditorPlacedVerification
+from image_correction.reference_multipass import ReferencePass, ReferencePassExecution
 from image_correction.result_gate import EDITOR_PLACED_UNVERIFIED_REASON
 from image_correction.technical_verifier import (
     TechnicalVerificationRequest,
@@ -211,6 +212,21 @@ def test_unverified_policy_ends_settled_without_an_exterior_call() -> None:
     assert result.final_decision is not None
     assert result.final_decision.editor_placed_policy == "unverified"
     assert editor_placed_settled(result)
+    # The reason must be the only one: an extra open item (either order, with the decision
+    # agreeing) is never settled, so it cannot end through G38 (attempt 2, Opus P3).
+    for reasons in (
+        (EDITOR_PLACED_UNVERIFIED_REASON, "mandatory_visual_failure"),
+        ("mandatory_visual_failure", EDITOR_PLACED_UNVERIFIED_REASON),
+    ):
+        extra = result.model_copy(
+            update={
+                "reason_codes": reasons,
+                "final_decision": result.final_decision.model_copy(
+                    update={"reason_codes": reasons}
+                ),
+            }
+        )
+        assert not editor_placed_settled(extra)
 
 
 def test_visual_policy_passes_on_one_bound_no_change_reading() -> None:
@@ -297,3 +313,45 @@ def test_the_exterior_request_names_the_planned_additions_as_data() -> None:
     assert set(user) == {"images", "request_sha256", "requested_additions"}
     # The judge reads the reviewed source, never an earlier candidate (pre-mortem 6.1).
     assert judge.calls[0]["images"][0].sha256 == hashlib.sha256(SOURCE).hexdigest()
+
+
+def test_a_second_round_verifies_against_the_original_source() -> None:
+    # Pre-mortem 6.1 (attempt 2, Opus P3): round 2 edits the round-1 candidate, but the
+    # technical report and the exterior judgement still bind the reviewed source, so an
+    # earlier round's drift cannot become the new baseline.
+    work = editor_placed_work()
+    plan = support_request(MaskTransport.NONE).reviewed_plan.plan
+    edit = plan.edits[0]
+    payload = image_payload("round-1", ImageRole.CANDIDATE, CANDIDATE)
+    assert work.edit_request is not None
+    previous = type(payload).model_validate(
+        {
+            "descriptor": payload.descriptor.model_copy(
+                update={"size": work.edit_request.source.descriptor.size}
+            ),
+            "data": CANDIDATE,
+        }
+    )
+    work._reference_pass = ReferencePassExecution(
+        ReferencePass(edit.target_entity_ids[0], (edit.id,), (), ()),
+        2,
+        previous,
+        frozenset(),
+        (),
+    )
+    doubles = Doubles(work)
+    sent: list[str] = []
+
+    def editor(request: EditRequest, instruction: object) -> EditorResult:
+        sent.append(request.source.descriptor.sha256)
+        return Doubles.editor(doubles, request, instruction)
+
+    doubles.editor = editor  # type: ignore[method-assign]
+    judge = ScriptedJudge(_answer("no_change"))
+    result = doubles.pipeline(verification("visual", judge)).run(work)
+    original = hashlib.sha256(SOURCE).hexdigest()
+    assert sent == [previous.descriptor.sha256] != [original]
+    assert result.technical_report is not None
+    assert result.technical_report.source_sha256 == original
+    assert [call["images"][0].sha256 for call in judge.calls] == [original]
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes

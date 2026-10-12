@@ -15,8 +15,17 @@ from typing import Any
 import pytest
 
 import image_correction.support_assembly as assembly_module
-from image_correction.correction_pipeline import SupportStatus
-from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+from image_correction.candidate_coordinator import _may_advance
+from image_correction.correction_pipeline import (
+    CorrectionPipeline,
+    PipelineStage,
+    PipelineStatus,
+    SupportStatus,
+)
+from image_correction.deterministic_composite import (
+    EDITOR_PLACED_ROUTE_MASK_BOUND,
+    NATIVE_ONLY_PRESERVATION,
+)
 from image_correction.editor_contracts import MaskTransport, RegionSupportKind
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
@@ -30,11 +39,11 @@ from image_correction.placement_authority import (
     RegistryResolvedPlacement,
 )
 from image_correction.support_assembly import (
-    EDITOR_PLACED_ROUTE_MASK_BOUND,
     SupportAssemblyEvidence,
     SupportAssemblyRequest,
     assemble_correction_pipeline_input,
 )
+from tests.unit.test_candidate_coordinator import route
 from tests.unit.test_editor_placed_plan import cat_plan_payload, validate
 from tests.unit.test_missing_object_placement import CAT_PROMPT, approved
 from tests.unit.test_support_assembly import (
@@ -208,3 +217,32 @@ def test_unapproved_editor_placed_regions_need_evidence() -> None:
     work, _ = assemble(unapproved, editor_authority(request))
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.support_reason_code == "placement_evidence_missing"
+
+
+def _never_called(*_args: object) -> Any:
+    raise AssertionError("a support-stage refusal reaches no editor or verifier")
+
+
+@pytest.mark.parametrize(("mask_free", "advances"), [(False, True), (True, False)])
+def test_the_support_backstop_advances_only_off_a_mask_bound_route(
+    mask_free: bool, advances: bool
+) -> None:
+    # F1 (attempt 2): the coordinator's backstop confirms the refusal from the route's own
+    # mask fact, as the shared predicate decides it; an extra code is never a route fact.
+    request = support_request(MaskTransport.NATIVE_MASK)
+    work, _ = assemble(request, editor_authority(request))
+    result = CorrectionPipeline(
+        editor=_never_called,
+        technical_verifier=_never_called,
+        visual_verifier=_never_called,
+        preservation=NATIVE_ONLY_PRESERVATION,
+    ).run(work)
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.terminal_stage is PipelineStage.SUPPORT
+    assert result.reason_codes == (EDITOR_PLACED_ROUTE_MASK_BOUND,)
+    candidate_route = route("flux", _never_called, _never_called, mask_free=mask_free)
+    assert _may_advance(result, candidate_route) is advances
+    extra = result.model_copy(
+        update={"reason_codes": (EDITOR_PLACED_ROUTE_MASK_BOUND, "placement_not_permitted")}
+    )
+    assert _may_advance(extra, candidate_route) is False

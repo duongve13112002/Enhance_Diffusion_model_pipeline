@@ -202,7 +202,7 @@ No device, worker, path, model or lifecycle value changes. No retained literal i
 
 ## Stale evidence (never relabeled; requalify in the next GPU round)
 
-Implementation hash scopes now list `editor_placed_exterior.py` (`flux2_private_http.py:279`, `gemini_reference_smoke.py:215`, `images_edit_served_evidence.py:279` incl. the derived capacity-one qualification report, `qwen21_qualification.py:392`) and already hashed changed modules (`config.py`, `correction_pipeline.py`, `result_gate.py`, `technical_verifier.py`, `editor_contracts.py`, `support_assembly.py`, `candidate_coordinator.py` and others). Every stored report of these families is stale, as are families whose scope names a changed module: editor smoke, editor concurrency smoke, FLUX.2 service concurrency smoke, FLUX.2 smoke, embedding live smoke, Gemini smoke.
+Implementation hash scopes now list `editor_placed_exterior.py` (`flux2_private_http.py:279`, `gemini_reference_smoke.py:215`, `images_edit_served_evidence.py:279` incl. the derived capacity-one qualification report, `qwen21_qualification.py:392`) and already hashed changed modules (`config.py`, `correction_pipeline.py`, `result_gate.py`, `technical_verifier.py`, `editor_contracts.py`, `support_assembly.py`, `candidate_coordinator.py` and others). Every stored report of these families is stale, as are families whose scope names a changed module: editor smoke, editor concurrency smoke, FLUX.2 service concurrency smoke, FLUX.2 smoke, embedding live smoke, Gemini smoke, WP9 Gemini diagnostic (`scripts/wp9_gemini_diagnostic.py:61-79`: `config.py`, `observation_audit.py`, `audit_plan.py`) and WP10 VLM live requalification (`scripts/wp10_vlm_live_requalification.py:54-60`: `config.py`, `requirement_runtime.py`, `audit_service.py`, `visual_composition.py`). Attempt 2 (merged tree `ff700cd0`) changes `deterministic_composite.py`, `candidate_coordinator.py`, `support_assembly.py`, `correction_review_operator.py` and `correction_production.py`, all already in the four implementation scopes above; no other scope names them (grep of quoted, path-form and dotted names under `src`, `scripts`, `tools`). The HAIKU-ESCALATION families stay owned by its task's stale list.
 
 ## not_run
 
@@ -235,3 +235,104 @@ Scratch copy `.tmp/r3-editor-placed/mut` (src, tests, prompts, configs, contract
 - **What the next agent must do:** review the delta (coverage table, `explore` Hypothesis profile on the parser and pass invariant); PM: integrate, add the `implementation-notes.md` entry, put the PM decisions pending user review (mixed plans -> REVIEW; no `placement_approval` coupling; box keys inert in editor mode; G28 stays; no editor seed binding; shadows count as the addition; manual mode keeps the hand count) to the user; requalify the stale families in the GPU round; a live mask-free route (Qwen-Image `none`) must be qualified before any live editor-placed run.
 - **Cleanup:** the mutant job ended (exit 0); no process left running; `.tmp/r3-editor-placed`, `.tmp/tests`, `.tmp/hypothesis` and `.ruff_cache` were removed after a no-link check (mutant results are copied above).
 - **What must not be repeated:** the lint/mypy runs and the focused suites above on the same bytes; the mutants (only replay on changed targets); do not relabel stale evidence; do not treat dev FLUX.2 (`openai_alpha`) as editor-placed eligible.
+
+## Attempt 2 (`opus-edplaced-a2`, base `308a4647` incl. merged HAIKU-ESCALATION `ff700cd0`)
+
+### Progress log (attempt 2)
+
+- F1 design: one predicate `deterministic_composite.route_ineligibility(..., editor_placed, mask_free)` (both required keywords) plus `RouteFacts(strategy, supports_pixel_exact, mask_free)`; `EDITOR_PLACED_ROUTE_MASK_BOUND` moves there (re-exported by `support_assembly`) and joins `ROUTE_ELIGIBILITY_REFUSALS`. Callers to switch: operator `_first_eligible_service_id` (drop its private `continue`), coordinator run loop skip (`:505`) and `first_eligible_route_index` (`:1379`, used by `require_current_route_authorization`), support `_preflight` (`:713-726`, fold the separate check). `CandidateRoute`/`CandidateRouteCallbacks.mask_free: bool = False` (fail closed), set from `capabilities.mask_transport is NONE` in `correction_production.py:370`. Coordinator reads the stored editor-placed fact next to `_stored_scope_facts`; `_may_advance` backstop per code; all-skip G34 reason = `editor_placed_route_mask_bound` for an editor-placed job (mirrors operator `:1465`).
+- Next: edits above, then tests (coordinator 2/3-route chains, all-mask-bound G34, Hypothesis operator==coordinator), P3s, merge checks.
+- Done (session 2): F1 src edits all in (no re-export: importers use `deterministic_composite`; production passes `mask_free`); tests updated (`test_native_only_routes` keyword calls, imports, `route(..., mask_free=)` helper). New tests pass: `test_editor_placed_coordinator` 9 chain cases + box contrast + placement-job G17 guard; `test_editor_placed_support` backstop; `test_editor_placed_routes` Hypothesis property (SDXL made native via `resolved(native=)`, config refuses composite for editor_placed).
+- Next: P3 tests (settled exact reason `correction_pipeline.py:2387`, rounds 6.1), docs (box-only keys inert; block rejected under `boxes`), stale-evidence list (WP9/WP10 + merge), merge checks, ruff/mypy, mutants, full write-up.
+- Done (session 3): rounds 6.1 test `test_a_second_round_verifies_against_the_original_source` (pipeline); settled `==` test; docs `configs/README.md` (block refused under `boxes`; box keys inert); stale list updated (WP9/WP10, attempt-2 modules); `_stored_scope_facts` wrapper removed (tests + `tests/fixtures/r3_depth_inventory.json` renamed to `_stored_plan_facts`); `test_correction_production` double gained `mask_transport`; attempt-1 regression fixed: OpenAI/Gemini route visual doubles lacked `complete_inline` (eager bind at `openai_images_correction_route.py:566`, `gemini_correction_route.py:452`), 51 tests failed before. Merge checks + route suites green; ruff/format clean, mypy src clean. Mutants running (`.tmp/r3-editor-placed-a2/mut_runner.py`, 11 mutants).
+- Next: record mutant results, write the Attempt 2 report section, clean `.tmp/r3-editor-placed-a2`.
+
+### Attempt 2 report
+
+**Invariant (F1, bug class "route eligibility decided in two places").** `deterministic_composite.route_ineligibility(*, strategy, supports_pixel_exact, preservation_mode, global_edit, editor_placed, mask_free)` is the only route-eligibility predicate. `first_eligible_route_index` over `RouteFacts` is its only cursor walk. Four sites call it: the operator mint, the coordinator run-loop skip, the coordinator authorization check and support preflight. Both new keywords are required (no default). An absent mask fact is mask-bound (`CandidateRoute.mask_free = False`). An unreadable stored plan never skips a route; it fails closed later at G09.
+
+| Finding | Fix | Test |
+|---|---|---|
+| F1 (P2): the coordinator ran a mask-bound route | `CandidateRoute` and `CandidateRouteCallbacks` take `mask_free` from the qualified capability (`correction_production.py:375-377`). `_stored_plan_facts` reads the plan's editor-placed fact. The run-loop skip, `first_eligible_route_index` and support `_preflight` call the shared predicate. An all-skip chain ends G34 `editor_placed_route_mask_bound` (`_automatic_unsupported_reason`). The `_may_advance` backstop advances an editor refusal only off a mask-bound route. `_stored_scope_facts` is folded into `_stored_plan_facts`. | `test_editor_placed_coordinator.py`: 9 chains (bound route first, middle and last in 2- and 3-route chains; all-bound with 1, 2 and 3 routes -> G34 FAILED, no candidate) plus a box contrast. `test_editor_placed_support.py`: backstop. Hypothesis `test_property_operator_and_coordinator_pick_the_same_editor_placed_route` (1-3 routes, any mask facts, cursor, manual or automatic): same route or both refuse, and no mask-bound call. `test_correction_production.py::test_each_route_carries_its_qualified_mask_transport` (production wiring). |
+| F2 (P3): stale list missed WP9/WP10 | List updated (section above) | n/a (docs) |
+| P3: settled `==` mutant | None needed | `test_unverified_policy_ends_settled_without_an_exterior_call`: an extra reason, in either order, is not settled |
+| P3: G17 placement-job guard | None needed | `test_a_placement_job_keeps_g17_for_a_stamped_editor_placed_result` |
+| P3: rounds 6.1 | None needed: `correction_pipeline.py:1192-1197` keeps the original source for verification, and `edit_rounds.py:200-206` passes no pending ids and no masks for an editor-placed round | `test_a_second_round_verifies_against_the_original_source`: the editor gets the round-1 candidate; the technical `source_sha256` and the exterior `images[0]` are the original source |
+| Gemini P3 x2 | `configs/README.md` now states that an `editor_placed` block is refused under `boxes` (pinned by `test_block_and_mode_are_required_together`), and that the box keys and `placement_planning` are validated but inert in `editor_placed` mode | Existing |
+| Merge: hash scopes | None needed: `editor_placed_exterior.py` is already in the four implementation scopes; `test_evidence_hash_scopes.py` passes on the merged tree | Existing |
+| Found in sweep: attempt-1 regression | The OpenAI Images and Gemini route executors bind `visual.complete_inline` eagerly on a mask-free route (`openai_images_correction_route.py:566`, `gemini_correction_route.py:452`). Five local Gemini `Visual` doubles, the shared OpenAI `Visual` and `VisualDouble` lacked it, so 51 route tests failed with `AttributeError`. Evidence is reasoned: the attempt-2 diff does not touch those routes. A labelled raising `complete_inline` was added to every double patched for `visual_pipeline_verifier_from_settings`. | The 51 tests pass |
+
+**Sweep (every place that selects or authorizes a route for an editor-placed job).**
+
+| Site | Status |
+|---|---|
+| Operator mint `_first_eligible_service_id` (`correction_review_operator.py:1986`; G34 at `:1466`) | Shared predicate |
+| `register_human_reviewed_plan` and `fork_reviewed_child` -> `_require_first_eligible_route` (`:1208`, `:1846`, `:2043`) | Shared predicate via the mint helper |
+| Coordinator run loop, fallback and resume (`candidate_coordinator.py:516-540`; resume re-enters `_run_admitted` from `job.candidate_index`) | Shared predicate; zero-call skip records |
+| `first_eligible_route_index` and `require_current_route_authorization` (`:1285-1301`, `:1398`; `correction_runtime.py:1380`) | Shared predicate |
+| Backstop `_may_advance` and `_is_eligibility_refusal` (`:2242`, `:2395`) | Per-route mask fact |
+| Support `_preflight` (`support_assembly.py:715`) | Shared predicate |
+| Replan | Refused at config for `editor_placed` (`config.py:5331`) |
+| Rounds (`edit_rounds.py:200`) | Route-owned: same route, no new selection |
+| Reference multipass | Refused (`reference_pass_execution.py:124`, `correction_pipeline.py:1739`) |
+| Placement jobs, `_eligible_routes` (`:1630`) | Route 0 only; an editor-placed job holds no placement artifact |
+| `wp8_live.RouteFacts` | Unrelated class |
+
+**Configuration audit delta.**
+- `mask_free` is an artifact-bound route fact read from the qualified capability (`mask_transport is NONE`), not configuration.
+- Its `False` default is safety-bound (fail closed).
+- `EDITOR_PLACED_ROUTE_MASK_BOUND` and `ROUTE_ELIGIBILITY_REFUSALS` are protocol-bound.
+- Test literals are test-only.
+- No device, worker, path, model or lifecycle value changes; no literal is a `defect`.
+
+**Checks.** All ran in the worktree on the merged base, with `-n 2`, through `test_slot.py`.
+- **Merge set, first run:** 724 passed, 1 failed. Suites: `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_json_depth`, `test_r3_depth_attempt2/3`, `test_r3_gen_8gb_profile`, `test_r3_gpu_runbook_profiles`, plus the editor-placed, native-only, candidate-coordinator and native-resolution suites. The failure was `test_closed_capability_inventory` (renamed `_stored_plan_facts`); fixed in the fixture.
+- **Merge set, rerun:** `test_json_depth` and `test_automatic_native_resolution`, 164 passed.
+- **Route users, first run:** 615 passed, 34 failed (the `Visual` double). Suites: `test_a3_synthesized_placement`, `automatic_dispatch`, `config_preservation`, `correction_jobs_api`, `correction_runtime`, `openai_images_*`, `private_flux_evaluation`, `reviewed_placement`, `automatic_coordinator`, `automatic_mint`, `correction_production`, `correction_review_operator`, `deterministic_composite`, `fix282_edit_rounds`, `support_assembly`, `support_preview_operator`.
+- **Route users after the fix:** `openai_images_*`, `gemini_correction_route`, `support_preview_attempt2`, `support_deadline_routes` and `claude_fix_round`, 138 passed.
+- **Editor-placed pipeline and support:** 20 passed.
+- **`ruff check`** on the 16 changed Python files: `All checks passed!`.
+- **`ruff format --check`:** `16 files already formatted`, after formatting `candidate_coordinator.py` and `test_editor_placed_coordinator.py`.
+- **`mypy`** (strict; project scope `src`) on the 5 changed modules: `Success: no issues found in 5 source files`.
+
+**Mutants (decision 110).** Each ran on a scratch copy of `src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks` and `pyproject.toml`, with the import origin asserted. The run used focused files, `-x`, through `test_slot.py`, and restored the original bytes after each mutant. Unmutated baseline (`E`, `R`, `S`, `P` and `test_correction_production`): exit 0.
+
+| ID | Site and mutation | Tests | Result |
+|---|---|---|---|
+| M1 | `route_ineligibility`: `editor_placed and not mask_free` -> `and mask_free` | R, S, E | killed |
+| M2 | `first_eligible_route_index` passes `mask_free=False` | E, R | killed |
+| M3 | Run-loop skip passes `mask_free=True` | E, R | killed |
+| M4 | `_stored_plan_facts` editor-placed fact inverted | E, R | killed |
+| M6 | G34 reason -> `candidate_routes_exhausted` | E, R | killed |
+| M7 | `_may_advance` backstop ignores `route.mask_free` | S, E | killed |
+| M8 | Route binder drops the callback `mask_free` | R | killed |
+| M9 | `correction_production.py:377` forces `mask_free=False` | `test_correction_production` | survived, then killed by the new `test_each_route_carries_its_qualified_mask_transport` |
+| M10 | Operator reads every route as mask-free | R | killed |
+| M11 | Settled reason `==` -> `in` | P | killed |
+| M12 | G17 bypass drops `not self._is_placement_job(job_id)` | E | killed |
+
+E, R, S and P are `test_editor_placed_{coordinator,routes,support,pipeline}.py`. The M9 test was added after the first `ruff` run. On that file alone: `ruff check` `All checks passed!`, `ruff format --check` `1 file already formatted`, and the suite gave 80 passed.
+
+**not_run.**
+- Full suite and CI: worktree rule; the PM's push CI is canonical.
+- mypy on tests: outside the project mypy scope (`pyproject.toml` `files = ["src/image_correction"]`). A run over the changed tests reports pre-existing test typing errors.
+- Live editor, VLM, GPU and mask-free route qualification: not authorized.
+- Hypothesis `explore` profile: reviewer task.
+- Mutants M5 (coordinator `first_eligible_route_index` editor flag) and the support `_preflight` `mask_free` mutant: not run. They are covered by the Hypothesis property and the support backstop tests (M2 and M7 hit the same predicate inputs).
+- FLUX.2 mask-free route: waits for the user (brief).
+
+**Handoff.**
+- **Current status:** attempt 2 complete, self-reviewed and uncommitted (the PM commits). Ready for delta re-review.
+- **What was already done:**
+  - F1 fixed with one shared predicate, plus its sweep.
+  - All Opus and Gemini P3s addressed.
+  - Merge checks green on `ff700cd0`.
+  - The attempt-1 `complete_inline` test-double regression fixed.
+  - Docs touched: `configs/README.md` and this task file.
+- **What the next agent must do:**
+  - Reviewer: re-review the delta only. Check each finding and that the changed lines show no regression; run the `explore` Hypothesis profile on the new property.
+  - PM: integrate, add the `implementation-notes.md` entry, and requalify the stale families in the GPU round.
+- **What must not be repeated:**
+  - The focused suites, ruff/mypy and mutants above on the same bytes.
+  - Adding a FLUX.2 mask-free route without the user.
+  - Reintroducing a route check outside `route_ineligibility`.

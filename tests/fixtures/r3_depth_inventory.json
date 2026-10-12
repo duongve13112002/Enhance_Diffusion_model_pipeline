@@ -259,7 +259,7 @@
   },
   {
     "file": "candidate_coordinator.py",
-    "function": "_stored_scope_facts",
+    "function": "_stored_plan_facts",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(self._store.read_artifact(record.payload_artifact_id), object_pairs_hook=_reject_duplicate_keys, max_depth=MAX_STORED_JSON_DEPTH)",

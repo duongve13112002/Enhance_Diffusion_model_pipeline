@@ -67,6 +67,14 @@ from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.technical_verifier import TechnicalCheckId, TechnicalCheckStatus
 
 
+class _NoExteriorJudge:
+    """Labelled visual double base: the mask-free Gemini route binds the exterior judge
+    eagerly (decision 289a); these box-plan tests never call it."""
+
+    def complete_inline(self, *_args: object, **_kwargs: object) -> str:
+        raise AssertionError("labelled double: no exterior judgement expected")
+
+
 def _profile():  # type: ignore[no-untyped-def]
     root = Path(__file__).resolve().parents[2]
     return load_runtime_settings(root / "configs/r1-c06-three-route-evaluation.example.yaml", root)
@@ -450,7 +458,7 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
 
             return SimpleNamespace(work=Work(), runner=run)
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *_args):  # type: ignore[no-untyped-def]
             return None
 
@@ -615,7 +623,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
 
             return SimpleNamespace(work=Work(), runner=run)
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *_args):  # type: ignore[no-untyped-def]
             return None
 
@@ -674,7 +682,7 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
             value.edit_request = update.get("edit_request", self.edit_request)
             return value
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *_args):  # type: ignore[no-untyped-def]
             return None
 
@@ -957,7 +965,7 @@ def _assert_resume_gap_refusal(project_tmp, monkeypatch, mode, turns):
     monkeypatch.setattr(gm, "GeminiEditorAdapter", Adapter)
     monkeypatch.setattr(gm, "ReviewedCorrectionComposer", Composer)
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *args):
             pass
 
@@ -1168,7 +1176,7 @@ def _assert_post_admission_boundary(project_tmp, monkeypatch, mode):
     monkeypatch.setattr(route_module, "GeminiEditorAdapter", Adapter)
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
 
-    class Visual:
+    class Visual(_NoExteriorJudge):
         def __call__(self, *args):
             return None
 

@@ -292,6 +292,7 @@ def route(
     production_eligible: bool = True,
     evaluation_only: bool = False,
     resource_domain: str = "gpu-editors",
+    mask_free: bool = False,
 ) -> CandidateRoute:
     return CandidateRoute(
         service_id=service_id,
@@ -303,6 +304,7 @@ def route(
         supports=lambda _job_id: True,
         execute=execute,
         cancel_and_cleanup=lambda _job_id: cleanup(),
+        mask_free=mask_free,
     )
 
 

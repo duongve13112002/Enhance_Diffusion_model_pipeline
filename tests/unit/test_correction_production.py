@@ -13,6 +13,7 @@ from test_support_assembly import _capabilities
 
 import image_correction.correction_production as production_module
 import image_correction.managed_service_server as managed_server_module
+from image_correction.candidate_coordinator import CandidateRouteCallbacks
 from image_correction.correction_production import (
     CorrectionProductionComposition,
     CorrectionProductionError,
@@ -28,6 +29,7 @@ from image_correction.correction_production import (
     serve_correction_jobs,
 )
 from image_correction.correction_runtime import CorrectionRuntimeError
+from image_correction.editor_contracts import MaskTransport
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_prompt_contract import QWEN_PROMPT_ALGORITHM_REVISION
 
@@ -808,8 +810,14 @@ def _pre_review_budget_check(
     counter_check,
     family="qwen",
     plan_override=None,
+    mask_transports=None,
+    route_callbacks=None,
 ):
-    """Compose production with test doubles and return its captured pre-review check."""
+    """Compose production with test doubles and return its captured pre-review check.
+
+    ``mask_transports`` maps a route to its qualified capability's mask transport (default
+    ``none``); ``route_callbacks`` receives the callbacks production binds per route.
+    """
 
     from test_audit_plan import valid_plan, validate
 
@@ -848,6 +856,11 @@ def _pre_review_budget_check(
         captured.update(kwargs)
         return object()
 
+    def capture_routes(_resolved, callbacks):
+        if route_callbacks is not None:
+            route_callbacks.update(callbacks)
+        return ()
+
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
@@ -882,8 +895,10 @@ def _pre_review_budget_check(
         "technical_profiles_from_runtime": lambda _resolved: {
             route_id: object() for route_id in route_ids
         },
-        "_load_route_capabilities": lambda *_args: SimpleNamespace(
-            capability_id="qwen-capability", supports_pixel_exact=False
+        "_load_route_capabilities": lambda _resolved, service_id: SimpleNamespace(
+            capability_id="qwen-capability",
+            supports_pixel_exact=False,
+            mask_transport=(mask_transports or {}).get(service_id, MaskTransport.NONE),
         ),
         "_openai_images_route_config": lambda *_args: SimpleNamespace(
             prompt_projection=(
@@ -899,7 +914,7 @@ def _pre_review_budget_check(
         "_openai_images_token_counter": lambda *_args: counter,
         "OpenAIImagesCorrectionRouteExecutor": ExecutorDouble,
         "openai_images_credential_provider": lambda *_args: None,
-        "candidate_routes_from_runtime": lambda *_args: (),
+        "candidate_routes_from_runtime": capture_routes,
         "candidate_settings_from_runtime": lambda *_args: object(),
         "CandidateCoordinator": lambda **_kwargs: object(),
         "requirement_audit_runtime_from_settings": capture_requirement,
@@ -915,6 +930,31 @@ def _pre_review_budget_check(
     invocation = SimpleNamespace(request=SimpleNamespace(request_id="pre-review-job"))
     pre_review_check = captured["pre_review_check"]
     return lambda: pre_review_check(plan, invocation)
+
+
+def test_each_route_carries_its_qualified_mask_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    # R3-ADD-EDITOR-PLACED attempt 2 (F1): the coordinator's mask fact is the same qualified
+    # capability the operator mint reads; a mask-bound route is never marked mask-free.
+    callbacks: dict[str, CandidateRouteCallbacks] = {}
+    transports = {
+        "free": MaskTransport.NONE,
+        "native": MaskTransport.NATIVE_MASK,
+        "hint": MaskTransport.VISUAL_HINT,
+    }
+    _pre_review_budget_check(
+        monkeypatch,
+        route_ids=tuple(transports),
+        cloud_route_ids=frozenset(),
+        load_request_assets=None,
+        counter_check=None,
+        mask_transports=transports,
+        route_callbacks=callbacks,
+    )
+    assert {sid: item.mask_free for sid, item in callbacks.items()} == {
+        "free": True,
+        "native": False,
+        "hint": False,
+    }
 
 
 @pytest.mark.parametrize("family", ["flux", "qwen"])
@@ -985,7 +1025,6 @@ def test_compiler_refusal_surfaces_before_review_and_authorization(
 
     import image_correction.correction_production as production
     from image_correction.contracts import ImageSize
-    from image_correction.editor_contracts import MaskTransport
     from image_correction.qwen_prompt_tokens import QwenPromptCounter
     from image_correction.reference_prompt_compiler import ReferencePromptError
 

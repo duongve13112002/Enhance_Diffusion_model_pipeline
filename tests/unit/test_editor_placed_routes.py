@@ -2,37 +2,59 @@
 
 Requirements: R-193, R-218 (route-bound evidence). Pre-mortem rows 3.1 and 3.3: only a route
 whose qualified capability sends no mask may run an editor-placed plan; the operator mint
-and the coordinator read the same predicate. Capability readers are labelled doubles except
-where the committed dev profile's qualified capability is read.
+and the coordinator call the same ``route_ineligibility`` (property test below). Capability
+readers and editor callbacks are labelled doubles except where the committed dev profile's
+qualified capability is read.
 """
 
 from __future__ import annotations
 
+import asyncio
+import functools
+import itertools
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
+from test_automatic_coordinator import automatic_settings
+from test_candidate_coordinator import _authorization_payload, job_store, queue_candidate
+from test_candidate_coordinator import settings as coordinator_settings
 
 import image_correction.correction_review_operator as operator_module
+from image_correction.candidate_coordinator import (
+    CandidateCoordinator,
+    CandidateRouteCallbacks,
+    candidate_routes_from_runtime,
+)
 from image_correction.config import (
     ResolvedRuntimeSettings,
     RuntimeSettings,
     load_runtime_settings,
 )
+from image_correction.correction_jobs import CorrectionJobState
 from image_correction.correction_production import CorrectionProductionError
-from image_correction.support_assembly import EDITOR_PLACED_ROUTE_MASK_BOUND
+from image_correction.deterministic_composite import EDITOR_PLACED_ROUTE_MASK_BOUND
 from tests.unit.test_editor_placed_plan import editor_placed
 
 ROOT = Path(__file__).resolve().parents[2]
 FLUX = "flux2-klein-images-edit"
 QWEN = "qwen-image-images-edit"
+SDXL = "sdxl-images-edit"
 
 
-def resolved(chain: list[str]) -> ResolvedRuntimeSettings:
+def resolved(chain: list[str], *, native: tuple[str, ...] = ()) -> ResolvedRuntimeSettings:
     base = load_runtime_settings("configs/dev.yaml", ROOT)
     payload: dict[str, Any] = editor_placed(base.settings.model_dump(mode="python"))
     payload["correction"]["candidate_policy"]["ordered_service_ids"] = chain
+    for service_id in native:
+        # editor_placed refuses a composite route at config time; a third native route lets
+        # the property test draw three-route chains.
+        for section in ("preservation", "technical_verification"):
+            payload["correction"][section][service_id] = dict(payload["correction"][section][FLUX])
     # Two routes fit the dev job budget with one round and one placement kind
     # (decisions 282b/282c; same adjustment as test_native_only_routes._payload).
     payload["execution"]["max_edit_rounds"] = 1
@@ -111,3 +133,90 @@ def test_the_default_reader_fails_closed_without_route_evidence() -> None:
     settings = resolved([FLUX])
     with pytest.raises(CorrectionProductionError):
         first(settings, editor_placed=True, mask_free=None)
+
+
+CHAIN_ROUTES = (QWEN, FLUX, SDXL)
+_COUNTER = itertools.count()
+_STORES: dict[str, Any] = {}
+
+
+@functools.cache
+def _cached_resolved(chain: tuple[str, ...]) -> ResolvedRuntimeSettings:
+    return resolved(list(chain), native=(SDXL,))
+
+
+def _recording_execute(calls: list[str], context: Any) -> Any:
+    calls.append(context.service_id)
+    raise RuntimeError("scripted editor outcome is unavailable")
+
+
+@given(
+    chain=st.lists(st.sampled_from(CHAIN_ROUTES), min_size=1, max_size=3, unique=True),
+    free=st.fixed_dictionaries({item: st.booleans() for item in CHAIN_ROUTES}),
+    start=st.integers(min_value=0, max_value=2),
+    automatic=st.booleans(),
+)
+@hypothesis_settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+def test_property_operator_and_coordinator_pick_the_same_editor_placed_route(
+    project_tmp: Path,
+    chain: list[str],
+    free: dict[str, bool],
+    start: int,
+    automatic: bool,
+) -> None:
+    """F1 (attempt 2): for any chain both sides pick the same route, or both refuse."""
+
+    start = min(start, len(chain) - 1)
+    settings_value = _cached_resolved(tuple(chain))
+    # Independent oracle: the first mask-free route at or after the cursor.
+    expected = next((i for i in range(start, len(chain)) if free[chain[i]]), None)
+    operator_choice = first(
+        settings_value, editor_placed=True, mask_free=lambda sid: free[sid], index=start
+    )
+    assert operator_choice == (None if expected is None else chain[expected])
+    # Coordinator: routes from the production binder, a real store and run.
+    calls: list[str] = []
+    callbacks = {
+        service_id: CandidateRouteCallbacks(
+            capability_id=f"{service_id}-capability",
+            supports=lambda _job: True,
+            execute=functools.partial(_recording_execute, calls),
+            cancel_and_cleanup=lambda _job: None,
+            mask_free=free[service_id],
+        )
+        for service_id in chain
+    }
+    routes = candidate_routes_from_runtime(settings_value, callbacks)
+    key = str(project_tmp)
+    store = _STORES.setdefault(key, job_store(project_tmp))
+    job_id = f"editor-placed-agrees-{next(_COUNTER)}"
+    job = queue_candidate(
+        store,
+        job_id,
+        *chain,
+        authorization_payload=lambda service_id: _authorization_payload(
+            service_id, "add", visibility="not_observed", region_kind="editor_placed"
+        ),
+        candidate_review_mode="automatic" if automatic else None,
+    )
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=routes,
+        settings=automatic_settings(*chain) if automatic else coordinator_settings(*chain),
+    )
+    assert coordinator.first_eligible_route_index(job_id, start=start) == expected
+    run_first = next((i for i in range(len(chain)) if free[chain[i]]), None)
+    outcome = asyncio.run(coordinator.run_until_pause(job_id, expected_etag=job.etag))
+    # No mask-bound route is ever called; the first mask-free one runs (it raises, so the
+    # chain stops there).
+    assert calls == ([] if run_first is None else [chain[run_first]])
+    if run_first is None:
+        assert outcome.state is CorrectionJobState.FAILED
+        assert outcome.reason_code == (
+            EDITOR_PLACED_ROUTE_MASK_BOUND if automatic else "candidate_route_unsupported"
+        )
+    else:
+        assert outcome.reason_code not in {
+            EDITOR_PLACED_ROUTE_MASK_BOUND,
+            "candidate_route_unsupported",
+        }

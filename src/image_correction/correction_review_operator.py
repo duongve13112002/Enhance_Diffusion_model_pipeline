@@ -101,7 +101,9 @@ from image_correction.correction_runtime import (
 )
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
+    EDITOR_PLACED_ROUTE_MASK_BOUND,
     PreservationStrategyName,
+    RouteFacts,
     first_eligible_route_index,
 )
 from image_correction.editor_contracts import EditorCapabilities, MaskTransport
@@ -160,7 +162,6 @@ from image_correction.reviewed_plan_lineage import (
 )
 from image_correction.sam3_contracts import SamProvenance
 from image_correction.support_assembly import (
-    EDITOR_PLACED_ROUTE_MASK_BOUND,
     CandidateApproval,
     ReferenceImageEvidence,
     SamSupportExecutor,
@@ -1999,7 +2000,7 @@ def _first_eligible_service_id(
     Capabilities are read lazily and only under ``pixel_exact`` or an editor-placed plan,
     the only cases in which they decide eligibility, so an unrelated later route cannot
     block an earlier one. An editor-placed plan (289a) runs only on a route whose qualified
-    capability sends no mask.
+    capability sends no mask; the shared ``route_ineligibility`` decides that too.
     """
 
     correction = resolved.settings.correction
@@ -2012,21 +2013,26 @@ def _first_eligible_service_id(
     read_mask_free = mask_free or (
         lambda sid: _load_route_capabilities(resolved, sid).mask_transport is MaskTransport.NONE
     )
-    facts: list[tuple[PreservationStrategyName, bool]] = []
+    facts: list[RouteFacts] = []
     for index, sid in enumerate(window):
         strategy = PreservationStrategyName(correction.preservation[sid].strategy)
         # Routes before the cursor are never read; their entries only keep indices aligned.
-        needs_capability = index >= candidate_index and preservation_mode == "pixel_exact"
-        facts.append((strategy, read_capability(sid) if needs_capability else False))
-        if editor_placed and index >= candidate_index and not read_mask_free(sid):
-            continue
+        current = index >= candidate_index
+        facts.append(
+            RouteFacts(
+                strategy,
+                read_capability(sid) if current and preservation_mode == "pixel_exact" else False,
+                read_mask_free(sid) if current and editor_placed else False,
+            )
+        )
         if (
-            index >= candidate_index
+            current
             and first_eligible_route_index(
                 facts,
                 start=index,
                 preservation_mode=preservation_mode,
                 global_edit=global_edit,
+                editor_placed=editor_placed,
             )
             == index
         ):
