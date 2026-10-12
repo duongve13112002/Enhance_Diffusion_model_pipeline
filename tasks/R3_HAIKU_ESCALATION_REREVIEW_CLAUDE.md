@@ -52,3 +52,21 @@ No unchanged-code P0/P1 miss. The enhancer and verification resume ids remain an
 - Live calls and GPU: not allowed.
 
 Scratch `.tmp/rerev/` is deleted. The other `.tmp/` directories predate this review and were left alone.
+
+## Attempt 3 delta check
+
+Delta `196a70ac..edc635b7` only; CPU only, no network, no `.secrets/`.
+
+**Verdict: ACCEPT.** F4 is fixed as a class. There is no regression and no new P0-P2.
+
+| Question | Result | Basis |
+|---|---|---|
+| F4 as a class | fixed | `planner_attribution.py:204-209`. Every recorded last attempt names the reason: `attempt_reason_code` for any non-`SUCCEEDED` outcome, and `None` for `SUCCEEDED`. The deadline (`:210`) and the context (`:212-213`) are now reachable only with no attempt, which matches the invariant. Probe C (local incomplete coverage or schema failure, then the repair past the deadline) and the escalation sibling (Claude fallback incomplete, then the strict repair past the deadline) are tracked service tests (`test_planner_attribution_precedence.py:221-296`). The 27-case sweep (9 outcomes x 3 scopes beside every wrapper, context and deadline code) matches the task's sweep table. The property model is corrected: `ledger_codes` now samples both the surviving and the dropped planner diagnostics, and asserts that the deadline is never the reason when an attempt exists. `<scope>_incomplete_coverage` is tabled `model` for all three scopes, and any other untabled outcome code falls to `unclassified`, never `model` |
+| M4 killed | yes (successor) | The literal round-2 M4 (`and last is None` on the deadline step) is now **equivalent**: step 4 returns whenever `last` is not `None`, so it cannot be killed. Its semantic successor, step 4 reverted to the attempt-2 form `if last is not None and failed_last` (the F4 regression), is **killed**: probe C local and escalation, sweep `incomplete_coverage-*` and `succeeded-*`, both properties (12+ failed) |
+| New mutant M10 | killed | A `SUCCEEDED` last attempt falls through to the deadline (`last.outcome is not SUCCEEDED` guard). Killed: escalation `succeeded-None-unclassified`, sweep `succeeded-{local,claude,escalation}`, `test_context_is_not_a_reason_once_...`, wrapper property (6 failed, 55 passed). This confirms "never the deadline" for the open item |
+| Regressions | none | `requirement_planner.py` is unchanged, so trust (decided before attribution), budget and the resume ids are untouched. No record key or schema change, and the summary counts stored causes. Dropping `if last is None` from the context step is equivalent, because only `last is None` reaches it. Off the timeout path, a non-`COMPLETE` planner ledger always carries its own diagnostics (`requirement_ledger.py:1093`, `:937`), so step 2 still wins there and the wider step 4 changes only the dropped-ledger (timeout) cases |
+| Open item: succeeded-but-untrusted, then cut | acceptable residual (P3), fail-closed | The result is `None` / `unclassified`: never `model`, never `prompt_or_system`, and visible in `untrusted_by_cause`. The ledger stays `NEEDS_REVIEW` / untrusted (trust is unaffected). Attempt 2 reported the deadline (`prompt_or_system`) here, so this is strictly more honest. Recovering the true reason needs the timeout path to keep the latest planner ledger (`requirement_planner.py:538-548` vs `:877`), which changes stored diagnostics of timed-out jobs: a PM/user decision, not a defect |
+
+Nonblocking (P3): `docs/generation-pipeline.md:100` states the invariant twice ("the cause only when no attempt recorded an outcome", then the same sentence again). Condense it at integration (token economy).
+
+Checks run: import origin asserted in both scratch copies (`.tmp/rerev3/<mutant>/src`). Mutant runs used `tests/unit/test_planner_attribution_precedence.py`, `-n 2`, through the limiter: M4 successor killed; M10 6 failed / 55 passed. `not_run`: the focused suite on unchanged bytes (author-run, decision 111); Ruff and mypy (no suspicion); the full suite (CI is canonical); explore-profile Hypothesis; live calls and GPU. Scratch `.tmp/rerev3/` is deleted.
