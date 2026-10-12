@@ -1,0 +1,58 @@
+# N087: too many or too few objects (count surplus and deficit) in generation and editing
+
+Head `4766b65b`, branch `r3-batch-20261011`. Research only (brief R3-COUNT-SUPPORT-RESEARCH); no code changed, no test or model run. Evidence classes: **documented** (doc or requirement text), **code** (code inspection), **CPU test** (a committed CPU test exists; not re-run here). Nothing here is `live` evidence.
+
+## Summary (plain language)
+
+The user asked: if the prompt (or enhanced prompt) asks for 5 objects and the image has more or fewer, is that supported?
+
+- **Too few (deficit):** partly supported. The count is checked as a yes/no judgement by the VLM. A generated image with the wrong count is never reported as passed. Recovery is only "add the missing ones" (automatic ADD, up to any number, placed by VLM boxes). That result always ends `completed_unverified` because the final count is not attested.
+- **Too many (surplus):** detected at most as a failure, not fixed. There is no step "remove k extras to reach N". The ADD path refuses a surplus (`placement_count_inconsistent` / `nothing_to_add`). The generic remove edit targets every instance of the noun and needs a human plural approval that automatic mode refuses.
+- **Nothing is retried with a new seed** after a wrong count. Generation relies on best-of-n ranking; otherwise the job ends `not_completed` (count judged wrong) or `needs_review` (count not judgeable).
+- The verifier never reports a number or a direction ("saw 7, wanted 5"). It gives one generic answer for any count, so surplus and deficit are treated the same until the ADD planner counts boxes.
+- Enhancement cannot change a count: a rewrite whose COUNT items differ from the original is dropped and the plain prompt is used. Counts always come from the original prompt's ledger.
+
+## Support matrix
+
+| Flow | Deficit (fewer than N) | Surplus (more than N) |
+|---|---|---|
+| **Generation only** | Verified by the VLM against the original ledger. Mandatory COUNT `violated` gives `not_completed`; `unverifiable` gives `needs_review`. No reseed; best-of-n ranking prefers candidates with more satisfied mandatory checks. (`result_gate.py` `_apply_result_gate`; `generation_pipeline.py:767-855`; `generation_acceptance.py:1038-1069`.) Code, documented, CPU test (gate level). | Same as deficit: the same generic answer, same end states. A surplus is indistinguishable from a deficit. `observation_verify.py:43-57,86-103`. Code. |
+| **Generate + correct** (`after_generation`) | The correction audit may plan `add_missing_object`; automatic ADD adds exactly the derived number (`DELTA`/`UNQUANTIFIED` add n; `TOTAL` adds N minus visible). Placement by VLM boxes, chunks of 64, 1 to 999 in digits/words, no product cap (R-195, R-248, decision 278/282). End state `completed_unverified` (G17, R-073). `add_counts.py:308-323`; `observation_audit.py:4020-4075`; `candidate_coordinator.py:~825-870`. Code, documented, CPU test. | No removal by count. A TOTAL reading with visible >= N gives `review`, then `placement_count_inconsistent` / `automatic_add_count_mismatch` (terminal in automatic mode, review otherwise); an ORDINAL with visible >= N gives `nothing_to_add`. A planner `existing_object` + `remove` proposal builds `selection: "all"` (`observation_audit.py:~679`); automatic mode refuses it with G29 `automatic_plural_approval_unavailable` (`correction_review_operator.py:~1432-1441`), so the job fails before any editor call. Code, CPU test (G29 table). |
+| **Editing** (user instruction) | "Add 3 X" = 3 more (DELTA), "make it 5 apples" with 3 visible = add 2 (TOTAL) via the same ADD grammar (decision 282). Edit rounds may retry only an allowlisted reason (`edit_rounds.py:1-80`). Final count not attested, so `completed_unverified` in automatic mode. Code, CPU test (grammar); live `not_run`. | "Make it 5 apples" with 7 visible: ADD refuses (`review`/count mismatch). "Remove one of the cups": the edit planner only knows scope `existing_object`, operation `remove` (`observation_audit.py:125-145`), with no numeric field; SAM selection is `all` and needs human plural approval (`support_assembly.py:805-894`). Human review mode can remove all instances or a human-approved candidate set; choosing exactly k is a human choice. Automatic: failed (G29). Code. |
+
+Editor capability: `EditorCapabilities` (`editor_contracts.py:408-470`) has mask/reference/canvas fields and no operation-kind field. Remove and add are compiled into instruction text (`edit_compiler.py` `EDIT_INSTRUCTION_V06`), so no editor (FLUX.2, Qwen, SDXL, Gemini) declares "can remove" or "can add n". Differences are not declared per direction. Code. `docs/editors.md` and `tasks/EDITOR_VLM_RULES.md` give no per-direction remove evidence (grep, documented absence). Remove quality per editor is unmeasured (assumption: weaker than add on mask-less editors).
+
+## Answers to the research items
+
+1. **Planner.** A count is a `RequirementKind.COUNT` item: free text plus `depends_on` to its entity; there is no numeric field (`audit_plan.py:166-175`). The planner prompt asks for "count = quantity" and separate items for quantity words (`requirement_planner.py:1235-1252`). Exact, bounded ("at least 3", "no more than 2") and unquantified forms are all just text; bounded forms get no special semantics in the verifier or ADD grammar (the ADD grammar knows DELTA/TOTAL/ORDINAL/UNQUANTIFIED only). Counts come from the original prompt's ledger; enhancement is accepted only if the COUNT multiset is equal (`prompt_enhancement.py:370-392`, rule `candidate_count_or_negation_differs`; additive mode keeps every original COUNT and adds none, `prompt_enhancement.py:16-24`). Code, documented, CPU test (`test_generation_number_sense.py`).
+2. **Generation verification.** VLM per-requirement answers from one generic set; the application maps them (`observation_verify.py:43-57`). The text "count what CANDIDATE shows and compare" (`:86-103`) is the only count instruction. No SAM instance count, no digit cross-check at generation time (the Unicode numeral cross-check belongs to ADD, `add_counts.py`). End state: violated gives `not_completed`; unverifiable gives `needs_review`; Claude Haiku escalation may strengthen the verdict (decision 236). No automatic reseed; only `generator_busy_retries` (`generation_pipeline.py:~2951`) retries, and for capacity only.
+3. **Correction.** Deficit by ADD, see matrix. Surplus: no automatic k-extras selection exists. Editors: no per-direction capability.
+4. **Editing requests.** See matrix, planned as ADD (deficit) or generic remove (surplus) and, after the edit, only the generic verifier runs (no numeric check; G17 holds the result at `completed_unverified`).
+5. **Tests.** Deficit/ADD: `test_fix282_count_reading.py`, `test_fix282_chunking.py`, `test_fix282_multi_kind.py`, `test_fix282_numerals.py`, `test_automatic_add_selection.py`, `test_automatic_add_record.py`, `test_missing_object_placement.py`, `test_quantity_caps_grammar.py`; final-count gate `test_candidate_coordinator.py:1014,1055`; G29 `test_automatic_dispatch.py:166`, `test_automatic_mint.py:265`, `test_automatic_mode.py:200`; surplus refusal `test_fix282_chunking.py:110-117,176`, `test_automatic_add_selection.py:502-505,748`; enhancement count rule `test_generation_number_sense.py`. **Gaps:** no test of a generation job whose candidate has surplus vs deficit objects end to end; no test that an automatic edit "remove k of n" is planned, refused or executed as a count-driven removal; no bounded-count ("at least", "no more than") test; no live (GPU) count run (`not_run`, no GPU/model/network in this brief).
+
+## Gaps ranked by user impact
+
+1. **Surplus is not correctable.** "5 requested, 7 present" ends `not_completed` (generation) or fails/terminal/review (correction); nothing removes 2. High: the common model error (too many objects) has no repair.
+2. **No direction or number in verification.** The verifier cannot say "7 seen, 5 wanted", so the correction planner cannot choose ADD or REMOVE, and the audit and the user see only "count violated".
+3. **No retry with a new seed/candidate on a count failure** at generation (best-of-n only).
+4. **Final count never attested after ADD** (`completed_unverified` always, R-073): a deficit repair cannot reach `passed_automated_checks`.
+5. **Bounded counts** ("at least 3", "no more than 2") have no defined semantics beyond VLM judgement.
+6. **No per-editor remove/add capability or quality evidence.**
+
+## Fix proposals (propose only; none approved)
+
+| # | Proposal | Requirement / decision | Cost | Evidence it would stale |
+|---|---|---|---|---|
+| F1 | Count-observation verifier: VLM returns an integer for each COUNT item; application compares (exact, at-least, at-most) and sets direction and delta | R-050, R-246; new decision; extends 282 | New prompt/schema contract, new parser plus Hypothesis tests, one VLM call shape change; Haiku escalation unchanged | `OBSERVATION_VERIFY_V02`/`GEN_OBSERVATION_VERIFY_V01` prompt hashes; verifier A/B and false-pass evidence (R-218) |
+| F2 | Surplus REMOVE-k: SAM instances plus VLM chooses k to remove; automatic plural approval for a bounded subset | R-050, R-195 (mirror), decision 282; revisits G29 | New gate, plural-approval path for automatic mode, SAM, editor remove quality tests | Automatic gate table, plural approval evidence, `support_assembly` goldens |
+| F3 | Reseed or next-candidate retry on a count-only violation at generation | R-050; generation retry policy decision | Extra generation time and cost against the 40 s p95 target (R-249) | Latency evidence, generation terminal docs |
+| F4 | Final-count attestation after ADD via F1 (lifts `completed_unverified` when the count matches) | R-073 | Needs a qualified automatic count verifier (R-073's own condition) | R-073 acceptance, G17 tests |
+| F5 | Declare remove/add operation capability per editor and measure it | R-050; EDITOR_VLM_RULES | Capability field plus GPU measurements (8 GB FLUX.2 only, decision 280) | Capability goldens, editor docs |
+
+## Not run
+
+Live inference, GPU, network, paid and Haiku calls (barred by the brief); no pytest executed (no test was needed to read the code; test names above were located by search, not re-run).
+
+## Provenance of labels
+
+Documented: `tasks/REQUIREMENTS.md` (R-050 l.64, R-073 l.85, R-187 l.200, R-195 l.228, R-246 l.326, R-248 l.328), `docs/generation-pipeline.md`, `docs/verification.md`. Code: files cited. Assumption: remove quality per editor (labelled above).
