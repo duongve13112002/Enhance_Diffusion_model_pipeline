@@ -42,3 +42,16 @@ Keep task-quality evidence separate from transport, schema and mock evidence. Re
 ## Generation verification (R3)
 
 Every candidate is verified locally; a candidate that fails or is unverifiable may be escalated once to Claude Haiku 5.5 (stricter check verdict wins; a disagreement never passes; REJECT is never lifted). Capped jobs never end `completed`. Details: [generation-pipeline.md](generation-pipeline.md).
+
+### Count observation and attestation (R-050, R-073, decision 295; [task](../tasks/R3_COUNT_FIX_TASK.md))
+
+- **F1 observation.** Each COUNT check carries an integer 0..999 or `unknown`, the requested form (`exactly`, `at least`, `at most`, `no number`, edit-only `relative`) and a typed bound. The application, not the reply, compares and records direction (match, surplus, deficit) and delta. Prompt revisions `OBSERVATION_VERIFY_V04/_V05` and `GEN_OBSERVATION_VERIFY_V02` apply only to calls that ask a COUNT item.
+- **Monotone status.** The reading only demotes `satisfied` to `unverifiable` (unknown or out-of-range count, a readable numeral that contradicts the reply, a comparable bound without a match). It never promotes and never turns a `no` into anything else. A forged `count` in a payload is refused by the `RequirementCheck` validator.
+- **Numerals.** The application reads digits, Han and English word numerals (1..999 closed grammar). Non-English word numerals, ordinals, multipliers ("two dozen") and unreadable texts stay untyped: recorded, never typed, never attested.
+- **F4 attestation (opt-in).** `correction.review.automatic_count_pass: count_verified` lifts G17 only when all hold:
+  - **I1:** the form and number come from the requirement text read by the application (decision-278 exact grammar), never from the reply; requested = observed = that total, form `exactly`, direction match.
+  - **I2:** every readable numeral in the text agrees with the reply and the count, whatever the form; an unreadable part only blocks typing.
+  - **I3:** the counted noun phrase is the whole recorded text of a ledger ENTITY that the COUNT item names in `depends_on`.
+  - Also required: result and decision passed, trusted live provenance on a count revision bound to the retained candidate, no multipass, no editor-placed double count (291a).
+- **Default off.** The key is absent in every profile and no profile sets `count_verified` until the R-073 count-verifier qualification exists (`not_run`). Pass reason: `final_count_verifier_attested`.
+- **Residuals.** See [implementation-notes.md](../implementation-notes.md) (R3-COUNT-FIX entry).

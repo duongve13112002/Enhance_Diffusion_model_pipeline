@@ -3204,3 +3204,18 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
 - **Defaults:** unchanged (`boxes`); new keys excluded at their defaults. Stale evidence: the families listed in the task file (requalified in the GPU round).
 - **Pending user review:** no truthful mask-free FLUX.2 route exists, so the mode cannot run on 8 GB until one is added and qualified; implementer choices (mixed plans to review, shadows part of the addition, no editor seed binding, G28 required).
 - **Residual (P3):** a chain refused for `pixel_exact` reasons is labelled `editor_placed_route_mask_bound` at G34 (each skip record keeps the exact reason).
+
+## 2026-10-13 R3-COUNT-FIX accepted (a4)
+
+- **Scope (295; R-050, R-073, R-195, R-218, R-246, R-248):** F1 count observation (typed bounds, app-side direction and delta, unknown never passes), F4 opt-in final-count attestation (I1-I3, `correction.review.automatic_count_pass: count_verified`, pass reason `final_count_verifier_attested`), F3 optional count reseed (off). F2 REMOVE-k and F5 are out of this task ([task](tasks/R3_COUNT_FIX_TASK.md), [docs](docs/verification.md), [reseed](docs/generation-pipeline.md)).
+- **Review:** Opus and Gemini reviews, then delta checks through a4 (a2: English numerals, exact bound, reseed without escalation; a3: I1/I2; a4: I3 entity binding).
+- **Defaults:** unchanged. F1 only demotes; `automatic_count_pass` is absent everywhere and no profile sets `count_verified`; `count_reseed` is absent.
+- **Evidence:** CPU only, labelled doubles; lint clean; mutants killed in every attempt. Live count reading, R-073 qualification and F3 latency are `not_run`. Stale: V04/V05/GEN V02 count families, the four evidence scopes plus WP9/WP10 script hashes (PM refreeze).
+- **Pending user review:** word numerals are untyped outside English; the I1/I2 pass-rate cost; no Haiku attribution row for counts (no count reason reaches `LEDGER_CAUSE_TABLE`).
+- **Residuals:**
+  - "at least / at most N", relative edits with a number and texts with two different numbers are unverifiable and never attest.
+  - A COUNT without an ENTITY binding, or an ENTITY recorded as a phrase that differs in any modifier, keeps G17.
+  - The pronoun "one" stays a numeral ("three cats, one of them black" is unverifiable).
+  - Non-English word numerals ("drei", "ba", "пять") stay untyped.
+  - J1: the planner's ENTITY text is trusted as the bound noun.
+  - F2 REMOVE-k is split into R3-COUNT-REMOVE (pending user review).
