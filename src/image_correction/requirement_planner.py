@@ -50,12 +50,14 @@ from image_correction.requirement_ledger import (
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
     PlannerIssue,
     PlannerQwenFailureCode,
     PlannerSchemaCode,
     RequirementLedger,
     RequirementPlannerPayload,
     build_structured_requirement_ledger,
+    escalation_failure_code_matches_outcome,
     ledger_from_planner_payload,
     qwen_failure_code_matches_outcome,
     resolve_planner_payload,
@@ -65,6 +67,8 @@ from image_correction.requirement_ledger import (
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V13"
 MAX_PLANNER_RESPONSE_BYTES = 1_048_576
+# Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
+REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
 
 
 class PlannerModel(BaseModel):
@@ -271,12 +275,19 @@ class PlannerProviderError(RuntimeError):
         response_sha256: str | None = None,
         qwen_failure_code: PlannerQwenFailureCode | None = None,
         retry_safe: bool = False,
+        escalation_failure_code: PlannerEscalationFailureCode | None = None,
     ) -> None:
         if outcome is PlannerAttemptOutcome.SUCCEEDED:
             raise ValueError("provider failures cannot use a succeeded outcome")
         super().__init__("Requirement planner provider failed.")
         self.outcome = outcome
         self.response_sha256 = response_sha256
+        if escalation_failure_code is not None and (
+            not isinstance(escalation_failure_code, PlannerEscalationFailureCode)
+            or not escalation_failure_code_matches_outcome(escalation_failure_code, outcome)
+        ):
+            raise ValueError("escalation failure code does not match planner outcome")
+        self.escalation_failure_code = escalation_failure_code
         if qwen_failure_code is not None and not isinstance(
             qwen_failure_code, PlannerQwenFailureCode
         ):
@@ -306,12 +317,16 @@ class PlannerProvider(Protocol):
 class PlannerEscalation(Protocol):
     """Decision 236 hook: one injected, budgeted Claude escalation for this service.
 
-    ``provider`` returns a FALLBACK-only Claude provider bound to the trigger label. The
-    hook owns admission (cloud policy, role switch, caps); the service owns when to ask.
+    ``provider`` returns a Claude provider (FALLBACK, plus one REPAIR when
+    ``repair_attempts`` is 1) bound to the trigger label. The hook owns admission (cloud
+    policy, role switch, caps); the service owns when to ask.
     """
 
     @property
     def per_request(self) -> bool: ...
+
+    @property
+    def repair_attempts(self) -> int: ...
 
     async def window_route(self, job_id: str) -> Literal["failure_rate_window"] | None: ...
 
@@ -390,7 +405,7 @@ class RequirementPlannerService:
             or fallback is not None
             or qwen.descriptor.provider_kind is not PlannerProviderKind.QWEN
         ):
-            # Three attempt slots: local normal, local retry, one escalation.
+            # Four attempt slots: local normal, local retry, one escalation, one repair.
             raise ValueError("Claude escalation needs a local Qwen planner and no other fallback")
         if qwen.descriptor.provider_kind not in {
             PlannerProviderKind.QWEN,
@@ -763,7 +778,7 @@ class RequirementPlannerService:
             if per_request and asyncio.get_running_loop().time() < work_deadline:
                 fallback_used = True
                 provider = escalation.provider("per_request")
-                _, escalated, _, _ = await self._attempt(
+                _, escalated, escalated_content, escalated_feedback = await self._attempt(
                     provider=provider,
                     invocation=invocation,
                     attempt=PlannerAttemptKind.FALLBACK,
@@ -775,6 +790,44 @@ class RequirementPlannerService:
                     work_deadline=work_deadline,
                     escalation_trigger="per_request",
                 )
+                if (
+                    escalated is not None
+                    and not _trusted(escalated)
+                    and escalation.repair_attempts >= 1
+                    and asyncio.get_running_loop().time() < work_deadline
+                ):
+                    # Decision 296b: one strict repair of a readable but untrusted Claude
+                    # reply, a distinct ledger call under the same job and day caps. `_attempt`
+                    # holds it to the first reply (R-246); a refused or unreadable repair
+                    # leaves the first escalated ledger standing.
+                    _, repaired, _, _ = await self._attempt(
+                        provider=provider,
+                        invocation=invocation,
+                        attempt=PlannerAttemptKind.REPAIR,
+                        extraction_method=ExtractionMethod(provider.descriptor.provider_kind.value),
+                        previous_content=escalated_content,
+                        feedback=escalated_feedback,
+                        attempts=attempts,
+                        deadline=deadline,
+                        work_deadline=work_deadline,
+                        escalation_trigger="per_request",
+                    )
+                    if repaired is None:
+                        escalated = _with_attempts(escalated, tuple(attempts))
+                    elif any(
+                        item.code == REPAIR_DROPPED_REQUIREMENT_CODE
+                        for item in repaired.diagnostics
+                    ):
+                        # The repair dropped a requirement of the first reply: the held
+                        # ledger carries that diagnostic and is never trusted, and no
+                        # local ledger may hide it.
+                        return RequirementPlanningResult(
+                            ledger=repaired,
+                            decision=PlannerServiceDecision.NEEDS_REVIEW,
+                            fallback_used=True,
+                        )
+                    else:
+                        escalated = repaired
                 # The same completeness rule as any local result; consumers still
                 # apply the trusted-coverage test, so schema validity never passes.
                 if escalated is not None and escalated.status is LedgerStatus.COMPLETE:
@@ -899,6 +952,7 @@ class RequirementPlannerService:
                 response_sha256=error.response_sha256,
                 qwen_failure_code=(error.qwen_failure_code if provider is self._qwen else None),
                 escalation_trigger=escalation_trigger,
+                escalation_failure_code=error.escalation_failure_code,
             )
             attempts.append(evidence)
             return error.outcome, None, previous_content, ()
@@ -1125,7 +1179,7 @@ def _hold_repair_to_first_reply(
     return _review_ledger(
         repaired,
         attempts=attempts,
-        code="planner_repair_dropped_requirement",
+        code=REPAIR_DROPPED_REQUIREMENT_CODE,
         message="The repair reply dropped or re-typed a requirement of the first reply.",
         coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
     )

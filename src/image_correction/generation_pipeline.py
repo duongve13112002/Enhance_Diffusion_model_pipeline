@@ -340,7 +340,8 @@ class GenerationSubmission:
     n: int | None = None
     generator_id: str | None = None
     seed: int | None = None
-    allow_cloud: bool = False
+    # None takes the profile's ``admission.default_allow_cloud`` (decision 296d).
+    allow_cloud: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1360,8 +1361,13 @@ class GenerationPipelineService:
             mode = pipeline.enhancement.mode
             if mode not in _CALLER_ENHANCED_MODES:
                 raise GenerationPipelineError(f"enhanced_prompt_refused_mode_{mode}")
-        if type(submission.allow_cloud) is not bool:
+        if submission.allow_cloud is not None and type(submission.allow_cloud) is not bool:
             raise GenerationPipelineError("allow_cloud_invalid")
+        allow_cloud = (
+            pipeline.admission.default_allow_cloud
+            if submission.allow_cloud is None
+            else submission.allow_cloud
+        )
         if submission.seed is not None and (
             type(submission.seed) is not int or submission.seed < 0
         ):
@@ -1373,7 +1379,8 @@ class GenerationPipelineService:
             check_deadline_feasible(generator, n, len(calls), pipeline.deadlines.generation_seconds)
             # A hosted generator is cloud work: the request must opt in (policy.allow_cloud is
             # the profile-level switch, this is the per-job one); refused before any job exists.
-            if generator.kind == "gemini" and not submission.allow_cloud:
+            # Only an explicit true opts in: the profile default never buys a paid generator.
+            if generator.kind == "gemini" and submission.allow_cloud is not True:
                 raise GenerationPipelineError("cloud_not_allowed", 403)
         except GenerationError as error:
             raise GenerationPipelineError(error.code, error.status, detail=error.detail) from None
@@ -1394,7 +1401,7 @@ class GenerationPipelineService:
             n=n,
             generator_id=generator_id,
             seed=submission.seed,
-            allow_cloud=submission.allow_cloud,
+            allow_cloud=allow_cloud,
         )
 
     async def _check_cloud_budget(self, resolved: ResolvedSubmission) -> None:
@@ -2361,6 +2368,8 @@ class GenerationPipelineService:
             }
             if plan.evidence is not None:
                 run.record["planner_evidence"] = dict(plan.evidence)
+                # Decision 296e: who authored the final ledger and, if untrusted, why.
+                run.record["planner_attribution"] = plan.evidence.get("attribution")
             if not trusted:
                 run.caps.add("ledger_untrusted")
             if plan.keyword_set is not None:

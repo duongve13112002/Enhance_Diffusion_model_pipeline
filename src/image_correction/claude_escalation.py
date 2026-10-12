@@ -85,6 +85,11 @@ class ClaudeEscalationController:
 
         return self.allows(role) and self._settings.triggers.per_request.enabled
 
+    def repair_attempts(self, role: str) -> int:
+        """Strict Claude repairs the per-request trigger allows for this role (0 or 1)."""
+
+        return self._settings.triggers.per_request.repair_attempts if self.per_request(role) else 0
+
     async def window_route(
         self, job_id: str, role: ClaudeCallRole
     ) -> ClaudeEscalationTrigger | None:
@@ -102,6 +107,17 @@ class ClaudeEscalationController:
             _LOG.warning("Claude escalation window routing refused; the job stays local")
             return None
         return "failure_rate_window" if routed else None
+
+    async def resumed_call_id(self, call_id: str) -> str:
+        """``call_id``, or its deterministic replacement when a resume exempted the original.
+
+        A ledger refusal returns ``call_id`` unchanged, so reserving it fails closed.
+        """
+
+        try:
+            return await self._ledger.aresumed_escalation_call_id(call_id)
+        except ClaudeLedgerError:
+            return call_id
 
     async def record_local(self, job_id: str, role: ClaudeCallRole, *, failed: bool) -> None:
         """Record one bounded local outcome; a refusal only weakens trigger (b)."""

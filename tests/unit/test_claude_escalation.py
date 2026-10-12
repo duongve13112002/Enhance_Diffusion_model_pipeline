@@ -282,7 +282,10 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "triggers.failure_rate_window.failure_threshold": (0.3, (0.0, 1.5, "0.5", True)),
     "triggers.failure_rate_window.cooldown_jobs": (5, (0, 101)),
     "budget.max_calls_per_job": (2, (0, 4, True)),
-    "budget.max_calls_per_day": (10, (2, 21)),
+    # Decision 296a: the ceiling is the per-key 25 per rolling 24 h.
+    "budget.max_calls_per_day": (12, (2, 26)),
+    # Decision 296b: 0 or 1 strict Claude repair; any other value is refused.
+    "triggers.per_request.repair_attempts": (1, (2, -1, True, "1", 1.0)),
     "budget.max_api_errors": (5, (0, 21)),
     # Decision 242 review records: a relative child of runs/, never outside the project.
     "disagreement_directory": (
@@ -387,6 +390,13 @@ def test_audit_and_unknown_roles_are_never_admitted() -> None:
     assert not escalation.allows("audit") and not escalation.allows("planner_primary")
 
 
+EXPECTED_DAY_SHARE = {"dev": 15, "linux-h200": 10, "claude-vlm.example": 15}
+GENERATION_8GB_PROFILES = (
+    "evaluation/r3-gen-8gb.example",
+    "evaluation/r3-gen-8gb-correction.example",
+)
+
+
 @pytest.mark.parametrize("name", ["dev", "linux-h200", "claude-vlm.example"])
 def test_committed_profiles_keep_escalation_off(name: str) -> None:
     resolved = load_runtime_settings(f"configs/{name}.yaml", ROOT)
@@ -396,6 +406,7 @@ def test_committed_profiles_keep_escalation_off(name: str) -> None:
     assert not escalation.enabled and escalation.model_id == "claude-haiku-5-5"
     assert not any(getattr(escalation.roles, role).enabled for role in (*ROLES, "audit"))
     assert not escalation.triggers.per_request.enabled
+    assert escalation.triggers.per_request.repair_attempts == 0
     window = escalation.triggers.failure_rate_window
     assert (window.enabled, window.window_jobs, window.failure_threshold, window.cooldown_jobs) == (
         False,
@@ -404,30 +415,32 @@ def test_committed_profiles_keep_escalation_off(name: str) -> None:
         10,
     )
     budget = escalation.budget
-    # Decision 241: each host's share of the per-key 20 per rolling 24 h.
+    # Decision 296a: each host's share of the per-key 25 per rolling 24 h.
     assert (budget.max_calls_per_job, budget.max_calls_per_day, budget.max_api_errors) == (
         3,
-        10,
+        EXPECTED_DAY_SHARE[name],
         20,
     )
     assert escalation.disagreement_directory == "./runs/claude-provider/escalation-disagreements"
 
 
 def test_host_day_shares_fit_the_per_key_cap() -> None:
-    """Decision 241: the 8 GB and H200 hosts share one key, so their shares sum to <= 20."""
+    """Decision 296a: the 8 GB and H200 hosts share one key, so their shares sum to <= 25."""
 
     shares, ledgers = {}, {}
-    for name in ("dev", "linux-h200", "claude-vlm.example"):
+    for name in ("dev", "linux-h200", "claude-vlm.example", *GENERATION_8GB_PROFILES):
         claude = load_runtime_settings(f"configs/{name}.yaml", ROOT).settings.claude
         assert claude is not None
         shares[name] = claude.escalation.budget.max_calls_per_day
         ledgers[name] = claude.ledger.path
-    for name in ("dev", "linux-h200"):
-        overlaid_claude = RuntimeSettings.model_validate(overlaid(name)).claude
-        assert overlaid_claude is not None
-        assert overlaid_claude.escalation.budget.max_calls_per_day == shares[name]
-    assert shares == {"dev": 10, "linux-h200": 10, "claude-vlm.example": 10}
+    # The overlay carries the 8 GB share; the H200 host sets its own 10 when it applies it.
+    overlaid_claude = RuntimeSettings.model_validate(overlaid("dev")).claude
+    assert overlaid_claude is not None
+    assert overlaid_claude.escalation.budget.max_calls_per_day == shares["dev"]
+    assert shares == {**EXPECTED_DAY_SHARE, **dict.fromkeys(GENERATION_8GB_PROFILES, 15)}
+    assert CLAUDE_ESCALATION_DAY_CEILING == 25
     assert shares["dev"] + shares["linux-h200"] <= CLAUDE_ESCALATION_DAY_CEILING
+    assert shares["linux-h200"] + max(shares[name] for name in GENERATION_8GB_PROFILES) == 25
     # claude-vlm.example replaces dev on the 8 GB host and counts in the same ledger.
     assert ledgers["claude-vlm.example"] == ledgers["dev"]
 
@@ -436,8 +449,9 @@ def test_overlay_example_is_a_fragment_not_a_profile() -> None:
     fragment = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
     assert "schema_version" not in fragment and "profile" not in fragment
     assert fragment["claude"]["escalation"]["roles"]["audit"]["enabled"] is False
-    assert fragment["claude"]["escalation"]["budget"]["max_calls_per_day"] == 10
-    assert "at most 20" in OVERLAY.read_text(encoding="utf-8")
+    assert fragment["claude"]["escalation"]["budget"]["max_calls_per_day"] == 15
+    assert fragment["claude"]["escalation"]["triggers"]["per_request"]["repair_attempts"] == 1
+    assert "at most 25" in OVERLAY.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("name", ["dev", "linux-h200"])

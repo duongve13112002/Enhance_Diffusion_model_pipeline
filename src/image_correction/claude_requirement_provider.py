@@ -114,7 +114,7 @@ def _source_images(
 
 
 class ClaudeEscalationPlannerProvider:
-    """FALLBACK-only Claude planner bound to one decision-236 trigger label."""
+    """FALLBACK Claude planner (plus one REPAIR when allowed) bound to one trigger label."""
 
     def __init__(
         self, controller: ClaudeEscalationController, trigger: ClaudeEscalationTrigger
@@ -133,18 +133,26 @@ class ClaudeEscalationPlannerProvider:
         work_deadline: float | None = None,
     ) -> PlannerProviderCompletion:
         job_id = invocation.escalation_job_id
+        repair = attempt is PlannerAttemptKind.REPAIR
         if (
             not invocation.allow_cloud
-            or attempt is not PlannerAttemptKind.FALLBACK
             or job_id is None
+            or not (
+                attempt is PlannerAttemptKind.FALLBACK
+                or (repair and self._controller.repair_attempts("planner") >= 1)
+            )
         ):
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+        # The job's caps cover every planner request in it (F4): the call id names the
+        # request, the reservation names the shared job. A repair is its own ledger call;
+        # the fallback id keeps its historical shape.
+        parts = (job_id, invocation.request_id, self._trigger)
         request = ClaudeStageRequest(
             role="planner",
-            # The job's caps cover every planner request in it (F4): the call id names
-            # the request, the reservation names the shared job.
-            call_id=escalation_call_id(
-                "claude-escalation-planner", job_id, invocation.request_id, self._trigger
+            call_id=await self._controller.resumed_call_id(
+                escalation_call_id(
+                    "claude-escalation-planner", *parts, *((attempt.value,) if repair else ())
+                )
             ),
             prompt_revision=prompt.prompt_revision,
             system_text=prompt.system_text,
@@ -181,6 +189,10 @@ class ClaudePlannerEscalation:
     @property
     def per_request(self) -> bool:
         return self._controller.per_request("planner")
+
+    @property
+    def repair_attempts(self) -> int:
+        return self._controller.repair_attempts("planner")
 
     async def window_route(self, job_id: str) -> Literal["failure_rate_window"] | None:
         trigger = await self._controller.window_route(job_id, "planner")

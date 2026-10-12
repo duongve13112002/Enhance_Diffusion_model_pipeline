@@ -311,6 +311,10 @@ def project_with_key(tmp_path: Path, key: str | None) -> Any:
     source = ROOT / "configs/evaluation/r3-gen-8gb-correction.example.yaml"
     target = tmp_path / "configs/evaluation/profile.yaml"
     target.write_bytes(source.read_bytes())
+    # The profile enables Claude escalation (decision 296d), so its snapshot must exist.
+    snapshot = ROOT / "configs/providers/claude-capabilities-20261008.json"
+    (tmp_path / "configs" / "providers").mkdir()
+    (tmp_path / "configs" / "providers" / snapshot.name).write_bytes(snapshot.read_bytes())
     if key is not None:
         (tmp_path / ".secrets").mkdir()
         (tmp_path / ".secrets" / "generation-client.key").write_text(key + "\n", encoding="utf-8")

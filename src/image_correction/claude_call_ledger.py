@@ -54,6 +54,8 @@ _EVALUATION_STATES = frozenset({*_SPEND_STATES, "api_error", "cancelled"})
 _ESCALATION_STATES = frozenset({*_EVALUATION_STATES, "no_response"})
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\Z")
+# Safety bound on the replacement ids one interrupted attempt can accumulate across resumes.
+_MAX_RESUME_REPLACEMENTS = 16
 # Protocol-bound ledger schema revision written by this module's own migration.
 _SCHEMA_VERSION = "2"
 _V2_COLUMNS = (
@@ -519,6 +521,32 @@ class ClaudeCallLedger:
                 )
             return len(rows)
 
+    def resumed_escalation_call_id(self, call_id: str) -> str:
+        """The id a resumed re-plan reserves for an attempt a crash interrupted.
+
+        ``call_id`` itself while it is unused. When its row is a call the resume exempted
+        (``exempt_interrupted_escalation_calls``: the dead process never settled it, decision
+        246 (b)), the first unused ``<call_id>.rN`` in order, so the replacement is
+        deterministic and the day budget still counts both. A row in any other state (settled,
+        live or not exempted) returns ``call_id`` unchanged: reserving it is refused, so an
+        attempt that already settled is never paid twice.
+        """
+
+        if not isinstance(call_id, str) or not _IDENTIFIER.fullmatch(call_id):
+            raise ClaudeLedgerError()
+        with self._transaction() as connection:
+            candidate = call_id
+            for ordinal in range(1, _MAX_RESUME_REPLACEMENTS + 1):
+                row = connection.execute(
+                    "SELECT call_id IN (SELECT call_id FROM claude_escalation_resumed) "
+                    "FROM claude_call_reservations WHERE call_id=?",
+                    (candidate,),
+                ).fetchone()
+                if row is None or not row[0]:
+                    return candidate
+                candidate = f"{call_id}.r{ordinal}"
+            raise ClaudeLedgerError()
+
     def route_escalation_job(self, job_id: str, window: ClaudeEscalationWindow) -> bool:
         """Return whether trigger (b) routes this job to Claude; persists the decision.
 
@@ -621,6 +649,9 @@ class ClaudeCallLedger:
         return await run_non_abandonable_thread(
             self.reserve_escalation, call_id, request_sha256, role, job_id, budget
         )
+
+    async def aresumed_escalation_call_id(self, call_id: str) -> str:
+        return await run_non_abandonable_thread(self.resumed_escalation_call_id, call_id)
 
     async def aexempt_interrupted_escalation_calls(self, job_id: str) -> int:
         return await run_non_abandonable_thread(self.exempt_interrupted_escalation_calls, job_id)

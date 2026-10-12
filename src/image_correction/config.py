@@ -6711,6 +6711,10 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     # request; a longer text is refused with a 413 before a job exists. The 65_536 upper
     # bound is the prompt envelope's own limit (protocol-bound).
     max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    # The cloud permission of a request that does not state one (decision 296d). True only in
+    # the 8 GB profiles, whose Claude escalation then runs without a per-job opt-in; a request
+    # may still set ``allow_cloud`` false. A hosted generator always needs an explicit true.
+    default_allow_cloud: StrictBool
 
     @model_validator(mode="before")
     @classmethod

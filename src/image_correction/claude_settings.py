@@ -35,7 +35,9 @@ CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
 # raising a cap needs the user's instruction, never a profile edit alone.
 CLAUDE_ESCALATION_MODEL_ID = "claude-haiku-5-5"
 CLAUDE_ESCALATION_JOB_CEILING = 3
-CLAUDE_ESCALATION_DAY_CEILING = 20
+# The user's per-key limit of 25 calls per rolling 24 h (decision 296a); the 8 GB host
+# (15) and the H200 host (10) share one key, so their profile shares must sum to <= 25.
+CLAUDE_ESCALATION_DAY_CEILING = 25
 # Safety-bound: "per day" is a rolling 24 h window (PM decision pending user review).
 CLAUDE_ESCALATION_DAY_SECONDS = 86_400
 ClaudeEscalationRole = Literal["planner", "prompt_enhancement", "verification", "audit"]
@@ -165,8 +167,20 @@ class ClaudeEscalationWindow(ClaudeConfigModel):
     cooldown_jobs: StrictInt = Field(ge=1, le=100)
 
 
+class ClaudeEscalationPerRequestSwitch(ClaudeRoleSwitch):
+    # Strict Claude repairs after an untrusted escalation reply (0 = none, 1 = one,
+    # decision 296b). Each is an escalation call under the per-job and per-day budgets.
+    repair_attempts: Annotated[StrictInt, Field(ge=0, le=1)]
+
+    @model_validator(mode="after")
+    def repair_needs_enabled_trigger(self) -> Self:
+        if self.repair_attempts and not self.enabled:
+            raise ValueError("Claude escalation repair needs the per-request trigger enabled")
+        return self
+
+
 class ClaudeEscalationTriggers(ClaudeConfigModel):
-    per_request: ClaudeRoleSwitch
+    per_request: ClaudeEscalationPerRequestSwitch
     failure_rate_window: ClaudeEscalationWindow
 
 

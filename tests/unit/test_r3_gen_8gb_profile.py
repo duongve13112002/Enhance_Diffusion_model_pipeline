@@ -151,4 +151,13 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
         "concurrency_evidence_sha256",
     ):
         service[key] = listener(example)["service"][key]
+    # Decisions 293-296: the 8 GB profile runs the Claude planner escalation by default.
+    expected["policy"]["allow_cloud"] = True
+    expected["generation_pipeline"]["admission"]["default_allow_cloud"] = True
+    expected["claude"]["enabled"] = True
+    expected["claude"]["max_output_tokens"] = 8192
+    escalation = expected["claude"]["escalation"]
+    escalation["enabled"] = True
+    escalation["roles"]["planner"]["enabled"] = True
+    escalation["triggers"]["per_request"].update(enabled=True, repair_attempts=1)
     assert example == expected

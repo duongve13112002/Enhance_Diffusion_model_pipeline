@@ -3177,3 +3177,12 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
 - **`AWAITING_ROUTE_AUTHORIZATION` exception:** an automatic job rests there with reason `placement_replan_required` while a re-plan is pending. It is the single allowlisted automatic rest (`correction_jobs.py`); `_run_placement_replans` advances it without a human. A dedicated machine state is future cleanup.
 - **Stale qualification families** (implementation digest changed; list in the Claude review): FLUX private HTTP, Gemini reference smoke, Images Edit served evidence and the derived capacity-one qualification, Qwen21 qualification, embedding and Gemini smokes, editor and FLUX service concurrency smokes, FLUX reference and FLUX smokes. Requalified in the next GPU round.
 - **Not run:** all live behaviour (VLM re-plan, negation judgement, FLUX with limit 4).
+
+## 2026-10-13 R3-HAIKU-ESCALATION accepted (a3)
+
+- **Scope (293, 294, 296):** automatic Claude Haiku 5.5 planner escalation on the 8 GB generation profiles, one strict repair (R-246), `max_output_tokens` 8192, 25 calls per day per key split 15 + 10, 3 per job, and a cause attribution (`model`, `prompt_or_system`, `unclassified`) per job and in the e2e summary ([docs/generation-pipeline.md](docs/generation-pipeline.md)).
+- **Review:** Gemini ACCEPT; Opus RETURN (F1 P2 cause precedence), then RETURN on the delta (F4 P2, a deadline after an incomplete attempt), then ACCEPT on attempt 3 under the decision-130 invariant "the deadline is the cause only when no attempt recorded an outcome" ([task](tasks/R3_HAIKU_ESCALATION_TASK.md)).
+- **Resume:** an interrupted call gets a fresh deterministic id only when the resume exempted it; a settled or live id is refused, so no attempt is paid twice.
+- **Residuals (fail closed):** a succeeded-but-untrusted attempt cut by the deadline reports `unclassified` (recovering it would keep the planner ledger in the timeout path; PM decision pending); the enhancer and verification resume ids are not tested (a collision is refused).
+- **Pending user review:** one shared `max_output_tokens` 8192 for the 8 GB profiles; `MAX_PLANNER_ATTEMPTS` 3 to 4; a deadline after a prior local attempt reports that attempt's reason.
+- **Not run:** live Haiku calls (GPU round 297b); the USD guard is R3-HAIKU-USD-BUDGET.

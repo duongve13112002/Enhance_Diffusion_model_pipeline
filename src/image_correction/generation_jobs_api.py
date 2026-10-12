@@ -54,7 +54,8 @@ class GenerationJobRequest(_ApiModel):
     n: StrictInt | None = None
     generator_id: StrictStr | None = None
     seed: StrictInt | None = None
-    allow_cloud: StrictBool = False
+    # None takes the profile default (decision 296d).
+    allow_cloud: StrictBool | None = None
 
 
 class GenerationSelectionRequest(_ApiModel):
