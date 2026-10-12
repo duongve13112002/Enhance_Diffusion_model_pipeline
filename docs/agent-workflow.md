@@ -12,6 +12,8 @@ Rules: [CLAUDE.md section 13](../CLAUDE.md#13-project-management-and-multi-agent
 | Codex workers | GPT-6 Luna, GPT-6.1 Sol, GPT-6 Astra | [CODEX_JOBS](../tools/agent-workflow/CODEX_JOBS.md) |
 | Gemini via agy | Gemini 3.8 Flash high: pre-mortems, reviews, easy/medium work, never high-risk implementation | PM_POLICY "Gemini through Antigravity" |
 
+**Find past decisions first:** devs, agents and the PM search decisions, lessons, notes, status and requirements with `<.venv python> -B -I tools/agent-workflow/recall.py build`, then `recall.py search "<words>"` ([usage](../tools/agent-workflow/README.md#recall-local-full-text-search-decision-272)); settled points are never re-asked (decision 299e).
+
 Tiers, attempt budgets and review routing: PM_POLICY. Every brief ends with [AGENT_BRIEF_FOOTER](../tasks/AGENT_BRIEF_FOOTER.md) and uses [AGENT_TASK_TEMPLATE](../tasks/AGENT_TASK_TEMPLATE.md).
 
 ## Lifecycle
@@ -35,7 +37,7 @@ flowchart LR
 |---|---|
 | Brief | Requirement IDs, Configuration impact, Research required before code; CLAUDE.md sections 3, 5, 13 |
 | Pre-mortem | Bug-class discipline (decision 130): fresh other-family agent catalogues attack classes |
-| Implement | Own worktree, project `.venv`, footer rules 1-13 |
+| Implement | Own worktree, project `.venv`, footer rules 1-14 |
 | Single-pass review | One review lists all findings with a coverage table (decision 112) |
 | Delta re-review | Only the listed findings and the changed lines |
 | Merge, CI | PM only; Ubuntu CI is the canonical full suite (PM_WORKFLOW_RULES) |

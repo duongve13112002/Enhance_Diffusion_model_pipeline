@@ -15,6 +15,7 @@ Breaking a rule fails the handoff.
 11. **Economy (dec. 244):** final reply at most about 10 short lines (result, checks, open questions; details in task file); small tool output (`pytest -q`, grep/tail, needed ranges, no whole files or diffs).
 12. **Process safety:** stop only processes you started, by recorded PID, never by name or command line.
 13. **Hooks:** `[ctx-nudge]`: write a short handoff note in your task file soon; `[loop-warning]`: change approach.
+14. **Recall first (dec. 272, 299e):** before asking or deciding, `<.venv python> -B -I tools/agent-workflow/recall.py build`, then `recall.py search "<words>"`; never re-ask a settled point.
 
 **Triggers:** before editor/VLM work read `tasks/EDITOR_VLM_RULES.md`; before worktree, build, CI, cleanup or GPU work read `tasks/PLATFORM_GPU_RULES.md`.
 
