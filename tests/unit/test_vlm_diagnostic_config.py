@@ -83,6 +83,8 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "wp8-rubric.yaml",
         "wp8.example.yaml",
         "gpu-host.example.yaml",
+        # Generation-jobs HTTP client settings for the driver (R3-CORRECT-HTTP), not a profile.
+        "r3-gen-8gb-correction-client.example.yaml",
     }
     profiles = [
         path

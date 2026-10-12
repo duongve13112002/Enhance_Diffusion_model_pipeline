@@ -27,6 +27,7 @@ AUTOMATIC_PROFILES = (
     "configs/r1-gemini-planner-e2e.example.yaml",
     "configs/r1-white-mug-e2e.example.yaml",
     "configs/evaluation/r3-gen-8gb.example.yaml",
+    "configs/evaluation/r3-gen-8gb-correction.example.yaml",
 )
 # Declared review blocks that stay non-automatic, each for a documented reason: the
 # automatic guard refuses their non-production routes (evaluation and external runtimes).
@@ -74,6 +75,9 @@ def test_every_committed_profile_declaring_automatic_names_both_keys() -> None:
 
     declared = []
     for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        # Ignored operator profiles (*.local.yaml) are not committed.
+        if path.name.endswith(".local.yaml"):
+            continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         review = (raw.get("correction") or {}).get("review") if isinstance(raw, dict) else None
         if not isinstance(review, dict):
