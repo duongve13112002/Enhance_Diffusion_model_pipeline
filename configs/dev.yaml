@@ -285,8 +285,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r3-gpu/20261011-200332/flux-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "8a271fc2ba8b6b5a32bd3be4cec780954409cb1ee4eda1d951e206c6b97b00d0"
+      capability_evidence_path: ./runs/r3-gpu/20261012-132720/flux-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "42f2551feecb52cbb1dd9108916e015289b5da7fffec518e8593a2f52e66c1ef"
     qwen-image-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -795,8 +795,8 @@ editor:
         server_header_enabled: false
         capability_evidence_path: ./runs/r3-gpu/20261011-025305/flux-base-d/flux2-qualification.json
         capability_evidence_sha256: 602b10ec0120c7cde88ab9a394ad901aed0f26a6fca1b7234d77cf6805153d5e
-        concurrency_evidence_path: ./runs/r3-gpu/20261011-200332/flux-service-d/flux2-service-concurrency.json
-        concurrency_evidence_sha256: 55670693d142ebf111dbda63f76aa1ad774428fde1804e76bc2e1167d9f7ba0d
+        concurrency_evidence_path: ./runs/r3-gpu/20261012-132720/flux-service-d/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 99b72c0e6363033b99da73071f63a78057f7e229cd61b9066bb5415783c8d648
     qwen-image:
       backend: qwen_image_2_1
       qwen_prompt_contract:
@@ -1203,10 +1203,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r3-gpu/20261011-200332/flux-http/flux2-http-qualification.json
-      http_evidence_sha256: cec406d57e9ba8543e0b28ce4b6c801b570934adbb8fa64cd72957915b636859
+      http_evidence_path: ./runs/r3-gpu/20261012-132720/flux-http/flux2-http-qualification.json
+      http_evidence_sha256: 25be243029167cea41d35fd48ba411f9f5f9729f9af3d1acc3f4179b7c381bc6
       http_qualification:
-        output_directory: ./runs/r3-gpu/20261011-200332/flux-http
+        output_directory: ./runs/r3-gpu/20261012-132720/flux-http
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

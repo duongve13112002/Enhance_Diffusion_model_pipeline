@@ -125,8 +125,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # decision 285c; 73074db1... and 52516a0a... are the pre-merge dev and H200 digests), and
     # at the R3-FIX-282-A merge (count_reading/multi_kind/context keys, FLUX-only order (280),
     # planning 720 s, rounds 2, plural cap 128 (D5); 13943e43... and 30bebd60... are the
-    # pre-merge dev and H200 digests).
-    "configs/dev.yaml": "256cb31cead3d3d1c416adc827e22aae4b9b98ed9138f33f41aaa2ad3889f8ce",
+    # pre-merge dev and H200 digests), and for R3-GPU-ROUND-3 (FLUX images-edit, service and
+    # HTTP evidence rebound to runs/r3-gpu/20261012-132720; 256cb31c... is the pre-rebind file).
+    "configs/dev.yaml": "41adbd8db777ef59ffb516f7497ad90dce8d7fed03ec80c18affd5690d50baff",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
