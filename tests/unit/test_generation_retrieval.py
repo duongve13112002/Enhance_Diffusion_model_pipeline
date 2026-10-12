@@ -126,6 +126,14 @@ KNOWLEDGE: dict[str, Any] = {
     "max_total_blob_bytes": 262_144,
     "allowed_media_types": ("image/png", "image/jpeg", "image/webp"),
 }
+REFERENCE_VERIFICATION: dict[str, Any] = {
+    "mode": "on",
+    "vlm_stage": "verification",
+    "timeout_seconds": 30,
+    "max_references_per_call": 2,
+    "max_image_pixels": 4096 * 4096,
+    "max_image_bytes": 65_536,
+}
 
 
 def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
@@ -140,6 +148,8 @@ def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
         "max_keyword_characters": 128,
         "keyword_scripts": ("latin",),
         "knowledge": KNOWLEDGE,
+        # Pre-existing retrieval tests stay unverified; R3-REF-VERIFY tests opt in.
+        "reference_verification": {**REFERENCE_VERIFICATION, "mode": "off"},
     }
     values.update(updates)
     if values["keyword_source"] != "original" and "enhanced_keyword_budget_calls" not in updates:

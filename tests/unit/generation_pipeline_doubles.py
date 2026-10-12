@@ -35,7 +35,15 @@ from image_correction.generation_pipeline import (
     PromptOutcome,
     StageContext,
 )
-from image_correction.generation_references import GenerationReferenceRecord
+from image_correction.generation_reference_verification import (
+    ReferenceVerificationResult,
+    ReferenceVerifyCallable,
+    verify_generation_references,
+)
+from image_correction.generation_references import (
+    GenerationReferenceBundle,
+    GenerationReferenceRecord,
+)
 from image_correction.generation_registry import GenerationCall, plan_generation_calls
 from image_correction.generation_retrieval import (
     EnhancedKeywordPlan,
@@ -123,6 +131,11 @@ class ScriptedStages:
         self.on_generate: Callable[[StageContext, GenerationCall], Any] | None = None
         self.on_accept: Callable[[StageContext], Any] | None = None
         self.on_retrieve: Callable[[StageContext], Any] | None = None
+        self.on_verify: Callable[[StageContext], Any] | None = None
+        self.reference_verifier: ReferenceVerifyCallable | None = None
+        self.verify_override: (
+            Callable[[GenerationReferenceBundle], ReferenceVerificationResult] | None
+        ) = None
         self.prompt_override: PromptOutcome | None = None
         self.chunk_override: Callable[[GenerationCall], GeneratedChunk] | None = None
         self.plan_override: PlanOutcome | None = None
@@ -207,6 +220,35 @@ class ScriptedStages:
             horizon=NOW,
             generator_max_reference_images=generator_max_reference_images,
             cloud_route=False,
+            cancelled=context.cancelled,
+        )
+
+    def verify_references(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        bundle: GenerationReferenceBundle,
+        images: Mapping[str, bytes],
+    ) -> ReferenceVerificationResult:
+        """The real verification over ``reference_verifier`` (a labelled scripted VLM)."""
+        self._log("verify_references", context)
+        if self.on_verify is not None:
+            self.on_verify(context)
+        if self.verify_override is not None:
+            return self.verify_override(bundle)
+        assert self.reference_verifier is not None, "a test that verifies sets a verifier"
+        return verify_generation_references(
+            self.reference_verifier,
+            bundle=bundle,
+            images=images,
+            request_text=context.submission.prompt,
+            ledger=plan.ledger,
+            bound_ledger_sha256=None
+            if plan.keyword_set is None
+            else plan.keyword_set.ledger_sha256,
+            settings=self.settings.retrieval.reference_verification,
+            owner_run_id=context.job_id,
+            remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
             cancelled=context.cancelled,
         )
 

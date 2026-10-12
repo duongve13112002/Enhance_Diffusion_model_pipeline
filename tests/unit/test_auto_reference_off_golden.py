@@ -119,12 +119,13 @@ EXPECTED_PROFILE_DIGESTS = {
     # for R3-FIX-282-B (generator batch blocks, n.max removed, keyword script allowlist;
     # 67722571... and 225bf115... are the pre-change dev and H200 digests), and again for its
     # attempt 2 (batch.measured_binding_sha256 added; d58e3ce8... and 22c25fdd... are the
-    # attempt-1 dev and H200 digests).
-    "configs/dev.yaml": "73074db1ea0603623076e4f59fc69b79eaf613722b94d32b3514a3035d319732",
+    # attempt-1 dev and H200 digests), and for R3-REF-VERIFY (reference_verification block,
+    # decision 285c; 73074db1... and 52516a0a... are the pre-merge dev and H200 digests).
+    "configs/dev.yaml": "13943e43eb79a534d706f3e7d53d7fa5b252309d07f940dd2bba68d3ecd2ed24",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file).
-    "configs/linux-h200.yaml": "52516a0ac408e8785902e4f436ff1e1ee1333461d7516bdfafdc3b0ce4e18b1e",
+    "configs/linux-h200.yaml": "30bebd60822abbf1e3105a0722535cc2f78de8d0016a7664c5cca5c4172cb3d9",
     "configs/services/correction.example.yaml": (
         "d117f2a1f6f9849f85bf1aa750ef12904826fbe84a5ebf848ec4b74b1e080085"
     ),

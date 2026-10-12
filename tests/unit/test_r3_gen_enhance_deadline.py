@@ -950,8 +950,10 @@ async def test_the_enhancer_stage_never_waits_behind_a_queued_generation_stage(
     await service.aclose()
 
 
-def test_the_priority_table_ranks_only_the_enhancement_ahead() -> None:
-    assert pipeline_module._HEAVY_PRIORITY == {"enhancement": 0}
+def test_the_priority_table_ranks_only_the_managed_vlm_stages_ahead() -> None:
+    # R3-REF-VERIFY: the reference check uses the same managed VLM as the enhancer, right
+    # before it, so it is admitted at the enhancer's rank; every other stage keeps the default.
+    assert pipeline_module._HEAVY_PRIORITY == {"enhancement": 0, "reference_verification": 0}
     assert pipeline_module._ENHANCEMENT_PRIORITY < pipeline_module._DEFAULT_PRIORITY
 
 

@@ -232,6 +232,9 @@ def frozen_service(ledger: Any, **overrides: Any) -> tuple[Any, Any]:
         service_bundle_id=built.bundle.bundle_id,
         service_bundle_sha256=built.bundle.bundle_sha256,
         request_sha256=built.bundle.request_sha256,
+        # R3-REF-VERIFY: verification off (no record), unless a test sets one.
+        reference_verification=None,
+        references=(),
     )
     return built, bundle
 
@@ -312,6 +315,62 @@ async def test_bind02_a_foreign_or_incomplete_frozen_bundle_is_never_submitted(
             handoff(ledger=ledger, bundle=bundle, service_bundle_bytes=material)
         )
     assert dispatcher.submitted == []
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_frozen_bundle_reaches_the_correction_as_no_bundle() -> None:
+    """R3-REF-VERIFY F1: the pipeline withheld the bundle, so the correction gets none and
+    echoes none; the reason travels in the metadata."""
+
+    ledger = generation_ledger()
+    built, bundle = frozen_service(ledger)
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    withheld = handoff(
+        ledger=ledger,
+        bundle=bundle,
+        service_bundle_bytes=None,
+        frozen_bundle_withheld="frozen_member_unverified",
+    )
+    assert withheld.frozen_service_ids == (None, None)
+    await adapter(dispatcher, store).correct(withheld)
+    envelope, _source, _actor, prior = dispatcher.submitted[0]
+    assert prior.frozen_bundle.retrieved is None
+    metadata = envelope.request.upstream_metadata
+    assert metadata["bundle_id"] is None and metadata["bundle_sha256"] is None
+    assert metadata["frozen_bundle_withheld"] == "frozen_member_unverified"
+    assert built.bundle.bundle_id not in json.dumps(dict(metadata))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unavailable", "member_not_kept"])
+async def test_a_frozen_bundle_with_an_unkept_member_is_never_submitted(case: str) -> None:
+    """Defence in depth behind the pipeline's withheld rule (F1)."""
+
+    ledger = generation_ledger()
+    built, bundle = frozen_service(ledger)
+    bundle.reference_verification = SimpleNamespace(
+        status="unavailable" if case == "unavailable" else "verified"
+    )
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    with pytest.raises(GenerationCorrectionError, match="frozen_bundle_unverified"):
+        await adapter(dispatcher, store).correct(
+            handoff(ledger=ledger, bundle=bundle, service_bundle_bytes=built.bundle_bytes)
+        )
+    assert dispatcher.submitted == []
+    # Every member kept: the frozen bundle is reused.
+    bundle.reference_verification = SimpleNamespace(status="verified")
+    bundle.references = tuple(SimpleNamespace(blob_id=blob_id) for blob_id in built.blobs)
+    await adapter(dispatcher, store).correct(
+        handoff(
+            ledger=ledger,
+            bundle=bundle,
+            service_bundle_bytes=built.bundle_bytes,
+            reference_blobs=dict(built.blobs),
+        )
+    )
+    assert dispatcher.submitted[0][3].frozen_bundle.retrieved is not None
 
 
 def test_a_profile_without_correction_cannot_build_the_adapter() -> None:

@@ -805,6 +805,16 @@ generation_pipeline:
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
     knowledge: null
+    # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
+    # original request and drops a conflicting or off-concept one (not a cap); a check that
+    # cannot complete sends no reference and caps the job. Applies while retrieval is auto.
+    reference_verification:
+      mode: "on"  # on | off (quote both)
+      vlm_stage: verification  # verification | audit: the VLM stage connection used
+      timeout_seconds: 120  # counted with the stage deadlines against job_seconds
+      max_references_per_call: 2  # n * image_max_tokens + stage output must fit one slot
+      max_image_pixels: 16777216  # per reference; above it the check is unavailable
+      max_image_bytes: 16777216  # per reference; at most vision.max_image_bytes
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm

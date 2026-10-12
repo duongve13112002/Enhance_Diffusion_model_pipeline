@@ -81,7 +81,25 @@ AllocationOutcome = Literal[
     "dropped_rights_expiring",
     "dropped_cloud_destination",
     "dropped_not_editor_input",
+    # R3-REF-VERIFY (R-250): the VLM judged the reference against the original request.
+    "dropped_reference_conflict",
+    "dropped_reference_off_concept",
+    "dropped_reference_unknown",
+    "dropped_reference_unverified",
 ]
+# R3-REF-VERIFY: the verdict that removed a reference, by allocation outcome.
+VERIFICATION_DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "drop_conflict": "dropped_reference_conflict",
+        "drop_off_concept": "dropped_reference_off_concept",
+        "unknown": "dropped_reference_unknown",
+        "unverified": "dropped_reference_unverified",
+    }
+)
+# Protocol-bound: a verification that could not complete sends no reference (R-250).
+REFERENCE_VERIFICATION_UNAVAILABLE: Final = "reference_verification_unavailable"
+# Protocol-bound: correction gets no frozen bundle that holds a reference the VLM did not keep.
+FROZEN_MEMBER_UNVERIFIED: Final = "frozen_member_unverified"
 RosterStyle = Literal["qwen_angle", "picture_n", "image_n", "caption"]
 ROSTER_STYLES: Final = frozenset({"qwen_angle", "picture_n", "image_n", "caption"})
 # Protocol-bound: tier of a keyword source in the allocation order (original first).
@@ -90,6 +108,8 @@ _TIER: Final[Mapping[str, int]] = MappingProxyType({"original": 0, "caller_enhan
 # reason. ``dropped_by_cap`` (the configured total limit) is deliberately absent: the
 # user decided that over the cap keeps at least one image per keyword by score and the
 # job still passes ("Như bước sửa"); ``dropped_by_keyword_limit`` only concerns extras.
+# A verification drop is absent too: removing a conflicting reference is the check
+# working, not a gap (R-225); only an incomplete verification is capped.
 _CAP_REASON_BY_OUTCOME: Final[Mapping[str, str]] = MappingProxyType(
     {
         "dropped_generator_reference_limit": "generator_reference_limit",
@@ -108,6 +128,7 @@ CAP_REASONS: Final = frozenset(
     {
         *_CAP_REASON_BY_OUTCOME.values(),
         LEDGER_UNTRUSTED,
+        REFERENCE_VERIFICATION_UNAVAILABLE,
         "retrieval_unavailable",
         "negation_scope_unproven",
         "query_unsupported",
@@ -214,6 +235,75 @@ class GenerationReferenceRecord(_Model):
     attribution_duties: tuple[str, ...] = Field(max_length=32)
 
 
+# Safety-bound: the longest verdict reason kept as evidence (a short sentence).
+MAX_VERDICT_REASON_CHARACTERS: Final = 512
+
+
+class GenerationReferenceVerdictRecord(_Model):
+    """One retrieved reference and the VLM verdict on it (R3-REF-VERIFY).
+
+    ``reference_id`` is the wire id the VLM saw (``R`` + the retrieved roster index);
+    the verdict is bound to the reference by its asset id and blob digest, never by name.
+    ``unknown`` is the VLM's own answer (decision 286c: it drops only this reference);
+    ``unverified`` means no valid verdict exists. Neither is ever a keep.
+    """
+
+    reference_id: str = Field(pattern=r"^R[1-9][0-9]{0,2}$")
+    reference_asset_id: RegistryId
+    blob_id: Sha256Digest
+    verdict: Literal["keep", "drop_conflict", "drop_off_concept", "unknown", "unverified"]
+    reason: str | None = Field(min_length=1, max_length=MAX_VERDICT_REASON_CHARACTERS)
+
+    @model_validator(mode="after")
+    def validate_reason(self) -> Self:
+        if (self.verdict == "unverified") != (self.reason is None):
+            raise ValueError("a verdict needs its reason and an unverified reference has none")
+        return self
+
+
+class GenerationReferenceVerificationRecord(_Model):
+    """The VLM verification of a bundle's retrieved references (R-250).
+
+    It binds the original request digest, the ledger digest, the code-owned template,
+    the VLM stage and the model the endpoint reported, every reply digest and one verdict
+    per retrieved reference. ``retrieved_bundle_sha256`` is the bundle before the drops.
+    """
+
+    status: Literal["verified", "unavailable"]
+    failure: str | None = Field(min_length=1, max_length=64)
+    template_id: str = Field(min_length=1, max_length=64)
+    template_sha256: Sha256Digest
+    request_sha256: Sha256Digest
+    ledger_sha256: Sha256Digest
+    retrieved_bundle_sha256: Sha256Digest
+    vlm_stage: Literal["verification", "audit"]
+    vlm_model: str | None = Field(min_length=1, max_length=256)
+    calls: StrictInt = Field(ge=0)
+    reply_sha256s: tuple[Sha256Digest, ...]
+    verdicts: tuple[GenerationReferenceVerdictRecord, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_record(self) -> Self:
+        if (self.status == "verified") == (self.failure is not None):
+            raise ValueError("a verified record has no failure and an unavailable one has one")
+        ids = [item.reference_id for item in self.verdicts]
+        keys = [(item.reference_asset_id, item.blob_id) for item in self.verdicts]
+        if len(set(ids)) != len(ids) or len(set(keys)) != len(keys):
+            raise ValueError("each retrieved reference has exactly one verdict")
+        unverified = {item.verdict == "unverified" for item in self.verdicts}
+        if unverified != {self.status == "unavailable"}:
+            raise ValueError("an unavailable verification verifies nothing; a verified one all")
+        if self.status == "verified" and (
+            self.vlm_model is None
+            or not self.reply_sha256s
+            or len(self.reply_sha256s) != self.calls
+        ):
+            raise ValueError("a verified record binds every reply and the reporting model")
+        if len(self.reply_sha256s) > self.calls:
+            raise ValueError("more reply digests than calls")
+        return self
+
+
 class GenerationReferenceBundleBody(_Model):
     """Every bound field of a generation bundle; the digest covers exactly this content.
 
@@ -244,6 +334,11 @@ class GenerationReferenceBundleBody(_Model):
     references: tuple[GenerationReferenceRecord, ...]
     allocations: tuple[GenerationAllocationRecord, ...]
     cap_reasons: tuple[str, ...]
+    # R3-REF-VERIFY: absent (and outside the digest) when no verification ran, so a bundle
+    # frozen before this field, or with verification off, keeps its digest.
+    reference_verification: GenerationReferenceVerificationRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_body(self) -> Self:
@@ -330,6 +425,47 @@ class GenerationReferenceBundleBody(_Model):
             self.status != "text_only" or "retrieval_unavailable" not in self.cap_reasons
         ):
             raise ValueError("an unavailable retrieval must be text-only and capped")
+        self._validate_verification()
+
+    def _validate_verification(self) -> None:
+        """A verification drop needs its verdict, a sent reference needs ``keep`` and an
+        unavailable verification sends nothing and carries its cap (R3-REF-VERIFY)."""
+
+        record = self.reference_verification
+        dropped = {
+            (item.reference_asset_id, item.blob_id, item.outcome)
+            for item in self.allocations
+            if item.outcome in VERIFICATION_DROP_OUTCOMES.values()
+        }
+        capped = REFERENCE_VERIFICATION_UNAVAILABLE in self.cap_reasons
+        if record is None:
+            if dropped or capped:
+                raise ValueError("a verification outcome needs its verification record")
+            return
+        if (
+            record.request_sha256 != self.original_prompt_sha256
+            or record.ledger_sha256 != self.ledger_sha256
+        ):
+            raise ValueError("the verification is bound to another request or ledger")
+        if capped != (record.status == "unavailable"):
+            raise ValueError("only an unavailable verification carries its cap")
+        verdict_of = {(item.reference_asset_id, item.blob_id): item for item in record.verdicts}
+        if any(
+            verdict_of.get((item.reference_asset_id, item.blob_id)) is None
+            or verdict_of[(item.reference_asset_id, item.blob_id)].verdict != "keep"
+            for item in self.references
+        ):
+            raise ValueError("a sent reference needs a keep verdict")
+        expected = {
+            (asset_id, blob_id, VERIFICATION_DROP_OUTCOMES[item.verdict])
+            for (asset_id, blob_id), item in verdict_of.items()
+            if item.verdict != "keep"
+        }
+        if not dropped <= expected or {key[:2] for key in expected} - {key[:2] for key in dropped}:
+            raise ValueError("verification drops and verdicts disagree")
+        kept = {key for key, item in verdict_of.items() if item.verdict == "keep"}
+        if kept != {(item.reference_asset_id, item.blob_id) for item in self.references}:
+            raise ValueError("a keep verdict names a reference that is not sent")
 
 
 class GenerationReferenceBundle(GenerationReferenceBundleBody):
@@ -392,6 +528,29 @@ class GenerationBundleMaterial:
                 or len(data) != sizes[blob_id]
             ):
                 raise GenerationReferenceError("stored blob digest differs")
+
+
+def frozen_bundle_withheld(
+    bundle: GenerationReferenceBundle,
+    member_blob_ids: frozenset[str],
+    *,
+    verification_on: bool,
+) -> str | None:
+    """Why correction may not reuse the frozen service bundle, or None (R3-REF-VERIFY).
+
+    Correction reuses every member of the knowledge-service bundle, so after a verification
+    it may do so only when each member is a reference the VLM kept for this request (an
+    allowlist). Without a record and with verification off the bundle is reused as before;
+    with verification on, a bundle without a record is reused only when it has no member.
+    """
+
+    record = bundle.reference_verification
+    if record is None and not verification_on:
+        return None
+    if record is not None and record.status != "verified":
+        return REFERENCE_VERIFICATION_UNAVAILABLE
+    kept = {item.blob_id for item in bundle.references} if record is not None else set()
+    return None if member_blob_ids <= kept else FROZEN_MEMBER_UNVERIFIED
 
 
 @dataclass(frozen=True, slots=True)
@@ -742,8 +901,12 @@ def _subject_noun(subject: str) -> str:
 
 __all__ = [
     "CAP_REASONS",
+    "FROZEN_MEMBER_UNVERIFIED",
     "GENERATION_BUNDLE_VERSION",
+    "MAX_VERDICT_REASON_CHARACTERS",
+    "REFERENCE_VERIFICATION_UNAVAILABLE",
     "ROSTER_STYLES",
+    "VERIFICATION_DROP_OUTCOMES",
     "AllocationOutcome",
     "EnhancedKeywordsSource",
     "GenerationAllocation",
@@ -757,6 +920,8 @@ __all__ = [
     "GenerationReferenceBundleBody",
     "GenerationReferenceError",
     "GenerationReferenceRecord",
+    "GenerationReferenceVerdictRecord",
+    "GenerationReferenceVerificationRecord",
     "GenerationRoster",
     "KeywordStatus",
     "Resolution",
@@ -764,6 +929,7 @@ __all__ = [
     "allocate_generation_references",
     "build_generation_bundle",
     "compile_generation_roster",
+    "frozen_bundle_withheld",
     "generation_bundle_sha256",
     "prompt_conflicts_with_roster",
 ]

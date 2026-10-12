@@ -71,6 +71,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol, TypeVar
 
+from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.config import (
     GenerationPipelineSettings,
 )
@@ -103,9 +104,16 @@ from image_correction.generation_planning import (
     generation_prompt_envelope,
     is_trusted_generation_ledger,
 )
+from image_correction.generation_reference_verification import (
+    ReferenceVerificationResult,
+    apply_reference_verdicts,
+    is_verification_of,
+)
 from image_correction.generation_references import (
+    REFERENCE_VERIFICATION_UNAVAILABLE,
     GenerationReferenceBundle,
     GenerationReferenceRecord,
+    frozen_bundle_withheld,
 )
 from image_correction.generation_registry import (
     GenerationCall,
@@ -127,6 +135,7 @@ from image_correction.generation_resume import (
     PROGRESS_UNREADABLE,
     PROMPT_SCHEMA,
     PROMPT_UNAVAILABLE,
+    REFERENCE_VERIFICATION_MISSING,
     REQUEST_SCHEMA,
     REQUEST_UNAVAILABLE,
     RESUME_FAILED,
@@ -186,7 +195,11 @@ _CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 # stay first-in first-out. The ranks order stages, they are not deployment choices.
 _ENHANCEMENT_PRIORITY: Final = 0
 _DEFAULT_PRIORITY: Final = 1
-_HEAVY_PRIORITY: Final = {"enhancement": _ENHANCEMENT_PRIORITY}
+# The reference check (R3-REF-VERIFY) uses the same managed VLM right before enhancement.
+_HEAVY_PRIORITY: Final = {
+    "enhancement": _ENHANCEMENT_PRIORITY,
+    "reference_verification": _ENHANCEMENT_PRIORITY,
+}
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 # Protocol-bound: caps kept in the minimal terminal record of a persistence fallback (the
 # full record is what failed to fit) and the reason code of a job whose result cannot be
@@ -482,7 +495,11 @@ class CorrectionHandoff:
     """Everything the correction stage may read (GEN-CORRECT): the selected candidate's exact
     bytes and digest, the ORIGINAL prompt, the job's trusted ledger, and the frozen bundle with
     its service reply and member blobs (None while the job froze none). Nothing in it is
-    planned or retrieved again; the corrector binds all of it into one correction job."""
+    planned or retrieved again; the corrector binds all of it into one correction job.
+
+    ``frozen_bundle_withheld`` names why the frozen service bundle is not reused (a member the
+    reference verification did not keep, R3-REF-VERIFY); the handoff then carries no service
+    reply and no reference blob, and the correction runs as if the job froze no bundle."""
 
     job_id: str
     actor_id: str
@@ -499,6 +516,16 @@ class CorrectionHandoff:
     reference_blobs: Mapping[str, bytes]
     allow_cloud: bool
     generator_identity: Mapping[str, str]
+    frozen_bundle_withheld: str | None = None
+
+    @property
+    def frozen_service_ids(self) -> tuple[str | None, str | None]:
+        """The service bundle ids a correction must echo: none while no bundle is reused."""
+
+        bundle = self.bundle
+        if bundle is None or self.frozen_bundle_withheld is not None:
+            return None, None
+        return bundle.service_bundle_id, bundle.service_bundle_sha256
 
 
 @dataclass(frozen=True, slots=True)
@@ -576,6 +603,17 @@ class GenerationStages(Protocol):
         generator_max_reference_images: int,
     ) -> GenerationRetrievalOutcome:
         """Blocking (a synchronous HTTP client); the orchestrator runs it in a thread."""
+        ...
+
+    def verify_references(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        bundle: GenerationReferenceBundle,
+        images: Mapping[str, bytes],
+    ) -> ReferenceVerificationResult:
+        """R3-REF-VERIFY: the VLM check of the retrieved references against the original
+        request. Blocking; the orchestrator runs it in a thread under the heavy slot."""
         ...
 
     async def prepare_prompt(
@@ -765,11 +803,14 @@ def _verdict_gate(facts: _Facts) -> _Decision | None:
 def _correction_pass_is_bound(facts: _Facts) -> bool:
     """True only for a correction that is a full automatic pass of THIS job's candidate:
     the same selected bytes, the original trusted ledger and the frozen bundle, a delivered
-    image digest, and no cap or unverifiable reason (an allowlist: every field must match)."""
+    image digest, and no cap or unverifiable reason (an allowlist: every field must match).
+    A job whose reference verification could not complete is never a pass (decision 286a),
+    so no correction can complete it either."""
 
     claim = facts.correction
     return (
         claim is not None
+        and REFERENCE_VERIFICATION_UNAVAILABLE not in facts.job_caps
         and claim.passed
         and facts.stored_sha256 is not None
         and claim.source_sha256 == facts.stored_sha256
@@ -1088,6 +1129,8 @@ class _Pending:
     ledger: RequirementLedger | None = None
     bundle: GenerationReferenceBundle | None = None
     images: Mapping[str, bytes] = field(default_factory=dict)
+    # The service bundle ids the correction handoff froze (None until a handoff exists).
+    frozen_service_ids: tuple[str | None, str | None] | None = None
 
 
 @dataclass(slots=True)
@@ -2018,8 +2061,21 @@ class GenerationPipelineService:
             bundle = await self._db(read_verified_bundle, self._store, job.job_id)
         except (GenerationJobStoreError, ValueError):
             raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE) from None
-        if bundle.original_prompt_sha256 != plan.ledger.original_prompt_sha256:
+        if bundle.original_prompt_sha256 != plan.ledger.original_prompt_sha256 or (
+            # Only caller-enhanced keywords bind the combined digest of both ledgers.
+            bundle.enhanced_keywords_source != "caller_enhanced"
+            and bundle.ledger_sha256 != plan.ledger.sha256
+        ):
             raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
+        record = bundle.reference_verification
+        if (
+            self._settings.retrieval.reference_verification.mode != "off"
+            and bundle.references
+            and (record is None or record.status != "verified")
+        ):
+            # A config change already refuses the resume (``config_changed``); this keeps a
+            # bundle frozen without verification from ever sending references under mode on.
+            raise ResumeRefusedError(REFERENCE_VERIFICATION_MISSING)
         if bundle.expires_at is not None and bundle.expires_at <= self._clock():
             raise ResumeRefusedError(RETRIEVAL_EXPIRED)
         images: dict[str, bytes] = {}
@@ -2549,6 +2605,10 @@ class GenerationPipelineService:
             run.record["retrieval"] = {"status": "unavailable", "cause": "bundle_binding"}
             run.caps.add(CAP_RETRIEVAL_UNAVAILABLE)
             return None, {}
+        # R3-REF-VERIFY: only the verified bundle is stored, so resume reuses it. The service
+        # reply stays as received (digest-bound); correction reuses it only when every member
+        # is a kept reference (``_frozen_withheld``).
+        bundle = await self._verify_references(run, plan, bundle, outcome.images)
         run.caps.update(bundle.cap_reasons)
         document = bundle.model_dump_json().encode("utf-8")
         await self._db(
@@ -2585,7 +2645,80 @@ class GenerationPipelineService:
             "references": len(bundle.references),
             "cap_reasons": list(bundle.cap_reasons),
         }
-        return bundle, outcome.images
+        # Only the kept references go on: enhancement, generation, acceptance and correction
+        # never see a reference the verification dropped (R3-REF-VERIFY).
+        return bundle, {item.blob_id: outcome.images[item.blob_id] for item in bundle.references}
+
+    async def _verify_references(
+        self,
+        run: _Run,
+        plan: PlanOutcome,
+        bundle: GenerationReferenceBundle,
+        images: Mapping[str, bytes],
+    ) -> GenerationReferenceBundle:
+        """The VLM check of the retrieved references (R3-REF-VERIFY, R-250), once per job.
+
+        Off or no reference: the bundle is unchanged and nothing is called. Otherwise the
+        stage holds the heavy slot (the 8 GB GPU lease). A stage overrun, an error or a
+        result that is not this bundle's verification sends no reference and caps the job
+        ``reference_verification_unavailable``; a cancel stays a cancel.
+        """
+
+        settings = self._settings.retrieval.reference_verification
+        if settings.mode == "off" or not bundle.references:
+            status = "off" if settings.mode == "off" else "not_applicable"
+            run.record["reference_verification"] = {"status": status}
+            return bundle
+        stages = self._stages
+        stop = threading.Event()
+        base = run.context()
+        context = replace(base, cancelled=lambda: base.cancelled() or stop.is_set())
+        failure: str | None = None
+        result: ReferenceVerificationResult | None = None
+        try:
+            result = await self._stage(
+                run,
+                "reference_verification",
+                settings.timeout_seconds,
+                lambda: self._blocking(
+                    stop, lambda: stages.verify_references(context, plan, bundle, images)
+                ),
+                heavy=True,
+            )
+        except (_DeadlineExceededError, asyncio.CancelledError):
+            raise
+        except _StageOverrunError:
+            failure = "stage_timeout"
+        except StageFailureError:
+            raise
+        except Exception as error:
+            logger.warning("reference verification failed: %s", type(error).__name__)
+            failure = "orchestrator_error"
+        if run.cancel.is_set():
+            raise asyncio.CancelledError
+        if result is not None:
+            record = result.bundle.reference_verification
+            if (
+                record is not None
+                and result.status == record.status
+                and is_verification_of(bundle, result.bundle)
+            ):
+                run.record["reference_verification"] = result.evidence
+                return result.bundle
+            failure = "verification_binding_mismatch"
+        verified = apply_reference_verdicts(
+            bundle,
+            verdicts=None,
+            failure=failure or "orchestrator_error",
+            vlm_stage=settings.vlm_stage,
+            vlm_model=None,
+            calls=0,
+            reply_sha256s=(),
+        )
+        run.record["reference_verification"] = ReferenceVerificationResult(
+            verified, "unavailable", failure
+        ).evidence
+        return verified
 
     async def _generate(
         self,
@@ -2925,16 +3058,20 @@ class GenerationPipelineService:
             ledger_sha256=pending.ledger_sha256,
             original_prompt_sha256=pending.original_prompt_sha256,
             references_sha256=pending.references_sha256,
-            bundle_id=None if pending.bundle is None else pending.bundle.service_bundle_id,
-            bundle_sha256=None if pending.bundle is None else pending.bundle.service_bundle_sha256,
         )
         # The generation verdict alone first (it decides whether a correction runs), then the
         # same single writer once more with the correction claim: one terminal write follows.
         generation = _terminal_for_verdict(facts)
         correction, claim = await self._correct(pending, selection, generation, stored)
-        decision = (
-            generation if claim is None else _terminal_for_verdict(replace(facts, correction=claim))
-        )
+        decision = generation
+        if claim is not None:
+            # The bundle a claim must echo is the one the handoff froze (none while withheld);
+            # an unset value matches no claim, so it fails closed.
+            frozen = pending.frozen_service_ids
+            bundle_id, bundle_sha256 = ("", "") if frozen is None else frozen
+            decision = _terminal_for_verdict(
+                replace(facts, bundle_id=bundle_id, bundle_sha256=bundle_sha256, correction=claim)
+            )
         if run.shutdown and correction is not None and correction.get("status") == "interrupted":
             # Interrupt policy (decision 253): a graceful stop in the correction stage ends the
             # job exactly as a crash does, never in the generation verdict's own terminal.
@@ -3059,12 +3196,16 @@ class GenerationPipelineService:
             reason = "handoff_binding_mismatch"
             return {"status": "refused", "reason": reason, "policy": policy}, None
         bundle = pending.bundle
+        withheld: str | None = None
         try:
             service_bytes: bytes | None = None
             if bundle is not None and bundle.service_bundle_sha256 is not None:
-                service_bytes, _ = await self._db(
+                stored_service, _ = await self._db(
                     self._store.read_artifact, run.job_id, "service_bundle", 0
                 )
+                withheld = self._frozen_withheld(bundle, stored_service)
+                if withheld is None:
+                    service_bytes = stored_service
             job = await self._db(self._store.get_job, run.job_id)
             if job is None:
                 raise StageFailureError("job_missing")
@@ -3090,10 +3231,14 @@ class GenerationPipelineService:
             ledger=ledger,
             bundle=bundle,
             service_bundle_bytes=service_bytes,
-            reference_blobs=pending.images,
+            # Withheld: no reference blob reaches the correction (R3-REF-VERIFY).
+            reference_blobs={} if withheld is not None else pending.images,
             allow_cloud=run.submission.allow_cloud,
             generator_identity=dict(run.record.get("generator_identity") or {}),
+            frozen_bundle_withheld=withheld,
         )
+        pending.frozen_service_ids = handoff.frozen_service_ids
+        bundle_id, bundle_sha256 = handoff.frozen_service_ids
         record: dict[str, Any] = {
             "policy": policy,
             # The link to the correction job (recovery keeps it; a restart abandons that job).
@@ -3102,9 +3247,11 @@ class GenerationPipelineService:
             "candidate_index": stored.index,
             "ledger_sha256": ledger.sha256,
             "generation_bundle_sha256": None if bundle is None else bundle.sha256,
-            "bundle_id": None if bundle is None else bundle.service_bundle_id,
-            "bundle_sha256": None if bundle is None else bundle.service_bundle_sha256,
+            "bundle_id": bundle_id,
+            "bundle_sha256": bundle_sha256,
         }
+        if withheld is not None:
+            record["frozen_bundle_withheld"] = withheld
         if run.shutdown:
             return {**record, "status": "interrupted", "reason": "service_closing"}, None
         if run.cancel.is_set():
@@ -3140,6 +3287,33 @@ class GenerationPipelineService:
             entry["finished_at"] = self._monotonic()
         part = self._correction_record(handoff, outcome)
         return {**record, **part}, self._correction_claim(outcome, part)
+
+    def _frozen_withheld(
+        self, bundle: GenerationReferenceBundle, service_bytes: bytes
+    ) -> str | None:
+        """Why the correction may not reuse the frozen service bundle, or None (R3-REF-VERIFY).
+
+        The stored service reply is digest-bound, so it cannot be trimmed to the kept
+        references: a bundle with any member the verification did not keep is withheld whole.
+        A reply that does not re-parse to the bundle the record names is withheld as well.
+        """
+
+        verification_on = self._settings.retrieval.reference_verification.mode != "off"
+        if bundle.reference_verification is None and not verification_on:
+            return None
+        try:
+            service = parse_stored_bundle(service_bytes)
+        except AutoReferenceClientError:
+            return "frozen_bundle_unreadable"
+        if (
+            service.bundle_id != bundle.service_bundle_id
+            or service.bundle_sha256 != bundle.service_bundle_sha256
+        ):
+            return "frozen_bundle_binding_mismatch"
+        members = frozenset(
+            entry.blob.blob_id for keyword in service.keywords for entry in keyword.entries
+        )
+        return frozen_bundle_withheld(bundle, members, verification_on=verification_on)
 
     @staticmethod
     def _correction_claim(
@@ -3222,13 +3396,7 @@ class GenerationPipelineService:
         if isinstance(outcome, tuple):
             status, reason = outcome
             return {"status": status, "reason": reason}
-        bundle = handoff.bundle
-        expected = (
-            handoff.candidate_sha256,
-            handoff.ledger.sha256,
-            None if bundle is None else bundle.service_bundle_id,
-            None if bundle is None else bundle.service_bundle_sha256,
-        )
+        expected = (handoff.candidate_sha256, handoff.ledger.sha256, *handoff.frozen_service_ids)
         echoed = (
             outcome.source_sha256,
             outcome.ledger_sha256,

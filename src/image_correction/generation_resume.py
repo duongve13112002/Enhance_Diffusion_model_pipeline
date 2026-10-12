@@ -33,6 +33,8 @@ PROMPT_UNAVAILABLE: Final = "resume_prompt_unavailable"
 RETRIEVAL_UNAVAILABLE: Final = "resume_retrieval_unavailable"
 RETRIEVAL_PARTIAL: Final = "resume_retrieval_partial"
 RETRIEVAL_EXPIRED: Final = "resume_retrieval_expired"
+# R3-REF-VERIFY: a stored bundle with references that no verification kept, under mode on.
+REFERENCE_VERIFICATION_MISSING: Final = "resume_reference_verification_missing"
 CANDIDATE_UNAVAILABLE: Final = "resume_candidate_unavailable"
 CANDIDATE_TAMPERED: Final = "resume_candidate_tampered"
 PROGRESS_UNREADABLE: Final = "resume_progress_unreadable"
@@ -345,6 +347,7 @@ __all__ = [
     "PROGRESS_UNREADABLE",
     "PROMPT_SCHEMA",
     "PROMPT_UNAVAILABLE",
+    "REFERENCE_VERIFICATION_MISSING",
     "REQUEST_SCHEMA",
     "REQUEST_UNAVAILABLE",
     "RESUME_FAILED",

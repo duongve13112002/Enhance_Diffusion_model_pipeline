@@ -101,15 +101,16 @@ class StubCorrector:
             raise
         finally:
             self.running -= 1
-        bundle = handoff.bundle
+        # Like the real adapter: the echoed bundle is the frozen one (none while withheld).
+        bundle_id, bundle_sha256 = handoff.frozen_service_ids
         values: dict[str, Any] = {
             "correction_job_id": f"{handoff.job_id}-correction",
             "state": self.state,
             "reason_code": None,
             "source_sha256": handoff.candidate_sha256,
             "ledger_sha256": handoff.ledger.sha256,
-            "bundle_id": None if bundle is None else bundle.service_bundle_id,
-            "bundle_sha256": None if bundle is None else bundle.service_bundle_sha256,
+            "bundle_id": bundle_id,
+            "bundle_sha256": bundle_sha256,
             "result_sha256": "e" * 64,
             "cap_reasons": (),
             "passed": self.state == "completed",
@@ -724,7 +725,12 @@ VERDICT_BREAKS = (
     "stage_failure",
     "selection",
     "job_caps",
+    "verification_unavailable",
 )
+JOB_CAPS = {
+    "job_caps": frozenset({"n_incomplete"}),
+    "verification_unavailable": frozenset({"reference_verification_unavailable"}),
+}
 CLAIM_BREAKS = (
     None,
     None,
@@ -743,7 +749,7 @@ CLAIM_BREAKS = (
 def correction_case(draw: st.DrawFn) -> tuple[_Facts, _CorrectionClaim | None]:
     pick = st.sampled_from
     broken = draw(pick(VERDICT_BREAKS))
-    job_caps = frozenset({"n_incomplete"}) if broken == "job_caps" else frozenset()
+    job_caps = JOB_CAPS.get(broken or "", frozenset())
     verdict_caps = frozenset({"deadline_exceeded"}) if broken == "caps" else job_caps
     verdict = SimpleNamespace(
         job_id="gen-ffffffffffffffffffffffff" if broken == "job_id" else JOB,
@@ -791,10 +797,12 @@ def correction_case(draw: st.DrawFn) -> tuple[_Facts, _CorrectionClaim | None]:
 
 
 def claim_is_bound(facts: _Facts, claim: _CorrectionClaim | None) -> bool:
-    """Independent oracle of a bound, uncapped, verified correction pass."""
+    """Independent oracle of a bound, uncapped, verified correction pass. A job whose reference
+    verification could not complete is never a pass (decision 286a)."""
 
     return (
         claim is not None
+        and "reference_verification_unavailable" not in facts.job_caps
         and claim.passed
         and claim.source_sha256 == facts.stored_sha256
         and claim.ledger_sha256 == facts.ledger_sha256
@@ -847,6 +855,51 @@ def verdict_is_bound(facts: _Facts) -> bool:
         and frozenset(verdict.cap_reasons) == facts.job_caps
         and not (verdict.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS and facts.job_caps)
     )
+
+
+def test_a_bound_correction_pass_never_completes_a_verification_unavailable_job() -> None:
+    caps = frozenset({"reference_verification_unavailable"})
+    verdict = SimpleNamespace(
+        job_id=JOB,
+        ledger_sha256=GOOD,
+        original_prompt_sha256=GOOD,
+        references_sha256=GOOD,
+        candidate_sha256=GOOD,
+        cap_reasons=tuple(caps),
+        status=FinalResultStatus.COMPLETED_UNVERIFIED,
+    )
+    claim = _CorrectionClaim(
+        correction_job_id="gen-x-correction",
+        source_sha256=GOOD,
+        ledger_sha256=GOOD,
+        bundle_id=None,
+        bundle_sha256=None,
+        result_sha256="e" * 64,
+        cap_reasons=(),
+        passed=True,
+    )
+    facts = _Facts(
+        job_id=JOB,
+        job_caps=caps,
+        stage_failure=None,
+        verdict=verdict,
+        selection_status="automatic",
+        stored_sha256=GOOD,
+        ledger_sha256=GOOD,
+        original_prompt_sha256=GOOD,
+        references_sha256=GOOD,
+        bundle_id=None,
+        bundle_sha256=None,
+        correction=claim,
+    )
+    # Decision 286a: the job stays capped unverified; the same claim rescues an uncapped job.
+    assert _terminal_for_verdict(facts).state is GenerationJobState.COMPLETED_UNVERIFIED
+    uncapped = replace(facts, job_caps=frozenset(), verdict=replace_ns(verdict, cap_reasons=()))
+    assert _terminal_for_verdict(uncapped).state is GenerationJobState.COMPLETED
+
+
+def replace_ns(namespace: SimpleNamespace, **changes: object) -> SimpleNamespace:
+    return SimpleNamespace(**{**vars(namespace), **changes})
 
 
 # --- ATK-COR-LIFE-03 / hook point 5: the nested correction output survives the purge ---------

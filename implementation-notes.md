@@ -3116,3 +3116,22 @@ Decisions 278, 282a, 282g (R-221, R-216, R-219, R-225, R-226, R-239, R-050):
   - The stale evidence (capacity-one, flux-http, served, gemini-reference, embedding and Gemini smoke) is requalified in the FLUX-only GPU round.
   - The Qwen scopes are requalified off the dev machine (280).
 - **Links:** [task](tasks/R3_FIX282_GEN_TASK.md); [note](docs/note/N083-generation-n-batching-negation-scripts.md); reviews `tasks/R3_FIX282_GEN_{REVIEW,REREVIEW}_{CLAUDE,GEMINI}.md`.
+## 2026-10-12 R3-REF-VERIFY accepted (a2)
+
+Decisions 284, 285c and 286 (R-250, R-222, R-225, R-229, R-232, R-249).
+- **Stage:** a new stage `reference_verification` runs after retrieval and before the first generator call.
+  - The configured VLM checks every retrieved reference against the original request (verbatim, any language) and the trusted ledger. A reference that conflicts with the request or is off-concept is dropped, recorded per reference and bound to its sha256, the request digest and the VLM identity.
+  - An `unknown` verdict drops only that reference (286c).
+  - A failed, timed-out, malformed or overrun verification withholds every reference: the job is text-only and capped `reference_verification_unavailable`, never a pass, even after a passing correction (286a).
+  - Dropped references are not refilled (286b), and R-225 handling applies.
+- **Downstream:** only the kept references reach the generator, the correction handoff, the stored bundle and resume. A mode change on resume gives `config_changed`. The Gemini text-only route records `not_applicable`.
+- **Configuration:** the block `generation_pipeline.retrieval.reference_verification` is `on` in every profile.
+- **PM-accepted recommendations:**
+  - an oversize reference is refused, not downscaled;
+  - mode on with retrieval off records `not_applicable`;
+  - an overrun records `calls=0`.
+- **Review history:** the Gemini pre-mortem came first. Opus and Gemini returned attempt 1 (F1 P1: dropped or unverified references reached correction). Both accepted the attempt-2 delta. The PM re-pinned the dev and H200 golden digests at merge.
+- **Residuals:**
+  - The two `_frozen_withheld` branches are untested; a probe shows they fail closed.
+  - Live Qwen3.5-2B verdict quality is unmeasured; the GPU round measures it.
+- **Links:** [task](tasks/R3_REF_VERIFY_TASK.md); [note](docs/note/N085-generation-reference-verification.md); reviews `tasks/R3_REF_VERIFY_*`.
