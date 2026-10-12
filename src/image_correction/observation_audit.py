@@ -2489,17 +2489,27 @@ def _count_phrase(
     return value, words, location
 
 
-def exact_count_total(text: str, entity_names: tuple[str, ...] = ()) -> int | None:
-    """The total an exact count requirement states, read by the decision-278 grammar.
+def exact_count_total(
+    text: str, bound_entities: tuple[str, ...], entity_names: tuple[str, ...] = ()
+) -> int | None:
+    """The total an exact count requirement states of its bound entity, else ``None``.
 
     The whole text must be one closed count phrase (``_count_phrase``): its leads ("",
     "exactly", "only", "just", "the", "there are", ...) all state an exact total, so a
     comparator, a negation, a second number or another language reads as ``None``.
-    ``entity_names`` are the ledger entities a location tail ("on the table") may name.
+    Allowlist (H1): the counted noun phrase must be the whole certified nominal of one of
+    ``bound_entities``, the recorded texts of the ledger entities the count is bound to
+    (``trusted_count``). Any other noun phrase, including a word of absence, shortfall or
+    distribution ("2 apples removed", "2 apples short", "2 apples apiece"), reads as
+    ``None``. ``entity_names`` are the ledger entities a location tail ("on the table")
+    may name.
     """
 
-    parsed = _count_phrase(text, entity_names)
-    return None if parsed is None else parsed[0]
+    for entity in bound_entities:
+        total = trusted_count(text, entity, entity_names=entity_names)
+        if total is not None:
+            return total
+    return None
 
 
 def english_numeral_reading(text: str) -> tuple[tuple[int, ...], bool]:

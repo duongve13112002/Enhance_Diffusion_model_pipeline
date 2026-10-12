@@ -1426,8 +1426,9 @@ class CandidateCoordinator:
         structure checks skip final-count jobs); every edit that introduces content names
         a COUNT requirement; and every COUNT check attests the exact total the application
         reads from the requirement's stored text with the decision-278 grammar
-        (``attested_match``, I1: the reply's form and number can only refuse). Anything
-        unread, untyped, lenient, comparative, negated or doubtful keeps G17. The ADD record
+        (``attested_match``, I1: the reply's form and number can only refuse), counting
+        the recorded text of an ENTITY the requirement is bound to (I3). Anything unread,
+        untyped, unbound, lenient, comparative, negated or doubtful keeps G17. The ADD record
         stores no per-requirement total (a count-reading group keeps ``required_total`` at
         its default), so the application-read total is the one an ADD must reach.
         """
@@ -1481,21 +1482,30 @@ class CandidateCoordinator:
             requirements = plan["requirements"]
             if not isinstance(requirements, list):
                 return False
-            entity_names: list[str] = []
+            # I3: the counted noun must be the recorded text of an ENTITY the COUNT item is
+            # bound to by id (``depends_on``); an unbound or unknown target never attests.
+            entity_texts: dict[str, str] = {}
             for item in requirements:
                 if item["kind"] == RequirementKind.ENTITY.value:
-                    if not isinstance(item["text"], str):
-                        return False
-                    entity_names.append(item["text"])
-            entities = tuple(entity_names)
-            texts: dict[str, str] = {}
-            for item in requirements:
-                if item["kind"] == RequirementKind.COUNT.value:
                     if not isinstance(item["id"], str) or not isinstance(item["text"], str):
                         return False
-                    if item["id"] in texts:
+                    if item["id"] in entity_texts:
                         return False
-                    if attested_total(item["text"], entities) is None:
+                    entity_texts[item["id"]] = item["text"]
+            entities = tuple(entity_texts.values())
+            texts: dict[str, str] = {}
+            bound: dict[str, tuple[str, ...]] = {}
+            for item in requirements:
+                if item["kind"] == RequirementKind.COUNT.value:
+                    targets = item["depends_on"]
+                    if not isinstance(item["id"], str) or not isinstance(item["text"], str):
+                        return False
+                    if item["id"] in texts or not isinstance(targets, list) or not targets:
+                        return False
+                    if not all(isinstance(t, str) and t in entity_texts for t in targets):
+                        return False
+                    bound[item["id"]] = tuple(entity_texts[t] for t in targets)
+                    if attested_total(item["text"], bound[item["id"]], entities) is None:
                         return False
                     texts[item["id"]] = item["text"]
             count_ids = set(texts)
@@ -1507,7 +1517,12 @@ class CandidateCoordinator:
                 for check in visual.payload.checks
                 if check.requirement_id in count_ids
                 and check.status is RequirementStatus.SATISFIED
-                and attested_match(texts[check.requirement_id], check.count, entities)
+                and attested_match(
+                    texts[check.requirement_id],
+                    check.count,
+                    bound[check.requirement_id],
+                    entities,
+                )
             }
             checked = {check.requirement_id for check in visual.payload.checks}
             # Every COUNT requirement is checked and matched; at least one exists.

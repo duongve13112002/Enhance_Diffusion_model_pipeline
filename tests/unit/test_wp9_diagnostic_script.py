@@ -974,6 +974,8 @@ def test_every_certified_implementation_source_exists() -> None:
         "audit_plan",
         # Finding G4: the count observation decides the verification stage's count status.
         "count_observation",
+        # Its digit and Han numeral reader (``observation_audit`` imports it too).
+        "add_counts",
     ):
         assert f"src/image_correction/{name}.py" in wp9.IMPLEMENTATION_SOURCES
 

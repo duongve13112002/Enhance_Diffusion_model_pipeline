@@ -47,10 +47,15 @@ def count_plan(
     kind: str = "count",
     text: str = "2 apples",
     named: tuple[str, ...] = ("q1",),
-    extra_requirements: tuple[dict[str, str], ...] = (),
+    extra_requirements: tuple[dict[str, Any], ...] = (),
     global_edit: bool = False,
+    depends_on: Any = ("q0",),
+    entity: str = "apples",
 ) -> dict[str, Any]:
-    """A test-only stored plan: one ADD of an unobserved entity bound to requirement q1."""
+    """A test-only stored plan: one ADD of an unobserved entity bound to requirement q1.
+
+    The COUNT requirement q1 is bound (``depends_on``) to the ENTITY requirement q0.
+    """
 
     regions = [{"id": "r1", "kind": "placement", "target_entity_ids": ["e1"]}]
     edits: list[dict[str, Any]] = [
@@ -72,7 +77,11 @@ def count_plan(
             }
         )
     return {
-        "requirements": [{"id": "q1", "kind": kind, "text": text}, *extra_requirements],
+        "requirements": [
+            {"id": "q0", "kind": "entity", "text": entity, "depends_on": []},
+            {"id": "q1", "kind": kind, "text": text, "depends_on": list(depends_on)},
+            *extra_requirements,
+        ],
         "entities": [{"id": "e1", "visibility": "not_observed"}],
         "regions": regions,
         "edits": edits,
@@ -260,19 +269,40 @@ async def test_any_doubtful_reading_or_provenance_keeps_g17(project_tmp: Path, n
     assert_g17(store, final)
 
 
+# A second COUNT requirement bound to its own ENTITY (test-only).
+PEARS = (
+    {"id": "q8", "kind": "entity", "text": "pears", "depends_on": []},
+    {"id": "q9", "kind": "count", "text": "2 pears", "depends_on": ["q8"]},
+)
+
+
 PLANS = {
     "edit_names_no_count": lambda: count_plan(named=()),
     "requirement_not_count": lambda: count_plan(kind="attribute"),
-    "unchecked_count": lambda: count_plan(
-        extra_requirements=({"id": "q9", "kind": "count", "text": "2 pears"},)
-    ),
+    "unchecked_count": lambda: count_plan(extra_requirements=PEARS),
     # Finding B: the application reads the stored text; the reply's number must equal it.
     "text_asks_another_number": lambda: count_plan(text="3 apples"),
     "text_states_no_number": lambda: count_plan(text="apples"),
     "text_unreadable": lambda: count_plan(text="2 dozen apples"),
     "duplicate_count_id": lambda: count_plan(
-        extra_requirements=({"id": "q1", "kind": "count", "text": "2 apples"},)
+        extra_requirements=(
+            {"id": "q1", "kind": "count", "text": "2 apples", "depends_on": ["q0"]},
+        )
     ),
+    # I3 (finding H1): the count is bound by id to the ENTITY whose recorded text it counts.
+    "unbound_count": lambda: count_plan(depends_on=()),
+    "bound_to_unknown_id": lambda: count_plan(depends_on=("q7",)),
+    "bound_to_a_count": lambda: count_plan(depends_on=("q1",)),
+    "bound_to_another_noun": lambda: count_plan(entity="pears"),
+    "bound_to_another_modifier": lambda: count_plan(entity="red apples"),
+    "bound_as_string": lambda: count_plan(depends_on="q0"),
+    "no_binding_field": lambda: {
+        **count_plan(),
+        "requirements": [
+            {"id": "q0", "kind": "entity", "text": "apples"},
+            {"id": "q1", "kind": "count", "text": "2 apples"},
+        ],
+    },
     "global_edit": lambda: count_plan(global_edit=True),
     "named_as_string": lambda: {
         **count_plan(),
@@ -330,11 +360,50 @@ async def test_a_text_outside_the_exact_count_grammar_keeps_g17(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("index", "text"),
+    list(
+        enumerate(
+            [
+                # Finding H1 (I3): the reply labels each "exactly 2" and counts 2; the counted
+                # noun is not the bound entity's recorded text "apples", so G17 stays.
+                "2 apples removed",
+                "2 apples missing",
+                "2 apples gone",
+                "2 apples short",
+                "2 apples apiece",
+            ]
+        )
+    ),
+)
+async def test_a_count_of_another_noun_than_the_bound_entity_keeps_g17(
+    project_tmp: Path, index: int, text: str
+) -> None:
+    result = counted_result("j", text=text)
+    (check,) = (item for item in result.visual_report.payload.checks if item.requirement_id == "q1")
+    assert check.count is not None and check.count.typed and check.count.form is CountBound.EXACT
+    store, final = await run(project_tmp, f"f4-h1-{index}", result, plan=count_plan(text=text))
+    assert_g17(store, final)
+
+
+@pytest.mark.asyncio
+async def test_a_count_bound_to_its_noun_and_its_place_attests(project_tmp: Path) -> None:
+    # A count excerpt that holds both entities lists both; the counted noun resolves to one.
+    text = "2 apples on the table"
+    table = {"id": "q5", "kind": "entity", "text": "a table", "depends_on": []}
+    plan = count_plan(text=text, depends_on=("q5", "q0"), extra_requirements=(table,))
+    store, final = await run(project_tmp, "f4-both", counted_result("j", text=text), plan=plan)
+    assert final.state is CorrectionJobState.COMPLETED
+    assert FINAL_COUNT_VERIFIER_ATTESTED in disposition(store, final.job_id)["reason_codes"]
+
+
+@pytest.mark.asyncio
 async def test_a_location_tail_attests_only_on_a_ledger_entity(project_tmp: Path) -> None:
     # The grammar's location tail must name a ledger entity of the stored plan.
     text = "2 apples on the table"
     plan = count_plan(
-        text=text, extra_requirements=({"id": "q5", "kind": "entity", "text": "a table"},)
+        text=text,
+        extra_requirements=({"id": "q5", "kind": "entity", "text": "a table", "depends_on": []},),
     )
     store, final = await run(project_tmp, "f4-location", counted_result("j", text=text), plan=plan)
     assert final.state is CorrectionJobState.COMPLETED
@@ -347,7 +416,12 @@ async def test_every_count_check_must_attest(project_tmp: Path, second_typed: bo
     # Finding E: one typed and one untyped COUNT check never attest together.
     second = observe_count("2 pears" if second_typed else "zwei Birnen", CountBound.EXACT, 2, 2)
     assert second.typed is second_typed
-    plan = count_plan(extra_requirements=({"id": "q2", "kind": "count", "text": "2 pears"},))
+    plan = count_plan(
+        extra_requirements=(
+            PEARS[0],
+            {"id": "q2", "kind": "count", "text": "2 pears", "depends_on": ["q8"]},
+        )
+    )
     store, final = await run(
         project_tmp,
         f"f4-mixed-{second_typed}",

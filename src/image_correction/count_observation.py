@@ -27,6 +27,10 @@ Invariants (attempt 3):
   (``read_numerals``): one unreadable numeral (an ordinal, "couple", "three-legged",
   "1,200") never hides another. A readable numeral that differs from the observed count
   or from the reading's number demotes a satisfied answer, whatever the reply's form.
+- I3 (attempt 4, allowlist): a count attests only when the counted noun phrase of the
+  app-read exact phrase is the recorded text of a ledger entity the COUNT item is bound to
+  (``depends_on``). Any other noun, including words of absence, shortfall or distribution
+  ("removed", "missing", "short", "apiece"), never attests.
 """
 
 from __future__ import annotations
@@ -242,24 +246,34 @@ def count_check_status(
     return answer
 
 
-def attested_total(text: str, entity_names: tuple[str, ...] = ()) -> int | None:
-    """The exact total the application reads from a requirement text (I1), else ``None``."""
+def attested_total(
+    text: str, bound_entities: tuple[str, ...], entity_names: tuple[str, ...] = ()
+) -> int | None:
+    """The exact total the application reads from a requirement text (I1, I3), else ``None``.
 
-    return exact_count_total(text, entity_names)
+    ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
+    to; the counted noun phrase must be one of them (I3).
+    """
+
+    return exact_count_total(text, bound_entities, entity_names)
 
 
 def attested_match(
-    text: str, observation: CountObservation | None, entity_names: tuple[str, ...] = ()
+    text: str,
+    observation: CountObservation | None,
+    bound_entities: tuple[str, ...],
+    entity_names: tuple[str, ...] = (),
 ) -> bool:
     """The F4 input: the image shows the exact total the application read from ``text`` (I1).
 
     The bound and the number come from the closed decision-278 grammar
     (``attested_total``), never from the reply: "fewer than 2 apples", "not two apples" or
-    "höchstens 2 Äpfel" have no total and never attest, whatever the reply says. The reply
-    can only refuse: it must also be a typed exact reading of that number with a match.
+    "höchstens 2 Äpfel" have no total and never attest, whatever the reply says; nor does
+    a count of any noun other than a bound entity ("2 apples removed", I3). The reply can
+    only refuse: it must also be a typed exact reading of that number with a match.
     """
 
-    total = attested_total(text, entity_names)
+    total = attested_total(text, bound_entities, entity_names)
     return (
         total is not None
         and observation is not None

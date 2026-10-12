@@ -51,3 +51,42 @@ Reviewer `opus-countfix-rerev` (`opus-qa-high`), Claude Opus 5.5, effort high; d
   - full suite (worktree rule);
   - live VLM/Claude, R-073 and GPU (not authorized);
   - the author's 10 mutants and focused runs (decision 111).
+
+## Attempt 3 delta check
+
+Scope: `git diff d05491f6 HEAD` (HEAD `f3b0e16d`), decision 130, after two review rounds.
+
+**Verdict: RETURN**, on H1 (P2, reproduced, G1 bug class).
+
+- G2, G4 and the WP9 test fix are accepted.
+- The I2 side effect and G3 are agreed as P3 residuals.
+- H1 is less likely than G1 and stays opt-in behind R-073 qualification. It remains a false automatic pass, the same class as G1 (P2), so it blocks for consistency.
+
+| Point | Answer | Evidence |
+|---|---|---|
+| 1 G1/I1 | The mechanism is fixed. `attested_match` needs `exact_count_total(text, entities)` == requested == observed, plus typed, EXACT and MATCH. The reply can only refuse. The four G1 texts read `None`, and so do these siblings: "or more", "at most", "or fewer", "and more", "plus", "about", "at least", "more", "extra", "additional", "fewer", "less", "per", "each", "in total" and a trailing "only". **The class is not closed, though: see H1.** "<count> on the table" is sound. The tail attests only when it equals a ledger ENTITY's certified nominal. "3 mugs on the wooden table" with entity "a wooden table" → 3, but "on the table" or "on the floor" → `None`. A non-string ENTITY or COUNT text keeps G17 | probe p1 |
+| 2 G2/I2 | Fixed as a class. `read_numerals` reads digit/Han tokens one by one and English spans independently, and an unreadable span only clears `complete`. "3 mugs on the first shelf" read and counted as 7 → unverifiable. "三只猫" 3/3 → satisfied, 3/4 → unverifiable. Texts with no readable numeral ("1,200", "3-4") are not contradicted, the documented limit since attempt 1 | probe p1; mutant N2 |
+| 3 G4 | Fixed. `count_observation.py` is in WP9 `IMPLEMENTATION_SOURCES`. The WP9 change is test-only: the `answer_for` double fills the count fields with protocol tokens. Residual P3 (pre-existing, recorded by the author): `add_counts.py` is absent from WP9 | diff |
+| 4 PM view | Agree it is not P0-P2: demotion only, never a false pass. **The cost is broader than "at least 3 counted 5", though.** These are also unverifiable now: "at most 3 mugs" counted 2; every relative edit with a numeral ("add two more cats" counted 5, "remove one cat" counted 2), because the RELATIVE exemption was removed; and any text whose numerals differ. The residual record should list all three forms. The fix needs an app-read lenient/relative grammar (under I1 the reply's form cannot lift a demotion), not only F2 | probe p1 |
+| 5 G3 | Agree it is a residual: a pass-rate cost, never a false pass | attempt-2 probe |
+| 6 Regressions | One P2 (H1). One neutral relaxation (below). Otherwise clean: no setting, default, golden, prompt revision or new module changed; no new parse site; no import cycle; `count_observation.py` is now in WP9 | diff; probes |
+
+| ID | Sev | Location | Input / probe | Observed vs expected | Minimal fix | Evidence |
+|---|---|---|---|---|---|---|
+| H1 | P2 | `observation_audit.exact_count_total` → `_count_phrase` → `_certified_nominal`. The noun slot is a function-word *denylist* (`_NOMINAL_FUNCTION_WORDS`), so absence, deficit and distributive post-modifiers pass as part of the noun | Scratch copy of `test_count_attestation.py`: `counted_result("j", text=T)`, `plan=count_plan(text=T)`, reply `exactly 2`, counted 2, `count_verified`. T ∈ {"2 apples removed", "2 apples missing", "2 apples gone", "2 apples short", "2 apples apiece"}. `exact_count_total` also reads 3 for "3 mugs deleted", "hidden" and "replaced", and for "the 3 mugs removed" | Observed: all 5 give `automatic_pass` with `final_count_verifier_attested`. Expected per the I1 docstring ("negation ... is never attested"): `None`. With 2 apples visible, an automatic pass is wrong for all of them. This is the G1 class: the text does not ask for exactly N present instances | Either (a) an allowlist: attest only when the counted noun phrase equals a ledger ENTITY's certified nominal (`_same_phrase`, as the location tail already does); or (b) a closed refusal set over noun-phrase words: absence participles (removed, deleted, erased, missing, gone, hidden, absent, replaced), deficit and surplus words (short, extra, fewer, less, more) and distributives (apiece, each). Add G17 rows and an I1 property sibling. Max, min, tops, upwards, total and "are present" are benign (observed == N satisfies them) | reproduced (probe test, 5 passed) |
+| R-UNQ | none (neutral) | `contradicts_text` | `UNQUANTIFIED`, requested 3, observed 3, on "3 mugs" or "more than 3 mugs" | Now satisfied; attempt 2 demoted it. No new false-pass class: EXACT 3/3 on "more than 3 mugs" was already satisfied in both attempts, and F4 is grammar-gated | none | probe p1 |
+
+Checks (scratch `.tmp/rerev3/scratch`; `image_correction` origin asserted; `test_slot.py`, `-n 2`):
+
+- Hypothesis `--hypothesis-profile=explore`, property tests in `test_count_observation.py` and `test_count_attestation.py`: **6 passed**.
+- Mutants:
+  - N1 (`contradicts_text` ignores `requested`): **killed** (2 failed).
+  - N2 (an unreadable English span keeps `complete`): **killed** (1 failed).
+  - Sources restored, `diff -rq` clean.
+- Probes: p1 (grammar leads and tails, readers, I2 statuses); the H1 coordinator probe test.
+- `not_run`:
+  - the author's 9 mutants and focused runs (decision 111);
+  - WP9 tests (test-only change, checked by inspection);
+  - Ruff/mypy (author ran them; no suspicion);
+  - full suite (worktree rule);
+  - live VLM, R-073 and GPU (not authorized).

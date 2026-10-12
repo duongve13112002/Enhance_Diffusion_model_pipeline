@@ -341,3 +341,90 @@ Configuration impact: none; no setting added or changed. Retained literals: `_UN
 - **What was already done:** the tables above; docs: N087 F1 section and index row. Docs-once still pending at acceptance: `docs/verification.md`, `docs/generation-pipeline.md`, `implementation-notes.md`, `tasks/REQUIREMENTS.md`.
 - **What the next agent must do:** reviewer: delta review of I1/I2 (`count_observation.py`, `observation_audit.exact_count_total`/`english_numeral_reading`, `_count_attested`, the WP9 double); PM: rule on the I2 pass-rate cost and G3, refreeze WP9 manifests, run Ubuntu CI.
 - **What must not be repeated:** the focused runs (4388, 202, 161, 1036) and the 9 mutants on these bytes; the consumer and scope sweeps.
+
+## Attempt 4 (`opus-countfix-a4`, Claude Opus 5.5, effort high)
+
+### Progress log (attempt 4)
+
+- Session 1: read re-review H1; `exact_count_total`/`_count_phrase`/`trusted_count`/`_same_phrase`; `Requirement.depends_on` (`audit_plan.py:179`); planner binding rule (`requirement_planner.py:1291-1295`, 1336: a count lists the entities inside its excerpt or the one it describes).
+- Code done: I3 allowlist in `exact_count_total` (via `trusted_count`), `attested_total/attested_match` take `bound_entities`, `_count_attested` resolves `depends_on` ids to ENTITY texts; tests; WP9 `add_counts.py`. Focused count/golden/depth: 444 passed.
+- Session 1 (cont.): consumer sweep, lint, 3 mutants, N087 I3 bullet, this section.
+
+### Invariant I3 (attempt 4; `count_observation.py` module docstring)
+
+A count attests only when the counted noun phrase of the app-read exact phrase is the whole certified nominal of the recorded text of a ledger ENTITY the COUNT item is bound to by id (`depends_on`). Any other noun, including words of absence, shortfall or distribution, never attests. This is an allowlist bound to the ledger entity (it reuses `observation_audit.trusted_count`/`_same_phrase`, decision 278 N5), not a word blocklist.
+
+### Finding, bug class, fix, tests (attempt 4)
+
+| ID | Bug class / root cause | Fix | Tests |
+|---|---|---|---|
+| H1 (P2) | identity/binding (G1 class): the noun slot was checked only against a function-word denylist, so "2 apples removed/missing/gone/short/apiece" read as an exact 2 | `exact_count_total(text, bound_entities, entity_names)` returns a total only through `trusted_count` against a bound entity; `attested_total`/`attested_match` take `bound_entities` (required, no default); `_count_attested` resolves each COUNT `depends_on` (a non-empty list of known ENTITY ids, else G17) to their texts; duplicate ENTITY ids refuse | coordinator `test_a_count_of_another_noun_than_the_bound_entity_keeps_g17` (the 5 reviewer texts); PLANS rows `unbound_count`, `bound_to_unknown_id`, `bound_to_a_count`, `bound_to_another_noun`, `bound_to_another_modifier`, `bound_as_string`, `no_binding_field`; positive `test_a_count_bound_to_its_noun_and_its_place_attests`; unit `test_a_count_of_another_noun_than_the_bound_entity_never_attests` (8 texts incl. "deleted", "hidden", "the 3 mugs removed"), `test_the_counted_noun_must_be_a_bound_entity`; property `test_property_i3_only_the_bound_entity_is_ever_counted` (random and H1 words after the bound noun, or any noun not starting with "appl"/"mug"; positive control asserted) |
+| WP9 (P3) | evidence scope: `add_counts.py` absent from WP9 `IMPLEMENTATION_SOURCES` | added; the existence test names it | `test_every_certified_implementation_source_exists`; `test_evidence_hash_scopes.py` |
+
+- **Sibling forms probed:**
+  - the noun before the numeral ("the 3 mugs removed");
+  - a modifier mismatch ("red apples" bound vs "2 apples");
+  - a quantity in the recorded entity text (`_certified_nominal` refuses "2 apples");
+  - a non-entity or unknown `depends_on` target;
+  - a missing binding field.
+- **Consumers:** of `attested_*`/`exact_count_total`, only `_count_attested` (grep over src/scripts/tests); only `test_count_attestation.py` enables `count_verified`.
+- **Fixtures:** the test COUNT items now carry `depends_on` to an ENTITY, so `unchecked_count` and `duplicate_count_id` still fail for their stated reason, not on a missing key.
+
+### Checks (attempt 4)
+
+- Interpreter `.venv`; `image_correction` origin = worktree `src` (asserted; in scratch, the scratch `src`).
+- Focused (`test_slot.py`, `-n 2`):
+  - count observation + attestation + WP9 + evidence hash scopes: **370 passed, 1 failed** (a test-side call missing the new argument) → fixed;
+  - count observation/attestation + `test_auto_reference_off_golden.py`, `test_json_depth.py`, `test_r3_depth_attempt2.py`, `test_r3_depth_attempt3.py`: **444 passed**;
+  - after `ruff format`, the mutant baseline on the scratch copy (count observation, attestation, WP9): **289 passed**.
+- `ruff check`: "All checks passed!".
+- `ruff format --check` (7 files): first "2 files would be reformatted, 5 files already formatted" (CRLF written by a scripted edit; one long line) → fixed; recheck "7 files already formatted".
+- `flake8`: clean. `mypy` (3 src + WP9 script): "Success: no issues found in 4 source files".
+- Mutants (scratch `.tmp/r3-count-fix-a4/mut`, focused tests, `-n 2`, `-x`): **3/3 killed**; sources restored (`diff -rq` clean).
+
+| Mutant | Site | Result |
+|---|---|---|
+| M1 I3: grammar total without the bound entity (attempt-3 body) | `exact_count_total` | killed (1) |
+| M2 I3: bind every ledger entity, drop the `depends_on` checks | `_count_attested` | killed (2) |
+| M3 WP9: `add_counts.py` entry dropped | `IMPLEMENTATION_SOURCES` | killed (1) |
+
+### Research evidence (attempt 4)
+
+| Question | Source | Class |
+|---|---|---|
+| How a COUNT item binds its entity | `audit_plan.Requirement.depends_on`; planner rule `requirement_planner.py:1291-1295`, binding feedback l.1336 ("an attribute, count or identity item lists only the entities inside its excerpt, or the one entity it describes"); ledger check `requirement_ledger.py:395-430` | code |
+| Noun-phrase identity to reuse | `observation_audit.trusted_count` (N5: the whole noun phrase, `_same_phrase`; the head may change number, modifiers exact) | code, test |
+| Stored plan carries `depends_on` | stored plan = `ReviewedPlanReplay.plan` (`AuditPlan.model_dump(mode="json")`, `evaluation_replay.py:87-108`) | code |
+
+### Configuration audit (attempt 4)
+
+Configuration impact: none; no setting, default, profile or prompt changed. Retained literals in the changed path: none new in `src` (the `depends_on` key is protocol-bound, a stored `AuditPlan` wire field); WP9 path entry artifact-bound; test nouns and words test-only. No `defect` literal.
+
+### Residuals; PM decision pending user review (attempt 4)
+
+- **I1/I2 pass-rate cost (broader, reviewer point 4):** these forms are now `unverifiable` and never attest:
+  - "at most N" ("at most 3 mugs" counted 2);
+  - every relative edit with a numeral ("add two more cats" counted 5, "remove one cat" counted 2), since the RELATIVE exemption was removed;
+  - any text with two different numerals.
+  - Fixing this needs the application to read lenient and relative forms itself (planned for R3-COUNT-REMOVE). Under I1, the reply's form cannot lift a demotion.
+- **I3 pass-rate cost:** these keep G17 (fail-closed):
+  - a COUNT item without a `depends_on` ENTITY binding;
+  - a counted noun that differs from the entity's recorded text in any modifier ("2 red apples" bound to "apples").
+- G3 and the attempt-3 stale-evidence note stand. WP9 manifests need another refreeze (the scope gained `add_counts.py`).
+
+### not_run (attempt 4)
+
+- Live verifier/VLM, R-073 qualification, GPU, network, paid calls: barred by the brief.
+- Full suite and Windows/Ubuntu CI: worktree rule; PM-owned.
+- Hypothesis `explore` profile: the reviewer's hunt.
+- The 444-test set after `ruff format`: superseded (decision 111). The scratch baseline covers the reformatted count files, and the golden/depth files were not touched.
+- `test_evidence_hash_scopes.py` after formatting: no source changed since its passing run.
+
+### Handoff (attempt 4)
+
+- **Current status:** H1 fixed as a class under I3 (an allowlist bound to the COUNT item's `depends_on` ENTITY text); WP9 gains `add_counts.py`; lint clean; 3/3 mutants killed. Nothing committed (PM commits).
+- **What was already done:** the tables above; the N087 I3 bullet. Docs-once still pending at acceptance: `docs/verification.md`, `docs/generation-pipeline.md`, `implementation-notes.md`, `tasks/REQUIREMENTS.md`.
+- **What the next agent must do:**
+  - reviewer: delta review of `exact_count_total`, the `attested_*` signatures, the `_count_attested` binding and the I3 property;
+  - PM: rule on the residual pass-rate costs, refreeze WP9 manifests, run Ubuntu CI.
+- **What must not be repeated:** the focused runs (370+1, 444, 289) and the 3 mutants on these bytes; the consumer sweep.

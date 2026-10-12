@@ -10,7 +10,7 @@ import json
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -74,6 +74,8 @@ bounds = st.sampled_from(list(CountBound))
 answers = st.sampled_from(
     [RequirementStatus.SATISFIED, RequirementStatus.VIOLATED, RequirementStatus.UNVERIFIABLE]
 )
+# Test-only recorded texts of the ledger entities a count is bound to (I3).
+_NOUNS = ("apples", "mugs", "cups", "kittens")
 texts = st.sampled_from(
     [
         "5",
@@ -229,9 +231,9 @@ def test_property_the_count_reading_only_ever_demotes_a_satisfied_answer(
         if bound in COMPARABLE_BOUNDS:
             assert requested is not None
             assert observation.direction is CountDirection.MATCH
-    if attested_match(text, observation):
+    if attested_match(text, observation, _NOUNS):
         assert observation.typed and observation.direction is CountDirection.MATCH
-        assert bound is CountBound.EXACT and requested == observed == attested_total(text)
+        assert bound is CountBound.EXACT and requested == observed == attested_total(text, _NOUNS)
 
 
 # An independent English speller (test-only) for the word-numeral property.
@@ -308,7 +310,7 @@ def test_property_an_english_word_numeral_types_its_value_and_contradicts_any_ot
         reading = observe_count(text, CountBound.EXACT, other, other)
         status = count_check_status(RequirementStatus.SATISFIED, text, reading)
         assert status is RequirementStatus.UNVERIFIABLE
-        assert not attested_match(text, reading)
+        assert not attested_match(text, reading, ("mugs", "red apples", "cats"))
 
 
 _UNREADABLE_PARTS = (
@@ -354,7 +356,7 @@ def test_property_i2_an_unreadable_part_never_hides_a_readable_numeral(
     status = count_check_status(RequirementStatus.SATISFIED, text, observation)
     if observed != number or requested != number:
         assert status is RequirementStatus.UNVERIFIABLE
-    assert not attested_match(text, observation)
+    assert not attested_match(text, observation, ("mugs",))
 
 
 @given(text=texts, bound=st.sampled_from(sorted(COMPARABLE_BOUNDS)), observed=maybe_counts)
@@ -419,7 +421,7 @@ def test_a_satisfied_answer_stands_only_on_a_consistent_count(
 
 
 def _attests(text: str, bound: CountBound, requested: int | None, observed: int | None) -> bool:
-    return attested_match(text, observe_count(text, bound, requested, observed))
+    return attested_match(text, observe_count(text, bound, requested, observed), _NOUNS)
 
 
 def test_attested_match_needs_a_typed_exact_match() -> None:
@@ -432,13 +434,13 @@ def test_attested_match_needs_a_typed_exact_match() -> None:
     assert not _attests("3 mugs", CountBound.AT_MOST, 3, 1)
     assert not _attests("5 apples", CountBound.EXACT, 5, 6)
     assert not _attests("5 apples", CountBound.EXACT, 5, None)
-    assert not attested_match("5 apples", None)
+    assert not attested_match("5 apples", None, _NOUNS)
     # A location tail names a ledger entity, else the grammar refuses it.
     text = "3 mugs on the table"
     reading = observe_count(text, CountBound.EXACT, 3, 3)
-    assert not attested_match(text, reading)
-    assert attested_match(text, reading, ("the table",))
-    assert attested_total(text, ("the table",)) == 3
+    assert not attested_match(text, reading, ("mugs",))
+    assert attested_match(text, reading, ("mugs",), ("the table",))
+    assert attested_total(text, ("mugs",), ("the table",)) == 3
 
 
 # Finding G1: comparators, negations and other languages, each reply an exact match of 2.
@@ -462,7 +464,7 @@ _UNATTESTED = (
 
 @pytest.mark.parametrize("text", _UNATTESTED)
 def test_a_text_the_grammar_rejects_never_attests(text: str) -> None:
-    assert attested_total(text) is None
+    assert attested_total(text, _NOUNS) is None
     for number in {*read_numerals(text).values, 2}:
         assert not _attests(text, CountBound.EXACT, number, number)
 
@@ -513,12 +515,93 @@ def test_property_i1_the_reply_never_supplies_an_attested_bound(
     numeral = spell(number, article=False, conjunction=True, hyphen=True) if words else number
     text = f"{lead} {numeral} {noun}"
     reading = observe_count(text, bound, requested, observed)
-    assert attested_total(text, ("the table",)) is None
-    assert not attested_match(text, reading, ("the table",))
+    nouns = ("apples", "red mugs", "Äpfel", "cats")
+    assert attested_total(text, nouns, ("the table",)) is None
+    assert not attested_match(text, reading, nouns, ("the table",))
     plain = f"{numeral} {noun}"
-    if attested_match(plain, reading, ("the table",)):
+    if attested_match(plain, reading, nouns, ("the table",)):
         assert bound is CountBound.EXACT
-        assert requested == observed == attested_total(plain, ("the table",)) == number
+        assert requested == observed == attested_total(plain, nouns, ("the table",)) == number
+
+
+# Finding H1 (I3): a word of absence, shortfall or distribution after the bound entity's noun.
+_H1_TEXTS = (
+    ("2 apples removed", "apples"),
+    ("2 apples missing", "apples"),
+    ("2 apples gone", "apples"),
+    ("2 apples short", "apples"),
+    ("2 apples apiece", "apples"),
+    ("3 mugs deleted", "mugs"),
+    ("3 mugs hidden", "mugs"),
+    ("the 3 mugs removed", "mugs"),
+)
+
+
+@pytest.mark.parametrize(("text", "entity"), _H1_TEXTS)
+def test_a_count_of_another_noun_than_the_bound_entity_never_attests(
+    text: str, entity: str
+) -> None:
+    (number,) = read_numerals(text).values
+    reading = observe_count(text, CountBound.EXACT, number, number)
+    assert reading.typed
+    assert attested_total(text, (entity,)) is None
+    assert not attested_match(text, reading, (entity,))
+
+
+def test_the_counted_noun_must_be_a_bound_entity() -> None:
+    reading = observe_count("2 apples", CountBound.EXACT, 2, 2)
+    assert attested_match("2 apples", reading, ("apples",))
+    assert attested_match("2 apples", reading, ("an apple",))
+    assert attested_match("2 apples", reading, ("pears", "apples"))
+    # Unbound, another noun, another modifier or an uncertified recorded text.
+    for bound in [(), ("pears",), ("red apples",), ("apples removed",), ("2 apples",)]:
+        assert attested_total("2 apples", bound) is None
+        assert not attested_match("2 apples", reading, bound)
+
+
+_WORDS = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=8)
+_H1_WORDS = (
+    "removed",
+    "deleted",
+    "erased",
+    "missing",
+    "gone",
+    "hidden",
+    "absent",
+    "replaced",
+    "short",
+    "extra",
+    "apiece",
+    "each",
+)
+
+
+@given(
+    number=st.integers(min_value=1, max_value=COUNT_VALUE_MAX),
+    words=st.booleans(),
+    entity=st.sampled_from(["apples", "an apple", "red mugs"]),
+    other=st.lists(st.sampled_from(_H1_WORDS) | _WORDS, min_size=1, max_size=3),
+    after_entity=st.booleans(),
+)
+def test_property_i3_only_the_bound_entity_is_ever_counted(
+    number: int, words: bool, entity: str, other: list[str], after_entity: bool
+) -> None:
+    # I3 (finding H1): the counted noun phrase is the bound entity's recorded text or the
+    # count never attests: the entity's noun with any word after it, or any other noun.
+    numeral = spell(number, article=False, conjunction=True, hyphen=False) if words else number
+    noun = entity.removeprefix("an ")
+    exact = f"{numeral} {noun}"
+    assert attested_match(exact, observe_count(exact, CountBound.EXACT, number, number), (entity,))
+    if after_entity:
+        # The grammar's affirmative tails keep the bound noun ("2 apples are present").
+        assume(tuple(other) not in {("are", "present"), ("are", "playing", "together")})
+        text = f"{numeral} {noun} {' '.join(other)}"
+    else:
+        assume(not any(word.startswith(("appl", "mug")) for word in other))
+        text = f"{numeral} {' '.join(other)}"
+    reading = observe_count(text, CountBound.EXACT, number, number)
+    assert attested_total(text, (entity,)) is None
+    assert not attested_match(text, reading, (entity,))
 
 
 # --- the recorded observation ------------------------------------------------------------
