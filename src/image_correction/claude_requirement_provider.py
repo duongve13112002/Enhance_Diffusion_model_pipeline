@@ -149,8 +149,10 @@ class ClaudeEscalationPlannerProvider:
         parts = (job_id, invocation.request_id, self._trigger)
         request = ClaudeStageRequest(
             role="planner",
-            call_id=escalation_call_id(
-                "claude-escalation-planner", *parts, *((attempt.value,) if repair else ())
+            call_id=await self._controller.resumed_call_id(
+                escalation_call_id(
+                    "claude-escalation-planner", *parts, *((attempt.value,) if repair else ())
+                )
             ),
             prompt_revision=prompt.prompt_revision,
             system_text=prompt.system_text,

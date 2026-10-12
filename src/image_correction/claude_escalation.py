@@ -108,6 +108,17 @@ class ClaudeEscalationController:
             return None
         return "failure_rate_window" if routed else None
 
+    async def resumed_call_id(self, call_id: str) -> str:
+        """``call_id``, or its deterministic replacement when a resume exempted the original.
+
+        A ledger refusal returns ``call_id`` unchanged, so reserving it fails closed.
+        """
+
+        try:
+            return await self._ledger.aresumed_escalation_call_id(call_id)
+        except ClaudeLedgerError:
+            return call_id
+
     async def record_local(self, job_id: str, role: ClaudeCallRole, *, failed: bool) -> None:
         """Record one bounded local outcome; a refusal only weakens trigger (b)."""
 

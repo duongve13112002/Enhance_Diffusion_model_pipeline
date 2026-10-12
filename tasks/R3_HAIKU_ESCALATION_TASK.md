@@ -37,7 +37,7 @@ A planner ledger is trusted only if every requirement of `is_trusted_generation_
 | repair call id | `escalation_call_id(..., attempt)` | n/a | REPAIR id differs from FALLBACK id; FALLBACK id unchanged |
 | failure labels | new content-free labels for budget exhaustion and output truncation | n/a | closed set |
 | cause attribution table | new module, one table in code | documented in the escalation doc | closed; unknown to `unclassified` |
-| job record / e2e summary | `planner_provider`, `planner_attempt_sequence`, `ledger_cause` fields | `scripts/r3_e2e/` | counts reconcile with job records |
+| job record / e2e summary | `planner_provider`, `attempt_sequence`, `untrusted_reason`, `untrusted_cause` fields (key `planner_attribution`) | `scripts/r3_e2e/` | counts reconcile with job records |
 
 ## Completion report
 
@@ -162,3 +162,71 @@ No retained literal in the changed path is a `defect`. Model identity (`claude-h
 - **What was already done:** scope items 1-6; 11 mutants killed; focused suites, Ruff and mypy clean; stale-evidence list and decisions pending review recorded above; `.tmp/haiku` scratch removed.
 - **What the next agent must do:** review the delta against the pre-mortem mapping; the PM updates R-236 (20 to 25, 15 + 10), `tasks/STATUS.md` and the decision index, runs the Ubuntu CI on the push and schedules the 8 GB R3-E2E run whose summary shows `planner_attribution` per cause class.
 - **What must not be repeated:** the reading phase, the mutant sweep on unchanged code, and the focused-suite batches on the same bytes.
+
+## Attempt 2
+
+Agent `sonnet-haikuesc-a2` (Claude Sonnet 5.5, effort high). Fixes the deduplicated review list of attempt 1 (`45d483fe`): Opus F1-F3, the Gemini P3 notes and the Opus resume residual. Uncommitted in the worktree; the PM commits.
+
+### Findings, fixes and tests
+
+| Finding | Fix | Tracked test |
+|---|---|---|
+| F1 (P2) cause precedence. Bug class: wrapper or fallback-ledger diagnostics shadow the real attempt outcome | `untrusted_reason_code` in `planner_attribution.py` has one documented precedence (docstring and `docs/generation-pipeline.md`): (1) terminal Claude attempt, (2) diagnostics of the planner reply (unknown code first, so `unclassified`), (3) complete ledger with untrusted coverage, (4) terminal local attempt, (5) deadline wrapper, (6) structured-parser context, only when no attempt ran. Non-reason diagnostics are three explicit roles: `WRAPPER_DIAGNOSTICS`, `DEADLINE_DIAGNOSTIC` (now tabled as `prompt_or_system`), `CONTEXT_DIAGNOSTICS` | `tests/unit/test_planner_attribution_precedence.py`: probe A with and without escalation and with `allow_cloud=False`, local truncation, probe B hanging provider, queued deadline, per-sibling tests, AST guard, three Hypothesis properties |
+| F2 (P3) doc and record names | Doc and the Configuration-impact row use the real keys `planner_provider`, `attempt_sequence`, `untrusted_reason`, `untrusted_cause`; the record is unchanged, so stored records stay valid | record assertions in the tests above |
+| F3 (P3) contract | `contracts/README.md` documents the optional fixed `escalation_failure_code` (`budget_exhausted`, `output_truncated`) | doc only |
+| Residual: resumed re-plan call id | Reproduced: a re-plan with the same job and request id reuses the deterministic id, `reserve_escalation` refuses it and the provider maps that to `provider_failure`. The job did not fail, but the rescue was lost. `ClaudeCallLedger.resumed_escalation_call_id` returns the first unused `<id>.rN` only when the row is in `claude_escalation_resumed` (a call decision 246 (b) exempted after a crash); a settled or live un-exempted row keeps its id, so reserving it is refused and an attempt is never paid twice. `ClaudeEscalationController.resumed_call_id` and the planner provider use it; a refused id stays unchanged and fails closed. The job cap and the day budget still bind the replacement | `tests/unit/test_planner_resume_call_ids.py` (8 tests: replacement id, second resume `.r2`, settled attempt not repaid and not raised, live row not duplicated, job cap, ledger rule, malformed id, controller fail-closed) |
+| Gemini P3-01 (R-236 text) | Residual: `tasks/REQUIREMENTS.md` is PM-owned | none |
+| Gemini P3-02 (`decision` on an incomplete repaired ledger) | Residual: the pipeline ignores `decision` and uses `is_trusted_generation_ledger`; no trust effect. Changing it touches the planner contract, so it is a separate cleanup | none |
+
+### Sweep of sibling diagnostics (F1 bug class)
+
+| Role | Codes | Rule |
+|---|---|---|
+| Context (structured parser) | `prompt_has_no_content`, `source_not_losslessly_parsed`, `unstructured_prompt_requires_planner`, `structured_semantics_unresolved` | A reason only when no planner attempt ran |
+| Wrapper | `trusted_ledger_incomplete` | Never a reason; alone gives `(None, unclassified)` |
+| Deadline | `planner_deadline_exceeded` (timeout path and queued-deadline path) | Tabled `prompt_or_system`; ranks below every attempt outcome |
+| Planner reply | `BLOCKING_PLANNER_ISSUES` as `planner_<code>`, `planner_repair_dropped_requirement` | Tabled `model`; beat the wrapper and a local attempt, lose to a terminal Claude failure |
+| Unknown | anything else | Reported first, `unclassified`, never `model` |
+
+Guards: an AST scan of `requirement_ledger.py` and `requirement_planner.py` fails if a literal `code=` value has no role or table entry; every blocking issue is checked as tabled; the roles are checked disjoint; the existing test of exactly two unclassified table entries still passes.
+
+PM decision pending user review: a deadline after a prior local attempt reports that attempt's reason (the more specific evidence); the wrapper is the reason only when no attempt explains the sequence.
+
+### Mutants (scratch copy `.tmp/haikuesc-a2/m`, focused tests, `-n 2`, through the limiter; all 12 killed)
+
+| Mutant | Killed by |
+|---|---|
+| MR3 scope check removed (any terminal failed attempt beats diagnostics) | `test_property_an_unknown_code_is_unclassified_never_model` |
+| wrapper and context allowed as reasons | `test_two_local_schema_failures_...`, `test_deadline_beats_structured_parser_context_...` |
+| deadline treated as a reason code | `test_the_deadline_wrapper_never_overrides_an_attempt_outcome` |
+| unknown-first rule removed | `test_an_unknown_diagnostic_is_unclassified_even_beside_a_known_one` |
+| terminal local step removed | probe A test, deadline test |
+| context allowed with attempts (first survived) | `test_context_is_not_a_reason_once_a_planner_attempt_returned_a_ledger` (added) |
+| complete-ledger step removed (first survived) | `test_a_complete_ledger_without_other_evidence_is_a_coverage_failure` (added) |
+| ledger never replaces | replacement-id and job-cap tests |
+| ledger replaces any row | settled-attempt and ledger-rule tests |
+| provider skips `resumed_call_id` | replacement-id and job-cap tests |
+| controller does not swallow `ClaudeLedgerError` (first survived) | `test_the_controller_keeps_a_refused_id_so_the_reservation_fails_closed` (added) |
+| replacement bound off | replacement-id and job-cap tests |
+
+### Checks run
+
+- Focused regression, `-n 2`: `test_planner_attribution_precedence`, `test_planner_resume_call_ids`, `test_haiku_escalation`, `test_claude_escalation`, `test_requirement_planner`, `test_generation_planner_identity`, `test_r3_e2e_generation_driver`: 370 passed. Three tests were added afterwards; the two new files alone: 38 passed.
+- `ruff check` on the six changed Python files: clean (one import order fixed). `ruff format --check`: `6 files already formatted`.
+- `mypy` on the four changed `src` files: `Success: no issues found in 4 source files`. Test files show only `import-untyped` noise and errors already present in unchanged test modules.
+- Line endings are LF.
+
+### Configuration audit
+
+No new setting. Literals: `_MAX_RESUME_REPLACEMENTS = 16` is `safety-bound` (bounds the replacement search); the diagnostic roles, `DEADLINE_DIAGNOSTIC` and the `.rN` suffix are `protocol-bound`. No `defect` literal. Record keys are not renamed, so no stored record changes.
+
+### `not_run`
+
+Full suite (the push's Ubuntu CI is canonical); live Claude calls and GPU (not allowed); a trace of the enhancer and verification call ids on resume (they use their own ids and were not traced; the same helper applies if a collision is found).
+
+### Handoff
+
+- **Current status:** attempt 2 is complete in the worktree (uncommitted). F1, F2, F3 and the resume residual are fixed with tracked tests; all 12 mutants are killed; the Gemini P3 notes are residuals.
+- **What was already done:** precedence rule and sweep; resume replacement ids; docs (`generation-pipeline.md`, `contracts/README.md`, this file); Ruff, format, mypy and the focused regression.
+- **What the next agent must do:** re-review only the delta (each finding fixed, no regression in the changed lines); the PM updates R-236 (20 to 25, 15 + 10), `tasks/STATUS.md` and the decision index, and runs the Ubuntu CI on the push.
+- **What must not be repeated:** the reading phase, the mutants already killed, and the focused suite on the same bytes.
