@@ -243,9 +243,15 @@ class QwenAuditService:
         service_context: ServiceContextFactory | None = None,
         artifact_registry: ArtifactRegistry | None = None,
         placement: PlacementLimits | None = None,
+        editor_placed: bool = False,
     ) -> None:
         if protocol not in {"observation_first_v1", "full_audit_plan_v06"}:
             raise ValueError("Qwen audit protocol is unsupported")
+        if type(editor_placed) is not bool:
+            raise ValueError("editor_placed must be a bool")
+        if editor_placed and (protocol != "observation_first_v1" or placement is not None):
+            # Decision 289a: the editor places the object, so no placement call is spent.
+            raise ValueError("editor-placed ADD requires the observation-first protocol only")
         if placement is not None and (
             protocol != "observation_first_v1" or not isinstance(placement, PlacementLimits)
         ):
@@ -259,6 +265,7 @@ class QwenAuditService:
             raise ValueError("count-reading placement requires a planning budget")
         self._protocol = protocol
         self._placement = placement
+        self._editor_placed = editor_placed
         self._paths = paths
         self._renderer = renderer
         self._client_context = client_context
@@ -350,6 +357,9 @@ class QwenAuditService:
             raise AuditExecutionError("observation-audit-requires-ledger")
         request = invocation.request
         context = invocation.validation_context()
+        if self._editor_placed:
+            # The configured mode is the only grant of ``editor_placed`` regions.
+            context = context.model_copy(update={"editor_placed_permitted": True})
         source = invocation.source_image.manifest
         responses: list[OwnedRawResponse] = []
         # Q4: placement calls are refused by name once their worst case would end past the
@@ -398,16 +408,20 @@ class QwenAuditService:
                         )
                         responses.extend(planned.raw_responses)
                         proposals = planned.value
-                        placements, prompt, placement_proposal = self._place_missing_objects(
-                            client,
-                            invocation,
-                            ledger=ledger,
-                            verdicts=verdicts,
-                            proposals=proposals,
-                            responses=responses,
-                            prompt=prompt,
-                            started=started,
-                        )
+                        if self._editor_placed:
+                            # Decision 289a: no placement call; the editor places it.
+                            placements, placement_proposal = None, None
+                        else:
+                            placements, prompt, placement_proposal = self._place_missing_objects(
+                                client,
+                                invocation,
+                                ledger=ledger,
+                                verdicts=verdicts,
+                                proposals=proposals,
+                                responses=responses,
+                                prompt=prompt,
+                                started=started,
+                            )
                     else:
                         placements = None
                         placement_proposal = None
@@ -420,6 +434,7 @@ class QwenAuditService:
                     verdicts=verdicts,
                     proposals=proposals,
                     placements=placements,
+                    editor_placed=self._editor_placed,
                 ),
                 context=context,
             )

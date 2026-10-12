@@ -101,10 +101,12 @@ from image_correction.correction_runtime import (
 )
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
+    EDITOR_PLACED_ROUTE_MASK_BOUND,
     PreservationStrategyName,
+    RouteFacts,
     first_eligible_route_index,
 )
-from image_correction.editor_contracts import EditorCapabilities
+from image_correction.editor_contracts import EditorCapabilities, MaskTransport
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
     ReviewedPlanProvenance,
@@ -1117,7 +1119,12 @@ def register_human_reviewed_plan(
         or decision.reference_images
     ):
         raise OperatorReviewError("reviewed reference provenance requires a reviewed fork lineage")
-    context = _reference_context(request, assets.references)
+    # Only the automatic mint of an editor_placed deployment may read an editor-placed plan.
+    context = _reference_context(
+        request,
+        assets.references,
+        editor_placed=automatic and _editor_placed_deployment(resolved),
+    )
     record, bundle = _durable_review_bundle(
         composition, decision.job_id, decision.expected_bundle_sha256, context
     )
@@ -1210,6 +1217,7 @@ def register_human_reviewed_plan(
         preservation_mode=request.policy.preservation_mode,
         global_edit=any(item.kind is RegionKind.GLOBAL for item in replay.plan.regions),
         replan=replan_scope,
+        editor_placed=any(item.kind is RegionKind.EDITOR_PLACED for item in replay.plan.regions),
     )
     support_timeout = correction.service.support_timeout_seconds
     if support_timeout > 600:
@@ -1431,9 +1439,12 @@ def register_automatic_plan(
         evaluated_at=evaluated_at,
     )
     request = assets.references.correction_request
-    context = _reference_context(request, assets.references)
+    context = _reference_context(
+        request, assets.references, editor_placed=_editor_placed_deployment(resolved)
+    )
     record, bundle = _durable_review_bundle(composition, job_id, bundle_records[0].sha256, context)
     plan_regions = bundle.audit_plan.regions
+    editor_placed = any(item.kind is RegionKind.EDITOR_PLACED for item in plan_regions)
     # Only routes the coordinator would run are minted; an ineligible route is skipped
     # there with zero editor calls and needs no grant (same rule as a person's review).
     eligible = tuple(
@@ -1446,11 +1457,14 @@ def register_automatic_plan(
             preservation_mode=request.policy.preservation_mode,
             global_edit=any(item.kind is RegionKind.GLOBAL for item in plan_regions),
             replan=replan,
+            editor_placed=editor_placed,
         )
         == routes[index]
     )
     if not eligible:
-        raise AutomaticRefusal("G34", CANDIDATE_ROUTE_UNSUPPORTED)
+        raise AutomaticRefusal(
+            "G34", EDITOR_PLACED_ROUTE_MASK_BOUND if editor_placed else CANDIDATE_ROUTE_UNSUPPORTED
+        )
     if replan:
         # The boxes bind exactly the cursor route; a later route gets its own re-plan, never
         # a grant over these boxes. The coordinator rests only at eligible ordinals, so a
@@ -1584,8 +1598,11 @@ def register_automatic_plan(
         plural_candidates=plural,
         preview_artifact_id=preview_artifact_id,
         preview_sha256=preview_sha256,
+        # Editor-placed regions (289a) are approved by the configured mode, like placements.
         approved_placement_region_ids=frozenset(
-            item.id for item in plan_regions if item.kind is RegionKind.PLACEMENT
+            item.id
+            for item in plan_regions
+            if item.kind in {RegionKind.PLACEMENT, RegionKind.EDITOR_PLACED}
         ),
         approved_global_region_ids=approved_global,
         protected_masks=protected_masks,
@@ -1975,11 +1992,15 @@ def _first_eligible_service_id(
     global_edit: bool,
     supports_pixel_exact: Callable[[str], bool] | None = None,
     replan: bool = False,
+    editor_placed: bool = False,
+    mask_free: Callable[[str], bool] | None = None,
 ) -> str | None:
     """The route the coordinator will run first: same predicate, routes from the cursor.
 
-    Capabilities are read lazily and only under ``pixel_exact``, the sole mode in which
-    they decide eligibility, so an unrelated later route cannot block an earlier one.
+    Capabilities are read lazily and only under ``pixel_exact`` or an editor-placed plan,
+    the only cases in which they decide eligibility, so an unrelated later route cannot
+    block an earlier one. An editor-placed plan (289a) runs only on a route whose qualified
+    capability sends no mask; the shared ``route_ineligibility`` decides that too.
     """
 
     correction = resolved.settings.correction
@@ -1989,19 +2010,29 @@ def _first_eligible_service_id(
     read_capability = supports_pixel_exact or (
         lambda sid: _load_route_capabilities(resolved, sid).supports_pixel_exact
     )
-    facts: list[tuple[PreservationStrategyName, bool]] = []
+    read_mask_free = mask_free or (
+        lambda sid: _load_route_capabilities(resolved, sid).mask_transport is MaskTransport.NONE
+    )
+    facts: list[RouteFacts] = []
     for index, sid in enumerate(window):
         strategy = PreservationStrategyName(correction.preservation[sid].strategy)
         # Routes before the cursor are never read; their entries only keep indices aligned.
-        needs_capability = index >= candidate_index and preservation_mode == "pixel_exact"
-        facts.append((strategy, read_capability(sid) if needs_capability else False))
+        current = index >= candidate_index
+        facts.append(
+            RouteFacts(
+                strategy,
+                read_capability(sid) if current and preservation_mode == "pixel_exact" else False,
+                read_mask_free(sid) if current and editor_placed else False,
+            )
+        )
         if (
-            index >= candidate_index
+            current
             and first_eligible_route_index(
                 facts,
                 start=index,
                 preservation_mode=preservation_mode,
                 global_edit=global_edit,
+                editor_placed=editor_placed,
             )
             == index
         ):
@@ -2020,6 +2051,7 @@ def _require_first_eligible_route(
     preservation_mode: str,
     global_edit: bool,
     replan: bool = False,
+    editor_placed: bool = False,
 ) -> None:
     """Authorize only the first route that can serve the job; none ends it unsupported."""
 
@@ -2030,6 +2062,7 @@ def _require_first_eligible_route(
         preservation_mode=preservation_mode,
         global_edit=global_edit,
         replan=replan,
+        editor_placed=editor_placed,
     )
     if first is None:
         if job is not None:
@@ -2074,6 +2107,8 @@ def _require_selected_route(
 def _reference_context(
     request: CorrectionRequest,
     references: BoundReferenceContext,
+    *,
+    editor_placed: bool = False,
 ) -> AuditPlanValidationContext:
     """Validation context whose reference scope is exactly the destination rights."""
 
@@ -2083,7 +2118,16 @@ def _reference_context(
         policy=request.policy,
         reference_ids=frozenset(scope),
         reference_requirement_allowlist={key: frozenset(value) for key, value in scope.items()},
+        editor_placed_permitted=editor_placed,
     )
+
+
+def _editor_placed_deployment(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the configured automatic ADD mode lets the editor place objects (289a)."""
+
+    correction = resolved.settings.correction
+    automatic = None if correction is None else correction.review.automatic_add
+    return automatic is not None and automatic.editor_placed_mode
 
 
 def _destination_reference_scope(references: BoundReferenceContext) -> dict[str, set[str]]:

@@ -3195,3 +3195,12 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
 - **Evidence:** the a3 scope declarations and the golden re-pin stale the families listed in the task file (requalified in the GPU round).
 - **Pending user review:** a month without a credit row refuses escalation (from 2026-11-01); per-host credit 8 GB = 100, H200 = 0 until split; evaluation-purpose calls are not priced.
 - **Residual:** untracked `*.local.yaml` profiles need the `usd` block before the next live run (they fail to load, spending nothing).
+
+## 2026-10-13 R3-ADD-EDITOR-PLACED accepted (a2)
+
+- **Scope (289a, 291a, 297a):** `correction.review.automatic_add.placement_mode: editor_placed` lets an instruction-capable editor place an ADD itself (plan schema 0.6 `editor_placed` region, ADD edits only, never GLOBAL). Pass policy `unverified` (default) always ends `completed_unverified` (G38); `visual` passes only with every required check satisfied and an echo-bound VLM `no_change` exterior verdict; unknown never passes ([task](tasks/R3_ADD_EDITOR_PLACED_TASK.md), [note](docs/note/R3-auto-add.md)).
+- **Routes:** one shared `route_ineligibility` predicate for the operator, the coordinator and support preflight; a route without a qualified mask-free fact counts as mask-bound; an all-mask-bound chain ends G34 `editor_placed_route_mask_bound`.
+- **Review:** Gemini ACCEPT; Opus RETURN (F1 P2, route eligibility decided in two places), then ACCEPT on the a2 delta. The `complete_inline` gap found in a2 was test-double only.
+- **Defaults:** unchanged (`boxes`); new keys excluded at their defaults. Stale evidence: the families listed in the task file (requalified in the GPU round).
+- **Pending user review:** no truthful mask-free FLUX.2 route exists, so the mode cannot run on 8 GB until one is added and qualified; implementer choices (mixed plans to review, shadows part of the addition, no editor seed binding, G28 required).
+- **Residual (P3):** a chain refused for `pixel_exact` reasons is labelled `editor_placed_route_mask_bound` at G34 (each skip record keeps the exact reason).

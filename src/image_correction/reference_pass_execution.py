@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from image_correction.audit_plan import RequirementKind
+from image_correction.audit_plan import RegionKind, RequirementKind
 from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
@@ -118,6 +118,10 @@ def run_reference_passes(
             update={"status": PipelineStatus.UNSUPPORTED, "reason_codes": (code,)}
         )
 
+    if any(region.kind is RegionKind.EDITOR_PLACED for region in plan.regions):
+        # Decision 289a: a partial pass defers requirements to later passes, and an
+        # unverifiable partial result must not end the job; the plan is refused whole.
+        return refusal("editor_placed_multipass_unsupported")
     try:
         mandatory = frozenset(
             value

@@ -845,6 +845,8 @@ def test_route_ineligibility_matches_the_allowlist(
         supports_pixel_exact=certified,
         preservation_mode=mode,
         global_edit=global_edit,
+        editor_placed=False,
+        mask_free=False,
     )
     assert (refusal is None) is _oracle_eligible(strategy.value, certified, mode, global_edit)
     if refusal is not None:
@@ -860,6 +862,8 @@ def test_route_ineligibility_leaves_an_unknown_mode_to_the_backstop_and_rejects_
             supports_pixel_exact=False,
             preservation_mode=None,
             global_edit=True,
+            editor_placed=False,
+            mask_free=False,
         )
         is None
     )
@@ -869,6 +873,8 @@ def test_route_ineligibility_leaves_an_unknown_mode_to_the_backstop_and_rejects_
             supports_pixel_exact=True,
             preservation_mode="exact",
             global_edit=False,
+            editor_placed=False,
+            mask_free=False,
         )
 
 
@@ -895,6 +901,8 @@ def test_support_stage_refusal_follows_the_shared_eligibility_rule(
         supports_pixel_exact=False,
         preservation_mode="pixel_exact",
         global_edit=kind == "global",
+        editor_placed=False,
+        mask_free=False,
     )
     if expected_refused is None:
         assert work.support_status is SupportStatus.READY and work.edit_request is not None

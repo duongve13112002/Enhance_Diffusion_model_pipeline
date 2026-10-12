@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    StrictBool,
     StrictFloat,
     ValidationInfo,
     field_validator,
@@ -91,6 +92,13 @@ class RegionKind(StrEnum):
     HOST_SUBREGION = "host_subregion"
     PLACEMENT = "placement"
     GLOBAL = "global"
+    # Schema 0.6 (decision 289a): the editor chooses where an added object goes. Never a
+    # GLOBAL region: no global permission, ADD edits only, application-assembled only.
+    EDITOR_PLACED = "editor_placed"
+
+
+# Protocol-bound: the wire version that admits ``editor_placed``; 0.5 plans never carry it.
+EDITOR_PLACED_SCHEMA_VERSION: Literal["0.6"] = "0.6"
 
 
 class RegionSelection(StrEnum):
@@ -300,7 +308,21 @@ class RegionProposal(AuditModel):
                 raise ValueError("placement regions forbid SAM query fields")
             if self.selector_box_xyxy_norm is not None:
                 raise ValueError("placement regions forbid selector boxes")
-        else:
+        elif self.kind is RegionKind.EDITOR_PLACED:
+            if not self.target_entity_ids:
+                raise ValueError("editor_placed regions require at least one target entity")
+            if any(
+                value is not None
+                for value in (
+                    self.sam_text,
+                    self.selection,
+                    self.selector_box_xyxy_norm,
+                    self.parent_region_id,
+                    self.box_xyxy_norm,
+                )
+            ):
+                raise ValueError("editor_placed regions forbid query, parent, and box fields")
+        elif self.kind is RegionKind.GLOBAL:
             if self.target_entity_ids:
                 raise ValueError("global regions must not claim target entities")
             if any(
@@ -314,6 +336,9 @@ class RegionProposal(AuditModel):
                 )
             ):
                 raise ValueError("global regions forbid query, parent, and box fields")
+        else:
+            # Fail closed: a new kind adds its own branch instead of inheriting one.
+            raise ValueError("region kind is unsupported")
         return self
 
 
@@ -385,6 +410,12 @@ class AuditPlanValidationContext(AuditModel):
     reference_ids: frozenset[RegistryId] = frozenset()
     reference_requirement_allowlist: FrozenIdSetMapping = Field(default_factory=dict)
     policy: CorrectionPolicy
+    # Decision 289a: only a builder on the configured ``placement_mode: editor_placed`` path
+    # sets this; every other context refuses ``editor_placed`` regions. Left out of dumps at
+    # False so stored authorization digests keep their bytes.
+    editor_placed_permitted: StrictBool = Field(
+        default=False, exclude_if=lambda value: value is False
+    )
 
     @field_validator("original_prompt")
     @classmethod
@@ -457,7 +488,8 @@ def _require_acyclic(graph: Mapping[str, tuple[str, ...]], label: str) -> None:
 
 
 class _PlanData(AuditModel):
-    schema_version: Literal["0.5"]
+    # ``0.6`` exists only for an application-assembled editor-placed plan.
+    schema_version: Literal["0.5", "0.6"]
     stage: Literal["audit_plan"]
     requirements: Annotated[tuple[Requirement, ...], Field(min_length=1, max_length=MAX_PLAN_ITEMS)]
     entities: Annotated[tuple[Entity, ...], Field(max_length=MAX_PLAN_ITEMS)]
@@ -684,6 +716,8 @@ class _PlanData(AuditModel):
                 ):
                     raise ValueError("global operations and global regions must be used together")
 
+        _validate_editor_placed(self, context, entity_by_id)
+
         from image_correction.global_edits import approved_global_regions
 
         approved_global_regions(
@@ -729,8 +763,73 @@ class _PlanData(AuditModel):
         return self
 
 
+def _validate_editor_placed(
+    plan: _PlanData,
+    context: AuditPlanValidationContext,
+    entity_by_id: Mapping[str, Entity],
+) -> None:
+    """Fail-closed allowlist for ``editor_placed`` regions (decision 289a).
+
+    Admitted only on schema 0.6, only under the trusted configured permission, only in a
+    plan whose every edit is an ADD on its own ``editor_placed`` regions targeting absent
+    entities. Schema 0.6 carries nothing else, so a 0.6 plan without one is refused too.
+    """
+
+    editor_regions = {
+        region.id: region for region in plan.regions if region.kind is RegionKind.EDITOR_PLACED
+    }
+    if not editor_regions:
+        if plan.schema_version == EDITOR_PLACED_SCHEMA_VERSION:
+            raise ValueError("schema 0.6 requires editor_placed regions")
+        return
+    if plan.schema_version != EDITOR_PLACED_SCHEMA_VERSION:
+        raise ValueError("editor_placed regions require schema 0.6")
+    if not context.editor_placed_permitted:
+        raise ValueError("editor_placed regions require the configured editor-placed mode")
+    if type(plan) is not AuditPlan:
+        raise ValueError("editor_placed regions belong only to an executable AuditPlan")
+    if len(editor_regions) != len(plan.regions):
+        raise ValueError("an editor_placed plan carries only editor_placed regions")
+    owned: list[str] = []
+    for edit in plan.edits:
+        if edit.operation is not EditOperationKind.ADD:
+            raise ValueError("editor_placed regions are permitted only on ADD edits")
+        if edit.reference_ids:
+            raise ValueError("editor_placed ADD edits carry no references")
+        owned.extend(edit.region_ids)
+        for region_id in edit.region_ids:
+            region = editor_regions[region_id]
+            if set(region.target_entity_ids) != set(edit.target_entity_ids):
+                raise ValueError("an editor_placed region must target exactly its edit's entities")
+        if any(
+            entity_by_id[target].visibility is not EntityVisibility.NOT_OBSERVED
+            for target in edit.target_entity_ids
+        ):
+            raise ValueError("editor_placed ADD edits target only absent entities")
+    if len(owned) != len(set(owned)):
+        raise ValueError("every editor_placed region belongs to exactly one edit")
+
+
 class AuditPlan(_PlanData):
     """An executable plan whose contextual placement permission was checked."""
+
+    @classmethod
+    def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """The model-facing schema: the 0.5 plan a VLM may emit.
+
+        ``editor_placed`` regions and schema 0.6 are assembled by the application only
+        (decision 289a); a model reply carrying them is refused by the trusted context.
+        Dropping them keeps the rendered audit prompts byte-identical to schema 0.5.
+        """
+
+        schema = super().model_json_schema(*args, **kwargs)
+        kinds = schema["$defs"]["RegionKind"]
+        kinds["enum"] = [item for item in kinds["enum"] if item != RegionKind.EDITOR_PLACED]
+        version = schema["properties"]["schema_version"]
+        title = version["title"]
+        version.clear()
+        version.update({"const": "0.5", "title": title, "type": "string"})
+        return schema
 
 
 class PlacementPlanData(_PlanData):

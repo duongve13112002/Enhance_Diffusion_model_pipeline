@@ -1,12 +1,12 @@
 # AuditPlan Wire Contract
 
-Schema version: `0.5`. Runtime prompt revision: `V06`. All explanatory text and ordinary generated evidence should be English; `source.span` and exact user/image text retain their original language when necessary.
+Schema version: `0.5` (model-facing); `0.6` only for an application-assembled editor-placed plan (below). Runtime prompt revision: `V06`. All explanatory text and ordinary generated evidence should be English; `source.span` and exact user/image text retain their original language when necessary.
 
 ## Root object
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | literal `"0.5"` | Wire version. |
+| `schema_version` | literal `"0.5"`, or `"0.6"` for an editor-placed plan | Wire version. |
 | `stage` | literal `"audit_plan"` | Stage discriminator. |
 | `requirements` | list of Requirement | Grounded coverage of relevant user requirements. |
 | `entities` | list of Entity | Observed entities and intended absent entities. |
@@ -57,7 +57,9 @@ Required fields: `id`, `kind`, `target_entity_ids`, `sam_text`, `selection`, `se
 | `placement` | A future box is required. sam_text and selection are null. Parent may identify host/context; do not clip to it automatically. |
 | `global` | sam_text, selection, parent and both boxes are null; the application creates full-frame support only with permission. |
 
-Region kind is `existing|host_subregion|placement|global`. Coordinates lie in `[0,1]` with ordered, nonzero bounds. If location cannot be supported, omit that proposal and request review instead of fabricating plausible coordinates. All target and parent IDs must exist and be acyclic.
+| `editor_placed` | Schema 0.6 only. sam_text, selection, parent and both boxes are null; the editor chooses the location (decision 289a). |
+
+Region kind is `existing|host_subregion|placement|global|editor_placed`. The model never emits `editor_placed` (the rendered model schema stays 0.5 and omits it); the application assembles it only when `correction.review.automatic_add.placement_mode` is `editor_placed`, and the validator accepts it only with that trusted permission, only on `add` edits whose regions are all `editor_placed`, and never in a plan with a `global` region or edit. Coordinates lie in `[0,1]` with ordered, nonzero bounds. If location cannot be supported, omit that proposal and request review instead of fabricating plausible coordinates. All target and parent IDs must exist and be acyclic.
 
 ## EditOperation
 

@@ -18,7 +18,7 @@ import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Any, Literal, NamedTuple, Self
 
 import PIL
 from PIL import Image, ImageChops, ImageFilter, PngImagePlugin
@@ -221,9 +221,20 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
 # R-182): the coordinator skips such a route, the operator never authorizes it and the
 # ``_may_advance`` backstop admits the same codes only for a result without editor output.
 PIXEL_EXACT_UNSUPPORTED = "pixel_exact_unsupported"
+# Decision 289a: an editor-placed ADD has no box, so a route that sends a mask cannot run it.
+EDITOR_PLACED_ROUTE_MASK_BOUND = "editor_placed_route_mask_bound"
 # Protocol-bound terminal reason of a chain no configured route can serve.
 CANDIDATE_ROUTE_UNSUPPORTED = "candidate_route_unsupported"
-ROUTE_ELIGIBILITY_REFUSALS = frozenset({PIXEL_EXACT_UNSUPPORTED})
+ROUTE_ELIGIBILITY_REFUSALS = frozenset({PIXEL_EXACT_UNSUPPORTED, EDITOR_PLACED_ROUTE_MASK_BOUND})
+
+
+class RouteFacts(NamedTuple):
+    """Route facts eligibility reads: configured strategy, qualified capability."""
+
+    strategy: PreservationStrategyName
+    supports_pixel_exact: bool
+    # The qualified capability's mask transport is NONE (the route sends no mask).
+    mask_free: bool
 
 
 def route_ineligibility(
@@ -232,6 +243,8 @@ def route_ineligibility(
     supports_pixel_exact: bool,
     preservation_mode: str | None,
     global_edit: bool,
+    editor_placed: bool,
+    mask_free: bool,
 ) -> str | None:
     """Return the refusal code that makes a route unable to serve a job, else ``None``.
 
@@ -240,8 +253,13 @@ def route_ineligibility(
     ``pixel_exact`` that means a certified native backend, or a composite route on a
     local edit (a composite cannot make a global edit exact). ``None`` for the mode means
     the fact is unknown, which this function cannot decide (the backstop then applies).
+    An editor-placed plan (289a) runs only on a mask-free route. This is the only route
+    eligibility predicate: the operator mint, the coordinator skip, the coordinator's
+    authorization check and the support preflight all call it, so they cannot disagree.
     """
 
+    if editor_placed and not mask_free:
+        return EDITOR_PLACED_ROUTE_MASK_BOUND
     if preservation_mode is None or preservation_mode == "semantic":
         return None
     if preservation_mode != "pixel_exact":
@@ -254,22 +272,25 @@ def route_ineligibility(
 
 
 def first_eligible_route_index(
-    routes: Sequence[tuple[PreservationStrategyName, bool]],
+    routes: Sequence[RouteFacts],
     *,
     start: int,
     preservation_mode: str | None,
     global_edit: bool,
+    editor_placed: bool,
 ) -> int | None:
     """Index of the first eligible route at or after ``start`` (coordinator and operator)."""
 
     for index in range(start, len(routes)):
-        strategy, supports_pixel_exact = routes[index]
+        facts = routes[index]
         if (
             route_ineligibility(
-                strategy=strategy,
-                supports_pixel_exact=supports_pixel_exact,
+                strategy=facts.strategy,
+                supports_pixel_exact=facts.supports_pixel_exact,
                 preservation_mode=preservation_mode,
                 global_edit=global_edit,
+                editor_placed=editor_placed,
+                mask_free=facts.mask_free,
             )
             is None
         ):

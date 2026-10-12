@@ -11,7 +11,11 @@ from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_references import PreparedAutoReferences
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.correction_composition import ReviewedCorrectionComposer
-from image_correction.correction_pipeline import CorrectionPipelineResult, PipelineStatus
+from image_correction.correction_pipeline import (
+    CorrectionPipelineResult,
+    PipelineStatus,
+    editor_placed_settled,
+)
 from image_correction.reference_multipass import ReferencePass, ReferencePassExecution
 from image_correction.reference_pass_execution import _persist_pass
 from image_correction.reviewed_authorizations import (
@@ -207,7 +211,11 @@ def run_edit_rounds(
         results.append(current)
         bindings.append(binding)
         masks.append(_support_mask(current, binding))
-        if current.status is PipelineStatus.PASSED_AUTOMATED_CHECKS:
+        # An editor-placed round left only with its unverifiable exterior is otherwise clean,
+        # so like a passing round it needs the whole-request check (decisions 282c, 291a).
+        if current.status is PipelineStatus.PASSED_AUTOMATED_CHECKS or editor_placed_settled(
+            current
+        ):
             whole = _verify_whole(current, bindings, first_binding, registry, deadline_monotonic)
             if retry_shaped(whole):
                 # A whole-request failure has no round scope the loop owns: named stop.

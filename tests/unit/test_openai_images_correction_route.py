@@ -566,6 +566,11 @@ class Visual:
         # The example profile composites, so the final arrives as ``final_candidate``.
         return None
 
+    def complete_inline(self, *_args: object, **_kwargs: object) -> str:
+        # A mask-free route binds the exterior judge eagerly (decision 289a); these box-plan
+        # tests never call it.
+        raise AssertionError("labelled double: no exterior judgement expected")
+
     def close(self) -> None:
         Visual.closed += 1
 

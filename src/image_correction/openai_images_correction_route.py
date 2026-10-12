@@ -44,6 +44,7 @@ from image_correction.editor_contracts import (
     EditRequest,
     MaskTransport,
 )
+from image_correction.editor_placed_exterior import editor_placed_verification
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
@@ -560,6 +561,12 @@ class OpenAIImagesCorrectionRouteExecutor:
                         source_geometry=self._source_geometry,
                         reference_cap=self._reference_cap,
                         compiler=self._compile_instruction,
+                        # Decision 289a: only a mask-free route may run editor-placed ADDs.
+                        editor_placed=editor_placed_verification(
+                            self._resolved.settings, visual.complete_inline
+                        )
+                        if self._capabilities.mask_transport is MaskTransport.NONE
+                        else None,
                     )
                     if capabilities == self._capabilities
                     else None

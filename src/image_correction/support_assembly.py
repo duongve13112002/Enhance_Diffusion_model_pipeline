@@ -590,7 +590,13 @@ def _assemble_support(
             width=source.descriptor.size.width,
             height=source.descriptor.size.height,
         )
-        diagnostic_support_mask_png = diagnostic_support.png
+        # Decision 289a: an editor-placed region is a full-canvas stand-in, never support
+        # evidence; without a diagnostic mask the leakage check stays unverifiable.
+        diagnostic_support_mask_png = (
+            None
+            if any(region.kind is RegionKind.EDITOR_PLACED for region in plan.regions)
+            else diagnostic_support.png
+        )
     except ValueError:
         return _pipeline_input(
             request,
@@ -699,19 +705,24 @@ def _preflight(
         return _SupportFailure(SupportStatus.UNSUPPORTED, "mask_transport_unavailable")
     placement_ids = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
     global_ids = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
+    editor_ids = {item.id for item in plan.regions if item.kind is RegionKind.EDITOR_PLACED}
     # The shared eligibility rule (coordinator skip, operator authorization and this
     # refusal can never disagree): a composite delivers exact outside pixels only for a
     # local edit; a global edit keeps the raw candidate, which only a certified native
-    # backend could make exact.
+    # backend could make exact. Decision 289a: with no box there is no mask to send, so
+    # a mask-bound route would edit an unapproved area or none; only a route that sends
+    # no mask may place content (``editor_placed_route_mask_bound``).
     ineligible = route_ineligibility(
         strategy=strategy.name,
         supports_pixel_exact=capabilities.supports_pixel_exact,
         preservation_mode=request.policy.preservation_mode,
         global_edit=bool(global_ids),
+        editor_placed=bool(editor_ids),
+        mask_free=capabilities.mask_transport is MaskTransport.NONE,
     )
     if ineligible is not None:
         return _SupportFailure(SupportStatus.UNSUPPORTED, ineligible)
-    if placement_ids != evidence.approved_placement_region_ids:
+    if placement_ids | editor_ids != evidence.approved_placement_region_ids:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_evidence_missing")
     if global_ids:
         from image_correction.global_edits import approved_global_regions
@@ -737,7 +748,24 @@ def _preflight(
     content = plan_content(plan_edit_facts(plan))
     if content == "forbidden":
         return _SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
-    if content == "introduces" or (
+    if editor_ids:
+        # Decision 289a: the registry-resolved editor-placed authority is the only one;
+        # it binds no box, capability or seed because the editor places the content.
+        from .placement_authority import (
+            RegistryResolvedEditorPlacement,
+            editor_placement_authorizes_plan,
+        )
+
+        if not editor_placement_authorizes_plan(placement_authority, plan, request.policy):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
+        assert isinstance(placement_authority, RegistryResolvedEditorPlacement)
+        if (
+            placement_authority.job_id != request.job_id
+            or placement_authority.config_sha256 != provenance.config_sha256
+            or placement_authority.region_ids != evidence.approved_placement_region_ids
+        ):
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_authority_stale")
+    elif content == "introduces" or (
         placement_ids and request.policy.placement_approval != "approved_scope"
     ):
         from .placement_authority import RegistryResolvedPlacement, placement_authorizes_plan
@@ -1048,6 +1076,9 @@ def _resolve_regions(
                         "review_required", None, "placement", "insufficient_host_contact"
                     )
         else:
+            # GLOBAL, or EDITOR_PLACED (289a): the editor may touch the whole canvas, so
+            # outside-support preservation is unverifiable downstream, never a vacuous pass.
+            assert region.kind in {RegionKind.GLOBAL, RegionKind.EDITOR_PLACED}
             result = build_edit_support(
                 CandidateMaskSelection("review_required", None, (), "no_candidates"),
                 width=size.width,
@@ -1650,6 +1681,7 @@ def _edit_request(
                 RegionKind.HOST_SUBREGION: RegionSupportKind.HOST_SUBREGION,
                 RegionKind.PLACEMENT: RegionSupportKind.PLACEMENT,
                 RegionKind.GLOBAL: RegionSupportKind.GLOBAL,
+                RegionKind.EDITOR_PLACED: RegionSupportKind.EDITOR_PLACED,
             }[region.kind],
             requirement_ids=tuple(
                 dict.fromkeys(

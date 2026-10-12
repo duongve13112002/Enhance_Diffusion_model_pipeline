@@ -363,6 +363,10 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
         def __call__(self, *_a, **_kw):
             pytest.fail("visual inference is outside the regression")
 
+        def complete_inline(self, *_a, **_kw):
+            # Bound eagerly by a mask-free route (decision 289a); never called here.
+            pytest.fail("exterior judgement is outside the regression")
+
         def close(self):
             pass
 

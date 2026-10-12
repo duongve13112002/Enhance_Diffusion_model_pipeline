@@ -418,6 +418,18 @@ def test_request_rejects_unsupported_transport_reference_and_canvas_before_infer
         EditorRequest.model_validate(payload)
 
 
+@pytest.mark.parametrize("bound", [MaskTransport.VISUAL_HINT, MaskTransport.NATIVE_MASK])
+def test_mask_bound_capability_never_runs_mask_free(bound: MaskTransport) -> None:
+    # Pre-mortem 3.1 (decision 289a): selecting no mask must not drop a route's mask.
+    with pytest.raises(ValidationError, match="mask_transport_unavailable"):
+        request(
+            mask_transport=MaskTransport.NONE,
+            active_capabilities=capabilities(mask_transport=bound),
+        )
+    accepted = request(mask_transport=MaskTransport.NONE)
+    assert accepted.capabilities.mask_transport is MaskTransport.NONE
+
+
 def test_editor_result_retains_raw_candidate_provenance_without_claiming_acceptance() -> None:
     candidate = image_payload("candidate-1", ImageRole.CANDIDATE)
     provenance = RawCandidateProvenance(
