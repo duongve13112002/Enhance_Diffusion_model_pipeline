@@ -212,8 +212,10 @@ def test_attack_uni_03_vietnamese_nfd_normalized_and_negation_enforced() -> None
         ],
     )
     keyword_set = _set(original, ledger)
-    assert keyword_set.requested == ()
-    assert {reason for _, reason in _reasons(keyword_set)} == {"negated"}
+    # Decision 282g: the planner bound the cue to "người lái", so the motorbike it does
+    # not deny stays requested; the denied driver never is.
+    assert _queries(keyword_set) == [unicodedata.normalize("NFC", "xe máy")]
+    assert _reasons(keyword_set) == [("original", "negated")]
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     assert denied is not None and any(_nfd("lái") in text for text in denied)
 
@@ -305,17 +307,18 @@ def test_attack_neg_05_vietnamese_exclusion_tru_excludes_reference() -> None:
     assert keyword_set.cap_reasons == ("negation_scope_unproven",)
 
 
-def test_attack_neg_06_privative_suffix_less_blocks_entity_retrieval() -> None:
+def test_attack_neg_06_a_privative_suffix_is_no_cue_the_ledger_decides() -> None:
+    # Decision 282g: "-less" is no suffix rule; the planner typed "sleeveless" as an
+    # affirmative attribute, so nothing in the sentence is denied.
     original, ledger = _prose(
         "A man in a sleeveless shirt.",
         [("entity", "A man", []), ("attribute", "in a sleeveless", [2]), ("entity", "shirt", [])],
     )
     caller = _tags("entity:sleeves, entity:shirt, entity:hat", "c")
     keyword_set = _set(original, ledger, caller=caller)
-    assert _queries(keyword_set, source="original") == []
-    # The planner left the cue unbound (no NEGATIVE), so the whole sentence is denied to
-    # the caller, and "sleeveless" denies "sleeves" through the glued-affix overlap.
-    assert _queries(keyword_set, source="caller_enhanced") == ["hat"]
+    assert _queries(keyword_set, source="original") == ["a man", "in a sleeveless shirt"]
+    assert all(not item.waived_cues for item in keyword_set.requested)
+    assert original_denied_texts(ledger, original=original, planner_settings=PLANNER) == ()
 
 
 # Class 3: quantity and counting.
@@ -360,15 +363,16 @@ def test_attack_qty_03_pronoun_none_excludes_entity() -> None:
 
 
 def test_attack_qty_04_vietnamese_khong_co_excludes_cloud() -> None:
-    # Pre-mortem expected "bầu trời" admitted; the reviewed scope taints the whole segment.
+    # Decision 282g: the planner bound the cue to the cloud, so the sky is requested from
+    # the original (as the pre-mortem expected) and the caller's sky is its duplicate.
     original, ledger = _prose(
         "Bầu trời không có mây.",
         [("entity", "Bầu trời", []), ("negative", "không có mây", [2]), ("entity", "mây", [])],
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:mây, entity:bầu trời", "c"))
     assert "mây" not in _queries(keyword_set)
-    # The cue is bound by a NEGATIVE that reaches the end: the sky stays admissible.
-    assert _queries(keyword_set, source="caller_enhanced") == ["bầu trời"]
+    assert _queries(keyword_set, source="original") == ["bầu trời"]
+    assert ("caller_enhanced", "duplicate_of_original") in _reasons(keyword_set)
 
 
 def test_attack_qty_05_vietnamese_indefinite_vs_zero_count() -> None:
@@ -565,7 +569,7 @@ ATTACK_TABLE = {
     "ATK-NEG-03": "test_attack_neg_03_temporal_negation_no_longer_excluded",
     "ATK-NEG-04": "test_attack_neg_04_unaccented_vietnamese_negators_caught",
     "ATK-NEG-05": "test_attack_neg_05_vietnamese_exclusion_tru_excludes_reference",
-    "ATK-NEG-06": "test_attack_neg_06_privative_suffix_less_blocks_entity_retrieval",
+    "ATK-NEG-06": "test_attack_neg_06_a_privative_suffix_is_no_cue_the_ledger_decides",
     "ATK-QTY-01": "test_attack_qty_01_zero_cardinal_excludes_entity",
     "ATK-QTY-02": "test_attack_qty_02_numeric_zero_excludes_entity",
     "ATK-QTY-03": "test_attack_qty_03_pronoun_none_excludes_entity",
@@ -611,8 +615,8 @@ def test_n1_a_bystander_in_a_negated_sentence_is_not_denied_to_the_caller() -> N
     caller = _tags("entity:kitchen, entity:microwave oven, entity:toaster", "c")
     keyword_set = _set(original, ledger, caller=caller)
     assert _queries(keyword_set, source="caller_enhanced") == ["kitchen", "toaster"]
-    # The original keeps invariant 2: its own "kitchen" shares a tainted segment.
-    assert _queries(keyword_set, source="original") == []
+    # Decision 282g: every cue is bound by the NEGATIVE, so the kitchen is requested too.
+    assert _queries(keyword_set, source="original") == ["a kitchen"]
 
 
 def test_n1_a_function_word_never_makes_texts_overlap() -> None:

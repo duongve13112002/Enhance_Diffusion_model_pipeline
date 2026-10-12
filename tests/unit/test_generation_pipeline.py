@@ -132,7 +132,7 @@ async def test_pipeline_disabled_refuses_before_any_stage(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("fields", "code", "status"),
     [
-        ({"n": 99}, "n_exceeds_profile_limit", 400),
+        ({"n": 65}, "n_exceeds_job_protocol_bound", 400),
         ({"n": 0}, "inference_setting_out_of_bounds", 400),
         ({"generator_id": "nope"}, "generator_unknown", 400),
         ({"generator_id": "qwen-image-2.1"}, "generator_disabled", 503),

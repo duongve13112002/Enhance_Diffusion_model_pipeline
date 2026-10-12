@@ -299,7 +299,8 @@ def _off(**updates: Any) -> Callable[[], Any]:
         ({"max_keyword_characters": "128"}, "valid integer"),
         ({"keyword_scripts": ()}, "at least 1 item"),
         ({"keyword_scripts": ("latin", "latin")}, "keyword scripts must be unique"),
-        ({"keyword_scripts": ("cyrillic",)}, "Input should be"),
+        ({"keyword_scripts": ("cherokee",)}, "Input should be"),
+        ({"keyword_scripts": ("LATIN",)}, "Input should be"),
         ({"keyword_scripts": "latin"}, "valid tuple"),
         ({"knowledge": KNOWLEDGE}, "mode off cannot claim a knowledge client"),
         ({"unexpected": 1}, "Extra inputs"),
@@ -329,11 +330,11 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
 
 
 def test_the_keyword_gate_limits_flow_through_with_non_default_values() -> None:
-    settings = _off(max_keyword_characters=7, keyword_scripts=("han", "latin"))()
+    settings = _off(max_keyword_characters=7, keyword_scripts=("han", "cyrillic", "lao"))()
     assert settings.max_keyword_characters == 7
-    assert settings.keyword_scripts == ("han", "latin")
-    assert settings.model_dump(mode="json")["keyword_scripts"] == ["han", "latin"]
-    # Every configurable script has a closed cue list in the gate, and only those.
+    assert settings.keyword_scripts == ("han", "cyrillic", "lao")
+    assert settings.model_dump(mode="json")["keyword_scripts"] == ["han", "cyrillic", "lao"]
+    # The configurable scripts are exactly the gate's allowlist.
     annotation = GenerationRetrievalSettings.model_fields["keyword_scripts"].annotation
     assert frozenset(get_args(get_args(annotation)[0])) == KEYWORD_SCRIPTS
 
@@ -419,7 +420,8 @@ def test_the_tracked_profiles_keep_generation_retrieval_off_and_out_of_the_dump(
     retrieval = settings.generation_pipeline.retrieval
     assert retrieval.mode == "off" and retrieval.knowledge is None
     assert retrieval.keyword_source == "original" and retrieval.enhanced_keyword_budget_calls == 0
-    assert retrieval.max_keyword_characters == 128 and retrieval.keyword_scripts == ("latin",)
+    assert retrieval.max_keyword_characters == 128
+    assert frozenset(retrieval.keyword_scripts) == KEYWORD_SCRIPTS
     # The declared block (with the generator registry) is part of the digest; retrieval off.
     assert settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]["mode"] == "off"
     assert (

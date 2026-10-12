@@ -31,6 +31,7 @@ from image_correction.generation_keyword_gate import (
     ZERO_QUANTITY,
     KeywordGate,
     denial_cue_spans,
+    denial_cues,
     denial_refusal,
     generation_subject_is_safe,
     generation_subject_refusal,
@@ -89,7 +90,11 @@ def test_ordinary_open_vocabulary_text_is_admitted(text: str) -> None:
         ("don't", NEGATION_CUE),
         ("don\N{RIGHT SINGLE QUOTATION MARK}t", NEGATION_CUE),
         ("dont", NEGATION_CUE),
-        ("sleeveless shirt", NEGATION_CUE),
+        # Decision 282g: no suffix rule; "sugar-free" holds the whole word "free".
+        ("sleeveless shirt", None),
+        ("stainless steel kettle", None),
+        ("wireless earbuds", None),
+        ("removable lid", None),
         ("sugar-free cake", NEGATION_CUE),
         ("lacking wheels", NEGATION_CUE),
         ("except bananas", NEGATION_CUE),
@@ -115,7 +120,7 @@ def test_ordinary_open_vocabulary_text_is_admitted(text: str) -> None:
         ("n\N{CYRILLIC SMALL LETTER O} hat", NEGATION_CUE),
     ],
 )
-def test_denial_cues_refuse_on_word_boundaries(text: str, expected: str) -> None:
+def test_denial_cues_refuse_on_word_boundaries(text: str, expected: str | None) -> None:
     assert refusal(text) == expected, text
 
 
@@ -217,8 +222,10 @@ def test_han_is_admitted_only_when_configured_and_its_cues_refuse() -> None:
     assert refusal("没有熊猫", BOTH) == NEGATION_CUE
     assert refusal("零只猫", BOTH) == ZERO_QUANTITY
     assert refusal("猫的照片", BOTH) == IMAGE_REFERENCE
-    # Kana and Hangul are HAN-family letters without a cue list: unsupported.
-    assert refusal("ねこ", BOTH) == SCRIPT_UNSUPPORTED
+    # F2: kana and Hangul are HAN-family letters; with no cue list they rely on the planner
+    # ledger (residual R-F2). Not configured, HAN stays unsupported.
+    assert refusal("ねこ", BOTH) is None and refusal("고양이", BOTH) is None
+    assert refusal("ねこ", LATIN) == SCRIPT_UNSUPPORTED
     assert refusal("cat 猫", BOTH) == SCRIPT_MIXED
 
 
@@ -239,7 +246,8 @@ def test_the_configured_length_bound_applies_to_the_normalized_query() -> None:
         (True, frozenset({"latin"}), "positive integer"),
         (8, frozenset(), "non-empty"),
         (8, {"latin"}, "non-empty frozenset"),
-        (8, frozenset({"cyrillic"}), "admitted keyword scripts"),
+        (8, frozenset({"cherokee"}), "admitted keyword scripts"),
+        (8, frozenset({"LATIN"}), "admitted keyword scripts"),
     ],
 )
 def test_the_gate_refuses_invalid_limits(
@@ -285,8 +293,10 @@ def test_the_roster_subject_gate(subject: object, expected: str | None) -> None:
     assert generation_subject_is_safe(subject) is (expected is None)
 
 
-# Alignment with the reviewed-ledger lexicon: every cue it recognizes is a cue here, so the
-# surface gate never admits a word the ledger's own scope analysis treats as a denial.
+# Alignment with the reviewed-ledger lexicon: every whole-word cue it recognizes is a cue
+# here. Its glued privative forms ("sugarfree", "sleeveless") are suffix rules that decision
+# 282g removed from generation prose, where the planner's typing decides; a tags, JSON or
+# XML prompt still unions the reviewed scope (``generation_negative_scope``).
 
 _REVIEWED_SAMPLES = " ".join(
     (
@@ -296,7 +306,7 @@ _REVIEWED_SAMPLES = " ".join(
         "avoid prohibited forbidden omit omitted deny denied cannot unable non sans instead",
         "rather minus devoid missing ban banned bans banning nil thiếu vắng nothing nobody",
         "nowhere zero negative negatives negation neg exclusion exclusions unwanted undesired",
-        "remove removes removed removing removal sugarfree sleeveless free less",
+        "remove removes removed removing removal free less",
     )
 ).split()
 _REVIEWED_PATTERNS = (_NEGATION_MARKERS, _UNSUPPORTED_DENIAL, _ABSENCE_TAINT)
@@ -323,8 +333,28 @@ def test_a_word_the_reviewed_lexicon_matches_is_always_a_gate_cue_property(word:
     if re.fullmatch(r"[a-z]+(?:'[a-z]+)?", word) is None:
         return
     view = reviewed_fold(word)
-    if any(pattern.fullmatch(view) for pattern in _REVIEWED_PATTERNS):
+    # Decision 282g leaves only the glued privative forms ("afree", "sleeveless") to the ledger.
+    glued = re.fullmatch(r"[a-z']+(?:free|less)", view) is not None
+    whole = (_NEGATION_MARKERS, _UNSUPPORTED_DENIAL) if glued else _REVIEWED_PATTERNS
+    if any(pattern.fullmatch(view) for pattern in whole):
         assert denial_cue_spans(word), word
+
+
+@pytest.mark.parametrize(
+    ("text", "keys"),
+    [
+        # Unnamed reviewed stems stay cues that nothing lifts; listed words stay liftable.
+        ("exceptional cake", [None]),
+        ("absentee ballot", [None]),
+        ("lackluster lamp", [None]),
+        ("lacking wheels", ["lacking"]),
+        ("avoidance zone", ["avoidance"]),
+        ("removable lid", []),
+        ("sleeveless shirt", []),
+    ],
+)
+def test_unnamed_reviewed_stems_stay_unliftable_cues(text: str, keys: list[str | None]) -> None:
+    assert [key for _, _, key in denial_cues(text)] == keys
 
 
 # Hypothesis property: no text containing a listed negation or zero cue, in any Unicode

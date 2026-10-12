@@ -93,6 +93,7 @@ from .image_generation import (
     GenerationResult,
     GenerationSettings,
     GenerationWorkItem,
+    limit_detail,
     normalize_generation,
     read_generation_json,
     recheck_generation_evidence,
@@ -107,6 +108,9 @@ from .images_edit_endpoint import (
     ImagesEditInputError,
     ImagesEditLimits,
     build_images_edit_request,
+    images_edit_count,
+    images_edit_items,
+    images_edit_items_response,
     images_edit_response,
     openai_error_body,
     read_images_edit_upload,
@@ -1818,6 +1822,37 @@ def create_editor_app(
             except GenerationError as error:
                 return refuse(error.status, error.code, error.param, error.detail)
 
+        async def images_edit_many(edit_request: EditRequest, count: int, deadline: float) -> Any:
+            """Serve ``n > 1`` as a bounded loop of single edits in seed order (R3-FIX-282-B
+            D3): no editor backend takes a multi-candidate edit. Any failed item fails the
+            whole request; before each further item, a remaining budget below the longest
+            finished item answers ``edit_deadline_infeasible`` and frees the GPU early."""
+
+            clock = asyncio.get_running_loop().time
+            finished: list[tuple[EditRequest, EditorResult]] = []
+            longest = 0.0
+            for item in images_edit_items(edit_request, count):
+                if finished and deadline - clock() < longest:
+                    detail = limit_detail("n", count, len(finished), what="finished in time")
+                    return openai_error(504, "edit_deadline_infeasible", detail)
+                started = clock()
+                result = await run_non_abandonable_thread(
+                    service.edit,
+                    item,
+                    timeout_seconds=_remaining_budget(deadline, service.config),
+                )
+                longest = max(longest, clock() - started)
+                if result.status is not EditorResultStatus.COMPLETED:
+                    return openai_error(*result_failure_status(result))
+                finished.append((item, result))
+            try:
+                body = images_edit_items_response(
+                    finished, max_output_bytes=service.config.max_output_bytes
+                )
+            except ValueError:
+                return openai_error(500, "invalid_output")
+            return JSONResponse(body, status_code=200)
+
         @app.post(IMAGES_EDIT_PATH)
         async def images_edit_route(request: Request) -> Any:
             # R2 WP12-A2: the OpenAI Images Edit protocol, sharing admission, deadline
@@ -1869,6 +1904,9 @@ def create_editor_app(
                         config=selected_config,
                         max_image_pixels=service.config.max_image_pixels,
                     )
+                    count = images_edit_count(upload.fields)
+                    if count > 1:
+                        return await images_edit_many(edit_request, count, deadline)
                     result = await run_non_abandonable_thread(
                         service.edit,
                         edit_request,

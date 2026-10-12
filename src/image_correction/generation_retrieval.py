@@ -230,6 +230,7 @@ def _candidate_keyword(
     keyword_id: str,
     source: GenerationKeywordSource,
     waived_numbers: frozenset[str] = frozenset(),
+    waived_cues: frozenset[str] = frozenset(),
 ) -> GenerationKeyword:
     if source == "original":
         requirement_id = candidate.requirement_id
@@ -251,6 +252,7 @@ def _candidate_keyword(
         stated_attributes=candidate.stated_attributes,
         facets=candidate.facets,
         waived_numbers=waived_numbers,
+        waived_cues=waived_cues,
     )
 
 
@@ -317,6 +319,7 @@ def build_generation_keyword_set(
                 keyword_id=f"G{len(keywords) + 1}",
                 source="original",
                 waived_numbers=base.waived_numbers.get(candidate.requirement_id, frozenset()),
+                waived_cues=base.waived_cues.get(candidate.requirement_id, frozenset()),
             )
         )
     used_source: EnhancedKeywordsSource = "none"
@@ -417,6 +420,7 @@ def _admit_caller_keywords(
             keyword_id=f"G{len(keywords) + 1}",
             source="caller_enhanced",
             waived_numbers=extra.waived_numbers.get(candidate.requirement_id, frozenset()),
+            waived_cues=extra.waived_cues.get(candidate.requirement_id, frozenset()),
         )
         if keyword.status == "request":
             if used >= k:

@@ -132,7 +132,7 @@ async def test_submit_runs_the_job_and_get_shows_the_pass_proof(tmp_path: Path) 
         ({"prompt": PROMPT_TAGS, "allow_cloud": "yes"}, 422, "generation_request_invalid"),
         ({"n": 1}, 422, "generation_request_invalid"),
         ([PROMPT_TAGS], 422, "generation_request_invalid"),
-        ({"prompt": PROMPT_TAGS, "n": 99}, 400, "n_exceeds_profile_limit"),
+        ({"prompt": PROMPT_TAGS, "n": 65}, 400, "n_exceeds_job_protocol_bound"),
         ({"prompt": PROMPT_TAGS, "generator_id": "nope"}, 400, "generator_unknown"),
         ({"prompt": PROMPT_TAGS, "generator_id": "qwen-image-2.1"}, 503, "generator_disabled"),
         ({"prompt": PROMPT_TAGS, "seed": -1}, 400, "seed_invalid"),
@@ -148,8 +148,8 @@ async def test_refused_bodies_create_no_job_and_call_no_stage(
     async with client_for(build_app(service)) as client:
         response = await post(client, body)
     assert (response.status_code, response.json()["error"]) == (status, code)
-    if code == "n_exceeds_profile_limit":
-        assert response.json()["detail"] == "n: 99 requested, profile limit 4"
+    if code == "n_exceeds_job_protocol_bound":
+        assert response.json()["detail"] == "n: 65 requested, job protocol bound 64"
     else:
         assert set(response.json()) == {"error"}
     assert stages.events == [] and store.count_open() == 0

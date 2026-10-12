@@ -5724,8 +5724,9 @@ class GenerationRetrievalSettings(FrozenConfigModel):
 
     Keywords are open-vocabulary (R3-VOCAB-WIDEN): ``max_keyword_characters`` bounds the
     normalized keyword query (at most the knowledge contract cap) and ``keyword_scripts``
-    names the letter scripts the surface gate admits; each listed script has a closed cue
-    list in ``generation_keyword_gate``, so no other script can be enabled.
+    names the letter-script families the surface gate admits, from its closed allowlist
+    (the families the local embedding tokenizers cover). Only Latin and CJK have lexical
+    negation cue lists; the other scripts rely on the planner ledger alone (decision 282g).
     """
 
     mode: Literal["off", "auto"]
@@ -5736,7 +5737,35 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     enhanced_keyword_budget_calls: StrictInt = Field(ge=0, le=2)
     pre_check: Literal["off", "reference_audit_text"]
     max_keyword_characters: StrictInt = Field(ge=1, le=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS)
-    keyword_scripts: tuple[Literal["latin", "han"], ...] = Field(min_length=1, max_length=2)
+    # The admitted families mirror ``generation_keyword_gate.KeywordScript`` (a unit test
+    # pins the parity; importing the gate here would be circular).
+    keyword_scripts: tuple[
+        Literal[
+            "latin",
+            "han",
+            "cyrillic",
+            "greek",
+            "arabic",
+            "hebrew",
+            "devanagari",
+            "bengali",
+            "tamil",
+            "thai",
+            "malayalam",
+            "telugu",
+            "gujarati",
+            "kannada",
+            "georgian",
+            "ethiopic",
+            "khmer",
+            "sinhala",
+            "lao",
+            "myanmar",
+            "armenian",
+            "gurmukhi",
+        ],
+        ...,
+    ] = Field(min_length=1, max_length=22)
     knowledge: GenerationRetrievalKnowledgeSettings | None
 
     @model_validator(mode="before")

@@ -95,3 +95,19 @@ Task: [GEN-VERIFY-ESC](../tasks/R3_GEN_VERIFY_ESC_TASK.md). Haiku 5.5 only, comp
 ## Concurrency
 
 Jobs overlap up to `admission.max_concurrent_jobs`; local GPU stages share `admission.max_concurrent_heavy_stages` (1 on dev and the 8 GB example, 4 elsewhere) behind the host GPU lease; the hosted generation stage uses its own limit. See [gpu-execution.md](gpu-execution.md).
+
+## Image count n (R-221, decisions 278, 281a, 282a)
+
+- **Splitting and dispatch.** A job's `n` (default `generation_pipeline.n.default`) has no profile maximum. It is split into calls of at most the generator's per-call `request.max_n` with consecutive seeds. Up to `generators.<id>.batch.parallel_calls` calls run at once inside the job's single heavy hold, and the rest queue. Results are stored in plan order.
+- **Refusals.** n above 64 (one job's candidate protocol bound) is refused `n_exceeds_job_protocol_bound`. A measured `batch.seconds_per_call` that cannot fit `deadlines.generation_seconds` is refused `generation_deadline_infeasible`. A provisional batch never refuses.
+- **Cancellation and shortfalls.** Cancel, overrun and deadline cancel every started call. Fewer images than requested cap `n_incomplete`.
+- **Measurement.** `scripts/generation_batch_measure.py` measures the batch values ([scripts/README.md](../scripts/README.md)).
+- **Images Edit.** Images Edit accepts `n > 1` as a bounded per-seed loop that returns all items or fails.
+
+Details: [N083](note/N083-generation-n-batching-negation-scripts.md).
+
+## Keywords: negation and scripts (R-239, R-050, decision 282g)
+
+- **Negation.** The planner ledger decides negation, not word suffixes. A closed whole-word cue inside a NEGATIVE span with a dependency is accounted. A liftable cue (drop, remove, free, less, ...) inside an affirmative planner ENTITY/ATTRIBUTE span is lifted, so "sleeveless shirt" and "drop earrings" are requested. Core negators, zero quantities, exclusions and CJK cues are never lifted.
+- **Scripts.** `retrieval.keyword_scripts` selects from a 22-family allowlist (Latin, Han with kana and Hangul, Cyrillic, Greek, Arabic, Hebrew, Indic and Southeast Asian scripts, ...). Other families are `script_unsupported`, and mixed families are `script_mixed`.
+- **Residuals.** Only Latin and CJK have lexical cue lists; other scripts rely on the ledger alone (residual R-F2). Joiner spellings (ZWNJ/ZWJ) are refused, and so are CJK compounds holding a cue character (R-F1-CJK).

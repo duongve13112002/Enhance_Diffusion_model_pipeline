@@ -21,8 +21,8 @@
 POST /v1/generation/jobs  (generation-v1; correction service hosts the orchestrator, N077 pattern)
   request: prompt, [enhanced_prompt], [generator_id], [n], [selection], [correction], [size], [seed]
   |
-  0. admission: generator_id in profile map and enabled (else refuse, no reroute); n <= profile n.max
-  |   (else refuse n_exceeds_profile_limit); cloud generator needs policy.allow_cloud + budget;
+  0. admission: generator_id in profile map and enabled (else refuse, no reroute); no profile n
+  |   maximum (decisions 278, 282a; N083); cloud generator needs policy.allow_cloud + budget;
   |   caller enhanced_prompt only if enhancement.mode admits it (R-188; see Q1)
   |
   1. PLAN (R-206): one text-only planner call on the ORIGINAL prompt -> RequirementLedger
@@ -45,7 +45,8 @@ POST /v1/generation/jobs  (generation-v1; correction service hosts the orchestra
   |   refs present -> POST /v1/images/edits (multipart image[] = references only, no mask,
   |                   canvas=none extension on managed listener), size explicit
   |   no refs      -> POST /v1/images/generations (unchanged)
-  |   n split into calls of <= per-call max_n with consecutive seeds
+  |   n split into calls of <= per-call max_n with consecutive seeds, batch.parallel_calls
+  |   in flight, the rest queued (N083)
   |
   5. SELECT + ACCEPT (R-221/R-222/R-165/R-218): every candidate verified against the ORIGINAL
   |   ledger (no SOURCE) + identity judgement vs references (+ DINO cosine, report-only)
@@ -80,7 +81,7 @@ Contract details:
 ### `n` and the schema `le=8`
 
 - `image_generation.py:204` `max_n: StrictInt = Field(ge=1, le=8)` mirrors `editor_worker_protocol.py:20` `MAX_BATCH_ITEMS = 8`, enforced again at `config.py:2160` (`gen.max_n > max_batch_size` refuses) and `config.py:2006` (`max_batch_size ... le=8`). **Justification: it is a per-call worker batch limit (`protocol-bound`), not a product limit.** It stays, renamed in docs as "per-call max_n".
-- Product `n` (Q-3 "Không có tối đa nha chỉ có mặc dịnh là 2 nha"; Q-5 "Mặc định 2, giới hạn theo máy trong config") is decoupled: `generation_pipeline.n.default = 2`, `generation_pipeline.n.max` = per-profile technical limit (VRAM, deadline, queue). The orchestrator splits n into ceil(n / per-call max_n) calls with consecutive seeds (`GenerationResult.effective_seeds = seed + i`, `image_generation.py:320`). Above `n.max`: refuse `n_exceeds_profile_limit` naming the limit and the profile. The parser bound on `n.max` is a sanity bound (`protocol-bound`, 64) documented as such, not a product maximum.
+- Product `n` (Q-3 "Không có tối đa nha chỉ có mặc dịnh là 2 nha"; Q-5 "Mặc định 2, giới hạn theo máy trong config") is decoupled: `generation_pipeline.n.default = 2`. The orchestrator splits n into ceil(n / per-call max_n) calls with consecutive seeds (`GenerationResult.effective_seeds = seed + i`, `image_generation.py:320`). **Superseded by decisions 278 and 282a (R3-FIX-282, [N083](N083-generation-n-batching-negation-scripts.md)):** there is no profile `n.max` and no `n_exceeds_profile_limit`; up to `generators.<id>.batch.parallel_calls` calls run at once and the rest queue. The only count refusals are `n_exceeds_job_protocol_bound` (one job holds at most 64 candidates, `protocol-bound`) and `generation_deadline_infeasible` (only from a measured `batch.seconds_per_call`).
 
 ## 3. Modules and interfaces
 
@@ -180,8 +181,9 @@ Changes:
 | `generation_pipeline.generators.<id>` | union `openai_images` / `gemini` | flux2-klein, qwen-image-2.1 | qwen-image-2.1, flux2-klein, turbo slot (Vast only) | id pattern; kind discriminator; no extra fields | configurable |
 | `...generators.<id>.reference_generation.enabled` | bool | false until qualified | false until qualified | true requires a qualification record | configurable |
 | `...generators.<id>.reference_generation.max_reference_images` | int | FLUX profile hard limit | Qwen 10 | 1..artifact limit (Qwen 10, external endpoint limit) | configurable within artifact-bound limit |
-| `generation_pipeline.n.default` | int | 2 | 2 | 1 <= default <= max | configurable |
-| `generation_pipeline.n.max` | int | 4 (provisional; set from the R-216 latency/VRAM measurement) | 8 (provisional until H200 run) | default <= max <= 64 sanity bound | configurable; 64 protocol-bound |
+| `generation_pipeline.n.default` | int | 2 | 2 | 1..64 | configurable |
+| `generation_pipeline.n.max` | removed (decision 278) | - | - | a profile declaring it is refused with a migration message | - |
+| `generators.<id>.batch` (`status`, `measurement_sha256`, `parallel_calls`, `seconds_per_call`) | block | provisional, 1 | provisional, 2 | N083 | configurable |
 | per-call `max_n` (existing) | int | 2 | 8 | <= `MAX_BATCH_ITEMS` 8 | protocol-bound |
 | `generation_pipeline.retrieval.mode` | `off`/`auto` | off | off | auto requires knowledge principal configured | configurable |
 | `...retrieval.max_keywords` (k) | int | 4 | 8 | 1..service `max_keywords` | configurable |
@@ -230,7 +232,7 @@ Every new field also updates `tests/config_factories.py` (lesson) and gets an ov
 | Identity `unknown` / `mismatch` / `contradicts` | not passed | not passed | per candidate |
 | Job deadline | best existing candidate as `completed_unverified`, else `failed` | capped | `deadline_exceeded` |
 | Cancel | stop at next stage boundary, release resources | `cancelled` | stage |
-| n > profile `n.max` | refused at admission | refused | `n_exceeds_profile_limit` |
+| n > 64 (job protocol bound) or measured calls exceed the generation deadline | refused at admission | refused | `n_exceeds_job_protocol_bound` / `generation_deadline_infeasible` |
 | Unknown / disabled generator | refused | refused | `generator_unavailable` |
 | Cloud generator without `allow_cloud` | refused | refused | `cloud_not_allowed` |
 | Gemini budget exhausted | `failed`, no fallback | failed | `cloud_budget_exhausted` |
@@ -254,7 +256,7 @@ CPU unit/contract (default suite, labelled doubles):
 - planner: invocation without image; refusal when `include_source_image` and no image; each provider path.
 - retrieval: principal binding (wrong principal refused, both directions); keyword source option ordering; allocator property test vs correction allocator; over-cap >=1 per keyword; no match vs unavailable (cap only for unavailable); expiry.
 - enhancement: references reach `request_inline_completion`; additive check property tests (dropped, changed, negated, count added, binding changed rejected; added detail accepted); index-token refusal; budget on composed prompt; strict unchanged for correction.
-- wire: multipart `image[]` order, `canvas=none` capability selection, absent `size` refused, external endpoint unqualified -> capability not advertised; per-call n chunking and seeds; `n_exceeds_profile_limit`.
+- wire: multipart `image[]` order, `canvas=none` capability selection, absent `size` refused, external endpoint unqualified -> capability not advertised; per-call n chunking and seeds; `n_exceeds_job_protocol_bound`.
 - acceptance: verification without source; ranking determinism; unverifiable never passes; manual selection never changes a verdict.
 - correction chaining: no `retrieve` call (spy), same bundle id, original ledger reused.
 - config: every field override + refusal; migration refusal for root `generation`.
@@ -289,7 +291,7 @@ Not questions: R-229 (approved, decision 225). PM proposals pending user review:
 - Ideogram 4.5 JSON prompt: interface note only (R-224).
 - Leading-product quality (CLAUDE.md s10, decisions 185/186/191) is measured by the R3-E2E criteria, not by this design.
 - Audit G8 (register corrections, PM-owned), G9 (A4/A5), G10 (automatic ADD, own task): not designed here.
-- dev per-call `max_n` (today 2) and `n.max` are unmeasured on 8 GB; R-216 sets them.
+- dev per-call `max_n` (today 2) and `batch` are unmeasured on 8 GB; `scripts/generation_batch_measure.py` measures them (N083).
 
 ## 12. Requirement trace
 

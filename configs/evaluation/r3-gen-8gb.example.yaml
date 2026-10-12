@@ -1607,9 +1607,9 @@ knowledge:
         - image/webp
 # R3 GEN-CONFIG: the generator registry replaces the root generation block (N078 3.4).
 # A request names one generator id or takes default_generator; an unknown or disabled id is
-# refused and never rerouted. n.default is the images per request; n.max is this machine's
-# limit (provisional until the R-216 measurement); per-call max_n inside each client stays
-# the worker batch limit that only splits a larger n into calls. Committed profiles keep the
+# refused and never rerouted. n.default is the images per request; there is no product
+# maximum (decision 278). Per-call max_n inside each client is the worker batch limit that
+# splits a larger n into calls, queued per generators.<id>.batch (decisions 281a, 282a). Committed profiles keep the
 # pipeline and every generator off until a live qualification.
 # GEN-RETRIEVAL (R-219, R-225): automatic reference retrieval for generation under the
 # generation_retrieval principal. Off in every committed profile (R-233); an evaluation
@@ -1628,7 +1628,6 @@ generation_pipeline:
   default_generator: flux2-klein
   n:
     default: 2
-    max: 4
   # GEN-PIPELINE (R-165, R-219): job and stage deadlines in seconds (the stage times must fit in
   # job_seconds; a manual selection wait is outside the job, see acceptance), the durable job store
   # (project-contained; idempotency and byte retention TTLs), concurrent admission, and how each
@@ -1749,6 +1748,16 @@ generation_pipeline:
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 67108864
+      # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
+      # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
+      # Provisional until scripts/generation_batch_measure.py records a measurement: then
+      # status measured, its measurement_sha256 and seconds_per_call (only a measured time
+      # may refuse a request as generation_deadline_infeasible).
+      batch:
+        status: provisional
+        measurement_sha256: null
+        parallel_calls: 1
+        seconds_per_call: null
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
       prompt_budget:
         rule: flux2_klein_4b_chat
@@ -1822,6 +1831,16 @@ generation_pipeline:
           max_reference_bytes: 16777216
           max_reference_pixels: 16777216
           max_total_pixels: 167772160
+      # Decisions 281a, 282a: client.request.max_n is the per-call batch and the rest of n is
+      # queued, parallel_calls calls in flight (at most client.max_concurrent_requests).
+      # Provisional until scripts/generation_batch_measure.py records a measurement: then
+      # status measured, its measurement_sha256 and seconds_per_call (only a measured time
+      # may refuse a request as generation_deadline_infeasible).
+      batch:
+        status: provisional
+        measurement_sha256: null
+        parallel_calls: 1
+        seconds_per_call: null
       # R-245: the generator's own tokenizer measures the prompt budget (no byte estimate).
       prompt_budget:
         rule: qwen_image21_raw
@@ -1842,7 +1861,10 @@ generation_pipeline:
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
     max_keyword_characters: 128
-    keyword_scripts: [latin]
+    keyword_scripts:
+      [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
+      malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
+      armenian, gurmukhi]
     knowledge: null
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
