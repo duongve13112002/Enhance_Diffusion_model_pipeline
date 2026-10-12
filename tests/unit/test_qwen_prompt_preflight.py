@@ -815,7 +815,9 @@ def test_production_composition_wires_qwen_review_guard(
     invocation = SimpleNamespace(request=SimpleNamespace(request_id="job-1"))
     assert check(plan, invocation) == "qwen_prompt_budget_unsupported"  # type: ignore[operator]
     # A fitting alternative can justify review; selected Qwen registration still refuses.
+    # The check walks route_chain (primary then fallback, R3-FIX-282-A).
     correction.candidate_policy.ordered_service_ids = ("qwen", "other")
+    correction.candidate_policy.route_chain = ("qwen", "other")
     assert check(plan, invocation) is True  # type: ignore[operator]
 
 
