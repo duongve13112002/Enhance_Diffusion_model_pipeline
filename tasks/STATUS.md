@@ -16,18 +16,21 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 | CI run 7/8 (batch after the planner, Vast, quantity-caps and requirements merges) | 259, 277 | CI run 6 (38158702607) failed: test doubles and an SDK deadline (fixed `1aa0c310`, `b602535e`) and a real Vast scrub wrong-deletion bug (R3-VAST-SCRUB-FIX); run 7 (38164255745) tests `b602535e`; run 8 follows on the final head | [R3_VAST_SCRUB_FIX_TASK](R3_VAST_SCRUB_FIX_TASK.md) |
 | Workflow ideas from claude-mem (decision 272) | 272 | Queued after the R3 items: decision digest at SessionStart, FTS5 note search, LLM-free tool journal, secret filtering in hook writes, quota-aware skipping; pushed to GitHub when done | `.tmp/claude-mem-research/report.md` |
 | Requalification window, 8 GB GPU (user: "Ok nha bạn cứ chạy") | 260, 275 | After green batch CI: regenerate stale hash-scoped reports once (F2 applied `db574d4e`), knowledge index build and activation, e2e arms A and B, Qwen 1536 retry, correction-on e2e (R-165); then drop the `.flake8` per-file F401/F402 ignores for `config.py` (R3-LINTFIX, [task](R3_LINTFIX_TASK.md)) | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
-| Reference e2e arm B | 257, R-029, R-234 | `not_run`: references approved 2026-10-11 (Basenji 3, hoopoe 2, Nyckelharpa 2); key file `.secrets/generation-retrieval.api-key` created by the PM 2026-10-12 (decision 279); index build and activation by the PM after the GPU batch | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
-| Correction-on e2e | R-165 | `not_run`: needs the HTTP adapter | [R3_GPU_BATCH_TASK](R3_GPU_BATCH_TASK.md) |
+| Reference e2e arm B | 257, R-029, R-234 | `not_run` (GPU round 3): index build blocked: the secret loader rejects `generation-retrieval.api-key` ("unavailable or does not meet the security policy") and `correction-retrieval.api-key` is missing; user asked how to fix the keys (the PM never opens `.secrets`) | [R3_GPU_BATCH_RUNBOOK](R3_GPU_BATCH_RUNBOOK.md) |
+| Correction-on e2e | R-165 | Ran in GPU round 3 (arm C over HTTP, binding held); all 5 `completed_unverified` / `ledger_untrusted`, correction `planning_requires_review` (known 2B planner limit, R3-PLANNER-DIAG); wall p50 65.1 s, p95 89.2 s | [R3_GPU_ROUND3_TASK](R3_GPU_ROUND3_TASK.md) |
 | Planner re-test with a larger VLM on Vast | 261 | After the rental (L40S): Qwen3.8-27B unsloth UD-Q2_K_XL + mmproj-F16 | [N079](../docs/note/N079-vast-gpu-host.md) |
 | Qwen 1536 HTTP images-edit | R2 requal | Unqualified on this host; retry in the requalification window with a fresh output directory per attempt | [R3_REQUAL_DIAG_TASK](R3_REQUAL_DIAG_TASK.md) |
 | CI hardening sweep residual | 259 | Merged `87619a1a` (45 `time`/`asyncio`/`os` timing and process sites now patch a per-module view); residual: about 40 file-race `os.*` patches and global `select`/`signal`/`subprocess` patches remain process-wide (outside the brief) | [R3_CI_SWEEP_TASK](R3_CI_SWEEP_TASK.md) |
 | `.gitignore` F5 | plan | Lands with the R3 push | [IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md) |
+
+- PM decision pending user review (docs re-review N1/N2): while Claude is scarce, who is the second reviewer for high-risk work and who reviews ordinary Gemini work (Sol 6.1 ended)? See PM_POLICY.
 
 ## Merged since the code freeze (one line each; details in the task files)
 
 | Task | Result | Link |
 |---|---|---|
 | R3-LINTFIX, R3-CIFIX, R3-CIFIX2 | Lint/test fixes; CIFIX2 merged `27086e68`; CIFIX CI-only error block `not_run: needs CI log` | [R3_LINTFIX_TASK](R3_LINTFIX_TASK.md), [R3_CIFIX_TASK](R3_CIFIX_TASK.md) |
+| GPU round 3 (FLUX only, 280) | FLUX service, HTTP and images-edit requalified and rebound (`0a00e442`, bindings failures 0; SDXL/Qwen rows stale per 280); batch 57.9 s/call measured (E/B/C; D provisional); embedding smoke ok; arms E and C 0 of 5 trusted (2B planner); Gemini 1 call (3 of 5 left) | [R3_GPU_ROUND3_TASK](R3_GPU_ROUND3_TASK.md) |
 | GPU batch run 1 | FLUX, Qwen-2048, embedding requalified (profile D); SDXL, Qwen 1536 HTTP, Qwen refs/base not; e2e arm A 0 of 5; Gemini smoke 0 calls; arm B `not_run` | [R3_GPU_BATCH_TASK](R3_GPU_BATCH_TASK.md) |
 | R3-REQUAL-DIAG | Qwen 1536: reused output directory and RAM admission arithmetic; no gate lowered | [R3_REQUAL_DIAG_TASK](R3_REQUAL_DIAG_TASK.md) |
 | R3-PLANNER-DIAG, R3-HAIKU-PLANNER-DIAG | 2B planner does not decompose long prompts (fail-closed is correct; jobs end `completed_unverified`); Haiku passes the atomic rule 5/5 but no trusted ledger on first reply (10 calls, ledger 10/60) | [R3_PLANNER_DIAG_TASK](R3_PLANNER_DIAG_TASK.md), [R3_HAIKU_PLANNER_DIAG_TASK](R3_HAIKU_PLANNER_DIAG_TASK.md) |
