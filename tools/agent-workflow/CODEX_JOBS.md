@@ -5,7 +5,7 @@ Policy limits come from [PM_POLICY](../../tasks/PM_POLICY.md); this page adds no
 
 ## Launch
 
-- Models and tiers: Luna (tier 1), Sol 6.1 (tier 2 first choice), Astra (tier 4, at most 3 attempts). Attempt budgets and who goes first: PM_POLICY "Models and the implementation ladder".
+- Models and tiers: Luna (tier 1), Sol 6.1 (tier 2 first choice), Astra (tier 4, at most 3 attempts). Attempt budgets and who goes first: the Codex ladder text is archived verbatim in [PM_POLICY-to-20261012](../../tasks/archive/PM_POLICY-to-20261012.md) (Codex ended, decision 209).
 - Briefs end with the [footer](../../tasks/AGENT_BRIEF_FOOTER.md). Codex sandboxes cannot write the test-slot lock directory, so Codex agents run tests directly, singly, with `-n` at most 2 (footer rule 10). The Codex sandbox denies `.secrets/`.
 - The launch command and arguments: not documented in the repo. The PM uses the machine-local plugin (skills `codex:rescue`, `codex:setup`).
 - Register the job in `.tmp/pm-state/agents.json` as `{kind: "codex", id, cwd, label, started, max_minutes}` (format in the header of [pm-supervisor.ps1](pm-supervisor.ps1)).
@@ -23,4 +23,4 @@ Policy limits come from [PM_POLICY](../../tasks/PM_POLICY.md); this page adds no
 
 ## Review routing
 
-Fresh reviewers are never weaker than the implementer; a stronger model reviews Luna's work. Astra and Fable review only as PM_POLICY allows. Claude-scarce mode: PM_POLICY.
+Fresh reviewers are never weaker than the implementer; a stronger model reviews Luna's work. Astra and Fable review only as the archived [PM_POLICY-to-20261012](../../tasks/archive/PM_POLICY-to-20261012.md) allowed. Claude-scarce mode: PM_POLICY.
