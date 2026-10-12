@@ -119,3 +119,35 @@ For the PM:
 - Update the `256cb31c...` pin and the example for the dev rebind (the 2 tests above).
 - A D batch measurement needs D's FLUX generator enabled with a matching qualification request.
 - The Qwen3.5-2B planner yields `ledger_untrusted` on every prompt (arms E, C and the Gemini smoke): no job reached `completed`, so no quality evidence reaches the user's criteria until the planner/verifier path produces a trusted ledger.
+
+## R3-GPU-ARM-B (2026-10-12)
+
+Head 198ccd09. Evidence `runs/r3-gpu/armb-20261012-223943/`; arm output `runs/r3-gpu-armb-arms/b-20261012-223943/`. Scratch `.tmp/r3-gpu-armb/`.
+
+- Preflight: `verify_evidence_bindings.py` dev and B: failures 0; profile B (`configs/evaluation/r3-gen-8gb-e2e-reference.local.yaml`, already holds the knowledge/auto_bundle block, both principals at `.secrets/{generation,correction}-retrieval.api-key`, `retrieval.mode auto`, `reference_verification on`): `doctor` status ok. No file under `.secrets/` was opened.
+- Step 2: `knowledge-serve` on 8092 (loopback). `POST /knowledge-v1/index/builds` (Idempotency-Key `r3-armb-20261012-223943`, no service key): build `build-ec0eaa18c97749ebb34cce015e5acad6`, `ready` after about 16 s, `indexedRecords 24`, candidate `snapshot-c2b8cfec702830b8e2b6fedc`. `POST .../activate` with `If-Match` (status etag): HTTP 200, `activeRevision snapshot-c2b8cfec702830b8e2b6fedc`, state idle. Embedding ran in the knowledge process (peak 1,730 MiB, back to 0). No set-pin, decide or approval, no curator PIN.
+- Counts (read-only SQLite on the store): approved heads 180 = 24 source_document + 24 each of applicability, assertion, asset, provenance_activity, rights_policy, transfer_policy + 11 concept + 1 publisher; pending_review heads (15 per kind) are not approved and not indexed. Matches the expected 24 sources and 180 approved heads.
+- Step 3 running: FLUX listener (profile B) + knowledge-serve; plan = tracked arm E/C 5 prompts + e2e-041/042/044 (reference subjects), `gemini_success_budget 0`, `allow_cloud false`.
+- Step 3 result (run `runs/r3-gpu-armb-arms/b-20261012-223943/`, run-summary sha256 `94f517611aa8d95d2d811867170c31423e317fd01c2c48a45519d7af30bcab97`; logs, sampler, per-case table `runs/r3-gpu/armb-20261012-223943/arm-b/`): driver finished, 8 cases, **0 completed**, wall 956.4 s. Gemini 0 calls (`allow_cloud false`, budget 0), Claude not configured. Quality unjudged.
+
+| Case | Wall s | Outcome / reason | Retrieval | Plan s | Gen s | Verif s | Deliverable (12) |
+|---|---|---|---|---|---|---|---|
+| e2e-001 | 75.1 | completed_unverified, cap ledger_untrusted | skipped (ledger_untrusted) | 9.0 | 62.9 | 0.0 | ece1caedfbd2 |
+| e2e-006 | 65.1 | same | skipped | 10.2 | 51.4 | 0.0 | 5d6090948f6d |
+| e2e-022 | 60.1 | same | skipped | 8.2 | 51.3 | 0.0 | 48399dba8ffe |
+| e2e-027 | 85.1 | same | skipped | 29.1 | 53.0 | 0.0 | 5865ca7d00f2 |
+| e2e-033 | 65.1 | same | skipped | 10.3 | 50.4 | 0.0 | bf8f5f976f4e |
+| e2e-041 Basenji | 60.3 | **failed**, `planner_identity_missing` (planning 58.0 s, no generation) | none | 58.0 | - | - | none |
+| e2e-042 hoopoe | 60.1 | completed_unverified, ledger_untrusted | skipped | 6.5 | 52.5 | 0.0 | 0d91758bfd63 |
+| e2e-044 Nyckelharpa | 65.1 | completed_unverified, ledger_untrusted | skipped | 11.8 | 51.5 | 0.0 | ebb9e183f39d |
+
+- Driver wall per job (nearest rank, n=8): **p50 65.1 s, p95 85.1 s**. Stage seconds come from the job `timeline` (monotonic); the 5 s driver poll rounds the wall.
+- **Retrieval and reference verification were NOT exercised.** Every job that planned ended `retrieval: {status: skipped, reason: ledger_untrusted}`, so no reference ids were retrieved, no per-reference verdicts exist, and the knowledge service log shows zero retrieval or bundle requests (only /health, /index/status, build, activate). Cause: the known 2B planner limit (no trusted ledger => retrieval skipped, enhancement skipped, `send_references false`), diagnosed under R3-LEDGER-DIAG; not fixed here. Stage timings for enhancement, retrieval and reference verification: none exist (not run). e2e-041 failed earlier in planning (`planner_identity_missing`, a different planner failure on the Basenji prompt; the job record holds no further detail). Deliverables for the five shared prompts are byte-identical to arms E and C (same seeds), as expected.
+- Peak VRAM sampled at 5 s: 3,962 MiB (22:55:07, 64 C; the sampler can miss a shorter peak), peak temperature line `2026/10/12 22:57:23.098, 522, 73` (below 85 C; no abort). Cooldown: the driver's 60 s between jobs; knowledge build ran at 51 C.
+- Teardown: stopped by literal PID (launcher and real child): FLUX listener 16904 and 14036 (and child 7912), knowledge 9932 and 8188 (and child 23088), samplers 17296 and 3176; driver 25056 had exited. Ports 8101/8092/8093/8070 free, VRAM 0 MiB (baseline 0), no compute apps, 48 C. Only the activated index remains in `data/knowledge/index/` (untracked, intended).
+
+Configuration audit: no source or tracked config change; ignored profile B was used as found (knowledge block, both principals, `retrieval.mode auto`, `reference_verification on`). The plan copy (`gemini_success_budget 0`, `output_root`) is `test-only` scratch. No literal changed.
+
+`not_run`: retrieval of references, per-reference verification verdicts, enhancement/retrieval/reference-verification stage timings, correction, Gemini and Claude (ledger_untrusted blocks the whole retrieval path; brief forbids a workaround).
+
+Handoff labels: **Current status:** knowledge index built (`build-ec0eaa18c97749ebb34cce015e5acad6`, 24 records) and active; arm B ran on FLUX only but retrieval never started. **Done:** preflight, build, activation, counts, 8-job arm B, teardown. **Next agent must do:** R3-LEDGER-DIAG so a trusted ledger exists; then rerun arm B (the index is already active; start `knowledge-serve` + listener under B, no rebuild). **Must not be repeated:** FLUX requalification, rebinds, batch measure, embedding smoke, index build/activation, arms E/C.
