@@ -74,7 +74,7 @@ Fresh agents that did not write a change review it; a reviewer is never weaker t
 
 No Claude implementation; Claude usage is reserved for the PM, subagents only if truly necessary. Ordinary: Gemini reviews Codex work, Sol 6.1 reviews Gemini work. High-risk: fresh Sol 6.1 plus Gemini, Opus 5.5 once on the final integration candidate. A task bound for a Claude rung moves to the next Codex rung; Fable stays unused. When the PM's quota runs low it writes a full resume point in `tasks/STATUS.md` and stops, never handing the PM role to another model. Running Claude agents finish their current task. Ends when the user says the quota has reset.
 
-Codex ended (209), so the Codex-dependent routing above (Sol reviewing, Codex rungs) cannot run; no decision has replaced it. PM decision pending user review: while Claude is scarce, who is the second reviewer for high-risk work (CLAUDE.md section 13)? Old Codex text: [archive](archive/PM_POLICY-to-20261012.md).
+Codex ended (209), so the Codex-dependent routing above (Sol reviewing, Codex rungs) cannot run. Decision 292c replaces it: while Claude is scarce, high-risk work and Gemini-implemented work are reviewed by both Opus 5.5 and Gemini (243 still applies when one is out of quota). Old Codex text: [archive](archive/PM_POLICY-to-20261012.md).
 
 ## Advisory consultation
 
