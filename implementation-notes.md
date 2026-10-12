@@ -3186,3 +3186,12 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
 - **Residuals (fail closed):** a succeeded-but-untrusted attempt cut by the deadline reports `unclassified` (recovering it would keep the planner ledger in the timeout path; PM decision pending); the enhancer and verification resume ids are not tested (a collision is refused).
 - **Pending user review:** one shared `max_output_tokens` 8192 for the 8 GB profiles; `MAX_PLANNER_ATTEMPTS` 3 to 4; a deadline after a prior local attempt reports that attempt's reason.
 - **Not run:** live Haiku calls (GPU round 297b); the USD guard is R3-HAIKU-USD-BUDGET.
+
+## 2026-10-13 R3-HAIKU-USD-BUDGET accepted (a3)
+
+- **Scope (297c):** every Claude escalation reservation, including the strict repair and prompt enhancement, is checked in the ledger transaction against the month's USD credit (hard cap) and an even daily allowance, (credit - spend before today) / days left. Un-settled or no-response calls count at their worst case; prices are per model id from the official pricing page (read 2026-10-13); the month boundary uses the configured IANA zone (`tzdata==2026.5` pinned for Windows). Refusal: `usd_budget_exhausted` / `prompt_or_system`, on the existing fail-closed path ([task](tasks/R3_HAIKU_USD_BUDGET_TASK.md)).
+- **Profiles:** 8 GB examples, the Claude example and the overlay carry `{"2026-10": 100.0}`; `dev.yaml` and `linux-h200.yaml` carry 0.0 with escalation off. Read-out: `scripts/claude_usd_status.py`.
+- **Review:** Opus and Gemini ACCEPT (P3s fixed in a2). The PM trial merge found the hash-scope declarations missing (a3; lesson extended); Gemini checked the delta.
+- **Evidence:** the a3 scope declarations and the golden re-pin stale the families listed in the task file (requalified in the GPU round).
+- **Pending user review:** a month without a credit row refuses escalation (from 2026-11-01); per-host credit 8 GB = 100, H200 = 0 until split; evaluation-purpose calls are not priced.
+- **Residual:** untracked `*.local.yaml` profiles need the `usd` block before the next live run (they fail to load, spending nothing).

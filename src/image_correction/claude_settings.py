@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, Self
@@ -59,6 +61,9 @@ CLAUDE_ESCALATION_TRIGGERS: tuple[ClaudeEscalationTrigger, ...] = (
     "per_request",
     "failure_rate_window",
 )
+# Protocol-bound shapes: a calendar month key and a Claude model id.
+CLAUDE_USD_MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")
+CLAUDE_MODEL_ID = re.compile(r"claude-[a-z0-9.-]{3,64}")
 CLAUDE_AUDIT_ESCALATION_UNSUPPORTED = (
     "claude-audit-escalation-unsupported: Claude audit is unsupported until a "
     "provider-neutral audit receipt exists (R-093, decision 202j)"
@@ -184,10 +189,95 @@ class ClaudeEscalationTriggers(ClaudeConfigModel):
     failure_rate_window: ClaudeEscalationWindow
 
 
+def _usd_amount(value: object) -> float:
+    """A finite, non-negative USD number; a bool, string or NaN is refused."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("Claude USD amounts must be numbers")
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise ValueError("Claude USD amounts must be finite and not negative")
+    return number
+
+
+class ClaudeUsdTier(ClaudeConfigModel):
+    """USD per million tokens for one prompt-length tier (Anthropic pricing page)."""
+
+    input: float
+    cache_write_5m: float
+    cache_write_1h: float
+    cache_read: float
+    output: float
+
+    @field_validator(
+        "input", "cache_write_5m", "cache_write_1h", "cache_read", "output", mode="before"
+    )
+    @classmethod
+    def amount(cls, value: object) -> float:
+        return _usd_amount(value)
+
+
+class ClaudeUsdLongPromptTier(ClaudeUsdTier):
+    # Prompts over this many tokens (input plus cache reads and writes) pay these prices.
+    over_prompt_tokens: StrictInt = Field(ge=1)
+
+
+class ClaudeUsdModelPrice(ClaudeConfigModel):
+    standard: ClaudeUsdTier
+    long_prompt: ClaudeUsdLongPromptTier | None
+    # Multiplier when ``claude.inference_geo`` is ``us`` (documented 1.1x on Claude 4.6+).
+    us_inference_multiplier: float
+
+    @field_validator("us_inference_multiplier", mode="before")
+    @classmethod
+    def multiplier(cls, value: object) -> float:
+        number = _usd_amount(value)
+        if number < 1:
+            raise ValueError("Claude US inference multiplier cannot be below 1")
+        return number
+
+
+class ClaudeUsdBudget(ClaudeConfigModel):
+    """Monthly USD spend guard of the escalation calls (decisions 297c, R-094)."""
+
+    # IANA zone whose calendar fixes the month and day boundaries.
+    time_zone: str = Field(
+        pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$", max_length=64
+    )
+    # ``even_daily`` caps each day at an even share of the credit left; ``off`` keeps the hard cap.
+    pacing: Literal["off", "even_daily"]
+    # Calendar month ``YYYY-MM`` -> credit in USD; a month that is absent refuses escalation.
+    monthly_credit_usd: dict[str, float]
+    # Model id -> price row; an escalation model without a row is a setup error.
+    prices_usd_per_mtok: dict[str, ClaudeUsdModelPrice]
+
+    @field_validator("monthly_credit_usd", mode="before")
+    @classmethod
+    def credit(cls, value: object) -> dict[str, float]:
+        if not isinstance(value, Mapping):
+            raise ValueError("Claude monthly credit must be a mapping")
+        result: dict[str, float] = {}
+        for month, amount in value.items():
+            if not isinstance(month, str) or not CLAUDE_USD_MONTH.fullmatch(month):
+                raise ValueError("Claude monthly credit keys must be YYYY-MM")
+            result[month] = _usd_amount(amount)
+        return result
+
+    @field_validator("prices_usd_per_mtok")
+    @classmethod
+    def price_model_ids(
+        cls, value: dict[str, ClaudeUsdModelPrice]
+    ) -> dict[str, ClaudeUsdModelPrice]:
+        if any(not CLAUDE_MODEL_ID.fullmatch(model) for model in value):
+            raise ValueError("Claude price table keys must be Claude model ids")
+        return value
+
+
 class ClaudeEscalationBudget(ClaudeConfigModel):
     max_calls_per_job: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_JOB_CEILING)
     max_calls_per_day: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_DAY_CEILING)
     max_api_errors: StrictInt = Field(ge=1, le=CLAUDE_ERROR_CEILING)
+    usd: ClaudeUsdBudget
 
     @model_validator(mode="after")
     def job_fits_day(self) -> Self:
@@ -328,6 +418,11 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError("Claude verification requires room for SOURCE and CANDIDATE")
         if escalation.enabled and self.model_id != escalation.model_id:
             raise ValueError("Claude escalation requires claude.model_id claude-haiku-5-5")
+        if (
+            escalation.enabled
+            and escalation.model_id not in escalation.budget.usd.prices_usd_per_mtok
+        ):
+            raise ValueError("Claude escalation model has no USD price row")
         active = any(self.roles.allows(role) for role in CLAUDE_ROLES) or escalation.enabled
         if active and not self.enabled:
             raise ValueError("Claude roles require claude.enabled")

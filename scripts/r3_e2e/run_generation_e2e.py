@@ -540,9 +540,20 @@ async def _claude_snapshot(counter: CallCounter | None) -> dict[str, Any]:
     if counter is None:
         return {"status": "not_configured"}
     try:
-        return {"status": "ok", "counts": dict(await asyncio.to_thread(counter.snapshot))}
+        result: dict[str, Any] = {
+            "status": "ok",
+            "counts": dict(await asyncio.to_thread(counter.snapshot)),
+        }
     except Exception as error:
         return {"status": "unreadable", "error_type": type(error).__name__}
+    # Decision 297c: month-to-date USD, today's allowance and the remaining credit.
+    reader = getattr(counter, "usd", None)
+    if callable(reader):
+        try:
+            result["usd"] = dict(await asyncio.to_thread(reader))
+        except Exception as error:
+            result["usd"] = {"status": "unreadable", "error_type": type(error).__name__}
+    return result
 
 
 async def _claude_job(counter: CallCounter | None, job_id: str) -> dict[str, Any]:
@@ -1109,8 +1120,14 @@ def environment_document(
 class ClaudeLedgerCounter:
     """``CallCounter`` over the project's Claude call ledger (read-only queries)."""
 
-    def __init__(self, ledger: Any) -> None:
+    def __init__(self, ledger: Any, budget: Any = None) -> None:
         self._ledger = ledger
+        self._budget = budget
+
+    def usd(self) -> Mapping[str, Any]:
+        if self._budget is None:
+            return {"status": "not_configured"}
+        return dict(self._ledger.usd_status(self._budget).as_record())
 
     def snapshot(self) -> Mapping[str, int]:
         merged: dict[str, int] = dict(self._ledger.counts())
@@ -1309,7 +1326,9 @@ async def run_live(
     claude_settings = resolved.settings.claude
     counter: CallCounter | None = None
     if claude_settings is not None and claude_settings.enabled:
-        counter = ClaudeLedgerCounter(ClaudeCallLedger(paths, claude_settings.ledger))
+        counter = ClaudeLedgerCounter(
+            ClaudeCallLedger(paths, claude_settings.ledger), claude_settings.escalation.budget
+        )
     environment = environment_document(
         resolved,
         config_path=resolved_config.relative_to(paths.root),

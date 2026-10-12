@@ -64,6 +64,8 @@ from image_correction.generation_verification_escalation import (
     ClaudeGenerationEscalation,
     generation_escalation_from_settings,
 )
+from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
+from image_correction.requirement_planner import PlannerProviderError
 from image_correction.result_gate import FinalResultStatus
 from image_correction.verification_contracts import (
     VerificationCheckRef,
@@ -1214,3 +1216,47 @@ def test_the_escalator_refuses_a_foreign_verifier_identity(tmp_path: Path) -> No
             evidence_store=VisualEvidenceStore(),
             disagreement_directory=REVIEW_DIR,
         )
+
+
+@pytest.mark.parametrize(
+    ("code", "label"),
+    [
+        (PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED, "failed_usd_budget_exhausted"),
+        (PlannerEscalationFailureCode.BUDGET_EXHAUSTED, "failed_budget_exhausted"),
+    ],
+)
+def test_a_claude_budget_refusal_keeps_its_closed_code_and_the_candidate_stays_unverified(
+    tmp_path: Path, code: PlannerEscalationFailureCode, label: str
+) -> None:
+    candidate = generation_candidate(0, "red")
+    escalation, _store, _claude = escalation_for(tmp_path)
+
+    async def refused(*_args: Any, **_kwargs: Any) -> Any:
+        raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED, escalation_failure_code=code)
+
+    escalation.verify = refused  # type: ignore[method-assign]
+    local = _LocalResult(candidate)
+    local.request = request_for(candidate)
+    asyncio.run(
+        _verify_locally(
+            local,
+            verifier=real_verifier(ScriptedTransport(answers={"r0": UNCLEAR})),
+            deadline_monotonic=None,
+        )
+    )
+    verdict = _judge(local, job_id=JOB_ID, ledger=LEDGER, refs=(), cap_reasons=())
+    escalated = asyncio.run(
+        _escalate(
+            escalation,
+            {0: local},
+            [verdict],
+            job_id=JOB_ID,
+            refs=(),
+            mode="off",
+            deadline_monotonic=None,
+        )
+    )
+    assert escalated is None and local.escalation_failure == label
+    blocked = _judge(local, job_id=JOB_ID, ledger=LEDGER, refs=(), cap_reasons=())
+    assert blocked.status is UNVERIFIED
+    assert f"claude_escalation_{label}" in blocked.reason_codes

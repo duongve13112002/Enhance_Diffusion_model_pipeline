@@ -183,7 +183,8 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
         # Decision 236 leaves have their rows in test_claude_escalation.
         | {f"escalation.{leaf}" for leaf in ESCALATION_LEAVES}
     )
-    assert leaves(profile()) == covered
+    # The USD guard leaves (decision 297c) are tracked in test_claude_usd_budget.py.
+    assert {item for item in leaves(profile()) if ".budget.usd." not in f".{item}"} == covered
 
 
 @pytest.mark.parametrize("key", ["sqlite_driver", "sqlite_minimum_version", "sqlite_accepted_risk"])
@@ -359,6 +360,10 @@ def test_verification_scope_has_no_source_default() -> None:
 
 def test_every_committed_runtime_profile_declares_verifier_trust() -> None:
     for path in (ROOT / "configs").rglob("*.yaml"):
+        # Local copies (``*.local.yaml``) are untracked, per-machine files that are ignored only
+        # through ``.git/info/exclude``; the test covers the tracked profiles.
+        if path.name.endswith(".local.yaml"):
+            continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and raw.get("schema_version") == "0.5" and "profile" in raw:
             assert raw["verification"] == verification_settings("trust_all"), path

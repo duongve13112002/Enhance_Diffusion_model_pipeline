@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError, ClaudeLedgerError
-from image_correction.claude_settings import ClaudeEscalationBudget
+from tests.unit.claude_fixtures import USD_CALL, escalation_budget
 from tests.unit.test_claude_escalation import BUDGET, ledger_at, reserve, settle
 
 
@@ -66,7 +66,7 @@ def test_the_exemption_is_per_job_and_idempotent(tmp_path: Path) -> None:
 
 def test_the_day_cap_still_counts_an_exempted_call(tmp_path: Path) -> None:
     store = ledger_at(tmp_path)
-    tight = ClaudeEscalationBudget(max_calls_per_job=2, max_calls_per_day=2, max_api_errors=20)
+    tight = escalation_budget(max_calls_per_job=2, max_calls_per_day=2, max_api_errors=20)
     for index in range(2):
         store.dispatch(
             store.reserve_escalation(
@@ -75,11 +75,12 @@ def test_the_day_cap_still_counts_an_exempted_call(tmp_path: Path) -> None:
                 "planner",
                 "job-1",
                 tight,
+                USD_CALL,
             )
         )
     store.exempt_interrupted_escalation_calls("job-1")
     with pytest.raises(ClaudeBudgetExhaustedError):
-        store.reserve_escalation("c-new", "f" * 64, "planner", "job-1", tight)
+        store.reserve_escalation("c-new", "f" * 64, "planner", "job-1", tight, USD_CALL)
 
 
 def test_a_call_that_settles_after_the_exemption_does_not_double_count(tmp_path: Path) -> None:

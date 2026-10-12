@@ -355,6 +355,11 @@ ESC_BUDGET = attempt(
     trigger="per_request",
     code=PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
 )
+ESC_USD_BUDGET = attempt(
+    PlannerAttemptOutcome.RATE_LIMITED,
+    trigger="per_request",
+    code=PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+)
 
 
 @pytest.mark.parametrize("context", sorted(CONTEXT_DIAGNOSTICS))
@@ -399,6 +404,24 @@ def test_a_terminal_claude_failure_beats_every_wrapper_and_ledger_diagnostic() -
         attempts=(LOCAL_COVERAGE, ESC_BUDGET),
     )
     assert _reason(ledger) == ("escalation_budget_exhausted", "prompt_or_system")
+
+
+@pytest.mark.parametrize(
+    "diagnostics",
+    [
+        ("planner_segment_uncovered", DEADLINE_DIAGNOSTIC, "trusted_ledger_incomplete"),
+        (DEADLINE_DIAGNOSTIC,),
+        ("unstructured_prompt_requires_planner", "trusted_ledger_incomplete"),
+        (),
+    ],
+)
+def test_a_usd_guard_refusal_is_a_system_cause_that_beats_every_wrapper(
+    diagnostics: tuple[str, ...],
+) -> None:
+    ledger = _with(
+        _structured_ledger(), codes=diagnostics, attempts=(LOCAL_COVERAGE, ESC_USD_BUDGET)
+    )
+    assert _reason(ledger) == ("escalation_usd_budget_exhausted", "prompt_or_system")
 
 
 def test_ledger_diagnostics_of_a_planner_reply_beat_the_wrapper() -> None:

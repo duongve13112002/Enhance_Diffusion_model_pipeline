@@ -379,6 +379,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "claude_runtime.py",
     "claude_schema.py",
     "claude_settings.py",
+    "claude_usd_budget.py",
     "claude_visual_transport.py",
 )
 # The capacity-one driver of decision 56 binds its own file and the shared runner's

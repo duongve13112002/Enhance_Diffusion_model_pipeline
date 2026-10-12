@@ -130,6 +130,7 @@ class PlannerEscalationFailureCode(StrEnum):
     """Fixed Claude failure labels that tell a model failure from a prompt/system one."""
 
     BUDGET_EXHAUSTED = "budget_exhausted"
+    USD_BUDGET_EXHAUSTED = "usd_budget_exhausted"
     OUTPUT_TRUNCATED = "output_truncated"
 
 
@@ -203,7 +204,10 @@ def escalation_failure_code_matches_outcome(
 ) -> bool:
     if code is None:
         return True
-    if code is PlannerEscalationFailureCode.BUDGET_EXHAUSTED:
+    if code in {
+        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+    }:
         return outcome is PlannerAttemptOutcome.RATE_LIMITED
     return outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
 

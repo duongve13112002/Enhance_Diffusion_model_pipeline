@@ -1168,7 +1168,9 @@ class PromptEnhancer:
         except TimeoutError:
             return None, "timeout"
         except PlannerProviderError as error:
-            return None, f"claude_{error.outcome.value}"
+            # A budget refusal keeps its closed code instead of the generic outcome label.
+            code = error.escalation_failure_code
+            return None, f"claude_{(code or error.outcome).value}"
         except ClaudeSetupError:
             return None, "claude_setup_refused"
         except ClaudeLedgerError:

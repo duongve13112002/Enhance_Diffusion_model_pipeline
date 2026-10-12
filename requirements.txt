@@ -21,6 +21,9 @@ pydantic==2.13.5
 python-multipart==0.0.32
 PyYAML==6.0.3
 tokenizers==0.23.2
+# R3-HAIKU-USD-BUDGET: the USD guard resolves its configured IANA zone (Asia/Ho_Chi_Minh) with
+# zoneinfo; Windows has no system tz database, so the zone data comes from tzdata (tested .venv version).
+tzdata==2026.5
 uvicorn==0.52.4
 
 # R3 decisions 176b/177: approved fixed SQLite wheels; see dependencies-and-environments.md.

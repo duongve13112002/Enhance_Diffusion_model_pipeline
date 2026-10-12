@@ -308,6 +308,18 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "claude_call_ledger.py",
+    "function": "_settled_usage",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(receipt_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Ledger receipt read for USD spend uses the shared bounded JSON guard; a depth refusal is a ValueError and the call costs its worst case.",
+    "upstream": "Project json_depth guard; receipt_json is the ledger's own settled receipt, written by settle().",
+    "byte_cap": "settle() writes a compact JSON dict of escalation and usage fields; no external bytes enter"
+  },
+  {
     "file": "claude_capabilities.py",
     "function": "load_capabilities",
     "parser": "validate_json_bounded",

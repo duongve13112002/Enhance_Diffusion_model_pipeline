@@ -130,14 +130,16 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-HAIKU-ESCALATION (decisions 293-296): per_request.repair_attempts,
     # generation_pipeline.admission.default_allow_cloud and the 8 GB day share 15 (41adbd8d... is
     # the pre-change digest).
-    "configs/dev.yaml": "3b69b255fe74e7be6ff4f4f1e8da7b3076c993e1d6cb53b03cebb7406c913db4",
+    # R3-HAIKU-USD-BUDGET: the usd_budget block (3b69b255... is the pre-change digest).
+    "configs/dev.yaml": "d4ab34dc6135cd4a751c394eae351be2bdb5820b89849f97d6b848779324de9d",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
     # plural cap 128 and SDXL deterministic_composite (203a).
     # R3-HAIKU-ESCALATION: the same two new keys (repair_attempts 0, default_allow_cloud false);
     # the H200 escalation stays off with a day share of 10 (acde656d... is the pre-change digest).
-    "configs/linux-h200.yaml": "a86d59a94c27389ef6cf1ff9b179f6c294e005a02d1ab9f14a7a344e5d3ad4d1",
+    # R3-HAIKU-USD-BUDGET: the usd_budget block (a86d59a9... is the pre-change digest).
+    "configs/linux-h200.yaml": "d17627096431478431f41428dbcf964d547acc1852d3ae8da27969cfe9b41852",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     "configs/services/correction.example.yaml": (
         "65e824dc557daa42b5425d7baec37f9c996c6437aa0a4c3de204eb6a7b26aacd"

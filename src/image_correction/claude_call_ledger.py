@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from image_correction import claude_usd_budget as usd_budget
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_ESCALATION_DAY_SECONDS,
@@ -31,6 +32,8 @@ from image_correction.claude_settings import (
     ClaudeEscalationWindow,
     ClaudeLedgerSettings,
 )
+from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpend, UsdStatus
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver
@@ -58,6 +61,12 @@ _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\Z")
 _MAX_RESUME_REPLACEMENTS = 16
 # Protocol-bound ledger schema revision written by this module's own migration.
 _SCHEMA_VERSION = "2"
+_USAGE_KEYS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
 _V2_COLUMNS = (
     ("purpose", "TEXT NOT NULL DEFAULT 'evaluation'"),
     ("job_id", "TEXT"),
@@ -73,6 +82,17 @@ class ClaudeLedgerError(RuntimeError):
 
 class ClaudeBudgetExhaustedError(ClaudeLedgerError):
     """A spend, role or API-error ceiling cannot admit another dispatch."""
+
+
+class ClaudeUsdBudgetExhaustedError(ClaudeBudgetExhaustedError):
+    """The monthly USD credit or today's pacing allowance cannot admit the call (decision 297c).
+
+    ``reason`` is a closed label; the amounts stay in the ledger, never in the message.
+    """
+
+    def __init__(self, reason: UsdRefusal) -> None:
+        super().__init__()
+        self.reason: UsdRefusal = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +156,12 @@ class ClaudeCallLedger:
             # resumed generation job is not charged for (decision 246 (b)).
             connection.execute("""CREATE TABLE IF NOT EXISTS claude_escalation_resumed (
                 call_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, exempted_at REAL NOT NULL)""")
+            # Additive, idempotent, no schema-version change: the worst-case bound each
+            # escalation call was admitted under, so an un-settled call is priced from the
+            # ledger alone (decision 297c).
+            connection.execute("""CREATE TABLE IF NOT EXISTS claude_escalation_spend (
+                call_id TEXT PRIMARY KEY, model_id TEXT NOT NULL, input_tokens_upper INTEGER
+                NOT NULL, max_output_tokens INTEGER NOT NULL, us_inference INTEGER NOT NULL)""")
         self._file_identity = self._identity(self._path)
 
     @staticmethod
@@ -305,12 +331,15 @@ class ClaudeCallLedger:
         role: ClaudeCallRole,
         job_id: str,
         budget: ClaudeEscalationBudget,
+        usd_call: ClaudeUsdCall,
     ) -> ClaudeReservation:
-        """Reserve one escalation call against the per-job and rolling 24 h caps.
+        """Reserve one escalation call against the call caps and the monthly USD guard.
 
         In-flight and ambiguous rows count toward both caps and in-flight rows toward
         the API-error stop, so concurrent processes serialized by ``BEGIN IMMEDIATE``
-        can never jointly exceed a cap. ``no_response`` rows count toward none.
+        can never jointly exceed a cap. ``no_response`` rows count toward none of the call
+        caps. The monthly USD credit and the day's pacing allowance (decision 297c) are
+        checked in the same transaction, from the same rows, before the insert.
         """
 
         if (
@@ -320,10 +349,15 @@ class ClaudeCallLedger:
             or not isinstance(job_id, str)
             or not _IDENTIFIER.fullmatch(job_id)
             or not isinstance(budget, ClaudeEscalationBudget)
+            or not isinstance(usd_call, ClaudeUsdCall)
         ):
             raise ClaudeLedgerError()
         now = self._now()
         since = now - CLAUDE_ESCALATION_DAY_SECONDS
+        zone = usd_budget.resolve_time_zone(budget.usd.time_zone)
+        worst_case = usd_budget.worst_case_cost(
+            usd_budget.price_for(budget.usd, usd_call.model_id), usd_call
+        )
         with self._transaction() as connection:
             existing = connection.execute(
                 "SELECT 1 FROM claude_call_reservations WHERE call_id=?", (call_id,)
@@ -358,6 +392,11 @@ class ClaudeCallLedger:
                 or errors_held >= budget.max_api_errors
             ):
                 raise ClaudeBudgetExhaustedError()
+            status = usd_budget.evaluate_usd(
+                budget.usd, zone, now, self._usd_spends(connection, budget, worst_case), worst_case
+            )
+            if status.refusal is not None:
+                raise ClaudeUsdBudgetExhaustedError(status.refusal)
             reservation = ClaudeReservation(call_id, request_sha256, role, uuid4().hex)
             connection.execute(
                 "INSERT INTO claude_call_reservations (call_id, request_sha256, role, "
@@ -365,7 +404,71 @@ class ClaudeCallLedger:
                 "VALUES (?, ?, ?, ?, 'reserved', 'escalation', ?, ?)",
                 (call_id, request_sha256, role, reservation.commit_token, job_id, now),
             )
+            connection.execute(
+                "INSERT INTO claude_escalation_spend VALUES (?, ?, ?, ?, ?)",
+                (
+                    call_id,
+                    usd_call.model_id,
+                    usd_call.input_tokens_upper,
+                    usd_call.max_output_tokens,
+                    int(usd_call.us_inference),
+                ),
+            )
             return reservation
+
+    @staticmethod
+    def _usd_spends(
+        connection: SqliteConnection, budget: ClaudeEscalationBudget, unknown: Fraction
+    ) -> list[UsdSpend]:
+        """Price every escalation row from the ledger alone.
+
+        ``api_error`` (not billed) and ``cancelled`` (never sent) cost nothing. A settled call
+        with reported usage costs its usage; every other row (in flight, ambiguous, no
+        response, HTTP 200 without usage) costs the worst case it was admitted under. A row
+        with no admission record (written before the guard existed) costs ``unknown``.
+        """
+
+        rows = connection.execute(
+            "SELECT r.state, r.receipt_json, r.reserved_at, s.model_id, s.input_tokens_upper, "
+            "s.max_output_tokens, s.us_inference FROM claude_call_reservations r "
+            "LEFT JOIN claude_escalation_spend s ON s.call_id = r.call_id "
+            "WHERE r.purpose='escalation'"
+        ).fetchall()
+        spends: list[UsdSpend] = []
+        for state, receipt_json, reserved_at, model_id, upper, max_out, us in rows:
+            if state in {"api_error", "cancelled"}:
+                continue
+            if model_id is None:
+                spends.append(UsdSpend(reserved_at, unknown))
+                continue
+            price = usd_budget.price_for(budget.usd, str(model_id))
+            admitted = ClaudeUsdCall(str(model_id), int(upper), int(max_out), bool(us))
+            usage = _settled_usage(receipt_json) if state == "succeeded" else None
+            cost = (
+                usd_budget.worst_case_cost(price, admitted)
+                if usage is None
+                else usd_budget.settled_cost(
+                    price,
+                    input_tokens=usage[0],
+                    output_tokens=usage[1],
+                    cache_write_tokens=usage[2],
+                    cache_read_tokens=usage[3],
+                    us_inference=admitted.us_inference,
+                )
+            )
+            spends.append(UsdSpend(reserved_at, cost))
+        return spends
+
+    def usd_status(self, budget: ClaudeEscalationBudget) -> UsdStatus:
+        """Month-to-date spend, today's allowance and the remaining credit (read-only)."""
+
+        if not isinstance(budget, ClaudeEscalationBudget):
+            raise ClaudeLedgerError()
+        zone = usd_budget.resolve_time_zone(budget.usd.time_zone)
+        now = self._now()
+        with self._transaction() as connection:
+            spends = self._usd_spends(connection, budget, Fraction(0))
+        return usd_budget.evaluate_usd(budget.usd, zone, now, spends, Fraction(0))
 
     def dispatch(self, reservation: ClaudeReservation) -> None:
         with self._transaction() as connection:
@@ -406,6 +509,7 @@ class ClaudeCallLedger:
             "response_identity_verified",
             "schema_sha256",
             "images",
+            "input_tokens_upper_bound",
             "prompt_sha256",
             "snapshot_sha256",
             "escalation_trigger",
@@ -645,9 +749,10 @@ class ClaudeCallLedger:
         role: ClaudeCallRole,
         job_id: str,
         budget: ClaudeEscalationBudget,
+        usd_call: ClaudeUsdCall,
     ) -> ClaudeReservation:
         return await run_non_abandonable_thread(
-            self.reserve_escalation, call_id, request_sha256, role, job_id, budget
+            self.reserve_escalation, call_id, request_sha256, role, job_id, budget, usd_call
         )
 
     async def aresumed_escalation_call_id(self, call_id: str) -> str:
@@ -672,3 +777,26 @@ class ClaudeCallLedger:
         receipt: dict[str, object] | None = None,
     ) -> None:
         await run_non_abandonable_thread(self.settle, reservation, state, receipt)
+
+
+def _settled_usage(receipt_json: object) -> tuple[int, int, int, int] | None:
+    """Reported (input, output, cache write, cache read) tokens, or ``None`` without usage.
+
+    The SDK leaves a cache counter unset when caching was not used, so an absent cache key is
+    zero; missing input or output tokens mean no usage arrived and the call costs its worst case.
+    """
+
+    if not isinstance(receipt_json, str):
+        return None
+    try:
+        record = loads_bounded(receipt_json, max_depth=MAX_STORED_JSON_DEPTH)
+    except ValueError:
+        return None
+    if not isinstance(record, dict):
+        return None
+    values = [record.get(key) for key in _USAGE_KEYS]
+    if any(value is not None and (type(value) is not int or value < 0) for value in values):
+        return None
+    if values[0] is None or values[1] is None:
+        return None
+    return values[0], values[1], values[2] or 0, values[3] or 0
