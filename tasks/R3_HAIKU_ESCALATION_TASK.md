@@ -230,3 +230,72 @@ Full suite (the push's Ubuntu CI is canonical); live Claude calls and GPU (not a
 - **What was already done:** precedence rule and sweep; resume replacement ids; docs (`generation-pipeline.md`, `contracts/README.md`, this file); Ruff, format, mypy and the focused regression.
 - **What the next agent must do:** re-review only the delta (each finding fixed, no regression in the changed lines); the PM updates R-236 (20 to 25, 15 + 10), `tasks/STATUS.md` and the decision index, and runs the Ubuntu CI on the push.
 - **What must not be repeated:** the reading phase, the mutants already killed, and the focused suite on the same bytes.
+
+## Attempt 3
+
+Brief: decision-130 redesign attempt for F4 (P2, reproduced) and mutant M4 of `R3_HAIKU_ESCALATION_REREVIEW_CLAUDE.md`. Implementer `sonnet-haikuesc-a3`, Claude Sonnet 5.5, effort high.
+
+**Invariant** (in `planner_attribution.py` and `docs/generation-pipeline.md:100`): the deadline wrapper is the cause only when no attempt recorded an outcome. Otherwise the latest recorded attempt outcome wins, whether that attempt was ledger-bearing or not, and whatever attempt was in flight at the deadline.
+
+### Fix
+
+- Root cause: `plan()` cancels the in-flight attempt at the deadline (it is never recorded) and the timeout path rebuilds the structured base, so the planner's own diagnostics are gone. Step 4 only looked at a non-ledger-bearing last attempt, so a recorded `INCOMPLETE_COVERAGE` fell through to the deadline wrapper.
+- Attribution-side fix only (`planner_attribution.py`, `untrusted_reason_code`): step 4 now takes the latest recorded attempt whatever its outcome; the deadline and the structured context apply only when there is no attempt. A `SUCCEEDED` last attempt names no failure and leaves the reason open (`None`, so `unclassified`), as before.
+- `requirement_planner.py` is unchanged, so trust, budget and stored records are unchanged. `trusted` is decided before attribution, and no ledger field is added or renamed.
+- Result: local `INCOMPLETE_COVERAGE` then a deadline gives `local_incomplete_coverage` / `model`; escalation `INCOMPLETE_COVERAGE` then a deadline gives `escalation_incomplete_coverage` / `model`.
+- Docs: only the precedence sentence of `docs/generation-pipeline.md:100` and the one example it gives.
+- Pending user item ("a deadline after a prior local attempt reports that attempt's reason"): consistent with the invariant and now enforced for every scope. It is wider than "local": the attempt may also be Claude. For a succeeded attempt whose ledger was untrusted, the reason is lost with the dropped ledger, so it stays `unclassified` (never the deadline, never `model`). Still pending user review.
+
+### Sweep (every attempt outcome against the deadline and each wrapper diagnostic)
+
+Tracked as `test_a_recorded_attempt_outcome_wins_over_every_wrapper_beside_it`: 9 outcomes x 3 scopes, ledger carrying every context, wrapper and deadline code.
+
+| Last recorded attempt | Beside deadline plus all wrappers | Before | Now |
+|---|---|---|---|
+| none | deadline wins over context | deadline | same |
+| `SUCCEEDED` (any scope) | reason open | `planner_deadline_exceeded` when the deadline was present | `None` / `unclassified` |
+| `INCOMPLETE_COVERAGE` (local, claude, escalation) | its own code | `planner_deadline_exceeded` (F4) | `<scope>_incomplete_coverage` / `model` |
+| `SCHEMA_FAILURE`, `DOMAIN_FAILURE`, `RESPONSE_FAILURE` | its own code | its own code | same |
+| `DEADLINE_EXCEEDED`, `RATE_LIMITED`, `SAFETY_BLOCKED`, `PROVIDER_FAILURE` | its own code | its own code | same |
+| Claude or escalation, no ledger | step 1, its own code | same | same |
+
+Other wrapper diagnostics: `trusted_ledger_incomplete` never a reason; the four context codes only when no attempt ran; unknown codes `unclassified`; all three held by the previous tests and the property. Not changed: a `SUCCEEDED` last attempt with an in-flight attempt cut at the deadline loses its reason because the timeout path discards the ledger. Alternative, not taken (needs PM direction): keep the latest planner ledger as the base in the timeout path, as `requirement_planner.py:877` does. It would change the stored diagnostics of timed-out jobs.
+
+### Tests (`tests/unit/test_planner_attribution_precedence.py`)
+
+- `test_a_deadline_after_a_local_attempt_keeps_that_attempts_cause` (2 cases): the reviewer's probe C on the real `RequirementPlannerService`, `allow_cloud=False`, local NORMAL incomplete (or schema failure), REPAIR past `timeout_seconds`.
+- `test_a_deadline_after_an_escalation_attempt_keeps_that_attempts_cause` (2 cases): the real Claude provider answers the fallback, and a labelled seam double (`_SlowRepair`) makes the strict repair outlive the deadline. Incomplete reply gives `escalation_incomplete_coverage` / `model`; readable untrusted reply gives open reason, not the deadline.
+- `test_a_recorded_attempt_outcome_wins_over_every_wrapper_beside_it` (27 cases): the sweep.
+- Property fix: `test_property_wrappers_and_context_never_change_the_attribution` no longer assumes the planner diagnostics survive for a ledger-bearing last attempt; it covers both ledger shapes and asserts that noise never changes the reason and the deadline is never the reason when an attempt exists. `test_property_the_class_comes_from_the_most_specific_attempt_outcome` now requires the latest attempt's code for any non-succeeded last attempt.
+
+### Mutants (scratch copy `.tmp/haikuesc3/mut`, precedence file, `-n 2`, through the limiter; 5 of 5 killed)
+
+| # | Mutant | Result |
+|---|---|---|
+| M4 | deadline step before the latest attempt for a ledger-bearing last attempt (the reviewer's survivor) | killed (2 failed) |
+| M6 | an `INCOMPLETE_COVERAGE` last attempt names no reason | killed (2 failed) |
+| M7 | a `SUCCEEDED` last attempt names `<scope>_succeeded` | killed (1 failed) |
+| M8 | the deadline step removed | killed (1 failed) |
+| M9 | the latest-attempt step only for the local scope | killed (1 failed) |
+
+### Checks run
+
+- Import origin asserted: `<worktree>/src/image_correction/__init__.py`; user site and bytecode disabled.
+- Precedence file: 61 passed. Focused regression (`test_haiku_escalation`, `test_planner_attribution_precedence`, `test_planner_resume_call_ids`, `test_r3_e2e_generation_driver`, `test_support_preview_operator`, `test_requirement_planner`): 286 passed, `-n 2`, through the limiter.
+- `ruff format --check` on the two changed Python files: `2 files already formatted` (after formatting one wrapped `return` in `planner_attribution.py`). `ruff check`: `All checks passed!`
+- `mypy` on the two changed Python files: no error reported in either; the run lists 202 errors in 16 imported test modules that this attempt did not change.
+
+### Configuration audit
+
+No new setting, no literal added. The changed path keeps `DEADLINE_DIAGNOSTIC`, the context and wrapper sets (`protocol-bound`) and the test timeouts 0.5/0.2 s (`test-only`). No `defect` literal. Record keys are unchanged.
+
+### `not_run`
+
+Full suite (Ubuntu CI is canonical); explore-profile Hypothesis run (the mutants cover the changed property); live Claude calls and GPU (not allowed).
+
+### Handoff
+
+- **Current status:** attempt 3 is complete in the worktree (uncommitted): F4 fixed attribution-side, M4 killed, tests tracked.
+- **What was already done:** the fix, the sweep table, probe C and its escalation sibling as service tests, the property model fix, 5 mutants, the docs line, ruff, mypy and the focused regression.
+- **What the next agent must do:** re-review only the delta (F4 fixed, no regression in the changed lines); the PM decides whether a succeeded-then-cut attempt should keep its ledger diagnostics in the timeout path; the PM updates R-236, `tasks/STATUS.md` and the decision index.
+- **What must not be repeated:** the reading phase, the five killed mutants, and the focused suite on the same bytes.

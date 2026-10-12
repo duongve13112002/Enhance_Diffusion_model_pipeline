@@ -34,7 +34,9 @@ COVERAGE_NOT_TRUSTED_CODE: Final = "coverage_not_trusted"
 # Diagnostics the planner service or the structured parser adds around a ledger. None describes
 # what the planner reply got wrong, so none may override an attempt outcome:
 # - wrapper: the final review marker; it says nothing about why, never a reason.
-# - deadline: the sequence was cut by its deadline; a reason only when no attempt explains it.
+# - deadline: the sequence was cut by its deadline; a reason only when no attempt recorded an
+#   outcome. Otherwise the latest recorded attempt outcome wins, whether that attempt was
+#   ledger-bearing or not, and whatever attempt was in flight at the deadline.
 # - context: the structured parser's note on the base ledger of a sequence that returned no
 #   ledger; a reason only when no planner attempt ran at all.
 WRAPPER_DIAGNOSTICS: Final = frozenset({"trusted_ledger_incomplete"})
@@ -179,8 +181,12 @@ def untrusted_reason_code(ledger: RequirementLedger) -> str | None:
     2. The diagnostics the planner reply itself produced; any code outside the table is
        reported first and makes the attribution ``unclassified``.
     3. A complete ledger whose atomic coverage was not trusted.
-    4. A terminal local attempt that returned no ledger.
-    5. The deadline wrapper, for a sequence cut before any attempt could explain it.
+    4. The latest recorded attempt, local or Claude, with or without a ledger (a succeeded
+       attempt names no failure and leaves the reason open). The deadline wrapper is the cause
+       only when no attempt recorded an outcome: otherwise the latest recorded attempt outcome
+       wins, whether that attempt was ledger-bearing or not, and whatever attempt was in flight
+       at the deadline.
+    5. The deadline wrapper, for a sequence cut before any attempt recorded an outcome.
     6. The structured parser's context, only when no planner attempt ran.
     """
 
@@ -195,14 +201,16 @@ def untrusted_reason_code(ledger: RequirementLedger) -> str | None:
         return unknown[0] if unknown else own[0]
     if ledger.status is LedgerStatus.COMPLETE:
         return COVERAGE_NOT_TRUSTED_CODE
-    if last is not None and failed_last:
-        return attempt_reason_code(last)
+    if last is not None:
+        # The latest recorded attempt wins, ledger-bearing or not, including a deadline that cut
+        # the next attempt in flight (never recorded). A succeeded attempt names no failure.
+        return (
+            None if last.outcome is PlannerAttemptOutcome.SUCCEEDED else attempt_reason_code(last)
+        )
     if DEADLINE_DIAGNOSTIC in codes:
         return DEADLINE_DIAGNOSTIC
-    if last is None:
-        context = [code for code in codes if code in CONTEXT_DIAGNOSTICS]
-        return context[0] if context else None
-    return None
+    context = [code for code in codes if code in CONTEXT_DIAGNOSTICS]
+    return context[0] if context else None
 
 
 def attribute_ledger(ledger: RequirementLedger, *, trusted: bool) -> LedgerAttribution:

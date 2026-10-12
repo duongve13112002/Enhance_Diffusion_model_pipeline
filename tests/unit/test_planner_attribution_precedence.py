@@ -2,10 +2,13 @@
 
 Invariant: the reason of an untrusted ledger comes from the most specific evidence of what the
 planner sequence did. A terminal Claude failure wins, then the diagnostics the planner reply
-itself produced, then a terminal local attempt, then the deadline wrapper, then the structured
-parser's context. A wrapper or fallback-ledger diagnostic (``trusted_ledger_incomplete``,
-``planner_deadline_exceeded`` and the structured-parser codes) never overrides an attempt
-outcome, and a code outside the table is ``unclassified``, never ``model``.
+itself produced, then the latest recorded attempt, then the deadline wrapper, then the structured
+parser's context. The deadline wrapper is the cause only when no attempt recorded an outcome.
+Otherwise the latest recorded attempt outcome wins, whether that attempt was ledger-bearing or
+not, and whatever attempt was in flight at the deadline. A wrapper or fallback-ledger diagnostic
+(``trusted_ledger_incomplete``, ``planner_deadline_exceeded`` and the structured-parser codes)
+never overrides an attempt outcome, and a code outside the table is ``unclassified``, never
+``model``.
 
 CPU only; every provider is a scripted in-process double.
 """
@@ -24,6 +27,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import image_correction
+from image_correction.claude_requirement_provider import ClaudePlannerEscalation
 from image_correction.generation_planning import planner_evidence
 from image_correction.planner_attribution import (
     CONTEXT_DIAGNOSTICS,
@@ -31,6 +35,7 @@ from image_correction.planner_attribution import (
     DEADLINE_DIAGNOSTIC,
     LEDGER_CAUSE_TABLE,
     WRAPPER_DIAGNOSTICS,
+    attempt_reason_code,
     attempt_scope,
     attribute_ledger,
     classify_ledger_failure_cause,
@@ -54,8 +59,9 @@ from image_correction.requirement_planner import (
     PlannerServiceDecision,
     RequirementPlannerService,
 )
+from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_escalation import plain, planner_service
-from tests.unit.test_haiku_escalation import attempt, repair_controller
+from tests.unit.test_haiku_escalation import MISSING_COUNT, attempt, repair_controller
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 
@@ -177,6 +183,134 @@ async def test_a_planner_timeout_is_a_system_failure() -> None:
     record = attribution_of(result)
     assert record["untrusted_cause"] == "prompt_or_system", record
     assert record["untrusted_reason"] in {DEADLINE_DIAGNOSTIC, "local_deadline_exceeded"}
+
+
+# Probe C: a deadline after a recorded attempt. The attempt in flight at the deadline is cancelled
+# and never recorded, and the timeout path drops the planner ledger with its diagnostics, so the
+# recorded attempt outcome is the only evidence left.
+
+
+class _SlowSecondCall(ScriptedProvider):
+    """Answers the first call from its script and outlives the planner deadline on the next."""
+
+    async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:
+        if self.calls:
+            self.calls.append(kwargs["attempt"])
+            await asyncio.sleep(30)
+            raise AssertionError("the planner deadline must cancel this call")
+        return await super().complete(**kwargs)
+
+
+def _short_service(
+    qwen: ScriptedProvider, *, escalation: ClaudePlannerEscalation | None = None
+) -> RequirementPlannerService:
+    return RequirementPlannerService(
+        min_blocking_uncovered_run_units=2,
+        max_uncovered_unit_fraction=0.34,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        qwen=qwen,
+        escalation=escalation,
+        timeout_seconds=0.5,
+        cleanup_timeout_seconds=0.2,
+        primary_repair_attempts=0,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_reply", "outcome", "reason"),
+    [
+        (valid_payload(complete=False), "incomplete_coverage", "local_incomplete_coverage"),
+        ("{", "schema_failure", "local_schema_failure"),
+    ],
+)
+async def test_a_deadline_after_a_local_attempt_keeps_that_attempts_cause(
+    first_reply: str, outcome: str, reason: str
+) -> None:
+    qwen = _SlowSecondCall(PlannerProviderKind.QWEN, [first_reply])
+    result = await _short_service(qwen).plan(plain(allow_cloud=False))
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert DEADLINE_DIAGNOSTIC in {item.code for item in result.ledger.diagnostics}
+    record = attribution_of(result)
+    assert record["attempt_sequence"] == [f"local:normal:{outcome}"], record
+    assert (record["untrusted_reason"], record["untrusted_cause"]) == (reason, "model"), record
+
+
+class _SlowRepair:
+    """Labelled seam double: the real Claude provider answers; its repair outlives the deadline."""
+
+    def __init__(self, real: Any) -> None:
+        self._real = real
+        self.descriptor = real.descriptor
+
+    async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:
+        if kwargs["attempt"] is PlannerAttemptKind.REPAIR:
+            await asyncio.sleep(30)
+            raise AssertionError("the planner deadline must cancel this call")
+        completion: PlannerProviderCompletion = await self._real.complete(**kwargs)
+        return completion
+
+
+class _SlowRepairEscalation(ClaudePlannerEscalation):
+    def provider(self, trigger: Any) -> Any:
+        return _SlowRepair(super().provider(trigger))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "outcome", "reason", "cause"),
+    [
+        (
+            valid_payload(complete=False),
+            "incomplete_coverage",
+            "escalation_incomplete_coverage",
+            "model",
+        ),
+        # A readable reply with untrusted coverage names no failure of its own: its diagnostics
+        # went with the timeout ledger, so the reason stays open, never the deadline wrapper.
+        (MISSING_COUNT, "succeeded", None, "unclassified"),
+    ],
+)
+async def test_a_deadline_after_an_escalation_attempt_keeps_that_attempts_cause(
+    tmp_path: Path, reply: str, outcome: str, reason: str | None, cause: str
+) -> None:
+    controller, _, factory = repair_controller(tmp_path, message(reply))
+    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    service = _short_service(qwen, escalation=_SlowRepairEscalation(controller))
+    result = await service.plan(plain())
+    assert len(factory.client.calls) == 1
+    assert DEADLINE_DIAGNOSTIC in {item.code for item in result.ledger.diagnostics}
+    record = attribution_of(result)
+    assert record["attempt_sequence"] == [
+        "local:normal:schema_failure",
+        "local:repair:schema_failure",
+        f"escalation:fallback:{outcome}",
+    ], record
+    assert (record["untrusted_reason"], record["untrusted_cause"]) == (reason, cause), record
+
+
+# Sweep: every attempt outcome beside the deadline and every other wrapper diagnostic.
+
+_ALL_NOISE = (*sorted(CONTEXT_DIAGNOSTICS | WRAPPER_DIAGNOSTICS), DEADLINE_DIAGNOSTIC)
+_SCOPES: dict[str, dict[str, Any]] = {
+    "local": {},
+    "claude": {"claude": True},
+    "escalation": {"trigger": "per_request"},
+}
+
+
+@pytest.mark.parametrize("scope", sorted(_SCOPES))
+@pytest.mark.parametrize("outcome", list(PlannerAttemptOutcome))
+def test_a_recorded_attempt_outcome_wins_over_every_wrapper_beside_it(
+    scope: str, outcome: PlannerAttemptOutcome
+) -> None:
+    last = attempt(outcome, **_SCOPES[scope])
+    ledger = _with(_structured_ledger(), codes=_ALL_NOISE, attempts=(last,))
+    expected = None if outcome is PlannerAttemptOutcome.SUCCEEDED else attempt_reason_code(last)
+    assert _reason(ledger)[0] == expected
+    assert expected != DEADLINE_DIAGNOSTIC
 
 
 # Sweep: the diagnostics a fallback ledger can carry, by role.
@@ -393,23 +527,25 @@ def _failed_last(attempts: tuple[Any, ...]) -> bool:
     }
 
 
-@given(attempts=st.lists(_ATTEMPTS, min_size=1, max_size=4), noise=_NOISE)
+@given(
+    attempts=st.lists(_ATTEMPTS, min_size=1, max_size=4),
+    noise=_NOISE,
+    ledger_codes=st.sampled_from([(), ("planner_segment_uncovered",)]),
+)
 def test_property_wrappers_and_context_never_change_the_attribution(
-    attempts: list[Any], noise: list[str]
+    attempts: list[Any], noise: list[str], ledger_codes: tuple[str, ...]
 ) -> None:
-    """With at least one attempt the structured context and wrappers are never the reason."""
+    """With at least one attempt the structured context and wrappers are never the reason.
+
+    The ledger codes stand for the diagnostics that survive on the ledger: the timeout path keeps
+    none of the planner's own, whatever the last attempt, so both shapes are covered.
+    """
 
     base = _structured_ledger()
-    ledger_codes = ("planner_segment_uncovered",) if not _failed_last(tuple(attempts)) else ()
     quiet = _with(base, codes=ledger_codes, attempts=tuple(attempts))
     noisy = _with(base, codes=(*ledger_codes, *noise), attempts=tuple(attempts))
-    reason_quiet = _reason(quiet)
-    reason_noisy = _reason(noisy)
-    if DEADLINE_DIAGNOSTIC in noise and reason_quiet[0] is None:
-        # The deadline only explains a sequence that no attempt explains.
-        assert reason_noisy == (DEADLINE_DIAGNOSTIC, "prompt_or_system")
-    else:
-        assert reason_noisy == reason_quiet
+    assert _reason(noisy) == _reason(quiet)
+    assert _reason(noisy)[0] != DEADLINE_DIAGNOSTIC
 
 
 @given(attempts=st.lists(_ATTEMPTS, min_size=1, max_size=4), noise=_NOISE)
@@ -419,9 +555,10 @@ def test_property_the_class_comes_from_the_most_specific_attempt_outcome(
     last = attempts[-1]
     ledger = _with(_structured_ledger(), codes=tuple(noise), attempts=tuple(attempts))
     reason, cause = _reason(ledger)
-    if _failed_last(tuple(attempts)):
-        scope = attempt_scope(last)
-        assert reason is not None and reason.startswith(f"{scope}_")
+    if last.outcome is not PlannerAttemptOutcome.SUCCEEDED:
+        # Ledger-bearing or not: the latest recorded attempt names the reason.
+        assert reason == attempt_reason_code(last)
+        assert reason.startswith(f"{attempt_scope(last)}_")
     assert cause == classify_ledger_failure_cause(reason or "")
 
 
