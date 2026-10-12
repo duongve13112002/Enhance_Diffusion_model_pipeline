@@ -121,7 +121,8 @@ def reserve_at(
 
 
 def settle_with(store: ClaudeCallLedger, slot: Any, state: str, **usage: int) -> None:
-    store.settle(slot, state, {"escalation_trigger": "per_request", **usage})  # type: ignore[arg-type]
+    fields = {"escalation_trigger": "per_request", **usage}
+    store.settle(slot, state, fields)  # type: ignore[arg-type]
 
 
 def spent(store: ClaudeCallLedger, budget: ClaudeEscalationBudget) -> Fraction:
@@ -1064,6 +1065,22 @@ def test_a_non_string_receipt_is_missing_usage(receipt: Any) -> None:
     from image_correction.claude_call_ledger import _settled_usage
 
     assert _settled_usage(receipt) is None
+
+
+def test_a_too_deep_receipt_is_missing_usage_not_a_crash() -> None:
+    from image_correction.claude_call_ledger import _settled_usage
+    from image_correction.json_depth import MAX_STORED_JSON_DEPTH
+
+    # Valid usage keys plus one deep value: only the depth guard can make this missing usage.
+    deep = "[" * MAX_STORED_JSON_DEPTH + "]" * MAX_STORED_JSON_DEPTH
+    assert _settled_usage('{"input_tokens": 1, "output_tokens": 2, "x": ' + deep + "}") is None
+    shallow = "[" * (MAX_STORED_JSON_DEPTH - 1) + "]" * (MAX_STORED_JSON_DEPTH - 1)
+    assert _settled_usage('{"input_tokens": 1, "output_tokens": 2, "x": ' + shallow + "}") == (
+        1,
+        2,
+        0,
+        0,
+    )
 
 
 def test_the_read_out_refusal_is_documented_as_for_a_zero_cost_call() -> None:

@@ -33,6 +33,7 @@ from image_correction.claude_settings import (
     ClaudeLedgerSettings,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpend, UsdStatus
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver
@@ -788,7 +789,7 @@ def _settled_usage(receipt_json: object) -> tuple[int, int, int, int] | None:
     if not isinstance(receipt_json, str):
         return None
     try:
-        record = json.loads(receipt_json)
+        record = loads_bounded(receipt_json, max_depth=MAX_STORED_JSON_DEPTH)
     except ValueError:
         return None
     if not isinstance(record, dict):

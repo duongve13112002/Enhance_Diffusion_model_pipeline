@@ -392,6 +392,7 @@ IMPLEMENTATION_FILES = (
     "claude_runtime.py",
     "claude_schema.py",
     "claude_settings.py",
+    "claude_usd_budget.py",
     "claude_visual_transport.py",
 )
 

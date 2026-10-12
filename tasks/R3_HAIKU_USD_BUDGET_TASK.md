@@ -102,3 +102,41 @@ Retained literals: `_MTOK = 1_000_000` (price unit, protocol-bound); `CLAUDE_USD
 - **Mutants (scratch copy, focused tests), 5 of 5 killed:** m1 enhancement uses `outcome` only; m2 verification always `failed_escalation_error`; m3 drop the non-string guard in `_settled_usage`; m4 UTC day start; m5 config load moved outside the `try` (a first m5 that removed the load was invalid and was discarded).
 - **not_run:** live Claude call, full suite (Ubuntu CI), Windows CI, replay of the 12 attempt-1 mutants (targets unchanged), F4 computed next-call worst case (by design).
 - **Current status:** all 8 items done; no source behaviour change except the two labels, the `_settled_usage` guard and the script `try`. **What was already done:** see attempt 1. **What the next agent must do:** PM handles F5 (local profiles) and November's credit key; run the Ubuntu CI. **What must not be repeated:** the above mutants, ruff, and focused tests on these bytes.
+
+## Attempt 3 (`sonnet-usd-a3`, Claude Sonnet 5.5, high): evidence hash scopes, depth inventory and digest pins
+
+Defect: the PM trial merge into `99fea7ba` failed 18 tests in `test_evidence_hash_scopes.py` (`missing: ['claude_usd_budget.py']`). Attempts 1-2 and both reviews never ran that suite, the depth inventory or the profile-digest golden.
+
+| # | Change |
+|---|---|
+| 1 | `"claude_usd_budget.py"` declared after `claude_settings.py` in `flux2_private_http.IMPLEMENTATION_FILES`, `gemini_reference_smoke.IMPLEMENTATION_FILES`, `images_edit_served_evidence.MICRO_BATCH_IMPLEMENTATION_FILES` and `qwen21_qualification` (`BASE_`/`SERVICE_`/`HTTP_` lists; the capacity-one list derives). All four sit beside `claude_call_ledger.py`, which imports the new module; no scope was widened beyond its closure. |
+| 2 | `test_evidence_hash_scopes.py` 82 passed. |
+| 3 | `tests/unit/test_claude_usd_budget.py:124` split (`fields = {...}` then `store.settle(...)`); flake8 clean. |
+| 4 | Found by the brief's depth run: `claude_call_ledger._settled_usage` used a bare `json.loads` (new depth-inventory site). It now uses `loads_bounded(..., max_depth=MAX_STORED_JSON_DEPTH)`; a `JsonDepthError` is a `ValueError`, already caught, so a too-deep receipt is missing usage (charged at worst case, fail closed). Inventory row added (`BOUNDED`) to `tests/fixtures/r3_depth_inventory.json`; test `test_a_too_deep_receipt_is_missing_usage_not_a_crash`. `json_depth.py` is already in every scope. |
+| 5 | Found by the brief's golden run: the new `usd_budget` config block changed the pinned profile digests. Re-pinned in `test_auto_reference_off_golden.py`: `configs/dev.yaml` `3b69b255...` -> `d4ab34dc...`, `configs/linux-h200.yaml` `a86d59a9...` -> `d1762709...` (both computed with `runtime_config_sha256`). |
+| 6 | `tasks/LESSONS_LEARNED.md`: extended the existing hash-scope rule with one sentence (a module-adding task runs the scope suite, the depth inventory, the digest golden); condensed three nearby phrases without dropping a rule to stay at 19998 of 20000 characters. |
+
+### Stale evidence (never relabelled; no evidence file edited)
+
+The implementation hash of each family below now covers `claude_usd_budget.py` and `claude_call_ledger.py`'s changed bytes, so every report bound to the old hashes is `stale`:
+
+- FLUX private HTTP qualification (`flux2_private_http.IMPLEMENTATION_FILES`);
+- Gemini reference smoke and the capability-evidence suffix that binds its report hash (`gemini_reference_smoke.IMPLEMENTATION_FILES`);
+- images-edit served micro-batch evidence and capacity-one evidence (`images_edit_served_evidence`), for every route that uses them;
+- Qwen-Image-2.1 qualification, base, service and HTTP reports (`qwen21_qualification`);
+- every report that binds `runtime_config_sha256` of `configs/dev.yaml` or `configs/linux-h200.yaml` (new `usd_budget` block).
+
+Per 280 the SDXL and Qwen rows stay `stale` on this machine; FLUX rows are requalified in the next GPU round. `editor_concurrency_smoke`, `flux2_service_concurrency_smoke` and `embedding_live_smoke` scopes do not import the new module (suite green), so they are unaffected.
+
+### Checks (once, `-n 2`)
+
+- `test_evidence_hash_scopes.py`, `test_claude_usd_budget.py`, `test_auto_reference_off_golden.py`, `test_json_depth.py`, `test_r3_depth_attempt2.py`, `test_r3_depth_attempt3.py`, `test_claude_call_ledger.py`: 424 passed before the last test strengthening; the new test then re-run alone: passed.
+- `ruff check`: All checks passed. `ruff format --check`: 7 files already formatted (the last test edit re-checked: 1 file already formatted). flake8 clean on all changed files. mypy on `claude_call_ledger.py`: no issues.
+- Mutants (scratch copy, focused tests), 2 of 2 killed: m1 drop the declaration from `qwen21_qualification` -> hash-scope suite fails. m2 widen the ledger depth bound to `10**6` -> first survived (the test used a deep bare array, which is not a dict); strengthened to a valid usage object with one deep value and a shallow twin, then killed.
+- `not_run`: full suite (Ubuntu CI), Windows CI, live and paid calls, GPU requalification.
+
+### Process note
+
+I patched source files with short Python scripts with asserted match counts (LF preserved), the allowed form in LESSONS_LEARNED, and used the Edit tool for the lesson file. Scratch `.tmp/usd-a3` removed.
+
+- **Current status:** done, awaiting PM trial merge. **What was already done:** items 1-6. **What the next agent must do:** rerun the four suites on the merge; requalify FLUX rows. **What must not be repeated:** the replayed attempt 1-2 mutants.
