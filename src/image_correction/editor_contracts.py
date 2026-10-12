@@ -156,6 +156,8 @@ class RegionSupportKind(StrEnum):
     HOST_SUBREGION = "host_subregion"
     PLACEMENT = "placement"
     GLOBAL = "global"
+    # Decision 289a: no box and no mask; the instruction-capable editor places it.
+    EDITOR_PLACED = "editor_placed"
 
 
 class RegionBinding(EditorContractModel):
@@ -696,6 +698,10 @@ def editor_support_issues(request: EditRequest) -> tuple[EditorSupportCode, ...]
         if request.region_guide is not None:
             issues.append(EditorSupportCode.GUIDE_FORBIDDEN)
     else:
+        # A mask-bound capability never runs mask-free: dropping its mask would widen the
+        # edit permission to the whole canvas (pre-mortem 3.1/3.2, decision 289a).
+        if capabilities.mask_transport is not MaskTransport.NONE:
+            issues.append(EditorSupportCode.MASK_TRANSPORT_UNAVAILABLE)
         if request.region_guide is not None:
             issues.append(EditorSupportCode.GUIDE_FORBIDDEN)
         if request.native_mask is not None:

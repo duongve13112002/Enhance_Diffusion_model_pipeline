@@ -74,6 +74,12 @@ from image_correction.editor_contracts import (
     editor_support_issues,
     reference_input_manifest,
 )
+from image_correction.editor_placed_exterior import (
+    EditorPlacedExteriorRecord,
+    EditorPlacedVerification,
+    is_editor_placed_request,
+    judge_exterior,
+)
 from image_correction.evaluation_replay import ReviewedPlanReplay
 from image_correction.masking import combine_masks
 from image_correction.reference_downscale import (
@@ -92,14 +98,21 @@ from image_correction.reference_multipass import (
 )
 from image_correction.reference_prompt_compiler import ROUTE_PROMPT_IDS, ReferencePromptError
 from image_correction.result_gate import (
+    EDITOR_PLACED_EXTERIOR_MISSING_REASON,
+    EDITOR_PLACED_UNVERIFIED_REASON,
     CandidateExecutionStatus,
+    EditorPlacedGateInput,
     FinalResultDecision,
     FinalResultStatus,
     ResultGateInput,
     apply_result_gate,
 )
 from image_correction.support_preview import EnvelopeSupportEvidence, RelationEnvelopeEvidence
-from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
+from image_correction.technical_verifier import (
+    TechnicalOutcome,
+    TechnicalVerificationReport,
+    is_editor_placed_shape,
+)
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
     FrozenRequirement,
@@ -843,9 +856,12 @@ class CorrectionPipeline:
         size_multiple: int = 1,
         reference_cap: ReferenceCap | None = None,
         auto_reference_store: CorrectionJobStore | None = None,
+        editor_placed: EditorPlacedVerification | None = None,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
+        if editor_placed is not None and not isinstance(editor_placed, EditorPlacedVerification):
+            raise TypeError("editor-placed verification must be an EditorPlacedVerification")
         if type(size_multiple) is not int or size_multiple < 1:
             raise ValueError("route size multiple must be a positive integer")
         if reference_cap is not None and not isinstance(reference_cap, ReferenceCap):
@@ -869,6 +885,8 @@ class CorrectionPipeline:
         self._cancel_requested = cancel_requested
         # Trusted route dependency, independent of replaceable request/token fields.
         self._auto_reference_store = auto_reference_store
+        # Decision 291a: the route's editor-placed pass policy; None refuses such plans.
+        self._editor_placed = editor_placed
 
     def _use[**P, T](
         self,
@@ -983,6 +1001,10 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
             )
+        editor_placed_refusal = self._editor_placed_refusal(work, request)
+        if editor_placed_refusal is not None:
+            status, reason = editor_placed_refusal
+            return _result(work, status, PipelineStage.PREFLIGHT, (reason,), base_key, disposition)
         # A global edit changes the whole canvas, so it keeps the raw candidate and its
         # semantic preservation even on a composite route (user decision, WP11).
         composite_route = self._preservation.is_composite and not _is_global_edit(request)
@@ -1327,6 +1349,8 @@ class CorrectionPipeline:
             technical.source_sha256 != request.source.descriptor.sha256
             or editor_result.candidate is None
             or technical.candidate_sha256 != editor_result.candidate.descriptor.sha256
+            # Decision 289a: an editor-placed request needs the unverifiable-exterior report.
+            or technical.editor_placed != is_editor_placed_request(request)
         ):
             return _result(
                 work,
@@ -1405,7 +1429,9 @@ class CorrectionPipeline:
                 )
 
         visual: VerificationReport | None = None
-        if technical.outcome is TechnicalOutcome.PASSED:
+        # An editor-placed report is NEEDS_REVIEW only for its unverifiable exterior; the
+        # visual requirement check still runs and the result gate settles it (decision 291a).
+        if technical.outcome is TechnicalOutcome.PASSED or is_editor_placed_shape(technical):
             stop = self._stop_result(
                 work,
                 key,
@@ -1502,7 +1528,8 @@ class CorrectionPipeline:
             else request.capabilities.supports_pixel_exact
         )
         try:
-            decision = self._result_gate(
+            decision = self._gate(
+                work,
                 ResultGateInput(
                     execution_status=CandidateExecutionStatus.READY,
                     requirements=tuple(
@@ -1518,7 +1545,19 @@ class CorrectionPipeline:
                     require_global_structure=_is_global_edit(request),
                     technical_report=technical,
                     visual_report=visual,
-                )
+                    editor_placed=self._editor_placed_gate(technical),
+                ),
+                request,
+                editor_result,
+            )
+        except AutoReferenceRevokedError as error:
+            return _revoked(
+                work,
+                PipelineStage.RESULT_GATE,
+                key,
+                disposition,
+                compiled=compiled,
+                error=error,
             )
         except Exception:
             return _result(
@@ -1631,7 +1670,8 @@ class CorrectionPipeline:
             )
             if stop is not None:
                 return stop
-            decision = self._result_gate(
+            decision = self._gate(
+                work,
                 ResultGateInput(
                     execution_status=CandidateExecutionStatus.READY,
                     requirements=work.requirements,
@@ -1648,7 +1688,10 @@ class CorrectionPipeline:
                     ),
                     technical_report=technical,
                     visual_report=visual,
-                )
+                    editor_placed=self._editor_placed_gate(technical),
+                ),
+                request,
+                editor,
             )
         except AutoReferenceRevokedError:
             raise
@@ -1670,6 +1713,78 @@ class CorrectionPipeline:
                 "final_decision": decision,
                 "multipass_verification_reference_inputs": reference_manifest,
             }
+        )
+
+    def _editor_placed_refusal(
+        self, work: CorrectionPipelineInput, request: EditRequest
+    ) -> tuple[PipelineStatus, RegistryId] | None:
+        """Refuse an editor-placed request this route cannot verify (decision 289a).
+
+        It has no support mask, so it runs only on a route with a configured pass policy,
+        never through a composite (no mask to composite through). A same-route round
+        (decision 282c) re-edits against every requirement; a partial reference pass,
+        which defers requirements to later passes, is refused, since its unresolved
+        result could otherwise end the job unverified with objects still missing.
+        """
+
+        if not is_editor_placed_request(request):
+            return None
+        if self._editor_placed is None:
+            return PipelineStatus.FAILED, "editor_placed_policy_unavailable"
+        if self._preservation.is_composite:
+            return PipelineStatus.UNSUPPORTED, "editor_placed_composite_unsupported"
+        if work._reference_pass is not None and (
+            work._reference_pass.pending_requirement_ids or work._reference_pass.prior_support_masks
+        ):
+            return PipelineStatus.UNSUPPORTED, "editor_placed_multipass_unsupported"
+        return None
+
+    def _editor_placed_gate(
+        self,
+        technical: TechnicalVerificationReport,
+        exterior: EditorPlacedExteriorRecord | None = None,
+    ) -> EditorPlacedGateInput | None:
+        if not technical.editor_placed:
+            return None
+        assert self._editor_placed is not None
+        return EditorPlacedGateInput(policy=self._editor_placed.policy, exterior=exterior)
+
+    def _gate(
+        self,
+        work: CorrectionPipelineInput,
+        gate_input: ResultGateInput,
+        request: EditRequest,
+        editor_result: EditorResult,
+    ) -> FinalResultDecision:
+        """Gate the candidate, running the single exterior judgement the gate asks for.
+
+        The gate alone decides that the reading is needed (``visual`` policy, every
+        mandatory requirement SATISFIED); a second request for it is not honoured.
+        """
+
+        decision = self._result_gate(gate_input)
+        if (
+            not isinstance(decision, FinalResultDecision)
+            or gate_input.editor_placed is None
+            or EDITOR_PLACED_EXTERIOR_MISSING_REASON not in decision.reason_codes
+        ):
+            return decision
+        assert self._editor_placed is not None and editor_result.candidate is not None
+        exterior = self._use(
+            work,
+            judge_exterior,
+            self._editor_placed,
+            request,
+            editor_result.candidate,
+            deadline_monotonic=work.deadline_monotonic,
+            monotonic=self._monotonic,
+        )
+        technical = gate_input.technical_report
+        assert technical is not None
+        return self._result_gate(
+            gate_input.model_copy(
+                update={"editor_placed": self._editor_placed_gate(technical, exterior)}
+            )
         )
 
     def _preservation_binding_problem(
@@ -2267,6 +2382,26 @@ def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
     }
     encoded = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(_SUPPORT_IDENTITY_DOMAIN + encoded.encode("utf-8")).hexdigest()
+
+
+def editor_placed_settled(result: CorrectionPipelineResult) -> bool:
+    """An editor-placed result whose only open item is its unverifiable exterior.
+
+    Every other check passed: the gate's exact single reason, its policy stamp and the
+    technical editor-placed flag must all agree (decision 291a).
+    """
+
+    decision = result.final_decision
+    technical = result.technical_report
+    return (
+        result.status is PipelineStatus.NEEDS_REVIEW
+        and result.reason_codes == (EDITOR_PLACED_UNVERIFIED_REASON,)
+        and decision is not None
+        and decision.editor_placed_policy is not None
+        and decision.reason_codes == result.reason_codes
+        and technical is not None
+        and technical.editor_placed
+    )
 
 
 def _replay_hit(

@@ -139,11 +139,16 @@ class TechnicalVerificationRequest(TechnicalModel):
     max_outside_support_change_ratio: UnitRatio = 0.0
     max_protected_change_ratio: UnitRatio = 0.0
     preservation_metric: PreservationMetricBinding | None = None
+    # Decision 289a: the editor chose where to add; no support mask exists, so leakage
+    # outside the added object is unverifiable whatever the route's diagnostic mode.
+    editor_placed: StrictBool = False
 
     @model_validator(mode="after")
     def validate_canvas_bound(self) -> Self:
         if self.expected_width * self.expected_height > self.max_image_pixels:
             raise ValueError("expected canvas exceeds the configured pixel bound")
+        if self.editor_placed and (self.global_edit or self.support_mask_png is not None):
+            raise ValueError("an editor-placed edit has neither a support mask nor a global scope")
         return self
 
     @model_validator(mode="after")
@@ -179,6 +184,8 @@ class TechnicalVerificationReport(TechnicalModel):
     preservation_report: PreservationMetricReport | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Omitted while false so reports of every box or global edit are unchanged.
+    editor_placed: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def require_unique_complete_checks(self) -> Self:
@@ -192,7 +199,35 @@ class TechnicalVerificationReport(TechnicalModel):
             for item in self.checks
         ):
             raise ValueError("a passed technical report cannot contain failed or unknown checks")
+        if self.editor_placed and not any(
+            item.check_id is TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES
+            and item.status is TechnicalCheckStatus.UNVERIFIABLE
+            for item in self.checks
+        ):
+            raise ValueError("an editor-placed report keeps outside-support changes unverifiable")
         return self
+
+
+def is_editor_placed_shape(report: TechnicalVerificationReport) -> bool:
+    """Whether the only unresolved check is the editor-placed leakage gap (decision 289a).
+
+    Fail-closed allowlist: every other check passed or was not applicable, so the
+    candidate is otherwise as sound as a technical pass.
+    """
+
+    return (
+        type(report) is TechnicalVerificationReport
+        and report.editor_placed
+        and report.outcome is TechnicalOutcome.NEEDS_REVIEW
+        and all(
+            item.status in {TechnicalCheckStatus.PASSED, TechnicalCheckStatus.NOT_APPLICABLE}
+            or (
+                item.check_id is TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES
+                and item.status is TechnicalCheckStatus.UNVERIFIABLE
+            )
+            for item in report.checks
+        )
+    )
 
 
 def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVerificationReport:
@@ -200,6 +235,13 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
 
     if not isinstance(request, TechnicalVerificationRequest):
         raise TypeError("request must be a TechnicalVerificationRequest")
+    report = _verify_raw_candidate(request)
+    if not request.editor_placed:
+        return report
+    return TechnicalVerificationReport.model_validate({**dict(report), "editor_placed": True})
+
+
+def _verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVerificationReport:
     source_sha256 = hashlib.sha256(request.source_bytes).hexdigest()
     candidate_sha256 = hashlib.sha256(request.candidate_bytes).hexdigest()
     checks: dict[TechnicalCheckId, TechnicalCheck] = {}
@@ -497,7 +539,17 @@ def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVeri
             candidate_sha256=candidate_sha256,
         )
 
-    if mode == "off" and not request.global_edit:
+    if request.editor_placed:
+        record(
+            TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
+            TechnicalCheckStatus.UNVERIFIABLE,
+            "an editor-placed edit has no support mask; changes outside the added object "
+            "are unverifiable",
+        )
+        outcome = _worse_outcome(outcome, TechnicalOutcome.NEEDS_REVIEW)
+        if binding is not None:
+            preservation_report = run_metric(None)
+    elif mode == "off" and not request.global_edit:
         record(
             TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES,
             TechnicalCheckStatus.NOT_APPLICABLE,

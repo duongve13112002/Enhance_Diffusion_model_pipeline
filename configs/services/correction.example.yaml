@@ -450,6 +450,19 @@ correction:
       max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
+      # Decisions 289a/291a: optional editor-placed ADD (no boxes, no mask) for routes
+      # whose qualified capability sends no mask (mask_encoding: none); a mask-bound
+      # route ends G34 editor_placed_route_mask_bound. Refused with placement_fallback:
+      # replan, multi_kind_mode: sequential, a deterministic_composite route or a
+      # non-observation-first audit. pass_policy unverified (default) always ends
+      # completed_unverified; visual passes only on satisfied requirements plus a strict
+      # VLM no_change reading outside the addition. timeout_seconds bounds that reading
+      # (<= correction.service.candidate_timeout_seconds). Box keys above stay required
+      # and are unused in this mode.
+      # placement_mode: editor_placed
+      # editor_placed:
+      #   pass_policy: unverified
+      #   timeout_seconds: 60.0
   candidate_policy:
     mode: ordered
     ordered_service_ids:

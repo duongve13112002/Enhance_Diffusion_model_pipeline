@@ -89,10 +89,14 @@ from image_correction.image_headers import read_encoded_image_header, validate_e
 from image_correction.immutables import deep_thaw
 from image_correction.placement_authority import (
     _PLACEMENT_RESOLUTION_KEY,
+    RegistryResolvedEditorPlacement,
     RegistryResolvedPlacement,
+    authority_authorizes_plan,
+    editor_placement_authorizes_plan,
     placement_authorizes_plan,
     plan_content,
     plan_edit_facts,
+    plan_sha256_of,
 )
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
@@ -369,9 +373,9 @@ class _EvaluationScope:
     """
 
     owner: ReviewedExecutionRegistry
-    placements: dict[tuple[str, str], RegistryResolvedPlacement] = dataclass_field(
-        default_factory=dict
-    )
+    placements: dict[
+        tuple[str, str], RegistryResolvedPlacement | RegistryResolvedEditorPlacement
+    ] = dataclass_field(default_factory=dict)
     bindings: list[tuple[str, AuditPlanValidationContext, dict[str, Any]]] = dataclass_field(
         default_factory=list
     )
@@ -608,8 +612,12 @@ class ReviewedExecutionRegistry:
 
     def resolve_placement(
         self, child_job_id: str, *, actor_id: str
-    ) -> RegistryResolvedPlacement | None:
-        """Resolve only the one durable, accepted and claimed placement child."""
+    ) -> RegistryResolvedPlacement | RegistryResolvedEditorPlacement | None:
+        """Resolve only the one durable, accepted and claimed placement child.
+
+        An automatic job of an ``editor_placed`` deployment resolves instead to the
+        editor-placed authority of its one durable plan bundle (decisions 148, 289a).
+        """
         scope = self._active_scope()
         if scope is None:
             return self._resolve_placement(child_job_id, actor_id=actor_id)
@@ -623,12 +631,15 @@ class ReviewedExecutionRegistry:
 
     def _resolve_placement(
         self, child_job_id: str, *, actor_id: str
-    ) -> RegistryResolvedPlacement | None:
+    ) -> RegistryResolvedPlacement | RegistryResolvedEditorPlacement | None:
         from image_correction.audit_plan import PlacementPlanData
 
         publication = self._store.placement_for_child(child_job_id)
         if publication is None:
-            return self._resolve_automatic_placement(child_job_id, actor_id=actor_id)
+            automatic = self._resolve_automatic_placement(child_job_id, actor_id=actor_id)
+            if automatic is not None:
+                return automatic
+            return self._resolve_editor_placement(child_job_id, actor_id=actor_id)
         from image_correction.config import ResolvedRuntimeSettings
         from image_correction.reviewed_placement import (
             resolve_attested_decision,
@@ -865,6 +876,102 @@ class ReviewedExecutionRegistry:
             service_id=verified.record.service_id,
             capability_id=verified.record.capability_id,
             editor_seed=verified.record.editor_seed,
+            _key=_PLACEMENT_RESOLUTION_KEY,
+        )
+
+    def _resolve_editor_placement(
+        self, job_id: str, *, actor_id: str
+    ) -> RegistryResolvedEditorPlacement | None:
+        """Resolve the editor-placed ADD authority of an automatic job (decisions 148, 289a).
+
+        Only a deployment whose automatic ADD mode is ``editor_placed`` and a job whose one
+        durable review bundle holds a schema 0.6 plan qualify; any other job resolves to
+        None. The stored bytes are untrusted: the stored request rebuilds the validation
+        context, and the plan is re-validated and re-hashed at every resolution.
+        """
+        from image_correction.audit_plan import EDITOR_PLACED_SCHEMA_VERSION
+
+        if not isinstance(self._resolved, ResolvedRuntimeSettings):
+            return None
+        correction = self._resolved.settings.correction
+        automatic_add = None if correction is None else correction.review.automatic_add
+        if (
+            correction is None
+            or correction.review.mode != "automatic"
+            or automatic_add is None
+            or not automatic_add.editor_placed_mode
+        ):
+            return None
+        records = [
+            item
+            for item in self._store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        ]
+        if not records:
+            return None
+        if len(records) != 1:
+            raise ReviewedAuthorizationError("editor-placed review evidence is ambiguous")
+        try:
+            payload = _review_bundle_payload(self._store.read_artifact(records[0].artifact_id))
+        except (TypeError, ValueError) as error:
+            raise ReviewedAuthorizationError("editor-placed review bundle is invalid") from error
+        plan_payload = payload.get("audit_plan")
+        if (
+            not isinstance(plan_payload, dict)
+            or plan_payload.get("schema_version") != EDITOR_PLACED_SCHEMA_VERSION
+        ):
+            return None
+        job = self._store.get_job(job_id)
+        if (
+            job is None
+            or job.actor_id != actor_id
+            or job.candidate_review_mode != "automatic"
+            or job.cancel_requested
+            or job.state
+            not in {
+                CorrectionJobState.SUBMITTED,
+                CorrectionJobState.QUEUED,
+                CorrectionJobState.PLANNING,
+                CorrectionJobState.AWAITING_PLAN_REVIEW,
+                CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+                CorrectionJobState.CANDIDATE_QUEUED,
+                CorrectionJobState.CANDIDATE_RUNNING,
+            }
+            or self._now() >= job.deadline_at
+        ):
+            raise ReviewedAuthorizationError("editor-placed job binding changed")
+        request = self._stored_request_without_references(job_id)
+        if job.request_sha256 != self._request_digest(job_id) or (
+            payload.get("request_id") != job_id
+            or payload.get("original_prompt_sha256")
+            != hashlib.sha256(request.original_prompt.encode()).hexdigest()
+            or payload.get("policy_sha256") != policy_sha256(request.policy)
+        ):
+            raise ReviewedAuthorizationError("editor-placed review binding changed")
+        try:
+            plan = AuditPlan.validate_payload(
+                plan_payload,
+                context=AuditPlanValidationContext(
+                    original_prompt=request.original_prompt,
+                    policy=request.policy,
+                    editor_placed_permitted=True,
+                ),
+            )
+        except (TypeError, ValueError) as error:
+            raise ReviewedAuthorizationError("editor-placed plan is invalid") from error
+        plan_sha256 = plan_sha256_of(plan)
+        if plan_sha256 != payload.get("audit_plan_sha256"):
+            raise ReviewedAuthorizationError("editor-placed plan canonical hash mismatch")
+        return RegistryResolvedEditorPlacement(
+            job_id=job_id,
+            actor_id=actor_id,
+            config_sha256=self._config_sha256,
+            policy_sha256=policy_sha256(request.policy),
+            plan_sha256=plan_sha256,
+            edit_ids=frozenset(edit.id for edit in plan.edits),
+            region_ids=frozenset(region.id for region in plan.regions),
+            deadline_at=job.deadline_at,
+            evaluated_at=self._now(),
             _key=_PLACEMENT_RESOLUTION_KEY,
         )
 
@@ -1414,7 +1521,19 @@ class ReviewedExecutionRegistry:
         if record is None or self._load(record) != authorization:
             raise ReviewedAuthorizationError("reviewed route authorization changed")
         placement = self.resolve_placement(authorization.job_id, actor_id=authorization.actor_id)
-        if placement is not None:
+        if type(placement) is RegistryResolvedEditorPlacement:
+            # Decision 289a: no proposal, dispatch row or route binding exists; the claim
+            # is the job itself (the mask-free route is checked at assembly preflight).
+            job = self._store.get_job(authorization.job_id)
+            if (
+                job is None
+                or job.state is not CorrectionJobState.CANDIDATE_RUNNING
+                or job.cancel_requested
+                or self._now() >= job.deadline_at
+            ):
+                raise ReviewedAuthorizationError("placement dispatch claim is not current")
+        elif placement is not None:
+            assert isinstance(placement, RegistryResolvedPlacement)
             job = self._store.get_job(authorization.job_id)
             # An automatic selection has no F4 dispatch row; its claim is the job itself,
             # which the re-derived authority already binds to this actor and request.
@@ -1638,7 +1757,9 @@ class ReviewedExecutionRegistry:
             addition_authority = self.resolve_placement(
                 authorization.job_id, actor_id=authorization.actor_id
             )
-            if addition_authority is None or not placement_authorizes_plan(
+            # Decision 289a adds the one other authority: the registry-resolved
+            # editor-placed plan of an automatic job of an editor_placed deployment.
+            if addition_authority is None or not authority_authorizes_plan(
                 addition_authority, replay.plan, support.policy
             ):
                 raise ReviewedAuthorizationError("addition requires attested placement authority")
@@ -1760,6 +1881,25 @@ class ReviewedExecutionRegistry:
         placement_authority = self.resolve_placement(
             authorization.job_id, actor_id=authorization.actor_id
         )
+        if type(placement_authority) is RegistryResolvedEditorPlacement:
+            # Decision 289a: the editor places the content, so the recipe carries exactly
+            # the plan's editor_placed regions and nothing that could widen it.
+            if (
+                not editor_placement_authorizes_plan(placement_authority, plan, support.policy)
+                or placement_authority.config_sha256 != self._config_sha256
+                or evidence is None
+                or evidence.approved_placement_region_ids != placement_authority.region_ids
+                or evidence.accepted_candidates
+                or evidence.approved_global_region_ids
+                or evidence.preview_artifact_id is not None
+                or evidence.relation_envelopes
+            ):
+                raise ReviewedAuthorizationError("authorization editor-placed scope changed")
+            placement_authority = None
+        elif placement_authority is not None and type(placement_authority) is not (
+            RegistryResolvedPlacement
+        ):
+            raise ReviewedAuthorizationError("authorization placement scope changed")
         if placement_authority is not None and (
             not placement_authorizes_plan(placement_authority, plan, support.policy)
             or placement_authority.service_id != authorization.service_id
@@ -1807,7 +1947,12 @@ class ReviewedExecutionRegistry:
                 or evidence.reviewed_by != provenance.reviewed_by
             ):
                 raise ReviewedAuthorizationError("authorization support evidence binding changed")
-            placement = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
+            # Editor-placed regions (289a) ride the same approved-placement slot.
+            placement = {
+                item.id
+                for item in plan.regions
+                if item.kind in {RegionKind.PLACEMENT, RegionKind.EDITOR_PLACED}
+            }
             global_regions = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
             candidate_regions = {
                 item.id
@@ -2055,29 +2200,8 @@ class ReviewedExecutionRegistry:
         if limit is not None and record.size_bytes > limit:
             raise ReviewedAuthorizationError("placement review metadata exceeds its bound")
 
-        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-            value: dict[str, Any] = {}
-            for key, item in pairs:
-                if key in value:
-                    raise ValueError("duplicate review bundle key")
-                value[key] = item
-            return value
-
-        from .prompts import require_stored_json_depth
-
         try:
-            stored_bytes = self._store.read_artifact(record.artifact_id)
-            require_stored_json_depth(stored_bytes)
-            payload = loads_bounded(
-                stored_bytes,
-                parse_constant=lambda _: (_ for _ in ()).throw(
-                    ValueError("non-finite review bundle value")
-                ),
-                object_pairs_hook=unique_object,
-                max_depth=MAX_STORED_JSON_DEPTH,
-            )
-            if not isinstance(payload, dict):
-                raise ValueError("review bundle is not an object")
+            payload = _review_bundle_payload(self._store.read_artifact(record.artifact_id))
             # Durable bytes are untrusted, including fields marked SkipValidation by
             # the in-process bundle. Decode each before running the gate validator.
             ledger = RequirementLedger.model_validate(payload["ledger"])
@@ -2390,6 +2514,33 @@ class ReviewedExecutionRegistry:
         ):
             raise ReviewedAuthorizationError("placement resolution requires current settings")
         return self._resolved.settings.correction.service.max_metadata_bytes
+
+
+def _review_bundle_payload(stored_bytes: bytes) -> dict[str, Any]:
+    """Parse untrusted review bundle bytes: bounded depth, unique keys, finite numbers."""
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate review bundle key")
+            value[key] = item
+        return value
+
+    from .prompts import require_stored_json_depth
+
+    require_stored_json_depth(stored_bytes)
+    payload = loads_bounded(
+        stored_bytes,
+        parse_constant=lambda _: (_ for _ in ()).throw(
+            ValueError("non-finite review bundle value")
+        ),
+        object_pairs_hook=unique_object,
+        max_depth=MAX_STORED_JSON_DEPTH,
+    )
+    if not isinstance(payload, dict):
+        raise ValueError("review bundle is not an object")
+    return payload
 
 
 def _validate_reference_requirement_scope(

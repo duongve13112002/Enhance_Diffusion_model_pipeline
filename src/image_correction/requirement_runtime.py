@@ -338,6 +338,7 @@ def requirement_audit_runtime_from_settings(
         escalation=planner_escalation,
         primary_repair_attempts=primary_repair_attempts,
     )
+    editor_placed = _editor_placed_enabled(resolved)
     auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(
         paths=resolved.project_paths,
         renderer=VlmPromptRenderer(resolved.project_paths.root),
@@ -345,9 +346,10 @@ def requirement_audit_runtime_from_settings(
         protocol=planner_settings.audit_protocol,
         # R3 S8: without a semantic guard no proposal can ever be attested, so the
         # placement call is not spent; the stop keeps ``placement_not_configured``.
+        # Editor-placed ADD (289a) sends no boxes, so no placement call is made.
         placement=(
             None
-            if settings.placement_semantic_guard is None
+            if settings.placement_semantic_guard is None or editor_placed
             else placement_limits_from_settings(
                 settings.placement_planning,
                 settings.placement_semantic_guard,
@@ -357,6 +359,7 @@ def requirement_audit_runtime_from_settings(
                 planning_budget_seconds=_placement_budget_seconds(resolved),
             )
         ),
+        editor_placed=editor_placed,
     )
     if (
         claude_client is not None
@@ -484,6 +487,14 @@ def _ordinal_requests_enabled(resolved: ResolvedRuntimeSettings) -> bool:
     correction = resolved.settings.correction
     automatic = None if correction is None else correction.review.automatic_add
     return automatic is not None and automatic.enabled and automatic.ordinal_requests
+
+
+def _editor_placed_enabled(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the enabled automatic ADD profile lets the editor place objects (289a)."""
+
+    correction = resolved.settings.correction
+    automatic = None if correction is None else correction.review.automatic_add
+    return automatic is not None and automatic.editor_placed_mode
 
 
 def _count_reading_enabled(resolved: ResolvedRuntimeSettings) -> bool:

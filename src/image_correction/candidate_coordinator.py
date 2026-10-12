@@ -39,6 +39,7 @@ from image_correction.correction_pipeline import (
     CorrectionPipelineResult,
     PipelineStage,
     PipelineStatus,
+    editor_placed_settled,
 )
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
@@ -64,11 +65,12 @@ from image_correction.json_depth import (
 )
 from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.resources import run_non_abandonable_thread
-from image_correction.result_gate import FinalResultStatus
+from image_correction.result_gate import EDITOR_PLACED_UNVERIFIED_REASON, FinalResultStatus
 from image_correction.technical_verifier import (
     TechnicalCheckId,
     TechnicalCheckStatus,
     TechnicalOutcome,
+    is_editor_placed_shape,
 )
 
 # Job reason for an empty reviewed support mask on a composite route (verified no-op).
@@ -855,7 +857,14 @@ class CandidateCoordinator:
                         RELATION_CANDIDATE_REVIEW_REQUIRED,
                         expected_etag=current.etag,
                     )
-                if automatic_exits and self._requires_final_count(job_id, route.service_id):
+                # Automatic only: an editor-placed count lives in the result gate; a
+                # manual reviewer still counts by hand.
+                gate_counted = automatic_exits and self._editor_placed_counts(job_id, result)
+                if (
+                    automatic_exits
+                    and self._requires_final_count(job_id, route.service_id)
+                    and not gate_counted
+                ):
                     return self._automatic_exit(
                         job_id, "G17", PLACEMENT_FINAL_COUNT_REQUIRED, expected_etag=current.etag
                     )
@@ -866,7 +875,7 @@ class CandidateCoordinator:
                         expected_etag=current.etag,
                         reason_code=RELATION_CANDIDATE_REVIEW_REQUIRED,
                     )
-                if self._requires_final_count(job_id, route.service_id):
+                if not gate_counted and self._requires_final_count(job_id, route.service_id):
                     return self._store.transition(
                         job_id,
                         CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
@@ -1029,6 +1038,17 @@ class CandidateCoordinator:
                             reason_codes=("candidate_accepted_automatically", *result.reason_codes),
                         )
                     return passed
+                if (
+                    automatic_exits
+                    and route.production_eligible
+                    and not route.evaluation_only
+                    and editor_placed_settled(result)
+                ):
+                    # Decision 291a: clean except for the exterior no mask can prove; the
+                    # job ends delivered as unverified, never passed.
+                    return self._automatic_exit(
+                        job_id, "G38", EDITOR_PLACED_UNVERIFIED_REASON, expected_etag=current.etag
+                    )
                 if automatic_exits:
                     if (
                         result.status is PipelineStatus.NOT_COMPLETED
@@ -1337,6 +1357,24 @@ class CandidateCoordinator:
         except (CorrectionJobStoreError, ValueError, TypeError, OSError):
             return True
         return authorization_requires_final_count(payload)
+
+    def _editor_placed_counts(self, job_id: str, result: CorrectionPipelineResult) -> bool:
+        """Decisions 291a, 295: an editor-placed ADD has no boxes to count by hand.
+
+        Its count is a mandatory visual requirement inside the result gate, which passes
+        only under ``visual`` with every requirement satisfied; every other outcome ends
+        through G38 or the ordinary exits. A box placement job keeps G17.
+        """
+
+        decision = result.final_decision
+        technical = result.technical_report
+        return (
+            decision is not None
+            and decision.editor_placed_policy is not None
+            and technical is not None
+            and technical.editor_placed
+            and not self._is_placement_job(job_id)
+        )
 
     def first_eligible_route_index(self, job_id: str, *, start: int) -> int | None:
         """First route at or after ``start`` that can serve the job, else ``None``."""
@@ -2184,7 +2222,9 @@ def _is_reviewable(result: CorrectionPipelineResult) -> bool:
         and editor is not None
         and editor.candidate is not None
         and technical is not None
-        and technical.outcome is TechnicalOutcome.PASSED
+        # Decision 291a: an editor-placed candidate is clean except for its exterior, which
+        # no mask can prove; its result gate already decided how that limit ends.
+        and (technical.outcome is TechnicalOutcome.PASSED or is_editor_placed_shape(technical))
         and (result.status is not PipelineStatus.NOT_COMPLETED or _has_bound_raw_candidate(result))
     )
 

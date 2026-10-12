@@ -46,7 +46,11 @@ from image_correction.qwen_client import (
     managed_qwen_client_pool_from_settings,
     qwen_client_from_settings,
 )
-from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
+from image_correction.technical_verifier import (
+    TechnicalOutcome,
+    TechnicalVerificationReport,
+    is_editor_placed_shape,
+)
 from image_correction.verification_contracts import VerificationModel, VerificationReport
 from image_correction.visual_verifier import (
     VerificationPreservationInput,
@@ -659,7 +663,10 @@ def build_visual_verification_request(
         or result.capability_id != request.capabilities.capability_id
         or result.status is not EditorResultStatus.COMPLETED
         or candidate is None
-        or technical.outcome is not TechnicalOutcome.PASSED
+        or (
+            technical.outcome is not TechnicalOutcome.PASSED
+            and not is_editor_placed_shape(technical)
+        )
         or technical.source_sha256 != request.source.descriptor.sha256
         or technical.candidate_sha256 != candidate.descriptor.sha256
     ):

@@ -37,6 +37,7 @@ from image_correction.editor_contracts import (
     ImagePayload,
     RegionSupportKind,
 )
+from image_correction.editor_placed_exterior import EditorPlacedVerification
 from image_correction.preservation_metric import PreservationMetricBinding
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.reference_multipass import ReferencePassExecution, retarget_pass_source
@@ -179,6 +180,11 @@ class PipelineTechnicalVerifier:
         global_edit = any(
             region.support_kind is RegionSupportKind.GLOBAL for region in request.regions
         )
+        # Decision 289a: any mask here would contradict the editor-placed request and is
+        # refused by the verifier request (fail closed), never silently dropped.
+        editor_placed = any(
+            region.support_kind is RegionSupportKind.EDITOR_PLACED for region in request.regions
+        )
         return verify_raw_candidate(
             TechnicalVerificationRequest(
                 source_bytes=request.source.data,
@@ -198,6 +204,7 @@ class PipelineTechnicalVerifier:
                 max_outside_support_change_ratio=(self._profile.max_outside_support_change_ratio),
                 max_protected_change_ratio=self._profile.max_protected_change_ratio,
                 preservation_metric=self._profile.preservation_metric,
+                editor_placed=editor_placed,
             )
         )
 
@@ -329,10 +336,16 @@ class CorrectionEditorRoute:
     # R2 WP12-B2b decision 55: the route's per-reference pixel cap, or None.
     reference_cap: ReferenceCap | None = None
     compiler: InstructionCompiler = compile_edit_instruction
+    # Decisions 289a/291a: the editor-placed pass policy of a mask-free route, or None.
+    editor_placed: EditorPlacedVerification | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.capabilities, EditorCapabilities):
             raise TypeError("route capabilities are invalid")
+        if self.editor_placed is not None and not isinstance(
+            self.editor_placed, EditorPlacedVerification
+        ):
+            raise TypeError("route editor-placed verification is invalid")
         if self.reference_cap is not None and not isinstance(self.reference_cap, ReferenceCap):
             raise TypeError("route reference cap is invalid")
         if type(self.verify_with_diagnostic_support) is not bool:
@@ -553,6 +566,7 @@ class ReviewedCorrectionComposer:
             cancel_requested=cancel_requested,
             size_multiple=route_size_multiple(route.source_geometry),
             reference_cap=route.reference_cap,
+            editor_placed=route.editor_placed,
         )
         return ReviewedCorrectionBinding(
             execution_id,

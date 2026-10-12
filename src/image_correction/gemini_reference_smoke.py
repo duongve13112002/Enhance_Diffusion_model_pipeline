@@ -211,6 +211,8 @@ IMPLEMENTATION_FILES = (
     "reference_multipass.py",
     "reference_pass_execution.py",
     "edit_rounds.py",
+    # R3-ADD-EDITOR-PLACED: the editor-placed exterior judgement.
+    "editor_placed_exterior.py",
     "candidate_coordinator.py",
     "cli.py",
     "commit_identity.py",

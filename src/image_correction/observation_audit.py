@@ -45,10 +45,12 @@ from image_correction.add_counts import (
     spans_overlap,
 )
 from image_correction.audit_plan import (
+    EDITOR_PLACED_SCHEMA_VERSION,
     MAX_SHORT_TEXT,
     EditOperationKind,
     ObservationType,
     Recommendation,
+    RegionKind,
     RequirementKind,
     RequirementStatus,
 )
@@ -546,13 +548,19 @@ def assemble_audit_plan(
     verdicts: tuple[ObservationVerdict, ...],
     proposals: Mapping[int, EditProposal] | None = None,
     placements: PlacementOutcome | None = None,
+    editor_placed: bool = False,
 ) -> dict[str, Any]:
     """Build an ``AuditPlan`` payload; validation stays with ``AuditPlan.validate_payload``.
 
     ``placements`` carries the validated placement of every ``add_missing_object``
     proposal. Without it, such a proposal routes to review as not configured.
+    ``editor_placed`` (decision 289a, configured mode only) turns a plan whose every
+    violated requirement is an ``add_missing_object`` proposal into schema-0.6 ADD edits
+    on ``editor_placed`` regions; any other violated requirement routes it to review.
     """
 
+    if editor_placed and placements is not None:
+        raise ObservationAuditError("editor-placed plans carry no box placements")
     _require_complete(ledger)
     if len(verdicts) != len(ledger.requirements):
         raise ObservationAuditError("every requirement needs exactly one verdict")
@@ -611,6 +619,16 @@ def assemble_audit_plan(
         )
         base["open_questions"] = open_questions
         return base
+    if editor_placed:
+        return _assemble_editor_placed(
+            base,
+            ledger=ledger,
+            proposals=proposals,
+            violated=violated,
+            unresolved=unresolved,
+            open_questions=open_questions,
+            preserve=preserve,
+        )
     accepted = {} if placements is None else placements.accepted_by_index()
     unsupported = [
         index
@@ -831,6 +849,111 @@ def _append_placement_edit(
             "preserve_content": list(preserve),
         }
     )
+
+
+def _assemble_editor_placed(
+    base: dict[str, Any],
+    *,
+    ledger: RequirementLedger,
+    proposals: Mapping[int, EditProposal],
+    violated: list[int],
+    unresolved: bool,
+    open_questions: list[str],
+    preserve: tuple[str, ...],
+) -> dict[str, Any]:
+    """Decision 289a: one mask-free ADD edit per object kind, placed by the editor.
+
+    Fail closed: every violated requirement must be an ``add_missing_object`` proposal of
+    a placeable kind, nothing may be unresolved, and nothing else may need an edit (an
+    editor-placed plan carries only editor-placed ADD edits). Kinds group by the same
+    target identity as box placement, so one object named twice is added once.
+    """
+
+    for index in violated:
+        proposal = proposals.get(index)
+        requirement = ledger.requirements[index]
+        if proposal is None or proposal.scope != "add_missing_object":
+            reason = "has no safe automatic edit in editor-placed mode"
+        elif requirement.kind in _UNPLACEABLE_KINDS:
+            reason = "needs an object added (editor_placed_kind_unsupported)"
+        else:
+            continue
+        open_questions.append(f"Requirement {requirement.id} {reason}.")
+    if open_questions or unresolved:
+        base["recommendation"] = Recommendation.REVIEW.value
+        base["open_questions"] = open_questions or [
+            "Some requirements could not be verified from the image."
+        ]
+        return base
+    by_target: dict[tuple[str, ...], list[int]] = {}
+    for index in violated:
+        target = proposals[index].target
+        identity = _target_identity(target)
+        if identity is None:
+            identity = ("", unicodedata.normalize("NFKC", target).casefold())
+        by_target.setdefault(identity, []).append(index)
+    if len(by_target) > MAX_PLAN_KINDS:
+        base["recommendation"] = Recommendation.REVIEW.value
+        base["open_questions"] = [
+            f"{len(by_target)} object kinds requested; one plan holds at most {MAX_PLAN_KINDS}."
+        ]
+        return base
+    entities: list[dict[str, Any]] = []
+    regions: list[dict[str, Any]] = []
+    edits: list[dict[str, Any]] = []
+    for slot, indices in enumerate(by_target.values()):
+        target = proposals[indices[0]].target
+        entity_id = f"entity_added_{slot}"
+        region_id = f"region_editor_placed_{slot}"
+        entities.append(
+            {
+                "id": entity_id,
+                "description": target,
+                "visibility": "not_observed",
+                "box_xyxy_norm": None,
+            }
+        )
+        regions.append(
+            {
+                "id": region_id,
+                "kind": RegionKind.EDITOR_PLACED.value,
+                "target_entity_ids": [entity_id],
+                "sam_text": None,
+                "selection": None,
+                "selector_box_xyxy_norm": None,
+                "parent_region_id": None,
+                "box_xyxy_norm": None,
+                "purpose": f"The editor places the added {target}; no box or mask is sent.",
+            }
+        )
+        edits.append(
+            {
+                "id": f"edit_add_{slot}",
+                "requirement_ids": [ledger.requirements[index].id for index in indices],
+                "operation": EditOperationKind.ADD.value,
+                "target_entity_ids": [entity_id],
+                "region_ids": [region_id],
+                "reference_ids": [],
+                "change_instruction": " ".join(
+                    dict.fromkeys(proposals[index].instruction for index in indices)
+                ),
+                "preserve_content": list(preserve),
+            }
+        )
+    base.update(
+        schema_version=EDITOR_PLACED_SCHEMA_VERSION,
+        entities=entities,
+        regions=regions,
+        edits=edits,
+        recommendation=Recommendation.EDIT.value,
+        open_questions=[],
+        coverage_notes=(
+            f"{base['coverage_notes']} Added objects are placed by the editor under "
+            "placement_mode editor_placed: no box, no mask; preservation outside the "
+            "addition is not certified by a mask."
+        ),
+    )
+    return base
 
 
 def location_phrase(box: Box) -> str:

@@ -41,6 +41,7 @@ from image_correction.editor_contracts import (
     EditRequest,
     MaskTransport,
 )
+from image_correction.editor_placed_exterior import editor_placed_verification
 from image_correction.gemini_editor import (
     GeminiEditorAdapter,
     gemini_adapter_settings_from_runtime,
@@ -446,6 +447,12 @@ class GeminiCorrectionRouteExecutor:
                         source_geometry=self._source_geometry,
                         # R3-A1: Gemini's interleaved captions and final text.
                         compiler=compile_gemini_instruction,
+                        # Decision 289a: a soft-guide route is mask-bound, never editor-placed.
+                        editor_placed=editor_placed_verification(
+                            self._resolved.settings, visual.complete_inline
+                        )
+                        if self._capabilities.mask_transport is MaskTransport.NONE
+                        else None,
                     )
                     if capabilities == self._capabilities
                     else None

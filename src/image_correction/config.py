@@ -5215,7 +5215,24 @@ class CorrectionStoreSettings(SqliteSettings):
     recovery_policy: Literal["pause_incomplete"]
 
 
-_OPTIONAL_AUTOMATIC_ADD_KEYS = frozenset({"placement_fallback"})
+_OPTIONAL_AUTOMATIC_ADD_KEYS = frozenset({"placement_fallback", "placement_mode", "editor_placed"})
+
+
+class EditorPlacedSettings(FrozenConfigModel):
+    """Decisions 289a, 291a: an instruction editor places the added object with no box or mask.
+
+    ``unverified`` (the default) always ends COMPLETED_UNVERIFIED: no mask means nothing
+    certifies that the rest of the image is unchanged. ``visual`` passes only when every
+    mandatory requirement is satisfied and a strict, digest-bound VLM exterior verdict reads
+    ``no_change``; any other reply is unverifiable. ``timeout_seconds`` bounds that one
+    exterior call and is required: it is a deadline choice of the deployment.
+    """
+
+    pass_policy: Literal["unverified", "visual"] = Field(
+        default="unverified", exclude_if=lambda value: value == "unverified"
+    )
+    # Also capped by ``correction.service.candidate_timeout_seconds`` at profile load.
+    timeout_seconds: StrictFloat = Field(gt=0.0, le=7_200.0, allow_inf_nan=False)
 
 
 class AutomaticAddSettings(FrozenConfigModel):
@@ -5266,6 +5283,18 @@ class AutomaticAddSettings(FrozenConfigModel):
     placement_fallback: Literal["primary_only", "replan"] = Field(
         default="primary_only", exclude_if=lambda value: value == "primary_only"
     )
+    # Decision 289a: ``boxes`` places every added object in a VLM box (the frozen path);
+    # ``editor_placed`` lets a mask-free instruction editor place it and needs the
+    # ``editor_placed`` block. In ``editor_placed`` mode the box keys above (area, aspect,
+    # ``ordinal_requests``, ``count_reading``, context bytes, review page) and
+    # ``placement_planning`` are not read by the automatic ADD. Optional keys, left out of
+    # dumps (and every digest) at their defaults.
+    placement_mode: Literal["boxes", "editor_placed"] = Field(
+        default="boxes", exclude_if=lambda value: value == "boxes"
+    )
+    editor_placed: EditorPlacedSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -5289,7 +5318,25 @@ class AutomaticAddSettings(FrozenConfigModel):
             )
         if self.multi_kind_mode == "sequential" and self.count_reading != "vlm_reading":
             raise ValueError("automatic ADD sequential multi-kind mode requires vlm_reading")
+        if (self.editor_placed is None) != (self.placement_mode == "boxes"):
+            raise ValueError(
+                "automatic ADD editor_placed settings are required exactly for "
+                "placement_mode editor_placed"
+            )
+        if self.placement_mode == "editor_placed":
+            if not self.enabled:
+                raise ValueError("automatic ADD placement_mode editor_placed requires enabled")
+            if self.placement_fallback == "replan":
+                # Pre-mortem 7.2: a re-plan binds fresh boxes; there are none to bind.
+                raise ValueError("automatic ADD placement_fallback replan requires boxes")
+            if self.multi_kind_mode == "sequential":
+                # Pre-mortem 7.3: a mask-free later pass may redraw an earlier kind.
+                raise ValueError("automatic ADD editor_placed requires multi_kind_mode one_pass")
         return self
+
+    @property
+    def editor_placed_mode(self) -> bool:
+        return self.enabled and self.placement_mode == "editor_placed"
 
 
 class CorrectionReviewSettings(FrozenConfigModel):
@@ -7291,7 +7338,9 @@ class RuntimeSettings(FrozenConfigModel):
     def validate_placement_planning(self) -> RuntimeSettings:
         placement = self.placement_planning
         automatic_add = None if self.correction is None else self.correction.review.automatic_add
-        if automatic_add is not None and automatic_add.enabled:
+        if automatic_add is not None and automatic_add.editor_placed_mode:
+            self._validate_editor_placed(automatic_add)
+        elif automatic_add is not None and automatic_add.enabled:
             if placement is None or not placement.enabled:
                 raise ValueError("automatic ADD placement requires enabled placement planning")
             if (
@@ -7350,6 +7399,36 @@ class RuntimeSettings(FrozenConfigModel):
                     "stage deadline"
                 )
         return self
+
+    def _validate_editor_placed(self, automatic_add: AutomaticAddSettings) -> None:
+        """Refuse the combinations an editor-placed ADD cannot honour (pre-mortem 7.1-7.3).
+
+        Mask-bound routes are refused at run time by their qualified capability
+        (``editor_placed_route_mask_bound``); a deterministic composite needs a support
+        mask this mode never has, so a chain route that declares one is refused here.
+        """
+
+        correction = self.correction
+        assert correction is not None and automatic_add.editor_placed is not None
+        planner = self.requirement_planner
+        if planner is None or planner.audit_protocol != "observation_first_v1":
+            raise ValueError(
+                "automatic ADD editor_placed requires the observation-first Qwen audit"
+            )
+        if self.claude is not None and self.claude.roles.audit.enabled:
+            # The Claude auditor never assembles editor-placed edits.
+            raise ValueError("automatic ADD editor_placed excludes the Claude audit role")
+        for route in correction.candidate_policy.route_chain:
+            preservation = correction.preservation.get(route)
+            if preservation is not None and preservation.strategy == "deterministic_composite":
+                raise ValueError(
+                    "automatic ADD editor_placed cannot use a deterministic_composite route"
+                )
+        timeout = automatic_add.editor_placed.timeout_seconds
+        if timeout > correction.service.candidate_timeout_seconds:
+            raise ValueError(
+                "automatic ADD editor_placed timeout cannot exceed the candidate timeout"
+            )
 
     @model_validator(mode="before")
     @classmethod

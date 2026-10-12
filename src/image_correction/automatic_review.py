@@ -156,6 +156,7 @@ AUTOMATIC_GATES: Final[Mapping[str, AutomaticGate]] = _gates(
     AutomaticGate(
         "G37", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "job or candidate deadline reached", True
     ),
+    AutomaticGate("G38", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "editor-placed exterior unproven"),
 )
 
 

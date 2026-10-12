@@ -677,6 +677,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "editor_placed_exterior.py",
+    "function": "parse_exterior_reply",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "VLM exterior reply is length-capped before the bounded parse; duplicate keys and non-finite values are refused (decision 291a)."
+  },
+  {
     "file": "editor_process.py",
     "function": "_decode_generation_result",
     "parser": "validate_json_bounded",
@@ -2101,20 +2111,20 @@
   },
   {
     "file": "reviewed_authorizations.py",
-    "function": "_stored_review_binding_uncached",
-    "parser": "loads_bounded",
+    "function": "_verify_stored_ledger_lineage",
+    "parser": "validate_json_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(stored_bytes, parse_constant=lambda _: (_ for _ in ()).throw(ValueError('non-finite review bundle value')), object_pairs_hook=unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "validate_json_bounded(request_type, parent_bytes, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
     "file": "reviewed_authorizations.py",
-    "function": "_verify_stored_ledger_lineage",
-    "parser": "validate_json_bounded",
+    "function": "_review_bundle_payload",
+    "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "validate_json_bounded(request_type, parent_bytes, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(stored_bytes, parse_constant=lambda _: (_ for _ in ()).throw(ValueError('non-finite review bundle value')), object_pairs_hook=unique_object, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
