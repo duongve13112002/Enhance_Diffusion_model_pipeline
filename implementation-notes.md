@@ -3159,3 +3159,21 @@ Decisions 281, 282, 283a and 287a ([A task](tasks/R3_FIX282_EDIT_TASK.md), note 
   - repaired three stale doubles in the model-gated Qwen preflight tests.
 - **Open:** `test_production_composition_wires_qwen_review_guard` still fails locally (only when the Qwen processor is present). It is a follow-up before Vast.
 - **PM reading pending user review:** in automatic mode, a placement job whose primary editor fails ends `FAILED` or `COMPLETED_UNVERIFIED` with the named reason, not in human review.
+
+## 2026-10-13 R3-ADD-OPTIONS accepted (a1)
+
+Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R3-auto-add.md](docs/note/R3-auto-add.md). [Task](tasks/R3_ADD_OPTIONS_TASK.md); reviews `tasks/R3_ADD_OPTIONS_REVIEW_{CLAUDE,GEMINI}.md` (both ACCEPT, no P0-P2).
+- **Decisions (a)-(m) kept** (task and Claude review table): (a) mint only the cursor route; (b) a re-plan or k>=1 mint refusal ends G25; (c) route-0 consumers read route-0 kinds; (d) cursor k>=1 without a route-k record raises; (e) route-agnostic placement prompt; (f) base re-plan calls not charged to `max_extra_vlm_calls`; (g) raw responses in `vlm/replan-<k>/`; (h) `eligible[0] != cursor` gives G34; (i) bundle chosen by `audit_plan_sha256`; (j) repairs counted from file names (conservative); (k) one `placement_editor_seed`; (l) a resumed re-plan reuses stored evidence; (m) a reviewable route-0 candidate ends G17. Also kept: no `vlm_stage` key, option 4 not charged to the extra-call budget, ledger negative scope first, `REPLAN_*` artifact kinds, failure code `vlm_reply_invalid`.
+- **Option 2** deferred to its own task, R3-ADD-EDITOR-PLACED (297a).
+- **Residual P3:**
+  - Claude 1: no test isolates the first mint guard (`eligible[:1]`); the second guard covers it.
+  - Claude 2: an `assert` in `judge_negation` is stripped by `python -O`; unreachable.
+  - Claude 3: the store allowlist exception has no config context; only the coordinator emits it.
+  - Claude 4: re-plan VLM calls on recovery do not take a planning admission slot (suspicion; check in the concurrency task).
+  - Claude 5: `flux_reference_ceiling: 4` with hard limit 3 changes the config digest only.
+  - Gemini F-01: the transient human state below.
+  - Gemini F-02: the task log says `vlm/replan-0k`; the code writes `vlm/replan-{route_index:02d}`.
+  - Gemini F-03: `vlm_reply_invalid` replaces `negation_binding_invalid`.
+- **`AWAITING_ROUTE_AUTHORIZATION` exception:** an automatic job rests there with reason `placement_replan_required` while a re-plan is pending. It is the single allowlisted automatic rest (`correction_jobs.py`); `_run_placement_replans` advances it without a human. A dedicated machine state is future cleanup.
+- **Stale qualification families** (implementation digest changed; list in the Claude review): FLUX private HTTP, Gemini reference smoke, Images Edit served evidence and the derived capacity-one qualification, Qwen21 qualification, embedding and Gemini smokes, editor and FLUX service concurrency smokes, FLUX reference and FLUX smokes. Requalified in the next GPU round.
+- **Not run:** all live behaviour (VLM re-plan, negation judgement, FLUX with limit 4).
