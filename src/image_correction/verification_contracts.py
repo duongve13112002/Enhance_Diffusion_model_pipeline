@@ -20,7 +20,11 @@ from pydantic import (
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.contracts import RegistryId, Sha256Digest
-from image_correction.count_observation import CountDirection, CountObservation
+from image_correction.count_observation import (
+    COMPARABLE_BOUNDS,
+    CountDirection,
+    CountObservation,
+)
 
 MAX_VERIFICATION_ITEMS = 512
 MAX_EVIDENCE_TEXT = 4_096
@@ -76,14 +80,15 @@ class RequirementCheck(VerificationModel):
 
     @model_validator(mode="after")
     def require_consistent_count(self) -> Self:
-        # A satisfied count needs an observed integer and, for a stated bound, a match.
+        # A satisfied count needs an observed integer and, for a comparable bound, a match
+        # (a comparable bound with no number compares as unknown and is never satisfied).
         count = self.count
         if (
             count is not None
             and self.status is RequirementStatus.SATISFIED
             and (
                 count.observed is None
-                or count.direction in {CountDirection.SURPLUS, CountDirection.DEFICIT}
+                or (count.form in COMPARABLE_BOUNDS and count.direction is not CountDirection.MATCH)
             )
         ):
             raise ValueError("a satisfied count check must have a matching observed count")

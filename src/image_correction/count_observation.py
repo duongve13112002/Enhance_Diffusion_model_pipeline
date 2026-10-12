@@ -2,18 +2,20 @@
 
 The verifier VLM reads, for each COUNT requirement, how the requirement bounds the number
 (``CountBound``), the number it asks for and how many instances the image shows; the
-application compares them. Nothing here parses a language: the requested number is
-*typed* only when the requirement text cites at least one numeral that the 282d reader
-(``add_counts.numeral_values``) can read and every cited numeral equals it. A word
-numeral ("three", "ba", "drei") stays untyped: the reading is recorded, the status keeps
-today's answer mapping, and an untyped reading never drives a surplus removal (F2) or a
-final-count attestation (F4).
+application compares them. The requested number is *typed* only when the requirement
+text cites at least one numeral the application reads itself and every cited numeral
+equals it: digit and Han numerals through the 282d reader (``add_counts.numeral_values``),
+English word numerals 1..999 through the decision-278 grammar
+(``observation_audit.english_numeral_values``). Word numerals of other languages ("ba",
+"drei", "пять") have no reader: they stay untyped, the status keeps today's answer
+mapping, and an untyped reading never drives a surplus removal (F2) or a final-count
+attestation (F4).
 
 Fail-closed allowlist (``count_check_status``): the count reading can only demote a
 ``satisfied`` answer to ``unverifiable``; it never raises a status. A satisfied count
-stands only with an observed integer and, where the form is comparable and a number is
-stated, an application comparison that matches. Readable numerals the reading
-contradicts (another number, or "no number") demote it too.
+stands only with an observed integer and, where the form is comparable, an application
+comparison that matches (a comparable form with no number demotes). Readable numerals the
+reading contradicts (another number, or "no number") demote it too.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 
 from image_correction.add_counts import COUNT_VALUE_MAX, CountUnreadableError, numeral_values
 from image_correction.audit_plan import RequirementStatus
+from image_correction.observation_audit import english_numeral_values
 
 # Protocol-bound wire tokens for "the requirement states no number" and "I cannot count".
 NO_NUMBER: Final = "none"
@@ -61,7 +64,7 @@ EDIT_FORMS: Final[dict[str, CountBound]] = {
     **GENERATION_FORMS,
     "more or fewer than in SOURCE": CountBound.RELATIVE,
 }
-_COMPARABLE: Final = frozenset({CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST})
+COMPARABLE_BOUNDS: Final = frozenset({CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST})
 
 
 def compare_count(
@@ -75,7 +78,7 @@ def compare_count(
     """
 
     if (
-        bound not in _COMPARABLE
+        bound not in COMPARABLE_BOUNDS
         or not _bounded(requested)
         or not _bounded(observed)
         or requested is None
@@ -99,21 +102,36 @@ def _bounded(value: object) -> bool:
 
 
 def text_numerals(text: str) -> tuple[int, ...] | None:
-    """The readable numerals ``text`` cites, or ``None`` when one cannot be read."""
+    """The readable numerals ``text`` cites, or ``None`` when one cannot be read.
+
+    Digit and Han numerals come from the 282d reader, English word numerals from the
+    decision-278 grammar (``english_numeral_values``); either being unreadable makes the
+    whole text unreadable.
+    """
 
     try:
-        return numeral_values(text)
+        digits = numeral_values(text)
     except CountUnreadableError:
         return None
+    words = english_numeral_values(text)
+    return None if words is None else digits + words
+
+
+def application_count(text: str) -> int | None:
+    """The one number every numeral of ``text`` agrees on, read by the application only."""
+
+    values = text_numerals(text)
+    if not values or any(value != values[0] for value in values) or not _bounded(values[0]):
+        return None
+    return values[0]
 
 
 def is_typed(text: str, bound: CountBound, requested: int | None) -> bool:
     """Whether the reading's number is backed by every numeral the requirement cites."""
 
-    if bound not in _COMPARABLE or requested is None or not _bounded(requested):
+    if bound not in COMPARABLE_BOUNDS or requested is None or not _bounded(requested):
         return False
-    values = text_numerals(text)
-    return bool(values) and all(value == requested for value in values or ())
+    return application_count(text) == requested
 
 
 def contradicts_text(text: str, bound: CountBound, requested: int | None) -> bool:
@@ -148,7 +166,7 @@ class CountObservation(BaseModel):
         # The direction and delta are the application's, never a reply's own claim.
         if (self.direction, self.delta) != compare_count(self.form, self.requested, self.observed):
             raise ValueError("count direction must be the application comparison")
-        if self.typed and (self.form not in _COMPARABLE or self.requested is None):
+        if self.typed and (self.form not in COMPARABLE_BOUNDS or self.requested is None):
             raise ValueError("a typed count needs a comparable form and a number")
         return self
 
@@ -180,23 +198,31 @@ def count_check_status(
         text, observation.form, observation.requested
     ):
         return RequirementStatus.UNVERIFIABLE
-    stated = observation.form in _COMPARABLE and observation.requested is not None
-    if stated and observation.direction is not CountDirection.MATCH:
+    # A comparable form stands only on an application match: a missing number compares as
+    # unknown and demotes too (a bound the reply cannot fill is not a verified count).
+    if observation.form in COMPARABLE_BOUNDS and observation.direction is not CountDirection.MATCH:
         return RequirementStatus.UNVERIFIABLE
     return answer
 
 
 def attested_match(observation: CountObservation | None) -> bool:
-    """A typed reading the application compared as a match (F4 input)."""
+    """A typed exact reading the application compared as a match (F4 input).
+
+    Only the exact form attests: "at least" or "at most" is the reply's choice of bound, and
+    a lenient bound would turn a surplus or a deficit into a match. The caller still checks
+    the number against the requirement text it read itself (``application_count``).
+    """
 
     return (
         observation is not None
         and observation.typed
+        and observation.form is CountBound.EXACT
         and observation.direction is CountDirection.MATCH
     )
 
 
 __all__ = [
+    "COMPARABLE_BOUNDS",
     "EDIT_FORMS",
     "GENERATION_FORMS",
     "NO_NUMBER",
@@ -204,6 +230,7 @@ __all__ = [
     "CountBound",
     "CountDirection",
     "CountObservation",
+    "application_count",
     "attested_match",
     "compare_count",
     "contradicts_text",

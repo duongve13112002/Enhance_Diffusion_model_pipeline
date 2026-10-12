@@ -45,6 +45,7 @@ SERVICE = "route0"
 def count_plan(
     *,
     kind: str = "count",
+    text: str = "2 apples",
     named: tuple[str, ...] = ("q1",),
     extra_requirements: tuple[dict[str, str], ...] = (),
     global_edit: bool = False,
@@ -71,7 +72,7 @@ def count_plan(
             }
         )
     return {
-        "requirements": [{"id": "q1", "kind": kind}, *extra_requirements],
+        "requirements": [{"id": "q1", "kind": kind, "text": text}, *extra_requirements],
         "entities": [{"id": "e1", "visibility": "not_observed"}],
         "regions": regions,
         "edits": edits,
@@ -97,11 +98,13 @@ def counted_result(
     provenance: dict[str, Any] | None = None,
     count: CountObservation | bool | None = True,
     multipass: bool = False,
+    extra_checks: tuple[tuple[str, CountObservation], ...] = (),
 ) -> CorrectionPipelineResult:
     """The suite's passed result whose q1 check carries a count reading (test-only).
 
     ``count=True`` records ``observe_count`` of the arguments; any other value is copied
     unvalidated (``model_copy``), standing for a forged or corrupted in-memory result.
+    ``extra_checks`` adds satisfied copies of the q1 check for other requirement ids.
     """
 
     base = passed_result(job_id)
@@ -111,6 +114,11 @@ def counted_result(
     checks = tuple(
         check.model_copy(update={"count": reading}) if check.requirement_id == "q1" else check
         for check in visual.payload.checks
+    )
+    (first,) = (check for check in checks if check.requirement_id == "q1")
+    checks += tuple(
+        first.model_copy(update={"requirement_id": requirement_id, "count": extra})
+        for requirement_id, extra in extra_checks
     )
     # Validated again so the relation is re-derived from the verifier identities.
     trusted = type(visual.provenance).model_validate(
@@ -213,8 +221,15 @@ async def test_a_manual_reviewer_still_counts_by_hand(project_tmp: Path) -> None
 
 
 RESULTS = {
-    # Word numerals are unreadable by the 282 reader: a match, but untyped.
-    "untyped": lambda: counted_result("j", text="two apples"),
+    # A word numeral of another language has no reader: a match, but untyped.
+    "untyped": lambda: counted_result("j", text="zwei Äpfel"),
+    # Finding B: a lenient bound the reply chose never attests (surplus and deficit).
+    "at_least_surplus": lambda: counted_result(
+        "j", bound=CountBound.AT_LEAST, requested=2, observed=5
+    ),
+    "at_most_deficit": lambda: counted_result(
+        "j", bound=CountBound.AT_MOST, requested=2, observed=1
+    ),
     "unquantified": lambda: counted_result(
         "j", text="apples", bound=CountBound.UNQUANTIFIED, requested=None
     ),
@@ -248,7 +263,16 @@ async def test_any_doubtful_reading_or_provenance_keeps_g17(project_tmp: Path, n
 PLANS = {
     "edit_names_no_count": lambda: count_plan(named=()),
     "requirement_not_count": lambda: count_plan(kind="attribute"),
-    "unchecked_count": lambda: count_plan(extra_requirements=({"id": "q9", "kind": "count"},)),
+    "unchecked_count": lambda: count_plan(
+        extra_requirements=({"id": "q9", "kind": "count", "text": "2 pears"},)
+    ),
+    # Finding B: the application reads the stored text; the reply's number must equal it.
+    "text_asks_another_number": lambda: count_plan(text="3 apples"),
+    "text_states_no_number": lambda: count_plan(text="apples"),
+    "text_unreadable": lambda: count_plan(text="2 dozen apples"),
+    "duplicate_count_id": lambda: count_plan(
+        extra_requirements=({"id": "q1", "kind": "count", "text": "2 apples"},)
+    ),
     "global_edit": lambda: count_plan(global_edit=True),
     "named_as_string": lambda: {
         **count_plan(),
@@ -264,6 +288,43 @@ async def test_a_plan_the_reading_does_not_cover_keeps_g17(project_tmp: Path, na
         project_tmp, f"f4-plan-{name}", counted_result("j"), plan=PLANS[name]()
     )
     assert_g17(store, final)
+
+
+@pytest.mark.asyncio
+async def test_an_english_word_numeral_attests_like_digits(project_tmp: Path) -> None:
+    # Finding A: "two" is read by the application (decision-278 grammar), so it is typed.
+    store, final = await run(
+        project_tmp,
+        "f4-word",
+        counted_result("j", text="two apples"),
+        plan=count_plan(text="two apples"),
+    )
+    assert final.state is CorrectionJobState.COMPLETED
+    assert FINAL_COUNT_VERIFIER_ATTESTED in disposition(store, final.job_id)["reason_codes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_typed", [False, True])
+async def test_every_count_check_must_attest(project_tmp: Path, second_typed: bool) -> None:
+    # Finding E: one typed and one untyped COUNT check never attest together.
+    second = observe_count("2 pears" if second_typed else "zwei Birnen", CountBound.EXACT, 2, 2)
+    assert second.typed is second_typed
+    plan = count_plan(extra_requirements=({"id": "q2", "kind": "count", "text": "2 pears"},))
+    store, final = await run(
+        project_tmp,
+        f"f4-mixed-{second_typed}",
+        counted_result("j", extra_checks=(("q2", second),)),
+        plan=plan,
+    )
+    if second_typed:
+        assert final.state is CorrectionJobState.COMPLETED
+        return
+    # G17 refuses the pass. The forged q2 check is outside the fixture's frozen
+    # requirements, so the ranked candidate is not deliverable (failed, not unverified).
+    assert final.reason_code == PLACEMENT_FINAL_COUNT_REQUIRED
+    record = disposition(store, final.job_id)
+    assert record["gate_id"] == "G17"
+    assert record["passed_automated_checks"] is False
 
 
 @pytest.mark.asyncio

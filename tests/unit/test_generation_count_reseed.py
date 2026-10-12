@@ -7,6 +7,7 @@ real code. Nothing here is live inference or a measured latency.
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from dataclasses import replace
@@ -198,6 +199,66 @@ async def test_max_rounds_bounds_the_reseeding(tmp_path: Path) -> None:
     assert job.record["result"]["passed"] is False
 
 
+def count_miss_or_doubt() -> ScriptedTransport:
+    """Even candidates miss the count (a typed surplus, which reseeds); odd ones are answered
+    "yes" but counted one too many (unverifiable, which a Claude call could still lift)."""
+
+    def per_call(call: VisualVerifierCall) -> str:
+        counted = [
+            key
+            for key, prop in call.response_schema["properties"].items()
+            if key != "other" and "counted" in prop["properties"]
+        ]
+        if _index(call) % 2 == 0:
+            return observation_reply(call, dict.fromkeys(counted, MISSING))
+        reply = json.loads(observation_reply(call))
+        for key in counted:
+            reply[key]["counted"] += 1
+        return json.dumps(reply)
+
+    return ScriptedTransport(per_call=per_call)
+
+
+class CountingEscalation:
+    """Labelled escalation double: every local result failed; each paid call is counted."""
+
+    per_request = True
+
+    def __init__(self, calls: list[int]) -> None:
+        self.calls = calls
+
+    def local_failed(self, report: Any, error: Any) -> bool | None:
+        return True
+
+    async def window_route(self, job_id: str) -> None:
+        return None
+
+    async def record_local(self, job_id: str, *, failed: bool) -> None:
+        return None
+
+    async def verify(self, *args: Any, candidate_index: int, **kwargs: Any) -> Any:
+        self.calls.append(candidate_index)
+        # A refused call keeps the local (unverified) verdict; nothing is paid here.
+        raise RuntimeError("test-only escalation refusal")
+
+
+@pytest.mark.asyncio
+async def test_reseed_rounds_add_no_escalation_call(tmp_path: Path) -> None:
+    # Finding C (decision 248.1): one Claude call per generation check, however many rounds.
+    settings = reseed_settings({"max_rounds": 2, "deadline_share": 1.0}, deadlines=SHORT)
+    stages = ScriptedStages(settings, transport=count_miss_or_doubt())
+    calls: list[int] = []
+    stages.escalation_factory = lambda: CountingEscalation(calls)
+    job, stages = await run(tmp_path, settings, stages.transport, stages=stages, allow_cloud=True)
+    assert len(_accepted(stages)) == 3  # the first check and both reseed rounds ran
+    assert job.record["count_reseed"]["stopped"] == "max_rounds"
+    # Only the first check's eligible candidate is escalated; rounds 2 and 3 add none.
+    assert calls == [1]
+    # The reseed contexts deny the escalation; the first acceptance context allows it.
+    contexts = stages.calls["accept"]
+    assert [context.may_escalate for context in contexts] == [True, False, False]
+
+
 @pytest.mark.asyncio
 async def test_the_deadline_share_stops_a_round_that_cannot_fit(tmp_path: Path) -> None:
     # 0.75 * 7200 s fits one 3600 + 1800 s round, never a second.
@@ -371,14 +432,15 @@ def test_a_pass_or_another_miss_is_not_a_count_shortfall() -> None:
 
 
 def test_an_untyped_count_miss_is_not_a_count_shortfall() -> None:
-    tags = "entity:horse, count:two horses"
+    # A word numeral of another language has no reader, so the reading stays untyped.
+    tags = "entity:horse, count:zwei horses"
     assert not _shortfall(tags, {_count_key(tags): MISSING})
 
 
 def test_an_untyped_surplus_is_not_a_count_shortfall(monkeypatch: pytest.MonkeyPatch) -> None:
     # Labelled double: the reader states "exactly 2, counted 3" for a word-numeral item, so
     # the application compares a surplus that no numeral in the requirement backs.
-    tags = "entity:horse, count:two horses"
+    tags = "entity:horse, count:zwei horses"
     monkeypatch.setattr(
         acceptance_doubles,
         "count_reading",

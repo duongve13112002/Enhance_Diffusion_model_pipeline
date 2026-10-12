@@ -94,13 +94,13 @@ A count check passes only on answer "yes" with an observed integer 0..999, no co
 | 1.5, risk 5 unqualified route (R-073) | covered | `test_an_undeclared_route_keeps_g17`, `test_committed_profiles_leave_the_count_pass_absent`, `test_the_count_pass_is_refused_outside_automatic_mode`; qualification evidence `not_run` |
 | 2.x, risks 2/3/6/7/9 (F2 authorization) | not done | F2 not implemented; these are the attempt-1 tests of the F2 task (Handoff) |
 | 2.6 enhanced-prompt count | covered (F1/F3) | `test_generation_request_types_counts_against_the_raw_ledger_text`, `test_count_texts_type_against_the_ledger_text_not_the_label` |
-| 3.1 multilingual numerals | covered (reader 282) | `test_typing_needs_every_readable_numeral_to_be_the_number`; word numerals untyped (`test_an_untyped_count_miss_is_not_a_count_shortfall`, `test_an_untyped_surplus_is_not_a_count_shortfall`) |
+| 3.1 multilingual numerals | covered (reader 282 + English words, attempt 2) | `test_typing_needs_every_readable_numeral_to_be_the_number`, `test_property_an_english_word_numeral_types_its_value_and_contradicts_any_other`; non-English word numerals untyped (`test_an_untyped_count_miss_is_not_a_count_shortfall`, `test_an_untyped_surplus_is_not_a_count_shortfall`) |
 | 3.2-3.5 quantifier grammar | fail-closed | Form is VLM-read; "five or six"/"dozen"/"pairs" have unmatched or unreadable numerals → untyped or contradicted, never F3/F4 (`test_typing_needs_every_readable_numeral_to_be_the_number`). Unit atomicity is an F2 concern. |
 | 3.6 injection | existing | Verifier system text treats text as data (unchanged); the app, not the reply, computes direction (`test_a_forged_or_malformed_observation_is_refused`) |
 | 4.3 editor-placed ADD | covered | `test_an_editor_placed_pass_is_not_counted_twice` |
 | 4.1/4.2/4.4/4.5 composition with REMOVE-k | not done | F2 |
 | 5.1, risk 8 F3 deadline | covered | `test_generation_count_reseed.py`: deadline share, job-deadline, round-infeasible/config share refusal |
-| 5.2 call budgets | covered (F3) | F3 never adds cloud calls (`cloud_generator` refusal); rounds bounded by `max_rounds` and `MAX_CANDIDATES_PER_JOB` |
+| 5.2 call budgets | covered (F3; corrected in attempt 2, finding C) | No cloud generator (`cloud_generator` refusal); reseed rounds compose no Claude escalation (`test_reseed_rounds_add_no_escalation_call`, `test_a_count_reseed_round_composes_no_escalation`); rounds bounded by `max_rounds` and `MAX_CANDIDATES_PER_JOB` |
 | 5.4 resume | covered | config refuses `resume` + reseed |
 | 6.1, 6.2 config bounds/default off | covered | `test_generation_count_reseed.py` config tests; `test_count_attestation.py` config tests |
 | 6.3 prompt revisions | covered | `test_only_a_call_that_asks_a_count_changes_revision`, `test_count_free_generation_call_is_unchanged`, evidence-hash-scope test |
@@ -149,10 +149,10 @@ No model, provider, endpoint, device, dtype, worker, timeout, path or lifecycle 
 ## Stale evidence and requalification (never relabel)
 
 - **Prompt revisions:** calls asking a COUNT item now use `OBSERVATION_VERIFY_V04/_V05` and `GEN_OBSERVATION_VERIFY_V02`. Any live evidence for COUNT-bearing families recorded under V02/V03/GEN V01 is stale for count claims. Count-free calls keep their revision (tested).
-- **Evidence hash scopes changed** (new `count_observation.py` plus edited in-scope modules): `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`; `config.py` also sits in `embedding_live_smoke` and `gemini_smoke`. Frozen manifests from base `14442f04` do not match.
+- **Evidence hash scopes changed** (new `count_observation.py` plus edited in-scope modules): `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`; `config.py` also sits in `embedding_live_smoke` and `gemini_smoke`. Frozen manifests from base `14442f04` do not match. Script-pinned source hashes are stale too: WP9 (`scripts/wp9_gemini_diagnostic.py`: `observation_audit.py`, `observation_verify.py`, `verification_contracts.py`, `config.py`) and WP10 (`scripts/wp10_vlm_live_requalification.py`: `config.py`).
 - **R-073 count-verifier qualification:** never existed; no profile may set `count_verified` until it does.
 - **R-218 false-pass benchmark** rows for count families; **R-249 latency**: F3 rounds are outside the normal-path target and were never measured.
-- **Requalification steps:** (1) PM integrates and refreezes the affected scope manifests on the merged commit; (2) rerun the live count families on the 8 GB server with V04/V05/GEN V02; (3) run the R-073 count-verifier qualification (pre-registered set, Clopper-Pearson upper bound) per route; (4) only then a profile may set `automatic_count_pass: count_verified`; (5) measure F3 latency on real hardware before enabling it in any profile.
+- **Requalification steps:** (1) PM integrates and refreezes the affected scope manifests on the merged commit; (2) rerun the live count families on the 8 GB server with V04/V05/GEN V02; (3) run the R-073 count-verifier qualification (pre-registered set, Clopper-Pearson upper bound) per route; the set must include digit, Han and English word numerals ("three", "twenty-one", "a hundred and one"), lenient forms ("at least 3", "no more than 2", relative, unquantified), multiplier and unreadable texts ("two dozen", "three pairs", ordinals, above 999) and non-English word numerals ("drei", "ba"), each with surplus, deficit and match images; (4) only then a profile may set `automatic_count_pass: count_verified`; (5) measure F3 latency on real hardware before enabling it in any profile.
 
 ## not_run
 
@@ -167,3 +167,89 @@ No model, provider, endpoint, device, dtype, worker, timeout, path or lifecycle 
 - **What was already done:** see Progress log, Tests and mutants, Configuration audit. Docs updated: `prompts/README.md`, `configs/README.md`, example YAMLs (commented). Not yet updated (docs-once at acceptance): `docs/verification.md`, `docs/generation-pipeline.md`, `implementation-notes.md`, `tasks/REQUIREMENTS.md` status rows.
 - **What the next agent must do:** (1) F2 as a separate high-risk task (PM decision pending user review): fresh pre-mortem section 2 and 4 items → attempt-1 tests; bounded plural approval bound to job, ledger item, sorted SAM instance ids, mask digests, union-mask digest, request digest; VLM picks exactly k; one union-mask edit; F1 re-verify; numeric remove count in edit plans; two reviewers. (2) Reviewer: review F1/F3/F4 delta on this branch. (3) At acceptance: the docs listed above. (4) Requalification steps above.
 - **What must not be repeated:** the focused 1426-test run and the 10 mutants on these bytes; the Research evidence reads; the Haiku attribution-table search (no count row applies).
+
+## Attempt 2 (`opus-countfix-a2`, Claude Opus 5.5, effort high)
+
+### Progress log (attempt 2)
+
+- Session 1 read: both reviews, `count_observation.py`, `observation_audit.py:1040-1270,2250-2510` (English 1..999 grammar), `candidate_coordinator._count_attested`, `generation_acceptance._count_only_miss/_escalate/accept_generation_candidates`, `automatic_placement.py:189-250,447-770,961-1021`, `verification_contracts.RequirementCheck`.
+- Decisions so far:
+  - A: new public `observation_audit.english_numeral_values(text)` over `_expand_hyphens`/`_numeral_span` logic/`_numeral_value(ordinal=False)`; word tokens only (digits stay with `add_counts`); ordinals, beyond-999 words, non-ASCII tokens that fold to a numeral word, and broken hyphen numerals make the text unreadable (untyped, never contradicted). `text_numerals` = digit/Han values + English word values. Typing additionally refuses multiplier words ("dozen", "pairs", ...): the cited numeral is not the instance total.
+  - B: `attested_match` needs `form is EXACT`; `_count_attested` re-reads the number from the stored plan's requirement text (`application_count`) and needs `requested == observed == N`. ADD: the plan stores no per-requirement total (count-reading groups keep `required_total` at its default 1), so the ADD edit's named COUNT checks must equal the application-read N, the value `trusted_count` fixes as `required_total` for non-reading groups.
+  - F-01: comparable form needs direction MATCH (requested None -> unverifiable); validator hardened.
+  - C: next, in `generation_pipeline._count_reseed`.
+- Session 2 progress (code done for A, B, F-01, C; tests in progress):
+  - A: `observation_audit.english_numeral_values` (+ `_numeral_spans`, `_NUMERAL_TEXT_TOKEN`, `_COUNT_MULTIPLIERS`); `count_observation.text_numerals` = digits + English words; new `application_count`; `is_typed` uses it.
+  - F-01: `count_check_status` demotes any comparable form without MATCH; `COMPARABLE_BOUNDS` public; `RequirementCheck` validator hardened the same way.
+  - B: `attested_match` needs EXACT; `_count_attested` reads each COUNT total from the stored plan text (`application_count`, duplicate ids refused) and needs requested == observed == total.
+  - C: `StageContext.escalation` (default True) + `may_escalate`; `_count_reseed` passes `replace(run.context(), escalation=False)`; runtime `accept` and `ScriptedStages.accept` (new `escalation_factory`) gate on `may_escalate`.
+  - Tests done: test_count_attestation.py (plan text, at_least/at_most, text cases, duplicate id, English word attests, mixed typed/untyped E) - 52 pass.
+  - Session 3: tests, docs, checks, mutants complete (below).
+
+### Findings, bug class, fix, tests (attempt 2)
+
+| Finding | Bug class (root cause) | Fix | Tracked tests |
+|---|---|---|---|
+| A + F-02 (P2) | Reader gap: the application could not read English word numerals, so "five" read as 7 was neither typed nor contradicted | `observation_audit.english_numeral_values` (decision 278 closed 1..999 grammar, `_numeral_spans`); `count_observation.text_numerals` = digit/Han + English words; `application_count` (all numerals agree, 0..999); unreadable (ordinal, >999, digit-word mix, broken hyphen, non-ASCII spelling, multiplier word) → untyped, never guessed | `test_count_observation.py`: English typing-table rows ("three", "twenty one", "twenty-one", "a hundred and one", "five" read 7 contradicted, dozen/pairs/ordinal/thousand/fullwidth/"twenty 1"/"drei"/"ba"); `test_property_an_english_word_numeral_types_its_value_and_contradicts_any_other` |
+| B (P1) | The model chooses the bound the code trusts (form/number from the reply) | `attested_match` needs `form is EXACT`; `_count_attested` reads each COUNT total N from the stored plan text (= trusted ledger text, `_requirement_payload`) and needs `requested == observed == N`; unreadable text or duplicate ids keep G17; ADD: named COUNT checks must equal the expected total N | `test_count_attestation.py`: `at_least_surplus`, `at_most_deficit`, `text_asks_another_number`, `text_states_no_number`, `text_unreadable`, `duplicate_count_id`, `test_an_english_word_numeral_attests_like_digits`; `test_attested_match_needs_a_typed_exact_match` |
+| F-01 (P1, class B) | Comparable bound with requested None/out of range stood as SATISFIED | `count_check_status`: comparable form without direction MATCH → UNVERIFIABLE; `is_typed` refuses None/out of range; `RequirementCheck` validator refuses SATISFIED the same way | F-03 row `("three", EXACT, None, 3)` → unverifiable; "drei"/"apples" comparable rows; validator "unstated" case; `test_property_a_comparable_form_without_a_number_never_stands` |
+| C (P1) | F3 reseed rounds re-entered acceptance with escalation, exceeding decision 248.1 (one Claude call per generation check) | Chosen: **disable escalation in reseed rounds** (`StageContext.escalation=False`, `may_escalate`; runtime `accept` gates on it). Reason: 248.1 budgets one call per check; the job's first acceptance has spent or declined it; F3 is a local feature; counting rounds as one check would need shared call state across acceptances. Reseeded candidates pass on local verdicts only | `test_reseed_rounds_add_no_escalation_call` (`max_rounds` 2: 3 acceptances, one call, `may_escalate` `[True, False, False]`); `test_a_count_reseed_round_composes_no_escalation` (runtime) |
+| D (P3) | Stale list incomplete | WP9/WP10 script hashes added to "Stale evidence" | n/a (doc) |
+| E (P3) | Mixed typed/untyped COUNT checks untested (mutant R2 survived) | Test only | `test_every_count_check_must_attest[False/True]`; R2 replay killed (A8) |
+| F (P3) | R-073 set missing lenient/word-numeral cases | Requalification step (3) lists them | n/a (doc) |
+
+Known limit (docs: N087 "Numeral reading of F1"): non-English word numerals ("drei", "ba", "пять") stay untyped; "one" as a pronoun makes the text untyped and contradicting (stricter, never a false pass).
+
+### Sweeps (decision 130)
+
+- Consumers of `requested_form`/`requested_number` (`CountObservation.form/requested`): `observation_verify._count_item` (parse only; status via `count_check_status`), `count_check_status` (F-01 demotion), `is_typed`/`contradicts_text` (application number), `attested_match` (EXACT), `candidate_coordinator._count_attested` (application total), `RequirementCheck` validator (hardened), `generation_acceptance._count_only_miss` (typed + application-computed direction; the form only decides whether a local reseed runs, never a pass). Claude escalation replies carry no count field (grep). No other consumer in `src`.
+- Sibling numeral forms probed: digits, Han, English words (cardinal, hyphen, "a hundred and"), ordinals, >999, multipliers, fullwidth/long-s, digit-word mix, non-English, pronoun "one".
+- Escalation callers: only `generation_pipeline_runtime.accept` and the test double compose escalation; both gate on `may_escalate`.
+- Test assumptions: the two "count:two horses" reseed tests switched to "zwei" (English is now typed); grep for `_COMPARABLE`, `is_typed`, `text_numerals` and `count:<word>` across `tests/` found no other dependent.
+
+### Checks (attempt 2)
+
+- Focused (`test_slot.py`, `-n 2`): runtime, pipeline, acceptance, `test_evidence_hash_scopes.py`, `test_json_depth.py`: **447 passed**; 33 count/placement/escalation/observation/ADD/golden (`test_auto_reference_off_golden.py`) files: **4969 passed, 1 warning**; after the format/LF fixes, 5 changed test files: **286 passed**.
+- `ruff check`: "All checks passed!"; `ruff format --check` (12 changed .py): "12 files already formatted"; `flake8`: clean (rc 0); `mypy` (6 changed src): "Success: no issues found in 6 source files".
+- Fixed before the final lint: two test files written CRLF by a script (normalized to LF); RUF001/RUF003 fullwidth literals (comment reworded; test row `# noqa: RUF001`, repo precedent).
+- Mutants (scratch `.tmp/r3-count-fix-a2/mut`, focused tests, `-n 2`): 10/10 killed.
+
+| Mutant | Site | Killed by |
+|---|---|---|
+| A1 form ignored | `attested_match` | `test_attested_match_needs_a_typed_exact_match` |
+| A2 total dropped | `_count_attested` | `[text_asks_another_number]` |
+| A3 reseed escalates | `_count_reseed` | `test_reseed_rounds_add_no_escalation_call` |
+| A4 F-01 demotion dropped | `count_check_status` | comparable-form property |
+| A5 multipliers read | `english_numeral_values` | `[two dozen eggs]` |
+| A6 non-ASCII numeral read | `english_numeral_values` | fullwidth "three cups" row |
+| A7 validator hardening dropped | `RequirementCheck` | comparable-form property |
+| A8 replay R2 `not matched` | `_count_attested` | `test_every_count_check_must_attest[False]` |
+| A9 runtime ignores `may_escalate` | runtime `accept` | `test_a_count_reseed_round_composes_no_escalation` |
+| A10 disagreeing numerals typed | `application_count` | `[5 or 6]` |
+
+### Research evidence (attempt 2)
+
+| Question | Source | Class |
+|---|---|---|
+| English numeral grammar to reuse | `observation_audit.py` `_numeral_value`, `_HYPHEN_NUMERALS`, `_BEYOND_WORDS` (decision 278) | code |
+| Plan text = trusted ledger text | `observation_audit._requirement_payload` (`"text": requirement.text`) | code |
+| Escalation budget | `generation_acceptance._escalate`, decision 248.1 | code, documented |
+| `dataclasses.replace` on `StageContext` | Python 3.12 stdlib; exercised by the reseed tests | documented, CPU test |
+
+### Configuration audit (attempt 2)
+
+Configuration impact: none. No new setting; `StageContext.escalation` is per-round runtime state, not a deployment choice. Retained literals: `_COUNT_MULTIPLIERS`, `_NUMERAL_TEXT_TOKEN` protocol-bound (closed numeral grammar); `escalation=False` in `_count_reseed` safety-bound (decision 248.1 call budget). No `defect` literal.
+
+### not_run (attempt 2)
+
+- Live verifier/VLM, R-073 qualification, GPU, F3 latency: no GPU/network/model in this brief.
+- Full suite and Windows/Ubuntu CI: worktrees never run it; PM-owned.
+- Hypothesis `explore` profile: the reviewer's hunt, not run here.
+- F2: out of scope (separate task).
+
+### Handoff (attempt 2)
+
+- **Current status:** findings A, B, C, D, E, F, F-01, F-02, F-03 fixed and tested (CPU, labelled doubles); lint clean; 10/10 mutants killed. Nothing committed (PM commits).
+- **What was already done:** the tables above; docs: N087 section and index row. Docs-once at acceptance still pending: `docs/verification.md`, `docs/generation-pipeline.md`, `implementation-notes.md`, `tasks/REQUIREMENTS.md` (attempt-1 Handoff list).
+- **What the next agent must do:** reviewer: delta review of attempt 2 (escalation gate, `_count_attested` totals, English reader); PM: refreeze stale manifests incl. WP9/WP10; requalification steps above.
+- **What must not be repeated:** the attempt-2 focused runs (447, 4969, 286) and the 10 mutants on these bytes; the consumer sweep above.

@@ -944,7 +944,7 @@ class ProductionGenerationStages:
             deadline_monotonic=context.deadline_monotonic,
             escalation=(
                 self._escalation_factory()
-                if self._escalation_factory is not None and context.submission.allow_cloud is True
+                if self._escalation_factory is not None and context.may_escalate
                 else None
             ),
         )

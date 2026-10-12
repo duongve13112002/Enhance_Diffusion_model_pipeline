@@ -74,8 +74,9 @@ UNCLEAR = "cannot tell - hidden or unclear"
 def count_reading(text: str, answer: str) -> dict[str, Any]:
     """The count fields an honest reader gives a COUNT item (decision 295 F1).
 
-    A readable numeral is read as an exact number, counted as shown when the answer is
-    satisfied and one more otherwise; a word numeral is read as no number, counted once.
+    A numeral the application reads (digit, Han or English word) is read as an exact number,
+    counted as shown when the answer is satisfied and one more otherwise; text without one
+    (or with an unreadable one) is read as no number, counted once.
     """
 
     values = text_numerals(text)

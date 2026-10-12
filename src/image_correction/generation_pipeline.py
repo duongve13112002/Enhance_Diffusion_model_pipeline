@@ -436,6 +436,16 @@ class StageContext:
     # finished candidates of such a call (kept only on an overrun or the job deadline).
     cloud_record: Callable[[dict[str, Any]], None] | None = None
     salvage: Callable[[GeneratedChunk], None] | None = None
+    # False in a count-reseed round (decision 295 F3): decision 248.1 allows one Claude
+    # escalation call per generation check, which the job's first acceptance has spent or
+    # declined, so a reseeded candidate passes on local verdicts only.
+    escalation: bool = True
+
+    @property
+    def may_escalate(self) -> bool:
+        """Whether acceptance may compose the cloud escalation (also needs ``allow_cloud``)."""
+
+        return self.escalation and self.submission.allow_cloud is True
 
 
 @dataclass(frozen=True, slots=True)
@@ -2596,9 +2606,10 @@ class GenerationPipelineService:
                 )
                 for item in fresh
             )
+            # Local verdicts only: the job's one escalation call belongs to its first check.
             verify = partial(
                 stages.accept,
-                run.context(),
+                replace(run.context(), escalation=False),
                 plan,
                 candidates=candidates,
                 references=items,

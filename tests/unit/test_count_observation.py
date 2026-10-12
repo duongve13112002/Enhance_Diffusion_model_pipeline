@@ -17,15 +17,18 @@ from pydantic import ValidationError
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.count_observation import (
+    COMPARABLE_BOUNDS,
     CountBound,
     CountDirection,
     CountObservation,
+    application_count,
     attested_match,
     compare_count,
     contradicts_text,
     count_check_status,
     is_typed,
     observe_count,
+    text_numerals,
 )
 from image_correction.generation_acceptance import build_generation_verification_request
 from image_correction.observation_verify import (
@@ -69,7 +72,23 @@ bounds = st.sampled_from(list(CountBound))
 answers = st.sampled_from(
     [RequirementStatus.SATISFIED, RequirementStatus.VIOLATED, RequirementStatus.UNVERIFIABLE]
 )
-texts = st.sampled_from(["5", "5 apples", "three", "1,200", "3-4", "5 or 6", "五", "0", "1000"])
+texts = st.sampled_from(
+    [
+        "5",
+        "5 apples",
+        "three",
+        "twenty one",
+        "1,200",
+        "3-4",
+        "5 or 6",
+        "五",
+        "0",
+        "1000",
+        "apples",
+        "drei",
+        "two dozen",
+    ]
+)
 
 
 # --- the application comparison ----------------------------------------------------------
@@ -142,8 +161,30 @@ def test_property_comparison_is_the_bound_and_never_matches_without_two_numbers(
         ("5", CountBound.UNQUANTIFIED, None, False, True),
         ("5 or 6", CountBound.EXACT, 5, False, True),
         ("1000", CountBound.EXACT, 999, False, True),
-        ("three", CountBound.EXACT, 3, False, False),
-        ("three", CountBound.UNQUANTIFIED, None, False, False),
+        # Finding A: English word numerals 1..999 are read by the decision-278 grammar.
+        ("three", CountBound.EXACT, 3, True, False),
+        ("three", CountBound.UNQUANTIFIED, None, False, True),
+        ("twenty one balloons", CountBound.EXACT, 21, True, False),
+        ("twenty-one balloons", CountBound.AT_LEAST, 21, True, False),
+        ("a hundred and one dalmatians", CountBound.EXACT, 101, True, False),
+        ("Nine hundred ninety nine", CountBound.EXACT, 999, True, False),
+        ("five", CountBound.EXACT, 7, False, True),
+        ("3 and three cats", CountBound.EXACT, 3, True, False),
+        ("3 and four cats", CountBound.EXACT, 3, False, True),
+        ("two cats and three dogs", CountBound.EXACT, 2, False, True),
+        # Unreadable: never typed, never contradicted (the answer mapping stands).
+        ("two dozen eggs", CountBound.EXACT, 24, False, False),
+        ("2 dozen eggs", CountBound.EXACT, 2, False, False),
+        ("three pairs of socks", CountBound.EXACT, 3, False, False),
+        ("a third mug", CountBound.EXACT, 3, False, False),
+        ("twenty-first mug", CountBound.EXACT, 21, False, False),
+        ("three-legged stools", CountBound.EXACT, 3, False, False),
+        ("a thousand birds", CountBound.EXACT, 999, False, False),
+        ("ｔｈｒｅｅ cups", CountBound.EXACT, 3, False, False),  # noqa: RUF001
+        ("twenty 1 cups", CountBound.EXACT, 21, False, False),
+        # No reader for other languages: a truthful limit.
+        ("drei Äpfel", CountBound.EXACT, 3, False, False),
+        ("ba quả táo", CountBound.EXACT, 3, False, False),
         ("1,200", CountBound.EXACT, 200, False, False),
         ("3-4", CountBound.EXACT, 3, False, False),
         ("2", CountBound.RELATIVE, 2, False, False),
@@ -169,15 +210,106 @@ def test_property_the_count_reading_only_ever_demotes_a_satisfied_answer(
     assert status in {answer, RequirementStatus.UNVERIFIABLE}
     assert _STATUS_RANK[status] >= _STATUS_RANK[answer]
     if status is RequirementStatus.SATISFIED:
-        # A pass needs a count, no contradiction and, for a stated bound, a match.
+        # A pass needs a count, no contradiction and, for a comparable bound (with or
+        # without a number), an application match (finding F-01).
         assert observation.observed is not None
         assert not contradicts_text(text, bound, requested)
-        if bound in {CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST} and (
-            requested is not None
-        ):
+        if bound in COMPARABLE_BOUNDS:
+            assert requested is not None
             assert observation.direction is CountDirection.MATCH
     if attested_match(observation):
         assert observation.typed and observation.direction is CountDirection.MATCH
+        assert bound is CountBound.EXACT and requested == observed == application_count(text)
+
+
+# An independent English speller (test-only) for the word-numeral property.
+_SMALL = (
+    "",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+)
+_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+
+
+def spell(number: int, *, article: bool, conjunction: bool, hyphen: bool) -> str:
+    hundreds, rest = divmod(number, 100)
+    words: list[str] = []
+    if hundreds:
+        words.append("a hundred" if article and hundreds == 1 else f"{_SMALL[hundreds]} hundred")
+        if rest and conjunction:
+            words.append("and")
+    if 0 < rest < 20:
+        words.append(_SMALL[rest])
+    elif rest:
+        tens, unit = divmod(rest, 10)
+        joint = "-" if hyphen else " "
+        words.append(_TENS[tens] + (joint + _SMALL[unit] if unit else ""))
+    return " ".join(words)
+
+
+@given(
+    number=st.integers(min_value=1, max_value=COUNT_VALUE_MAX),
+    other=counts,
+    article=st.booleans(),
+    conjunction=st.booleans(),
+    hyphen=st.booleans(),
+    capital=st.booleans(),
+    noun=st.sampled_from(["", "mugs", "red apples on the table.", "cats, each wearing a hat"]),
+)
+def test_property_an_english_word_numeral_types_its_value_and_contradicts_any_other(
+    number: int,
+    other: int,
+    article: bool,
+    conjunction: bool,
+    hyphen: bool,
+    capital: bool,
+    noun: str,
+) -> None:
+    # Finding A: every English word numeral of the reader's range (1..999) types as itself.
+    text = f"{spell(number, article=article, conjunction=conjunction, hyphen=hyphen)} {noun}"
+    text = text.strip().capitalize() if capital else text.strip()
+    assert text_numerals(text) == (number,)
+    assert application_count(text) == number
+    for bound in COMPARABLE_BOUNDS:
+        assert is_typed(text, bound, number)
+        assert not contradicts_text(text, bound, number)
+    if other != number:
+        # A reading of any other number is contradicted, so a satisfied answer demotes.
+        assert contradicts_text(text, CountBound.EXACT, other)
+        reading = observe_count(text, CountBound.EXACT, other, other)
+        status = count_check_status(RequirementStatus.SATISFIED, text, reading)
+        assert status is RequirementStatus.UNVERIFIABLE
+        assert not attested_match(reading)
+
+
+@given(text=texts, bound=st.sampled_from(sorted(COMPARABLE_BOUNDS)), observed=maybe_counts)
+def test_property_a_comparable_form_without_a_number_never_stands(
+    text: str, bound: CountBound, observed: int | None
+) -> None:
+    # Finding F-01: whatever the text, the bound has no number to compare, so no pass.
+    reading = observe_count(text, bound, None, observed)
+    assert count_check_status(RequirementStatus.SATISFIED, text, reading) is (
+        RequirementStatus.UNVERIFIABLE
+    )
+    with pytest.raises(ValidationError, match="count"):
+        RequirementCheck(requirement_id="req_a", status="satisfied", evidence="e", count=reading)
 
 
 @pytest.mark.parametrize(
@@ -190,7 +322,16 @@ def test_property_the_count_reading_only_ever_demotes_a_satisfied_answer(
         ("5", CountBound.UNQUANTIFIED, None, 5, RequirementStatus.UNVERIFIABLE),
         ("three", CountBound.EXACT, 3, 3, RequirementStatus.SATISFIED),
         ("three", CountBound.EXACT, 3, 4, RequirementStatus.UNVERIFIABLE),
-        ("three", CountBound.UNQUANTIFIED, None, 3, RequirementStatus.SATISFIED),
+        ("three", CountBound.UNQUANTIFIED, None, 3, RequirementStatus.UNVERIFIABLE),
+        # F-03: a comparable form without a number never stands.
+        ("three", CountBound.EXACT, None, 3, RequirementStatus.UNVERIFIABLE),
+        # F-01: no readable numeral to contradict; the missing number alone demotes.
+        ("drei", CountBound.EXACT, None, 3, RequirementStatus.UNVERIFIABLE),
+        ("apples", CountBound.AT_LEAST, None, 3, RequirementStatus.UNVERIFIABLE),
+        ("apples", CountBound.AT_MOST, None, 0, RequirementStatus.UNVERIFIABLE),
+        ("drei", CountBound.UNQUANTIFIED, None, 3, RequirementStatus.SATISFIED),
+        # Finding A: a misread English word numeral is contradicted.
+        ("five", CountBound.EXACT, 7, 7, RequirementStatus.UNVERIFIABLE),
         ("2", CountBound.RELATIVE, 2, 6, RequirementStatus.SATISFIED),
     ],
 )
@@ -205,9 +346,13 @@ def test_a_satisfied_answer_stands_only_on_a_consistent_count(
     assert count_check_status(RequirementStatus.SATISFIED, text, observation) is expected
 
 
-def test_attested_match_needs_a_typed_match() -> None:
+def test_attested_match_needs_a_typed_exact_match() -> None:
     assert attested_match(observe_count("5", CountBound.EXACT, 5, 5))
-    assert not attested_match(observe_count("three", CountBound.EXACT, 3, 3))
+    assert attested_match(observe_count("three", CountBound.EXACT, 3, 3))
+    assert not attested_match(observe_count("drei", CountBound.EXACT, 3, 3))
+    # Finding B: a lenient bound the reply chose is a match, typed, but never attested.
+    assert not attested_match(observe_count("3 mugs", CountBound.AT_LEAST, 3, 5))
+    assert not attested_match(observe_count("3", CountBound.AT_MOST, 3, 1))
     assert not attested_match(observe_count("5", CountBound.EXACT, 5, 6))
     assert not attested_match(observe_count("5", CountBound.EXACT, 5, None))
     assert not attested_match(None)
@@ -268,6 +413,14 @@ def test_a_check_cannot_pass_a_surplus_or_an_uncounted_reading() -> None:
     unknown = _observation(observed=None, direction="unknown", delta=None)
     with pytest.raises(ValidationError, match="count"):
         check("satisfied", unknown)
+    # F-01: a comparable form with no number compares as unknown and cannot be satisfied.
+    unstated = _observation(
+        requested=None, observed=3, typed=False, direction="unknown", delta=None
+    )
+    with pytest.raises(ValidationError, match="count"):
+        check("satisfied", unstated)
+    unquantified = {**unstated, "form": "unquantified"}
+    assert check("satisfied", unquantified).count is not None
     assert check("violated", _observation()).count is not None
     assert check("unverifiable", unknown).count is not None
     plain = RequirementCheck.model_validate(

@@ -140,6 +140,8 @@ class ScriptedStages:
         self.chunk_override: Callable[[GenerationCall], GeneratedChunk] | None = None
         self.plan_override: PlanOutcome | None = None
         self.accept_override: Callable[..., GenerationAcceptanceResult] | None = None
+        # Composes a labelled escalation double behind the runtime's gate (``may_escalate``).
+        self.escalation_factory: Callable[[], Any] | None = None
         self.calls: dict[str, list[Any]] = {}
 
     def _log(self, name: str, context: StageContext | None = None) -> None:
@@ -365,6 +367,12 @@ class ScriptedStages:
             max_identity_references_per_call=acceptance.max_identity_references_per_call,
             max_identity_extra_calls=acceptance.max_identity_extra_calls,
             deadline_monotonic=context.deadline_monotonic,
+            allow_cloud=context.submission.allow_cloud,
+            escalation=(
+                self.escalation_factory()
+                if self.escalation_factory is not None and context.may_escalate
+                else None
+            ),
         )
 
     async def resume_job(self, job_id: str) -> None:

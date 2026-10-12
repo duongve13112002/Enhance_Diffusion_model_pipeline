@@ -1239,6 +1239,29 @@ _COUNT_LOCATION = ("on", "the")
 # English parser protocol: after NFKC/casefold, only ASCII words/digits, whitespace
 # and one final period. Modifier letters used as apostrophes are not noun letters.
 _COUNT_TEXT = re.compile(r"[a-z0-9\s-]+\.?")
+# Free-text tokens of ``english_numeral_values``: letter or digit runs joined by ASCII hyphens.
+_NUMERAL_TEXT_TOKEN = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
+# Protocol-bound multiplier words: a numeral next to one ("two dozen eggs", "three pairs of
+# socks", "twice") is not the instance total, so the text is not read as a count.
+_COUNT_MULTIPLIERS = frozenset(
+    {
+        "dozen",
+        "dozens",
+        "score",
+        "scores",
+        "pair",
+        "pairs",
+        "couple",
+        "couples",
+        "twice",
+        "thrice",
+        "double",
+        "triple",
+        "half",
+        "halves",
+        "times",
+    }
+)
 _CARDINAL_DIGITS = re.compile(r"[1-9][0-9]{0,2}")
 _BEYOND_DIGITS = re.compile(r"[1-9][0-9]{3,}")
 _BEYOND_ORDINAL_DIGITS = re.compile(r"[1-9][0-9]{3,}(?:st|nd|rd|th)")
@@ -2305,8 +2328,8 @@ def _numeral_token(tokens: list[str], position: int) -> bool:
     )
 
 
-def _numeral_span(tokens: list[str]) -> tuple[int, int] | None:
-    """The only numeral span of the tokens; none, or more than one, yields None (I3)."""
+def _numeral_spans(tokens: list[str]) -> list[tuple[int, int]]:
+    """Every maximal numeral span of the tokens, in order."""
 
     spans: list[tuple[int, int]] = []
     position = 0
@@ -2318,6 +2341,13 @@ def _numeral_span(tokens: list[str]) -> tuple[int, int] | None:
         while position < len(tokens) and _numeral_token(tokens, position):
             position += 1
         spans.append((start, position))
+    return spans
+
+
+def _numeral_span(tokens: list[str]) -> tuple[int, int] | None:
+    """The only numeral span of the tokens; none, or more than one, yields None (I3)."""
+
+    spans = _numeral_spans(tokens)
     return spans[0] if len(spans) == 1 else None
 
 
@@ -2455,6 +2485,59 @@ def _count_phrase(
         ):
             return None
     return value, words, location
+
+
+def english_numeral_values(text: str) -> tuple[int, ...] | None:
+    """Every English word numeral of free text, read by the closed 1..999 grammar (F1).
+
+    Each numeral span (``_numeral_spans``) of word tokens reads as one cardinal through
+    ``_numeral_value``: "three", "twenty one", "twenty-one", "a hundred and one". A span
+    that is a single digit token is skipped: digit and Han numerals are the 282d reader's
+    (``add_counts.numeral_values``). ``None`` (unreadable, never guessed) for a span the
+    grammar cannot read (an ordinal, a magnitude above the hundreds, words mixed with
+    digits), a hyphenated word with a numeral part outside the closed hyphen numerals
+    ("three-legged"), a non-ASCII spelling of a numeral word, and any multiplier word
+    ("two dozen", "three pairs"): there the cited numeral is not the instance total.
+    Words of other languages are not numerals here.
+    """
+
+    tokens: list[str] = []
+    for raw in _NUMERAL_TEXT_TOKEN.findall(text):
+        folded = unicodedata.normalize("NFKC", raw).casefold()
+        parts = _WORD.findall(folded)
+        numeral_part = any(
+            part in _NUMERAL_WORDS
+            or part in _BEYOND_WORDS
+            or part in _BEYOND_ORDINAL_WORDS
+            or part in _COUNT_MULTIPLIERS
+            for part in parts
+        )
+        if not raw.isascii():
+            # A folded spelling (fullwidth "three", long-s "six") is never read; plain digits
+            # stay the 282d reader's.
+            if numeral_part:
+                return None
+            tokens.append(raw)
+        elif "-" not in folded:
+            tokens.append(folded)
+        elif folded in _HYPHEN_NUMERALS:
+            tokens.extend(folded.split("-"))
+        elif numeral_part or any(part.isdigit() for part in parts):
+            return None
+        else:
+            tokens.append(folded)
+    if any(token in _COUNT_MULTIPLIERS for token in tokens):
+        return None
+    values: list[int] = []
+    for start, end in _numeral_spans(tokens):
+        words = tokens[start:end]
+        if len(words) == 1 and any(character.isdigit() for character in words[0]):
+            continue
+        value = _numeral_value(words, ordinal=False)
+        if value is None:
+            return None
+        values.append(value)
+    return tuple(values)
 
 
 def count_beyond_grammar(

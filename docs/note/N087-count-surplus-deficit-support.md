@@ -49,6 +49,14 @@ Editor capability: `EditorCapabilities` (`editor_contracts.py:408-470`) has mask
 | F4 | Final-count attestation after ADD via F1 (lifts `completed_unverified` when the count matches) | R-073 | Needs a qualified automatic count verifier (R-073's own condition) | R-073 acceptance, G17 tests |
 | F5 | Declare remove/add operation capability per editor and measure it | R-050; EDITOR_VLM_RULES | Capability field plus GPU measurements (8 GB FLUX.2 only, decision 280) | Capability goldens, editor docs |
 
+## Numeral reading of F1 (decision 295, R3-COUNT-FIX attempt 2; code and CPU test)
+
+The application, not the verifier, reads N from the requirement text (`count_observation.application_count`): digits and Han numerals (`add_counts.numeral_values`, decision 282) plus English words 1..999 (`observation_audit.english_numeral_values`, decision 278 grammar: "three", "twenty one", "twenty-one", "a hundred and one"). Every numeral must agree, else no N.
+
+- **Unreadable, never guessed (no N):** ordinals, words above 999, words mixed with digits ("twenty 1"), broken hyphen numerals ("three-legged"), non-ASCII spellings of numeral words (fullwidth), multiplier words (dozen, pair, couple, score, twice, thrice, double, triple, half, times).
+- **Limit:** word numerals of other languages ("drei", "ba", "пять") are not read: the count stays untyped (no F3 reseed, no F4 attestation, a comparable form without N is unverifiable). "One" as a pronoun ("two cups and the red one") reads as a second numeral, so the text is untyped and a stated number is contradicted: stricter, never a false pass.
+- F4 attests only the EXACT form whose N the application read; a comparable form (exact, at least, at most) without a MATCH never stands as satisfied.
+
 ## Not run
 
 Live inference, GPU, network, paid and Haiku calls (barred by the brief); no pytest executed (no test was needed to read the code; test names above were located by search, not re-run).
