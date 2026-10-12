@@ -85,6 +85,11 @@ class ClaudeEscalationController:
 
         return self.allows(role) and self._settings.triggers.per_request.enabled
 
+    def repair_attempts(self, role: str) -> int:
+        """Strict Claude repairs the per-request trigger allows for this role (0 or 1)."""
+
+        return self._settings.triggers.per_request.repair_attempts if self.per_request(role) else 0
+
     async def window_route(
         self, job_id: str, role: ClaudeCallRole
     ) -> ClaudeEscalationTrigger | None:

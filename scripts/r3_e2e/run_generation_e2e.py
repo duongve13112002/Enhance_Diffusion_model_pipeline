@@ -76,6 +76,7 @@ from image_correction.generation_pipeline import (
 )
 from image_correction.outbound_tls import OutboundTlsError
 from image_correction.paths import ProjectPathError, ProjectPaths
+from image_correction.planner_attribution import summarize_attributions
 
 PLAN_SCHEMA: Final = "r3-e2e-generation-plan/1"
 # Single local operator, as in ``generation-run``: the job store scopes by actor.
@@ -132,7 +133,7 @@ class CaseSpec:
     n: int | None
     generator_id: str | None
     seed: int | None
-    allow_cloud: bool
+    allow_cloud: bool | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,7 +248,9 @@ def _parse_case(raw: object) -> CaseSpec:
     seed = raw["seed"]
     seed_value = None if seed is None else _integer(seed, "plan_seed_invalid", low=0, high=MAX_SEED)
     allow_cloud = raw["allow_cloud"]
-    if type(allow_cloud) is not bool:
+    # null takes the profile's default cloud permission (decision 296d); the Gemini budget
+    # guard below treats only an explicit true as a cloud-generator case.
+    if allow_cloud is not None and type(allow_cloud) is not bool:
         raise E2EError("plan_allow_cloud_invalid")
     if allow_cloud and count is None:
         # The budget guard needs the worst case, so a cloud-capable case names its n.
@@ -559,6 +562,7 @@ def _skipped(case: CaseSpec, status: str) -> dict[str, Any]:
         "job_id": None,
         "reason_code": None,
         "pipeline_passed": None,
+        "planner_attribution": None,
     }
 
 
@@ -802,6 +806,8 @@ async def _run_case(
         # The pipeline's own pass decision, not a quality judgement.
         "pipeline_passed": result.get("passed") if isinstance(result, Mapping) else None,
         "caps": job.record.get("caps", []),
+        # Decision 296e: the planner that authored the final ledger and why it is untrusted.
+        "planner_attribution": job.record.get("planner_attribution"),
         "generator_route": job.record.get("generator_route"),
         "generation": job.record.get("generation"),
         "result": result,
@@ -1012,6 +1018,10 @@ def _summary(
             "unfinished_or_failed_calls_not_counted": totals.gemini_unfinished,
         },
         "claude": {"before": claude_before, "after": claude_after},
+        # Counts reconcile with `cases`: by_provider plus unattributed equals cases_total.
+        "planner_attribution": summarize_attributions(
+            row.get("planner_attribution") for row in rows
+        ),
         # The user judges the registered R3-E2E criteria; the driver never accepts quality.
         "quality": {"judged": False, "judge": "user", "criteria": plan.registered_set},
     }

@@ -15,7 +15,7 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": false
+      "allow_cloud": null
     },
     {
       "case_id": "e2e-042",
@@ -23,7 +23,7 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": false
+      "allow_cloud": null
     },
     {
       "case_id": "e2e-044",
@@ -31,7 +31,7 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": false
+      "allow_cloud": null
     }
   ]
 }

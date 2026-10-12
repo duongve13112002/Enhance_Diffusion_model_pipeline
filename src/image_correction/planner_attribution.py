@@ -1,0 +1,219 @@
+"""Attribute an untrusted planner ledger to the model or to the prompt/system (decision 296e).
+
+Pure and content-free: the inputs are fixed enums and registry ids already on the ledger. One
+closed table maps a reason code to a cause class. A code outside the table is ``unclassified``,
+never ``model``, so an unforeseen failure cannot be blamed on a model by default.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Final, Literal
+
+from image_correction.claude_settings import CLAUDE_PROVIDER_ID
+from image_correction.requirement_ledger import (
+    LedgerStatus,
+    PlannerAttemptEvidence,
+    PlannerAttemptOutcome,
+    RequirementLedger,
+)
+
+LedgerCause = Literal["model", "prompt_or_system", "unclassified"]
+PlannerProviderLabel = Literal["local", "claude_haiku", "mixed", "none"]
+LEDGER_CAUSES: Final[tuple[LedgerCause, ...]] = ("model", "prompt_or_system", "unclassified")
+PLANNER_PROVIDER_LABELS: Final[tuple[PlannerProviderLabel, ...]] = (
+    "local",
+    "claude_haiku",
+    "mixed",
+    "none",
+)
+# Synthetic reason of a COMPLETE ledger whose atomic coverage was not trusted.
+COVERAGE_NOT_TRUSTED_CODE: Final = "coverage_not_trusted"
+# The final review wrapper says nothing about why; it is never a reason by itself.
+_WRAPPER_DIAGNOSTICS: Final = frozenset({"trusted_ledger_incomplete"})
+_LEDGER_BEARING: Final = frozenset(
+    {PlannerAttemptOutcome.SUCCEEDED, PlannerAttemptOutcome.INCOMPLETE_COVERAGE}
+)
+
+_MODEL: Final[LedgerCause] = "model"
+_SYSTEM: Final[LedgerCause] = "prompt_or_system"
+_UNCLASSIFIED: Final[LedgerCause] = "unclassified"
+
+# The one code -> class table. Ledger diagnostics describe what the reply got wrong against an
+# explicit contract (model). Attempt codes are ``<scope>_<detail>`` with scope ``local`` (the
+# primary or fallback planner), ``claude`` (a primary Claude planner) or ``escalation`` (a
+# decision-236 Claude call): budgets, deadlines, truncation, provider and transport failures
+# belong to the prompt/system side because no model quality can fix them.
+LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
+    "planner_segment_uncovered": _MODEL,
+    "planner_segment_not_atomic": _MODEL,
+    "planner_binding_unbound": _MODEL,
+    "planner_binding_ambiguous": _MODEL,
+    "planner_binding_duplicate_conflict": _MODEL,
+    "planner_binding_inference_conflict": _MODEL,
+    "planner_binding_fan_out": _MODEL,
+    "planner_binding_entity_in_identity": _MODEL,
+    "planner_repair_dropped_requirement": _MODEL,
+    COVERAGE_NOT_TRUSTED_CODE: _MODEL,
+    "local_schema_failure": _MODEL,
+    "local_domain_failure": _MODEL,
+    "local_invalid_completion": _MODEL,
+    "local_incomplete_coverage": _MODEL,
+    "local_truncated_response": _SYSTEM,
+    "local_unsupported_finish_state": _SYSTEM,
+    "local_response_too_large": _SYSTEM,
+    "local_model_mismatch": _SYSTEM,
+    "local_service_unavailable": _SYSTEM,
+    "local_other_qwen_failure": _UNCLASSIFIED,
+    "local_response_failure": _UNCLASSIFIED,
+    "local_deadline_exceeded": _SYSTEM,
+    "local_rate_limited": _SYSTEM,
+    "local_safety_blocked": _SYSTEM,
+    "local_provider_failure": _SYSTEM,
+    "claude_schema_failure": _SYSTEM,
+    "claude_domain_failure": _MODEL,
+    "claude_incomplete_coverage": _MODEL,
+    "claude_response_failure": _SYSTEM,
+    "claude_output_truncated": _SYSTEM,
+    "claude_budget_exhausted": _SYSTEM,
+    "claude_deadline_exceeded": _SYSTEM,
+    "claude_rate_limited": _SYSTEM,
+    "claude_safety_blocked": _SYSTEM,
+    "claude_provider_failure": _SYSTEM,
+    "escalation_schema_failure": _SYSTEM,
+    "escalation_domain_failure": _MODEL,
+    "escalation_incomplete_coverage": _MODEL,
+    "escalation_response_failure": _SYSTEM,
+    "escalation_output_truncated": _SYSTEM,
+    "escalation_budget_exhausted": _SYSTEM,
+    "escalation_deadline_exceeded": _SYSTEM,
+    "escalation_rate_limited": _SYSTEM,
+    "escalation_safety_blocked": _SYSTEM,
+    "escalation_provider_failure": _SYSTEM,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerAttribution:
+    """Who authored the final ledger, how it was reached and why it is untrusted."""
+
+    provider: PlannerProviderLabel
+    attempt_sequence: tuple[str, ...]
+    reason_code: str | None
+    cause: LedgerCause | None
+
+    def as_record(self) -> dict[str, Any]:
+        return {
+            "planner_provider": self.provider,
+            "attempt_sequence": list(self.attempt_sequence),
+            "untrusted_reason": self.reason_code,
+            "untrusted_cause": self.cause,
+        }
+
+
+def classify_ledger_failure_cause(code: str) -> LedgerCause:
+    """The class of a reason code; any code outside the table is ``unclassified``."""
+
+    return LEDGER_CAUSE_TABLE.get(code, _UNCLASSIFIED)
+
+
+def attempt_scope(attempt: PlannerAttemptEvidence) -> Literal["local", "claude", "escalation"]:
+    if attempt.escalation_trigger is not None:
+        return "escalation"
+    return "claude" if attempt.provider_id == CLAUDE_PROVIDER_ID else "local"
+
+
+def attempt_reason_code(attempt: PlannerAttemptEvidence) -> str:
+    """The table key of one attempt: its scope plus the most specific fixed label."""
+
+    if attempt.escalation_failure_code is not None:
+        detail = attempt.escalation_failure_code.value
+    elif attempt.qwen_failure_code is not None:
+        detail = attempt.qwen_failure_code.value
+    else:
+        detail = attempt.outcome.value
+    return f"{attempt_scope(attempt)}_{detail}"
+
+
+def planner_provider_label(ledger: RequirementLedger) -> PlannerProviderLabel:
+    """The provider that authored the final ledger's requirements, never the escalation config."""
+
+    producers = {item.source.provider_id for item in ledger.requirements if item.source.provider_id}
+    if not producers:
+        bearing = [item for item in ledger.planner_attempts if item.outcome in _LEDGER_BEARING]
+        producers = {bearing[-1].provider_id} if bearing else set()
+    if not producers:
+        return "none"
+    if len(producers) > 1:
+        return "mixed"
+    return "claude_haiku" if producers == {CLAUDE_PROVIDER_ID} else "local"
+
+
+def untrusted_reason_code(ledger: RequirementLedger) -> str | None:
+    """The reason an untrusted ledger is untrusted; ``None`` when no known reason applies.
+
+    A terminal Claude attempt that returned no ledger wins (a budget, truncation or provider
+    failure ended the sequence, so Claude could not rescue the local result), then the ledger's
+    own diagnostics, then its coverage verdict, then a terminal local failure.
+    """
+
+    last = ledger.planner_attempts[-1] if ledger.planner_attempts else None
+    failed_last = last is not None and last.outcome not in _LEDGER_BEARING
+    if last is not None and failed_last and attempt_scope(last) != "local":
+        return attempt_reason_code(last)
+    codes = [item.code for item in ledger.diagnostics if item.code not in _WRAPPER_DIAGNOSTICS]
+    if codes:
+        # Any unlisted code makes the whole attribution unclassified.
+        unknown = [code for code in codes if code not in LEDGER_CAUSE_TABLE]
+        return unknown[0] if unknown else codes[0]
+    if ledger.status is LedgerStatus.COMPLETE:
+        return COVERAGE_NOT_TRUSTED_CODE
+    return attempt_reason_code(last) if last is not None and failed_last else None
+
+
+def attribute_ledger(ledger: RequirementLedger, *, trusted: bool) -> LedgerAttribution:
+    sequence = tuple(
+        f"{attempt_scope(item)}:{item.attempt.value}:{item.outcome.value}"
+        for item in ledger.planner_attempts
+    )
+    provider = planner_provider_label(ledger)
+    if trusted:
+        return LedgerAttribution(provider, sequence, None, None)
+    reason = untrusted_reason_code(ledger)
+    cause = _UNCLASSIFIED if reason is None else classify_ledger_failure_cause(reason)
+    return LedgerAttribution(provider, sequence, reason, cause)
+
+
+def summarize_attributions(records: Iterable[Mapping[str, Any] | None]) -> dict[str, Any]:
+    """Count job attributions so the totals reconcile with the job records.
+
+    ``None`` marks a job without planner evidence (refused, skipped or failed before a ledger);
+    it is counted as ``unattributed`` so ``sum(by_provider) + unattributed == jobs_total`` and
+    ``sum(untrusted_by_cause) == untrusted_total`` always hold.
+    """
+
+    jobs = 0
+    unattributed = 0
+    providers: Counter[str] = Counter()
+    causes: Counter[str] = Counter()
+    reasons: Counter[str] = Counter()
+    for record in records:
+        jobs += 1
+        if record is None:
+            unattributed += 1
+            continue
+        providers[str(record["planner_provider"])] += 1
+        cause = record.get("untrusted_cause")
+        if cause is not None:
+            causes[str(cause)] += 1
+            reasons[str(record.get("untrusted_reason"))] += 1
+    return {
+        "jobs_total": jobs,
+        "unattributed": unattributed,
+        "by_provider": {name: providers.get(name, 0) for name in PLANNER_PROVIDER_LABELS},
+        "untrusted_total": sum(causes.values()),
+        "untrusted_by_cause": {name: causes.get(name, 0) for name in LEDGER_CAUSES},
+        "untrusted_by_reason": dict(sorted(reasons.items())),
+    }

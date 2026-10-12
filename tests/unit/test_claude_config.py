@@ -157,7 +157,8 @@ def test_enabled_thinking_budget_is_validated_and_not_ignored() -> None:
     raw = profile()
     raw.update(thinking_mode="enabled", thinking_budget_tokens=2048)
     assert ClaudeSettings.model_validate(raw).thinking_budget_tokens == 2048
-    for budget in (0, 4096, None):
+    # The budget must stay below max_output_tokens, which thinking counts toward.
+    for budget in (0, raw["max_output_tokens"], None):
         changed = dict(raw, thinking_budget_tokens=budget)
         with pytest.raises(ValidationError):
             ClaudeSettings.model_validate(changed)

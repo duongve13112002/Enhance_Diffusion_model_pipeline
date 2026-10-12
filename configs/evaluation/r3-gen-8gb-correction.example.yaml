@@ -1669,6 +1669,7 @@ generation_pipeline:
     generator_busy_retries: 2
     generator_busy_backoff_seconds: 5.0
     max_prompt_characters: 8192
+    default_allow_cloud: true
   roster_style:
     flux2: image_n
     qwen_image: qwen_angle
@@ -1911,7 +1912,7 @@ generation_pipeline:
     max_identity_references_per_call: 4
     max_identity_extra_calls: 1
 policy:
-  allow_cloud: false
+  allow_cloud: true
   allow_pose_change: false
   allow_layout_change: false
   allow_global_edit: true
@@ -2158,7 +2159,7 @@ correction:
 
 # Claude production option; enable only with policy.allow_cloud and explicit roles.
 claude:
-  enabled: false
+  enabled: true
   model_id: claude-haiku-5-5
   api_key_file: ./.secrets/claude.api-key
   base_url: null
@@ -2167,7 +2168,8 @@ claude:
   max_attempts_per_call: 1
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
-  max_output_tokens: 4096
+  # Planner replies with thinking can exceed 4096 (decision 294); thinking counts toward it.
+  max_output_tokens: 8192
   thinking_mode: adaptive
   thinking_budget_tokens: null
   thinking_display: omitted
@@ -2205,16 +2207,17 @@ claude:
     verification:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
-  # Decision 236: Claude Haiku 5.5 escalation when the local VLM fails. Off in every
-  # committed profile; see configs/overlays/claude-escalation.example.yaml for a local
-  # profile. Decision 241: the user's 20 calls per rolling 24 h are per API key, so this
-  # 8 GB host carries a share of 10 and linux-h200.yaml the other 10 (sum at most 20).
+  # Decision 236: Claude Haiku 5.5 escalation when the local VLM fails. Decisions 293-296:
+  # on by default in the 8 GB generation profiles, planner role only, per-request trigger
+  # with one strict repair; the request may still set allow_cloud false. Decision 296a:
+  # the user's 25 calls per rolling 24 h are per API key, so this 8 GB host carries a
+  # share of 15 and linux-h200.yaml the other 10 (sum at most 25).
   escalation:
-    enabled: false
+    enabled: true
     model_id: claude-haiku-5-5
     roles:
       planner:
-        enabled: false
+        enabled: true
       prompt_enhancement:
         enabled: false
       verification:
@@ -2223,7 +2226,9 @@ claude:
         enabled: false
     triggers:
       per_request:
-        enabled: false
+        enabled: true
+        # 0 or 1 strict Claude repair after an untrusted escalated reply (R-246, decision 296b).
+        repair_attempts: 1
       failure_rate_window:
         enabled: false
         window_jobs: 10
@@ -2231,7 +2236,7 @@ claude:
         cooldown_jobs: 10
     budget:
       max_calls_per_job: 3
-      max_calls_per_day: 10
+      max_calls_per_day: 15
       max_api_errors: 20
     disagreement_directory: ./runs/claude-provider/escalation-disagreements
 

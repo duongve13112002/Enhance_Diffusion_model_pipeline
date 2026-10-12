@@ -15,7 +15,7 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": false
+      "allow_cloud": null
     },
     {
       "case_id": "e2e-006",
@@ -23,7 +23,7 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": false
+      "allow_cloud": null
     },
     {
       "case_id": "e2e-022",
@@ -31,7 +31,7 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": false
+      "allow_cloud": null
     },
     {
       "case_id": "e2e-027",
@@ -39,7 +39,7 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": false
+      "allow_cloud": null
     },
     {
       "case_id": "e2e-033",
@@ -47,7 +47,7 @@
       "n": 2,
       "generator_id": null,
       "seed": null,
-      "allow_cloud": false
+      "allow_cloud": null
     }
   ]
 }

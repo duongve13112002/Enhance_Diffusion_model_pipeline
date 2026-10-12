@@ -66,6 +66,11 @@ def write_profile(root: Path, relative: str, text: str) -> None:
     target = root / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8", newline="\n")
+    # The 8 GB example enables Claude escalation (decision 296d): its pinned snapshot must exist.
+    snapshot = ROOT / "configs/providers/claude-capabilities-20261008.json"
+    copy = root / "configs/providers" / snapshot.name
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(snapshot.read_bytes())
 
 
 def listener(raw: dict[str, Any]) -> dict[str, Any]:

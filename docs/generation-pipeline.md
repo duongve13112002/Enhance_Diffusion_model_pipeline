@@ -88,6 +88,17 @@ Task: [GEN-VERIFY-ESC](../tasks/R3_GEN_VERIFY_ESC_TASK.md). Haiku 5.5 only, comp
 - Cap and day share are shared with correction, planner and enhancer: 3 calls per job (`escalation_job_id` = job id), one rolling day share.
 - The failure-rate window routes once per job (a window-routed job records no local outcome); every other job records one local outcome.
 
+## Automatic Haiku planner escalation on the 8 GB profiles (R-236, R-246, decisions 293, 294, 296)
+
+Task: [R3-HAIKU-ESCALATION](../tasks/R3_HAIKU_ESCALATION_TASK.md). The 8 GB generation and correction examples enable `claude.escalation` with the planner role and the per-request trigger, so an untrusted local ledger escalates without a per-job flag. Request `allow_cloud` is `bool | None`; absent means `generation_pipeline.admission.default_allow_cloud` (true in the 8 GB examples, false elsewhere). A Gemini generator still needs an explicit `allow_cloud: true`.
+
+- Sequence: local Qwen, optional local repair and retry, one Claude fallback, then one strict Claude repair when `claude.escalation.triggers.per_request.repair_attempts: 1` and the fallback reply carries a ledger that is not trusted. The repair is held to the first reply (a dropped or retyped negative, count or other obligation never passes: `planner_repair_dropped_requirement`, NEEDS_REVIEW). The repair has its own call id and counts toward the per-job cap of 3 and the day budget.
+- Day ceiling 25 per API key, split 15 (8 GB host) and 10 (H200): `claude.escalation.budget.max_calls_per_day`. `claude.max_output_tokens: 8192` in the 8 GB examples (thinking counts toward it; a `max_tokens` stop is labelled `output_truncated` and never repaired).
+- Failure is closed: exhausted budget, API error, timeout, refusal, truncation or an unreadable reply ends `completed_unverified` / `ledger_untrusted` with `escalation_budget_exhausted` or the matching code. No ledger at all still fails with `planner_identity_missing`.
+- H200 is unchanged: Claude off, escalation off, `max_calls_per_day: 10`, `repair_attempts: 0`, `default_allow_cloud: false`.
+
+Cause attribution: each job record carries `planner_attribution` (provider, ordered attempt sequence, `cause_class`). `LEDGER_CAUSE_TABLE` in `planner_attribution.py` is the single code to class table: `model` (ledger diagnostics such as an uncovered, non-atomic or unbound segment, a dropped repair obligation, local schema/domain failures, Claude domain or incomplete-coverage failures), `prompt_or_system` (budget, deadline, rate limit, refusal, truncation, transport, local response-shape limits, Claude schema/response failures), `unclassified` (explicit entries and every unknown code, never `model`). A terminal escalation failure outranks ledger diagnostics. The e2e summary reports totals per class and reconciles them with the records ([r3_e2e README](../scripts/r3_e2e/README.md)).
+
 ## Generate then correct (R-233, decision 253)
 
 `generation_pipeline.correction.mode: after_generation` runs correction on the selected candidate's exact bytes with the job's trusted ledger and frozen bundle (no second planner or retrieval call). A bound, uncapped automatic pass completes the job; the generation verdict is kept beside it. See [N077](note/N077-generate-then-correct-flow.md) and [configs/README.md](../configs/README.md). Task: [GEN-CORRECT](../tasks/R3_GEN_CORRECT_TASK.md). Orchestrator, store and routes: [GEN-PIPELINE](../tasks/R3_GEN_PIPELINE_TASK.md).

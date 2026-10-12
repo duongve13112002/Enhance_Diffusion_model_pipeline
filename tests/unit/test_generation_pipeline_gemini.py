@@ -523,6 +523,27 @@ async def test_cloud_not_allowed_is_refused_at_admission_and_inside_the_stage(
     assert harness.transport.calls == [] and await harness.used() == 0
 
 
+@pytest.mark.asyncio
+async def test_a_true_profile_cloud_default_never_buys_a_hosted_generator(
+    harness_for: Any, tmp_path: Path
+) -> None:
+    """Decision 296d: only an explicit per-request true opts in to a paid generator."""
+
+    harness = harness_for(refs={})
+    admission = harness.settings.admission.model_copy(update={"default_allow_cloud": True})
+    settings = harness.settings.model_copy(update={"admission": admission})
+    service, _, _ = dated(tmp_path, settings, harness.stages)
+    with pytest.raises(GenerationPipelineError) as refused:
+        await service.submit(
+            actor_id=ACTOR,
+            idempotency_key="k",
+            submission=GenerationSubmission(PAIR, generator_id=GEMINI, n=1),
+        )
+    assert refused.value.code == "cloud_not_allowed" and refused.value.status == 403
+    await service.aclose()
+    assert harness.transport.calls == [] and await harness.used() == 0
+
+
 # --- failures map to precise causes and never fall back (IB-03, FP-01..FP-04, BQ-02) -------
 
 

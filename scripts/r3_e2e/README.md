@@ -127,7 +127,7 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
 - Plan: closed JSON keys, no source defaults (`output_root` under `runs/`, per-job and
   run deadlines, cancel grace, poll interval, inter-job cooldown, `gemini_success_budget`,
   and the cases with `case_id`, verbatim `prompt`, `n`, `generator_id`, `seed`,
-  `allow_cloud`). A cloud-capable case must name `n`.
+  `allow_cloud`; `null` = the profile's `admission.default_allow_cloud`). A cloud-capable case must name `n`.
 - Evidence per case: `job.json`, `terminal.json` (state, caps, result, candidate files),
   `timing.json` (VLM load, GPU wait, rewrite call; decision 250b), `calls.json` (Gemini
   and Claude counts), `candidates/`, `deliverable.<ext>`. Per run: `environment.json`,
@@ -136,6 +136,7 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   idempotency key after a transport error or 429/5xx; the service deduplicates). Gemini successes (provider response ids) count against the
   budget; failures do not. A case that could overspend is skipped; an overspend stops the
   run. A job that ignores the deadline cancel stops the run.
+- Planner attribution (R3-HAIKU-ESCALATION): each row and `terminal.json` carry the job's `planner_attribution`; `run-summary.json` has a `planner_attribution` block (`jobs_total`, `unattributed`, `by_provider`, `untrusted_total`, `untrusted_by_cause`, `untrusted_by_reason`) that reconciles with the rows. Cause classes `model` / `prompt_or_system` / `unclassified` come from the single table described in [generation-pipeline.md](../../docs/generation-pipeline.md).
 - No file says a result is quality-accepted: `run-summary.json` records
   `quality.judged: false`; the user judges the registered R3-E2E criteria.
 - Exit codes: 0 every case `completed`; 1 finished with other states or skips; 2 refused

@@ -49,7 +49,7 @@ class GenerationRunRequest:
     n: int | None
     generator_id: str | None
     seed: int | None
-    allow_cloud: bool
+    allow_cloud: bool | None
     idempotency_key: str
     output_dir: Path
 
