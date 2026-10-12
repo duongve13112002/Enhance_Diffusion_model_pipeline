@@ -32,7 +32,6 @@ from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError, Clau
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_DAY_CEILING,
-    ClaudeEscalationBudget,
     ClaudeSettings,
 )
 from image_correction.config import RuntimeSettings, load_runtime_settings
@@ -66,7 +65,7 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     PlannerServiceDecision,
 )
-from tests.unit.claude_fixtures import ROOT, message
+from tests.unit.claude_fixtures import ROOT, USD_CALL, escalation_budget, message
 from tests.unit.generation_acceptance_doubles import tags_ledger
 from tests.unit.generation_pipeline_doubles import make_service, pipeline_settings
 from tests.unit.test_claude_escalation import (
@@ -439,7 +438,11 @@ def test_every_possible_attempt_reason_is_in_the_table_or_explicitly_unclassifie
             attempt_reason_code(
                 attempt(
                     PlannerAttemptOutcome.RATE_LIMITED
-                    if code is PlannerEscalationFailureCode.BUDGET_EXHAUSTED
+                    if code
+                    in {
+                        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+                        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+                    }
                     else PlannerAttemptOutcome.RESPONSE_FAILURE,
                     trigger="per_request",
                     code=code,
@@ -458,6 +461,8 @@ def test_table_values_are_closed_and_system_failures_are_not_blamed_on_the_model
     assert set(LEDGER_CAUSE_TABLE.values()) <= set(LEDGER_CAUSES)
     for key in (
         "escalation_budget_exhausted",
+        "escalation_usd_budget_exhausted",
+        "claude_usd_budget_exhausted",
         "escalation_output_truncated",
         "escalation_deadline_exceeded",
         "escalation_provider_failure",
@@ -553,7 +558,7 @@ def test_property_reservations_never_exceed_the_job_or_day_cap(
 
     with tempfile.TemporaryDirectory(dir=_scratch()) as root:
         store = ledger_at(Path(root))
-        budget = ClaudeEscalationBudget(
+        budget = escalation_budget(
             max_calls_per_job=per_job, max_calls_per_day=per_day, max_api_errors=1
         )
         granted: dict[str, int] = {}
@@ -562,7 +567,12 @@ def test_property_reservations_never_exceed_the_job_or_day_cap(
             for repeat in range(repeats + 1):
                 try:
                     store.reserve_escalation(
-                        f"c-{index}-{repeat}", _sha(f"c-{index}-{repeat}"), "planner", job, budget
+                        f"c-{index}-{repeat}",
+                        _sha(f"c-{index}-{repeat}"),
+                        "planner",
+                        job,
+                        budget,
+                        USD_CALL,
                     )
                 except ClaudeBudgetExhaustedError:
                     continue

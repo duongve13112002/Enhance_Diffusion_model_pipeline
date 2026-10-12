@@ -23,6 +23,7 @@ from image_correction.claude_call_ledger import (
     ClaudeCallLedger,
     ClaudeCallState,
     ClaudeReservation,
+    ClaudeUsdBudgetExhaustedError,
 )
 from image_correction.claude_capabilities import (
     ClaudeModelCapabilities,
@@ -42,6 +43,7 @@ from image_correction.claude_settings import (
     ClaudeEscalationTrigger,
     ClaudeSettings,
 )
+from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
@@ -51,6 +53,7 @@ from image_correction.requirement_planner import PlannerProviderError
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
 
+_LOG = logging.getLogger(__name__)
 # Protocol-bound SDK origin when the profile explicitly selects null.
 CLAUDE_API_ORIGIN = "https://api.anthropic.com"
 _MEDIA_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
@@ -654,6 +657,9 @@ class ClaudeStageClient:
             "snapshot_sha256": self.settings.capability_snapshot_sha256,
             "response_identity_verified": False,
         }
+        if escalation:
+            # Worst-case input bound the USD guard prices an un-settled call from.
+            receipt["input_tokens_upper_bound"] = text_upper + image_upper
         return kwargs, receipt
 
     async def complete[T](
@@ -718,6 +724,12 @@ class ClaudeStageClient:
                 request.role,
                 escalation.job_id,
                 self.settings.escalation.budget,
+                ClaudeUsdCall(
+                    self.settings.model_id,
+                    cast(int, receipt["input_tokens_upper_bound"]),
+                    self.settings.max_output_tokens,
+                    self.settings.inference_geo == "us",
+                ),
             )
             if escalation is not None
             else asyncio.to_thread(
@@ -790,6 +802,13 @@ class ClaudeStageClient:
                     PlannerAttemptOutcome.RESPONSE_FAILURE, response_sha256=digest
                 ) from None
             return ClaudeStageCompletion(value, content, digest, receipt)
+        except ClaudeUsdBudgetExhaustedError as exhausted:
+            # Closed label only: no amount, prompt or credential reaches the log.
+            _LOG.info("claude escalation refused by the USD guard: %s", exhausted.reason)
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.RATE_LIMITED,
+                escalation_failure_code=PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+            ) from None
         except ClaudeBudgetExhaustedError:
             raise PlannerProviderError(
                 PlannerAttemptOutcome.RATE_LIMITED,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,12 +15,44 @@ from PIL import Image
 
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
-from image_correction.claude_settings import ClaudeSettings
+from image_correction.claude_settings import ClaudeEscalationBudget, ClaudeSettings
+from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import LoadedSecret
 
 ROOT = Path(__file__).resolve().parents[2]
 DUMMY_KEY = "test-owned-dummy-credential-claude"
+
+
+# Test-only: a call whose bound is far below any test credit, so the USD guard stays out of the way.
+USD_CALL = ClaudeUsdCall("claude-haiku-5-5", 1_000, 4_096, False)
+# The tests' injected clock (Clock in test_claude_escalation) lives in this month.
+FIXED_CLOCK_MONTH = "2033-05"
+TEST_CREDIT_USD = 1_000_000.0
+
+
+def unrestricted_usd(raw: dict[str, Any]) -> dict[str, Any]:
+    """The profile's USD block with a UTC calendar, pacing off and a huge credit for the months
+    the tests run in (the fixed clock, this month and the next), so only the call caps bind."""
+
+    now = datetime.now(UTC)
+    following = datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=UTC)
+    months = {FIXED_CLOCK_MONTH, f"{now.year:04d}-{now.month:02d}", following.strftime("%Y-%m")}
+    block = dict(raw)
+    block.update(
+        time_zone="UTC",
+        pacing="off",
+        monthly_credit_usd=dict.fromkeys(sorted(months), TEST_CREDIT_USD),
+    )
+    return block
+
+
+def escalation_budget(**caps: Any) -> ClaudeEscalationBudget:
+    """The profile's escalation budget with the given call caps and an unrestricted USD guard."""
+
+    raw = dict(profile()["escalation"]["budget"])
+    raw.update(caps)
+    return ClaudeEscalationBudget.model_validate(raw)
 
 
 def profile() -> dict[str, Any]:
@@ -29,6 +62,8 @@ def profile() -> dict[str, Any]:
     value["enabled"] = True
     for role in ("planner_primary", "audit", "verification"):
         value["roles"][role]["enabled"] = True
+    budget = value["escalation"]["budget"]
+    budget["usd"] = unrestricted_usd(budget["usd"])
     return value
 
 

@@ -51,7 +51,6 @@ from image_correction.claude_requirement_provider import ClaudePlannerEscalation
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_DAY_CEILING,
     CLAUDE_RUNTIME_REVISION,
-    ClaudeEscalationBudget,
     ClaudeEscalationSettings,
     ClaudeEscalationWindow,
     ClaudeSettings,
@@ -110,10 +109,12 @@ from image_correction.visual_verifier import (
 from tests.config_factories import verification_settings
 from tests.unit.claude_fixtures import (
     ROOT,
+    USD_CALL,
     DummySecretLoader,
     FakeClient,
     FakeFactory,
     client,
+    escalation_budget,
     message,
     paths,
     profile,
@@ -136,7 +137,7 @@ from tests.unit.test_visual_verifier import RecordingTransport, image_payload, v
 from tests.unit.test_visual_verifier import verification_request as _verification_request
 
 ROLES = ("planner", "prompt_enhancement", "verification")
-BUDGET = ClaudeEscalationBudget(max_calls_per_job=3, max_calls_per_day=20, max_api_errors=20)
+BUDGET = escalation_budget(max_calls_per_job=3, max_calls_per_day=20, max_api_errors=20)
 WINDOW = ClaudeEscalationWindow(
     enabled=True, window_jobs=10, failure_threshold=0.5, cooldown_jobs=10
 )
@@ -199,6 +200,7 @@ def reserve(store: ClaudeCallLedger, call_id: str, job: str = "job-1", role: str
         role,
         job,
         BUDGET,  # type: ignore[arg-type]
+        USD_CALL,
     )
 
 
@@ -318,7 +320,11 @@ def _leaves(value: dict[str, Any], prefix: str = "") -> set[str]:
 
 
 def test_every_escalation_leaf_has_a_tracked_row() -> None:
-    assert _leaves(profile()["escalation"]) == ESCALATION_LEAVES
+    # The USD guard leaves (decision 297c) are tracked in test_claude_usd_budget.py.
+    leaves = {
+        item for item in _leaves(profile()["escalation"]) if not item.startswith("budget.usd.")
+    }
+    assert leaves == ESCALATION_LEAVES
 
 
 @pytest.mark.parametrize("key", sorted(VALUE_ROWS))
@@ -659,7 +665,7 @@ def test_no_response_is_escalation_only_and_needs_dispatch(tmp_path: Path) -> No
     with pytest.raises(ClaudeLedgerError):
         store.settle(slot, "succeeded", {"escalation_trigger": "per_request"})
     with pytest.raises(ClaudeLedgerError):
-        store.reserve_escalation("audit", digest("audit"), "audit", "job-1", BUDGET)
+        store.reserve_escalation("audit", digest("audit"), "audit", "job-1", BUDGET, USD_CALL)
 
 
 def test_ledger_busy_timeout_refuses_without_dispatch(tmp_path: Path) -> None:
@@ -708,8 +714,10 @@ assert (Path(image_correction.__file__).resolve().parent.parent
         == Path(os.environ['PYTHONPATH']).resolve())
 from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError, ClaudeCallLedger
 from image_correction.claude_settings import ClaudeEscalationBudget, ClaudeLedgerSettings
+from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.paths import ProjectPaths
 root, ledger_json, budget_json, name, gate = sys.argv[1:6]
+usd_call = ClaudeUsdCall('claude-haiku-5-5', 1000, 4096, False)
 store = ClaudeCallLedger(
     ProjectPaths(Path(root)), ClaudeLedgerSettings.model_validate(json.loads(ledger_json)))
 budget = ClaudeEscalationBudget.model_validate(json.loads(budget_json))
@@ -724,7 +732,7 @@ for index in range(15):
     call = f'{name}-call-{index}'
     try:
         store.reserve_escalation(
-            call, hashlib.sha256(call.encode()).hexdigest(), 'planner', job, budget)
+            call, hashlib.sha256(call.encode()).hexdigest(), 'planner', job, budget, usd_call)
         won += 1
     except ClaudeBudgetExhaustedError:
         pass

@@ -1,0 +1,86 @@
+# R3-HAIKU-USD-BUDGET task file
+
+## Task brief
+
+- **Task name:** R3-HAIKU-USD-BUDGET (monthly USD spend guard for the Claude Haiku escalation calls).
+- **Responsible role:** `sonnet-usd-budget`, implementer.
+- **Task difficulty and assigned model:** `sonnet-implementer-high` tier, Claude Sonnet 5.5.
+- **Reasoning effort and reason:** high; money guard in a concurrency-sensitive ledger.
+- **Requirements:** R-094, R-236, R-246. Decisions 296a, 297c.
+- **Objective:** refuse an escalation reservation (including the strict repair) when it would break the month's USD credit or the day's even-pacing allowance.
+- **Current status:** implemented; CPU checks green; awaiting review and integration (no live call made).
+- **Scope and affected files:** `claude_settings.py`, `claude_usd_budget.py` (new), `claude_call_ledger.py`, `claude_client.py`, `requirement_ledger.py`, `planner_attribution.py`, the e2e summary, profiles, tests.
+
+### Research required before code
+
+1. Haiku 5.5 prices and thinking billing. 2. What the ledger stores at settle and how un-settled rows count. Answers are in `Research evidence`.
+
+### Configuration impact
+
+New validated block `claude.escalation.budget.usd`: `time_zone` (IANA), `pacing` (`off` or `even_daily`), `monthly_credit_usd` (`YYYY-MM` -> USD), `prices_usd_per_mtok` (model id -> price row with an optional long-prompt tier). The geo multiplier for `claude.inference_geo: us` is a price-row field. Profiles that change: `dev.yaml`, `linux-h200.yaml`, `claude-vlm.example.yaml`, `overlays/claude-escalation.example.yaml`, the two `r3-gen-8gb*.example.yaml`. The `prepare` receipt gains `input_tokens_upper_bound` (protocol-bound evidence field).
+
+## Research evidence
+
+| Question | Source | Read | Finding | Class |
+|---|---|---|---|---|
+| Haiku 5.5 prices | https://platform.claude.com/docs/en/about-claude/pricing (docs.claude.com redirects here), read 2026-10-13 | raw table rows | Prompt up to 100,000 tokens: input $0.10, 5m cache write $0.125, 1h cache write $0.20, cache hit $0.01, output $0.50 per MTok. Prompt over 100,000 tokens: $0.50, $0.625, $1, $0.05, $2.50. The prompt length counts input, cache reads and cache writes; each request is priced on its own. | documented |
+| US inference multiplier | same page, "Data residency pricing" | raw | `inference_geo` "us" costs 1.1x on every category, including the over-100k tier on Haiku 5.5; global is standard. | documented |
+| Thinking billing | https://platform.claude.com/docs/en/build-with-claude/extended-thinking, read 2026-10-13 | raw | `usage.output_tokens_details.thinking_tokens` "reports how many of the billed output tokens were internal reasoning": thinking is billed as output and counts toward `max_tokens`. | documented |
+| Ledger settle content | `claude_call_ledger.py:385-455`, `claude_client.py:868-894` | source | settle stores `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` in `receipt_json` only when a message object arrived; `ClaudeHttp200Error` and API-validation errors settle `succeeded` with no tokens. | source-verified |
+| Un-settled rows | `claude_call_ledger.py:49` | source | `reserved`, `dispatch_started`, `ambiguous`, `succeeded` are spend states; `api_error` (non-200), `cancelled` are not billed; `no_response` is dispatched with no status line. | source-verified |
+| Time zone data on this machine | `zoneinfo.ZoneInfo('UTC')` and `('Asia/Ho_Chi_Minh')` in the project `.venv` | experiment | Both raise `ZoneInfoNotFoundError`: Windows has no tz database and `tzdata` is not installed or in requirements. | experiment |
+
+## Decisions and deviations (PM decision pending user review)
+
+- **No `tzdata` here.** Config validates the zone name syntactically; the guard resolves it with `zoneinfo` and fails closed with a setup error when absent. The PM should add `tzdata` (Windows) to the requirements. CPU tests use a fixed +07:00 stand-in (Ho Chi Minh has no DST) through a labelled resolver patch; a real-zone test skips when tz data is missing.
+- **USD credit is per ledger (per host).** The 8 GB host and the H200 keep separate ledger DBs, so one shared USD 100 cannot be enforced across them. 8 GB example: 100.0; `dev.yaml` and `linux-h200.yaml`: 0.0 (fail closed while escalation is off) until the user splits the credit.
+- **Only escalation rows are priced.** Evaluation-purpose rows have no timestamp (lifetime budget, at most 60 calls) and are not part of the month's spend.
+- **`no_response` is charged at worst case** (the request may have been processed); `api_error` and `cancelled` cost 0.
+- **Settled cache-write tokens** are charged at the dearer of the 5m/1h prices; all profiles run with `prompt_cache: off`.
+
+## Decisions added during implementation (PM decision pending user review)
+
+- A missing cache counter in a settled receipt counts as 0 (the SDK leaves it unset when caching is unused); a missing input or output counter means the call is charged at its worst case.
+- An escalation row with no admission record (written before the guard) is charged at the current call's worst case; `usd_status` counts it as 0.
+- A row with NULL `reserved_at` counts in the month and in today; a row stamped later than now counts in today.
+- Side fix choice: `test_every_committed_runtime_profile_declares_verifier_trust` skips `*.local.yaml` (untracked per-machine copies) instead of calling `git ls-files`, so it needs no git subprocess.
+- Prompt enhancement goes through the same `controller.complete`, so the guard covers it.
+- At Haiku 5.5 prices a call is about USD 0.004 to 0.006 for typical prompts, so the 25 calls a day stay far under the roughly USD 3.3 daily share; the USD guard is a backstop, not the usual limiter.
+
+## Configuration audit
+
+| Item | Source of value | Validated config | Example/profile | Non-default override test | Class |
+|---|---|---|---|---|---|
+| Time zone | `usd.time_zone` | pattern, max 64; zone resolved at reserve (fail closed) | all 6 profiles (`Asia/Ho_Chi_Minh`) | `test_usd_value_override_and_refusal[time_zone]`, unknown-zone test | configurable |
+| Pacing mode | `usd.pacing` | `off` or `even_daily` | all 6 (`even_daily`) | `[pacing]`, pacing on/off ledger tests | configurable |
+| Monthly credit | `usd.monthly_credit_usd` | `YYYY-MM` keys, finite non-negative | 100.0 (8 GB, claude-vlm, overlay), 0.0 (dev, H200) | `[monthly_credit_usd.2026-10]`, no-credit-month test | configurable |
+| Price rows | `usd.prices_usd_per_mtok` | model-id keys, finite non-negative, row required for the escalation model | Haiku 5.5 table in all 6 | 14 price leaves in `USD_ROWS`, missing-row tests | configurable (committed values artifact-bound: pricing page 2026-10-13) |
+| Long-prompt tier threshold | `long_prompt.over_prompt_tokens` | integer at least 1 | 100000 | `[...over_prompt_tokens]`, tier boundary test | configurable (value artifact-bound) |
+| US multiplier | `us_inference_multiplier` | finite, at least 1 | 1.1 | `[...us_inference_multiplier]`, client-level US test | configurable (value artifact-bound); lower bound 1 is safety-bound (never under-count) |
+| Call caps, API-error stop | existing `budget.*` | unchanged | unchanged | existing + `test_the_call_caps_still_apply...` | configurable |
+| Worst-case output bound | `claude.max_output_tokens` | existing | 8192 | client-level repair test (4000) | configurable |
+| Worst-case input bound | computed in `prepare`, stored in the receipt and side table | n/a (derived) | n/a | image-bound test | protocol-bound |
+| Models, endpoints, devices, paths, workers, retries, lifecycle | not touched | n/a | n/a | n/a | n/a (no new service or backend) |
+
+Retained literals: `_MTOK = 1_000_000` (price unit, protocol-bound); `CLAUDE_USD_MONTH` and `CLAUDE_MODEL_ID` patterns and the zone pattern (schema, protocol-bound; the 64 limit is a parser bound); `"UTC"` special case (protocol-bound, needs no tz database); `USD_REFUSALS` labels (protocol-bound); 6-decimal USD strings in the read-out (protocol-bound); Haiku price values in profiles (artifact-bound); test amounts, UNIT_ROW and the +07:00 stand-in (test-only). No `defect`.
+
+## Completion report
+
+- **Work done:** hard monthly cap and even-daily pacing in the same `BEGIN IMMEDIATE` transaction as the call caps, before every escalation reservation (repair and prompt enhancement included); closed code `usd_budget_exhausted` (`RATE_LIMITED`, `prompt_or_system`, in the precedence sweep); e2e summary `claude.before/after.usd`; `scripts/claude_usd_status.py`; six profiles; docs once (configs/README, generation-pipeline, N070, scripts README, r3_e2e README).
+- **Checks run once (CPU, no network):**
+  - `tests/unit/test_claude_usd_budget.py` plus the 10 Claude/attribution/e2e/profile files: 669 passed, 1 skipped (real-zone test, no tz database).
+  - 11 config/profile test files: 549 passed, 24 skipped (existing skips).
+  - `ruff format --check` (16 changed Python files): `16 files already formatted`.
+  - `ruff check` (same files): `All checks passed!`.
+  - `mypy` (project config, 271 source files): `Success: no issues found in 271 source files`.
+  - Hypothesis properties ran on the default `ci` profile.
+- **Mutants (scratch copy, focused tests):** 12, all killed (M1 hard cap `>=`; M2 days left without `+1`; M3 month start ignored; M4 tier boundary; M5 cache write at the cheaper TTL; M6 pacing ignoring the call; M7 cancelled rows charged; M8 guard never refuses; M9 pre-guard row costs 0; M10 input bound drops images; M11 US never priced; M12 US skipped when settled). M10 and M11 first survived; two client-level tests were added and both are now killed.
+- **not_run:** live Claude call, full suite (the Ubuntu CI is canonical), real-zone test (skips without tzdata), Windows CI.
+- **Problems and risks:** no tz data here; credit is per host; evaluation rows are unpriced; the prices are a point-in-time read of the pricing page (see Decisions).
+
+## Handoff
+
+- **Current status:** implemented and self-reviewed; waiting for review. Nothing committed (the PM commits).
+- **What was already done:** everything in the completion report; scratch trees under `.tmp/r3-usd-budget` removed.
+- **What the next agent must do:** review the delta; add `tzdata` to `requirements.txt` (Windows) so `Asia/Ho_Chi_Minh` resolves; decide the per-host credit split and whether evaluation rows are priced; record decisions 296a/297c outcome in STATUS and the plan; run the Ubuntu CI.
+- **What must not be repeated:** the price research, tz-data probe, mutant replay (all 12 killed) and ruff/mypy runs on these bytes.

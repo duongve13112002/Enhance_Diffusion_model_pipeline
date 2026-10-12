@@ -127,6 +127,8 @@ Independent samples use a dynamic work queue. Report actual devices and complete
 
 ## Optional cloud live qualification
 
+`scripts/claude_usd_status.py --project-root <root> --config <profile>` prints the monthly Claude USD state (month-to-date, today's allowance, remaining credit) from the local call ledger as JSON. It sends no request and never loads or prints the key (decision 297c; settings in [configs/README.md](../configs/README.md)).
+
 Gemini qualification is intentionally application-injected rather than exposed as a generic command that could spend calls accidentally. It requires an explicit reviewed 2–6 request subset, loads the ignored project-local credential only through the authorized Python adapter, executes the first two calls concurrently, preserves raw candidates and never retries. Two calls can serve as the instruction-only/soft-guide A/B pair. A failed report cannot advertise concurrency or image quality and does not certify the local editor.
 
 Qwen, SAM and SDXL setup paths use offline verification, explicit network authorization, project-local staging and actionable failure semantics; no silent global-cache downloads.

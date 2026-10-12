@@ -132,6 +132,7 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   `timing.json` (VLM load, GPU wait, rewrite call; decision 250b), `calls.json` (Gemini
   and Claude counts), `candidates/`, `deliverable.<ext>`. Per run: `environment.json`,
   `plan.json`, `run-summary.json`.
+- `run-summary.json` `claude.before.usd` and `claude.after.usd` report the Claude month-to-date USD, today's allowance and the remaining credit (decision 297c); `unreadable` (error type only) when the ledger read fails.
 - The script never repeats a submission (HTTP mode: the client may re-send a call with the same
   idempotency key after a transport error or 429/5xx; the service deduplicates). Gemini successes (provider response ids) count against the
   budget; failures do not. A case that could overspend is skipped; an overspend stops the
