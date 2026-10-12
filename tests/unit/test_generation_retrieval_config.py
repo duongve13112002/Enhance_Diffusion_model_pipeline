@@ -26,7 +26,11 @@ from image_correction.config import (
 )
 from image_correction.generation_keyword_gate import KEYWORD_SCRIPTS
 from tests.unit.test_auto_reference_config import _client, _references
-from tests.unit.test_generation_retrieval import KNOWLEDGE, retrieval_settings
+from tests.unit.test_generation_retrieval import (
+    KNOWLEDGE,
+    REFERENCE_VERIFICATION,
+    retrieval_settings,
+)
 
 ALL_SCOPES = ["auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:read"]
 ROOT = Path(__file__).resolve().parents[2]
@@ -262,6 +266,7 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "max_keyword_characters": 128,
             "keyword_scripts": ("latin",),
             "knowledge": None,
+            "reference_verification": dict(REFERENCE_VERIFICATION),
         }
         values.update(updates)
         return GenerationRetrievalSettings.model_validate(values)
@@ -578,3 +583,123 @@ def test_the_generation_client_cannot_send_the_correction_principal_key() -> Non
         ".secrets/generation-retrieval.key"
     )
     assert RuntimeSettings.model_validate(payload).generation_pipeline is not None
+
+
+# R3-REF-VERIFY (R-250): reference verification settings.
+
+PROFILES_WITH_GENERATION = (
+    "configs/dev.yaml",
+    "configs/linux-h200.yaml",
+    "configs/qwen-image-2-1.example.yaml",
+    "configs/external-sglang-qwen-image-2-1.example.yaml",
+    "configs/evaluation/r3-gen-8gb.example.yaml",
+    "configs/evaluation/r3-gen-8gb-correction.example.yaml",
+)
+
+
+def _verification(**updates: Any) -> GenerationRetrievalSettings:
+    return _off(reference_verification={**REFERENCE_VERIFICATION, **updates})()
+
+
+def test_every_reference_verification_field_flows_through_with_non_default_values() -> None:
+    settings = _verification(
+        mode="off",
+        vlm_stage="audit",
+        timeout_seconds=17,
+        max_references_per_call=5,
+        max_image_pixels=640 * 480,
+        max_image_bytes=1234,
+    ).reference_verification
+    assert settings.model_dump(mode="json") == {
+        "mode": "off",
+        "vlm_stage": "audit",
+        "timeout_seconds": 17,
+        "max_references_per_call": 5,
+        "max_image_pixels": 640 * 480,
+        "max_image_bytes": 1234,
+    }
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"mode": "maybe"}, "Input should be"),
+        ({"mode": True}, "Input should be"),
+        ({"vlm_stage": "planner"}, "Input should be"),
+        ({"timeout_seconds": 0}, "greater than or equal to 1"),
+        ({"timeout_seconds": 86_401}, "less than or equal to 86400"),
+        ({"timeout_seconds": 30.0}, "valid integer"),
+        ({"max_references_per_call": 0}, "greater than or equal to 1"),
+        ({"max_references_per_call": 65}, "less than or equal to 64"),
+        ({"max_image_pixels": 0}, "greater than or equal to 1"),
+        ({"max_image_pixels": 32_768 * 32_768 + 1}, "less than or equal to"),
+        ({"max_image_bytes": 0}, "greater than or equal to 1"),
+        ({"max_image_bytes": 134_217_729}, "less than or equal to 134217728"),
+        ({"unexpected": 1}, "Extra inputs"),
+    ],
+)
+def test_reference_verification_refuses_invalid_values(
+    updates: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _verification(**updates)
+
+
+@pytest.mark.parametrize("field", sorted(REFERENCE_VERIFICATION))
+def test_reference_verification_declares_every_setting(field: str) -> None:
+    values = {key: value for key, value in REFERENCE_VERIFICATION.items() if key != field}
+    with pytest.raises(ValidationError, match="must declare every setting"):
+        _off(reference_verification=values)()
+    retrieval = retrieval_settings().model_dump(mode="python")
+    del retrieval["reference_verification"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        GenerationRetrievalSettings.model_validate(retrieval)
+
+
+def _dev_with_verification(**updates: Any) -> dict[str, Any]:
+    payload = _payload("configs/dev.yaml")
+    verification = payload["generation_pipeline"]["retrieval"]["reference_verification"]
+    verification.update(updates)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        # dev vision: 16 MiB per image, 64 MiB total, 1024 image tokens, 16384 / 2 per slot.
+        ({"max_image_bytes": 16_777_217}, "image bytes exceed"),
+        ({"max_references_per_call": 5}, "image bytes exceed"),
+        ({"max_references_per_call": 8, "max_image_bytes": 1024}, "per-slot context"),
+    ],
+)
+def test_reference_verification_must_fit_its_vlm_connection(
+    updates: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        RuntimeSettings.model_validate(_dev_with_verification(**updates))
+    # The same values are not checked while the stage is off.
+    off = _dev_with_verification(**updates, mode="off")
+    assert RuntimeSettings.model_validate(off).generation_pipeline is not None
+
+
+def test_reference_verification_counts_against_the_job_deadline() -> None:
+    payload = _payload("configs/dev.yaml")
+    pipeline = payload["generation_pipeline"]
+    job_seconds = pipeline["deadlines"]["job_seconds"]
+    pipeline["retrieval"]["reference_verification"]["timeout_seconds"] = job_seconds
+    with pytest.raises(ValidationError, match=r"reference_verification\.timeout_seconds"):
+        GenerationPipelineSettings.model_validate(pipeline)
+    pipeline["retrieval"]["reference_verification"]["mode"] = "off"
+    assert GenerationPipelineSettings.model_validate(pipeline).retrieval is not None
+
+
+@pytest.mark.parametrize("profile", PROFILES_WITH_GENERATION)
+def test_every_tracked_generation_profile_turns_reference_verification_on(profile: str) -> None:
+    """The user's default (R-250): on in every profile, off only by override."""
+
+    settings = load_runtime_settings(profile, ROOT).settings
+    assert settings.generation_pipeline is not None
+    verification = settings.generation_pipeline.retrieval.reference_verification
+    assert verification.mode == "on"
+    dump = settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]
+    assert dump["reference_verification"]["mode"] == "on"

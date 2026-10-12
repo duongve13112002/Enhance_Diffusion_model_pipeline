@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import threading
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -89,7 +90,16 @@ from image_correction.generation_prompt_budget import (
     build_generator_budget,
     gemini_prompt_limit,
 )
+from image_correction.generation_reference_verification import (
+    ReferenceVerificationResult,
+    ReferenceVerifierError,
+    ReferenceVerifyCallable,
+    VerifierReply,
+    qwen_reference_verifier,
+    verify_generation_references,
+)
 from image_correction.generation_references import (
+    GenerationReferenceBundle,
     GenerationReferenceRecord,
     RosterStyle,
     compile_generation_roster,
@@ -225,6 +235,10 @@ def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
     return next(iter(identities))
 
 
+def _unconfigured_reference_verifier(**_: Any) -> VerifierReply:
+    raise ReferenceVerifierError("verifier_not_configured")
+
+
 class ProductionGenerationStages:
     """The configured services behind the orchestrator's stage contract."""
 
@@ -244,9 +258,13 @@ class ProductionGenerationStages:
         gemini: Callable[[str], GeminiGenerator] | None = None,
         escalation: Callable[[], GenerationEscalation | None] | None = None,
         resume_job: Callable[[str], Awaitable[None]] | None = None,
+        reference_verifier: ReferenceVerifyCallable | None = None,
     ) -> None:
         self._settings = settings
         self._resume_job = resume_job
+        # R3-REF-VERIFY: without a configured verifier every check fails closed (the job is
+        # text-only and capped), never skipped.
+        self._reference_verifier = reference_verifier or _unconfigured_reference_verifier
         self._planner_settings = planner_settings
         self._planner = planner
         self._enhancer = enhancer
@@ -450,6 +468,32 @@ class ProductionGenerationStages:
         if gemini is not None and not cloud_route:
             self._remember_rights(context.job_id, outcome)
         return outcome
+
+    def verify_references(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        bundle: GenerationReferenceBundle,
+        images: Mapping[str, bytes],
+    ) -> ReferenceVerificationResult:
+        settings = self._settings.retrieval.reference_verification
+        # Each call's timeout is bounded by both the stage budget and the job deadline.
+        stage_end = time.monotonic() + settings.timeout_seconds
+
+        def remaining() -> float:
+            return min(stage_end, context.deadline_monotonic) - time.monotonic()
+
+        return verify_generation_references(
+            self._reference_verifier,
+            bundle=bundle,
+            images=images,
+            request_text=context.submission.prompt,
+            ledger=plan.ledger,
+            settings=settings,
+            owner_run_id=context.job_id,
+            remaining_seconds=remaining,
+            cancelled=context.cancelled,
+        )
 
     def _remember_rights(self, job_id: str, outcome: GenerationRetrievalOutcome) -> None:
         """Recover the frozen rights of every retrieved record from the verified service bundle.
@@ -1045,6 +1089,11 @@ def build_production_stages(
         ),
         escalation=lambda: generation_escalation_from_settings(resolved, transport.evidence_store),
         resume_job=_claude_resume_hook(resolved),
+        reference_verifier=qwen_reference_verifier(
+            verification_context
+            if retrieval.reference_verification.vlm_stage == "verification"
+            else audit_context
+        ),
     )
 
 

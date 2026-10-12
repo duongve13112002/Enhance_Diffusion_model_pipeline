@@ -21,6 +21,7 @@ Write runtime instructions and ordinary generated explanations in English. Origi
 | `OBSERVATION_AUDIT_V01` | Per-requirement observations, then edit proposals for violated items | Code: `observation_audit.py` | When `requirement_planner.audit_protocol: observation_first_v1`. |
 | `OBSERVATION_VERIFY_V02` | Kind-bound per-requirement, per-preservation and damage observations of CANDIDATE | Code: `observation_verify.py` | Local calls when `verification.protocol: observation_first_v1`. |
 | `OBSERVATION_VERIFY_V03` | Global verification with SOURCE/CANDIDATE structural comparison | Code: `observation_verify.py` | Global calls when `verification.protocol: observation_first_v1`. |
+| `GENERATION_REFERENCE_VERIFY_V01` | Keep or drop each retrieved generation reference against the original request | Code: `generation_reference_verification.py`; [contract](vlm/generation-reference-verify.md) | Once per generation job with references, when `retrieval.reference_verification.mode: on`. |
 | `PLACEMENT_REFINE_V08` | Integer footprints, trusted total, anchor, kept-object boxes, other salient scene objects and visible instances for an object a requirement adds | Code: `observation_audit.py` | After an `add_missing_object` proposal, when `placement_planning.enabled` and the policy approves placement scope. The application validates every box. |
 
 `PLACEMENT_REFINE_V06` above documents the full-audit sub-stage and is not used by the observation-first audit.

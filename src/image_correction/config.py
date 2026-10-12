@@ -5703,6 +5703,39 @@ class GenerationRetrievalKnowledgeSettings(CorrectionReferenceKnowledgeSettings)
     _label: ClassVar[str] = "generation knowledge client"
 
 
+class GenerationReferenceVerificationSettings(FrozenConfigModel):
+    """VLM verification of retrieved generation references (R3-REF-VERIFY, R-250).
+
+    ``on`` asks the configured VLM, once per job after retrieval and before the first
+    generator call, whether each reference fits the ORIGINAL request; a conflicting or
+    off-concept reference is dropped (never a cap, R-225) and a verification that cannot
+    complete sends no reference and caps the job (fail closed). ``off`` keeps the bundle
+    as retrieved. ``vlm_stage`` names the configured VLM stage whose connection, request
+    parameters and lease serve the call; ``timeout_seconds`` bounds the whole stage and
+    counts against ``deadlines.job_seconds``. ``max_references_per_call`` bounds the images
+    of one call (the runtime check fits it into the stage's per-slot context);
+    ``max_image_pixels`` and ``max_image_bytes`` bound each reference shown, and a
+    reference above them makes the verification unavailable (it is never resampled).
+    """
+
+    mode: Literal["off", "on"]
+    vlm_stage: Literal["verification", "audit"]
+    timeout_seconds: StrictInt = Field(ge=1, le=86_400)
+    # Bounded by ``total_reference_limit``'s own ceiling.
+    max_references_per_call: StrictInt = Field(ge=1, le=64)
+    # Protocol-bound ceilings: the inline attachment's 32768-pixel sides and the vision
+    # block's own ``max_image_bytes`` ceiling (the runtime check binds the actual value).
+    max_image_pixels: StrictInt = Field(ge=1, le=32_768 * 32_768)
+    max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("generation reference verification must declare every setting")
+        return value
+
+
 class GenerationRetrievalSettings(FrozenConfigModel):
     """Automatic reference retrieval for generation (GEN-RETRIEVAL, R-219, R-225, R-227).
 
@@ -5767,6 +5800,8 @@ class GenerationRetrievalSettings(FrozenConfigModel):
         ...,
     ] = Field(min_length=1, max_length=22)
     knowledge: GenerationRetrievalKnowledgeSettings | None
+    # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
+    reference_verification: GenerationReferenceVerificationSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -6662,6 +6697,27 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             generation_correction_output_root(self.store.artifact_root)
         return self
 
+    @model_validator(mode="after")
+    def reference_verification_fits_in_job(self) -> Self:
+        verification = self.retrieval.reference_verification
+        if verification.mode == "off":
+            return self
+        deadlines = self.deadlines
+        stages = (
+            deadlines.planning_seconds
+            + deadlines.retrieval_seconds
+            + verification.timeout_seconds
+            + deadlines.enhancement_seconds
+            + deadlines.generation_seconds
+            + deadlines.verification_seconds
+        )
+        if stages > deadlines.job_seconds:
+            raise ValueError(
+                "generation stage deadlines with reference_verification.timeout_seconds "
+                "cannot exceed generation_pipeline job_seconds"
+            )
+        return self
+
 
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
@@ -7218,8 +7274,56 @@ class RuntimeSettings(FrozenConfigModel):
         if self.requirement_planner is not None and self.vision is None:
             raise ValueError("configured Qwen planner requires an explicit vision profile")
         self._validate_generation_enhancement()
+        self._validate_generation_reference_verification()
         self._validate_generation_pipeline_enabled()
         return self
+
+    def _validate_generation_reference_verification(self) -> None:
+        """The reference verification call must fit its VLM stage (R3-REF-VERIFY).
+
+        The images of one call, beside the stage's output budget, must fit one slot's
+        context, and the image byte bounds must fit the connection's own bounds, so a
+        configured value is never silently clipped by the client at the first job.
+        """
+
+        pipeline = self.generation_pipeline
+        if pipeline is None or pipeline.retrieval.reference_verification.mode == "off":
+            return
+        verification = pipeline.retrieval.reference_verification
+        if self.vision is None:
+            if pipeline.retrieval.mode == "off":
+                return
+            raise ValueError(
+                "generation_pipeline.retrieval.reference_verification requires the vision profile"
+            )
+        vision = self.vision
+        if verification.vlm_stage != "verification" and self.vlm is not None:
+            connection = self.vlm.descriptor(verification.vlm_stage).connection
+            if connection != "vision":
+                vision = VisionSettings.model_validate(self.vlm.connections[connection])
+        if verification.max_image_bytes > vision.max_image_bytes or (
+            verification.max_references_per_call * verification.max_image_bytes
+            > vision.max_total_image_bytes
+        ):
+            raise ValueError(
+                "generation_pipeline.retrieval.reference_verification image bytes exceed the "
+                "VLM connection's image bounds"
+            )
+        if (
+            vision.context_size is None
+            or vision.server_parallel_slots is None
+            or vision.image_max_tokens is None
+        ):
+            return
+        needed = (
+            verification.max_references_per_call * vision.image_max_tokens
+            + vision.request_parameters(verification.vlm_stage).max_output_tokens
+        )
+        if needed >= vision.context_size // vision.server_parallel_slots:
+            raise ValueError(
+                "generation_pipeline.retrieval.reference_verification.max_references_per_call "
+                "does not fit the VLM stage's per-slot context"
+            )
 
     def _validate_generation_pipeline_enabled(self) -> None:
         """An enabled pipeline needs the planner, a Qwen verifier and a hosting profile.

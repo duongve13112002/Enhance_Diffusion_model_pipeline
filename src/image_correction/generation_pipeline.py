@@ -103,6 +103,11 @@ from image_correction.generation_planning import (
     generation_prompt_envelope,
     is_trusted_generation_ledger,
 )
+from image_correction.generation_reference_verification import (
+    ReferenceVerificationResult,
+    apply_reference_verdicts,
+    is_verification_of,
+)
 from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
@@ -186,7 +191,11 @@ _CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 # stay first-in first-out. The ranks order stages, they are not deployment choices.
 _ENHANCEMENT_PRIORITY: Final = 0
 _DEFAULT_PRIORITY: Final = 1
-_HEAVY_PRIORITY: Final = {"enhancement": _ENHANCEMENT_PRIORITY}
+# The reference check (R3-REF-VERIFY) uses the same managed VLM right before enhancement.
+_HEAVY_PRIORITY: Final = {
+    "enhancement": _ENHANCEMENT_PRIORITY,
+    "reference_verification": _ENHANCEMENT_PRIORITY,
+}
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 # Protocol-bound: caps kept in the minimal terminal record of a persistence fallback (the
 # full record is what failed to fit) and the reason code of a job whose result cannot be
@@ -576,6 +585,17 @@ class GenerationStages(Protocol):
         generator_max_reference_images: int,
     ) -> GenerationRetrievalOutcome:
         """Blocking (a synchronous HTTP client); the orchestrator runs it in a thread."""
+        ...
+
+    def verify_references(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        bundle: GenerationReferenceBundle,
+        images: Mapping[str, bytes],
+    ) -> ReferenceVerificationResult:
+        """R3-REF-VERIFY: the VLM check of the retrieved references against the original
+        request. Blocking; the orchestrator runs it in a thread under the heavy slot."""
         ...
 
     async def prepare_prompt(
@@ -2549,6 +2569,8 @@ class GenerationPipelineService:
             run.record["retrieval"] = {"status": "unavailable", "cause": "bundle_binding"}
             run.caps.add(CAP_RETRIEVAL_UNAVAILABLE)
             return None, {}
+        # R3-REF-VERIFY: only the verified bundle is stored, so resume and correction reuse it.
+        bundle = await self._verify_references(run, plan, bundle, outcome.images)
         run.caps.update(bundle.cap_reasons)
         document = bundle.model_dump_json().encode("utf-8")
         await self._db(
@@ -2586,6 +2608,77 @@ class GenerationPipelineService:
             "cap_reasons": list(bundle.cap_reasons),
         }
         return bundle, outcome.images
+
+    async def _verify_references(
+        self,
+        run: _Run,
+        plan: PlanOutcome,
+        bundle: GenerationReferenceBundle,
+        images: Mapping[str, bytes],
+    ) -> GenerationReferenceBundle:
+        """The VLM check of the retrieved references (R3-REF-VERIFY, R-250), once per job.
+
+        Off or no reference: the bundle is unchanged and nothing is called. Otherwise the
+        stage holds the heavy slot (the 8 GB GPU lease). A stage overrun, an error or a
+        result that is not this bundle's verification sends no reference and caps the job
+        ``reference_verification_unavailable``; a cancel stays a cancel.
+        """
+
+        settings = self._settings.retrieval.reference_verification
+        if settings.mode == "off" or not bundle.references:
+            status = "off" if settings.mode == "off" else "not_applicable"
+            run.record["reference_verification"] = {"status": status}
+            return bundle
+        stages = self._stages
+        stop = threading.Event()
+        base = run.context()
+        context = replace(base, cancelled=lambda: base.cancelled() or stop.is_set())
+        failure: str | None = None
+        result: ReferenceVerificationResult | None = None
+        try:
+            result = await self._stage(
+                run,
+                "reference_verification",
+                settings.timeout_seconds,
+                lambda: self._blocking(
+                    stop, lambda: stages.verify_references(context, plan, bundle, images)
+                ),
+                heavy=True,
+            )
+        except (_DeadlineExceededError, asyncio.CancelledError):
+            raise
+        except _StageOverrunError:
+            failure = "stage_timeout"
+        except StageFailureError:
+            raise
+        except Exception as error:
+            logger.warning("reference verification failed: %s", type(error).__name__)
+            failure = "orchestrator_error"
+        if run.cancel.is_set():
+            raise asyncio.CancelledError
+        if result is not None:
+            record = result.bundle.reference_verification
+            if (
+                record is not None
+                and result.status == record.status
+                and is_verification_of(bundle, result.bundle)
+            ):
+                run.record["reference_verification"] = result.evidence
+                return result.bundle
+            failure = "verification_binding_mismatch"
+        verified = apply_reference_verdicts(
+            bundle,
+            verdicts=None,
+            failure=failure or "orchestrator_error",
+            vlm_stage=settings.vlm_stage,
+            vlm_model=None,
+            calls=0,
+            reply_sha256s=(),
+        )
+        run.record["reference_verification"] = ReferenceVerificationResult(
+            verified, "unavailable", failure
+        ).evidence
+        return verified
 
     async def _generate(
         self,
