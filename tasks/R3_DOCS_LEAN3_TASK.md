@@ -35,7 +35,7 @@ TOTAL MISSING 0. Decision rows 201-250: 50 original, 50 archived, identical set;
 
 ## Rules mapping
 
-[archive/R3_DOCS_LEAN3_RULES_MAP.md](archive/R3_DOCS_LEAN3_RULES_MAP.md): 394 old sentences (CLAUDE.md, footer, PM_POLICY) -> 310 verbatim, 65 condensed (similarity >= 0.6), 19 manual with a written location note; "manual without note" is empty. Two rules I found dropped by the first draft and restored: "Reuse existing notes" (section 3) and the `requirement.txt` keep-or-migrate clause (section 9). The manual rows 157-159 are moved to EDITOR_VLM_RULES.md; row 247 (Codex sandbox lock sentence) and the Codex ladder are dropped because Codex ended (decision 209), old text archived.
+[archive/R3_DOCS_LEAN3_RULES_MAP.md](archive/R3_DOCS_LEAN3_RULES_MAP.md): regenerated in attempt 2 (1018 clauses over five files, live destinations only, 0 unmapped; see "Attempt 2"). The attempt-1 map and its counts are superseded.
 
 ## Checks
 
@@ -60,3 +60,35 @@ TOTAL MISSING 0. Decision rows 201-250: 50 original, 50 archived, identical set;
 - **What was already done:** the six condensations, five new archives plus the rules map, PM_WORKFLOW_RULES.md additions, CODEX_JOBS.md repoint, CLAUDE.md release 0.27.
 - **What the next agent must do:** PM reviews the diff (especially shortened wording in CLAUDE.md sections 5, 9, 10, 13 and the LESSONS digest), commits, and lets Ubuntu CI confirm. Later edits to CLAUDE.md must update AGENTS.md too and stay under the budget.
 - **What must not be repeated:** the verbatim and rules-map scans (they ran on the final bytes), the doc tests, and the recall check.
+
+## Attempt 2 (sonnet-docslean3b)
+
+Review: [R3_DOCS_LEAN3_REVIEW_CLAUDE.md](R3_DOCS_LEAN3_REVIEW_CLAUDE.md) (RETURN). Documentation only; no code, no `.git` write, no `.secrets/` access.
+
+| Finding | Fix |
+|---|---|
+| F1 LESSONS dropped prevention rules | About 38 clauses restored as tight lines (merged into the existing lines, none dropped); header shortened; the one explanatory symptom/cause sentence of the FIX-282 merge-test lesson archived verbatim in `archive/LESSONS_LEARNED-entries-2026-10-12.md`, its prevention stays live |
+| F2 footer rule 8 and safety wording | Footer restored to the base text (`4ed49102`): "never recurse through links/junctions" and all safety wording back; only the Codex sandbox sentence of rule 10 is gone (209) |
+| F3 Claude-scarce mode | Archived paragraph restored exactly, "Fable stays unused" included; the new one-Gemini-reviewer routing removed; a pending-user-review question about the second high-risk reviewer added (Codex ended, no replacing decision) |
+| F4, F5 agy-runner, model relabelling | "never handles or changes the agy-runner account" and "user-owned" restored; the rule against relabelling model names in historical evidence restored |
+| F6 STATUS open action | The four `knowledge_api` reports (and the curator PIN, decision 267) restored in the WFTOOLS/KNOWLEDGE-IMPORT row |
+| F7 rules map | `archive/R3_DOCS_LEAN3_RULES_MAP.md` regenerated over CLAUDE.md, footer, PM_POLICY, LESSONS and STATUS (base `4ed49102`): 1018 clauses; destinations are live files only; the only archive destination is class `status-history` (STATUS completed-work records, 165, verbatim in `archive/STATUS_R3_2026-10-12.md`, checked line by line); 24 rows `superseded (209)` with the live remainder named; **0 unmapped** |
+| Rule 2 | ", unless the brief names the file and the edit" added to the PM-owned-files clause only; `.secrets/` and `.git` prohibitions stay absolute |
+| F8-F12, F15 (P3) and sweep | CLAUDE.md/AGENTS.md wording restored; STATUS `.flake8` F401/F402 drop action and "scene jitter" residual restored; the sentence checker re-run over all five files with the corrected rule; every other dropped or weakened clause fixed. F14 broken links: the map's clause text has links stripped; links in edited live files all resolve |
+
+Map classes: verbatim 822, condensed 81, moved 13, superseded (209) 24, status-history 78.
+
+### Sizes (characters; limit)
+
+CLAUDE.md = AGENTS.md 24,335 (24,500, `cmp` identical); STATUS 15,702 (16,000); LESSONS 19,977 (20,000); PM_POLICY 13,404 (13,500); footer 3,663 (3,700); DECISIONS_INDEX unchanged. CI heading checks (`## Non-negotiable gates`, `**Configuration audit gate.**`, sections 1-13) hold.
+
+### Tests
+
+108 doc-reading tests (`test_session_context`, `test_hook_robustness`, `test_recall`, `test_ctx_nudge`, `test_precompact_snapshot`) run once through `test_slot.py`, `-n 2`: 108 passed. Ruff, mypy and the full suite not run (no code changed; Ubuntu CI is canonical). Mutation testing not applicable (documentation only).
+
+### Handoff
+
+- **Current status:** attempt 2 complete, awaiting delta re-review (only the listed findings and the changed lines).
+- **What was already done:** all fixes above; scratch `.tmp/docslean3b/` deleted.
+- **What the next agent must do:** the PM answers the pending-review question in PM_POLICY (second high-risk reviewer while Claude is scarce); commit and push after review.
+- **What must not be repeated:** do not re-shorten restored prevention rules, do not map a rule to `tasks/archive/`, do not rerun the 108 tests on the same bytes.
