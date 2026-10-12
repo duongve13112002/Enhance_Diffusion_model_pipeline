@@ -1,0 +1,53 @@
+# R3-COUNT-FIX attempt 2 delta re-review (Claude)
+
+Reviewer `opus-countfix-rerev` (`opus-qa-high`), Claude Opus 5.5, effort high; decision-112 step 4 (delta only). Attempt 2 `d05491f6` against attempt 1 `f368bc10`, branch `r3-count-fix-20261013`. Inputs: `R3_COUNT_FIX_REVIEW_CLAUDE.md` (A-F), `R3_COUNT_FIX_REVIEW_GEMINI.md` (F-01..F-03), the task file's "Attempt 2" section.
+
+**Verdict: RETURN**, on G1 and G2 (both P2, changed lines, reproduced).
+
+## Round-1 findings
+
+| ID | Status | Evidence |
+|---|---|---|
+| A | Fixed for typing. English words 1..999 are typed and contradicted ("five" read as 7 → unverifiable). Ambiguous texts are refused, not guessed. N087 states the non-English limit. **G2 is a regression in the same class** | probe p1; property test under explore |
+| B / F-01 | **Partly fixed.** Lenient forms no longer attest (`attested_match` needs EXACT). The number is now app-read (`application_count`), and the ADD total must equal it. F-01 is fixed in both `count_check_status` and the `RequirementCheck` validator. **The EXACT form is still the reply's, not app-read (G1)** | diff; scratch probe |
+| C | Fixed. `_count_reseed` passes `replace(run.context(), escalation=False)`. The runtime `accept` gates on `may_escalate`. The test shows `calls == [1]` over 3 acceptances. The other escalation composers (planner, prompt enhancement, edit composition) are outside the reseed path | grep; mutant M2 killed |
+| D | Fixed: WP9/WP10 added to the stale list. Every scope that hashes the edited modules is listed (grep below) | grep |
+| E | Fixed: the mixed-plan test was added, and the R2 replay is killed | mutant R2 |
+| F | Fixed: requalification step (3) lists the lenient-form, word-numeral, multiplier and non-English cases | doc |
+| F-02 / F-03 | Fixed: limit stated; row `("three", EXACT, None, 3)` → unverifiable added | test file |
+
+## New findings
+
+| ID | Sev | Location | Input / probe | Observed vs expected | Impact | Minimal fix | Evidence |
+|---|---|---|---|---|---|---|---|
+| G1 | P2 | `count_observation.py:208-221` (`attested_match`), `candidate_coordinator.py:1478-1501` (`_count_attested`); N087 F4 bullet | Scratch copy of `test_count_attestation.py` with `counted_result("j", text=T)` and `plan=count_plan(text=T)`; reply `exactly 2`, counted 2, `count_verified`; T ∈ {"fewer than 2 apples", "more than two apples", "not two apples", "höchstens 2 Äpfel"} | Observed: all 4 give `automatic_pass` with `final_count_verifier_attested`. The form is still the reply's choice; only the number is app-read. Expected (brief: "F4 attests only the app-read exact form"; the author's own class statement: "form/number from the reply"): the application itself reads that the text asks for exactly N | False automatic pass whenever the VLM labels a comparator or negated text "exactly". This is the B class with the opposite bound. N087 says "the EXACT form whose N the application read", which overstates it | In `_count_attested`, take N from a public wrapper over `observation_audit._count_phrase(text, entity_names)`. This is the closed decision-278 exact-count grammar: the closed leads (empty, exactly, only, just, the, these, those, its, his, her, their, there is/are, there is/are exactly), affirmative tails, no comparator or other-language text. Probe: it returns `None` for all 4 texts and for "at least 3 mugs", and reads `2 apples`, `two apples`, `exactly three red mugs` and `a hundred and one dalmatians`. Anything it cannot read keeps G17. Add these 4 texts as G17 rows and correct N087 | reproduced (4 passed probe test) |
+| G2 | P2 | `count_observation.py:104-117` (`text_numerals`), used by `contradicts_text:137-147` | `observe_count(T, EXACT, 7, 7)` then `count_check_status(SATISFIED, T, ...)`, with T ∈ {"3 mugs on the first shelf", "3 mugs on a couple of plates", "2 cats with three-legged stool", "5 cats, half of them black"} | Observed: attempt 1 (`f368bc10` module) gives **unverifiable** for all 4; attempt 2 gives **satisfied**. When the English reader returns `None` (ordinal, multiplier, hyphen word), `text_numerals` discards the readable digits too, so a misread digit count is no longer contradicted. Expected: adding a reader never removes a contradiction (demotion only) | A misread number ("3" read and counted as 7) stands as satisfied, which is finding A's class widened by the fix. Ordinals and "couple/half/pair" are common in prompts | Separate contradiction from typing. Keep `application_count`/`is_typed` strict, but let `contradicts_text` use the readable digit/Han values even when the English reader fails. Optionally treat a failed English read that found a numeral word as "numeral present" (demote). Add the 4 rows | reproduced (probe p2, both attempts) |
+| G3 | P3 | `english_numeral_values` / `contradicts_text` | "three cats, one of them black" or "2 cats, one of them black" read as 3/2 | Every reading is contradicted, so the check is always unverifiable | Pass-rate and latency cost, never a false pass. Documented in N087 | Include the pronoun "one" in the R-073 set to measure it; nonblocking | probe p1 |
+| G4 | P3 | `scripts/wp9_gemini_diagnostic.py` | WP9 hashes `verification_contracts.py`, which now imports `COMPARABLE_BOUNDS` from `count_observation.py` | The WP9 scope still omits `count_observation.py` (round-1 D's optional part) | A WP9 manifest does not cover a behaviour-bearing dependency | Add `count_observation.py` to WP9 sources when refreezing | grep |
+
+## Regression checks on changed lines
+
+| Dimension | Result |
+|---|---|
+| False passes | G1, G2 |
+| Defaults, profiles, goldens | Clean: no setting added. `StageContext.escalation` defaults to True, so the normal path is unchanged. No prompt revision change |
+| Hash scopes | Clean: no new module. `count_observation.py` now imports `observation_audit.py`, which is already declared in all 4 scopes that hash it. `generation_pipeline*.py` is in no scope. The stale list covers WP9/WP10 (G4 residual) |
+| Stale evidence | Clean (D fixed) |
+| JSON depth | Clean: no new parse site. `_count_attested` reads already-decoded `plan` fields with type checks |
+| Validator change | Clean: dropping the SURPLUS/DEFICIT clause is safe because non-comparable forms always compare UNKNOWN (`compare_count`) |
+| Import cycle | Clean: `observation_audit` imports neither `count_observation` nor `verification_contracts` |
+| Configuration audit | Clean: impact "none" is justified. The literals `_COUNT_MULTIPLIERS` and `_NUMERAL_TEXT_TOKEN` are classified protocol-bound, and `escalation=False` safety-bound |
+
+## Checks run (scratch `.tmp/rerev/scratch`: `src`, `tests`, `prompts`, `configs`, `contracts`, `pyproject.toml`; `image_correction` origin asserted; `test_slot.py`, `-n 2`)
+
+- Hypothesis `--hypothesis-profile=explore`, the 4 property tests in `test_count_observation.py`: **4 passed**.
+- Mutants (focused tests, `-x -n 2`):
+  - R2 replay (`matched != count_ids` → `not matched`): **killed**.
+  - M1 (`text_numerals` keeps the digits when the English read fails): **killed**.
+  - M2 (`may_escalate` ignores `escalation`): **killed**.
+- Probes: p1 (30 texts through the reader, typing, status and attestation); p2 (the attempt-1 vs attempt-2 contradiction); the `_count_phrase` check; the G1 probe test (4 passed). All are deleted with `.tmp/rerev/`.
+- `not_run`:
+  - Ruff/mypy (author ran them; no suspicion);
+  - full suite (worktree rule);
+  - live VLM/Claude, R-073 and GPU (not authorized);
+  - the author's 10 mutants and focused runs (decision 111).

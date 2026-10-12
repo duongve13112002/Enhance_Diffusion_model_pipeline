@@ -253,3 +253,91 @@ Configuration impact: none. No new setting; `StageContext.escalation` is per-rou
 - **What was already done:** the tables above; docs: N087 section and index row. Docs-once at acceptance still pending: `docs/verification.md`, `docs/generation-pipeline.md`, `implementation-notes.md`, `tasks/REQUIREMENTS.md` (attempt-1 Handoff list).
 - **What the next agent must do:** reviewer: delta review of attempt 2 (escalation gate, `_count_attested` totals, English reader); PM: refreeze stale manifests incl. WP9/WP10; requalification steps above.
 - **What must not be repeated:** the attempt-2 focused runs (447, 4969, 286) and the 10 mutants on these bytes; the consumer sweep above.
+
+## Attempt 3 (`opus-countfix-a3`, Claude Opus 5.5, effort high)
+
+### Progress log (attempt 3)
+
+- Session 1: read the re-review (G1-G4), `count_observation.py`, `observation_audit._count_phrase/english_numeral_values`, `candidate_coordinator._count_attested`, `generation_acceptance._count_only_miss`, `verification_contracts.RequirementCheck`, `add_counts.numeral_values`, WP9/WP10 scopes.
+- Probe: `_count_phrase` returns None for the 4 G1 texts, "at least 3 mugs", "two more mugs", "3 mugs on the table" (no entity names) and comparator tails; reads "2 apples", "the two apples", "there are exactly 4 cups.", "a hundred and one dalmatians".
+- Decisions:
+  - I1: new `observation_audit.exact_count_total(text, entity_names)` over `_count_phrase`; `attested_match(text, observation, entity_names)` needs that total == requested == observed, EXACT, MATCH, typed; `_count_attested` passes ledger ENTITY texts as entity names.
+  - I2: `english_numeral_reading` returns (values, complete) per span; digits read per token; contradiction = any readable numeral != requested or != observed (literal brief; RELATIVE exemption removed). Typing stays complete-only.
+  - G3: residual (dropping a pronoun "one" loses the demotion of "exactly one of the cats is black" counted 2).
+  - G4: add `count_observation.py` to WP9 `IMPLEMENTATION_SOURCES`.
+- Session 2: tests, WP9 scope test, focused runs, lint, mutants, N087; regression R1 found and fixed (below).
+
+### Invariants (attempt 3; stated in the `count_observation.py` module docstring)
+
+- **I1:** the bound form and the number of any automatic count pass (F4) are read by the application from the requirement text with the decision-278 exact count grammar (`observation_audit.exact_count_total` over `_count_phrase`; location tail only on a ledger ENTITY text). The reply's `requested_form`/`requested_number` can only refuse or demote. Grammar-rejected texts never attest. Property: `test_property_i1_the_reply_never_supplies_an_attested_bound`.
+- **I2:** every readable numeral (digits and Han per token, English words per span) feeds `contradicts_text` independently (`read_numerals`); an unreadable part only marks the reading incomplete (no typing). A readable numeral != observed or != the reply's number demotes `satisfied`, whatever the form. Property: `test_property_i2_an_unreadable_part_never_hides_a_readable_numeral`.
+
+### Findings, bug class, fix, tests (attempt 3)
+
+| ID | Bug class / root cause | Fix | Tests |
+|---|---|---|---|
+| G1 (P2) | identity/binding: F4 took form and number from the VLM reply, so a comparator, negation or foreign text with a typed numeral attested | `attested_total` = `exact_count_total`; `attested_match` needs total == requested == observed; `_count_attested` refuses a COUNT text with no grammar total and passes ledger entity names | `test_a_text_the_grammar_rejects_never_attests` (14 texts incl. the 4), `test_a_text_outside_the_exact_count_grammar_keeps_g17` (6, coordinator), `test_a_location_tail_attests_only_on_a_ledger_entity`, I1 property |
+| G2 (P2) | negation/quantity: one reader failure (ordinal, "couple", "half", "three-legged", "1,200") dropped every value; RELATIVE was exempt | per-token digit reading, per-span English reading with a `complete` flag; contradiction on all read values vs requested and observed; RELATIVE exemption removed | G2 rows in the typing and satisfied tables, I2 property (9 unreadable parts) |
+| G3 (P3) | pronoun "one" | residual (below) | row "three cats, one of them black" → unverifiable |
+| G4 (P3) | evidence scope: `count_observation.py` absent from WP9 `IMPLEMENTATION_SOURCES` | added; the existence test names it | `test_every_certified_implementation_source_exists`; `test_evidence_hash_scopes.py` (all scopes) passed |
+| R1 (attempt-1 regression, found here) | test double: the WP9 scripted Gemini reply lacked the F1 count fields, so `test_a_stop_on_a_later_case_keeps_the_earlier_cases` failed (passes on a `git archive` of `14442f04`, fails on `d05491f6`) | `answer_for` fills "no number"/"none"/"unknown" for COUNT items | WP9 + `test_vlm_diagnostic.py`: 161 passed |
+
+### Sweeps (decision 130)
+
+- Consumers of the reply form/number: `_count_attested` (now I1); `_editor_placed_counts` (decision 291a) relies on a satisfied status, now guarded by I2; for comparator texts it rests on the VLM answer (pre-existing, unchanged). `generation_acceptance._count_only_miss` (F3) uses the typed reply number only to choose a reseed, never a pass. `RequirementCheck.require_consistent_count`, `observation_verify._count_item`: unchanged, demote-only.
+- Value-drop sites: `text_numerals` (whole-text None), `english_numeral_values` (whole-text None on a multiplier, hyphen, non-ASCII or unreadable span), the 282d digit reader (whole-text raise): all now per token or span. `application_count`/`is_typed` keep the complete-only reading (typing never guesses).
+- Hand-listed hash scopes: only WP9 names observation modules; the other scopes are import-closure checked by `test_evidence_hash_scopes.py`.
+- Scripted verification doubles (grep `["answer"]["enum"]`): only WP9 lacked the count fields; the generation, visual and vlm_diagnostic doubles pass (sweep below).
+
+### Checks (attempt 3)
+
+- Interpreter `.venv`; `image_correction` origin = worktree `src` (asserted).
+- Focused (`test_slot.py`, `-n 2`), 14 files (count observation/attestation, hash scopes, json depth, off-golden, WP9, generation acceptance, count reseed, observation verify/audit, fix282 count reading, verification contracts, missing-object placement, a3 placement): **4388 passed, 6 failed** → 5 test-side fixes (job-id characters; "at least 5" counted 9 now unverifiable per I2) + R1; reruns of the failing files: **202 passed** (count files), **161 passed** (WP9 + vlm_diagnostic).
+- Consumer sweep, 21 files (automatic/candidate coordinator, correction pipeline, editor-placed, generation pipeline/verification/number-sense/n-bound, visual composition/verifier, vlm_diagnostic): **1036 passed**.
+- `ruff check`: "All checks passed!"; `ruff format --check` (7 changed .py): "1 file would be reformatted, 6 files already formatted" (`count_observation.py:184`, line join) → fixed; recheck: "1 file already formatted"; `flake8`: clean; `mypy` (4 changed src/scripts): "Success: no issues found in 4 source files".
+- Mutants (scratch `.tmp/r3-count-fix-a3/mut`, focused tests, `-n 2`): **9/9 killed**.
+
+| Mutant | Site | Result |
+|---|---|---|
+| M1 I1: attestation reads N via `application_count` | `attested_match` | killed (15) |
+| M2 I1: no ledger entity names | `_count_attested` | killed (1, location tail) |
+| M3 I1: coordinator trusts a typed EXACT MATCH reply | `_count_attested` | killed (1) |
+| M4 I2: whole-text digit `try` | `read_numerals` | killed (2) |
+| M5 I2: drop digits when words are incomplete | `read_numerals` | killed (13) |
+| M6 I2: a multiplier drops all word values | `english_numeral_reading` | killed (2) |
+| M7 I2: observed ignored | `contradicts_text` | killed (5) |
+| M8 I2: RELATIVE exemption restored | `count_check_status` | killed (3) |
+| M9 G4: WP9 entry dropped | `IMPLEMENTATION_SOURCES` | killed (1) |
+
+### Research evidence (attempt 3)
+
+| Question | Source | Class |
+|---|---|---|
+| Closed exact grammar and location tail | `observation_audit._count_phrase` (decision 278); entity names = ledger ENTITY texts, as in `observation_audit` placement (l.~3115) | code, probe |
+| Per-token digit reading | `add_counts.numeral_tokens`, `numeral_values` raising `CountUnreadableError` (decision 282) | code |
+| R1 origin | `git archive` of `14442f04` vs `d05491f6`, same test | experiment |
+
+### Configuration audit (attempt 3)
+
+Configuration impact: none; no setting added or changed. Retained literals: `_UNREAD_TOKEN = ""` protocol-bound (span separator of the closed grammar); WP9 path entry artifact-bound; double reply values test-only. No `defect` literal.
+
+### Residuals; PM decision pending user review
+
+- **G3 (residual):** the pronoun "one" stays a numeral: "three cats, one of them black" is always unverifiable (pass-rate cost, no false pass). Dropping it would lose the demotion of "exactly one of the cats is black" counted 2.
+- **I2 pass-rate cost (PM decision pending user review):** per the brief's literal I2, a lenient or relative form of a text with a numeral stands only at that exact number ("at least 3 mugs" counted 5, relative "2" counted 6: unverifiable). Fail-closed; lowers the R-073 pass rate.
+- `add_counts.py` (imported by `observation_audit` before this task) is also absent from WP9 `IMPLEMENTATION_SOURCES`: pre-existing gap, not fixed here.
+- Stale evidence: WP9 manifests (the scope gained a file) and count-bearing verifier evidence; PM refreeze.
+
+### not_run (attempt 3)
+
+- Live verifier/VLM, R-073 qualification, GPU, network, paid calls: barred by the brief.
+- Full suite and Windows/Ubuntu CI: worktrees never run it; PM-owned (R1 shows attempt-1 regressions outside the focused files are possible).
+- Hypothesis `explore` profile: the reviewer's hunt.
+- Rerun of the 14-file focused set after the fixes: superseded by the per-file reruns (decision 111).
+
+### Handoff (attempt 3)
+
+- **Current status:** G1, G2, G4 fixed under invariants I1/I2 with properties and coordinator tests; G3 residual; R1 regression fixed; lint clean; 9/9 mutants killed. Nothing committed (PM commits).
+- **What was already done:** the tables above; docs: N087 F1 section and index row. Docs-once still pending at acceptance: `docs/verification.md`, `docs/generation-pipeline.md`, `implementation-notes.md`, `tasks/REQUIREMENTS.md`.
+- **What the next agent must do:** reviewer: delta review of I1/I2 (`count_observation.py`, `observation_audit.exact_count_total`/`english_numeral_reading`, `_count_attested`, the WP9 double); PM: rule on the I2 pass-rate cost and G3, refreeze WP9 manifests, run Ubuntu CI.
+- **What must not be repeated:** the focused runs (4388, 202, 161, 1036) and the 9 mutants on these bytes; the consumer and scope sweeps.

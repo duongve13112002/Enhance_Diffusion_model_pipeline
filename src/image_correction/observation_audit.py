@@ -1239,8 +1239,10 @@ _COUNT_LOCATION = ("on", "the")
 # English parser protocol: after NFKC/casefold, only ASCII words/digits, whitespace
 # and one final period. Modifier letters used as apostrophes are not noun letters.
 _COUNT_TEXT = re.compile(r"[a-z0-9\s-]+\.?")
-# Free-text tokens of ``english_numeral_values``: letter or digit runs joined by ASCII hyphens.
+# Free-text tokens of ``english_numeral_reading``: letter or digit runs joined by ASCII
+# hyphens. An unread token is replaced by the empty token, which no numeral span contains.
 _NUMERAL_TEXT_TOKEN = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
+_UNREAD_TOKEN = ""
 # Protocol-bound multiplier words: a numeral next to one ("two dozen eggs", "three pairs of
 # socks", "twice") is not the instance total, so the text is not read as a count.
 _COUNT_MULTIPLIERS = frozenset(
@@ -2487,21 +2489,37 @@ def _count_phrase(
     return value, words, location
 
 
-def english_numeral_values(text: str) -> tuple[int, ...] | None:
+def exact_count_total(text: str, entity_names: tuple[str, ...] = ()) -> int | None:
+    """The total an exact count requirement states, read by the decision-278 grammar.
+
+    The whole text must be one closed count phrase (``_count_phrase``): its leads ("",
+    "exactly", "only", "just", "the", "there are", ...) all state an exact total, so a
+    comparator, a negation, a second number or another language reads as ``None``.
+    ``entity_names`` are the ledger entities a location tail ("on the table") may name.
+    """
+
+    parsed = _count_phrase(text, entity_names)
+    return None if parsed is None else parsed[0]
+
+
+def english_numeral_reading(text: str) -> tuple[tuple[int, ...], bool]:
     """Every English word numeral of free text, read by the closed 1..999 grammar (F1).
 
-    Each numeral span (``_numeral_spans``) of word tokens reads as one cardinal through
+    Returns the values read and whether every numeral of the text was read. Each numeral
+    span (``_numeral_spans``) of word tokens reads as one cardinal through
     ``_numeral_value``: "three", "twenty one", "twenty-one", "a hundred and one". A span
     that is a single digit token is skipped: digit and Han numerals are the 282d reader's
-    (``add_counts.numeral_values``). ``None`` (unreadable, never guessed) for a span the
-    grammar cannot read (an ordinal, a magnitude above the hundreds, words mixed with
-    digits), a hyphenated word with a numeral part outside the closed hyphen numerals
-    ("three-legged"), a non-ASCII spelling of a numeral word, and any multiplier word
-    ("two dozen", "three pairs"): there the cited numeral is not the instance total.
-    Words of other languages are not numerals here.
+    (``add_counts.numeral_values``). A span the grammar cannot read (an ordinal, a
+    magnitude above the hundreds, words mixed with digits), a hyphenated word with a
+    numeral part outside the closed hyphen numerals ("three-legged") and a non-ASCII
+    spelling of a numeral word are skipped (never guessed) and make the reading
+    incomplete; so does any multiplier word ("two dozen", "three pairs"), where the cited
+    numeral is not the instance total. The other spans are still read (I2: one unreadable
+    numeral never hides a readable one). Words of other languages are not numerals here.
     """
 
     tokens: list[str] = []
+    complete = True
     for raw in _NUMERAL_TEXT_TOKEN.findall(text):
         folded = unicodedata.normalize("NFKC", raw).casefold()
         parts = _WORD.findall(folded)
@@ -2516,18 +2534,21 @@ def english_numeral_values(text: str) -> tuple[int, ...] | None:
             # A folded spelling (fullwidth "three", long-s "six") is never read; plain digits
             # stay the 282d reader's.
             if numeral_part:
-                return None
-            tokens.append(raw)
+                complete = False
+                tokens.append(_UNREAD_TOKEN)
+            else:
+                tokens.append(raw)
         elif "-" not in folded:
             tokens.append(folded)
         elif folded in _HYPHEN_NUMERALS:
             tokens.extend(folded.split("-"))
         elif numeral_part or any(part.isdigit() for part in parts):
-            return None
+            complete = False
+            tokens.append(_UNREAD_TOKEN)
         else:
             tokens.append(folded)
     if any(token in _COUNT_MULTIPLIERS for token in tokens):
-        return None
+        complete = False
     values: list[int] = []
     for start, end in _numeral_spans(tokens):
         words = tokens[start:end]
@@ -2535,9 +2556,10 @@ def english_numeral_values(text: str) -> tuple[int, ...] | None:
             continue
         value = _numeral_value(words, ordinal=False)
         if value is None:
-            return None
-        values.append(value)
-    return tuple(values)
+            complete = False
+        else:
+            values.append(value)
+    return tuple(values), complete
 
 
 def count_beyond_grammar(
@@ -4699,6 +4721,8 @@ __all__ = [
     "assemble_audit_plan",
     "count_beyond_grammar",
     "edit_schema",
+    "english_numeral_reading",
+    "exact_count_total",
     "finalize_placements",
     "ledger_ordinal",
     "ledger_text_closed",

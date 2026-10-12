@@ -1424,16 +1424,16 @@ class CandidateCoordinator:
         (``count_verified``); the result passed with trusted, live, count-revision evidence
         bound to the retained candidate; the stored plan is not global (the G19/G20
         structure checks skip final-count jobs); every edit that introduces content names
-        a COUNT requirement; and every COUNT check is a typed exact reading whose requested
-        and observed numbers equal the number the application reads from the requirement's
-        stored text (``application_count``). Anything unread, untyped, lenient or doubtful
-        keeps G17. The ADD record stores no per-requirement total (a count-reading group
-        keeps ``required_total`` at its default), so the application-read number is the
-        expected total an ADD must reach.
+        a COUNT requirement; and every COUNT check attests the exact total the application
+        reads from the requirement's stored text with the decision-278 grammar
+        (``attested_match``, I1: the reply's form and number can only refuse). Anything
+        unread, untyped, lenient, comparative, negated or doubtful keeps G17. The ADD record
+        stores no per-requirement total (a count-reading group keeps ``required_total`` at
+        its default), so the application-read total is the one an ADD must reach.
         """
 
         from image_correction.audit_plan import RequirementKind, RequirementStatus
-        from image_correction.count_observation import application_count, attested_match
+        from image_correction.count_observation import attested_match, attested_total
         from image_correction.observation_verify import COUNT_REVISIONS
         from image_correction.placement_authority import (
             edit_introduces_content,
@@ -1475,18 +1475,30 @@ class CandidateCoordinator:
             )
             plan = raw["support_request"]["reviewed_plan"]["plan"]
             facts = payload_edit_facts(plan)
-            # The number each COUNT requirement asks for, read by the application from the
-            # stored plan's text; the reply's own form and number are never trusted alone.
-            totals: dict[str, int] = {}
-            for item in plan["requirements"]:
+            # I1: the exact total each COUNT requirement states, read by the application from
+            # the stored plan's text; the reply's own form and number never decide a pass.
+            # Ledger entities are the only places a count's location tail may name.
+            requirements = plan["requirements"]
+            if not isinstance(requirements, list):
+                return False
+            entity_names: list[str] = []
+            for item in requirements:
+                if item["kind"] == RequirementKind.ENTITY.value:
+                    if not isinstance(item["text"], str):
+                        return False
+                    entity_names.append(item["text"])
+            entities = tuple(entity_names)
+            texts: dict[str, str] = {}
+            for item in requirements:
                 if item["kind"] == RequirementKind.COUNT.value:
                     if not isinstance(item["id"], str) or not isinstance(item["text"], str):
                         return False
-                    total = application_count(item["text"])
-                    if total is None or item["id"] in totals:
+                    if item["id"] in texts:
                         return False
-                    totals[item["id"]] = total
-            count_ids = set(totals)
+                    if attested_total(item["text"], entities) is None:
+                        return False
+                    texts[item["id"]] = item["text"]
+            count_ids = set(texts)
             edits = plan["edits"]
             if not isinstance(edits, list) or len(edits) != len(facts):
                 return False
@@ -1495,9 +1507,7 @@ class CandidateCoordinator:
                 for check in visual.payload.checks
                 if check.requirement_id in count_ids
                 and check.status is RequirementStatus.SATISFIED
-                and attested_match(check.count)
-                and check.count is not None
-                and check.count.requested == check.count.observed == totals[check.requirement_id]
+                and attested_match(texts[check.requirement_id], check.count, entities)
             }
             checked = {check.requirement_id for check in visual.payload.checks}
             # Every COUNT requirement is checked and matched; at least one exists.

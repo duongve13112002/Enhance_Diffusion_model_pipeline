@@ -422,6 +422,9 @@ def answer_for(schema: dict[str, Any]) -> str:
         if "requirement" in fields:
             requirement = fields["requirement"]
             entry["requirement"] = requirement.get("const", (requirement.get("enum") or [None])[0])
+        if "counted" in fields:
+            # Decision 295 F1: a COUNT item also reads the count; the double cannot count.
+            entry.update(requested_form="no number", requested_number="none", counted="unknown")
         reply[key] = entry
     return json.dumps(reply)
 
@@ -964,7 +967,14 @@ def test_plan_states_the_parity_caveats(project: Path, capsys: pytest.CaptureFix
 def test_every_certified_implementation_source_exists() -> None:
     for relative in wp9.IMPLEMENTATION_SOURCES:
         assert (ROOT / relative).is_file(), relative
-    for name in ("production_prompt_formats", "vlm_prompts", "qwen_service", "audit_plan"):
+    for name in (
+        "production_prompt_formats",
+        "vlm_prompts",
+        "qwen_service",
+        "audit_plan",
+        # Finding G4: the count observation decides the verification stage's count status.
+        "count_observation",
+    ):
         assert f"src/image_correction/{name}.py" in wp9.IMPLEMENTATION_SOURCES
 
 

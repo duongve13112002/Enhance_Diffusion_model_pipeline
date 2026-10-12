@@ -23,11 +23,13 @@ from image_correction.count_observation import (
     CountObservation,
     application_count,
     attested_match,
+    attested_total,
     compare_count,
     contradicts_text,
     count_check_status,
     is_typed,
     observe_count,
+    read_numerals,
     text_numerals,
 )
 from image_correction.generation_acceptance import build_generation_verification_request
@@ -172,8 +174,9 @@ def test_property_comparison_is_the_bound_and_never_matches_without_two_numbers(
         ("3 and three cats", CountBound.EXACT, 3, True, False),
         ("3 and four cats", CountBound.EXACT, 3, False, True),
         ("two cats and three dogs", CountBound.EXACT, 2, False, True),
-        # Unreadable: never typed, never contradicted (the answer mapping stands).
-        ("two dozen eggs", CountBound.EXACT, 24, False, False),
+        # Unreadable: never typed; a numeral another reader reads still contradicts (I2).
+        ("two dozen eggs", CountBound.EXACT, 24, False, True),
+        ("two dozen eggs", CountBound.EXACT, 2, False, False),
         ("2 dozen eggs", CountBound.EXACT, 2, False, False),
         ("three pairs of socks", CountBound.EXACT, 3, False, False),
         ("a third mug", CountBound.EXACT, 3, False, False),
@@ -181,7 +184,15 @@ def test_property_comparison_is_the_bound_and_never_matches_without_two_numbers(
         ("three-legged stools", CountBound.EXACT, 3, False, False),
         ("a thousand birds", CountBound.EXACT, 999, False, False),
         ("ｔｈｒｅｅ cups", CountBound.EXACT, 3, False, False),  # noqa: RUF001
-        ("twenty 1 cups", CountBound.EXACT, 21, False, False),
+        ("twenty 1 cups", CountBound.EXACT, 21, False, True),
+        # Finding G2: the digit stays readable beside an unreadable English part.
+        ("3 mugs on the first shelf", CountBound.EXACT, 7, False, True),
+        ("3 mugs on the first shelf", CountBound.EXACT, 3, False, False),
+        ("3 mugs on a couple of plates", CountBound.EXACT, 7, False, True),
+        ("2 cats with three-legged stool", CountBound.EXACT, 7, False, True),
+        ("5 cats, half of them black", CountBound.EXACT, 7, False, True),
+        ("five cats on the first shelf", CountBound.EXACT, 7, False, True),
+        ("1,200 grains and 3 cups", CountBound.EXACT, 7, False, True),
         # No reader for other languages: a truthful limit.
         ("drei Äpfel", CountBound.EXACT, 3, False, False),
         ("ba quả táo", CountBound.EXACT, 3, False, False),
@@ -194,7 +205,8 @@ def test_typing_needs_every_readable_numeral_to_be_the_number(
     text: str, bound: CountBound, requested: int | None, typed: bool, contradicted: bool
 ) -> None:
     assert is_typed(text, bound, requested) is typed
-    assert contradicts_text(text, bound, requested) is contradicted
+    # A reading of its own number as the observed count.
+    assert contradicts_text(text, requested, requested) is contradicted
 
 
 @given(answer=answers, text=texts, bound=bounds, requested=maybe_counts, observed=maybe_counts)
@@ -213,13 +225,13 @@ def test_property_the_count_reading_only_ever_demotes_a_satisfied_answer(
         # A pass needs a count, no contradiction and, for a comparable bound (with or
         # without a number), an application match (finding F-01).
         assert observation.observed is not None
-        assert not contradicts_text(text, bound, requested)
+        assert not contradicts_text(text, requested, observed)
         if bound in COMPARABLE_BOUNDS:
             assert requested is not None
             assert observation.direction is CountDirection.MATCH
-    if attested_match(observation):
+    if attested_match(text, observation):
         assert observation.typed and observation.direction is CountDirection.MATCH
-        assert bound is CountBound.EXACT and requested == observed == application_count(text)
+        assert bound is CountBound.EXACT and requested == observed == attested_total(text)
 
 
 # An independent English speller (test-only) for the word-numeral property.
@@ -289,14 +301,60 @@ def test_property_an_english_word_numeral_types_its_value_and_contradicts_any_ot
     assert application_count(text) == number
     for bound in COMPARABLE_BOUNDS:
         assert is_typed(text, bound, number)
-        assert not contradicts_text(text, bound, number)
+    assert not contradicts_text(text, number, number)
     if other != number:
         # A reading of any other number is contradicted, so a satisfied answer demotes.
-        assert contradicts_text(text, CountBound.EXACT, other)
+        assert contradicts_text(text, other, other)
         reading = observe_count(text, CountBound.EXACT, other, other)
         status = count_check_status(RequirementStatus.SATISFIED, text, reading)
         assert status is RequirementStatus.UNVERIFIABLE
-        assert not attested_match(reading)
+        assert not attested_match(text, reading)
+
+
+_UNREADABLE_PARTS = (
+    "on the first shelf",
+    "on a couple of plates",
+    "beside a three-legged stool",
+    "half of them black",
+    "near 1,200 grains",
+    "next to ｔｈｒｅｅ cups",  # noqa: RUF001
+    "a thousand times",
+    "in 3-4 rows",
+    "under the twenty-first lamp",
+)
+
+
+@given(
+    number=st.integers(min_value=1, max_value=COUNT_VALUE_MAX),
+    words=st.booleans(),
+    part=st.sampled_from(_UNREADABLE_PARTS),
+    before=st.booleans(),
+    bound=bounds,
+    requested=maybe_counts,
+    observed=counts,
+)
+def test_property_i2_an_unreadable_part_never_hides_a_readable_numeral(
+    number: int,
+    words: bool,
+    part: str,
+    before: bool,
+    bound: CountBound,
+    requested: int | None,
+    observed: int,
+) -> None:
+    # I2 (finding G2): each reader and each numeral counts on its own; the unreadable part
+    # leaves the text untyped but never removes the readable numeral's contradiction.
+    numeral = spell(number, article=False, conjunction=True, hyphen=False) if words else number
+    text = f"{part}, {numeral} mugs" if before else f"{numeral} mugs {part}"
+    reading = read_numerals(text)
+    assert number in reading.values
+    assert not reading.complete
+    assert text_numerals(text) is None and application_count(text) is None
+    observation = observe_count(text, bound, requested, observed)
+    status = count_check_status(RequirementStatus.SATISFIED, text, observation)
+    if observed != number or requested != number:
+        assert status is RequirementStatus.UNVERIFIABLE
+    assert not attested_match(text, observation)
 
 
 @given(text=texts, bound=st.sampled_from(sorted(COMPARABLE_BOUNDS)), observed=maybe_counts)
@@ -332,7 +390,21 @@ def test_property_a_comparable_form_without_a_number_never_stands(
         ("drei", CountBound.UNQUANTIFIED, None, 3, RequirementStatus.SATISFIED),
         # Finding A: a misread English word numeral is contradicted.
         ("five", CountBound.EXACT, 7, 7, RequirementStatus.UNVERIFIABLE),
-        ("2", CountBound.RELATIVE, 2, 6, RequirementStatus.SATISFIED),
+        # I2: no form lifts a demotion; a numeral the image does not show demotes.
+        ("2", CountBound.RELATIVE, 2, 6, RequirementStatus.UNVERIFIABLE),
+        ("2", CountBound.RELATIVE, 2, 2, RequirementStatus.SATISFIED),
+        ("at least 3 mugs", CountBound.AT_LEAST, 3, 5, RequirementStatus.UNVERIFIABLE),
+        ("at least 3 mugs", CountBound.AT_LEAST, 3, 3, RequirementStatus.SATISFIED),
+        ("at most 3 mugs", CountBound.AT_MOST, 3, 1, RequirementStatus.UNVERIFIABLE),
+        ("3 mugs", CountBound.AT_LEAST, 7, 7, RequirementStatus.UNVERIFIABLE),
+        # Finding G2: "3" read and counted as 7 never stands beside an unreadable part.
+        ("3 mugs on the first shelf", CountBound.EXACT, 7, 7, RequirementStatus.UNVERIFIABLE),
+        ("3 mugs on a couple of plates", CountBound.EXACT, 7, 7, RequirementStatus.UNVERIFIABLE),
+        ("2 cats with three-legged stool", CountBound.EXACT, 7, 7, RequirementStatus.UNVERIFIABLE),
+        ("5 cats, half of them black", CountBound.EXACT, 7, 7, RequirementStatus.UNVERIFIABLE),
+        ("3 mugs on the first shelf", CountBound.EXACT, 3, 3, RequirementStatus.SATISFIED),
+        # Residual G3: the pronoun "one" is read as 1, so this reading never stands.
+        ("three cats, one of them black", CountBound.EXACT, 3, 3, RequirementStatus.UNVERIFIABLE),
     ],
 )
 def test_a_satisfied_answer_stands_only_on_a_consistent_count(
@@ -346,16 +418,107 @@ def test_a_satisfied_answer_stands_only_on_a_consistent_count(
     assert count_check_status(RequirementStatus.SATISFIED, text, observation) is expected
 
 
+def _attests(text: str, bound: CountBound, requested: int | None, observed: int | None) -> bool:
+    return attested_match(text, observe_count(text, bound, requested, observed))
+
+
 def test_attested_match_needs_a_typed_exact_match() -> None:
-    assert attested_match(observe_count("5", CountBound.EXACT, 5, 5))
-    assert attested_match(observe_count("three", CountBound.EXACT, 3, 3))
-    assert not attested_match(observe_count("drei", CountBound.EXACT, 3, 3))
+    assert _attests("5 apples", CountBound.EXACT, 5, 5)
+    assert _attests("three mugs", CountBound.EXACT, 3, 3)
+    assert _attests("there are exactly 4 cups.", CountBound.EXACT, 4, 4)
+    assert not _attests("drei Becher", CountBound.EXACT, 3, 3)
     # Finding B: a lenient bound the reply chose is a match, typed, but never attested.
-    assert not attested_match(observe_count("3 mugs", CountBound.AT_LEAST, 3, 5))
-    assert not attested_match(observe_count("3", CountBound.AT_MOST, 3, 1))
-    assert not attested_match(observe_count("5", CountBound.EXACT, 5, 6))
-    assert not attested_match(observe_count("5", CountBound.EXACT, 5, None))
-    assert not attested_match(None)
+    assert not _attests("3 mugs", CountBound.AT_LEAST, 3, 5)
+    assert not _attests("3 mugs", CountBound.AT_MOST, 3, 1)
+    assert not _attests("5 apples", CountBound.EXACT, 5, 6)
+    assert not _attests("5 apples", CountBound.EXACT, 5, None)
+    assert not attested_match("5 apples", None)
+    # A location tail names a ledger entity, else the grammar refuses it.
+    text = "3 mugs on the table"
+    reading = observe_count(text, CountBound.EXACT, 3, 3)
+    assert not attested_match(text, reading)
+    assert attested_match(text, reading, ("the table",))
+    assert attested_total(text, ("the table",)) == 3
+
+
+# Finding G1: comparators, negations and other languages, each reply an exact match of 2.
+_UNATTESTED = (
+    "fewer than 2 apples",
+    "more than two apples",
+    "not two apples",
+    "höchstens 2 Äpfel",
+    "at least 3 mugs",
+    "no more than 2 apples",
+    "up to two apples",
+    "two apples or fewer",
+    "two or more apples",
+    "almost two apples",
+    "two apples at most",
+    "two more apples",
+    "2 or 3 apples",
+    "the cat has 2 kittens",
+)
+
+
+@pytest.mark.parametrize("text", _UNATTESTED)
+def test_a_text_the_grammar_rejects_never_attests(text: str) -> None:
+    assert attested_total(text) is None
+    for number in {*read_numerals(text).values, 2}:
+        assert not _attests(text, CountBound.EXACT, number, number)
+
+
+_COMPARATORS = (
+    "fewer than",
+    "less than",
+    "more than",
+    "greater than",
+    "at least",
+    "at most",
+    "no more than",
+    "no fewer than",
+    "not",
+    "never",
+    "up to",
+    "under",
+    "over",
+    "about",
+    "almost",
+    "nearly",
+    "höchstens",
+    "mindestens",
+    "không quá",
+)
+
+
+@given(
+    number=st.integers(min_value=1, max_value=COUNT_VALUE_MAX),
+    words=st.booleans(),
+    lead=st.sampled_from(_COMPARATORS),
+    noun=st.sampled_from(["apples", "red mugs", "Äpfel", "cats on the table"]),
+    bound=bounds,
+    requested=maybe_counts,
+    observed=maybe_counts,
+)
+def test_property_i1_the_reply_never_supplies_an_attested_bound(
+    number: int,
+    words: bool,
+    lead: str,
+    noun: str,
+    bound: CountBound,
+    requested: int | None,
+    observed: int | None,
+) -> None:
+    # I1: a text outside the exact count grammar never attests, whatever the reply reads;
+    # an attestation is always the application's own exact total.
+    numeral = spell(number, article=False, conjunction=True, hyphen=True) if words else number
+    text = f"{lead} {numeral} {noun}"
+    reading = observe_count(text, bound, requested, observed)
+    assert attested_total(text, ("the table",)) is None
+    assert not attested_match(text, reading, ("the table",))
+    plain = f"{numeral} {noun}"
+    if attested_match(plain, reading, ("the table",)):
+        assert bound is CountBound.EXACT
+        assert requested == observed == attested_total(plain, ("the table",)) == number
 
 
 # --- the recorded observation ------------------------------------------------------------
@@ -516,7 +679,9 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
             None,
         ),
         ({"answer": UNCLEAR}, "unverifiable", "match", 0),
-        ({"requested_form": "at least", "counted": 9}, "satisfied", "match", 0),
+        # I2: the text's "5" disagrees with the observed 9, so the lenient match demotes.
+        ({"requested_form": "at least", "counted": 9}, "unverifiable", "match", 0),
+        ({"requested_form": "at least", "counted": 5}, "satisfied", "match", 0),
     ],
 )
 def test_the_application_compares_and_records_the_count(

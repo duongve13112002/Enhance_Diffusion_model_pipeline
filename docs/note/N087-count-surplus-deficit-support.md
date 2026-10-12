@@ -49,13 +49,14 @@ Editor capability: `EditorCapabilities` (`editor_contracts.py:408-470`) has mask
 | F4 | Final-count attestation after ADD via F1 (lifts `completed_unverified` when the count matches) | R-073 | Needs a qualified automatic count verifier (R-073's own condition) | R-073 acceptance, G17 tests |
 | F5 | Declare remove/add operation capability per editor and measure it | R-050; EDITOR_VLM_RULES | Capability field plus GPU measurements (8 GB FLUX.2 only, decision 280) | Capability goldens, editor docs |
 
-## Numeral reading of F1 (decision 295, R3-COUNT-FIX attempt 2; code and CPU test)
+## Numeral reading of F1 (decision 295, R3-COUNT-FIX attempt 3; code and CPU test)
 
-The application, not the verifier, reads N from the requirement text (`count_observation.application_count`): digits and Han numerals (`add_counts.numeral_values`, decision 282) plus English words 1..999 (`observation_audit.english_numeral_values`, decision 278 grammar: "three", "twenty one", "twenty-one", "a hundred and one"). Every numeral must agree, else no N.
+The application, not the verifier, reads N from the requirement text (`count_observation.application_count`): digits and Han numerals (`add_counts.numeral_values`, decision 282, token by token) plus English words 1..999 (`observation_audit.english_numeral_reading`, decision 278 grammar: "three", "twenty one", "twenty-one", "a hundred and one"). N is typed only when every numeral is readable and all agree.
 
 - **Unreadable, never guessed (no N):** ordinals, words above 999, words mixed with digits ("twenty 1"), broken hyphen numerals ("three-legged"), non-ASCII spellings of numeral words (fullwidth), multiplier words (dozen, pair, couple, score, twice, thrice, double, triple, half, times).
-- **Limit:** word numerals of other languages ("drei", "ba", "пять") are not read: the count stays untyped (no F3 reseed, no F4 attestation, a comparable form without N is unverifiable). "One" as a pronoun ("two cups and the red one") reads as a second numeral, so the text is untyped and a stated number is contradicted: stricter, never a false pass.
-- F4 attests only the EXACT form whose N the application read; a comparable form (exact, at least, at most) without a MATCH never stands as satisfied.
+- **I2 (contradiction):** every numeral a reader can read counts on its own (`read_numerals`); an unreadable part never hides it. Any readable numeral that differs from the observed count or the reply's number demotes `satisfied` to `unverifiable`, whatever the reply's form: "3 mugs on the first shelf" counted 7 and "at least 3 mugs" counted 5 are unverifiable (fail-closed; a lenient form with a numeral stands only at that exact number).
+- **I1 (F4 attestation):** the form and N of an attestation come from the closed decision-278 exact count grammar (`observation_audit.exact_count_total`, location tail only on a ledger entity), never from the reply; the reply can only refuse. Comparators, negation and other languages ("fewer than 2", "not two", "höchstens 2") never attest.
+- **Limit:** word numerals of other languages ("drei", "ba", "пять") are not read: the count stays untyped (no F3 reseed, no F4 attestation, a comparable form without N is unverifiable). "One" as a pronoun ("two cups and the red one") reads as a second numeral, so the text is untyped and a stated number is contradicted: stricter, never a false pass (residual G3).
 
 ## Not run
 

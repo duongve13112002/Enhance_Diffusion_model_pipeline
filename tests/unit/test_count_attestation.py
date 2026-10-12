@@ -304,6 +304,44 @@ async def test_an_english_word_numeral_attests_like_digits(project_tmp: Path) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("index", "text"),
+    enumerate(
+        [
+            # Finding G1: the reply labels each "exactly 2" and counts 2; the application's
+            # exact count grammar reads no total, so I1 keeps G17.
+            "fewer than 2 apples",
+            "more than two apples",
+            "not two apples",
+            "höchstens 2 Äpfel",
+            "at least 2 apples",
+            "2 apples on the table",
+        ]
+    ),
+)
+async def test_a_text_outside_the_exact_count_grammar_keeps_g17(
+    project_tmp: Path, index: int, text: str
+) -> None:
+    result = counted_result("j", text=text)
+    (check,) = (item for item in result.visual_report.payload.checks if item.requirement_id == "q1")
+    assert check.count is not None and check.count.typed and check.count.form is CountBound.EXACT
+    store, final = await run(project_tmp, f"f4-g1-{index}", result, plan=count_plan(text=text))
+    assert_g17(store, final)
+
+
+@pytest.mark.asyncio
+async def test_a_location_tail_attests_only_on_a_ledger_entity(project_tmp: Path) -> None:
+    # The grammar's location tail must name a ledger entity of the stored plan.
+    text = "2 apples on the table"
+    plan = count_plan(
+        text=text, extra_requirements=({"id": "q5", "kind": "entity", "text": "a table"},)
+    )
+    store, final = await run(project_tmp, "f4-location", counted_result("j", text=text), plan=plan)
+    assert final.state is CorrectionJobState.COMPLETED
+    assert FINAL_COUNT_VERIFIER_ATTESTED in disposition(store, final.job_id)["reason_codes"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("second_typed", [False, True])
 async def test_every_count_check_must_attest(project_tmp: Path, second_typed: bool) -> None:
     # Finding E: one typed and one untyped COUNT check never attest together.

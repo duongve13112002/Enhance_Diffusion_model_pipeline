@@ -69,6 +69,7 @@ IMPLEMENTATION_SOURCES = (
     "src/image_correction/requirement_ledger.py",
     "src/image_correction/observation_audit.py",
     "src/image_correction/observation_verify.py",
+    "src/image_correction/count_observation.py",
     "src/image_correction/production_prompt_formats.py",
     "src/image_correction/vlm_prompts.py",
     "src/image_correction/verification_contracts.py",
