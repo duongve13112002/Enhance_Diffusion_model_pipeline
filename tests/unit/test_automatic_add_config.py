@@ -235,8 +235,11 @@ def _with_multipass(data: dict[str, Any], max_passes: int) -> dict[str, Any]:
     return data
 
 
-def test_sequential_mode_is_accepted_with_enough_object_passes() -> None:
-    data = _with_multipass(payload(), 3)
+@pytest.mark.parametrize("max_passes", [1, 3])
+def test_sequential_mode_loads_without_a_kind_count(max_passes: int) -> None:
+    # Decision 282b: no kind cap at load; a plan with more kinds than max_passes refuses
+    # at run time (test_reference_multipass_a2, multipass_pass_limit_exceeded).
+    data = _with_multipass(payload(), max_passes)
     automatic_add(data)["multi_kind_mode"] = "sequential"
     loaded = RuntimeSettings.model_validate(data)
     assert loaded.correction is not None
@@ -248,13 +251,6 @@ def test_sequential_mode_requires_enabled_multipass() -> None:
     data = payload()
     automatic_add(data)["multi_kind_mode"] = "sequential"
     with pytest.raises(ValueError, match=r"requires enabled correction.references.multipass"):
-        RuntimeSettings.model_validate(data)
-
-
-def test_sequential_mode_requires_one_pass_per_object_kind() -> None:
-    data = _with_multipass(payload(), 2)
-    automatic_add(data)["multi_kind_mode"] = "sequential"
-    with pytest.raises(ValueError, match="max_passes of at least max_placements_per_audit"):
         RuntimeSettings.model_validate(data)
 
 
@@ -270,11 +266,13 @@ def test_sequential_mode_requires_the_count_reading() -> None:
         RuntimeSettings.model_validate(data)
 
 
-def test_several_object_kinds_require_the_enabled_count_reading() -> None:
+def test_the_object_kind_setting_stays_one_with_the_count_reading() -> None:
+    # I1 holds for the F4 path and the closed grammar; the reading planner ignores it.
     data = payload()
-    assert data["placement_planning"]["max_placements_per_audit"] == 3
-    automatic_add(data)["enabled"] = False
-    with pytest.raises(ValueError, match="max_placements_per_audit above 1 requires enabled"):
+    assert data["placement_planning"]["max_placements_per_audit"] == 1
+    assert automatic_add(data)["count_reading"] == "vlm_reading"
+    data["placement_planning"]["max_placements_per_audit"] = 2
+    with pytest.raises(ValueError, match="less than or equal to 1"):
         RuntimeSettings.model_validate(data)
 
 

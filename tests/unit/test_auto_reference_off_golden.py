@@ -94,6 +94,8 @@ tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md).
 R3-GEN-RESUME (decision 246) adds the explicit ``generation_pipeline.store.max_resumes_per_job``
 key (2); only dev and linux-h200 declare the generation block, so only those two pins change
 (old/new: tasks/R3_GEN_RESUME_TASK.md).
+R3-FIX-282-A re-pins all nine profiles and the edit-bundle and edit-outcome gate pins; the
+one-line reason of each is beside its pin (old/new: tasks/R3_FIX282_EDIT_TASK.md, attempt 2).
 """
 
 from __future__ import annotations
@@ -116,36 +118,50 @@ EXPECTED_PROFILE_DIGESTS = {
     # Claude roles; 7374f49e... and db715567... are the pre-merge dev and H200 digests) and at
     # the R3-QUANTITY-CAPS merge (AUTO-ADD and placement count caps removed, decision 278;
     # 257c762c..., 8156246c... and a424cf45... are the pre-merge digests of these three).
-    "configs/dev.yaml": "677225710ada4149b743e995121f5910503257427aaa68cfee02ac4e4162ad2f",
+    # R3-FIX-282-A: count_reading/multi_kind/context keys, FLUX-only order (280), planning
+    # 720 s, rounds 2 (execution and generation correction), plural cap 128 (D5).
+    "configs/dev.yaml": "56d2663547c240ff0dd45991d3ea8c23f2311c7235bf7b647d4ff6d45015453f",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file).
-    "configs/linux-h200.yaml": "225bf1158865dd53b5e21f8958a2a288937a80b952192480ee6bfe9e6f9116e3",
+    # R3-FIX-282-A: count_reading keys, rounds 2, plural cap 128; SDXL
+    # deterministic_composite (203a).
+    "configs/linux-h200.yaml": "aeecbe55146d5716872c7c0b3e4a0db1f53e676315243d2244d9b8083c209745",
+    # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     "configs/services/correction.example.yaml": (
-        "d117f2a1f6f9849f85bf1aa750ef12904826fbe84a5ebf848ec4b74b1e080085"
+        "65e824dc557daa42b5425d7baec37f9c996c6437aa0a4c3de204eb6a7b26aacd"
     ),
+    # R3-FIX-282-A (D5): plural cap 128.
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "9df7d001930dd1a72b6433c41ab3f32a8a6ab4675794316cdbdf8cdedcef1be6"
+        "e32e8c247b1c8d5a4434aa76b70e9085e3e75fdd4484cd71c6383bb516720796"
     ),
+    # R3-FIX-282-A (D5): plural cap 128.
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "9fde4841f8d26ba2194b82d83508a2c1cd93bbce5ffeba3cbd90cf91fdcd26c5"
+        "02085a9b53aa7b4f7f77e6f65e0ac86afa069fd8f8ad0af717a0cd6c7fabe2f5"
     ),
+    # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "960ba2a9bd23fc2f71fc914f4c763f5125447558dd881be889eb5dcd42982831"
+        "a49432a964f01eeabf2c5817d9eacdf30a8f57edaa8bc56895e8b59e03288899"
     ),
+    # R3-FIX-282-A (D5): plural cap 128.
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "0a1a594975df144504b4175c39a3b5db4924e71d168d71acf99800012cb0ba12"
+        "a50fd07a8aeaa6cf5275b7f9484ecf3edb86ecce5d54c2a66c4aca65d2051b2b"
     ),
+    # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "9082afc7cd49f610968790272e7e62564fae4066bc7a96481d1f0a43ba65b488"
+        "2445e276380bf4efaa345588c8eeb9e149282978518e60a29f4a6c401a3518a0"
     ),
+    # R3-FIX-282-A (D5): plural cap 128.
     "configs/r1-white-mug-e2e.example.yaml": (
-        "2d1047356d3950bafa59347dfb510c82ec80f31cdc2fc07c1e7ba8a5f4de1009"
+        "c72463162ac90d834c5c176eb02f8442c868756bcc8c2bff0ffae380e25e1175"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).
-BASE_EDIT_BUNDLE = "22ec156ea23c75cb67ffe9007307f6edb7f2cb3ec2182a7b52cdb45fabf02cbb"
-BASE_EDIT_OUTCOME = "9ae0aca7fed0347ebce97450835188ff7cb02e4a6970473561a3568d9d36124f"
+# R3-FIX-282-A: only policy_sha256 changes: CorrectionPolicy max_edit_rounds and
+# max_reference_images default to None (deployment maximum, route capability; 282c, D7).
+# The no-op outcome carries no policy digest and keeps its original pin.
+BASE_EDIT_BUNDLE = "b2397d5e9f051158178010ca1b3ceecd01dc047322792d66bb0d9b2f6d91c594"
+BASE_EDIT_OUTCOME = "60c2f47c38092e342b82d980ae0724e8715b36e41c1f550f0f93f3f1648e0dbd"
 BASE_NO_OP_OUTCOME = "c620daec0630132d445257fec824bd2001ac559d68182a9488ce11c1b17f5fe0"
 
 

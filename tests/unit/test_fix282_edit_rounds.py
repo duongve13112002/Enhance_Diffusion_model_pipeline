@@ -32,7 +32,14 @@ from image_correction.edit_rounds import (
 from image_correction.editor_contracts import ReferenceSupport
 from image_correction.support_assembly import policy_sha256
 from tests.unit.test_deterministic_composite import _strategy
-from tests.unit.test_reference_pass_execution import EditorDouble, VisualDouble, support_request
+from tests.unit.test_reference_pass_execution import (
+    EditorDouble,
+    VisualDouble,
+    _automatic_add,
+    _two_reference_route,
+    execute,
+    support_request,
+)
 from tests.unit.test_support_assembly import SOURCE_SHA
 
 
@@ -411,3 +418,142 @@ def test_a_retryable_outcome_without_an_exact_single_pass_scope_is_not_re_edited
     assert round_scope(eligible.first, eligible.binding, eligible.support, 2) is not None
     candidate = eligible.first.model_copy(update=update)
     assert round_scope(candidate, eligible.binding, eligible.support, 2) is None
+
+
+class LosePresentKindDouble(EditorDouble):
+    """Labelled editor double whose second call also undoes the ``ed1`` kind already present."""
+
+    def __call__(self, request: Any, instruction: Any) -> Any:
+        result = super().__call__(request, instruction)
+        if len(self.requests) != 2 or result.candidate is None:
+            return result
+        with Image.open(io.BytesIO(result.candidate.data)) as candidate:
+            pixels = candidate.convert("RGB")
+        pixels.paste((0, 0, 0), (0, 0, 3, 3))
+        out = io.BytesIO()
+        pixels.save(out, format="PNG")
+        data = out.getvalue()
+        digest = hashlib.sha256(data).hexdigest()
+        assert result.provenance is not None
+        return result.model_copy(
+            update={
+                "candidate": result.candidate.model_copy(
+                    update={
+                        "descriptor": result.candidate.descriptor.model_copy(
+                            update={"sha256": digest, "byte_count": len(data)}
+                        ),
+                        "data": data,
+                    }
+                ),
+                "provenance": result.provenance.model_copy(
+                    update={"raw_candidate_sha256": digest, "raw_candidate_byte_count": len(data)}
+                ),
+            }
+        )
+
+
+def _sequential(monkeypatch: Any, *, editor: Any, rounds: int, composite: bool = True) -> Any:
+    return execute(
+        monkeypatch,
+        editor=editor,
+        composite=composite,
+        support_override=_two_reference_route(),
+        automatic_add=_automatic_add("sequential"),
+        edit_rounds=rounds,
+    )
+
+
+@pytest.mark.parametrize("composite", [True, False])
+def test_sequential_missing_kind_is_re_edited_alone_keeping_present_kinds(
+    monkeypatch: Any, composite: bool
+) -> None:
+    # F4: pass 2 (ed2) misses its kind once; the same editor re-edits only ed2 from that
+    # pass's candidate, and the ed1 kind placed by pass 1 stays.
+    result, editor, visual, _, sources = _sequential(
+        monkeypatch, editor=MissingEditDouble(misses=2), rounds=2, composite=composite
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert len(editor.requests) == len(result.multipass) == 3
+    failed, retry = result.multipass[1], result.multipass[2]
+    assert failed.status is PipelineStatus.NOT_COMPLETED
+    assert set(failed.reason_codes) == RETRYABLE_REASON_CODES
+    assert [item.reference_pass.object_id for item in result.multipass] == [
+        result.multipass[0].reference_pass.object_id,
+        failed.reference_pass.object_id,
+        failed.reference_pass.object_id,
+    ]
+    assert [item.edit_id for item in editor.requests[2].edits] == ["ed2"]
+    assert editor.requests[2].source.descriptor.sha256 == failed.final_candidate.descriptor.sha256
+    assert sources[2] == failed.final_candidate.descriptor.sha256
+    assert all(item.technical_report.source_sha256 == SOURCE_SHA for item in result.multipass)
+    assert result.multipass_whole_verified and len(result.multipass_final_verifications) == 3
+    assert retry.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    with Image.open(io.BytesIO(result.final_candidate.data)) as final:
+        rgb = final.convert("RGB")
+        assert rgb.getpixel((1, 1))[0] == 200 and rgb.getpixel((6, 6))[1] == 200
+    assert [suffix for _, suffix in visual.calls] == ["pass-1", "pass-2", "pass-3", "whole-3"]
+
+
+@pytest.mark.parametrize(("rounds", "editor_calls"), [(1, 2), (2, 3), (3, 4)])
+def test_sequential_rounds_stop_at_the_configured_maximum(
+    monkeypatch: Any, rounds: int, editor_calls: int
+) -> None:
+    result, editor, *_ = _sequential(
+        monkeypatch, editor=MissingEditDouble(misses=10), rounds=rounds
+    )
+    assert result.status is PipelineStatus.NOT_COMPLETED
+    assert len(editor.requests) == len(result.multipass) == editor_calls
+    assert ("edit_rounds_exhausted" in result.reason_codes) == (rounds > 1)
+    assert not result.multipass_whole_verified
+
+
+def test_sequential_pass_that_loses_a_present_kind_is_not_re_edited(monkeypatch: Any) -> None:
+    # The violated ed1 requirement is owned by an earlier pass, not this pass's edits,
+    # so the fail-closed allowlist stops instead of re-editing.
+    result, editor, *_ = _sequential(
+        monkeypatch, editor=LosePresentKindDouble(), rounds=3, composite=False
+    )
+    assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert len(editor.requests) == 2
+    assert "edit_rounds_exhausted" not in result.reason_codes
+
+
+def test_multipass_validator_requires_a_same_scope_re_edit_after_a_failed_pass(
+    monkeypatch: Any,
+) -> None:
+    result, *_ = _sequential(monkeypatch, editor=MissingEditDouble(misses=2), rounds=2)
+    fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
+    first, failed, retry = result.multipass
+    relabelled = failed.model_copy(
+        update={"reference_pass": replace(failed.reference_pass, object_id="other")}
+    )
+    with pytest.raises(ValueError, match="without every pass and whole verification"):
+        CorrectionPipelineResult(**(fields | {"multipass": (first, relabelled, retry)}))
+    terminal_failed = retry.model_copy(update={"status": PipelineStatus.NOT_COMPLETED})
+    with pytest.raises(ValueError, match="without every pass and whole verification"):
+        CorrectionPipelineResult(**(fields | {"multipass": (first, failed, terminal_failed)}))
+
+
+def test_unowned_violated_mandatory_requirement_is_not_re_edited() -> None:
+    # M2: a violated mandatory requirement that no plan edit owns has no exact scope.
+    eligible = _eligible()
+    plan = eligible.support.reviewed_plan.plan
+    unowned = plan.model_copy(
+        update={
+            "edits": tuple(
+                edit.model_copy(
+                    update={
+                        "requirement_ids": tuple(
+                            value for value in edit.requirement_ids if value != "q2"
+                        )
+                    }
+                )
+                for edit in plan.edits
+            )
+        }
+    )
+    support = replace(
+        eligible.support,
+        reviewed_plan=eligible.support.reviewed_plan.model_copy(update={"plan": unowned}),
+    )
+    assert round_scope(eligible.first, eligible.binding, support, 2) is None

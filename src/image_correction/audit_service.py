@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -28,24 +29,22 @@ from image_correction.observation_audit import (
     EditProposal,
     ObservationAuditError,
     ObservationVerdict,
+    PlacementCall,
     PlacementCode,
     PlacementDecision,
-    PlacementGroup,
     PlacementLimits,
     PlacementOutcome,
     PlacementProposalEvidence,
     PlacementReply,
+    PlacementSession,
     assemble_audit_plan,
-    finalize_placements,
     parse_edit_proposals,
     parse_observations,
-    parse_placement_reply,
     placement_groups,
     placement_proposal_groups,
     render_edit_prompt,
     render_observation_prompt,
-    render_placement_prompt,
-    validate_placement,
+    render_placement_call,
     violated_indices,
 )
 from image_correction.orchestration import (
@@ -250,6 +249,13 @@ class QwenAuditService:
             protocol != "observation_first_v1" or not isinstance(placement, PlacementLimits)
         ):
             raise ValueError("placement planning requires the observation-first protocol")
+        if (
+            placement is not None
+            and placement.count_reading
+            and (placement.planning_budget_seconds is None)
+        ):
+            # Q4: several placement calls must be bounded by the configured planning budget.
+            raise ValueError("count-reading placement requires a planning budget")
         self._protocol = protocol
         self._placement = placement
         self._paths = paths
@@ -345,6 +351,9 @@ class QwenAuditService:
         context = invocation.validation_context()
         source = invocation.source_image.manifest
         responses: list[OwnedRawResponse] = []
+        # Q4: placement calls are refused by name once their worst case would end past the
+        # planning budget, counted from here (time before the audit is the stage timeout's).
+        started = time.monotonic()
         try:
             with self._service_context(), self._client_context() as client:
                 with self._active_lock:
@@ -396,6 +405,7 @@ class QwenAuditService:
                             proposals=proposals,
                             responses=responses,
                             prompt=prompt,
+                            started=started,
                         )
                     else:
                         placements = None
@@ -440,11 +450,15 @@ class QwenAuditService:
         proposals: Mapping[int, EditProposal],
         responses: list[OwnedRawResponse],
         prompt: RenderedVlmPrompt,
+        started: float,
     ) -> tuple[PlacementOutcome, RenderedVlmPrompt, PlacementProposalEvidence | None]:
-        """Spend one proposal call, plus at most the configured repair, per object to add.
+        """Spend the placement calls of the plan, each with at most the configured repair.
 
-        Only ``review_required`` requests reach the call; their accepted reply becomes a
-        frozen, non-executable F4 proposal. Every other policy routes to review.
+        Only ``review_required`` requests reach the calls; their accepted replies become a
+        frozen, non-executable proposal. Every other policy routes to review. The closed
+        grammar spends one call; a ``count_reading`` plan spends the calls of its
+        ``PlacementSession`` (kinds batched by context, D4 chunks), each admitted only while
+        its worst case fits the planning budget.
         """
 
         request = invocation.request
@@ -458,7 +472,7 @@ class QwenAuditService:
             policy=request.policy,
             limits=limits,
         )
-        if not proposal_only:
+        if not proposal_only or limits is None or not plan.groups:
             # R3 (user decision 148): every addition, including an implicit total of one,
             # needs a human SOURCE-count and clause attestation that only a versioned F4
             # decision carries. No request policy places autonomously, so ``approved_scope``
@@ -467,42 +481,47 @@ class QwenAuditService:
             for group in plan.groups:
                 blocked.update(dict.fromkeys(group.indices, PlacementCode.NOT_PERMITTED))
             return PlacementOutcome(failures=blocked, details=plan.details), prompt, None
-        decisions: list[PlacementDecision] = []
+        session = PlacementSession(
+            ledger=ledger, plan=plan, limits=limits, original_prompt=request.original_prompt
+        )
         reply_payloads: list[Mapping[str, Any]] = []
         # Repairs share the request's extra-call budget across every placement call.
         remaining_extra_calls = request.policy.max_extra_vlm_calls
-        for group in plan.groups:
-            assert limits is not None
-            if any(item.code is not None for item in decisions):
-                # Kinds are accepted only together, so a refused kind ends the calls.
-                decisions.append(PlacementDecision(group, PlacementCode.NOT_ATTEMPTED))
-                continue
-            # Decision 282b: a later kind is told where earlier kinds were placed.
-            reserved = tuple(box for item in decisions for box in item.new_boxes)
-            prompt, schema = render_placement_prompt(
+        budget = limits.planning_budget_seconds
+        while (call := session.next_call()) is not None:
+            # The request policy may lower, never raise, the configured repairs.
+            repairs = min(limits.max_schema_repairs, remaining_extra_calls)
+            if budget is not None:
+                elapsed = time.monotonic() - started
+                worst = (1 + repairs) * limits.request_timeout_seconds
+                if elapsed + worst > budget:
+                    session.refuse(
+                        call,
+                        PlacementCode.DEADLINE_EXCEEDED,
+                        f"{elapsed:.1f} s spent; the next placement call may take {worst:g} s; "
+                        f"planning budget {budget:g} s",
+                    )
+                    break
+            prompt, schema = render_placement_call(
                 ledger=ledger,
                 verdicts=verdicts,
                 proposals=proposals,
-                group=group,
+                call=call,
                 limits=limits,
                 original_prompt=request.original_prompt,
                 source=invocation.source_image.manifest,
-                reserved_boxes=reserved,
             )
             captured_payload: Mapping[str, Any] | None = None
 
             def capture_reply(
-                payload: Mapping[str, Any],
-                *,
-                _group: PlacementGroup = group,
-                _limits: PlacementLimits = limits,
-            ) -> PlacementReply:
+                payload: Mapping[str, Any], *, _call: PlacementCall = call
+            ) -> tuple[PlacementReply, ...]:
                 nonlocal captured_payload
-                reply = parse_placement_reply(ledger, _group, _limits, payload)
+                replies = session.parse(_call, payload)
                 # Capture only a reply that passed the strict wire parser, including
                 # the repaired payload when the configured repair budget is used.
                 captured_payload = deep_freeze(payload)
-                return reply
+                return replies
 
             try:
                 placed = client.request_validated(
@@ -512,8 +531,7 @@ class QwenAuditService:
                     validator=capture_reply,
                     repair_renderer=self._renderer,
                     expected_schema=schema,
-                    # The request policy may lower, never raise, the configured repairs.
-                    extra_call_budget=min(limits.max_schema_repairs, remaining_extra_calls),
+                    extra_call_budget=repairs,
                     timeout_seconds=limits.request_timeout_seconds,
                 )
             except QwenClientError as error:
@@ -521,32 +539,24 @@ class QwenAuditService:
                     raise
                 responses.extend(error.raw_responses)
                 remaining_extra_calls -= max(0, len(error.raw_responses) - 1)
-                decisions.append(PlacementDecision(group, PlacementCode.RESPONSE_INVALID))
+                session.refuse(call, PlacementCode.RESPONSE_INVALID)
                 continue
             responses.extend(placed.raw_responses)
             remaining_extra_calls -= len(placed.raw_responses) - 1
-            decisions.append(
-                validate_placement(
-                    ledger,
-                    group,
-                    placed.value,
-                    limits,
-                    original_prompt=request.original_prompt,
-                )
-            )
+            session.record(call, placed.value)
             assert captured_payload is not None
             reply_payloads.append(captured_payload)
-        outcome = finalize_placements(plan, tuple(decisions), limits)
+        outcome = session.outcome()
         evidence = None
         # Safety-bound admission: no partially resolved audit becomes a reviewable exact
         # proposal, and no non-ADD operation inherits its acceptance. Only a count-reading
-        # plan carries more than one group (decision 282b), and then every group must pass.
+        # plan carries more than one group (decision 282b), and then every group must pass;
+        # every call it spent left exactly one stored reply, in call order.
         if (
-            plan.groups
-            and (len(plan.groups) == 1 or (limits is not None and limits.count_reading))
+            (len(plan.groups) == 1 or limits.count_reading)
             and not outcome.failures
             and len(outcome.accepted()) == len(plan.groups)
-            and len(reply_payloads) == len(plan.groups)
+            and len(reply_payloads) == session.calls
         ):
             candidate = assemble_audit_plan(
                 ledger=ledger, verdicts=verdicts, proposals=proposals, placements=outcome

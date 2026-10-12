@@ -138,10 +138,10 @@ def decide(
     ("text", "target", "form", "value", "span", "visible", "new"),
     [
         ("thêm 3 cái cốc", "cốc", "delta", 3, "3 cái cốc", 1, 3),
-        ("thêm ba cái cốc", "cốc", "delta", 3, "ba cái cốc", 2, 3),
+        ("thêm ba cái cốc", "cốc", "unquantified", 3, "ba cái cốc", 2, 3),
         ("桌上要有三个杯子", "杯子", "total", 3, "三个杯子", 1, 2),
         ("أضف ٣ أكواب", "أكواب", "delta", 3, "٣ أكواب", 0, 3),
-        ("füge zwei Tassen hinzu", "tassen", "delta", 2, "zwei Tassen", 0, 2),
+        ("füge zwei Tassen hinzu", "tassen", "unquantified", 2, "zwei Tassen", 0, 2),
         ("thêm vài cái cốc", "cốc", "unquantified", 2, "vài cái cốc", 0, 2),
         ("a second mug", "mug", "ordinal", 2, "a second mug", 1, 1),
         ("add 3 mugs", "mugs", "delta", 3, "3 mugs", 4, 3),
@@ -169,6 +169,14 @@ def test_a_cross_checked_reading_decides_how_many_to_add(
         ("thêm 3 cái cốc", "cốc", "delta", 3, "3 cái cốc nữa"),
         ("add ③ mugs", "mugs", "delta", 3, "③ mugs"),
         ("add 2 or 3 mugs", "mugs", "delta", 2, "2 or 3 mugs"),
+        # F1: a digit-free span never establishes a delta or total count.
+        ("thêm ba cái cốc", "cốc", "delta", 3, "ba cái cốc"),
+        ("füge zwei Tassen hinzu", "tassen", "total", 2, "zwei Tassen"),
+        ("add three mugs", "mugs", "delta", 3, "three mugs"),
+        # F2: a span never starts or ends inside a numeral token.
+        ("add 12 mugs", "mugs", "delta", 2, "2 mugs"),
+        ("再加十一个杯子", "杯子", "delta", 1, "一个杯子"),
+        ("أضف ١٣ أكواب", "أكواب", "delta", 3, "٣ أكواب"),
     ],
 )
 def test_an_unsupported_reading_is_count_unestablished(
@@ -362,9 +370,14 @@ def test_a_reading_group_adds_exactly_the_derived_count_property(
     )
     code = validate_placement(ledger, group, reply, READING, original_prompt=prompt).code
     reading = CountReading(form, value, "mugs please")
-    assert reading_supported(reading, prompt)
     expected = objects_to_add(reading, visible)
-    if expected.outcome == "add" and expected.count == new:
+    # F1: the digit-free span supports only unquantified and ordinal readings.
+    assert reading_supported(reading, prompt) is (
+        form in {CountForm.UNQUANTIFIED, CountForm.ORDINAL}
+    )
+    if not reading_supported(reading, prompt):
+        assert code is PlacementCode.COUNT_UNESTABLISHED
+    elif expected.outcome == "add" and expected.count == new:
         assert code is None
     elif expected.outcome == "nothing":
         assert code is PlacementCode.NOTHING_TO_ADD
@@ -408,13 +421,20 @@ def _derive_reason(fx: PlacementFixture, reply: dict[str, Any]) -> str:
 
 def test_automatic_selection_takes_the_count_from_the_reading() -> None:
     fx = placement_fixture("A3")
-    derived = _derive(fx, stored_reading(fx, "total", 1, "a hat"), AUTOMATIC)
+    derived = _derive(fx, stored_reading(fx, "unquantified", 1, "a hat"), AUTOMATIC)
     assert derived.expected_count == 1 and len(derived.boxes) == 1
     # The same stored reply without a reading is refused in reading mode.
     _, evidence, _ = planning_inputs(fx.stopped_evidence_bytes)
     assert _derive_reason(fx, dict(evidence.reply_payload)) == REASON_PROPOSAL_INVALID
     # A digit-free span cannot refute a word count; the box count still has to agree.
-    assert _derive_reason(fx, stored_reading(fx, "total", 2, "a hat")) == REASON_COUNT_MISMATCH
+    assert _derive_reason(fx, stored_reading(fx, "unquantified", 2, "a hat")) == (
+        REASON_COUNT_MISMATCH
+    )
+    # F1: a digit-free span never establishes a total or a delta.
+    for form in ("total", "delta"):
+        assert _derive_reason(fx, stored_reading(fx, form, 1, "a hat")) == (
+            REASON_COUNT_UNESTABLISHED
+        )
     assert _derive_reason(fx, stored_reading(fx, "delta", 1, "two hats")) == (
         REASON_COUNT_UNESTABLISHED
     )

@@ -1340,14 +1340,16 @@ requirement_planner:
     response_format_mode: provider_json_schema
 # C2 (user decisions 123, 124b): Qwen proposes a footprint for an object a
 # requirement adds, and the application validates it before any edit. Development
-# values: up to 3 object kinds per audit for automatic vlm_reading (decision 282b;
-# provisional, PM decision pending user review), at most 90 s per call plus one
-# repair each (540 s, inside the 720 s planning stage). policy.placement_approval
-# stays review_required: proposal-only work may spend this budget, but execution
-# needs the exact human-accepted F4 proposal through the W2 reviewed fork.
+# values: the closed grammar places one object (safety invariant I1), at most 90 s
+# per call plus one repair. Automatic vlm_reading places every object kind of the
+# plan (decisions 278, 282b), each further call admitted only while it fits the
+# 720 s planning stage, else refused as placement_deadline_exceeded (Q4).
+# policy.placement_approval stays review_required: proposal-only work may spend this
+# budget, but execution needs the exact human-accepted F4 proposal through the W2
+# reviewed fork.
 placement_planning:
   enabled: true
-  max_placements_per_audit: 3
+  max_placements_per_audit: 1
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.2
@@ -1676,7 +1678,8 @@ generation_pipeline:
     timeout_seconds: 3600
     provider_profile_id: null
     preservation_mode: semantic
-    max_edit_rounds: 1
+    # Decision 282c: rounds asked of the correction service (its execution.max_edit_rounds caps it).
+    max_edit_rounds: 2
     max_reference_images: 4
     max_extra_vlm_calls: 1
   generators:
@@ -1932,7 +1935,8 @@ correction:
     max_concurrent_jobs: 2
     max_queue_jobs: 16
     job_timeout_seconds: 4500.0
-    # Decision 282b: holds 3 placement kinds x (call + repair) x 90 s = 540 s.
+    # Decision 282b: 720 s holds four placement calls of (call + repair) x 90 s;
+    # a later call that would not fit is refused as placement_deadline_exceeded.
     planning_timeout_seconds: 720.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0

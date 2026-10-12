@@ -410,6 +410,9 @@ def _probe_edit(
             )
 
     monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", ProbeComposer)
+    # The probe's runner returns the probe's own value, not a pipeline result, so the
+    # decision-282c rounds (tested in test_fix282_edit_rounds) pass it through unread.
+    monkeypatch.setattr(route_module, "run_edit_rounds", lambda **kwargs: kwargs["first"])
     monkeypatch.setattr(
         route_module,
         "placement_host_contact_fraction",

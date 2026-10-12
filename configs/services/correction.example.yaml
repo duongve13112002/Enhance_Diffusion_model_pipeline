@@ -145,8 +145,8 @@ requirement_planner:
 # adds; the application validates it before any edit. Placement edits still need
 # exact human acceptance through the F4/W2 reviewed fork. review_required allows
 # bounded proposal-only work and never grants execution permission itself.
-# max_placements_per_audit above 1 (up to 8) needs automatic ADD with count_reading
-# vlm_reading (decision 282b); the closed grammar and F4 place one object kind (I1).
+# Closed-grammar and F4 placement is single-object (safety invariant I1), so
+# max_placements_per_audit accepts only 1; automatic vlm_reading has no kind count.
 placement_planning:
   enabled: true
   max_placements_per_audit: 1

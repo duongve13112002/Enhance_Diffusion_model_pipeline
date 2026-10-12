@@ -3,24 +3,39 @@
 The placement VLM reads the original prompt and the image in one call and states how the
 prompt counts the object (``CountForm``), the number and the verbatim prompt span it read
 it from. Nothing here parses a language. The deterministic part is a cross-check over
-every numeral system Unicode encodes: every numeral in the cited span must be one value,
-equal to the reading. Word numerals ("three", "ba", "drei") carry no digit, so a
-digit-free span is accepted and final verification decides.
+every numeral system Unicode encodes, and it fails closed:
 
-Fail-closed allowlist: a numeral character is read only as a decimal digit (``Nd``, any
-script, one script per run) or as a structural Han numeral from ``_HAN_DIGITS`` and
-``_HAN_UNITS``. Any other character with a Unicode numeric value (circled, superscript,
-Roman, fractions, other ideographs) makes the span unreadable, so it cannot hide a value.
+- A cited span must occur in the prompt on whole numeral tokens: it never starts or ends
+  inside one, so "2" cannot be read out of "12" nor "十" out of "十一".
+- A ``delta`` or ``total`` reading must cite at least one numeral, and every numeral it
+  cites must be the stated value. A word numeral ("three", "ba", "drei") is not a numeral
+  here: such a count is read as ``unquantified`` (the VLM's choice, recorded) and final
+  verification decides. A digit-free span supports only ``unquantified`` and ``ordinal``
+  (which adds at most one, decision 282e).
+- ``prompt_numerals_covered``: a digit-free reading stands only when every numeral token
+  of the prompt lies inside a numeral-bearing span of the same plan, so "add 3 mugs" can
+  never be read as "mugs" with a count of the VLM's choosing.
+
+Fail-closed allowlist: a numeral token is read only as a run of decimal digits (``Nd``,
+any script, one script per run) or as a structural Han numeral from ``_HAN_DIGITS``,
+``_HAN_UNITS`` and ``_HAN_MYRIAD``. Any other character with a Unicode numeric value
+(circled, superscript, Roman, fractions, other ideographs), a mix of systems, or a token
+whose numerals are joined by punctuation or a space ("1,200", "3-4", "1 000") makes the
+span unreadable, so it cannot hide a value.
 """
 
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Literal
 
-# Protocol-bound: the reply's count field and the C2 count grammar share this ceiling.
+# Protocol-bound parser bound, not a product limit: the reply's count field, the digit
+# reader below and the C2 count grammar read 1 to this value, so a hostile span is never
+# converted into an unbounded integer. A cited numeral above it is refused by name
+# (``count_above_bound``, ``REPLY_BOUNDS``) instead of being clamped or ignored.
 COUNT_VALUE_MAX: Final = 999
 # Protocol-bound: a cited span is a phrase of the prompt, not the prompt itself.
 MAX_COUNT_SPAN_CHARACTERS: Final = 256
@@ -65,32 +80,61 @@ class CountUnreadableError(ValueError):
     """The cited span holds a numeral this module cannot read; the reading refuses."""
 
 
+def _numeral_character(character: str) -> bool:
+    return character in _HAN_NUMERALS or unicodedata.numeric(character, None) is not None
+
+
+def _joiner(character: str) -> bool:
+    # Punctuation, a math symbol or a space between two numeral characters makes them one
+    # token: digit groups ("1,200", "1 000", "1٬200"), decimals, ranges ("3-4"), dates.
+    category = unicodedata.category(character)
+    return category[0] == "P" or category in {"Zs", "Sm"}
+
+
+def numeral_tokens(text: str) -> tuple[tuple[int, int], ...]:
+    """The ``(start, end)`` of every numeral token of ``text``, in order.
+
+    A token is a maximal run of numeral characters (decimal digits of any script, Han
+    numerals, any other character with a Unicode numeric value), where one joining
+    character between two numeral characters continues the run.
+    """
+
+    tokens: list[tuple[int, int]] = []
+    position = 0
+    while position < len(text):
+        if not _numeral_character(text[position]):
+            position += 1
+            continue
+        end = position + 1
+        while end < len(text):
+            if _numeral_character(text[end]):
+                end += 1
+            elif end + 1 < len(text) and _joiner(text[end]) and _numeral_character(text[end + 1]):
+                end += 2
+            else:
+                break
+        tokens.append((position, end))
+        position = end
+    return tuple(tokens)
+
+
 def numeral_values(span: str) -> tuple[int, ...]:
-    """Every numeral value in ``span``, in order; raises ``CountUnreadableError`` on doubt.
+    """The value of every numeral token in ``span``, in order; raises on doubt.
 
     A value above ``COUNT_VALUE_MAX`` is returned as ``COUNT_VALUE_MAX + 1``.
     """
 
     values: list[int] = []
-    position = 0
-    while position < len(span):
-        character = span[position]
-        if unicodedata.decimal(character, None) is not None:
-            end = position
-            while end < len(span) and unicodedata.decimal(span[end], None) is not None:
-                end += 1
-            values.append(_decimal_run(span[position:end]))
-            position = end
-        elif character in _HAN_NUMERALS:
-            end = position
-            while end < len(span) and span[end] in _HAN_NUMERALS:
-                end += 1
-            values.append(_han_run(span[position:end]))
-            position = end
-        elif unicodedata.numeric(character, None) is not None:
-            raise CountUnreadableError("the span holds a numeral outside the supported systems")
+    for start, end in numeral_tokens(span):
+        token = span[start:end]
+        if all(unicodedata.decimal(character, None) is not None for character in token):
+            values.append(_decimal_run(token))
+        elif all(character in _HAN_NUMERALS for character in token):
+            values.append(_han_run(token))
         else:
-            position += 1
+            raise CountUnreadableError(
+                "a numeral token joins numbers, mixes systems or uses an unsupported numeral"
+            )
     return tuple(values)
 
 
@@ -159,12 +203,28 @@ class CountReading:
     span: str
 
 
+def _anchored_starts(span: str, prompt: str) -> tuple[int, ...]:
+    """Where ``span`` occurs in ``prompt`` without cutting a numeral token (both comparable)."""
+
+    interior = {
+        boundary for start, end in numeral_tokens(prompt) for boundary in range(start + 1, end)
+    }
+    starts: list[int] = []
+    index = prompt.find(span)
+    while index != -1:
+        if index not in interior and index + len(span) not in interior:
+            starts.append(index)
+        index = prompt.find(span, index + 1)
+    return tuple(starts)
+
+
 def reading_supported(reading: CountReading, original_prompt: str) -> bool:
     """The deterministic cross-check of one reading against the original prompt.
 
-    The span must occur in the original prompt (NFC, case and whitespace insensitive) and
-    every numeral in it must be the one stated value. An unquantified reading cites no
-    numeral; a quantified one may cite a digit-free span (a word numeral in any language).
+    The span must occur in the original prompt (NFC, case and whitespace insensitive) on
+    whole numeral tokens. ``delta`` and ``total`` need at least one cited numeral and every
+    cited numeral equal to the value; ``unquantified`` cites none; ``ordinal`` cites none
+    or only its value.
     """
 
     if type(reading.value) is not int or not 1 <= reading.value <= COUNT_VALUE_MAX:
@@ -172,7 +232,7 @@ def reading_supported(reading: CountReading, original_prompt: str) -> bool:
     span = _comparable(reading.span)
     if len(reading.span) > MAX_COUNT_SPAN_CHARACTERS or not span:
         return False
-    if span not in _comparable(original_prompt):
+    if not _anchored_starts(span, _comparable(original_prompt)):
         return False
     try:
         values = numeral_values(span)
@@ -180,7 +240,56 @@ def reading_supported(reading: CountReading, original_prompt: str) -> bool:
         return False
     if reading.form is CountForm.UNQUANTIFIED:
         return not values
+    if not values:
+        return reading.form is CountForm.ORDINAL
     return all(value == reading.value for value in values)
+
+
+def count_above_bound(reading: CountReading) -> bool:
+    """Whether the cited span states a count above the parser bound ``COUNT_VALUE_MAX``."""
+
+    if len(reading.span) > MAX_COUNT_SPAN_CHARACTERS:
+        return False
+    try:
+        values = numeral_values(_comparable(reading.span))
+    except CountUnreadableError:
+        return False
+    return any(value > COUNT_VALUE_MAX for value in values)
+
+
+def prompt_numerals_covered(readings: Iterable[CountReading], original_prompt: str) -> bool:
+    """Whether the plan's digit-free readings may stand next to the prompt's numerals.
+
+    A reading that cites no numeral (``unquantified`` or ``ordinal``) is accepted only
+    when every numeral token of the prompt lies inside an anchored occurrence of a span
+    that a reading of the same plan cites with numerals. Otherwise the VLM could cite
+    "mugs" for "add 3 mugs" and choose its own count.
+    """
+
+    prompt = _comparable(original_prompt)
+    numeral_spans: list[str] = []
+    digit_free = False
+    for reading in readings:
+        span = _comparable(reading.span)
+        try:
+            cited = numeral_values(span)
+        except CountUnreadableError:
+            return False
+        if cited:
+            numeral_spans.append(span)
+        else:
+            digit_free = True
+    if not digit_free:
+        return True
+    covered = [
+        (start, start + len(span))
+        for span in numeral_spans
+        for start in _anchored_starts(span, prompt)
+    ]
+    return all(
+        any(left <= start and end <= right for left, right in covered)
+        for start, end in numeral_tokens(prompt)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,8 +341,11 @@ __all__ = [
     "CountForm",
     "CountReading",
     "CountUnreadableError",
+    "count_above_bound",
+    "numeral_tokens",
     "numeral_values",
     "objects_to_add",
+    "prompt_numerals_covered",
     "reading_supported",
     "spans_overlap",
 ]

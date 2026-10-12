@@ -190,6 +190,19 @@ async def test_real_preview_register_resolve_is_idempotent_and_preserves_etag(
 async def test_preview_zero_and_cap_never_register_or_reserve(
     project_tmp, project_root, monkeypatch, count
 ):
+    # Decision 278 / audit D5: dev sets the cap at the SAM response ceiling, so the cap
+    # path runs with a lower configured value bound into the parent job (an override).
+    original_resolved = _planned_parent.__globals__["_resolved"]
+
+    def lowered(root):
+        resolved = original_resolved(root)
+        correction = resolved.settings.correction
+        preview = correction.support_preview.model_copy(update={"max_plural_candidates": 8})
+        correction = correction.model_copy(update={"support_preview": preview})
+        settings = resolved.settings.model_copy(update={"correction": correction})
+        return replace(resolved, settings=settings)
+
+    monkeypatch.setitem(_planned_parent.__globals__, "_resolved", lowered)
     h, decision, packet = await child(project_tmp, project_root, monkeypatch)
     try:
         receipt = preview_reviewed_support(

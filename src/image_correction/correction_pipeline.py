@@ -529,7 +529,8 @@ class CorrectionPipelineResult(PipelineModel):
                 or len(self.multipass_final_verifications) != len(self.multipass)
                 or any(
                     item.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
-                    for item in self.multipass
+                    and not _re_edited(item, later)
+                    for item, later in zip(self.multipass, (*self.multipass[1:], None), strict=True)
                 )
                 or any(
                     item.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -631,6 +632,23 @@ class CorrectionPipelineResult(PipelineModel):
                 None,
             )
         return candidate
+
+
+def _re_edited(item: CorrectionPipelineResult, later: CorrectionPipelineResult | None) -> bool:
+    """Whether a failed sequential pass was re-edited by the next entry (decision 282c).
+
+    The chain validator already binds the next entry's source to this candidate; the last
+    entry of each object scope must still pass on its own.
+    """
+
+    return (
+        later is not None
+        and item.status is PipelineStatus.NOT_COMPLETED
+        and item.final_candidate is not None
+        and item.reference_pass is not None
+        and later.reference_pass is not None
+        and later.reference_pass.object_id == item.reference_pass.object_id
+    )
 
 
 def _with_sent_references(

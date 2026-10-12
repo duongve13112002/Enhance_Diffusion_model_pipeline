@@ -55,7 +55,7 @@ from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     MAX_ADDED_INSTANCES,
     MAX_EXISTING_INSTANCES,
-    MAX_PLACEMENT_GROUPS,
+    MAX_PLACEMENT_CALLS,
     PLACEMENT_COORDINATE_SCALE,
     PLACEMENT_REVISION,
     EditProposal,
@@ -168,11 +168,12 @@ class PendingPlacementEvidence(_PlacementData):
     edits: Annotated[tuple[PlacementEdit, ...], Field(min_length=1, max_length=64)]
     reply_payload: dict[str, JsonValue]
     candidate_plan_payload: dict[str, JsonValue]
-    # Decision 282b: replies of the second and later object kinds of a count-reading plan,
-    # in group order. Omitted while empty, so single-kind evidence keeps its exact bytes;
-    # only automatic placement reads them, the human F4 path refuses them.
+    # Decisions 282b and D4: replies of the second and later placement calls of a
+    # count-reading plan (kinds batched per call, chunks), in call order. Omitted while
+    # empty, so single-call evidence keeps its exact bytes; only automatic placement reads
+    # them, the human F4 path refuses them.
     additional_reply_payloads: Annotated[
-        tuple[dict[str, JsonValue], ...], Field(max_length=MAX_PLACEMENT_GROUPS - 1)
+        tuple[dict[str, JsonValue], ...], Field(max_length=MAX_PLACEMENT_CALLS - 1)
     ] = Field(default=(), exclude_if=lambda value: not value)
 
     @property
@@ -183,8 +184,8 @@ class PendingPlacementEvidence(_PlacementData):
     @classmethod
     def from_execution(cls, evidence: PlacementProposalEvidence) -> PendingPlacementEvidence:
         replies = evidence.placement_reply_payloads
-        if not 1 <= len(replies) <= MAX_PLACEMENT_GROUPS:
-            raise ValueError("a placement proposal requires one original reply per group")
+        if not 1 <= len(replies) <= MAX_PLACEMENT_CALLS:
+            raise ValueError("a placement proposal requires one original reply per call")
         return cls(
             observations=tuple(
                 PlacementObservation(
@@ -353,8 +354,9 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
     evidence = proposal.evidence
     ledger = proposal.ledger
     if evidence.additional_reply_payloads:
-        # Human F4 reviews one object kind; multi-kind evidence is automatic only (282b).
-        raise ValueError("placement proposal carries more than one group")
+        # Human F4 reviews one call of one object kind; multi-call evidence is automatic
+        # only (282b, D4).
+        raise ValueError("placement proposal carries more than one call")
     if len(evidence.observations) != len(ledger.requirements):
         raise ValueError("placement observation coverage changed")
     indices = tuple(item.index for item in evidence.edits)

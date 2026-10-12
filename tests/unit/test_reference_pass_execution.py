@@ -306,6 +306,7 @@ def execute(
     deadline_seconds: float = 30.0,
     allow_single: bool = False,
     automatic_add: Any = None,
+    edit_rounds: int = 1,
 ) -> Any:
     support = support_override or support_request()
     admissions: list[Any] = []
@@ -368,7 +369,8 @@ def execute(
         settings=SimpleNamespace(
             correction=SimpleNamespace(
                 references=references, review=SimpleNamespace(automatic_add=automatic_add)
-            )
+            ),
+            execution=SimpleNamespace(max_edit_rounds=edit_rounds),
         )
     )
     authorization: Any = SimpleNamespace(
