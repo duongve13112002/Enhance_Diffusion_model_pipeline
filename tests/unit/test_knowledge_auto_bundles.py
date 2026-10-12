@@ -488,9 +488,15 @@ def test_sigma_forms_fold_caselessly_to_one_spelling_property(text: str) -> None
     except AutoBundleError as error:
         assert error.code == "keyword_empty_after_normalization"
         return
-    for variant in (text.upper(), text.lower(), text.replace("ς", "σ"), text.replace("σ", "ς")):  # noqa: RUF001
+    final_sigma, sigma = "ς", "σ"  # noqa: RUF001
+    for variant in (
+        text.upper(),
+        text.lower(),
+        text.replace(final_sigma, sigma),
+        text.replace(sigma, final_sigma),
+    ):
         assert normalize_ingress_text(variant, field="keyword") == folded
-    assert folded.replace("ς", "σ") == unicodedata.normalize("NFC", folded.casefold())  # noqa: RUF001
+    assert folded.replace(final_sigma, sigma) == unicodedata.normalize("NFC", folded.casefold())
 
 
 def test_no_nfd_code_point_lowercases_to_more_than_one_character() -> None:
