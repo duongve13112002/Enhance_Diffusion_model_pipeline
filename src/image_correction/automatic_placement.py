@@ -112,6 +112,10 @@ REASON_NOTHING_TO_ADD: Final = "automatic_add_nothing_to_add"
 REASON_DEADLINE_EXCEEDED: Final = "automatic_add_deadline_exceeded"
 # The selection does not fit the record's protocol bounds (AUTOMATIC_PLACEMENT_MAX_BYTES).
 REASON_RECORD_BOUNDS: Final = "automatic_add_record_bounds"
+# Decision 287a ``replan``: no re-planner is composed or it failed outside a named refusal.
+PLACEMENT_REPLAN_UNAVAILABLE: Final = "placement_replan_unavailable"
+# Route k's evidence, record or bundle does not bind route k (never another route's boxes).
+PLACEMENT_ROUTE_BINDING_MISMATCH: Final = "placement_route_binding_mismatch"
 AUTOMATIC_ADD_REASONS: Final = frozenset(
     {
         REASON_PROPOSAL_INVALID,
@@ -224,9 +228,9 @@ class AutomaticPlacementRecord(_RecordData):
     additional_kinds: Annotated[
         tuple[AutomaticPlacementKind, ...], Field(max_length=MAX_PLAN_KINDS - 1)
     ] = Field(default=(), exclude_if=lambda value: not value)
-    # The single route a placement job may run (ordered_service_ids[0]) and its frozen seed.
-    # P3-6: a placement job has no editor fallback; the frozen boxes, seed and record bind
-    # this one route, so ``fallback_service_ids`` does not apply and the job runs only it.
+    # The route this selection binds and its frozen seed. P3-6: by default a placement job
+    # has no editor fallback and runs only route 0 (ordered_service_ids[0]); under decision
+    # 287a ``replan`` each fallback route k >= 1 gets its own record naming route k.
     service_id: RegistryId
     capability_id: RegistryId
     editor_seed: Annotated[int, Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)] | None
@@ -481,6 +485,29 @@ def _text_reason(ledger: RequirementLedger | None, default: str) -> str:
     return default
 
 
+def planning_readings(
+    ledger: RequirementLedger, evidence: PendingPlacementEvidence
+) -> tuple[tuple[ObservationVerdict, ...], dict[int, EditProposal]]:
+    """The stored observation verdicts and edit proposals of a stopped ADD plan."""
+
+    if len(evidence.observations) != len(ledger.requirements):
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    indices = tuple(item.index for item in evidence.edits)
+    if indices != tuple(sorted(set(indices))) or any(
+        i >= len(ledger.requirements) for i in indices
+    ):
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    verdicts = tuple(
+        ObservationVerdict(item.status, item.observation_type, item.evidence)
+        for item in evidence.observations
+    )
+    edits = {
+        item.index: EditProposal(item.scope, item.target, item.operation, item.instruction)
+        for item in evidence.edits
+    }
+    return verdicts, edits
+
+
 def derive_selection(
     *,
     request: CorrectionRequest | CorrectionRequestV06,
@@ -502,21 +529,7 @@ def derive_selection(
     batched per call, D4 chunks); a missing, extra or unparsable reply is invalid.
     """
 
-    if len(evidence.observations) != len(ledger.requirements):
-        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
-    indices = tuple(item.index for item in evidence.edits)
-    if indices != tuple(sorted(set(indices))) or any(
-        i >= len(ledger.requirements) for i in indices
-    ):
-        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
-    verdicts = tuple(
-        ObservationVerdict(item.status, item.observation_type, item.evidence)
-        for item in evidence.observations
-    )
-    edits = {
-        item.index: EditProposal(item.scope, item.target, item.operation, item.instruction)
-        for item in evidence.edits
-    }
+    verdicts, edits = planning_readings(ledger, evidence)
     reading = limits.count_reading == "vlm_reading"
     placement_limit = placement_limits(
         planning,
@@ -790,6 +803,160 @@ def planning_inputs(
     return ledger, evidence, stopped
 
 
+# Protocol-bound: the top-level key of a re-planned route's planning evidence naming its route.
+PLACEMENT_ROUTE_KEY: Final = "placement_route"
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementRoute:
+    """Fallback route k >= 1 a re-planned selection binds (decision 287a)."""
+
+    index: int
+    service_id: str
+    capability_id: str
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "capability_id": self.capability_id,
+            "index": self.index,
+            "service_id": self.service_id,
+        }
+
+
+def active_placement_route(
+    job: DurableCorrectionJob,
+    kinds: frozenset[CorrectionArtifactKind],
+    *,
+    replan: bool,
+) -> int:
+    """The route whose placement artifacts bind the job now: 0 unless re-planning (287a).
+
+    Only an automatic ADD job (one holding the route-0 record) at cursor k >= 1 under
+    ``placement_fallback: replan`` reads route k's artifacts; every other job keeps route 0.
+    """
+
+    if (
+        replan
+        and job.candidate_review_mode == "automatic"
+        and job.candidate_index >= 1
+        and CorrectionArtifactKind.AUTOMATIC_PLACEMENT in kinds
+    ):
+        return job.candidate_index
+    return 0
+
+
+def planning_route(planning_evidence: bytes) -> PlacementRoute:
+    """Decode the route a re-planned PLANNING evidence names; any doubt raises ValueError."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate planning key")
+            result[key] = value
+        return result
+
+    try:
+        raw = loads_bounded(
+            planning_evidence, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique
+        )
+    except (UnicodeDecodeError, RecursionError) as error:
+        raise ValueError("planning evidence is not decodable") from error
+    route = raw.get(PLACEMENT_ROUTE_KEY) if isinstance(raw, dict) else None
+    if not isinstance(route, dict) or set(route) != {"capability_id", "index", "service_id"}:
+        raise ValueError("planning evidence names no placement route")
+    index, service_id, capability_id = route["index"], route["service_id"], route["capability_id"]
+    if (
+        type(index) is not int
+        or index < 1
+        or type(service_id) is not str
+        or not service_id
+        or type(capability_id) is not str
+        or not capability_id
+    ):
+        raise ValueError("planning evidence route is invalid")
+    return PlacementRoute(index=index, service_id=service_id, capability_id=capability_id)
+
+
+def _owned_artifact_bytes(store: CorrectionJobStore, job_id: str, item: Any) -> bytes:
+    data = store.read_artifact(item.artifact_id)
+    if (
+        item.job_id != job_id
+        or item.sha256 != hashlib.sha256(data).hexdigest()
+        or item.size_bytes != len(data)
+    ):
+        raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH)
+    return data
+
+
+def replan_artifacts(
+    store: CorrectionJobStore, job_id: str, *, route_index: int, service_id: str
+) -> tuple[bytes, bytes]:
+    """Route k's stored (planning evidence, record) bytes; never another route's (287a).
+
+    The one re-planned record naming route k's service selects the one re-planned planning
+    evidence its digest binds, and that evidence must name route k, the same service and the
+    record's capability. Route-0 kinds are never read here. Any doubt raises
+    ``PLACEMENT_ROUTE_BINDING_MISMATCH``.
+    """
+
+    if type(route_index) is not int or route_index < 1:
+        raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH)
+    artifacts = store.artifacts_for_job(job_id)
+    found: list[tuple[bytes, AutomaticPlacementRecord]] = []
+    for item in artifacts:
+        if item.kind is not CorrectionArtifactKind.REPLAN_AUTOMATIC_PLACEMENT:
+            continue
+        data = _owned_artifact_bytes(store, job_id, item)
+        try:
+            if item.media_type != AUTOMATIC_PLACEMENT_MEDIA_TYPE:
+                raise ValueError("re-planned record media type changed")
+            record = decode_record(data)
+        except ValueError:
+            raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH) from None
+        if record.service_id == service_id:
+            found.append((data, record))
+    if len(found) != 1:
+        raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH)
+    record_bytes, record = found[0]
+    planning = [
+        item
+        for item in artifacts
+        if item.kind is CorrectionArtifactKind.REPLAN_PLANNING_EVIDENCE
+        and item.sha256 == record.planning_evidence_sha256
+    ]
+    if len(planning) != 1:
+        raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH)
+    planning_bytes = _owned_artifact_bytes(store, job_id, planning[0])
+    try:
+        route = planning_route(planning_bytes)
+    except ValueError:
+        raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH) from None
+    if route != PlacementRoute(route_index, service_id, record.capability_id):
+        raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH)
+    return planning_bytes, record_bytes
+
+
+def replan_bundle_artifact(store: CorrectionJobStore, job_id: str, *, plan_sha256: str) -> Any:
+    """The one re-planned review bundle whose plan digest is route k's re-derived plan."""
+
+    found = []
+    for item in store.artifacts_for_job(job_id):
+        if item.kind is not CorrectionArtifactKind.REPLAN_PLAN_REVIEW_BUNDLE:
+            continue
+        try:
+            raw = loads_bounded(
+                _owned_artifact_bytes(store, job_id, item), max_depth=MAX_STORED_JSON_DEPTH
+            )
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH) from None
+        if isinstance(raw, dict) and raw.get("audit_plan_sha256") == plan_sha256:
+            found.append(item)
+    if len(found) != 1:
+        raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH)
+    return found[0]
+
+
 @dataclass(frozen=True, slots=True)
 class VerifiedAutomaticPlacement:
     record: AutomaticPlacementRecord
@@ -898,8 +1065,6 @@ def accept_automatic_placement(
     candidate exists (R-190). Nothing here is a human attestation.
     """
 
-    from image_correction.support_assembly import policy_sha256 as policy_digest
-
     if outcome.auto_references is not None:
         raise AutomaticRefusal("G02", REASON_AUTO_REFERENCE_UNSUPPORTED)
     if outcome.placement_proposal is None or outcome.ledger is None:
@@ -911,7 +1076,138 @@ def accept_automatic_placement(
     ]
     if len(evidence_records) != 1:
         raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
-    planning_bytes = store.read_artifact(evidence_records[0].artifact_id)
+    return _record_selection(
+        store=store,
+        registry=registry,
+        request=request,
+        job=job,
+        planning_bytes=store.read_artifact(evidence_records[0].artifact_id),
+        planning=planning,
+        guard=guard,
+        limits=limits,
+        config_sha256=config_sha256,
+        service_id=service_id,
+        capability_id=capability_id,
+        editor_seed=editor_seed,
+        record_kind=CorrectionArtifactKind.AUTOMATIC_PLACEMENT,
+    )
+
+
+def replan_evidence_bytes(outcome: PreEditorOutcome, route: PlacementRoute) -> bytes:
+    """Route k's stopped planning outcome plus the route it binds, as stored bytes (287a)."""
+
+    payload = outcome.model_dump(mode="json")
+    if PLACEMENT_ROUTE_KEY in payload:
+        raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
+    payload[PLACEMENT_ROUTE_KEY] = route.payload()
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def stored_replan_evidence(
+    store: CorrectionJobStore, job_id: str, route: PlacementRoute
+) -> bytes | None:
+    """The one re-planned evidence already naming ``route`` (a resumed re-plan), or None.
+
+    A re-plan interrupted after its evidence write resumes from those bytes, so a second
+    VLM reading never yields a second record for the same route. More than one, or any
+    undecodable re-planned evidence, raises ``PLACEMENT_ROUTE_BINDING_MISMATCH``.
+    """
+
+    found: list[bytes] = []
+    for item in store.artifacts_for_job(job_id):
+        if item.kind is not CorrectionArtifactKind.REPLAN_PLANNING_EVIDENCE:
+            continue
+        data = _owned_artifact_bytes(store, job_id, item)
+        try:
+            named = planning_route(data)
+        except ValueError:
+            raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH) from None
+        if named.index == route.index or named.service_id == route.service_id:
+            if named != route:
+                raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH)
+            found.append(data)
+    if len(found) > 1:
+        raise AutomaticPlacementError(PLACEMENT_ROUTE_BINDING_MISMATCH)
+    return found[0] if found else None
+
+
+def accept_replanned_placement(
+    *,
+    store: CorrectionJobStore,
+    registry: ReviewedExecutionRegistry,
+    request: CorrectionRequest | CorrectionRequestV06,
+    job: DurableCorrectionJob,
+    route: PlacementRoute,
+    planning_bytes: bytes,
+    planning: PlacementPlanningSettings,
+    guard: PlacementSemanticGuardSettings | None,
+    limits: AutomaticAddSettings,
+    config_sha256: str,
+    editor_seed: int | None,
+) -> CorrectionReviewBundle:
+    """Store route k's re-planned evidence, record and review bundle (decision 287a).
+
+    The same derivation and limits as route 0 apply; only the route identity differs, and
+    every artifact uses the route-k kinds so route 0's evidence is never replaced. The job
+    must rest at route k, so the registry re-derives exactly these bytes. Idempotent: equal
+    bytes deduplicate in the store.
+    """
+
+    if job.candidate_index != route.index:
+        raise AutomaticRefusal("G25", PLACEMENT_ROUTE_BINDING_MISMATCH)
+    try:
+        if planning_route(planning_bytes) != route:
+            raise ValueError("re-planned evidence names another route")
+    except ValueError:
+        raise AutomaticRefusal("G25", PLACEMENT_ROUTE_BINDING_MISMATCH) from None
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.REPLAN_PLANNING_EVIDENCE,
+        "application/json",
+        planning_bytes,
+    )
+    bundle = _record_selection(
+        store=store,
+        registry=registry,
+        request=request,
+        job=job,
+        planning_bytes=planning_bytes,
+        planning=planning,
+        guard=guard,
+        limits=limits,
+        config_sha256=config_sha256,
+        service_id=route.service_id,
+        capability_id=route.capability_id,
+        editor_seed=editor_seed,
+        record_kind=CorrectionArtifactKind.REPLAN_AUTOMATIC_PLACEMENT,
+    )
+    store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.REPLAN_PLAN_REVIEW_BUNDLE,
+        "application/json",
+        bundle.model_dump_json().encode("utf-8"),
+    )
+    return bundle
+
+
+def _record_selection(
+    *,
+    store: CorrectionJobStore,
+    registry: ReviewedExecutionRegistry,
+    request: CorrectionRequest | CorrectionRequestV06,
+    job: DurableCorrectionJob,
+    planning_bytes: bytes,
+    planning: PlacementPlanningSettings,
+    guard: PlacementSemanticGuardSettings | None,
+    limits: AutomaticAddSettings,
+    config_sha256: str,
+    service_id: str,
+    capability_id: str,
+    editor_seed: int | None,
+    record_kind: CorrectionArtifactKind,
+) -> CorrectionReviewBundle:
+    from image_correction.support_assembly import policy_sha256 as policy_digest
+
     try:
         ledger, evidence, stopped = planning_inputs(planning_bytes)
         derived = derive_selection(
@@ -948,12 +1244,7 @@ def accept_automatic_placement(
     except ValueError:
         # Fail closed by name: a selection the record bounds cannot hold is never stored.
         raise AutomaticRefusal("G02", REASON_RECORD_BOUNDS) from None
-    store.add_artifact(
-        job.job_id,
-        CorrectionArtifactKind.AUTOMATIC_PLACEMENT,
-        AUTOMATIC_PLACEMENT_MEDIA_TYPE,
-        record_bytes,
-    )
+    store.add_artifact(job.job_id, record_kind, AUTOMATIC_PLACEMENT_MEDIA_TYPE, record_bytes)
     from image_correction.reviewed_authorizations import ReviewedAuthorizationError
 
     try:

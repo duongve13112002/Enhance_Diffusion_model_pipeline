@@ -39,7 +39,13 @@ from image_correction.audit_plan import (
     RegionSelection,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
-from image_correction.automatic_placement import AutomaticPlacementError, protected_mask_pngs
+from image_correction.automatic_placement import (
+    AutomaticPlacementError,
+    active_placement_route,
+    protected_mask_pngs,
+    replan_artifacts,
+    replan_bundle_artifact,
+)
 from image_correction.automatic_review import (
     AUTOMATIC_AUTHORIZATION_REFUSED,
     AUTOMATIC_PLACEMENT_UNAVAILABLE,
@@ -1083,6 +1089,11 @@ def register_human_reviewed_plan(
         raise OperatorReviewError("current requirement planner is unavailable")
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
+    # Decision 287a: an automatic ADD job may run each route on its own re-planned boxes,
+    # and those boxes bind only the route at the job cursor.
+    replan_scope = placement is None and holds_automatic_placement and _replans_placement(resolved)
+    if replan_scope and route_index != job.candidate_index:
+        raise OperatorReviewError("re-planned placement binds only the cursor route")
     capability = _require_selected_route(
         composition,
         resolved,
@@ -1090,6 +1101,7 @@ def register_human_reviewed_plan(
         capability_id=decision.capability_id,
         candidate_index=route_index,
         placement=placement_scope,
+        replan=replan_scope,
     )
 
     assets = composition.runtime.load_request_assets(
@@ -1197,6 +1209,7 @@ def register_human_reviewed_plan(
         placement=placement_scope,
         preservation_mode=request.policy.preservation_mode,
         global_edit=any(item.kind is RegionKind.GLOBAL for item in replay.plan.regions),
+        replan=replan_scope,
     )
     support_timeout = correction.service.support_timeout_seconds
     if support_timeout > 600:
@@ -1381,9 +1394,11 @@ def register_automatic_plan(
     except ReviewedAuthorizationError:
         raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED) from None
     placement_job = facts is not None
+    # Decision 287a ``replan``: each route of the chain runs on its own re-planned boxes.
+    replan = placement_job and _replans_placement(resolved)
     # The whole route chain (ordered, then the editor fallback list, decision 282c).
     routes = correction.candidate_policy.route_chain
-    if placement_job:
+    if placement_job and not replan:
         # A placement job only ever runs route 0 (the same window as an F4 child).
         routes = routes[:1]
     cursor = job.candidate_index
@@ -1393,11 +1408,21 @@ def register_automatic_plan(
         selected = settings.editor.services.get(service_id)
         if selected is None or not selected.production_eligible or selected.evaluation_only:
             raise AutomaticRefusal("G34", "automatic_route_not_production_eligible")
-    bundle_records = [
-        item
-        for item in store.artifacts_for_job(job_id)
-        if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
-    ]
+    if replan and facts is not None and _placement_route_index(composition, resolved, job) > 0:
+        # Route k >= 1 binds only its own re-planned record, evidence and bundle; the
+        # registry already re-derived them (``facts``), so a missing one never reaches here.
+        try:
+            bundle_records = [
+                replan_bundle_artifact(store, job_id, plan_sha256=facts.derived.plan_sha256)
+            ]
+        except AutomaticPlacementError as error:
+            raise AutomaticRefusal("G25", error.reason_code) from None
+    else:
+        bundle_records = [
+            item
+            for item in store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        ]
     if len(bundle_records) != 1:
         raise OperatorReviewError("automatic authorization needs exactly one stored plan")
     assets = composition.runtime.load_request_assets(
@@ -1420,11 +1445,19 @@ def register_automatic_plan(
             placement=placement_job,
             preservation_mode=request.policy.preservation_mode,
             global_edit=any(item.kind is RegionKind.GLOBAL for item in plan_regions),
+            replan=replan,
         )
         == routes[index]
     )
     if not eligible:
         raise AutomaticRefusal("G34", CANDIDATE_ROUTE_UNSUPPORTED)
+    if replan:
+        # The boxes bind exactly the cursor route; a later route gets its own re-plan, never
+        # a grant over these boxes. The coordinator rests only at eligible ordinals, so a
+        # gap here is a refusal, not a skip.
+        if eligible[0] != cursor:
+            raise AutomaticRefusal("G34", CANDIDATE_ROUTE_UNSUPPORTED)
+        eligible = eligible[:1]
     # Cheap structural refusals first, before any SAM spend (PM rule 3, D-A2).
     if not placement_job and any(item.kind is RegionKind.PLACEMENT for item in plan_regions):
         raise AutomaticRefusal("G31", AUTOMATIC_PLACEMENT_UNAVAILABLE)
@@ -1894,14 +1927,43 @@ def fork_reviewed_child(
     )
 
 
-def _route_window(resolved: ResolvedRuntimeSettings, *, placement: bool) -> tuple[str, ...]:
-    """Routes the coordinator may run for this job (mirrors ``_eligible_routes``)."""
+def _replans_placement(resolved: ResolvedRuntimeSettings) -> bool:
+    """Decision 287a ``replan``: an automatic ADD job may run every route of the chain."""
+
+    correction = resolved.settings.correction
+    automatic_add = None if correction is None else correction.review.automatic_add
+    return (
+        automatic_add is not None
+        and automatic_add.enabled
+        and automatic_add.placement_fallback == "replan"
+    )
+
+
+def _placement_route_index(
+    composition: CorrectionProductionComposition,
+    resolved: ResolvedRuntimeSettings,
+    job: DurableCorrectionJob,
+) -> int:
+    """The route whose placement artifacts bind the job now (0 unless re-planning)."""
+
+    kinds = frozenset(item.kind for item in composition.runtime.store.artifacts_for_job(job.job_id))
+    return active_placement_route(job, kinds, replan=_replans_placement(resolved))
+
+
+def _route_window(
+    resolved: ResolvedRuntimeSettings, *, placement: bool, replan: bool = False
+) -> tuple[str, ...]:
+    """Routes the coordinator may run for this job (mirrors ``_eligible_routes``).
+
+    ``replan`` (decision 287a) marks an automatic ADD job whose fallback routes each get
+    their own re-planned selection; an F4 placement child always keeps route 0 only.
+    """
 
     correction = resolved.settings.correction
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
     window = correction.candidate_policy.route_chain
-    return window[:1] if placement else window
+    return window[:1] if placement and not replan else window
 
 
 def _first_eligible_service_id(
@@ -1912,6 +1974,7 @@ def _first_eligible_service_id(
     preservation_mode: str | None,
     global_edit: bool,
     supports_pixel_exact: Callable[[str], bool] | None = None,
+    replan: bool = False,
 ) -> str | None:
     """The route the coordinator will run first: same predicate, routes from the cursor.
 
@@ -1922,7 +1985,7 @@ def _first_eligible_service_id(
     correction = resolved.settings.correction
     if correction is None:
         raise OperatorReviewError("human-reviewed editor route is not selected")
-    window = _route_window(resolved, placement=placement)
+    window = _route_window(resolved, placement=placement, replan=replan)
     read_capability = supports_pixel_exact or (
         lambda sid: _load_route_capabilities(resolved, sid).supports_pixel_exact
     )
@@ -1956,6 +2019,7 @@ def _require_first_eligible_route(
     placement: bool,
     preservation_mode: str,
     global_edit: bool,
+    replan: bool = False,
 ) -> None:
     """Authorize only the first route that can serve the job; none ends it unsupported."""
 
@@ -1965,6 +2029,7 @@ def _require_first_eligible_route(
         placement=placement,
         preservation_mode=preservation_mode,
         global_edit=global_edit,
+        replan=replan,
     )
     if first is None:
         if job is not None:
@@ -1988,9 +2053,10 @@ def _require_selected_route(
     capability_id: str,
     candidate_index: int,
     placement: bool,
+    replan: bool = False,
 ) -> EditorCapabilities:
     settings = resolved.settings
-    window = _route_window(resolved, placement=placement)
+    window = _route_window(resolved, placement=placement, replan=replan)
     if candidate_index < 0 or service_id not in window[candidate_index:]:
         raise OperatorReviewError("human-reviewed editor route is not selected")
     selected = settings.editor.services.get(service_id)
@@ -2474,11 +2540,35 @@ def _durable_review_bundle(
     expected_bundle_sha256: str,
     context: AuditPlanValidationContext,
 ) -> tuple[CorrectionArtifactRecord, CorrectionReviewBundle]:
-    records = tuple(
-        item
-        for item in composition.runtime.store.artifacts_for_job(job_id)
-        if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+    current = composition.runtime.store.get_job(job_id)
+    resolved = composition.resolved
+    # Decision 287a: an automatic ADD job re-planned for route k binds route k's own bundle.
+    replanned = (
+        current is not None
+        and isinstance(resolved, ResolvedRuntimeSettings)
+        and _placement_route_index(composition, resolved, current) > 0
     )
+    if replanned:
+        assert current is not None
+        try:
+            facts = composition.registry.automatic_placement_facts(
+                job_id, actor_id=current.actor_id
+            )
+            if facts is None:
+                raise OperatorReviewError("re-planned placement evidence is unavailable")
+            records: tuple[CorrectionArtifactRecord, ...] = (
+                replan_bundle_artifact(
+                    composition.runtime.store, job_id, plan_sha256=facts.derived.plan_sha256
+                ),
+            )
+        except (AutomaticPlacementError, ReviewedAuthorizationError):
+            raise OperatorReviewError("human-reviewed bundle is missing or changed") from None
+    else:
+        records = tuple(
+            item
+            for item in composition.runtime.store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        )
     if len(records) != 1 or records[0].sha256 != expected_bundle_sha256:
         raise OperatorReviewError("human-reviewed bundle is missing or changed")
     raw = _strict_json(composition.runtime.store.read_artifact(records[0].artifact_id))
@@ -2527,15 +2617,35 @@ def _verify_automatic_placement_receipt(
     """
 
     store = composition.runtime.store
-    evidence = [
-        item
-        for item in store.artifacts_for_job(job_id)
-        if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
-    ]
-    if len(evidence) != 1:
-        raise OperatorReviewError("automatic placement planning evidence is unavailable")
+    job = store.get_job(job_id)
+    route_index = 0 if job is None else _placement_route_index(composition, resolved, job)
+    if route_index > 0:
+        # Decision 287a: route k's receipt lives in its own re-planned evidence.
+        correction = resolved.settings.correction
+        if correction is None:
+            raise OperatorReviewError("automatic placement planning evidence is unavailable")
+        try:
+            planning_bytes, _ = replan_artifacts(
+                store,
+                job_id,
+                route_index=route_index,
+                service_id=correction.candidate_policy.route_chain[route_index],
+            )
+        except (AutomaticPlacementError, IndexError):
+            raise OperatorReviewError(
+                "automatic placement planning evidence is unavailable"
+            ) from None
+    else:
+        evidence = [
+            item
+            for item in store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+        ]
+        if len(evidence) != 1:
+            raise OperatorReviewError("automatic placement planning evidence is unavailable")
+        planning_bytes = store.read_artifact(evidence[0].artifact_id)
     try:
-        raw = _strict_json(store.read_artifact(evidence[0].artifact_id))
+        raw = _strict_json(planning_bytes)
         receipt = QwenAuditExecutionReceipt.model_validate(raw["placement_receipt"])
         stopped_plan_sha256 = raw["audit_plan_sha256"]
     except (KeyError, TypeError, ValueError) as error:
@@ -2547,13 +2657,18 @@ def _verify_automatic_placement_receipt(
         or receipt.plan_sha256 != stopped_plan_sha256
     ):
         raise OperatorReviewError("automatic placement receipt does not bind this request")
-    _verify_planner_receipt(resolved, receipt, request.output_dir)
+    if route_index > 0:
+        _verify_planner_receipt(resolved, receipt, request.output_dir, replan_route=route_index)
+    else:
+        _verify_planner_receipt(resolved, receipt, request.output_dir)
 
 
 def _verify_planner_receipt(
     resolved: ResolvedRuntimeSettings,
     receipt: QwenAuditExecutionReceipt | None,
     output_dir: str,
+    *,
+    replan_route: int = 0,
 ) -> None:
     vision = resolved.settings.require_vision()
     if receipt is None or receipt.model_id != configured_planner_identity(resolved)[1]:
@@ -2569,7 +2684,11 @@ def _verify_planner_receipt(
             approved_directories={"runs"},
             require_exists=True,
         )
-        if artifact_path.parent != run_path / "vlm":
+        # A decision-287a re-plan of route k writes its replies under ``vlm/replan-<k>``.
+        response_directory = run_path / "vlm"
+        if replan_route > 0:
+            response_directory = response_directory / f"replan-{replan_route:02d}"
+        if artifact_path.parent != response_directory:
             raise OperatorReviewError("Qwen audit artifact is outside the reviewed run")
         with artifact_path.open("rb") as stream:
             raw = stream.read(vision.max_response_bytes + 1)

@@ -734,13 +734,13 @@ class ReviewedExecutionRegistry:
         from image_correction.automatic_placement import (
             AUTOMATIC_PLACEMENT_MEDIA_TYPE,
             AutomaticPlacementError,
+            active_placement_route,
+            replan_artifacts,
             verify_stored_record,
         )
 
-        if not any(
-            item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
-            for item in self._store.artifacts_for_job(job_id)
-        ):
+        kinds = frozenset(item.kind for item in self._store.artifacts_for_job(job_id))
+        if CorrectionArtifactKind.AUTOMATIC_PLACEMENT not in kinds:
             return None
         if not isinstance(self._resolved, ResolvedRuntimeSettings):
             raise ReviewedAuthorizationError("placement resolution requires current settings")
@@ -774,10 +774,34 @@ class ReviewedExecutionRegistry:
             or self._now() >= job.deadline_at
         ):
             raise ReviewedAuthorizationError("automatic placement job binding changed")
-        record_bytes, record_media_type = self._artifact_bytes(
-            job_id, CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+        # Decision 287a: at fallback cursor k >= 1 under ``replan`` only route k's own
+        # re-planned record and evidence bind the job; route 0's boxes are never reused.
+        route_index = active_placement_route(
+            job, kinds, replan=automatic_add.placement_fallback == "replan"
         )
-        planning_bytes, _ = self._artifact_bytes(job_id, CorrectionArtifactKind.PLANNING_EVIDENCE)
+        route_chain = correction.candidate_policy.route_chain
+        if route_index == 0:
+            record_bytes, record_media_type = self._artifact_bytes(
+                job_id, CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+            )
+            planning_bytes, _ = self._artifact_bytes(
+                job_id, CorrectionArtifactKind.PLANNING_EVIDENCE
+            )
+        elif route_index < len(route_chain):
+            try:
+                planning_bytes, record_bytes = replan_artifacts(
+                    self._store,
+                    job_id,
+                    route_index=route_index,
+                    service_id=route_chain[route_index],
+                )
+            except AutomaticPlacementError as error:
+                raise ReviewedAuthorizationError(
+                    "automatic placement route binding changed"
+                ) from error
+            record_media_type = AUTOMATIC_PLACEMENT_MEDIA_TYPE
+        else:
+            raise ReviewedAuthorizationError("automatic placement route binding changed")
         request = self._stored_request_without_references(job_id)
         if record_media_type != AUTOMATIC_PLACEMENT_MEDIA_TYPE or (
             job.request_sha256 != self._request_digest(job_id)
@@ -800,7 +824,7 @@ class ReviewedExecutionRegistry:
         except (AutomaticPlacementError, ValueError, TypeError) as error:
             raise ReviewedAuthorizationError("automatic placement binding changed") from error
         if (
-            verified.record.service_id != correction.candidate_policy.ordered_service_ids[0]
+            verified.record.service_id != route_chain[route_index]
             or verified.record.editor_seed != correction.review.placement_editor_seed
         ):
             raise ReviewedAuthorizationError("automatic placement route binding changed")
@@ -1016,6 +1040,12 @@ class ReviewedExecutionRegistry:
         if evidence is None:
             return None
         try:
+            negation = evidence.negation_judgement
+            if negation is not None:
+                # Option 4: the VLM negation reply binds a stored reply even without a bundle.
+                verify_stored_replies(
+                    self._store, job_id, {"negation_judgement": negation.reply_sha256s}
+                )
             if evidence.bundle_sha256 is None:
                 return AutoReferenceMaterial(evidence=evidence, bundle=None)
             if self._store.auto_reference_purge_state(job_id) != "none":
@@ -1973,14 +2003,51 @@ class ReviewedExecutionRegistry:
         scope.bindings.append((job_id, audit_context, binding))
         return dict(binding)
 
+    def _review_bundle_records(self, job_id: str) -> list[Any]:
+        """The review bundle(s) binding the job now: route k's own one while re-planning."""
+        from image_correction.automatic_placement import (
+            AutomaticPlacementError,
+            active_placement_route,
+            replan_bundle_artifact,
+        )
+
+        artifacts = self._store.artifacts_for_job(job_id)
+        job = self._store.get_job(job_id)
+        correction = (
+            self._resolved.settings.correction
+            if isinstance(self._resolved, ResolvedRuntimeSettings)
+            else None
+        )
+        automatic_add = None if correction is None else correction.review.automatic_add
+        if (
+            job is None
+            or automatic_add is None
+            or active_placement_route(
+                job,
+                frozenset(item.kind for item in artifacts),
+                replan=automatic_add.placement_fallback == "replan",
+            )
+            == 0
+        ):
+            return [
+                item for item in artifacts if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+            ]
+        verified = self._verified_automatic(job_id, actor_id=job.actor_id)
+        if verified is None:
+            raise ReviewedAuthorizationError("planning review evidence is unavailable")
+        try:
+            return [
+                replan_bundle_artifact(
+                    self._store, job_id, plan_sha256=verified[0].derived.plan_sha256
+                )
+            ]
+        except AutomaticPlacementError as error:
+            raise ReviewedAuthorizationError("automatic placement route binding changed") from error
+
     def _stored_review_binding_uncached(
         self, job_id: str, audit_context: AuditPlanValidationContext
     ) -> dict[str, Any]:
-        records = [
-            item
-            for item in self._store.artifacts_for_job(job_id)
-            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
-        ]
+        records = self._review_bundle_records(job_id)
         if len(records) != 1:
             raise ReviewedAuthorizationError("planning review evidence is unavailable")
         record = records[0]

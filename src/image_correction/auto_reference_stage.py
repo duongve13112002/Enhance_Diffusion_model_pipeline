@@ -58,13 +58,23 @@ from image_correction.auto_reference_evidence import (
     FROZEN_BUNDLE_ABSENT,
     FROZEN_BUNDLE_EXPIRED,
     AuditVerdict,
+    AutoNegationJudgement,
+    AutoNegationVerdict,
     AutoReferenceEvidence,
     ReferenceConsistency,
     cap_reasons_for,
 )
 from image_correction.auto_reference_keywords import (
     KeywordCandidate,
+    NegationQuestion,
     extract_reference_keywords,
+)
+from image_correction.auto_reference_negation_judge import (
+    CORRECTION_NEGATION_JUDGE_TEMPLATE_ID,
+    CORRECTION_NEGATION_JUDGE_TEMPLATE_SHA256,
+    NegationJudgeCallable,
+    NegationRun,
+    run_negation_judgement,
 )
 from image_correction.auto_reference_synthesis import (
     PlacementSupport,
@@ -158,6 +168,7 @@ class AutoReferenceStage:
         placement_limits: PlacementLimits | None = None,
         placement_transport: PlacementTransport | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        negation_judge: NegationJudgeCallable | None = None,
     ) -> None:
         if not isinstance(settings, CorrectionReferenceSettings) or settings.mode != "auto":
             raise ValueError("the automatic reference stage needs references mode auto")
@@ -165,6 +176,10 @@ class AutoReferenceStage:
             raise ValueError("the automatic reference source bound must be positive")
         if (placement_limits is None) != (placement_transport is None):
             raise ValueError("placement limits and transport are supplied together")
+        # Option 4: a VLM judge exists exactly in mode vlm; never a silent word-list fallback.
+        if (settings.negation_judgement.mode == "vlm") != (negation_judge is not None):
+            raise ValueError("a negation judge is supplied exactly in negation mode vlm")
+        self._negation_judge = negation_judge
         # S8: an absent semantic guard deliberately leaves both values unset. The
         # keyword records placement_not_configured without spending a placement call.
         self._settings = settings
@@ -204,15 +219,42 @@ class AutoReferenceStage:
                     ledger,
                     failure=EXPLICIT_REFERENCES_PRESENT,
                     execution_extra_calls=request.policy.max_extra_vlm_calls,
+                    negation=self._negation_record(ledger, None),
                 ),
                 plan=plan,
             )
+        negation_runs: list[NegationRun] = []
+        negation_judge = self._negation_judge
+
+        def judge_negation(questions: tuple[NegationQuestion, ...]) -> Mapping[str, str] | None:
+            assert negation_judge is not None and settings.negation_judgement.timeout_seconds
+            run = run_negation_judgement(
+                negation_judge,
+                questions=questions,
+                request_text=original.raw_content,
+                ledger=ledger,
+                timeout_seconds=settings.negation_judgement.timeout_seconds,
+                owner_run_id=f"{request.request_id}.auto-reference-negation"[:256],
+                cancelled=cancelled,
+            )
+            negation_runs.append(run)
+            return run.verdicts
+
         extraction = extract_reference_keywords(
             ledger,
             plan,
             original=original,
             planner_settings=self._planner_settings,
             max_keywords=settings.max_keywords,
+            negation_judge=None if negation_judge is None else judge_negation,
+        )
+        negation_run = negation_runs[-1] if negation_runs else None
+        negation = self._negation_record(
+            ledger, negation_run, rejected=extraction.failure is not None
+        )
+        negation_replies = tuple(
+            StoredReply(stage="negation_judgement", sha256=item.sha256, content=item.content)
+            for item in (() if negation_run is None else negation_run.replies)
         )
         if extraction.failure is not None:
             return AutoReferenceStageResult(
@@ -221,8 +263,10 @@ class AutoReferenceStage:
                     ledger,
                     failure=NEGATION_SCOPE_UNPROVEN,
                     execution_extra_calls=request.policy.max_extra_vlm_calls,
+                    negation=negation,
                 ),
                 plan=plan,
+                replies=negation_replies,
             )
         requested = extraction.requested
         retrieved: RetrievedBundle | None = None
@@ -364,8 +408,9 @@ class AutoReferenceStage:
             cap_reasons=cap_reasons_for(
                 decided.outcomes, retrieval_failure=failure, excluded=extraction.excluded
             ),
+            negation_judgement=negation,
         )
-        stored = (*replies, *placement_replies)
+        stored = (*negation_replies, *replies, *placement_replies)
         pending = (
             None
             if decided.placement_proposal is None
@@ -412,6 +457,36 @@ class AutoReferenceStage:
             placement_proposal=pending,
             placement_receipt=receipt,
             placement_prompt_sha256=prompt_digest,
+        )
+
+    def _negation_record(
+        self, ledger: RequirementLedger, run: NegationRun | None, *, rejected: bool = False
+    ) -> AutoNegationJudgement | None:
+        """The option-4 record: absent in word-list mode, else what the one call did.
+
+        ``rejected`` marks an extraction that refused the verdicts it was given; such a
+        judgement records a failure and no verdict, so evidence never shows unused ones.
+        """
+
+        if self._negation_judge is None:
+            return None
+        failure = None if run is None else run.failure
+        verdicts = {} if run is None or run.verdicts is None else run.verdicts
+        if rejected and run is not None and failure is None:
+            failure, verdicts = "vlm_verdicts_rejected", {}
+        return AutoNegationJudgement(
+            mode="vlm",
+            template_id=CORRECTION_NEGATION_JUDGE_TEMPLATE_ID,
+            template_sha256=CORRECTION_NEGATION_JUDGE_TEMPLATE_SHA256,
+            request_sha256=ledger.original_prompt_sha256,
+            calls=0 if run is None else run.calls,
+            reply_sha256s=() if run is None else tuple(item.sha256 for item in run.replies),
+            model=None if run is None else run.model,
+            failure=failure,
+            verdicts=tuple(
+                AutoNegationVerdict(requirement_id=key, verdict=value)  # type: ignore[arg-type]
+                for key, value in verdicts.items()
+            ),
         )
 
     def _retrieve(
@@ -524,6 +599,7 @@ def _evidence(
     *,
     failure: str,
     execution_extra_calls: int,
+    negation: AutoNegationJudgement | None,
 ) -> AutoReferenceEvidence:
     return AutoReferenceEvidence(
         schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
@@ -538,6 +614,7 @@ def _evidence(
         if settings.multipass.enabled
         else None,
         cap_reasons=cap_reasons_for((), retrieval_failure=failure),
+        negation_judgement=negation,
     )
 
 

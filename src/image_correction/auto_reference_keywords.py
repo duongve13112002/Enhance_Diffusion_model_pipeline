@@ -13,7 +13,10 @@ keyword, and the reason is recorded.
    zero is ``count_zero`` and an unproven count is ``count_unproven``.
 4. Every planner segment holding its span or one of its query attribute spans is proven
    negation-free in a supported language (``auto_reference_negation``, T4); otherwise
-   ``negation_scope_unproven``, which caps the job.
+   ``negation_scope_unproven``, which caps the job. With a ``negation_judge`` (option 4,
+   ``auto_reference_negation_judge``) the VLM's ``affirmed`` verdict is the proof instead:
+   ``negated`` excludes the keyword, ``unknown`` is ``negation_scope_unproven``, and a
+   judgement that returns no complete verdict set emits no keyword at all.
 5. Its query (its own prompt span plus the spans of its affirmative ATTRIBUTE
    dependents, merged in source order) normalizes under the knowledge contract, stays
    within the contract's query bound and uses one letter-script family.
@@ -30,7 +33,7 @@ creates a keyword (decision D6).
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -63,6 +66,13 @@ from image_correction.reviewed_ledger import ReviewedLedgerError, reviewed_negat
 
 KeywordStatus = Literal["request", "query_unsupported", "keyword_limit_exceeded"]
 Exclusion = Literal["negated", "removed", "count_zero", "count_unproven", "negation_scope_unproven"]
+# Protocol-bound: the VLM negation verdicts (option 4); only ``affirmed`` proves T4.
+NEGATION_VERDICTS = ("affirmed", "negated", "unknown")
+_VERDICT_EXCLUSION: dict[str, Exclusion | None] = {
+    "affirmed": None,
+    "negated": "negated",
+    "unknown": "negation_scope_unproven",
+}
 # Protocol-bound: a facet statement is "name: value" or "name=value" in one span; the
 # name uses the A2 facet-name alphabet (spaces and hyphens read as underscores).
 _FACET_STATEMENT = re.compile(r"^\s*([A-Za-z][A-Za-z _-]{0,63}?)\s*[:=]\s*(\S(?:.*\S)?)\s*$")
@@ -94,6 +104,20 @@ class KeywordExtraction:
 
 
 @dataclass(frozen=True, slots=True)
+class NegationQuestion:
+    """One keyword the VLM judges: its requirement, object text and request excerpts."""
+
+    requirement_id: str
+    text: str
+    # The exact request excerpts of the query spans, in source order.
+    excerpts: tuple[str, ...]
+
+
+# Returns a verdict per question's requirement id, or None when the judgement failed.
+NegationJudge = Callable[[tuple[NegationQuestion, ...]], Mapping[str, str] | None]
+
+
+@dataclass(frozen=True, slots=True)
 class _Query:
     text: str
     supported: bool
@@ -110,12 +134,15 @@ def extract_reference_keywords(
     planner_settings: RequirementPlannerSettings,
     max_keywords: int,
     removed_requirement_ids: Collection[str] = (),
+    negation_judge: NegationJudge | None = None,
 ) -> KeywordExtraction:
     """Return the affirmative ENTITY keywords of ``ledger`` in ledger order.
 
     The plan contributes only its reviewed REMOVE edits; generation has no plan and
     passes ``None`` with the (normally empty) ``removed_requirement_ids``, which are
-    always added to the plan's removals.
+    always added to the plan's removals. ``negation_judge`` replaces the word-list T4
+    proof; it is called at most once, with every keyword that passed steps 1-3 and has
+    trusted spans.
     """
 
     if type(max_keywords) is not int or max_keywords < 1:
@@ -146,21 +173,30 @@ def extract_reference_keywords(
         and item.source.prompt_sha256 == original.sha256
     )
     segment_bounds = tuple((item.start, item.end) for item in segments)
-    excluded: list[AutoExcludedRequirement] = []
-    candidates: list[KeywordCandidate] = []
+    rows: list[tuple[LedgerRequirement, Exclusion | None, _Query]] = []
     for entity in entities:
         reason = _exclusion(entity, ledger.requirements, negative=negative, removed=removed)
         query = _query(entity, ledger.requirements, original, negative)
         # A keyword without trusted spans is never requested (query_unsupported below);
         # one with spans is emitted only when every clause holding them is proven.
         if (
-            reason is None
+            negation_judge is None
+            and reason is None
             and query.spans
             and not _clauses_proven(
                 original.raw_content, query.spans, segment_bounds, affirmative_spans
             )
         ):
             reason = "negation_scope_unproven"
+        rows.append((entity, reason, query))
+    if negation_judge is not None:
+        judged = _judge(negation_judge, rows, original.raw_content)
+        if judged is None:
+            return KeywordExtraction(candidates=(), excluded=(), failure="negation_scope_unproven")
+        rows = judged
+    excluded: list[AutoExcludedRequirement] = []
+    candidates: list[KeywordCandidate] = []
+    for entity, reason, query in rows:
         if reason is not None:
             excluded.append(AutoExcludedRequirement(requirement_id=entity.id, reason=reason))
             continue
@@ -181,6 +217,42 @@ def extract_reference_keywords(
             )
         )
     return KeywordExtraction(candidates=tuple(candidates), excluded=tuple(excluded))
+
+
+def _judge(
+    negation_judge: NegationJudge,
+    rows: list[tuple[LedgerRequirement, Exclusion | None, _Query]],
+    raw: str,
+) -> list[tuple[LedgerRequirement, Exclusion | None, _Query]] | None:
+    """Apply one VLM judgement to every pending row; None unless every verdict is valid."""
+
+    pending = tuple(
+        NegationQuestion(
+            requirement_id=entity.id,
+            text=entity.text,
+            excerpts=tuple(raw[start:end] for start, end in sorted(query.spans)),
+        )
+        for entity, reason, query in rows
+        if reason is None and query.spans
+    )
+    if not pending:
+        return rows
+    verdicts = negation_judge(pending)
+    if (
+        not isinstance(verdicts, Mapping)
+        or set(verdicts) != {item.requirement_id for item in pending}
+        or any(verdicts[item.requirement_id] not in NEGATION_VERDICTS for item in pending)
+    ):
+        return None
+    asked = {item.requirement_id for item in pending}
+    return [
+        (
+            entity,
+            _VERDICT_EXCLUSION[verdicts[entity.id]] if entity.id in asked else reason,
+            query,
+        )
+        for entity, reason, query in rows
+    ]
 
 
 def _exclusion(
@@ -319,4 +391,11 @@ def _stated(
     return tuple(texts), tuple(sorted(facets.items()))
 
 
-__all__ = ["KeywordCandidate", "KeywordExtraction", "extract_reference_keywords"]
+__all__ = [
+    "NEGATION_VERDICTS",
+    "KeywordCandidate",
+    "KeywordExtraction",
+    "NegationJudge",
+    "NegationQuestion",
+    "extract_reference_keywords",
+]

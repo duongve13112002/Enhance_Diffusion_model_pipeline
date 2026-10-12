@@ -294,6 +294,8 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
             # R3-AUTO-ADD: both hooks stay off while the profile declares no automatic ADD.
             assert kwargs.pop("automatic_placement_acceptor") is None
             assert kwargs.pop("terminal_observer") is None
+            # Decision 287a: no placement re-plan without ``placement_fallback: replan``.
+            assert kwargs.pop("automatic_placement_replanner") is None
             assert kwargs == {
                 "store": store,
                 "requirement_runtime": requirement_runtime,
