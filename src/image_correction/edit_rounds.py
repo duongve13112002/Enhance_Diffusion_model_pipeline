@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -28,6 +28,9 @@ if TYPE_CHECKING:
 # failures, blocking issues, structural verdicts and unknowns stop the loop.
 RETRYABLE_REASON_CODES = frozenset({"mandatory_visual_failure", "mandatory_requirement_failed"})
 EDIT_ROUND_PREFIX = "edit-round-"
+# Named skips (RR2): a retry-shaped result that gets no further round always says why.
+ROUND_SCOPE_UNSUPPORTED = "edit_round_scope_unsupported"
+ROUNDS_NOT_APPLICABLE_RESIZED = "edit_rounds_not_applicable_resized"
 
 
 def effective_edit_rounds(
@@ -70,14 +73,7 @@ def round_scope(
 ) -> ReferencePass | None:
     """The plan edits owning every violated requirement; None when the scope is not exact."""
 
-    if (
-        result.status is not PipelineStatus.NOT_COMPLETED
-        or set(result.reason_codes) != RETRYABLE_REASON_CODES
-        or result.multipass
-        or result.final_candidate is None
-        or result.technical_report is None
-        or result.sent_resize is not None
-    ):
+    if not retry_shaped(result) or result.multipass or result.sent_resize is not None:
         return None
     violated = violated_requirement_ids(result, binding)
     plan = support.reviewed_plan.plan
@@ -95,6 +91,31 @@ def round_scope(
         reference_ids=references,
         omitted_reference_ids=(),
     )
+
+
+def round_skip_reason(
+    result: CorrectionPipelineResult,
+    binding: ReviewedCorrectionBinding,
+    support: SupportAssemblyRequest,
+    *,
+    within: Collection[str] | None = None,
+) -> str | None:
+    """Why a retry-shaped result gets no round; None when it is not retry-shaped or one applies.
+
+    A resized send has no source chain at the original geometry (the round validator binds
+    each round to the previous final), and an inexact scope would re-edit an unowned or
+    already satisfied requirement; both stop by name, never silently. ``within`` limits the
+    owning edits to one multipass pass, so a lost earlier kind is an inexact scope too.
+    """
+
+    if not retry_shaped(result):
+        return None
+    if result.sent_resize is not None:
+        return ROUNDS_NOT_APPLICABLE_RESIZED
+    owners = round_scope(result, binding, support, 2)
+    if owners is None or (within is not None and not set(owners.edit_ids).issubset(within)):
+        return ROUND_SCOPE_UNSUPPORTED
+    return None
 
 
 def run_edit_rounds(
@@ -118,15 +139,19 @@ def run_edit_rounds(
     round masks, and a passing round is re-verified against the whole request.
     """
 
-    if round_scope(first, first_binding, support, 2) is None:
+    if not retry_shaped(first):
         return first
     max_rounds = effective_edit_rounds(support, resolved)
     if max_rounds == 1:
+        # Rounds are off by configuration; nothing is skipped.
         return first
+    skipped = round_skip_reason(first, first_binding, support)
+    if skipped is not None:
+        return _with_reason(first, skipped)
     if auto_references is not None or first.auto_references is not None:
         # Automatic reference identity is bound to one candidate; a re-edit would need
         # a new identity judgement the rounds loop does not own (open question).
-        return _with_reason(first, "edit_round_scope_unsupported")
+        return _with_reason(first, ROUND_SCOPE_UNSUPPORTED)
     placement_authority = registry.resolve_placement(
         authorization.job_id, actor_id=authorization.actor_id
     )
@@ -138,7 +163,8 @@ def run_edit_rounds(
     for ordinal in range(2, max_rounds + 1):
         scope = round_scope(current, bindings[-1], support, ordinal)
         if scope is None:
-            return _chain(current, results)
+            skipped = round_skip_reason(current, bindings[-1], support)
+            return _chain(current if skipped is None else _with_reason(current, skipped), results)
         if cancelled():
             return _chain(
                 current.model_copy(
@@ -182,12 +208,15 @@ def run_edit_rounds(
         bindings.append(binding)
         masks.append(_support_mask(current, binding))
         if current.status is PipelineStatus.PASSED_AUTOMATED_CHECKS:
-            return _chain(
-                _verify_whole(current, bindings, first_binding, registry, deadline_monotonic),
-                results,
-            )
+            whole = _verify_whole(current, bindings, first_binding, registry, deadline_monotonic)
+            if retry_shaped(whole):
+                # A whole-request failure has no round scope the loop owns: named stop.
+                whole = _with_reason(whole, ROUND_SCOPE_UNSUPPORTED)
+            return _chain(whole, results)
     if round_scope(current, bindings[-1], support, max_rounds + 1) is not None:
         current = _with_reason(current, "edit_rounds_exhausted")
+    elif (skipped := round_skip_reason(current, bindings[-1], support)) is not None:
+        current = _with_reason(current, skipped)
     return _chain(current, results)
 
 
@@ -233,6 +262,17 @@ def _support_mask(
         result.composite.support_mask_png
         if result.composite is not None
         else binding.work.diagnostic_support_mask_png
+    )
+
+
+def retry_shaped(result: CorrectionPipelineResult) -> bool:
+    """A technically clean candidate whose only defect is a violated mandatory requirement."""
+
+    return (
+        result.status is PipelineStatus.NOT_COMPLETED
+        and set(result.reason_codes) == RETRYABLE_REASON_CODES
+        and result.final_candidate is not None
+        and result.technical_report is not None
     )
 
 

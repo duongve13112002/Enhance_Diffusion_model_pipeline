@@ -78,6 +78,9 @@ COMPOSITE_EVIDENCE_UNBOUND = "composite_evidence_unbound"
 CANDIDATE_REVIEW_ROUTE_MISMATCH = "candidate_review_route_mismatch"
 # Protocol-bound reason: a placement child's candidate needs a human final count.
 PLACEMENT_FINAL_COUNT_REQUIRED = "placement_final_count_required"
+# Protocol-bound reason: a placement job (F4 child or automatic ADD) runs only the primary
+# route its record binds; a configured fallback list is skipped by this name (RR1).
+PLACEMENT_FALLBACK_NOT_APPLICABLE = "fallback_not_applicable_to_placement"
 # Protocol-bound reason of a zero-call route skip and of a job no route can serve.
 # Candidate records that prove no editor ran and no quality verdict exists.
 _UNSUPPORTED_SKIP_CODES = frozenset({CANDIDATE_ROUTE_UNSUPPORTED}) | ROUTE_ELIGIBILITY_REFUSALS
@@ -547,6 +550,7 @@ class CandidateCoordinator:
                 job_id,
                 CorrectionJobState.CANDIDATE_RUNNING,
                 expected_etag=job.etag,
+                reason_code=self._placement_route_note(job_id),
                 candidate_index=ordinal,
             )
             try:
@@ -1393,6 +1397,7 @@ class CandidateCoordinator:
             job_id,
             CorrectionJobState.CANDIDATE_RUNNING,
             expected_etag=job.etag,
+            reason_code=self._placement_route_note(job_id),
             candidate_index=ordinal,
         )
         self._persist_unsupported_skip(job_id, route, ordinal, ineligibility=ineligibility)
@@ -1474,12 +1479,13 @@ class CandidateCoordinator:
         change raises a conflict instead of being overwritten, as on the human path.
         ``extra_reasons`` are the precise stage reason codes kept in the disposition.
         """
+        note = self._placement_route_note(job_id)
         return settle_automatic_exit(
             self._store,
             job_id,
             gate_id=gate_id,
             reason_code=reason_code,
-            extra_reasons=extra_reasons,
+            extra_reasons=extra_reasons if note is None else (*extra_reasons, note),
             integrity_check=self._candidate_integrity,
             exclude_ordinals=exclude,
             expected_etag=expected_etag,
@@ -1510,8 +1516,17 @@ class CandidateCoordinator:
             for item in self._store.artifacts_for_job(job_id)
         )
 
+    def _placement_route_note(self, job_id: str) -> str | None:
+        """The named skip of a configured fallback list on a placement job (RR1), if any."""
+
+        if len(self._routes) > 1 and self._is_placement_job(job_id):
+            return PLACEMENT_FALLBACK_NOT_APPLICABLE
+        return None
+
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
         if self._is_placement_job(job_id):
+            # The placement record and its reviewed boxes bind route 0's service; the
+            # configured fallbacks are skipped by name (``_placement_route_note``).
             return self._routes[:1]
         # Edit rounds are route-owned same-editor re-edits (282c), so every chained route
         # stays eligible; a route runs only after the earlier ones ended uncompleted.

@@ -15,6 +15,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image
 
+import image_correction.edit_rounds as edit_rounds
 import image_correction.support_assembly as assembly
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
@@ -25,8 +26,11 @@ from image_correction.correction_pipeline import CorrectionPipelineResult, Pipel
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.edit_rounds import (
     RETRYABLE_REASON_CODES,
+    ROUND_SCOPE_UNSUPPORTED,
+    ROUNDS_NOT_APPLICABLE_RESIZED,
     effective_edit_rounds,
     round_scope,
+    round_skip_reason,
     run_edit_rounds,
 )
 from image_correction.editor_contracts import ReferenceSupport
@@ -41,6 +45,9 @@ from tests.unit.test_reference_pass_execution import (
     support_request,
 )
 from tests.unit.test_support_assembly import SOURCE_SHA
+
+# Multipass modes: sequential object passes (282b) and reference-overflow passes.
+_MODES = ("sequential", "overflow")
 
 
 class MissingEditDouble(EditorDouble):
@@ -300,6 +307,25 @@ def test_whole_request_failure_after_a_passing_round_never_passes(monkeypatch: A
     assert run_.result.status is PipelineStatus.NOT_COMPLETED
     assert run_.result.edit_rounds[-1].status is PipelineStatus.PASSED_AUTOMATED_CHECKS
     assert len(run_.editor.requests) == 2
+    # RR2: the loop owns no scope for a whole-request failure, and says so.
+    assert ROUND_SCOPE_UNSUPPORTED in run_.result.reason_codes
+
+
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("rounds", [1, 2])
+def test_multipass_whole_request_failure_names_the_skip_only_with_rounds(
+    monkeypatch: Any, mode: str, rounds: int
+) -> None:
+    result, editor, *_ = _sequential(
+        monkeypatch,
+        editor=EditorDouble(),
+        rounds=rounds,
+        mode=mode,
+        visual=VisualDouble(fail_whole=True),
+    )
+    assert result.status is PipelineStatus.NOT_COMPLETED
+    assert len(editor.requests) == 2 and not result.multipass_whole_verified
+    assert (ROUND_SCOPE_UNSUPPORTED in result.reason_codes) == (rounds > 1)
 
 
 def test_round_chain_validator_rejects_tampered_evidence(monkeypatch: Any) -> None:
@@ -412,8 +438,8 @@ def test_only_the_exact_retryable_outcome_is_eligible(
 def test_a_retryable_outcome_without_an_exact_single_pass_scope_is_not_re_edited(
     update: dict[str, object],
 ) -> None:
-    # A multipass (sequential ADD) result, a missing candidate or report, or a resized send
-    # has no exact round scope, so no round runs (residual for sequential results).
+    # A multipass result (its passes own their rounds), a missing candidate or report, or a
+    # resized send has no exact round scope, so no round runs.
     eligible = _eligible()
     assert round_scope(eligible.first, eligible.binding, eligible.support, 2) is not None
     candidate = eligible.first.model_copy(update=update)
@@ -452,10 +478,25 @@ class LosePresentKindDouble(EditorDouble):
         )
 
 
-def _sequential(monkeypatch: Any, *, editor: Any, rounds: int, composite: bool = True) -> Any:
+def _sequential(
+    monkeypatch: Any,
+    *,
+    editor: Any,
+    rounds: int,
+    composite: bool = True,
+    mode: str = "sequential",
+    visual: Any = None,
+) -> Any:
+    if mode == "overflow":
+        # RR2: a reference-overflow multipass (route cap 1, two references) gets the
+        # same rounds as a sequential object pass.
+        return execute(
+            monkeypatch, editor=editor, visual=visual, composite=composite, edit_rounds=rounds
+        )
     return execute(
         monkeypatch,
         editor=editor,
+        visual=visual,
         composite=composite,
         support_override=_two_reference_route(),
         automatic_add=_automatic_add("sequential"),
@@ -463,14 +504,15 @@ def _sequential(monkeypatch: Any, *, editor: Any, rounds: int, composite: bool =
     )
 
 
+@pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize("composite", [True, False])
 def test_sequential_missing_kind_is_re_edited_alone_keeping_present_kinds(
-    monkeypatch: Any, composite: bool
+    monkeypatch: Any, composite: bool, mode: str
 ) -> None:
     # F4: pass 2 (ed2) misses its kind once; the same editor re-edits only ed2 from that
     # pass's candidate, and the ed1 kind placed by pass 1 stays.
     result, editor, visual, _, sources = _sequential(
-        monkeypatch, editor=MissingEditDouble(misses=2), rounds=2, composite=composite
+        monkeypatch, editor=MissingEditDouble(misses=2), rounds=2, composite=composite, mode=mode
     )
     assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
     assert len(editor.requests) == len(result.multipass) == 3
@@ -483,6 +525,7 @@ def test_sequential_missing_kind_is_re_edited_alone_keeping_present_kinds(
         failed.reference_pass.object_id,
     ]
     assert [item.edit_id for item in editor.requests[2].edits] == ["ed2"]
+    assert [item.reference_id for item in editor.requests[2].references] == ["ref2"]
     assert editor.requests[2].source.descriptor.sha256 == failed.final_candidate.descriptor.sha256
     assert sources[2] == failed.final_candidate.descriptor.sha256
     assert all(item.technical_report.source_sha256 == SOURCE_SHA for item in result.multipass)
@@ -494,28 +537,36 @@ def test_sequential_missing_kind_is_re_edited_alone_keeping_present_kinds(
     assert [suffix for _, suffix in visual.calls] == ["pass-1", "pass-2", "pass-3", "whole-3"]
 
 
+@pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize(("rounds", "editor_calls"), [(1, 2), (2, 3), (3, 4)])
 def test_sequential_rounds_stop_at_the_configured_maximum(
-    monkeypatch: Any, rounds: int, editor_calls: int
+    monkeypatch: Any, rounds: int, editor_calls: int, mode: str
 ) -> None:
     result, editor, *_ = _sequential(
-        monkeypatch, editor=MissingEditDouble(misses=10), rounds=rounds
+        monkeypatch, editor=MissingEditDouble(misses=10), rounds=rounds, mode=mode
     )
     assert result.status is PipelineStatus.NOT_COMPLETED
     assert len(editor.requests) == len(result.multipass) == editor_calls
     assert ("edit_rounds_exhausted" in result.reason_codes) == (rounds > 1)
+    assert ROUND_SCOPE_UNSUPPORTED not in result.reason_codes
     assert not result.multipass_whole_verified
 
 
-def test_sequential_pass_that_loses_a_present_kind_is_not_re_edited(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("rounds", [1, 3])
+def test_sequential_pass_that_loses_a_present_kind_is_not_re_edited(
+    monkeypatch: Any, mode: str, rounds: int
+) -> None:
     # The violated ed1 requirement is owned by an earlier pass, not this pass's edits,
-    # so the fail-closed allowlist stops instead of re-editing.
+    # so the fail-closed allowlist stops instead of re-editing, and names the skip
+    # whenever rounds are configured (RR2).
     result, editor, *_ = _sequential(
-        monkeypatch, editor=LosePresentKindDouble(), rounds=3, composite=False
+        monkeypatch, editor=LosePresentKindDouble(), rounds=rounds, composite=False, mode=mode
     )
-    assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert result.status is PipelineStatus.NOT_COMPLETED
     assert len(editor.requests) == 2
     assert "edit_rounds_exhausted" not in result.reason_codes
+    assert (ROUND_SCOPE_UNSUPPORTED in result.reason_codes) == (rounds > 1)
 
 
 def test_multipass_validator_requires_a_same_scope_re_edit_after_a_failed_pass(
@@ -557,3 +608,109 @@ def test_unowned_violated_mandatory_requirement_is_not_re_edited() -> None:
         reviewed_plan=eligible.support.reviewed_plan.model_copy(update={"plan": unowned}),
     )
     assert round_scope(eligible.first, eligible.binding, support, 2) is None
+
+
+def _unowned_support() -> Any:
+    eligible = _eligible()
+    plan = eligible.support.reviewed_plan.plan
+    edits = tuple(
+        edit.model_copy(
+            update={"requirement_ids": tuple(v for v in edit.requirement_ids if v != "q2")}
+        )
+        for edit in plan.edits
+    )
+    return replace(
+        eligible.support,
+        reviewed_plan=eligible.support.reviewed_plan.model_copy(
+            update={"plan": plan.model_copy(update={"edits": edits})}
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("update", "unowned", "within", "expected"),
+    [
+        ({}, False, None, None),
+        ({}, False, ("ed2",), None),
+        ({}, False, ("ed1",), ROUND_SCOPE_UNSUPPORTED),
+        ({}, True, None, ROUND_SCOPE_UNSUPPORTED),
+        ({"sent_resize": object()}, False, None, ROUNDS_NOT_APPLICABLE_RESIZED),
+        ({"status": PipelineStatus.NEEDS_REVIEW}, False, None, None),
+        ({"reason_codes": ("mandatory_preservation_failed",)}, False, None, None),
+    ],
+)
+def test_round_skip_reason_names_every_skip_of_a_retry_shaped_result(
+    update: dict[str, object], unowned: bool, within: tuple[str, ...] | None, expected: Any
+) -> None:
+    # RR2 class invariant: a retry-shaped result either has an exact scope or a named skip;
+    # a result that is not retry-shaped keeps only its own reasons.
+    eligible = _eligible()
+    support = _unowned_support() if unowned else eligible.support
+    candidate = eligible.first.model_copy(update=update)
+    assert round_skip_reason(candidate, eligible.binding, support, within=within) == expected
+
+
+def _rounds_without_editor(first: Any, support: Any, rounds: int) -> Any:
+    eligible = _eligible()
+
+    def unreachable(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a skipped round must not reach the editor")
+
+    composer: Any = SimpleNamespace(compose=unreachable)
+    registry: Any = SimpleNamespace(resolve_placement=unreachable)
+    resolved: Any = SimpleNamespace(
+        settings=SimpleNamespace(execution=SimpleNamespace(max_edit_rounds=rounds))
+    )
+    return run_edit_rounds(
+        first=first,
+        first_binding=eligible.binding,
+        auto_references=None,
+        composer=composer,
+        registry=registry,
+        authorization=SimpleNamespace(job_id="job", actor_id="actor"),
+        resolved=resolved,
+        support=support,
+        deadline_monotonic=time.monotonic() + 30.0,
+        cancelled=lambda: False,
+        select_transport_source=unreachable,
+    )
+
+
+@pytest.mark.parametrize("rounds", [1, 2])
+@pytest.mark.parametrize(
+    ("update", "unowned", "expected"),
+    [
+        ({"sent_resize": object()}, False, ROUNDS_NOT_APPLICABLE_RESIZED),
+        ({}, True, ROUND_SCOPE_UNSUPPORTED),
+    ],
+)
+def test_a_first_result_without_a_round_names_the_skip(
+    update: dict[str, object], unowned: bool, expected: str, rounds: int
+) -> None:
+    # RR2: the single-pass entry no longer returns a retry-shaped result silently; with
+    # rounds off by configuration (1) nothing is skipped, so nothing is named.
+    eligible = _eligible()
+    support = _unowned_support() if unowned else eligible.support
+    result = _rounds_without_editor(eligible.first.model_copy(update=update), support, rounds)
+    assert (expected in result.reason_codes) == (rounds > 1)
+    assert set(result.reason_codes) - {expected} == RETRYABLE_REASON_CODES
+    assert not result.edit_rounds
+
+
+@pytest.mark.parametrize("deployment", [2, 3])
+def test_a_round_whose_scope_turns_inexact_names_the_skip(
+    monkeypatch: Any, deployment: int
+) -> None:
+    # RR2 in-loop and after-loop exits: a labelled round_scope double makes every round
+    # result's scope inexact (as an unowned violation would), so no further round runs.
+    real = edit_rounds.round_scope
+
+    def first_only(result: Any, *args: Any) -> Any:
+        return None if result.reference_pass is not None else real(result, *args)
+
+    monkeypatch.setattr(edit_rounds, "round_scope", first_only)
+    run_ = run(monkeypatch, deployment_rounds=deployment, editor=MissingEditDouble(misses=10))
+    assert len(run_.editor.requests) == len(run_.result.edit_rounds) == 2
+    assert run_.result.status is PipelineStatus.NOT_COMPLETED
+    assert ROUND_SCOPE_UNSUPPORTED in run_.result.reason_codes
+    assert "edit_rounds_exhausted" not in run_.result.reason_codes

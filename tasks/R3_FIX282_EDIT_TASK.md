@@ -267,7 +267,7 @@ sha256 at handoff. Excludes this task file and the PM's `tasks/R3_FIX282_PLAN.md
 | `docs/note/N067-feature-configuration-matrix.md` | `bedc6e23ab3701b107e4f8dc3c9ca3f3e1909e62e02c04774be897948a744a2b` |
 | `docs/note/N068-blocking-gates-inventory.md` | `daee8fae198c1b0ba3756bd4153d9048ed74692962ffd0d663e4aa91d4b9c7ba` |
 | `docs/note/N075-automatic-mode-gate-map.md` | `8dc9757b14e7d82568f8c6f445ac4eead8206f7c3c7b8bfd1413b7957541dcde` |
-| `docs/note/N083-r3-fix282-editing-rounds-multikind.md` | `6d491f5419f7c5289e4400c1662cb53aecdff897b2c32d1529a3f1505939ad85` |
+| `docs/note/N083-r3-fix282-editing-rounds-multikind.md` (historical attempt-1 path; renamed to N084 in attempt 2, this hash no longer applies) | `6d491f5419f7c5289e4400c1662cb53aecdff897b2c32d1529a3f1505939ad85` |
 | `docs/note/R2-plural-support-preview.md` | `62575dd2c29b767688f5cdce06f1622ebc367637338b8d834011bb47cd13957c` |
 | `docs/note/R3-auto-add.md` | `85020d3240d02117a9732fbfac3116c51309b9152cda15ef99305f95f33528ab` |
 | `docs/note/README.md` | `f7f4954a7b3bd0a453893b464b37b2496ac1b2a71a3ce7c898577af61dc6f4ad` |
@@ -436,3 +436,79 @@ Stale routes (re-qualification owed): FLUX.2: requalify on dev in the GPU round.
 Residuals: Q5 no same-editor rounds after a sequential multi-kind plan beyond the pass's own edits; Q6/Q7 reason wording; P3-2 ordinal read as `delta` 2; closed grammar keeps the 64-box reply bound; D6 has no load-time token cross-check; earlier-round pixels may drift inside later cumulative support (whole verification checks the final image).
 
 not_run: live VLM count reading per language, FLUX.2 rounds on the 8 GB GPU, H200 fallback chain (blocked, Q8), Gemini paid calls; full suite (Ubuntu CI is canonical); Windows/Ubuntu manual CI. Mutant replays of attempt 1 not_run (targets changed; new mutants cover them).
+
+## Attempt 3 (opus-fix282-edit3, Claude Opus 5.5, effort high)
+
+Brief: RR1, RR2 (P2) and RR3-RR6 (P3) from the delta re-reviews. Head `cf427eb7`.
+
+### Progress log
+
+- Read: Attempt 2 section, both re-reviews, `candidate_coordinator` route loop and exhaustion exits, `automatic_review.settle_automatic_exit`, `correction_jobs.transition` (timeline = append-only `correction_events`), `automatic_placement` record and verify path, `reference_pass_execution`, `edit_rounds`.
+- RR1 design (option b): a placement job (automatic ADD or F4 child) runs only route 0, so every other configured route (ordered extras and `fallback_service_ids`) is skipped. The coordinator now names the skip: the `CANDIDATE_RUNNING` timeline event carries `fallback_not_applicable_to_placement`, and every automatic exit of such a job lists it in the disposition reason codes. The record is unchanged (hash-scoped bytes and golden digests stay).
+- RR2 design: drop the `sequential` gate in `run_reference_passes` (`_pass_retryable` is mode-agnostic), so a reference-overflow multipass gets same-editor rounds; `round_scope` returns a named reason for `sent_resize` instead of a silent `None`. Next: check `correction_pipeline._re_edited` (l.637) is mode-agnostic, then implement and sweep the bypass paths.
+- Done (code + tests green): RR1 `PLACEMENT_FALLBACK_NOT_APPLICABLE` in `candidate_coordinator.py` (`_placement_route_note`; both CANDIDATE_RUNNING transitions; `_automatic_exit` extra reasons); tests in `test_automatic_add_runtime.py` (15 passed). RR2: `edit_rounds.round_skip_reason(..., within=)`, `_retry_shaped`, constants `ROUND_SCOPE_UNSUPPORTED`/`ROUNDS_NOT_APPLICABLE_RESIZED`; named at first exit, in-loop exit, after-loop exit; `reference_pass_execution` drops both `sequential` gates and names the non-retryable pass exit; tests in `test_fix282_edit_rounds.py` (77 passed with `test_reference_pass_execution.py`).
+- Next: name a retry-shaped whole-request failure (single-pass `_verify_whole`, multipass l.401) as `edit_round_scope_unsupported`; docs (`config.py` docstring, `configs/README.md`, editing docs, N084 RR4 residual); RR3/RR5 fix-or-residual; RR6 row; focused run; Ruff/mypy; mutants; cleanup. (All done; see the result below.)
+
+### Attempt 3 result
+
+| Item | Fix | Tests |
+|---|---|---|
+| RR1 | `candidate_coordinator.PLACEMENT_FALLBACK_NOT_APPLICABLE` (`fallback_not_applicable_to_placement`): when more than one route is configured, a placement job's `CANDIDATE_RUNNING` timeline event and every automatic exit disposition name the skip; record bytes unchanged | `test_automatic_add_runtime.py`: fallback skipped by name (technical failure, unverified completion, unsupported route), no note without a fallback or a placement |
+| RR2 | Reference-overflow multipass now runs rounds (both `sequential` gates removed; `_pass_retryable`, `_re_edited` are mode-agnostic); `round_scope` returns `None` for `sent_resize`, and `round_skip_reason` names every skip | `test_fix282_edit_rounds.py`, parametrized over sequential and overflow modes |
+| RR3 | Residual (not local): the placement budget counts from the audit start, not the planning stage start; threading the stage deadline crosses runtime, planner and audit invocation. It fails closed: an overrun refuses as `placement_deadline_exceeded`, and the stage timeout still bounds the job | - |
+| RR4 | Residual documented in N084 (plan-wide numeral cross-check; a span may cite another noun's numeral) | - |
+| RR5 | `_admit_chunk` refuses a chunk's own `forbidden_conflict` (`CONFLICTS_WITH_NEGATION`) and a changed host (`anchor_keep_index` or anchor presence) as `COUNT_INCONSISTENT`; scene and existing-box jitter stays a residual (N084) | `test_fix282_chunking.py`: negation-conflict chunk, host-change chunk |
+| RR6 | Row 270 marked historical (attempt-1 N083 path, hash no longer applies) | - |
+
+RR2 sweep (every path where a retry-shaped result can stop without a further round):
+
+1. Single-pass first exit: `edit_rounds_not_applicable_resized` or `edit_round_scope_unsupported`.
+2. Single-pass in-loop exit when the next scope is `None`: named by `round_skip_reason`.
+3. After the loop: `edit_rounds_exhausted`, else the named skip.
+4. `max_rounds == 1`: rounds are off by configuration, so nothing is skipped and no code is added (tested).
+5. Automatic references: `edit_round_scope_unsupported`, in single-pass (`run_edit_rounds`) and in multipass (the retryable pass exit, now using the constant instead of a repeated string).
+6. A non-sequential (reference-overflow) multipass: runs rounds now.
+7. A multipass pass that is not retryable (lost earlier kind, inexact scope, resized): named through `round_skip_reason(..., within=scope.edit_ids)`.
+8. A whole-request failure (single-pass `_verify_whole`, multipass whole): `edit_round_scope_unsupported` when rounds are above 1.
+9. Cancel and deadline: already named (`edit_rounds_cancelled`, `edit_rounds_deadline_unavailable`, `multipass_cancelled`, `multipass_deadline_budget_unavailable`).
+10. A result that is not retry-shaped keeps its own reasons; it is not a round skip.
+11. Production callers: only the Gemini route (`gemini_correction_route.py:466/536`) and the OpenAI Images route (`openai_images_correction_route.py:580/632`), both through `run_reference_passes` then `run_edit_rounds`.
+
+Docs: `config.py` `CorrectionCandidatePolicySettings` docstring, `configs/README.md` (fallback paragraph), `docs/editors.md` (named round skips, placement note), N084 (RR1, RR2, RR4, RR5).
+
+Configuration audit: Configuration impact is none (no new or changed setting). The new literals are wire reason codes:
+
+| Literal | Location | Class | Test |
+|---|---|---|---|
+| `fallback_not_applicable_to_placement` | `candidate_coordinator.py` | protocol-bound | RR1 tests |
+| `edit_rounds_not_applicable_resized` | `edit_rounds.py` | protocol-bound | `round_skip_reason`, resized first result |
+| `edit_round_scope_unsupported` (now also used for skips) | `edit_rounds.py` | protocol-bound | sweep tests |
+
+`execution.max_edit_rounds` and `fallback_service_ids` are unchanged; see the attempt-2 audit rows.
+
+Mutants (scratch copy of `src tests prompts configs contracts scripts tasks`, focused test file, `-x -n 2`; exit 2 = stop after a failure):
+
+| Mutant | Result |
+|---|---|
+| M1: placement fallback note dropped | killed (1 failed) |
+| M2: resized skip returns `None` | killed (2) |
+| M3: overflow multipass gets no rounds | killed (2) |
+| M4: `within` pass-scope check dropped | killed (2) |
+| M5: chunk negation conflict ignored | killed (1) |
+| M6: chunk host change ignored | killed (1) |
+
+Checks:
+- Ruff on the 9 changed Python files: the first run found 1 import-order error, and `format --check` reported "1 file would be reformatted, 8 files already formatted". After the fix: "All checks passed!", "9 files already formatted".
+- mypy: "Success: no issues found in 266 source files".
+- Focused run, with the import origin asserted as the worktree `src`. It covered the 67 `test_*.py` files that import `edit_rounds`, `reference_pass_execution`, `candidate_coordinator`, `correction_pipeline` or `observation_audit` (this includes `test_json_depth.py`), plus `test_evidence_hash_scopes.py`; `tests/fixtures/*probe.py` was excluded.
+  - Result: "7221 passed, 2 warnings in 1565.03s".
+  - A first run was stopped at 91% by the tool time limit, with no failures up to that point. The rerun above also covers a later one-line change in `reference_pass_execution.py`, where a reason string was replaced by its equal constant. Ruff passes on that file.
+
+not_run: live VLM, editors and GPU (unchanged from attempt 2); the full suite (Ubuntu CI is canonical); Windows and Ubuntu manual CI; replays of attempt-2 mutants (their targets changed only where the new mutants cover them).
+
+### Attempt 3 handoff
+
+- **Current status:** RR1, RR2, RR5 and RR6 are fixed and tested. RR3 and RR4 are recorded as residuals. Nothing is committed; the PM commits.
+- **What was already done:** the code, tests, docs and N084 described above; the focused run, Ruff, mypy and 6 mutants; scratch deleted.
+- **What the next agent must do:** a delta review of the attempt-3 lines. At acceptance, the PM records the reason codes in `implementation-notes.md`.
+- **What must not be repeated:** the focused run (7221 passed on these bytes), Ruff, mypy and the mutants above.

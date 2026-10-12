@@ -635,7 +635,7 @@ class CorrectionPipelineResult(PipelineModel):
 
 
 def _re_edited(item: CorrectionPipelineResult, later: CorrectionPipelineResult | None) -> bool:
-    """Whether a failed sequential pass was re-edited by the next entry (decision 282c).
+    """Whether a failed pass (either multipass mode) was re-edited by the next entry (282c).
 
     The chain validator already binds the next entry's source to this candidate; the last
     entry of each object scope must still pass on its own.

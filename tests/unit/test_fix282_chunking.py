@@ -7,6 +7,7 @@ live VLM, SAM or editor evidence.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from image_correction.observation_audit import (
     MAX_CHUNKS_PER_KIND,
     MAX_PLACEMENT_CALLS,
     MAX_PLAN_KINDS,
+    PlacementAnchor,
     PlacementCode,
     PlacementSession,
     render_placement_call,
@@ -33,8 +35,11 @@ GRID = [
 ]
 
 
-def _session(count: int) -> tuple[str, Any, Any, PlacementSession]:
-    prompt, ledger, plan = plan_for([("entity", f"add {count} cups")], "cups")
+def _session(count: int, *, negation: bool = False) -> tuple[str, Any, Any, PlacementSession]:
+    items = [("entity", f"add {count} cups")]
+    if negation:
+        items.append(("negative", "no spoons"))
+    prompt, ledger, plan = plan_for(items, "cups")
     return (
         prompt,
         ledger,
@@ -130,6 +135,45 @@ def test_a_bad_chunk_refuses_the_kind(
     assert session.next_call() is None
     (decision,) = session.outcome().decisions
     assert decision.code is code
+
+
+@pytest.mark.parametrize(
+    ("conflict", "code"), [("n0", PlacementCode.CONFLICTS_WITH_NEGATION), ("none", None)]
+)
+def test_a_chunk_that_reports_a_negation_conflict_refuses_the_kind(
+    conflict: str, code: PlacementCode | None
+) -> None:
+    # RR5: the merge validates the first reply only, so a chunk's own conflict must count.
+    count = MAX_ADDED_INSTANCES + 6
+    _, _, plan, session = _session(count, negation=True)
+    assert plan.groups[0].forbidden_indices
+    first = _reply(count, GRID[:MAX_ADDED_INSTANCES], forbidden_conflict="none")
+    chunk = _reply(count, GRID[MAX_ADDED_INSTANCES:count], forbidden_conflict=conflict)
+    _run(session, [first, chunk])
+    assert session.next_call() is None
+    (decision,) = session.outcome().decisions
+    assert decision.code is code
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"anchor_keep_index": 0},
+        {"anchor": PlacementAnchor(name="table", relation="on", box=(0.1, 0.1, 0.5, 0.5))},
+    ],
+)
+def test_a_chunk_that_changes_its_host_is_inconsistent(changes: dict[str, Any]) -> None:
+    # RR5: the merged check keeps the first call's anchor, so a chunk naming another host
+    # (a labelled field edit of a parsed reply; this fixture has no relation) is refused.
+    count = MAX_ADDED_INSTANCES + 6
+    _, _, _, session = _session(count)
+    _run(session, [_reply(count, GRID[:MAX_ADDED_INSTANCES])])
+    call = session.next_call()
+    assert call is not None
+    (parsed,) = session.parse(call, _reply(count, GRID[MAX_ADDED_INSTANCES:count]))
+    session.record(call, (replace(parsed, **changes),))
+    (decision,) = session.outcome().decisions
+    assert decision.code is PlacementCode.COUNT_INCONSISTENT
 
 
 def test_a_first_reply_with_fewer_boxes_than_one_chunk_is_refused() -> None:

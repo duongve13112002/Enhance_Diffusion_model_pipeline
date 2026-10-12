@@ -4412,9 +4412,18 @@ class PlacementSession:
         if reply.status != "proposed":
             self._decisions[group.slot] = PlacementDecision(group, PlacementCode.UNRESOLVED)
             return
+        if reply.forbidden_conflict is not None:
+            # The merge validates the first reply only, so a chunk's own conflict refuses here.
+            self._decisions[group.slot] = PlacementDecision(
+                group, PlacementCode.CONFLICTS_WITH_NEGATION
+            )
+            return
+        # Scene and existing boxes jitter between calls; the merge keeps the first call's.
         if (
             reply.reading != state.first.reading
             or reply.visible_count != state.first.visible_count
+            or reply.anchor_keep_index != state.first.anchor_keep_index
+            or (reply.anchor is None) != (state.first.anchor is None)
             or len(reply.new_boxes) != expected
         ):
             self._decisions[group.slot] = PlacementDecision(

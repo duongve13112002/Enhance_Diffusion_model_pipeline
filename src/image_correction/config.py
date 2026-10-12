@@ -5298,6 +5298,9 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
     route runs only after every earlier route ended without a completed result. Edit
     rounds (``execution.max_edit_rounds``) re-edit with the same route and never count
     routes. Tracked profiles state ``fallback_service_ids`` explicitly, even when empty.
+    A placement job (F4 child or automatic ADD) runs only the first ordered route its
+    record binds; a configured chain beyond it is skipped as
+    ``fallback_not_applicable_to_placement`` in the job timeline and disposition.
     """
 
     mode: Literal["single", "ordered", "capability_aware"]

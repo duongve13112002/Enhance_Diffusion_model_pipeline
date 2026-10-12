@@ -92,7 +92,12 @@ def run_reference_passes(
         cap = min(cap, settings.total_reference_limit)
     sequential = _sequential_add(resolved, plan)
     # Local import: ``edit_rounds`` imports this module's persistence helper.
-    from image_correction.edit_rounds import effective_edit_rounds
+    from image_correction.edit_rounds import (
+        ROUND_SCOPE_UNSUPPORTED,
+        effective_edit_rounds,
+        retry_shaped,
+        round_skip_reason,
+    )
 
     if len(all_refs) <= cap and not sequential:
         return None
@@ -161,10 +166,11 @@ def run_reference_passes(
     placement_authority = registry.resolve_placement(
         authorization.job_id, actor_id=authorization.actor_id
     )
-    # Decision 282c/F4: a sequential object pass whose only defect is its own kind still
-    # missing is re-edited by the same editor from that pass's candidate, keeping every
-    # kind already present, up to the configured round maximum per pass.
-    rounds = effective_edit_rounds(support, resolved) if sequential else 1
+    # Decision 282c/F4: a pass (sequential object pass or reference-overflow pass) whose
+    # only defect is its own edits' requirements is re-edited by the same editor from that
+    # pass's candidate, keeping everything already present, up to the configured round
+    # maximum per pass.
+    rounds = effective_edit_rounds(support, resolved)
     tags: list[str] = []
     for index, scope in enumerate(passes, start=1):
         pass_round = 1
@@ -309,15 +315,21 @@ def run_reference_passes(
                 and result.final_candidate is not None
             ):
                 break
-            retryable = sequential and _pass_retryable(result, binding, scoped_support, scope)
+            retryable = _pass_retryable(result, binding, scoped_support, scope)
             if not retryable or pass_round >= rounds:
                 if retryable and rounds > 1:
                     result = _with_reason(result, "edit_rounds_exhausted")
+                elif rounds > 1 and (
+                    skipped := round_skip_reason(
+                        result, binding, scoped_support, within=scope.edit_ids
+                    )
+                ):
+                    result = _with_reason(result, skipped)
                 return _chain(result, results, ())
             if prepared is not None or result.auto_references is not None:
                 # Automatic reference identity is bound to one candidate (as in the
                 # single-pass rounds); a re-edit would need a new identity judgement.
-                return _chain(_with_reason(result, "edit_round_scope_unsupported"), results, ())
+                return _chain(_with_reason(result, ROUND_SCOPE_UNSUPPORTED), results, ())
             assert result.final_candidate is not None
             previous = result.final_candidate
             if mask is not None:
@@ -391,7 +403,11 @@ def run_reference_passes(
     whole = terminal_binding.whole_verifier(whole_work, final, whole_references)
     _persist_pass(registry, whole, len(passes), phase="whole")
     if whole.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS:
-        return _chain(whole, results, [whole])
+        terminal = whole
+        if rounds > 1 and retry_shaped(whole):
+            # A whole-request failure has no pass scope the rounds own: named stop (RR2).
+            terminal = _with_reason(whole, ROUND_SCOPE_UNSUPPORTED)
+        return _chain(terminal, results, [whole])
     # One whole-request visual call, then every automatic identity against that final.
     for ordinal, (prepared, scoped_support) in enumerate(
         zip(prepared_sets, supports, strict=True), start=1
