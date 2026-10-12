@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
@@ -39,6 +39,7 @@ _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _JOB_ID_PATH = re.compile(r"^gen-[0-9a-f]{24}$")
 _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 ROUTE_PREFIX = "/v1/generation/jobs"
+SERVICE_INFO_PATH = "/v1/generation/service-info"
 
 
 class _ApiModel(BaseModel):
@@ -65,6 +66,10 @@ class GenerationJobReceipt(_ApiModel):
     state: str
     reason_code: str | None
     version: int
+    # The digests that bind the job to its request and to the server's runtime profile; a
+    # client records them as the server-reported identity (the actor id is never echoed).
+    request_sha256: str
+    config_sha256: str
     cancel_requested: bool
     created_at: datetime
     updated_at: datetime
@@ -79,6 +84,8 @@ def _receipt(job: GenerationJob) -> GenerationJobReceipt:
         state=job.state.value,
         reason_code=job.reason_code,
         version=job.version,
+        request_sha256=job.request_sha256,
+        config_sha256=job.config_sha256,
         cancel_requested=job.cancel_requested,
         created_at=job.created_at,
         updated_at=job.updated_at,
@@ -200,6 +207,10 @@ def _authorize(authorizer: Callable[[Request], str], request: Request) -> str:
     return actor_id
 
 
+async def _resolved[T](value: T) -> T:
+    return value
+
+
 def _checked_job_id(job_id: str) -> str:
     if _JOB_ID_PATH.fullmatch(job_id) is None:
         raise GenerationPipelineError("generation_job_not_found", 404)
@@ -211,6 +222,7 @@ def create_generation_jobs_router(
     service: GenerationPipelineService,
     limits: CorrectionJobsApiLimits,
     authorize_request: Callable[[Request], str],
+    identity: Mapping[str, Any],
 ) -> tuple[APIRouter, _OwnedOperations]:
     """The routes plus the owned-operation registry the host closes at shutdown."""
 
@@ -236,6 +248,14 @@ def create_generation_jobs_router(
             # The exception text may carry prompt content; log only the type.
             _LOGGER.error("generation_route_failed", extra={"error_type": type(error).__name__})
             return _error(500, "generation_internal_error", limits)
+
+    @router.get(SERVICE_INFO_PATH)
+    async def service_info(request: Request) -> Response:
+        return await handled(
+            request,
+            lambda _actor_id: _resolved(dict(identity)),
+            success=lambda document: _json_response(document, 200, limits),
+        )
 
     @router.post(ROUTE_PREFIX)
     async def submit(request: Request) -> Response:
@@ -320,6 +340,27 @@ def create_generation_jobs_router(
             success=success,
         )
 
+    @router.get(ROUTE_PREFIX + "/{job_id}/deliverable")
+    async def deliverable(job_id: str, request: Request) -> Response:
+        def success(result: tuple[bytes, str]) -> Response:
+            data, media_type = result
+            if media_type not in _IMAGE_MEDIA_TYPES:
+                return _error(500, "generation_deliverable_media_invalid", limits)
+            if len(data) > limits.multipart.max_image_bytes:
+                return _error(500, "generation_response_too_large", limits)
+            return Response(
+                status_code=200,
+                content=data,
+                media_type=media_type,
+                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            )
+
+        return await handled(
+            request,
+            lambda actor_id: service.deliverable_bytes(actor_id, _checked_job_id(job_id)),
+            success=success,
+        )
+
     return router, operations
 
 
@@ -329,6 +370,7 @@ def mount_generation_routes(
     service: GenerationPipelineService,
     limits: CorrectionJobsApiLimits,
     authorize_request: Callable[[Request], str],
+    identity: Mapping[str, Any],
 ) -> None:
     """Add the routes and chain the service lifecycle into the app lifespan.
 
@@ -337,7 +379,7 @@ def mount_generation_routes(
     """
 
     router, operations = create_generation_jobs_router(
-        service=service, limits=limits, authorize_request=authorize_request
+        service=service, limits=limits, authorize_request=authorize_request, identity=identity
     )
     app.include_router(router)
     inner = app.router.lifespan_context
@@ -361,6 +403,7 @@ def mount_generation_routes(
 
 __all__ = [
     "ROUTE_PREFIX",
+    "SERVICE_INFO_PATH",
     "GenerationJobReceipt",
     "GenerationJobRequest",
     "GenerationSelectionRequest",

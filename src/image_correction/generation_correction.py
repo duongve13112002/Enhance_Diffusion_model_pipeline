@@ -67,6 +67,10 @@ _CAP_RECORD_UNREADABLE: Final = "cap_record_unreadable"
 _JOB_SUFFIX: Final = "-correction"
 _KEY_SUFFIX: Final = "-correction-key"
 _MediaType = Literal["image/png", "image/jpeg", "image/webp"]
+# Protocol-bound: the artifact kinds that hold a correction job's corrected image.
+_RESULT_KINDS: Final = frozenset(
+    {CorrectionArtifactKind.COMPOSITE_CANDIDATE, CorrectionArtifactKind.RAW_CANDIDATE}
+)
 
 
 class GenerationCorrectionError(RuntimeError):
@@ -141,6 +145,20 @@ class InProcessGenerationCorrector:
         if job is None or job.state.is_terminal:
             return
         await self._stop(correction, job.actor_id)
+
+    async def result_bytes(self, correction_job: str, sha256: str) -> tuple[bytes, str]:
+        """The stored corrected image the job record names by digest, with its media type.
+
+        Only a composite or raw candidate artifact of that correction job whose recorded
+        digest equals ``sha256`` is served; the store re-hashes the bytes on read."""
+
+        def read() -> tuple[bytes, str]:
+            for item in reversed(self._store.artifacts_for_job(correction_job)):
+                if item.sha256 == sha256 and item.kind in _RESULT_KINDS:
+                    return self._store.read_artifact(item.artifact_id), item.media_type
+            raise GenerationCorrectionError("correction_result_missing")
+
+        return await asyncio.to_thread(read)
 
     async def aclose(self) -> None:
         """Cancel every correction job started here that is still tracked and wait for each

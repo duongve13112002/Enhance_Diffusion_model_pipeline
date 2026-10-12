@@ -132,7 +132,8 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   `timing.json` (VLM load, GPU wait, rewrite call; decision 250b), `calls.json` (Gemini
   and Claude counts), `candidates/`, `deliverable.<ext>`. Per run: `environment.json`,
   `plan.json`, `run-summary.json`.
-- Nothing is retried. Gemini successes (provider response ids) count against the
+- The script never repeats a submission (HTTP mode: the client may re-send a call with the same
+  idempotency key after a transport error or 429/5xx; the service deduplicates). Gemini successes (provider response ids) count against the
   budget; failures do not. A case that could overspend is skipped; an overspend stops the
   run. A job that ignores the deadline cancel stops the run.
 - No file says a result is quality-accepted: `run-summary.json` records
@@ -143,9 +144,31 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   `abort_code: unexpected_error` and `incomplete`). Exit 1 is a finished run, never an
   error. Plan examples: `r3-e2e-generation-plan.example.json` (text-only prompts) and
   `r3-e2e-generation-reference-plan.example.json` (reference-concept prompts; needs the
-  reference switches and a retrieval index, see the runbook). A profile with
-  `correction.mode: after_generation` is refused (`correction_not_wired`); that path needs
-  the `correction-serve` HTTP service.
+  reference switches and a retrieval index, see the runbook).
+- Modes. Without `--service-client` the service starts in this process and
+  `environment.json` says `generation_service.mode: in_process`; a profile with
+  `correction.mode: after_generation` is then refused (`correction_requires_http_mode`),
+  never run with correction silently off. With `--service-client <client config under
+  configs/>` (example `configs/evaluation/r3-gen-8gb-correction-client.example.yaml`) the driver
+  loads no model and talks to a running `correction-serve` over the generation-jobs API
+  (`generation_http_client.py`; every client setting is required, a non-loopback endpoint needs
+  HTTPS, a key and `allow_remote_endpoint`, decision 265). It first reads
+  `GET /v1/generation/service-info` and refuses a server whose contract or `service_id` is not the
+  configured one, whose runtime digest is not `--config`'s (`server_profile_mismatch`) or whose
+  correction mode or provider profile differs (`server_correction_mismatch`).
+  `environment.json` then binds mode, endpoint, server-reported identity, both digests, the
+  client-config hash and the correction route. Per case the driver downloads the raw candidates
+  and the deliverable (the corrected image when the record names one, else the selected
+  candidate), verifies each byte digest against the job record and writes `deliverable.<ext>`
+  with `deliverable_kind`, `deliverable_sha256` and `raw_candidate_sha256` in `terminal.json`.
+  A digest or a deliverable/selected-candidate binding it cannot verify ends the case
+  `evidence_incomplete`. Any step whose outcome cannot be proven ends the run `service_error`
+  (or `cloud_call_record_unreadable` for an omitted or unreadable record): a submit that times
+  out, fails in transport or answers 5xx (the row keeps the `idempotency_key`; the job may exist
+  on the server), a poll or cancel the service cannot answer. Only a 4xx refusal carrying the
+  service's own error code (`submit_refused`) lets the next case start. The Claude
+  ledger is the server's, so HTTP mode reads no counter (`claude_job_escalation` is
+  `not_configured`); the PM reads the server ledger.
 
 ## Evidence rebind helper (`rebind_evidence.py`)
 

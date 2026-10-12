@@ -755,6 +755,10 @@ def test_gemini_successes_counts_response_ids_only() -> None:
         assert caught.value.code == "cloud_call_record_unreadable"
     with pytest.raises(drv.E2EError):
         drv.gemini_successes(_cloud_record(["r1", "r2"], dispatched=1))
+    # A record the route replaced by its size marker shows no calls: that is not "zero calls".
+    with pytest.raises(drv.E2EError) as omitted:
+        drv.gemini_successes({"record_omitted": "response_limit"})
+    assert omitted.value.code == "cloud_call_record_unreadable"
 
 
 def test_gemini_budget_counts_successes_and_skips_cases_that_could_overspend(

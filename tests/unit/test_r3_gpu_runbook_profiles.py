@@ -24,6 +24,8 @@ RUNBOOK = ROOT / "tasks" / "R3_GPU_BATCH_RUNBOOK.md"
 EXAMPLE = ROOT / "configs" / "evaluation" / "r3-gen-8gb.example.yaml"
 PROFILE_E = "configs/evaluation/r3-gen-8gb-e2e.local.yaml"
 PROFILE_B = "configs/evaluation/r3-gen-8gb-e2e-reference.local.yaml"
+CORRECTION_EXAMPLE = ROOT / "configs" / "evaluation" / "r3-gen-8gb-correction.example.yaml"
+PROFILE_C = "configs/evaluation/r3-gen-8gb-e2e-correction.local.yaml"
 # One PowerShell string literal: double-quoted with backtick escapes, or single-quoted with ''.
 LITERAL = re.compile(r"\"((?:[^\"`]|`.)*)\"|'((?:[^']|'')*)'")
 Flip = tuple[str, str]
@@ -148,3 +150,21 @@ def test_a_flip_that_does_not_match_exactly_once_is_refused(example_text: str) -
     # The bare images_generations line also appears in the Qwen blocks, so it is not unique.
     with pytest.raises(AssertionError, match=r"matched [2-9]"):
         apply_flips(example_text, [("      images_generations:\n        mode: disabled\n", "x\n")])
+
+
+def test_profile_c_is_e_with_generate_then_correct_and_loads(tmp_path: Path, text_e: str) -> None:
+    """The correction-on arm applies the E flips to the correction example (R3-CORRECT-HTTP)."""
+
+    text_c = apply_flips(CORRECTION_EXAMPLE.read_text(encoding="utf-8"), runbook_flips("flipsE"))
+    write_profile(tmp_path, PROFILE_C, text_c)
+    resolved = load_runtime_settings(PROFILE_C, tmp_path)
+    pipeline = resolved.settings.generation_pipeline
+    assert pipeline is not None and pipeline.enabled is True
+    correction = pipeline.correction
+    assert correction is not None and correction.mode == "after_generation"
+    assert correction.provider_profile_id in (resolved.settings.editor.openai_images_routes or {})
+    raw_c, raw_e = yaml.safe_load(text_c), yaml.safe_load(text_e)
+    for raw in (raw_c, raw_e):
+        raw.pop("profile")
+        raw["generation_pipeline"].pop("correction")
+    assert raw_c == raw_e
