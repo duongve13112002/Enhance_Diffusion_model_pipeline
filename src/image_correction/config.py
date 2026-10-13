@@ -6033,6 +6033,56 @@ def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
     return value is None or (value.mode == "off" and not value.multipass.enabled)
 
 
+# Protocol-bound upper bound of one route's configured maximum, the same 64 as the
+# multipass pass and route inventory bounds; each profile chooses its value below it.
+MAX_EDITS_PER_EDITOR_REQUEST = 64
+
+
+class CorrectionEditBatchingSettings(FrozenConfigModel):
+    """Bounded plan edits per editor request (decision 301d, R-252).
+
+    One plan edit is one edit (an ADD of N objects counts once). ``batched`` sends at most
+    the route's ``max_edits_per_request_by_route`` edits in one editor request; a larger
+    plan runs as chained passes, the fewest passes with balanced sizes (6 -> 3 + 3), and
+    coupled edits (same object, region or dependency) share a pass. Pass k edits the
+    output of pass k-1 inside its own support only; every pass verifies its own edits,
+    then one whole verification compares the final with the ORIGINAL source. Edit rounds
+    re-edit only the failed edits of their pass. ``one_pass`` refuses a plan above the
+    maximum (``edit_batch_size_exceeded``); ``sequential`` runs one pass per coupled
+    group. ``max_passes`` and ``pass_timeout_seconds`` bound the chain inside the
+    candidate deadline. An absent block keeps one request per plan (no per-request bound);
+    every tracked profile declares it.
+    """
+
+    mode: Literal["batched", "one_pass", "sequential"]
+    max_edits_per_request_by_route: dict[
+        str, Annotated[StrictInt, Field(ge=1, le=MAX_EDITS_PER_EDITOR_REQUEST)]
+    ] = Field(min_length=1, max_length=64)
+    max_passes: StrictInt = Field(ge=1, le=64)
+    pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("correction edit batching must declare every setting")
+        return value
+
+    @field_validator("max_edits_per_request_by_route")
+    @classmethod
+    def validate_route_ids(cls, value: dict[str, int]) -> dict[str, int]:
+        if any(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", route) is None for route in value):
+            raise ValueError("edit batching max_edits_per_request_by_route route ID is invalid")
+        return value
+
+    def max_edits_for(self, service_id: str) -> int:
+        """The route's own maximum; a route without an entry is never given a default."""
+
+        if service_id not in self.max_edits_per_request_by_route:
+            raise ValueError("edit batching has no maximum for this editor route")
+        return self.max_edits_per_request_by_route[service_id]
+
+
 class GenerationRetrievalKnowledgeSettings(CorrectionReferenceKnowledgeSettings):
     """Outbound client of the knowledge-v1 automatic-bundle routes for generation.
 
@@ -6294,6 +6344,12 @@ class CorrectionSettings(FrozenConfigModel):
     references: CorrectionReferenceSettings | None = Field(
         default=None, exclude_if=_omit_off_references
     )
+    # Decision 301d: optional for profiles written before it; absent keeps one request per
+    # plan and is left out of dumps (every existing digest stays the same). Every tracked
+    # profile declares it (test_edit_batching_config).
+    edit_batching: CorrectionEditBatchingSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def editor_placed_mode(self) -> bool:
@@ -6324,12 +6380,43 @@ class CorrectionSettings(FrozenConfigModel):
                 )
         return self
 
+    @model_validator(mode="after")
+    def validate_edit_batching(self) -> CorrectionSettings:
+        batching = self.edit_batching
+        if batching is None:
+            return self
+        # Exactly the verified routes, as for ``preservation``: every editor a chain may
+        # order (the runtime keeps the chain inside them) has its own maximum, never a
+        # default, and no entry names an unknown route.
+        if set(batching.max_edits_per_request_by_route) != set(self.technical_verification):
+            raise ValueError(
+                "edit batching max_edits_per_request_by_route must name exactly the verified routes"
+            )
+        # Every pass plus one whole-verification window per pass, as for multipass.
+        required = (
+            self.service.support_timeout_seconds
+            + 2 * batching.max_passes * batching.pass_timeout_seconds
+            + self.service.cleanup_timeout_seconds
+        )
+        if required > self.service.candidate_timeout_seconds:
+            raise ValueError(
+                "edit batching passes and final verification cannot fit candidate deadline"
+            )
+        automatic_add = self.review.automatic_add
+        if automatic_add is not None and (automatic_add.multi_kind_mode == "sequential") != (
+            batching.mode == "sequential"
+        ):
+            raise ValueError(
+                "automatic ADD multi_kind_mode sequential must match edit batching mode sequential"
+            )
+        return self
+
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value) - {"references"}
+        missing = set(cls.model_fields).difference(value) - {"references", "edit_batching"}
         if missing:
             raise ValueError("correction profile must declare every setting explicitly")
         return value
@@ -7616,10 +7703,15 @@ class RuntimeSettings(FrozenConfigModel):
                     "automatic ADD placement_fallback replan requires a fallback route"
                 )
             references = None if self.correction is None else self.correction.references
+            batching = None if self.correction is None else self.correction.edit_batching
             # A plan with more kinds than ``multipass.max_passes`` (sized by the candidate
-            # deadline) refuses at run time as ``multipass_pass_limit_exceeded``.
-            if automatic_add.multi_kind_mode == "sequential" and (
-                references is None or not references.multipass.enabled
+            # deadline) refuses at run time as ``multipass_pass_limit_exceeded``. With
+            # ``correction.edit_batching`` (decision 301d) its sequential mode owns the
+            # passes and their budget instead.
+            if (
+                automatic_add.multi_kind_mode == "sequential"
+                and batching is None
+                and (references is None or not references.multipass.enabled)
             ):
                 raise ValueError(
                     "automatic ADD sequential multi-kind mode requires enabled "

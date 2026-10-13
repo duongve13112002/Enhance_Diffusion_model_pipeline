@@ -137,7 +137,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-COUNT-REMOVE: review.automatic_count_removal (251ca295... is the pre-change digest).
     # R3-MASKFREE-ROUTES (decision 299c): placement_mode_by_route and the editor_placed block
     # (ae10b15e... is the pre-change digest).
-    "configs/dev.yaml": "387268640b2d34db2ebabeed9d67f92ced388d0bc59f851da37e873a87b985dc",
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (38726864... is the
+    # pre-change digest).
+    "configs/dev.yaml": "64b4e138579d0eed0c273fdecc6a13f68f80b97b5981b3c8d2ea4f9377fcc44b",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -148,37 +150,53 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-COUNT-REMOVE: review.automatic_count_removal (1ac4a6dd... is the pre-change digest).
     # R3-MASKFREE-ROUTES (decision 299c): placement_mode_by_route and the editor_placed block
     # (831aa7f5... is the pre-change digest).
-    "configs/linux-h200.yaml": "3acac2abacbde0c485b6606b1f0ada546496c8640d2a371622b9a31a2c515151",
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (3acac2ab... is the
+    # pre-change digest).
+    "configs/linux-h200.yaml": "a4c4ffdeb3b43bab0747761f34b9df1faeddc09fcf6fdfb773a5a84742ea63e8",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
+    # pre-change digest).
     "configs/services/correction.example.yaml": (
-        "b289d6c63b5dc6fea6b892b09c13820ae48c705ec9dcd628d4b083ddb9a7339c"
+        "481a756ab7c2cf451073e64a02ea973fbb2f38bb9e7c8578ab357fa40e6a44d7"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
+    # pre-change digest).
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "d303fecaf1d171eb114e1da8fa96c4d6d9d824057b3480ca5466bd765fd9ee86"
+        "026bc4ac232969a4370f7383f5a49f564b38d19ee7d326e64585264352687e80"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
+    # pre-change digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "6e9767456b765af0f6092bb596394541c5fb49f82163a6765738ddd503261622"
+        "3626dd9a241e34237468eed22a62055d24719a8eeb2a7e85197ec9f67201d327"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
+    # pre-change digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "e3bcf5c6b2b592a2439ec9b33f9af92d0f6bb341d9724963652d2ab2975ed67e"
+        "11e2448c39cbefff1e11d389387d1eb3c101419603f14ead7d131a08c0ada9c3"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d85092a0... is the
+    # pre-change digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "d85092a0bde5d4245d28612eb11637638c1d4349c73f7d95c5e85fcd1bba3566"
+        "fe5bfda75528346f18b6fc2301d1f027bb38607d321540762c5475cb5a10365e"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
+    # pre-change digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "209e4582aefb402624340df5865369412750b22eb1d9d3c13513e5d5136fca98"
+        "4fd3e2946e3175bc99e9e2b37fe730850f8266e575e1e9f9163f04e39ed557b7"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
+    # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (5713f41d... is the
+    # pre-change digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "5713f41da8e11e50a132d5b97940eb0bf58e7a11bed0e061213638a9e0b040f2"
+        "0f432579820eb409065f64684520c4759632e282e90e5ef1afb546f44b2b2146"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

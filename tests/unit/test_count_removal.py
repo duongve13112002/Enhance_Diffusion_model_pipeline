@@ -147,35 +147,49 @@ def test_t1_exact_surplus_derives_k_labels_and_a_stable_request_digest() -> None
     assert other.request_sha256 != task.request_sha256
 
 
-@pytest.mark.parametrize(
-    "other",
-    [
-        EditProposal("whole_image", "scene", None, "Change the lighting to twilight."),
-        EditProposal("existing_object", "cup", None, "Make the cup red."),
-        EditProposal("existing_object", "cup", EditOperationKind.REMOVE, "Remove a cup.", 1),
-    ],
+COUNTED = EditProposal(
+    "existing_object", "cups", EditOperationKind.REMOVE, "Remove the extra cup.", 1
 )
-def test_a_counted_removal_beside_another_edit_goes_to_review(other: EditProposal) -> None:
-    # Review F-01: a counted removal runs alone; beside a global, a local or a second
-    # counted edit the audit asks for review instead of sharing one editor mask.
+
+
+@pytest.mark.parametrize("target", ["cup", "red cup"])
+def test_a_counted_removal_shares_the_plan_with_another_edit(target: str) -> None:
+    # Decision 302b (replaces review F-01): the counted removal is one plan edit beside
+    # another edit of the same kind of object; the task still derives from its own region.
     ledger = t1_ledger()
-    counted = EditProposal(
-        "existing_object", "cups", EditOperationKind.REMOVE, "Remove the extra cup.", 1
+    other = EditProposal(
+        "existing_object", target, EditOperationKind.ATTRIBUTE, f"Make the {target} blue."
     )
     payload = assemble_audit_plan(
         ledger=ledger,
         verdicts=verdicts(WRONG, SAT, WRONG),
-        proposals={0: counted, 2: other},
+        proposals={0: COUNTED, 2: other},
+    )
+    assert payload["recommendation"] == "edit"
+    plan = validate_plan(payload, T1_PROMPT)
+    assert plan.schema_version == "0.7"
+    assert [item.requirement_ids for item in plan.edits] == [
+        (ledger.requirements[0].id,),
+        (ledger.requirements[2].id,),
+    ]
+    assert task_for(plan).selection_count == 1
+
+
+def test_two_counted_removals_go_to_review() -> None:
+    # A schema-0.7 plan binds at most one count selection; nothing is split or picked.
+    ledger = t1_ledger()
+    second = EditProposal("existing_object", "cup", EditOperationKind.REMOVE, "Remove a cup.", 1)
+    payload = assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts(WRONG, SAT, WRONG),
+        proposals={0: COUNTED, 2: second},
     )
     assert payload["recommendation"] == "review"
     assert payload["edits"] == []
-    counted_ids = [ledger.requirements[0].id] + (
-        [ledger.requirements[2].id] * (other.remove_count is not None)
-    )
     assert payload["open_questions"] == [
         f"Requirement {item} asks for a counted removal; "
-        "a counted removal runs alone, without any other edit."
-        for item in counted_ids
+        "one plan carries at most one counted removal."
+        for item in (ledger.requirements[0].id, ledger.requirements[2].id)
     ]
 
 

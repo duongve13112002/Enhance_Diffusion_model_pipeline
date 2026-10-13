@@ -99,6 +99,8 @@ def test_the_h200_283a_chain_is_refused_while_its_routes_are_unqualified() -> No
     for route in ("flux2-klein-4b-images-edit", "qwen-image-2.1-images-edit"):
         for block in ("technical_verification", "preservation"):
             correction[block][route] = dict(correction[block]["sdxl-images-edit"])
+        # Decision 301d: every verified route has its own edit-batching maximum.
+        correction["edit_batching"]["max_edits_per_request_by_route"][route] = 5
     policy = correction["candidate_policy"]
     policy["ordered_service_ids"] = ("flux2-klein-4b-images-edit",)
     policy["fallback_service_ids"] = ("qwen-image-2.1-images-edit", "sdxl-images-edit")

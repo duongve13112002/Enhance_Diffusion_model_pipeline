@@ -824,6 +824,10 @@ def _correction_consumer(
     for field in ("preservation", "technical_verification"):
         if field in correction:
             correction[field] = {**correction[field], route_id: correction[field][old_route]}
+    if correction.get("edit_batching") is not None:
+        # Decision 301d: every verified route has its own edit-batching maximum.
+        batching = correction["edit_batching"]["max_edits_per_request_by_route"]
+        batching[route_id] = batching[old_route]
     raw["editor"] = source
     return resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
 

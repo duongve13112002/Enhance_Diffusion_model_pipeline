@@ -727,14 +727,13 @@ def assemble_audit_plan(
         ]
         return base
     counted = [index for index in violated if proposals[index].remove_count is not None]
-    if counted and len(violated) > 1:
-        # Schema 0.7: a counted removal is a pass-shaped unit that runs alone, so its
-        # native mask is exactly the approved k-set union and never shares an editor call
-        # with another edit or an added object's placement; never split or pick silently.
+    if len(counted) > 1:
+        # Decision 302b: a counted removal is one plan edit beside any other edit, but a
+        # schema-0.7 plan binds at most one count selection; never split or pick silently.
         base["recommendation"] = Recommendation.REVIEW.value
         base["open_questions"] = [
             f"Requirement {ledger.requirements[index].id} asks for a counted removal; "
-            "a counted removal runs alone, without any other edit."
+            "one plan carries at most one counted removal."
             for index in counted
         ]
         return base

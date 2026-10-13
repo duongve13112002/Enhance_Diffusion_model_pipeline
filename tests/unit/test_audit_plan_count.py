@@ -115,43 +115,53 @@ def test_a_count_removal_addresses_one_non_negative_requirement() -> None:
 
 
 def mixed_payload() -> dict[str, Any]:
-    """The count plan plus a whole-image edit of another violated requirement."""
+    """The count plan plus a local edit of another violated requirement on the same kind."""
 
     data = payload()
     other = data["requirements"][2]
     other["status"] = "violated"
+    data["entities"].append(
+        {
+            "id": "entity_target_0",
+            "description": "red cup",
+            "visibility": "visible",
+            "box_xyxy_norm": None,
+        }
+    )
     data["regions"].append(
         {
-            "id": "region_whole_image",
-            "kind": "global",
-            "target_entity_ids": [],
-            "sam_text": None,
-            "selection": None,
+            "id": "region_target_0",
+            "kind": "existing",
+            "target_entity_ids": ["entity_target_0"],
+            "sam_text": "red cup",
+            "selection": "all",
             "selector_box_xyxy_norm": None,
             "parent_region_id": None,
             "box_xyxy_norm": None,
-            "purpose": "Whole-image change requested by the prompt.",
+            "purpose": "Visible red cup selected for the edit.",
         }
     )
     data["edits"].append(
         {
-            "id": "edit_whole_image",
+            "id": "edit_other",
             "requirement_ids": [other["id"]],
-            "operation": "global",
-            "target_entity_ids": [],
-            "region_ids": ["region_whole_image"],
+            "operation": "attribute",
+            "target_entity_ids": ["entity_target_0"],
+            "region_ids": ["region_target_0"],
             "reference_ids": [],
-            "change_instruction": "Warm the light.",
+            "change_instruction": "Make the red cup blue.",
             "preserve_content": list(edit(data)["preserve_content"]),
         }
     )
     return data
 
 
-def test_a_count_removal_runs_alone() -> None:
-    # Review F-01: a counted removal never shares its native mask or its pass with
-    # another edit or region.
-    refuse(mixed_payload(), "a count removal plan carries exactly one edit and one region")
+def test_a_count_removal_shares_the_plan_with_other_edits() -> None:
+    # Decision 302b (replaces review F-01): the counted removal is one plan edit; the
+    # plan may carry other edits and regions, while the count rules above still hold.
+    plan = validate_plan(mixed_payload(), T1_PROMPT)
+    assert [item.id for item in plan.edits] == [edit(payload())["id"], "edit_other"]
+    assert [item.selection for item in plan.regions].count(RegionSelection.COUNT) == 1
 
 
 def test_a_count_selection_belongs_only_to_an_executable_plan() -> None:

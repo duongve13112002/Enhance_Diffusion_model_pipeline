@@ -524,6 +524,18 @@ correction:
     max_editor_logical_calls: 1
     max_safe_transport_attempts: 3
     retry_ambiguous_outcomes: false
+  # Decision 301d (R-252): at most the route's maximum of plan edits per editor request
+  # (an ADD of N objects is one edit); more run as the fewest balanced chained passes
+  # (6 -> 3 + 3), coupled edits together, each pass verified, then one whole check
+  # against the original. one_pass refuses a larger plan; sequential runs one pass per
+  # coupled group. support + 2 * max_passes * pass_timeout + cleanup must fit the
+  # candidate deadline.
+  edit_batching:
+    mode: batched
+    max_edits_per_request_by_route:
+      editor-images-edit: 5
+    max_passes: 2
+    pass_timeout_seconds: 270.0
   # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
   # off makes no knowledge call and keeps
   # every byte unchanged (PM decision pending user review: enable per deployment

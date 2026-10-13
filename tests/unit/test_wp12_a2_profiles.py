@@ -223,6 +223,9 @@ def _order_a_project_route(payload: dict[str, Any], project_root: Path) -> None:
     correction["candidate_policy"]["ordered_service_ids"] = ("external-editor",)
     for section in ("technical_verification", "preservation"):
         correction[section]["external-editor"] = correction[section]["editor-images-edit"]
+    # Decision 301d: every verified route has its own edit-batching maximum.
+    batching = correction["edit_batching"]["max_edits_per_request_by_route"]
+    batching["external-editor"] = batching["editor-images-edit"]
 
 
 def test_standalone_correction_orders_editors_only_through_images_edit(

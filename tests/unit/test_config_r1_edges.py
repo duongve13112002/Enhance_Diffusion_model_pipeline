@@ -298,6 +298,7 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
         "max_feather_pixel_passes": None,
         "candidate_color_metadata": None,
     }
+    payload["correction"]["edit_batching"]["max_edits_per_request_by_route"]["gemini-eval"] = 5
     payload["correction"]["review"]["mode"] = "automatic"
     with pytest.raises(ValueError, match="automatic review cannot use non-production"):
         RuntimeSettings.model_validate(payload)
@@ -478,6 +479,9 @@ def test_edit_rounds_are_decoupled_from_routes_and_bound_the_candidate_budget() 
     payload["execution"]["max_edit_rounds"] = 2
     del payload["correction"]["technical_verification"]["flux2-klein-images-edit"]
     del payload["correction"]["preservation"]["flux2-klein-images-edit"]
+    del payload["correction"]["edit_batching"]["max_edits_per_request_by_route"][
+        "flux2-klein-images-edit"
+    ]
     with pytest.raises(ValueError, match="lacks technical verification settings"):
         RuntimeSettings.model_validate(payload)
 

@@ -7,7 +7,7 @@ import io
 import time
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 import pytest
 from PIL import Image
@@ -133,10 +133,7 @@ class EditorDouble:
             raise TimeoutError("labelled editor-double timeout")
         with Image.open(io.BytesIO(request.source.data)) as opened:
             pixels = opened.convert("RGB")
-        if request.edits[0].edit_id == "ed1":
-            pixels.paste((200, 20, 30), (0, 0, 3, 3))
-        else:
-            pixels.paste((10, 200, 30), (5, 5, 8, 8))
+        self.paint(pixels, request)
         if self.drift:
             pixels.putpixel((4, 0), (200, 200, 200))
         out = io.BytesIO()
@@ -177,8 +174,17 @@ class EditorDouble:
             ),
         )
 
+    def paint(self, pixels: Any, request: Any) -> None:
+        if request.edits[0].edit_id == "ed1":
+            pixels.paste((200, 20, 30), (0, 0, 3, 3))
+        else:
+            pixels.paste((10, 200, 30), (5, 5, 8, 8))
+
 
 class VisualDouble:
+    # Requirement -> (pixel, channel) that must read 200; any other requirement reads (6, 6) green.
+    PIXELS: ClassVar[dict[str, tuple[tuple[int, int], int]]] = {"q1": ((1, 1), 0)}
+
     def __init__(self, *, unknown: Any = False, fail_whole: Any = False) -> None:
         self.calls: list[Any] = []
         self.requests: list[Any] = []
@@ -213,11 +219,8 @@ class VisualDouble:
         with Image.open(io.BytesIO(candidate.data)) as image:
             for requirement in request.requirements:
                 applicable = requirement.requirement_id not in pending_requirement_ids
-                matched = (
-                    cast(tuple[int, ...], image.getpixel((1, 1)))[0] == 200
-                    if requirement.requirement_id == "q1"
-                    else cast(tuple[int, ...], image.getpixel((6, 6)))[1] == 200
-                )
+                pixel, channel = self.PIXELS.get(requirement.requirement_id, ((6, 6), 1))
+                matched = cast(tuple[int, ...], image.getpixel(pixel))[channel] == 200
                 status = (
                     "not_applicable" if not applicable else "satisfied" if matched else "violated"
                 )
@@ -307,6 +310,7 @@ def execute(
     allow_single: bool = False,
     automatic_add: Any = None,
     edit_rounds: int = 1,
+    edit_batching: Any = None,
 ) -> Any:
     support = support_override or support_request()
     admissions: list[Any] = []
@@ -367,8 +371,11 @@ def execute(
     )
     resolved: Any = SimpleNamespace(
         settings=SimpleNamespace(
+            # Test-only: no ``edit_batching`` block (the default) keeps the legacy multipass path.
             correction=SimpleNamespace(
-                references=references, review=SimpleNamespace(automatic_add=automatic_add)
+                references=references,
+                review=SimpleNamespace(automatic_add=automatic_add),
+                edit_batching=edit_batching,
             ),
             execution=SimpleNamespace(max_edit_rounds=edit_rounds),
         )
