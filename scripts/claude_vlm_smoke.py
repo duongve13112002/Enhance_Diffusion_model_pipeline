@@ -29,6 +29,7 @@ from image_correction.claude_settings import (
     CLAUDE_RUNTIME_REVISION,
     ClaudeRole,
 )
+from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
@@ -131,7 +132,14 @@ async def run_live(
         request_digest = hashlib.sha256(
             f"models.retrieve:{configured.model_id}:{configured.base_url}".encode()
         ).hexdigest()
-        reservation = await budget.areserve(f"claude-smoke:{run_id}:models", request_digest, role)
+        # The Models request carries no tokens (USD 0) but is still gated by the monthly credit.
+        reservation = await budget.areserve(
+            f"claude-smoke:{run_id}:models",
+            request_digest,
+            role,
+            configured.escalation.budget.usd,
+            ClaudeUsdCall.models_request(configured.model_id),
+        )
         metadata_state = "ambiguous"
         await budget.adispatch(reservation)
         async with asyncio.timeout(configured.request_timeout_seconds):

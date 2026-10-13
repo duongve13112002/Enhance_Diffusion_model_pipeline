@@ -212,14 +212,21 @@ def test_price_table_keys_must_be_model_ids(model: str) -> None:
         ClaudeSettings.model_validate(raw)
 
 
-def test_an_escalation_model_without_a_price_row_is_refused_and_unused_rows_are_not() -> None:
+def test_an_enabled_model_without_a_price_row_is_refused_even_for_evaluation_only() -> None:
     raw = escalation_raw()
     raw["escalation"]["budget"]["usd"] = {**example_usd(), "prices_usd_per_mtok": {}}
     with pytest.raises(ValidationError, match="no USD price row"):
         ClaudeSettings.model_validate(raw)
+    # Decision 301b: evaluation roles are priced too, so escalation off no longer excuses it.
     raw["escalation"]["enabled"] = False
     raw["roles"]["planner_primary"]["enabled"] = True
-    ClaudeSettings.model_validate(raw)
+    with pytest.raises(ValidationError, match="Claude model has no USD price row"):
+        ClaudeSettings.model_validate(raw)
+    # Nothing can be sent while Claude is disabled, so no price row is needed.
+    raw["enabled"] = False
+    for switch in raw["roles"].values():
+        switch["enabled"] = False
+    assert ClaudeSettings.model_validate(raw).enabled is False
 
 
 @pytest.mark.parametrize(
@@ -527,6 +534,7 @@ def test_the_read_out_is_content_free_decimal_strings() -> None:
         "todays_allowance_usd": "1.000000",
         "days_left_in_month": 31,
         "refusal": None,
+        "unpriced_history_rows": 0,
     }
 
 

@@ -15,7 +15,7 @@ from PIL import Image
 
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
-from image_correction.claude_settings import ClaudeEscalationBudget, ClaudeSettings
+from image_correction.claude_settings import ClaudeEscalationBudget, ClaudeSettings, ClaudeUsdBudget
 from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import LoadedSecret
@@ -53,6 +53,24 @@ def escalation_budget(**caps: Any) -> ClaudeEscalationBudget:
     raw = dict(profile()["escalation"]["budget"])
     raw.update(caps)
     return ClaudeEscalationBudget.model_validate(raw)
+
+
+def evaluation_usd_budget() -> ClaudeUsdBudget:
+    """The profile's unrestricted USD guard, for tests that only need an evaluation reserve."""
+
+    return settings().escalation.budget.usd
+
+
+def reserve_evaluation(store: ClaudeCallLedger, call_id: str, role: str = "planner") -> Any:
+    """One priced evaluation reservation (there is no unpriced one) under the profile's guard."""
+
+    return store.reserve(
+        call_id,
+        hashlib.sha256(call_id.encode()).hexdigest(),
+        role,  # type: ignore[arg-type]
+        evaluation_usd_budget(),
+        USD_CALL,
+    )
 
 
 def profile() -> dict[str, Any]:

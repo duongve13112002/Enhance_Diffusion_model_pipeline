@@ -1,10 +1,11 @@
-"""Monthly USD guard of the Claude escalation calls (decision 297c, R-094): pure accounting.
+"""Monthly USD guard of every Claude call (decisions 297c, 301b, R-094): pure accounting.
 
 Prices come from the validated profile (``ClaudeUsdBudget``); nothing here reads a file, a
 credential or the network. All money is exact ``Fraction`` arithmetic. A call is charged what
 its settled token usage costs; a call that never settled (crash, ambiguity, no response) is
 charged at its worst case, so the guard can only over-count and never admit a call that the
-credit cannot cover. The ledger runs ``evaluate_usd`` inside the reservation transaction.
+credit cannot cover. The ledger runs ``evaluate_usd`` inside the reservation transaction, for
+the evaluation and the escalation purpose alike.
 """
 
 from __future__ import annotations
@@ -52,9 +53,20 @@ class ClaudeUsdCall:
             or type(self.max_output_tokens) is not int
             or type(self.us_inference) is not bool
             or self.input_tokens_upper < 0
-            or self.max_output_tokens < 1
+            or self.max_output_tokens < 0
+            # Zero output tokens is the tokenless metadata request only (``models_request``).
+            or (self.max_output_tokens == 0 and self.input_tokens_upper != 0)
         ):
             raise ClaudeUsdSetupError("Claude USD call bound is invalid")
+
+    @classmethod
+    def models_request(cls, model_id: str) -> ClaudeUsdCall:
+        """A Models API metadata request: no tokens, so USD 0, but still gated by the credit.
+
+        Its billing is unconfirmed by the documentation; no cost is invented for it.
+        """
+
+        return cls(model_id, 0, 0, False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +94,9 @@ class UsdStatus:
     allowance: Fraction | None
     worst_case: Fraction
     refusal: UsdRefusal | None
+    # Evaluation rows written before the guard priced them whose cost the ledger cannot know
+    # (no admission bound, no usable usage): counted at USD 0 and reported, never invented.
+    unpriced_history_rows: int = 0
 
     @property
     def remaining(self) -> Fraction | None:
@@ -102,6 +117,7 @@ class UsdStatus:
             "todays_allowance_usd": usd(self.allowance),
             "days_left_in_month": self.days_left,
             "refusal": self.refusal,
+            "unpriced_history_rows": self.unpriced_history_rows,
         }
 
 
@@ -116,7 +132,7 @@ def price_for(usd: ClaudeUsdBudget, model_id: str) -> ClaudeUsdModelPrice:
 
     row = usd.prices_usd_per_mtok.get(model_id)
     if row is None:
-        raise ClaudeUsdSetupError("Claude escalation model has no USD price row")
+        raise ClaudeUsdSetupError("Claude model has no USD price row")
     return row
 
 
@@ -196,6 +212,7 @@ def evaluate_usd(
     now: float,
     spends: Iterable[UsdSpend],
     worst_case: Fraction,
+    unpriced_history_rows: int = 0,
 ) -> UsdStatus:
     """Month-to-date spend, today's allowance and whether a call of ``worst_case`` fits.
 
@@ -233,5 +250,14 @@ def evaluate_usd(
         elif allowance is not None and today_spend + worst_case > allowance:
             refusal = "usd_daily_pacing"
     return UsdStatus(
-        month, credit, month_spend, before, today_spend, days_left, allowance, worst_case, refusal
+        month,
+        credit,
+        month_spend,
+        before,
+        today_spend,
+        days_left,
+        allowance,
+        worst_case,
+        refusal,
+        unpriced_history_rows,
     )

@@ -119,6 +119,7 @@ from tests.unit.claude_fixtures import (
     paths,
     profile,
     request,
+    reserve_evaluation,
 )
 from tests.unit.test_prompt_enhancement_modes import (
     EQUIVALENT,
@@ -369,9 +370,14 @@ def test_haiku_only_and_cross_field_refusals() -> None:
     raw["model_id"] = "claude-sonnet-5-5"
     with pytest.raises(ValidationError, match="claude-haiku-5-5"):
         ClaudeSettings.model_validate(raw)
-    # Evaluation keeps its own model choice while escalation is off.
+    # Evaluation keeps its own model choice while escalation is off, but every Claude call is
+    # priced (decision 301b), so that model needs its own USD price row.
     raw["escalation"]["enabled"] = False
     raw["roles"]["planner_primary"]["enabled"] = True
+    with pytest.raises(ValidationError, match="Claude model has no USD price row"):
+        ClaudeSettings.model_validate(raw)
+    prices = raw["escalation"]["budget"]["usd"]["prices_usd_per_mtok"]
+    prices["claude-sonnet-5-5"] = copy.deepcopy(prices["claude-haiku-5-5"])
     assert ClaudeSettings.model_validate(raw).model_id == "claude-sonnet-5-5"
     with pytest.raises(ValidationError, match="explicit role"):
         escalation_settings(roles=())
@@ -387,6 +393,23 @@ def test_haiku_only_and_cross_field_refusals() -> None:
     raw["max_images"] = 1
     with pytest.raises(ValidationError, match="SOURCE and CANDIDATE"):
         ClaudeSettings.model_validate(raw)
+
+
+def test_an_enabled_claude_model_without_a_price_row_is_refused() -> None:
+    """Decision 301b: the evaluation model is priced like the escalation model."""
+
+    raw = profile()
+    prices = raw["escalation"]["budget"]["usd"]["prices_usd_per_mtok"]
+    assert raw["enabled"] is True and raw["escalation"]["enabled"] is False
+    ClaudeSettings.model_validate(raw)
+    prices["claude-sonnet-5-5"] = prices.pop("claude-haiku-5-5")
+    with pytest.raises(ValidationError, match="Claude model has no USD price row"):
+        ClaudeSettings.model_validate(raw)
+    # A disabled provider needs no price: nothing can be sent.
+    raw["enabled"] = False
+    for switch in raw["roles"].values():
+        switch["enabled"] = False
+    assert ClaudeSettings.model_validate(raw).enabled is False
 
 
 def test_audit_and_unknown_roles_are_never_admitted() -> None:
@@ -544,13 +567,13 @@ def test_evaluation_and_escalation_budgets_never_share_spend(tmp_path: Path) -> 
     for index in range(3):
         settle(store, reserve(store, f"esc-{index}"), "succeeded")
     assert store.counts()["consumed_or_held"] == 0
-    evaluation = store.reserve("eval-1", digest("eval-1"), "planner")
+    evaluation = reserve_evaluation(store, "eval-1")
     store.dispatch(evaluation)
     store.settle(evaluation, "succeeded")
     assert store.counts()["successful"] == 1
     assert store.escalation_counts()["successful_24h"] == 3
     # The trigger label is required on escalation rows and refused on evaluation rows.
-    evaluation = store.reserve("eval-2", digest("eval-2"), "planner")
+    evaluation = reserve_evaluation(store, "eval-2")
     with pytest.raises(ClaudeLedgerError):
         store.settle(evaluation, "cancelled", {"escalation_trigger": "per_request"})
     escalation = reserve(store, "esc-label", job="job-2")
@@ -652,7 +675,7 @@ def test_api_error_stop(tmp_path: Path) -> None:
 
 def test_no_response_is_escalation_only_and_needs_dispatch(tmp_path: Path) -> None:
     store = ledger_at(tmp_path)
-    evaluation = store.reserve("eval-1", digest("eval-1"), "planner")
+    evaluation = reserve_evaluation(store, "eval-1")
     store.dispatch(evaluation)
     with pytest.raises(ClaudeLedgerError):
         store.settle(evaluation, "no_response")
