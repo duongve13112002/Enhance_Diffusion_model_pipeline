@@ -356,8 +356,9 @@ _WORDS = ("remove", "take", "away", "get", "rid", "of", "the", "one", "1", "cups
 @example(words=["remove", "one", "the", "cups"])
 @example(words=["take", "away", "1", "all", "cups"])
 def test_t2_grammar_is_a_closed_allowlist_property(words: list[str]) -> None:
-    # Decision 130: the T2 grammar accepts exactly the enumerated closed forms.
-    from image_correction.count_removal import _removal_phrase
+    # Decision 130: the T2 grammar (the closed removal forms ``application_change`` reads
+    # with a negative change) accepts exactly the enumerated forms.
+    from image_correction.count_observation import application_change
 
     forms = {
         (*verb, numeral, *partitive, "cups")
@@ -365,7 +366,8 @@ def test_t2_grammar_is_a_closed_allowlist_property(words: list[str]) -> None:
         for numeral in ("one", "1")
         for partitive in (("of", "the"), ("of",), ())
     }
-    assert _removal_phrase(" ".join(words), "cups") is (tuple(words) in forms)
+    change = application_change(" ".join(words), ("cups",))
+    assert (change is not None and change < 0) is (tuple(words) in forms)
 
 
 def test_task_refuses_invalid_plan_state_and_inputs() -> None:

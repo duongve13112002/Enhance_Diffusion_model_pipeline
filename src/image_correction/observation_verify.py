@@ -539,7 +539,8 @@ def assemble_verification_payload(
     requested number (default: the judged text). ``count_entities`` names, per COUNT
     requirement id, the recorded texts of the ledger entities the item is bound to (I3); a
     count form is read only when its counted noun phrase is one of them. ``count_sources``
-    names the requirement ids whose count item also reads the SOURCE count (decision 302c).
+    names the requirement ids whose count item also reads the SOURCE count (decision 302c);
+    a COUNT item among them is at most unverifiable (F-A4-1).
     """
 
     sources = frozenset(index for index, row in enumerate(requirements) if row[0] in count_sources)
@@ -586,6 +587,15 @@ def assemble_verification_payload(
                 canonical_restatement=canonical_restatement,
                 source=index in sources,
             )
+            # F-A4-1: a relative COUNT row ("add two more mugs") has no stored SOURCE count
+            # independent of this reply, so the reply's own M never passes it. A T2 row
+            # keeps its reading: the final count holds it until F4 matches the stored M.
+            if (
+                kind is RequirementKind.COUNT
+                and index in sources
+                and status is RequirementStatus.SATISFIED
+            ):
+                status = RequirementStatus.UNVERIFIABLE
             check["count"] = observation.model_dump(mode="json")
         else:
             status, evidence = _answered(

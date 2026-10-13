@@ -608,6 +608,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "count_removal.py",
+    "function": "stored_removal_source",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(PluralCandidateApproval, json.dumps(plural[binding.region_id], allow_nan=False), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Re-encoded subtree of the F4 stored authorization artifact, itself read by loads_bounded at MAX_STORED_JSON_DEPTH; the same ceiling bounds the revalidating PluralCandidateApproval parse (F-A4-1)."
+  },
+  {
     "file": "dino_artifacts.py",
     "function": "verify_fp16_evidence",
     "parser": "json_depth.loads_bounded",

@@ -88,11 +88,15 @@ def count_plan(
     }
 
 
-def payload_for(plan: dict[str, Any]):
+def payload_for(plan: dict[str, Any], evidence: Any = None):
+    """A test-only stored authorization; ``evidence`` stands for ``support_request.evidence``."""
+
+    request: dict[str, Any] = {"reviewed_plan": {"plan": plan}}
+    if evidence is not None:
+        request["evidence"] = evidence
+
     def build(service_id: str) -> bytes:
-        return json.dumps(
-            {"service": service_id, "support_request": {"reviewed_plan": {"plan": plan}}}
-        ).encode()
+        return json.dumps({"service": service_id, "support_request": request}).encode()
 
     return build
 
@@ -161,13 +165,14 @@ async def run(
     count_pass: str | None = "count_verified",
     automatic: bool = True,
     placement: bool = False,
+    evidence: Any = None,
 ) -> tuple[Any, Any]:
     store = job_store(project_tmp)
     job = queue_candidate(
         store,
         job_id,
         SERVICE,
-        authorization_payload=payload_for(plan or count_plan()),
+        authorization_payload=payload_for(plan or count_plan(), evidence),
         candidate_review_mode="automatic" if automatic else None,
     )
     if placement:
@@ -551,10 +556,14 @@ async def test_a_t1_counted_removal_keeps_its_ordinary_pass(project_tmp: Path) -
 
 
 REMOVE_ONE = "Remove one of the cups"
+REMOVE_TWO = "Remove two of the cups"
 V06 = {"prompt_revision": "OBSERVATION_VERIFY_V06"}
+DIGEST = "0" * 64
 
 
-def t2_plan(*, sam_text: str | None = "cups", selection_count: Any = 1) -> dict[str, Any]:
+def t2_plan(
+    *, sam_text: str | None = "cups", selection_count: Any = 1, text: str = REMOVE_ONE
+) -> dict[str, Any]:
     """A test-only stored T2 plan: the REMOVE on a ``count`` region names the ATTRIBUTE q1.
 
     q1 is the fixture's frozen requirement, so its check carries the M - k reading; the
@@ -564,7 +573,7 @@ def t2_plan(*, sam_text: str | None = "cups", selection_count: Any = 1) -> dict[
     plan = removal_plan(named="q1")
     plan["requirements"] = [
         {"id": "q3", "kind": "entity", "text": "cups", "depends_on": []},
-        {"id": "q1", "kind": "attribute", "text": REMOVE_ONE, "depends_on": ["q3"]},
+        {"id": "q1", "kind": "attribute", "text": text, "depends_on": ["q3"]},
     ]
     region = plan["regions"][0]
     region["selection_count"] = selection_count
@@ -573,19 +582,67 @@ def t2_plan(*, sam_text: str | None = "cups", selection_count: Any = 1) -> dict[
     return plan
 
 
+def t2_evidence(
+    candidates: int = 3,
+    k: int = 1,
+    *,
+    requirement_id: str = "q1",
+    region_id: str = "r1",
+    key: str = "r1",
+) -> dict[str, Any]:
+    """Test-only stored T2 evidence: SAM found ``candidates`` cups and k of them go.
+
+    The ``PluralCandidateApproval`` dump the selection stores (F-A4-1); the digests are
+    placeholders, since F4 reads only the ids, the requirement and k.
+    """
+
+    ids = [f"c{n}" for n in range(1, candidates + 1)]
+    selection = {
+        "requirement_id": requirement_id,
+        "selection_count": k,
+        "selected_candidate_ids": sorted(ids[:k]),
+        "selected_mask_sha256s": [DIGEST] * k,
+        "union_mask_sha256": DIGEST,
+        "request_sha256": DIGEST,
+        "selection_evidence_sha256": DIGEST,
+    }
+    approval = {
+        "region_id": region_id,
+        "candidate_ids": ids,
+        "sam_response_sha256": DIGEST,
+        "approve_envelope": False,
+        "count_selection": selection,
+    }
+    return {"plural_candidates": {key: approval}}
+
+
 def removal_result(
     *,
     source: int | None = 3,
     observed: int | None = 2,
     provenance: dict[str, Any] | None = None,
+    text: str = REMOVE_ONE,
+    k: int = 1,
 ) -> CorrectionPipelineResult:
-    reading = observe_count(REMOVE_ONE, CountBound.RELATIVE, 1, observed, ("cups",), source)
+    reading = observe_count(text, CountBound.RELATIVE, k, observed, ("cups",), source)
     return counted_result("j", count=reading, provenance=V06 if provenance is None else provenance)
 
 
 @pytest.mark.asyncio
-async def test_a_typed_t2_reading_of_source_minus_k_attests(project_tmp: Path) -> None:
-    store, final = await run(project_tmp, "f4-t2-pass", removal_result(), plan=t2_plan())
+@pytest.mark.parametrize(
+    ("text", "k", "stored", "observed"), [(REMOVE_ONE, 1, 3, 2), (REMOVE_TWO, 2, 5, 3)]
+)
+async def test_a_typed_t2_reading_of_the_stored_m_minus_k_attests(
+    project_tmp: Path, text: str, k: int, stored: int, observed: int
+) -> None:
+    # F-A4-1: the verifier's SOURCE count equals the SAM M the selection stored.
+    store, final = await run(
+        project_tmp,
+        f"f4-t2-pass-{k}",
+        removal_result(source=stored, observed=observed, text=text, k=k),
+        plan=t2_plan(selection_count=k, text=text),
+        evidence=t2_evidence(stored, k),
+    )
     assert final.state is CorrectionJobState.COMPLETED
     record = disposition(store, final.job_id)
     assert record["passed_automated_checks"] is True
@@ -625,35 +682,87 @@ T2_DOUBTS = {
 async def test_a_t2_reading_short_of_typed_m_minus_k_keeps_g17(
     project_tmp: Path, name: str
 ) -> None:
+    # The stored M (3, k = 1) is the fixture's own, so only the named doubt refuses.
     result, plan = T2_DOUBTS[name]()
-    store, final = await run(project_tmp, f"f4-t2-{name}", result, plan=plan)
+    store, final = await run(
+        project_tmp, f"f4-t2-{name}", result, plan=plan, evidence=t2_evidence()
+    )
+    assert_g17(store, final)
+
+
+def _with_approval_field(field: str, value: Any) -> dict[str, Any]:
+    evidence = t2_evidence()
+    approval = evidence["plural_candidates"]["r1"]
+    if value is None:
+        del approval[field]
+    else:
+        approval[field] = value
+    return evidence
+
+
+STORED_DOUBTS = {
+    # Review F-A4-1: SAM stored 5 cups and the editor removed two; the verifier misreads
+    # the SOURCE as 4 and counts the 3 left, so 4 - 1 == 3 holds and only M refuses it.
+    "claude_review_source_misread": lambda: (removal_result(source=4, observed=3), t2_evidence(5)),
+    # Review F-A4-REV-01: 4 stored cups; the verifier reads 3 and the 2 left.
+    "gemini_review_source_misread": lambda: (removal_result(source=3, observed=2), t2_evidence(4)),
+    "stored_below_the_reading": lambda: (removal_result(), t2_evidence(2)),
+    "no_evidence": lambda: (removal_result(), None),
+    "evidence_not_an_object": lambda: (removal_result(), ["r1"]),
+    "no_plural_candidates": lambda: (removal_result(), {"plural_candidates": None}),
+    "another_region": lambda: (removal_result(), t2_evidence(region_id="r2", key="r2")),
+    "region_id_differs_from_its_key": lambda: (removal_result(), t2_evidence(region_id="r2")),
+    "another_requirement": lambda: (removal_result(), t2_evidence(requirement_id="q2")),
+    "another_k": lambda: (removal_result(), t2_evidence(k=2)),
+    "no_count_selection": lambda: (removal_result(), _with_approval_field("count_selection", None)),
+    "unknown_field": lambda: (removal_result(), _with_approval_field("visible_count", 3)),
+    "duplicate_candidates": lambda: (
+        removal_result(),
+        _with_approval_field("candidate_ids", ["c1", "c2", "c2"]),
+    ),
+    "candidate_ids_not_a_list": lambda: (
+        removal_result(),
+        _with_approval_field("candidate_ids", 3),
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(STORED_DOUBTS))
+async def test_a_t2_reading_without_the_same_stored_m_keeps_g17(
+    project_tmp: Path, name: str
+) -> None:
+    # F-A4-1: a typed M - k of the verifier's own M is unverifiable unless the selection
+    # stored the same M for the same requirement, region and k.
+    result, evidence = STORED_DOUBTS[name]()
+    store, final = await run(
+        project_tmp, f"f4-t2s-{name}", result, plan=t2_plan(), evidence=evidence
+    )
     assert_g17(store, final)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("observed", "revision", "passes"),
-    [
-        (5, "OBSERVATION_VERIFY_V06", True),
-        (4, "OBSERVATION_VERIFY_V06", False),
-        (5, "OBSERVATION_VERIFY_V04", False),
-    ],
+    ("observed", "revision"),
+    [(5, "OBSERVATION_VERIFY_V06"), (4, "OBSERVATION_VERIFY_V06"), (5, "OBSERVATION_VERIFY_V04")],
 )
-async def test_a_relative_count_attests_source_plus_its_change(
-    project_tmp: Path, observed: int, revision: str, passes: bool
+async def test_a_relative_count_never_attests(
+    project_tmp: Path, observed: int, revision: str
 ) -> None:
-    # Decision 302c: "add two more apples" with M = 3 SOURCE apples needs 5 in CANDIDATE.
+    # F-A4-1 (PM decision pending user review): "add two more apples" has no stored SOURCE
+    # count bound to its ids, so even M = 3 with 5 in CANDIDATE keeps G17. Stored T2
+    # evidence of the same id never stands in for one.
     text = "add two more apples"
     reading = observe_count(text, CountBound.RELATIVE, 2, observed, ("apples",), 3)
     result = counted_result("j", count=reading, provenance={"prompt_revision": revision})
     store, final = await run(
-        project_tmp, f"f4-rel-{observed}-{revision}", result, plan=count_plan(text=text)
+        project_tmp,
+        f"f4-rel-{observed}-{revision}",
+        result,
+        plan=count_plan(text=text),
+        evidence=t2_evidence(3, 2),
     )
-    if not passes:
-        assert_g17(store, final)
-        return
-    assert final.state is CorrectionJobState.COMPLETED
-    assert FINAL_COUNT_VERIFIER_ATTESTED in disposition(store, final.job_id)["reason_codes"]
+    assert_g17(store, final)
 
 
 @pytest.mark.asyncio

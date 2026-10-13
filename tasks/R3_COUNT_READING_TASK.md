@@ -712,3 +712,185 @@ No literal is classed `defect`.
   - binding a count by its free text;
   - asking the reply for the change;
   - lifting G17 without a typed M − k reading.
+
+## Attempt 5 (fix round, decision 112: F-A4-1 / F-A4-REV-01 source-count cross-check, relative ADD, vi "bỏ", P3-a..d)
+
+Implementer `opus-countread-a4` (Claude Opus 5.5, effort xhigh), same worktree, HEAD `a4698db3`.
+
+### Progress log (session 1)
+
+- Read both a4 reviews. Both report the same P2: F4 trusts the verifier M (bug class "a single reader is trusted for M"). The independent stored M is `support_request.evidence.plural_candidates[region_id].candidate_ids` (`reviewed_authorizations.py:263`, written at `correction_review_operator.py:1658-1675`, checked against the selection `visible_count` at `count_removal.py:548`).
+- Next: read F4 `_count_attested`, `CountBinding` and the plural evidence; carry `region_id` in the binding; require verifier M == stored M; relative ADD stays U unless an independent typed source count is stored; vi "bỏ"; P3-a..d; tests, mutants, lint, report.
+
+### Progress log (session 2): decisions before code
+
+- **Relative COUNT has no id-bound stored M.**
+  - Stored evidence: F4's payload `support_request.evidence` (`_EvidenceWire`, `reviewed_authorizations.py:251`) carries only `approved_placement_region_ids`, with no count.
+  - The placement reply `visible_count` exists, but only in `PlacementProposal.evidence.reply_payload` (`reviewed_placement.py:164-227`, read by `_reply_counts` :1584). It names the group `object` text and parent-ledger indices, not the authorization plan's COUNT/ENTITY ids.
+  - Decision: F4 refuses every relative COUNT. Residual: the missing evidence is an id binding from a stored audit-stage source count to the plan's COUNT and ENTITY ids.
+- **Sibling found (same bug class).**
+  - Attempt 4 made F1 `count_check_status` mark a relative COUNT SATISFIED on the verifier's own M. Baseline `180c7e91` marked it UNVERIFIABLE.
+  - An ordinary plan (relative COUNT REMOVE on a non-count region) needs no final count (`authorization_requires_final_count`), so it would pass on a single reader.
+  - Fix: `assemble_verification_payload` demotes a relative COUNT row (kind COUNT with a SOURCE count) to UNVERIFIABLE.
+  - T2 rows keep their F1 reading; G17 always holds them until F4, and F4 cross-checks.
+- **T2 cross-check.**
+  - `CountBinding.region_id` names the count region.
+  - The new helper `stored_removal_source(evidence, requirement_id, binding)` (count_removal) returns `len(plural_candidates[region_id].candidate_ids)` only when the `count_selection` requirement_id and k match. Anything else is None.
+  - F4 requires the verifier `source` to equal it.
+- **P3-b:** `expected_total` requires a total of at least 1 (a removal leaves at least one). F4's separate `source > k` clause is then redundant and is dropped.
+- **P3-c:** in ru/de/es/pt/it/fr, a written "one" (an article or a word) reads as 1 only before a partitive ("eine der Tassen"). Digits still read.
+- **vi:** bare "bỏ" is dropped from the verbs and "bỏ bớt" is added.
+- **P3-d:** the wire value "V06" is stored (fixtures, MANIFEST), so only source names change. `LegacyVisualRevision` and `LEGACY_VISUAL_REVISION` in `verification_contracts`; the editor, planner and Claude-stage "V06" belong to other contracts and are left unchanged.
+- **P3-a:** delete `_removal_phrase` and its test.
+
+### Progress log (session 3): code done, verification next
+
+- **Code done.**
+  - `count_removal`: `region_id`, `stored_removal_source`, and the pure F4 T2 predicate `removal_attested` (the property tests the exact code F4 runs); `_removal_phrase` deleted.
+  - F4: relative COUNT refused; T2 via `removal_attested`.
+  - F1 demotion; `expected_total` total >= 1.
+  - `count_claims`: vi verbs and `_PARTITIVES`.
+  - P3-d rename (`visual_verifier`, `verification_contracts`).
+- **Tests written** (attestation, count_relative, vlm_diagnostic). `test_count_attestation` passes (108).
+- **Sibling probe (P3-c class, open for the PM).** en "remove one cups" and "add one more cups" still read -1 and +1.
+  - Extending the partitive rule to en would make "remove one cup" unverifiable.
+  - Kept out as a residual: the number is unambiguous and the noun is bound (review: harmless).
+- **Next:** run the focused tests, mutants, lint, hash-scope/golden/depth, docs, report and cleanup.
+
+### Attempt-5 report
+
+**Result.** Items 1-4 are implemented and tested on CPU; nothing is committed.
+
+- **F-A4-1 / F-A4-REV-01 (P2).** A T2 pass needs verifier M == the stored SAM M == candidate count + k for the same region, requirement and k:
+  - `count_removal.stored_removal_source` revalidates `plural_candidates[region]` with `validate_json_bounded` at `MAX_STORED_JSON_DEPTH`;
+  - `removal_attested` is the pure F4 predicate;
+  - missing, malformed, other-region, other-requirement, other-k or different evidence keeps G17.
+- **Relative COUNT.** F1 demotes the row to U (`observation_verify.py:590-598`) and F4 refuses it. No new call.
+- **vi.** Bare "bỏ" is dropped; "bỏ đi", "bỏ bớt" and "loại bỏ" read.
+- **P3-a.** `_removal_phrase` is deleted.
+- **P3-b.** `expected_total` requires at least 1 left, the same rule as T2 M > k.
+- **P3-c.** `_PARTITIVES`: a written "one" reads only before a partitive in ru de es pt it fr; digits are exempt.
+- **P3-d.** `LegacyVisualRevision` and `LEGACY_VISUAL_REVISION` name the wire "V06".
+
+**Tests added.**
+- `test_count_attestation`: the reviewers' cases (stored 5 read 4, stored 4 read 3) and 12 more `STORED_DOUBTS`; `test_a_relative_count_never_attests`.
+- `test_count_relative`:
+  - the Hypothesis property "a T2 pass ⇒ verifier M == stored M == candidates, observed + k == M ≥ 2", with examples for the pass, the review case and a text-k ≠ k case;
+  - `REFUSED` additions (vi bare "bỏ", agreement and partitive forms) and `STILL_READ` siblings;
+  - `expected_total` (1, −1) → None;
+  - the F1 demotion test;
+  - `test_a_change_text_never_reads_as_a_total`.
+- `test_vlm_diagnostic`: a relative diagnostic count is always "review".
+
+**Checks** (run on a mutant-free tree; `-n 2` through `test_slot.py`):
+
+| Check | Output |
+|---|---|
+| `ruff format --check` (11 changed .py) | `11 files already formatted`; after the depth fix, on `count_removal.py`: `1 file already formatted` |
+| `ruff check` | `All checks passed!` (both runs) |
+| `flake8` | no output, rc 0 (both runs) |
+| `mypy src --platform win32` / `linux` | `Success: no issues found in 277 source files` each. Run twice: `count_removal.py` bytes changed after the first run |
+| Focused + hash-scope + golden + depth (`test_count_relative`, `test_count_attestation`, `test_count_removal`, `test_vlm_diagnostic`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_json_depth`, `test_r3_depth_attempt2/3`) | first `1 failed, 750 passed` (`test_closed_capability_inventory`: the new parse was absent from the depth inventory) → bounded parse + manifest row → `751 passed, 1 warning in 167.32s` (warning not inspected) |
+
+**Mutants.** Scratch copy, focused tests, `-x -n 2`. Script: `.tmp/r3-count-reading-a4/mutants_a5.py`; report: `mutants-a5.txt`. Under xdist `-x`, "error rc=2" plus a FAILED test means killed.
+
+| Mutant | Result | Killing test |
+|---|---|---|
+| B1: T2 drops verifier M == stored M | killed | the T2 property |
+| B2: stored M ignores the requirement id | killed | `STORED_DOUBTS[another_requirement]` |
+| B3: stored M ignores k | killed | `STORED_DOUBTS[another_k]` |
+| B4: T2 drops change == −k | survived, then killed | the property `@example` k=2, text_k=1 (added) |
+| B5: F4 attests a relative COUNT | equivalent | `attested_total` is None for every change text (`test_a_change_text_never_reads_as_a_total`), and F1 already demotes the row |
+| B6: `expected_total` allows 0 | killed | `test_the_target_is_source_plus_change_in_range[1--1-None]` |
+| B7: F1 keeps a relative COUNT satisfied | killed | `test_the_assembly_keeps_a_relative_count_row_unverifiable` |
+| B8: every written "one" refused (stricter direction, as run) | killed | ru `REMOVALS` |
+| B9: a digit "one" needs a partitive | killed | `STILL_READ` ru "удали 1 чашку" |
+| B10: vi bare "bỏ" reads | killed | `REFUSED` "bỏ một trong những cốc" |
+| B11: a written "one" reads without a partitive | killed | `REFUSED` "ein Tassen mehr" (the first replay used "and True", a mislabelled stricter variant; corrected run is "and False") |
+| B12: F4 drops the SOURCE revision check (A2 replay, target changed) | killed | `T2_DOUBTS[count_revision_without_source]` |
+
+Attempt-4 mutants not replayed:
+- A1: its target clause (`source > k`) was removed; B6 and the property cover the rule.
+- A3-A9, x1, x2: targets unchanged.
+
+### Configuration impact and audit (attempt 5)
+
+Configuration impact: none.
+- No model, provider, path, device, resource, concurrency, timeout or lifecycle value changed.
+- F4 stays behind `correction.review.automatic_count_pass`, which is absent (off) in every profile.
+- The cross-check reads already-stored evidence; no wire field changed.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| F4 T2 cross-check | `correction.review.automatic_count_pass` (existing) | existing config validator | absent (off) | `STORED_DOUBTS`, the T2 property | n/a (existing setting) |
+| `_PARTITIVES` | n/a (closed grammar) | `REFUSED`, `STILL_READ` | n/a | the same tests | safety-bound (no false number read) |
+| vi removal verbs | n/a (closed grammar) | `REFUSED`, `STILL_READ` | n/a | the same tests | protocol-bound |
+| `expected_total` total ≥ 1 | n/a | `test_the_target_is_source_plus_change_in_range` | n/a | the same test | safety-bound (T2 M > k invariant) |
+| `LegacyVisualRevision` "V06" | n/a (stored wire value) | provenance Literal | `prompts/README.md` | existing provenance tests | protocol-bound |
+| `MAX_STORED_JSON_DEPTH` in `stored_removal_source` | n/a | `test_closed_capability_inventory` | n/a | the same test | protocol-bound (existing parser limit) |
+| Test fixtures and vocabularies | n/a | n/a | n/a | n/a | test-only |
+
+No literal is classed `defect`.
+
+### Research evidence (attempt 5)
+
+| Question | Source | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Where is an independent T2 M stored? | worktree `reviewed_authorizations.py:263`, `correction_review_operator.py:1658-1675`, `count_removal.py` `parse_selection` (`visible_count == len(candidates)`) | raw | `plural_candidates[region].candidate_ids`, set by SAM, not by the verifier | source-verified |
+| Is a relative COUNT's source count stored with ids? | `reviewed_authorizations.py:251` (`_EvidenceWire`), `reviewed_placement.py:164-227`, `_reply_counts` | raw | No. `visible_count` names the group text and parent-ledger indices, not plan COUNT/ENTITY ids | source-verified |
+| Approval revalidation | `support_preview.py:122`, `:150` (strict `PreviewModel`); `json_depth.py:92` (`validate_json_bounded`), `:27` (`JsonDepthError(ValueError)`) | raw | The bounded parse is caught by the existing `except` | source-verified |
+| Do `@example` cases run in the derandomized `ci` profile? | hypothesis 6.168.3 `core.py:183-249` | raw | Explicit examples are stored on the test and always executed | source-verified; B4 killed |
+| vi "bỏ" = "put"; de/es article agreement | standard grammar; no primary document or network | n/a | not reviewed by native speakers | assumption |
+
+### Stale evidence
+
+- Hash-scoped bytes changed in `candidate_coordinator.py`, `count_claims.py`, `count_observation.py`, `count_removal.py`, `observation_verify.py`, `verification_contracts.py` and `visual_verifier.py`. No scope list changed. `test_evidence_hash_scopes` passes. The PM refreezes WP9.
+- Depth fixture `tests/fixtures/r3_depth_inventory.json`: one BOUNDED row (`stored_removal_source`). Golden fixtures are unchanged.
+- Attempt-4 F4 T2 and relative COUNT verdicts are stale: T2 now needs the stored M, and a relative COUNT is U.
+
+### PM decisions pending user review (conservative, reversible)
+
+- (k) is replaced by the cross-check.
+- (l) A relative COUNT is at most U on every path. No new VLM or SAM call.
+- (m) Vietnamese bare "bỏ" never reads a removal.
+- (n) The partitive rule makes grammatical singular word forms U ("Entferne eine Tasse", "eine Tasse mehr"). This is a fail-closed coverage loss; the digit forms still read.
+- (o) Open: whether to extend (n) to English. "remove one cups" still reads −1; extending it would make "remove one cup" U.
+- (j) and (i) are kept.
+
+### Residuals
+
+- **Relative COUNT.** The missing evidence is a stored audit-stage SOURCE count bound by id to the plan's COUNT and ENTITY ids. A placement `visible_count` carries the group text only.
+- **Native-speaker review.** None yet for `CHANGE_FORMS`, `_PARTITIVES` or the vi verbs.
+- **English.** "one cups" (o).
+- **Attempt-4 U forms.** These still read as U: Russian oblique comparatives, French "d'entre les", Italian elision, fullwidth word numerals and leading-connector excerpts.
+- **Coverage.** The T2 path is still covered compositionally, not by one end-to-end test.
+
+### not_run
+
+| Item | Reason |
+|---|---|
+| Full suite and CI | PM-owned |
+| Live VLM, GPU and network | out of scope; no paid calls |
+| Hypothesis `explore` profile | reviewer's hunt (decision 130) |
+| Native-speaker review | not available |
+| Attempt-4 mutants A3-A9, x1, x2 | targets unchanged |
+| A mutant on the `validate_json_bounded` call | covered by the depth inventory gate |
+
+### Handoff (attempt 5)
+
+- **Current status:**
+  - Items 1-4 are done.
+  - Lint is clean and the focused and gate runs pass (751).
+  - Mutants are killed or equivalent (B5).
+  - The docs are updated: `docs/verification.md`, N087, the notes index, `prompts/README.md` and `implementation-notes.md`.
+  - Nothing is committed.
+- **What was already done:** everything above. Scratch was removed. The kept cited reports are `.tmp/r3-count-reading-a4/mutants*.py` and `mutants*.txt`.
+- **What the next agent must do:**
+  - The PM commits and refreezes WP9.
+  - The PM assigns the delta re-review: F-A4-1 fixed, no regression in the changed lines.
+  - The PM answers (l)-(o).
+  - The residuals are separate tasks.
+- **What must not be repeated:**
+  - the runs and mutants above on these bytes;
+  - trusting the verifier's own M;
+  - reading bare "bỏ" or a non-partitive written "one" in ru de es pt it fr.

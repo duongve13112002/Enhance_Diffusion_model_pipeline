@@ -1182,10 +1182,8 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
         )
 
 
-@pytest.mark.parametrize(("counted", "verdict"), [(5, "accept"), (4, "review")])
-def test_a_relative_diagnostic_count_reads_source_plus_its_change(
-    counted: int, verdict: str
-) -> None:
+@pytest.mark.parametrize("counted", [5, 4])
+def test_a_relative_diagnostic_count_reads_the_source_but_never_accepts(counted: int) -> None:
     _request, validator_for = planner_stage(
         invocation("diag-apples", raw="Add two more apples."),
         include_source_image=True,
@@ -1221,7 +1219,8 @@ def test_a_relative_diagnostic_count_reads_source_plus_its_change(
         source_counted=3,
         counted=counted,
     )
-    assert validator(reply).recommendation.value == verdict
+    # F-A4-1: no stored SOURCE count backs the reply's own M, so even 3 + 2 is reviewed.
+    assert validator(reply).recommendation.value == "review"
 
 
 def test_stage_request_is_immutable_and_validated() -> None:

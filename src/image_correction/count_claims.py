@@ -926,6 +926,8 @@ _KO_ADD = "추가|추가해|추가해줘|추가해주세요|추가하세요|늘�
 # ("remove one of the cups", T2) or an addition ("add two more mugs") of the ONE bound
 # subject, nothing else. Protocol-bound vocabulary from the author's grammar knowledge, not
 # reviewed by native speakers. Chinese, Japanese, Korean and Thai match without word spaces.
+# Vietnamese bare "bỏ" also means "put" ("bỏ 2 viên đá vào cốc"), so only a compound with an
+# unambiguous removal word ("bỏ đi", "bỏ bớt", "loại bỏ") reads as one.
 CHANGE_FORMS: Final[Mapping[str, tuple[_ChangeForm, ...]]] = MappingProxyType(
     {
         "en": (
@@ -939,7 +941,7 @@ CHANGE_FORMS: Final[Mapping[str, tuple[_ChangeForm, ...]]] = MappingProxyType(
         "vi": (
             *_forms(
                 -1,
-                "xóa|xoá|xóa bỏ|xoá bỏ|xóa đi|xoá đi|bỏ|bỏ đi|loại bỏ|bớt|bớt đi"
+                "xóa|xoá|xóa bỏ|xoá bỏ|xóa đi|xoá đi|bỏ đi|bỏ bớt|loại bỏ|bớt|bớt đi"
                 f" / {_NUM} / trong số|trong những| / {_ENT}",
             ),
             *_forms(1, f"thêm / {_NUM} / {_ENT} / nữa|"),
@@ -1083,10 +1085,35 @@ _ONES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
 )
 
 
-def _change_value(code: str, words: Sequence[str]) -> int | None:
+# Safety-bound: where a noun shows number, a written "one" (an article or a numeral word)
+# reads as 1 only before "of the" ("eine der Tassen", "uno de los vasos"). Before the noun
+# itself its agreement is unchecked ("ein Tassen mehr", "un vasos menos"), so it reads no
+# number there; a digit still reads.
+_PARTITIVES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "ru": _words("из"),
+        "de": _words("der", "von den"),
+        "es": _words("de las", "de los"),
+        "pt": _words("das", "dos"),
+        "it": _words("delle", "dei", "degli"),
+        "fr": _words("des"),
+    }
+)
+
+
+def _change_value(code: str, words: Sequence[str], rest: Sequence[str]) -> int | None:
+    """The number ``words`` write in a numeral slot that ``rest`` follows, else ``None``."""
+
     value = _spaced_value(code, words)
     if value is None and " ".join(words) in _ONES.get(code, ()):
         value = 1
+    if (
+        value == 1
+        and code in _PARTITIVES
+        and not (len(words) == 1 and _digits(words[0]) is not None)
+        and not any(_opened(rest, marker) is not None for marker in _PARTITIVES[code])
+    ):
+        return None
     return value if value is not None and value >= 1 else None
 
 
@@ -1118,7 +1145,7 @@ def _spaced_change(
     found: set[int] = set()
     if slot == _NUM:
         for size in range(1, min(_MAX_NUMERAL_WORDS, len(words)) + 1):
-            if (number := _change_value(code, words[:size])) is not None:
+            if (number := _change_value(code, words[:size], words[size:])) is not None:
                 found |= _spaced_change(code, grammar, rest, words[size:], subject, number)
     elif slot == _ENT:
         for size in range(1, len(words) + 1):

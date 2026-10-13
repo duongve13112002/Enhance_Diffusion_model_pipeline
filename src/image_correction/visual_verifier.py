@@ -63,8 +63,10 @@ from image_correction.paths import resolve_project_root
 from image_correction.qwen_client import parse_single_json_object
 from image_correction.structural_verification import STRUCTURAL_SYSTEM_TEXT
 from image_correction.verification_contracts import (
+    LEGACY_VISUAL_REVISION,
     FrozenPreservationGoal,
     FrozenRequirement,
+    LegacyVisualRevision,
     VerificationCheckRef,
     VerificationEvidenceSource,
     VerificationIndependenceScope,
@@ -78,7 +80,6 @@ from image_correction.verification_contracts import (
     verification_trust,
 )
 
-_PROMPT_REVISION: Literal["V06"] = "V06"
 _FENCE_PATTERN = re.compile(r"```text\r?\n(.*?)\r?\n```", re.DOTALL)
 _VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
 
@@ -673,7 +674,9 @@ class VisualVerifierCall:
     image_manifest_sha256: str
     images: tuple[VisualImageAttachment, ...]
     response_schema: Mapping[str, JsonValue]
-    prompt_revision: Literal["V06"] | EditRevision | GenerationRevision = "V06"
+    prompt_revision: LegacyVisualRevision | EditRevision | GenerationRevision = (
+        LEGACY_VISUAL_REVISION
+    )
     allow_cloud: bool = False
     deadline_monotonic: float | None = None
 
@@ -1182,7 +1185,7 @@ def import_reviewed_luna_replay(
             planner_provider_id=request.planner_provider_id,
             planner_model_id=request.planner_model_id,
             evidence_source=VerificationEvidenceSource.LUNA_AGENT_SIMULATION,
-            prompt_revision=_PROMPT_REVISION,
+            prompt_revision=LEGACY_VISUAL_REVISION,
             prompt_sha256=call.prompt_sha256,
             source_sha256=request.source.descriptor.sha256,
             candidate_sha256=request.candidate.descriptor.sha256,
@@ -1250,7 +1253,7 @@ def _validate_observation_output(
         ) from error
 
 
-def _edit_prompt_revision(call: VisualVerifierCall) -> Literal["V06"] | EditRevision:
+def _edit_prompt_revision(call: VisualVerifierCall) -> LegacyVisualRevision | EditRevision:
     """The edit-path revision of a call; a generation revision never reaches edit provenance."""
 
     revision = call.prompt_revision
@@ -1258,7 +1261,7 @@ def _edit_prompt_revision(call: VisualVerifierCall) -> Literal["V06"] | EditRevi
         raise VisualVerifierError(
             "visual_prompt_revision_invalid", "An edit verification used a generation prompt."
         )
-    return cast("Literal['V06'] | EditRevision", revision)
+    return cast("LegacyVisualRevision | EditRevision", revision)
 
 
 def _generation_prompt_revision(call: VisualVerifierCall) -> GenerationRevision:

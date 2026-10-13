@@ -131,12 +131,16 @@ def _bounded(value: object) -> bool:
 
 
 def expected_total(source: int | None, change: int | None) -> int | None:
-    """M + change, the total a relative edit asks for, when both are known and in range."""
+    """M + change, the total a relative edit asks for, when both are known and in range.
+
+    A removal leaves at least one instance (total >= 1), the rule the T2 selection applies
+    (M > k); removing every instance is an absence, not a count, so it reads no total.
+    """
 
     if type(source) is not int or type(change) is not int or change == 0:
         return None
     total = source + change
-    return total if 0 <= source <= COUNT_VALUE_MAX and 0 <= total <= COUNT_VALUE_MAX else None
+    return total if 0 <= source <= COUNT_VALUE_MAX and 1 <= total <= COUNT_VALUE_MAX else None
 
 
 def compare_observation(

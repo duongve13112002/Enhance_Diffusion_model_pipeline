@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -41,6 +41,11 @@ class VerificationModel(BaseModel):
 
 BoundedEvidence = Annotated[str, Field(min_length=1, max_length=MAX_EVIDENCE_TEXT)]
 BoundedUncertainty = Annotated[str, Field(min_length=1, max_length=MAX_UNCERTAINTY_TEXT)]
+# Protocol-bound: the wire value of the `prompts/` template set revision (vlm_prompts
+# PROMPT_REVISION) that stored provenance carries; older than, and unrelated to, the
+# OBSERVATION_VERIFY_V06 call protocol.
+LegacyVisualRevision = Literal["V06"]
+LEGACY_VISUAL_REVISION: Final[LegacyVisualRevision] = "V06"
 
 
 def _require_nonblank(value: str) -> str:
@@ -458,7 +463,7 @@ class VerificationProvenance(VerificationModel):
     # V04/V05 (decision 295 F1): V02/V03 with count fields on COUNT items; V06/V07 (decision
     # 302c): V04/V05 with the SOURCE count on the rows whose change the application reads.
     prompt_revision: Literal[
-        "V06",
+        LegacyVisualRevision,
         "OBSERVATION_VERIFY_V01",
         "OBSERVATION_VERIFY_V02",
         "OBSERVATION_VERIFY_V03",

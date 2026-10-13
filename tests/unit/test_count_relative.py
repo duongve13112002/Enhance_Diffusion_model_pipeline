@@ -25,6 +25,7 @@ from image_correction.count_observation import (
     CountObservation,
     application_change,
     attested_change,
+    attested_total,
     count_check_status,
     expected_total,
     observe_count,
@@ -32,7 +33,9 @@ from image_correction.count_observation import (
 from image_correction.count_removal import (
     CountBinding,
     count_bindings,
+    removal_attested,
     stored_count_bindings,
+    stored_removal_source,
 )
 from image_correction.observation_verify import (
     COUNT_REVISIONS,
@@ -111,6 +114,30 @@ REFUSED = [
     ("invisible tail", "remove one of the cups​", "cups"),
     ("over the maximum", "remove 1000 cups", "cups"),
     ("both directions", "remove one cup and add two cups", "cups"),
+    # PM decision (fail-closed): bare Vietnamese "bỏ" also means "put".
+    ("ambiguous verb", "bỏ một trong những cốc", "cốc"),
+    ("ambiguous verb", "bỏ 1 cốc", "cốc"),
+    ("ambiguous verb", "bỏ hai cốc", "cốc"),
+    # P3-c: a written "one" agrees with a noun only where the grammar can see it.
+    ("number agreement", "ein Tassen mehr", "Tassen"),
+    ("number agreement", "un vasos menos", "vasos"),
+    ("number agreement", "quita un vasos", "vasos"),
+    ("written one without a partitive", "Entferne eine Tasse", "Tasse"),
+    ("written one without a partitive", "eine Tasse mehr", "Tasse"),
+]
+# Sibling forms that still read: an unambiguous Vietnamese removal word, and a digit, whose
+# agreement no language marks.
+STILL_READ = [
+    ("vi", "bỏ đi một cốc", "cốc", -1),
+    ("vi", "bỏ bớt một cốc", "cốc", -1),
+    ("vi", "bớt đi một cốc", "cốc", -1),
+    ("vi", "xóa bỏ một cốc", "cốc", -1),
+    ("vi", "loại bỏ 2 cốc", "cốc", -2),
+    ("de", "Entferne 1 Tasse", "Tasse", -1),
+    ("es", "quita 1 vaso", "vaso", -1),
+    ("es", "quita uno de los vasos", "vasos", -1),
+    ("ru", "удали 1 чашку", "чашку", -1),
+    ("fr", "retire 1 tasse", "tasse", -1),
 ]
 
 
@@ -135,6 +162,20 @@ def test_a_text_without_one_typed_change_is_refused(attack: str, text: str, enti
     assert application_change(text, (entity,)) is None, attack
 
 
+@pytest.mark.parametrize(("language", "text", "entity", "change"), STILL_READ)
+def test_an_unambiguous_sibling_form_still_reads(
+    language: str, text: str, entity: str, change: int
+) -> None:
+    assert application_change(text, (entity,)) == change, language
+
+
+@pytest.mark.parametrize(("language", "text", "entity"), REMOVALS + ADDITIONS)
+def test_a_change_text_never_reads_as_a_total(language: str, text: str, entity: str) -> None:
+    # F4 refuses a relative COUNT item by its binding (F-A4-1); this is the second wall: no
+    # change text also reads as an exact total that could attest it.
+    assert attested_total(text, (entity,)) is None, language
+
+
 def test_a_numeral_no_reader_reads_leaves_the_change_untyped() -> None:
     # I2: the grammar folds fullwidth letters, but the numeral readers do not read them.
     fullwidth = "remove \uff4f\uff4e\uff45 of the cups"  # "one" in fullwidth Latin letters
@@ -151,7 +192,9 @@ def test_a_change_needs_exactly_one_bound_subject(entities: tuple[str, ...]) -> 
     ("source", "change", "total"),
     [
         (3, -1, 2),
-        (1, -1, 0),
+        (2, -1, 1),
+        # P3-b: removing every instance is an absence, as the T2 selection rule (M > k) has it.
+        (1, -1, None),
         (0, -1, None),
         (COUNT_VALUE_MAX, 1, None),
         (None, -1, None),
@@ -403,7 +446,7 @@ TWO_REGIONS: dict[str, Any] = {
 
 
 def test_the_stored_plan_binds_t2_and_a_relative_count_but_not_two_regions() -> None:
-    assert stored_count_bindings(T2_STORED) == {"q1": CountBinding(CUPS, True, 1)}
+    assert stored_count_bindings(T2_STORED) == {"q1": CountBinding(CUPS, True, 1, "r1")}
     assert stored_count_bindings(ADD_STORED) == {"q1": CountBinding(CUPS, True)}
     assert stored_count_bindings(TWO_REGIONS) == {}
     shared = {**T2_STORED, "edits": [{**T2_STORED["edits"][0], "requirement_ids": ["q1", "q2"]}]}
@@ -447,8 +490,103 @@ def test_property_every_binding_comes_from_plan_ids(plan: dict[str, Any]) -> Non
         ]
         assert len(binders) == 1
         assert binding == CountBinding(
-            (binders[0]["sam_text"],), True, binders[0]["selection_count"]
+            (binders[0]["sam_text"],), True, binders[0]["selection_count"], binders[0]["id"]
         )
+
+
+REMOVE_WORDS = {1: "one", 2: "two", 3: "three"}
+
+
+def stored_selection(
+    candidates: int, k: int, requirement_id: str, region_id: str
+) -> dict[str, Any]:
+    """A test-only ``support_request.evidence`` dump: SAM found ``candidates``, k go."""
+
+    ids = [f"c{n}" for n in range(1, candidates + 1)]
+    digest = "0" * 64
+    approval = {
+        "region_id": region_id,
+        "candidate_ids": ids,
+        "sam_response_sha256": digest,
+        "approve_envelope": False,
+        "count_selection": {
+            "requirement_id": requirement_id,
+            "selection_count": k,
+            "selected_candidate_ids": sorted(ids[:k]),
+            "selected_mask_sha256s": [digest] * k,
+            "union_mask_sha256": digest,
+            "request_sha256": digest,
+            "selection_evidence_sha256": digest,
+        },
+    }
+    return {"plural_candidates": {region_id: approval}}
+
+
+@given(
+    k=st.integers(1, 3),
+    text_k=st.integers(1, 3),
+    stored_k=st.integers(1, 3),
+    candidates=st.integers(1, 8),
+    requirement_id=st.sampled_from(("q1", "q2")),
+    region_id=st.sampled_from(("r1", "r2")),
+    source=st.one_of(st.none(), st.integers(0, 8)),
+    observed=st.one_of(st.none(), st.integers(0, 8)),
+)
+@example(
+    k=1,
+    text_k=1,
+    stored_k=1,
+    candidates=3,
+    requirement_id="q1",
+    region_id="r1",
+    source=3,
+    observed=2,
+)
+# Review F-A4-1: SAM stored 5, the verifier reads 4 and the 3 an over-removal left.
+@example(
+    k=1,
+    text_k=1,
+    stored_k=1,
+    candidates=5,
+    requirement_id="q1",
+    region_id="r1",
+    source=4,
+    observed=3,
+)
+# The text removes one where the stored selection and binding remove two (mutant B4).
+@example(
+    k=2,
+    text_k=1,
+    stored_k=2,
+    candidates=3,
+    requirement_id="q1",
+    region_id="r1",
+    source=3,
+    observed=2,
+)
+def test_property_a_t2_pass_shows_the_stored_m_minus_k(
+    k: int,
+    text_k: int,
+    stored_k: int,
+    candidates: int,
+    requirement_id: str,
+    region_id: str,
+    source: int | None,
+    observed: int | None,
+) -> None:
+    # F-A4-1: a pass implies verifier M == stored M == candidate count + k, for the bound
+    # requirement, region and k only; every such reading passes.
+    text = f"remove {REMOVE_WORDS[text_k]} of the cups"
+    binding = CountBinding(CUPS, True, k, "r1")
+    evidence = stored_selection(candidates, stored_k, requirement_id, region_id)
+    stored = stored_removal_source(evidence, "q1", binding)
+    reading = observe_count(text, CountBound.RELATIVE, text_k, observed, CUPS, source)
+    passed = removal_attested(text, reading, binding, stored)
+    if passed:
+        assert source == stored == candidates
+        assert observed is not None and observed + k == source and observed >= 1
+    bound = (text_k, stored_k, requirement_id, region_id) == (k, k, "q1", "r1")
+    assert passed is (bound and source == candidates and observed == candidates - k >= 1)
 
 
 def test_a_repeated_requirement_id_is_structural_doubt() -> None:
@@ -473,7 +611,8 @@ def test_a_malformed_stored_requirement_raises(damage: dict[str, Any]) -> None:
 def test_the_audit_plan_binds_t1_to_its_entity_and_t2_to_the_sam_target() -> None:
     t2 = count_plan(t2_ledger(), T2_PROMPT)
     (removal,) = (item for item in t2.requirements if item.text == REMOVE)
-    assert count_bindings(t2) == {removal.id: CountBinding(CUPS, True, 1)}
+    (region,) = (item for item in t2.regions if item.selection_count is not None)
+    assert count_bindings(t2) == {removal.id: CountBinding(CUPS, True, 1, region.id)}
     t1 = count_plan(t1_ledger(), T1_PROMPT)
     (count,) = (item for item in t1.requirements if item.kind is RequirementKind.COUNT)
     assert count_bindings(t1) == {count.id: CountBinding(CUPS, False)}
@@ -633,6 +772,21 @@ def test_the_assembly_refuses_a_missing_source_or_an_unknown_id() -> None:
         assemble_source(reply)
     with pytest.raises(ObservationVerifyError, match="unknown requirement"):
         assemble_source(source_reply(), count_sources=frozenset({"q9"}))
+
+
+ADD_MORE = "add two more cups"
+
+
+@pytest.mark.parametrize("counted", [5, 4])
+def test_the_assembly_keeps_a_relative_count_row_unverifiable(counted: int) -> None:
+    # F-A4-1: no stored SOURCE count backs the reply's own M, so even 3 + 2 == 5 stays
+    # unverifiable; the record keeps the reading for review. A T2 row keeps its status.
+    reply = source_reply(requirement=ADD_MORE, requested_number=2, counted=counted)
+    rows = (("q1", ADD_MORE, True, True, RequirementKind.COUNT),)
+    (check,) = assemble_source(reply, requirements=rows)["checks"]
+    assert check["status"] == "unverifiable"
+    assert (check["count"]["source"], check["count"]["change"]) == (3, 2)
+    assert assemble_source(source_reply())["checks"][0]["status"] == "satisfied"
 
 
 def edit_request(*rows: VerificationRequirementInput) -> VisualVerificationRequest:

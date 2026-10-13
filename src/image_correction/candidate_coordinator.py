@@ -1437,11 +1437,13 @@ class CandidateCoordinator:
         reads from the requirement's stored text with the decision-278 grammar
         (``attested_match``, I1: the reply's form and number can only refuse), counting
         the recorded text of an ENTITY the requirement is bound to (I3). Decision 302c: a
-        COUNT item whose text reads as a change ("add two more mugs") and every T2 counted
-        removal ("remove one of the cups") instead attest the typed SOURCE count M of the
-        same call plus the application's change (``attested_change``), a T2 removal
-        exactly its ``selection_count`` k with M > k; every edit on a ``count`` region that
-        names no COUNT item must be such a bound T2 removal. Bindings come from plan ids
+        T2 counted removal ("remove one of the cups") instead attests the typed SOURCE
+        count M of the same call minus exactly its ``selection_count`` k, at least one
+        left, where M must equal the SAM candidate count its stored selection holds
+        (``removal_attested``, ``stored_removal_source``, F-A4-1); every edit
+        on a ``count`` region that names no COUNT item must be such a bound T2 removal. A
+        COUNT item whose text reads as a change ("add two more mugs") has no such stored
+        M, so it never attests. Bindings come from plan ids
         (``stored_count_bindings``). Anything unread, untyped, unbound, lenient,
         comparative, negated or doubtful keeps G17. The ADD record stores no
         per-requirement total (a count-reading group keeps ``required_total`` at its
@@ -1449,12 +1451,12 @@ class CandidateCoordinator:
         """
 
         from image_correction.audit_plan import RequirementKind, RequirementStatus
-        from image_correction.count_observation import (
-            attested_change,
-            attested_match,
-            attested_total,
+        from image_correction.count_observation import attested_match, attested_total
+        from image_correction.count_removal import (
+            removal_attested,
+            stored_count_bindings,
+            stored_removal_source,
         )
-        from image_correction.count_removal import stored_count_bindings
         from image_correction.observation_verify import COUNT_REVISIONS, SOURCE_REVISIONS
         from image_correction.placement_authority import (
             edit_introduces_content,
@@ -1495,6 +1497,7 @@ class CandidateCoordinator:
                 max_depth=MAX_STORED_JSON_DEPTH,
             )
             plan = raw["support_request"]["reviewed_plan"]["plan"]
+            evidence = raw["support_request"].get("evidence")
             facts = payload_edit_facts(plan)
             bindings = stored_count_bindings(plan)
             # Decision 295 F2 and 302c: a T2 counted removal names no total, so only its own
@@ -1532,7 +1535,6 @@ class CandidateCoordinator:
             entities = tuple(entity_texts.values())
             texts: dict[str, str] = {}
             bound: dict[str, tuple[str, ...]] = {}
-            relative: set[str] = set()
             for item in requirements:
                 if item["kind"] == RequirementKind.COUNT.value:
                     targets = item["depends_on"]
@@ -1546,9 +1548,11 @@ class CandidateCoordinator:
                     binding = bindings.get(item["id"])
                     if binding is None or binding.entities != bound[item["id"]]:
                         return False
+                    # F-A4-1: a relative COUNT ("add two more mugs") has no stored SOURCE
+                    # count bound to its ids, so its M is the verifier's own; never attested.
                     if binding.source:
-                        relative.add(item["id"])
-                    elif attested_total(item["text"], bound[item["id"]], entities) is None:
+                        return False
+                    if attested_total(item["text"], bound[item["id"]], entities) is None:
                         return False
                     texts[item["id"]] = item["text"]
             count_ids = set(texts)
@@ -1564,28 +1568,17 @@ class CandidateCoordinator:
                 if check.status is not RequirementStatus.SATISFIED:
                     continue
                 if key in removals:
-                    k = bindings[key].removed
-                    change = attested_change(
-                        removal_texts[key], check.count, bindings[key].entities
-                    )
-                    # M > k: the counted removal keeps at least one, as T2 selection demands.
-                    if (
-                        k is not None
-                        and change == -k
-                        and check.count is not None
-                        and check.count.source is not None
-                        and check.count.source > k
-                    ):
-                        matched.add(key)
-                elif key in relative:
-                    if attested_change(texts[key], check.count, bound[key]) is not None:
+                    # F-A4-1: the verifier's M must be the stored SAM M of the selection.
+                    binding = bindings[key]
+                    stored = stored_removal_source(evidence, key, binding)
+                    if removal_attested(removal_texts[key], check.count, binding, stored):
                         matched.add(key)
                 elif key in count_ids and attested_match(
                     texts[key], check.count, bound[key], entities
                 ):
                     matched.add(key)
             # Only a call that asked the SOURCE count can carry a relative reading.
-            if (removals or relative) and provenance.prompt_revision not in SOURCE_REVISIONS:
+            if removals and provenance.prompt_revision not in SOURCE_REVISIONS:
                 return False
             checked = {check.requirement_id for check in visual.payload.checks}
             required = count_ids | removals
