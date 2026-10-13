@@ -309,15 +309,32 @@ def removal_task(
     # Every instance another mandatory requirement needs stays (pre-mortem 2.1, review F1):
     # each other item of a keep kind, except the counted item itself and the ENTITY items
     # that only name the removal target (bound to the counted item, or its exact SAM text).
+    # Decision 303b: every other counted removal's item is kept whatever its kind.
     target = _folded(region.sam_text or "")
+    other_regions = {
+        item.id
+        for item in plan.regions
+        if item.selection is RegionSelection.COUNT and item.id != region_id
+    }
+    other_removals = {
+        requirement
+        for edit in plan.edits
+        if other_regions.intersection(edit.region_ids)
+        for requirement in edit.requirement_ids
+    }
     keep = [
         item.text
         for item in plan.requirements
-        if item.kind in KEEP_REQUIREMENT_KINDS
-        and item.id != requirement_id
-        and not (
-            item.kind is RequirementKind.ENTITY
-            and (item.id in requirement.depends_on or _folded(item.text) == target)
+        if item.id != requirement_id
+        and (
+            item.id in other_removals
+            or (
+                item.kind in KEEP_REQUIREMENT_KINDS
+                and not (
+                    item.kind is RequirementKind.ENTITY
+                    and (item.id in requirement.depends_on or _folded(item.text) == target)
+                )
+            )
         )
     ]
     payload = {
@@ -507,6 +524,48 @@ def bind_selection(
     )
 
 
+def check_removals_disjoint(
+    selections: Mapping[str, tuple[Sequence[SamCandidate], tuple[str, ...]]],
+    *,
+    width: int,
+    height: int,
+) -> None:
+    """Decision 303b: no counted removal's union touches another removal's kept instance.
+
+    ``selections`` maps each count region of one plan to its SAM instances and selected
+    ids. Each removal must keep what every other removal keeps, so a union sharing a pixel
+    with another set's kept instance refuses like one of its own
+    (``count_removal_kept_instance_overlap``): two sets that see one object must agree on
+    whether it goes.
+    """
+
+    unions: dict[str, bytes] = {}
+    kept: dict[str, tuple[bytes, ...]] = {}
+    for region_id, (candidates, selected) in selections.items():
+        masks = _decoded_masks(candidates, width=width, height=height)
+        if not selected or not set(selected) <= masks.keys():
+            raise CountRemovalError("count_removal_selection_invalid")
+        try:
+            unions[region_id] = combine_masks(
+                tuple(masks[item] for item in selected), width=width, height=height
+            ).png
+        except ValueError:
+            raise CountRemovalError("count_removal_mask_invalid") from None
+        kept[region_id] = tuple(mask for item, mask in masks.items() if item not in selected)
+    try:
+        overlap = any(
+            masks_overlap(union, mask, width=width, height=height)
+            for region_id, union in unions.items()
+            for other, masks in kept.items()
+            if other != region_id
+            for mask in masks
+        )
+    except ValueError:
+        raise CountRemovalError("count_removal_mask_invalid") from None
+    if overlap:
+        raise CountRemovalError("count_removal_kept_instance_overlap")
+
+
 __all__ = [
     "COUNT_REMOVAL_SELECT_REVISION",
     "KEEP_REQUIREMENT_KINDS",
@@ -518,6 +577,7 @@ __all__ = [
     "CountSelectionBinding",
     "CountSelectionOutcome",
     "bind_selection",
+    "check_removals_disjoint",
     "parse_selection",
     "removal_task",
     "render_selection_prompt",

@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import io
 import json
+import math
+import sys
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -44,6 +47,7 @@ from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_pla
 from image_correction.observation_audit import assemble_audit_plan
 from image_correction.support_assembly import ReferenceImageEvidence, effective_reference_ids
 from tests.unit.test_count_removal_support import mixed_count_request
+from tests.unit.test_edit_batching import examples
 from tests.unit.test_editor_placed_plan import validate as validate_editor_placed
 from tests.unit.test_editor_placed_support import support_request as editor_placed_request
 from tests.unit.test_missing_object_placement import (
@@ -75,13 +79,11 @@ def batching(
     maximum: int = 1,
     *,
     route: str = "route",
-    max_passes: int = 3,
 ) -> CorrectionEditBatchingSettings:
     return CorrectionEditBatchingSettings.model_validate(
         {
             "mode": mode,
             "max_edits_per_request_by_route": {route: maximum},
-            "max_passes": max_passes,
             "pass_timeout_seconds": 1.0,
         }
     )
@@ -233,7 +235,6 @@ def expected_digest(support: Any, settings_: CorrectionEditBatchingSettings) -> 
         mode=settings_.mode,
         max_edits=maximum,
         reference_cap=cap,
-        max_passes=settings_.max_passes,
     )
     return partition_digest(passes, mode=settings_.mode, max_edits=maximum, reference_cap=cap)
 
@@ -336,11 +337,6 @@ def test_sequential_mode_runs_one_pass_per_coupled_group(monkeypatch: Any) -> No
         # reference slot their two mandatory references cannot share a request either.
         (support_request, batching(maximum=1), "edit_batch_reference_limit_exceeded"),
         (_two_reference_route, batching(maximum=1), "coupled_group_exceeds_editor_capacity"),
-        (
-            lambda: independent_request(objects=3, references=2),
-            batching(maximum=1, max_passes=2),
-            "edit_batch_pass_limit_exceeded",
-        ),
     ],
 )
 def test_refusals_are_named_and_reach_no_editor(
@@ -349,6 +345,66 @@ def test_refusals_are_named_and_reach_no_editor(
     result, editor, *_ = execute(monkeypatch, support_override=support(), edit_batching=settings_)
     assert result.status is PipelineStatus.UNSUPPORTED and result.reason_codes == (code,)
     assert not editor.requests
+
+
+def deadline_reports(editor: Any) -> list[dict[str, Any]]:
+    return [
+        json.loads(row[3])
+        for row in editor.artifact_store.records
+        if row[1].value == "final_report" and b"edit-batch-deadline-v1" in row[3]
+    ]
+
+
+def test_a_chain_its_deadline_cannot_hold_is_refused_with_its_seconds(monkeypatch: Any) -> None:
+    # R-248: no pass cap; three passes need 3 x (pass + whole window) x 1 s = 6 s.
+    support, settings_ = independent_request(objects=3), batching(maximum=1)
+    result, editor, *_ = execute(
+        monkeypatch, support_override=support, edit_batching=settings_, deadline_seconds=5.5
+    )
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.reason_codes == ("edit_batch_deadline_exceeded",)
+    assert not editor.requests and not reports(editor)
+    (document,) = deadline_reports(editor)
+    available = document.pop("available_seconds")
+    assert 0 < available <= 5.5
+    assert document == {
+        "schema_version": "edit-batch-deadline-v1",
+        "reason_code": "edit_batch_deadline_exceeded",
+        "edit_batch_partition_sha256": expected_digest(support, settings_),
+        "passes": 3,
+        "pass_timeout_seconds": 1.0,
+        "needed_seconds": 6.0,
+    }
+    # The same chain runs when its deadline holds it.
+    result, editor, *_ = execute(
+        monkeypatch,
+        support_override=support,
+        edit_batching=settings_,
+        editor=BoxEditor(),
+        visual=BoxVisual(),
+        deadline_seconds=6.5,
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert len(editor.requests) == 3 and not deadline_reports(editor)
+
+
+def test_a_chain_its_deadline_holds_exactly_runs(monkeypatch: Any) -> None:
+    # The refusal is strict: needed == available runs. The harness and the pass runner read
+    # one frozen whole-second clock, so the 6 s are exact in floating point (test-only).
+    start = float(math.floor(time.monotonic()))
+    frozen = SimpleNamespace(monotonic=lambda: start)
+    for module in (pass_execution, sys.modules[execute.__module__]):
+        monkeypatch.setattr(module, "time", frozen)
+    result, editor, *_ = execute(
+        monkeypatch,
+        support_override=independent_request(objects=3),
+        edit_batching=batching(maximum=1),
+        editor=BoxEditor(),
+        visual=BoxVisual(),
+        deadline_seconds=6.0,
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert len(editor.requests) == 3 and not deadline_reports(editor)
 
 
 def test_an_editor_placed_plan_is_never_batched(monkeypatch: Any) -> None:
@@ -414,7 +470,7 @@ def test_a_composite_pass_keeps_the_previous_candidate_outside_its_own_support(
     assert raw[1 * 8 + 1] == (90, 90, 90) and final[1 * 8 + 1] == COLOURS["ed1"]
 
 
-@settings(max_examples=24, deadline=None)
+@settings(max_examples=examples(24), deadline=None)
 @given(
     x=st.integers(0, 7),
     y=st.integers(0, 7),
@@ -607,7 +663,8 @@ def test_the_chain_refuses_without_deadline_budget_and_stops_on_cancellation(
         edit_batching=batching(maximum=1),
         deadline_seconds=0.5,
     )
-    assert result.reason_codes == ("multipass_deadline_budget_unavailable",)
+    # The chain-level check runs before the per-pass window gate.
+    assert result.reason_codes == ("edit_batch_deadline_exceeded",)
     assert not editor.requests
     result, editor, *_ = execute(
         monkeypatch,
@@ -685,19 +742,17 @@ def test_a_counted_removal_shares_a_pass_with_an_overlapping_edit() -> None:
     assert (removal.operation.value, other.operation.value) == ("remove", "attribute")
     # No overlap guard and no isolation by kind: two groups that fit one request together.
     assert [group.edit_ids for group in groups] == [(removal.id,), (other.id,)]
-    (shared,) = partition_passes(groups, mode="batched", max_edits=5, reference_cap=0, max_passes=1)
+    (shared,) = partition_passes(groups, mode="batched", max_edits=5, reference_cap=0)
     assert shared.edit_ids == (removal.id, other.id)
     # Over the maximum the removal is one plan edit like any other, ranked first.
-    first, second = partition_passes(
-        groups, mode="batched", max_edits=1, reference_cap=0, max_passes=2
-    )
+    first, second = partition_passes(groups, mode="batched", max_edits=1, reference_cap=0)
     assert (first.edit_ids, second.edit_ids) == ((removal.id,), (other.id,))
 
 
 def test_a_failed_removal_is_the_only_edit_its_round_re_edits() -> None:
     support, plan, groups = _mixed_count()
     removal, other = plan.edits
-    (shared,) = partition_passes(groups, mode="batched", max_edits=5, reference_cap=0, max_passes=1)
+    (shared,) = partition_passes(groups, mode="batched", max_edits=5, reference_cap=0)
     for failing in (removal, other):
         result, binding = _round_inputs(plan, set(failing.requirement_ids))
         owners = round_scope(result, binding, support, 2)

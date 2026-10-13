@@ -1157,12 +1157,11 @@ correction:
     retry_ambiguous_outcomes: false
   # Decision 301d (R-252): at most the route's maximum of plan edits per editor request;
   # more run as the fewest balanced chained passes (see configs/dev.yaml). Sized to the
-  # 1800 s candidate deadline (PM decision pending user review: 3 passes of 195 s).
+  # 1800 s candidate deadline (PM decision pending user review: 195 s per pass).
   edit_batching:
     mode: batched
     max_edits_per_request_by_route:
       sdxl-images-edit: 5
-    max_passes: 3
     pass_timeout_seconds: 195.0
   # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
   # off makes no knowledge call and keeps

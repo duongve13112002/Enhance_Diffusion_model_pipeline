@@ -6036,6 +6036,9 @@ def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
 # Protocol-bound upper bound of one route's configured maximum, the same 64 as the
 # multipass pass and route inventory bounds; each profile chooses its value below it.
 MAX_EDITS_PER_EDITOR_REQUEST = 64
+# Protocol-bound: a batched chain exists only above the per-request maximum, so it has at
+# least two passes; a profile must fit that shortest chain.
+SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2
 
 
 class CorrectionEditBatchingSettings(FrozenConfigModel):
@@ -6049,16 +6052,20 @@ class CorrectionEditBatchingSettings(FrozenConfigModel):
     then one whole verification compares the final with the ORIGINAL source. Edit rounds
     re-edit only the failed edits of their pass. ``one_pass`` refuses a plan above the
     maximum (``edit_batch_size_exceeded``); ``sequential`` runs one pass per coupled
-    group. ``max_passes`` and ``pass_timeout_seconds`` bound the chain inside the
-    candidate deadline. An absent block keeps one request per plan (no per-request bound);
-    every tracked profile declares it.
+    group. The pass count has no product cap (R-248): ``pass_timeout_seconds`` bounds
+    each pass and each whole-verification window, and the runtime refuses a chain the
+    candidate deadline cannot hold (``edit_batch_deadline_exceeded``, with the needed and
+    available seconds as evidence). No window is reserved for edit rounds: a round runs
+    only while every remaining window still fits, else the chain stops as
+    ``multipass_deadline_budget_unavailable`` (on the dev timings, usually the case). An
+    absent block keeps one request per plan (no per-request bound); every tracked profile
+    declares it.
     """
 
     mode: Literal["batched", "one_pass", "sequential"]
     max_edits_per_request_by_route: dict[
         str, Annotated[StrictInt, Field(ge=1, le=MAX_EDITS_PER_EDITOR_REQUEST)]
     ] = Field(min_length=1, max_length=64)
-    max_passes: StrictInt = Field(ge=1, le=64)
     pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
 
     @model_validator(mode="before")
@@ -6392,15 +6399,16 @@ class CorrectionSettings(FrozenConfigModel):
             raise ValueError(
                 "edit batching max_edits_per_request_by_route must name exactly the verified routes"
             )
-        # Every pass plus one whole-verification window per pass, as for multipass.
+        # The shortest chain (every pass plus one whole-verification window per pass, as
+        # for multipass) must fit; a longer chain is checked against its real deadline.
         required = (
             self.service.support_timeout_seconds
-            + 2 * batching.max_passes * batching.pass_timeout_seconds
+            + 2 * SHORTEST_EDIT_BATCH_CHAIN_PASSES * batching.pass_timeout_seconds
             + self.service.cleanup_timeout_seconds
         )
         if required > self.service.candidate_timeout_seconds:
             raise ValueError(
-                "edit batching passes and final verification cannot fit candidate deadline"
+                "edit batching shortest chain and final verification cannot fit candidate deadline"
             )
         automatic_add = self.review.automatic_add
         if automatic_add is not None and (automatic_add.multi_kind_mode == "sequential") != (

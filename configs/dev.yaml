@@ -2277,8 +2277,10 @@ correction:
   # (6 -> 3 + 3), coupled edits together, each pass verified, then one whole check
   # against the original. one_pass refuses a larger plan; sequential runs one pass per
   # coupled group. Every verified route (exactly the technical_verification routes) has
-  # its own maximum. support + 2 * max_passes * pass_timeout + cleanup must fit the
-  # candidate deadline (PM decision pending user review: 2 passes of 270 s).
+  # its own maximum. The pass count has no cap (R-248): support + 2 * 2 * pass_timeout +
+  # cleanup (the shortest chain) must fit the candidate deadline, and a longer chain its
+  # real deadline cannot hold is refused as edit_batch_deadline_exceeded (PM decision
+  # pending user review: 270 s per pass).
   edit_batching:
     mode: batched
     max_edits_per_request_by_route:
@@ -2286,7 +2288,6 @@ correction:
       flux2-klein-images-edit: 5
       qwen-image-images-edit: 5
       sdxl-images-edit: 5
-    max_passes: 2
     pass_timeout_seconds: 270.0
   # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
   # off makes no knowledge call and keeps

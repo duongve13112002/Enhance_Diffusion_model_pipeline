@@ -45,6 +45,7 @@ from image_correction.add_counts import (
     spans_overlap,
 )
 from image_correction.audit_plan import (
+    COUNT_REMOVAL_SAME_ENTITY,
     COUNT_SELECTION_SCHEMA_VERSION,
     EDITOR_PLACED_SCHEMA_VERSION,
     MAX_SHORT_TEXT,
@@ -54,6 +55,7 @@ from image_correction.audit_plan import (
     RegionKind,
     RequirementKind,
     RequirementStatus,
+    count_removal_names,
 )
 from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
@@ -726,15 +728,28 @@ def assemble_audit_plan(
             "Some requirements could not be verified from the image."
         ]
         return base
-    counted = [index for index in violated if proposals[index].remove_count is not None]
-    if len(counted) > 1:
-        # Decision 302b: a counted removal is one plan edit beside any other edit, but a
-        # schema-0.7 plan binds at most one count selection; never split or pick silently.
+    names = {
+        index: count_removal_names(
+            ledger.requirements[index].id,
+            ledger.requirements[index].depends_on,
+            proposals[index].target,
+        )
+        for index in violated
+        if proposals[index].remove_count is not None
+    }
+    same_target = [
+        index
+        for index in names
+        if any(names[index] & names[other] for other in names.keys() - {index})
+    ]
+    if same_target:
+        # Decision 303b: every counted removal is its own plan edit, but two of one target
+        # would select over one SAM set independently; refuse by name, never couple or pick.
         base["recommendation"] = Recommendation.REVIEW.value
         base["open_questions"] = [
-            f"Requirement {ledger.requirements[index].id} asks for a counted removal; "
-            "one plan carries at most one counted removal."
-            for index in counted
+            f"Requirement {ledger.requirements[index].id} asks for a counted removal of a "
+            f"target another counted removal names ({COUNT_REMOVAL_SAME_ENTITY})."
+            for index in same_target
         ]
         return base
     entities: list[dict[str, Any]] = []

@@ -44,6 +44,10 @@ from image_correction.visual_composition import PipelineVisualVerifier
 if TYPE_CHECKING:
     from image_correction.correction_api import ReviewedCorrectionBinding
 
+# Wire constants: a batched chain refused for its deadline, and the evidence document.
+EDIT_BATCH_DEADLINE_EXCEEDED = "edit_batch_deadline_exceeded"
+EDIT_BATCH_DEADLINE_SCHEMA = "edit-batch-deadline-v1"
+
 
 def run_reference_passes(
     *,
@@ -160,11 +164,7 @@ def run_reference_passes(
                         # An editor-placed ADD has no support mask: it stays isolated.
                         return refusal("editor_placed_batching_unsupported")
                     passes = partition_passes(
-                        groups,
-                        mode=batching.mode,
-                        max_edits=max_edits,
-                        reference_cap=cap,
-                        max_passes=batching.max_passes,
+                        groups, mode=batching.mode, max_edits=max_edits, reference_cap=cap
                     )
                     partition = partition_digest(
                         passes, mode=batching.mode, max_edits=max_edits, reference_cap=cap
@@ -195,6 +195,21 @@ def run_reference_passes(
     else:
         assert batching is not None
         pass_timeout = batching.pass_timeout_seconds
+        # R-248: the pass count has no product cap; a chain whose deadline cannot hold one
+        # pass and one verification window per pass is refused before any editor call.
+        needed = 2 * len(passes) * pass_timeout
+        available = deadline_monotonic - time.monotonic()
+        if needed > available:
+            _persist_deadline_refusal(
+                registry,
+                support.job_id,
+                partition=partition,
+                passes=len(passes),
+                pass_timeout=pass_timeout,
+                needed=needed,
+                available=available,
+            )
+            return refusal(EDIT_BATCH_DEADLINE_EXCEEDED)
     # Bind the job store once, preserving spent extras across candidates and processes.
     extra_budget = support.policy.max_extra_vlm_calls
     if auto_mode:
@@ -628,6 +643,34 @@ def _persist_pass(
     ).encode()
     registry.store.add_artifact(
         result.job_id, CorrectionArtifactKind.FINAL_REPORT, "application/json", report
+    )
+
+
+def _persist_deadline_refusal(
+    registry: ReviewedExecutionRegistry,
+    job_id: str,
+    *,
+    partition: str,
+    passes: int,
+    pass_timeout: float,
+    needed: float,
+    available: float,
+) -> None:
+    """The needed and available seconds of a refused chain, bound to its partition."""
+
+    document = {
+        "schema_version": EDIT_BATCH_DEADLINE_SCHEMA,
+        "reason_code": EDIT_BATCH_DEADLINE_EXCEEDED,
+        "edit_batch_partition_sha256": partition,
+        "passes": passes,
+        "pass_timeout_seconds": pass_timeout,
+        "needed_seconds": needed,
+        # Millisecond resolution; a spent deadline reads as a negative value.
+        "available_seconds": round(available, 3),
+    }
+    report = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    registry.store.add_artifact(
+        job_id, CorrectionArtifactKind.FINAL_REPORT, "application/json", report.encode()
     )
 
 

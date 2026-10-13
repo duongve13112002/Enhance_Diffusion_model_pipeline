@@ -660,7 +660,6 @@ correction:
     mode: batched
     max_edits_per_request_by_route:
       vllm-omni-flux2-klein-9b: 5
-    max_passes: 2
     pass_timeout_seconds: 145.0
   # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
   # off makes no knowledge call and keeps

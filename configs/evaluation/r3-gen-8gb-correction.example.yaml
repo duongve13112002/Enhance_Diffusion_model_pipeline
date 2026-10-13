@@ -2248,7 +2248,6 @@ correction:
       flux2-klein-images-edit: 5
       qwen-image-images-edit: 5
       sdxl-images-edit: 5
-    max_passes: 2
     pass_timeout_seconds: 270.0
   # R3-A3 automatic reference retrieval (quote off: YAML 1.1 reads it as false).
   # off makes no knowledge call and keeps

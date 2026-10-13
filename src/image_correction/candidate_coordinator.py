@@ -39,6 +39,7 @@ from image_correction.correction_pipeline import (
     CorrectionPipelineResult,
     PipelineStage,
     PipelineStatus,
+    _re_edited,
     editor_placed_settled,
 )
 from image_correction.deterministic_composite import (
@@ -1441,6 +1442,11 @@ class CandidateCoordinator:
         untyped, unbound, lenient, comparative, negated or doubtful keeps G17. The ADD record
         stores no per-requirement total (a count-reading group keeps ``required_total`` at
         its default), so the application-read total is the one an ADD must reach.
+
+        Decision 303a: a batched chain attests only through its whole verification against
+        the original source (``_whole_verified_chain``), and only when every other stored
+        requirement (the must-keep items) is satisfied and every preservation check passed
+        there.
         """
 
         from image_correction.audit_plan import RequirementKind, RequirementStatus
@@ -1451,19 +1457,22 @@ class CandidateCoordinator:
             payload_edit_facts,
         )
         from image_correction.reviewed_placement import stored_plan_has_uncounted_removal
-        from image_correction.verification_contracts import VerificationEvidenceSource
+        from image_correction.verification_contracts import (
+            PreservationStatus,
+            VerificationEvidenceSource,
+        )
 
         if self._settings.automatic_count_pass != "count_verified":
             return False
         decision, visual = result.final_decision, result.visual_report
+        chained = bool(result.multipass or result.multipass_final_verifications)
         if (
             result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
             or decision is None
             or decision.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
             or not decision.trusted_visual_evidence
             or visual is None
-            or result.multipass
-            or result.multipass_final_verifications
+            or (chained and not _whole_verified_chain(result))
         ):
             return False
         provenance = visual.provenance
@@ -1543,6 +1552,20 @@ class CandidateCoordinator:
             # Every COUNT requirement is checked and matched; at least one exists.
             if not count_ids or not count_ids <= checked or matched != count_ids:
                 return False
+            if chained:
+                # Decision 303a: the must-keep items hold in the same whole verification.
+                satisfied = {
+                    check.requirement_id
+                    for check in visual.payload.checks
+                    if check.status is RequirementStatus.SATISFIED
+                }
+                if not all(
+                    isinstance(item["id"], str) and item["id"] in satisfied for item in requirements
+                ) or any(
+                    check.status is not PreservationStatus.PASSED
+                    for check in visual.payload.preservation_checks
+                ):
+                    return False
             for edit, fact in zip(edits, facts, strict=True):
                 named = edit["requirement_ids"]
                 if not isinstance(named, list) or not all(isinstance(i, str) for i in named):
@@ -1876,19 +1899,14 @@ class CandidateCoordinator:
                     reviewed_mask,
                 )
                 reviewed_mask_artifact_id = reviewed_artifact.artifact_id
-        summary = _result_summary(
-            result,
-            composite_artifact_id=composite_artifact_id,
-            support_mask_artifact_id=support_mask_artifact_id,
-            reviewed_support_mask_artifact_id=reviewed_mask_artifact_id,
+        summary_bytes = _summary_bytes(
+            _result_summary(
+                result,
+                composite_artifact_id=composite_artifact_id,
+                support_mask_artifact_id=support_mask_artifact_id,
+                reviewed_support_mask_artifact_id=reviewed_mask_artifact_id,
+            )
         )
-        summary_bytes = json.dumps(
-            summary,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
         digest = hashlib.sha256(summary_bytes).hexdigest()
         result_artifact, _ = self._store.add_artifact(
             result.job_id,
@@ -2184,11 +2202,15 @@ class CandidateCoordinator:
             final_id = stored.get("artifact_id")
             mask_id = stored.get("support_mask_artifact_id")
             reviewed_id = stored.get("reviewed_support_mask_artifact_id")
-            if expected_result is not None and summary != _result_summary(
-                expected_result,
-                composite_artifact_id=final_id,
-                support_mask_artifact_id=mask_id,
-                reviewed_support_mask_artifact_id=reviewed_id,
+            # The stored bytes, not a parsed copy: a summary holds tuples (``asdict``) that
+            # only the canonical JSON encoding makes comparable with the stored report.
+            if expected_result is not None and report != _summary_bytes(
+                _result_summary(
+                    expected_result,
+                    composite_artifact_id=final_id,
+                    support_mask_artifact_id=mask_id,
+                    reviewed_support_mask_artifact_id=reviewed_id,
+                )
             ):
                 return False
             source_kind = CorrectionArtifactKind.SOURCE_IMAGE
@@ -2433,6 +2455,39 @@ def _is_eligibility_refusal(result: CorrectionPipelineResult) -> bool:
     )
 
 
+def _whole_verified_chain(result: CorrectionPipelineResult) -> bool:
+    """Decision 303a: whether a chain's count may be read from its own visual report.
+
+    Only a batched chain qualifies, and only when that report is its final whole verification
+    against the original source S0, every whole entry passed, and every pass passed (a failed
+    pass only when the next round of its own pass re-edited it, 282c). A legacy multipass, a
+    pass-level result and a partial chain never qualify, so a pass verification never counts.
+    """
+
+    finals = result.multipass_final_verifications
+    visual = result.visual_report
+    if (
+        result.chained_support != "whole"
+        or not result.multipass_whole_verified
+        or not finals
+        or len(finals) != len(result.multipass)
+        or visual is None
+        or visual != finals[-1].visual_report
+        or visual.provenance.source_sha256 != result.replay_key.source_sha256
+        or any(
+            item.chained_support != "whole"
+            or item.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+            for item in finals
+        )
+    ):
+        return False
+    return all(
+        item.chained_support == "pass"
+        and (item.status is PipelineStatus.PASSED_AUTOMATED_CHECKS or _re_edited(item, later))
+        for item, later in zip(result.multipass, (*result.multipass[1:], None), strict=True)
+    )
+
+
 def _is_reviewable(result: CorrectionPipelineResult) -> bool:
     editor = result.editor_result
     technical = result.technical_report
@@ -2637,15 +2692,23 @@ def verify_stored_composite(
     mask_id = composite.get("support_mask_artifact_id")
     if not isinstance(final_id, str) or not isinstance(mask_id, str):
         raise StoredCompositeError("stored composite artifacts are not linked")
+    artifacts = store.artifacts_for_job(record.job_id)
     source_kind = CorrectionArtifactKind.SOURCE_IMAGE
     if "chained_support" in summary:
-        # Decision 301d: a chained pass composited onto the previous pass's final.
-        if _stored_chain_origin(summary, provenance) is None:
+        # Decision 301d: a chained pass composited onto the previous pass's final, and the
+        # stored chain links it back to the job's one stored original source.
+        origin = _stored_chain_origin(summary, provenance)
+        originals = [
+            item
+            for item in artifacts
+            if item.kind is CorrectionArtifactKind.SOURCE_IMAGE and item.sha256 == origin
+        ]
+        if origin is None or len(originals) != 1:
             raise StoredCompositeError("stored composite chain is not linked")
         source_kind = CorrectionArtifactKind.COMPOSITE_CANDIDATE
     sources = [
         item
-        for item in store.artifacts_for_job(record.job_id)
+        for item in artifacts
         if item.kind is source_kind and item.sha256 == provenance.source_sha256
     ]
     if len(sources) != 1:
@@ -2733,6 +2796,18 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
         and failed_checks.issubset(_SAFE_TECHNICAL_REJECTIONS)
         and all(check.status is not TechnicalCheckStatus.UNVERIFIABLE for check in technical.checks)
     )
+
+
+def _summary_bytes(summary: Mapping[str, object]) -> bytes:
+    """The canonical stored encoding of a candidate summary (the hash-bound final report)."""
+
+    return json.dumps(
+        summary,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
 
 
 def _result_summary(

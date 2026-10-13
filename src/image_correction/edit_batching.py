@@ -20,10 +20,12 @@ from image_correction.reference_multipass import ReferencePass, ReferencePassRef
 # Protocol-bound search bound: the balanced first-fit search over coupled groups stops with
 # a named refusal instead of an unbounded run (``edit_batch_partition_search_exhausted``).
 PARTITION_SEARCH_NODE_LIMIT = 200_000
-# Wire constant: the version of the digested partition document.
-PARTITION_DIGEST_VERSION = "edit-batch-partition-v1"
-# Safety-neutral pass order of edit kinds (PM decision pending user review): global
-# changes first, then removals, then other edits, then additions; ties keep plan order.
+# Wire constant: the version of the digested partition document (v2: removals-first order).
+PARTITION_DIGEST_VERSION = "edit-batch-partition-v2"
+# Safety-neutral order of edit kinds (PM decision pending user review): global changes
+# first, then removals, then other edits, then additions; ties keep plan order. Passes
+# without an addition run first, then at most one pass mixing a removal and an addition
+# where a balance-optimal partition allows it, then addition-only passes (``_pass_order``).
 # Dependencies never rely on it, because dependent edits are coupled into one pass.
 _OPERATION_RANK: Mapping[EditOperationKind, int] = {
     EditOperationKind.GLOBAL: 0,
@@ -45,6 +47,16 @@ class EditGroup:
     reference_ids: tuple[str, ...]
     omitted_reference_ids: tuple[str, ...]
     rank: int
+    # The group's edit kinds; only REMOVE and ADD steer the pass order.
+    operations: frozenset[EditOperationKind] = frozenset()
+
+    @property
+    def removes(self) -> bool:
+        return EditOperationKind.REMOVE in self.operations
+
+    @property
+    def adds(self) -> bool:
+        return EditOperationKind.ADD in self.operations
 
 
 class _UnionFind:
@@ -145,6 +157,7 @@ def coupling_groups(
                 rank=min(
                     _OPERATION_RANK.get(edits[index].operation, _OTHER_RANK) for index in indexes
                 ),
+                operations=frozenset(edits[index].operation for index in indexes),
             )
         )
     return tuple(sorted(groups, key=lambda group: (group.rank, group.positions[0])))
@@ -176,19 +189,19 @@ def partition_passes(
     mode: BatchMode,
     max_edits: int,
     reference_cap: int,
-    max_passes: int,
 ) -> tuple[ReferencePass, ...]:
     """The fewest passes, then the least largest pass, then the largest smallest pass.
 
     ``sequential`` runs one pass per coupled group. Every pass holds at most ``max_edits``
     edits and ``reference_cap`` distinct references; a coupled group above ``max_edits``
-    is refused by name, never split.
+    is refused by name, never split. The pass count has no product cap (R-248): the
+    runtime refuses a chain its deadline cannot hold (``edit_batch_deadline_exceeded``).
+    Within the chosen balance level, a partition with at most one pass mixing a removal
+    and an addition is preferred, so removals run before additions (``_pass_order``).
     """
 
     if type(max_edits) is not int or max_edits < 1:
         raise ReferencePassRefusalError("edit_batch_maximum_invalid")
-    if type(max_passes) is not int or max_passes < 1:
-        raise ReferencePassRefusalError("edit_batch_pass_limit_invalid")
     if not groups:
         raise ReferencePassRefusalError("edit_batch_plan_empty")
     if any(len(group.edit_ids) > max_edits for group in groups):
@@ -197,24 +210,49 @@ def partition_passes(
         raise ReferencePassRefusalError("edit_batch_reference_limit_exceeded")
     total = sum(len(group.edit_ids) for group in groups)
     if mode == "sequential":
-        if len(groups) > max_passes:
-            raise ReferencePassRefusalError("edit_batch_pass_limit_exceeded")
-        return tuple(_pass(index, (group,)) for index, group in enumerate(groups, start=1))
-    if total > max_edits * max_passes:
-        raise ReferencePassRefusalError("edit_batch_pass_limit_exceeded")
+        return _numbered([(group,) for group in groups])
     budget = [PARTITION_SEARCH_NODE_LIMIT]
-    for count in range(-(-total // max_edits), min(len(groups), max_passes) + 1):
+    # The order tie-break has its own bound; once spent, balance alone decides (never
+    # more passes or a worse balance for the order).
+    order_budget = [PARTITION_SEARCH_NODE_LIMIT]
+    # One group per pass always fits, so the search ends at ``len(groups)`` passes.
+    for count in range(-(-total // max_edits), len(groups) + 1):
         for high in range(-(-total // count), max_edits + 1):
             for low in range(min(total // count, high), 0, -1):
-                bins = _search(
-                    groups, count=count, high=high, low=low, cap=reference_cap, budget=budget
-                )
-                if bins is not None:
-                    return tuple(
-                        _pass(index, tuple(groups[item] for item in members))
-                        for index, members in enumerate(bins, start=1)
+                bins = None
+                if order_budget[0] > 0:
+                    try:
+                        bins = _search(
+                            groups,
+                            count=count,
+                            high=high,
+                            low=low,
+                            cap=reference_cap,
+                            budget=order_budget,
+                            max_mixed=1,
+                        )
+                    except ReferencePassRefusalError:
+                        order_budget[0] = 0
+                if bins is None:
+                    bins = _search(
+                        groups, count=count, high=high, low=low, cap=reference_cap, budget=budget
                     )
-    raise ReferencePassRefusalError("edit_batch_pass_limit_exceeded")
+                if bins is not None:
+                    return _numbered([tuple(groups[item] for item in members) for members in bins])
+    raise AssertionError("one coupled group per pass always fits")
+
+
+def _pass_order(groups: tuple[EditGroup, ...]) -> tuple[int, int, int]:
+    """Passes without an addition, then a pass mixing both, then addition-only passes."""
+
+    adds = any(group.adds for group in groups)
+    phase = 0 if not adds else 1 if any(group.removes for group in groups) else 2
+    return (phase, *min((group.rank, group.positions[0]) for group in groups))
+
+
+def _numbered(bins: list[tuple[EditGroup, ...]]) -> tuple[ReferencePass, ...]:
+    ordered = sorted(bins, key=_pass_order)
+    return tuple(_pass(index, members) for index, members in enumerate(ordered, start=1))
 
 
 def _search(
@@ -225,8 +263,12 @@ def _search(
     low: int,
     cap: int,
     budget: list[int],
+    max_mixed: int | None = None,
 ) -> list[list[int]] | None:
-    """Deterministic first-fit DFS: groups in order, bins in order, one empty bin tried."""
+    """Deterministic first-fit DFS: groups in order, bins in order, one empty bin tried.
+
+    ``max_mixed`` bounds the bins holding both a removal and an addition.
+    """
 
     sizes = [len(group.edit_ids) for group in groups]
     suffix = [0] * (len(groups) + 1)
@@ -235,6 +277,11 @@ def _search(
     loads = [0] * count
     refs: list[set[str]] = [set() for _ in range(count)]
     members: list[list[int]] = [[] for _ in range(count)]
+    removes = [0] * count
+    adds = [0] * count
+
+    def mixed() -> int:
+        return sum(1 for target in range(count) if removes[target] and adds[target])
 
     def place(index: int) -> bool:
         budget[0] -= 1
@@ -263,8 +310,12 @@ def _search(
             loads[target] += sizes[index]
             refs[target] = merged
             members[target].append(index)
-            if place(index + 1):
+            removes[target] += group.removes
+            adds[target] += group.adds
+            if (max_mixed is None or mixed() <= max_mixed) and place(index + 1):
                 return True
+            adds[target] -= group.adds
+            removes[target] -= group.removes
             members[target].pop()
             refs[target] = previous
             loads[target] -= sizes[index]

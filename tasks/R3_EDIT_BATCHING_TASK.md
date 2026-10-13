@@ -195,10 +195,10 @@ All rows read raw from the worktree at base `115ffb0e` plus this diff; no extern
 | 5.4 reference limit | covered | refusals `edit_batch_reference_limit_exceeded`, 2D partition property (cap per pass) |
 | 6.1 REMOVE before ADD | covered | 3.4 test; 302b test (removal ranked first at M=1) |
 | 6.2 negation violated later | covered | whole visual over every requirement against S0 (chain test visual sources), kept-requirement test |
-| 6.3 final count only at the end | covered + verdict | The removal's pass verifies its count (pending requirement) and the whole check repeats it; a failed removal re-edits alone (`test_a_failed_removal_is_the_only_edit_its_round_re_edits`); a kept instance violated stops (`test_a_kept_instance_changed_by_another_edit_gets_no_round`); a chained count result still ends G17 (PM decision 4) |
+| 6.3 final count only at the end | covered + verdict | The removal's pass verifies its count (pending requirement) and the whole check repeats it; a failed removal re-edits alone (`test_a_failed_removal_is_the_only_edit_its_round_re_edits`); a kept instance violated stops (`test_a_kept_instance_changed_by_another_edit_gets_no_round`); attempt 2 (303a): a chained count result passes only through its whole verification against S0 with every must-keep held, else G17 |
 | 7.1 bound validation | covered | config refusal tests (0, -1, True, 5.0, "5", None, 65) |
 | 7.2 default 5 | covered | every one of 12 profiles: 5 per verified route; absent block = legacy, no hidden source default |
-| 7.3 64-edit bound | covered | `MAX_EDITS_PER_EDITOR_REQUEST` 64 accepted, 65 refused; pass limit `edit_batch_pass_limit_exceeded` |
+| 7.3 64-edit bound | covered | `MAX_EDITS_PER_EDITOR_REQUEST` 64 accepted, 65 refused; attempt 2 (F4): no pass cap, a chain its deadline cannot hold refuses `edit_batch_deadline_exceeded` |
 
 ## Tests and checks (actual)
 
@@ -206,6 +206,9 @@ All rows read raw from the worktree at base `115ffb0e` plus this diff; no extern
 - Focused run (test_slot, `-n 2`): execution, `test_fix282_edit_rounds`, `test_reference_multipass_a2`, partition, config, `test_evidence_hash_scopes`, `test_json_depth`, `test_auto_reference_off_golden`, `test_auto_reference_a9`: 475 passed. After the lint fixes: execution, harness, partition, config, `test_count_removal_support`, `test_config`: 381 passed.
 - Stale-double sweep (session 10): 23 previously failing files, 1329 passed, 3 failed = the 3 base failures (`test_r1_local_routes` x2, `test_vlm_selection_a2::test_verification_needs_the_planner_profile_at_load`), failing identically on base `115ffb0e`.
 - `ruff check`: "All checks passed!"; `ruff format --check`: "35 files already formatted"; flake8: exit 0 (35 changed Python files). mypy (configured scope `src/image_correction`): "Success: no issues found in 276 source files". An earlier mypy run on the changed test files reported pre-existing strict errors in the test tree, outside the configured scope.
+- Attempt 2 new files: `test_edit_batching_evidence.py` (F1: real 3-pass chain through the real coordinator and SQLite store), `test_edit_batching_counts.py` (303a: 2 positive shapes, 19 forgeries), `test_count_removal_pairs.py` (303b, 8). Changed: `test_edit_batching.py`, `test_edit_batching_execution.py`, `test_edit_batching_config.py`, `test_auto_reference_off_golden.py`, `test_count_removal.py`, `test_audit_plan_count.py`.
+- Attempt 2 runs (test_slot, `-n 2`): coordinator regression after the `_summary_bytes` fix (every `tests/unit` file naming `CandidateCoordinator|_result_summary|verify_stored_composite`, plus execution, `-m "not serial_lifecycle"`): 2106 passed, 14 skipped (missing Qwen processor). Focused suites after formatting: 341 passed. The four test files changed after the sweep (`test_edit_batching`, `_counts`, `_execution`, `_evidence`), on final bytes: 101 passed.
+- Attempt 2 lint: first run found RUF001, B905, 3 E501 and 8 unformatted files (fixed). Final: `ruff check` "All checks passed!"; `ruff format --check` "18 files already formatted" (the 18 changed Python files), then "4 files already formatted" for the 4 test files edited after it; flake8 exit 0 both times. mypy win32 and `--platform linux`: "Success: no issues found in 276 source files" (no `src` change since).
 
 ## Mutants (scratch copy, focused tests, `-n 2`)
 
@@ -223,31 +226,46 @@ All rows read raw from the worktree at base `115ffb0e` plus this diff; no extern
 | m9 | deadline `>` -> `>=` | killed |
 | m10 | route keys may be a superset | killed |
 
+Attempt 2 (scratch runner, deleted at cleanup; mutated lines are summarised below; scratch copy of `src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks` only, focused group per mutant, `-x -n 2`; rc 2 with "1 failed" = killed under `-x` xdist; report `mutants.txt`): 69 mutants, 57 killed, 12 survived; 10 survivors got tests and were killed on a fresh scratch copy; 2 are equivalent.
+
+| Group (count) | Target | Survivors -> resolution |
+|---|---|---|
+| X (17) F1 + siblings | `_chain_support_pixels` (X1-X1f incl. review X1), `_stored_chain_origin` links (X2-X2e incl. review X2), pipeline `"whole"` validators and technical sources (X3-X3f incl. review X3) | X2b, X2c (composite source/final not bound to the last pass) -> tamper cases `composite_source`, `composite_final`; X3d, X3e (`"whole"` label on result/final) -> `test_a_passed_chain_is_labelled_whole_at_every_final_check`; all killed |
+| C (7) coordinator | chained branches, visual source, support pixels, `expected_result` compare, `composite_source`, `chained`, canonical bytes | C4 (`expected_result` compare off) -> positive test asserts a different result does not bind; C7 (`sort_keys` dropped) -> canonical-bytes assertion; killed |
+| A (14) 303a | `_whole_verified_chain` conditions, `_count_attested` chained gate, must-keep | A11 (`chained` from passes only) -> forgery `finals_without_passes`; killed |
+| B2 (6) F2 | `max_mixed`, phase, order, `operations`, spent order budget | B2d (`operations` empty) -> groups record removes/adds; B2e (spent budget not reset) -> spent bound across balance levels; killed |
+| D (6) F4 | needed x2, refusal, `>`, evidence, shortest chain, load check | D3 (`>` -> `>=`) -> `test_a_chain_its_deadline_holds_exactly_runs` (frozen whole-second clock, test-only); killed |
+| R (19) 303b | name elements and folding, validator, audit, keep list, selection guards, kept sets, mint and assembly calls | R13 (own region in `other_regions`): equivalent, a validated count edit carries exactly one requirement (`audit_plan` l.905) and `item.id != requirement_id` drops it. R14 (own kept set in the cross check): equivalent at both call sites, `bind_selection` (l.513) refuses a set's own kept-instance overlap with the same code before `check_removals_disjoint` runs (operator l.1666 before l.1700; assembly l.1030 before l.1110) |
+
 ## Configuration audit
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
 |---|---|---|---|---|---|
 | Batching mode | `correction.edit_batching.mode` | required Literal `batched`/`one_pass`/`sequential`; sequential must match `automatic_add.multi_kind_mode` | `batched` in all 12 correction profiles/examples | override all 3 modes; refusals `parallel`, None, 3 mismatches | configurable |
 | Edits per request per editor | `...max_edits_per_request_by_route` | StrictInt 1..64; keys exactly the verified routes; route ID pattern; 1..64 entries | 5 per verified route | override 1/2/3/4; refusals 0, -1, True, 5.0, "5", None, 65, missing, unknown, invalid ID, empty, 65 entries | configurable (64 protocol-bound) |
-| Pass limit | `...max_passes` | StrictInt 1..64 + deadline budget | 2 (1400 s and 900 s profiles), 3 (H200) | override 3; refusals 0, 65, True, 2.0, budget overflow | configurable |
+| Pass count (attempt 2, F4) | none: `max_passes` removed (R-248, decision 278: no product cap); `max_passes` key now refused as extra | runtime: `2 x passes x pass_timeout > remaining deadline` refuses `edit_batch_deadline_exceeded` before any editor call; evidence `edit-batch-deadline-v1` FINAL_REPORT (needed, available seconds, passes, partition digest) | key absent in all 12 profiles; timings unchanged | 40-pass partition without cap; 3-pass chain with a 5.5 s deadline refused with evidence; stray `max_passes` refused | deadline-derived (configurable via timeouts) |
 | Pass timeout | `...pass_timeout_seconds` | finite StrictFloat (0, 7200] + budget | 270 / 145 / 195 s | override 180; refusals 0, -1, 7200.5, inf, nan, "270", 270.001 | configurable |
-| Chain deadline | `correction.service.candidate_timeout_seconds` (existing) | `support + 2*max_passes*pass + cleanup <= candidate` | dev exact bound 1400 | exact-bound accept, two refusals; runtime `multipass_deadline_budget_unavailable` | configurable |
+| Chain deadline | `correction.service.candidate_timeout_seconds` (existing) | load: `support + 2 x 2 x pass + cleanup <= candidate` (shortest batched chain); runtime: the real remaining deadline per chain | dev exact bound 1400 | exact-bound accept, refusals; runtime `edit_batch_deadline_exceeded`, rounds `multipass_deadline_budget_unavailable` (F5: no round window reserved, documented in the settings docstring) | configurable (`SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2` protocol-bound: the fewest passes a batched chain has) |
+| Counted removals per plan (303b) | none (plan content) | pairwise distinct targets (`count_removal_names`); kept-instance cross check at mint and assembly | n/a | pair READY, same-target refusals x4, cross overlap both ways, mint G29 | `COUNT_REMOVAL_SAME_ENTITY` protocol-bound (reason code) |
+| Batched count pass (303a) | existing `automatic_count_pass` | whole-verified chain only (`_whole_verified_chain`) + must-keep | existing | 2 positive, 18 forgeries (`test_edit_batching_counts.py`) | none new |
 | Editor route / reference cap | existing `route_chain`, editor capability `max_reference_images` | existing | existing | `edit_batch_route_unconfigured`, reference-limit refusals | configurable / capability (existing) |
 | Reference trimming | existing `references.multipass.object_overflow_policy` | existing | existing | per-group trimming tests | configurable (existing) |
 | Rounds | existing `execution.max_edit_rounds` | existing | existing | round narrowing tests | configurable (existing) |
 | Model, provider, endpoint, device, dtype, VRAM, workers, cache/temp/output paths, lifecycle | unchanged | n/a | n/a | n/a | None: passes reuse the existing editor client within one candidate attempt |
 
 Retained literals in the changed path: `MAX_EDITS_PER_EDITOR_REQUEST = 64` protocol-bound; `PARTITION_SEARCH_NODE_LIMIT = 200_000` protocol-bound (search bound, named refusal `edit_batch_partition_search_exhausted`); `PARTITION_DIGEST_VERSION` protocol-bound; `_OPERATION_RANK`/`_OTHER_RANK` protocol-bound (part of the digested partition rule; PM decision 3); `batch-<k>` object IDs, reason codes and `edit_batch_partition_sha256` protocol-bound; 7200 s bound protocol-bound (as multipass); test values test-only. No defect.
+Attempt 2 literals: `SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2` protocol-bound (the fewest passes of a batched chain; load check); the deadline factor 2 (pass window plus whole-check window per pass) protocol-bound (the runner's window structure); `max_mixed=1` protocol-bound (the F2 order rule, inside the digested partition rule); `PARTITION_DIGEST_VERSION = "edit-batch-partition-v2"`, `EDIT_BATCH_DEADLINE_SCHEMA = "edit-batch-deadline-v1"`, `EDIT_BATCH_DEADLINE_EXCEEDED`, `COUNT_REMOVAL_SAME_ENTITY`, `count_removal_kept_instance_overlap` and `automatic_count_removal_kept_instance_overlap` protocol-bound (wire/schema names and reason codes); the frozen clock, `FOREIGN` digest and fixture counts test-only. No defect; `max_passes` removed (was configurable).
 
 ## Stale evidence families (never relabelled)
 
 - Every correction profile configuration digest (12 profiles; `test_auto_reference_off_golden` re-pinned, old digests in comments): run evidence bound to those profiles, including R3-E2E 8 GB runs, is stale for the new configuration.
 - Source-hash families through the 4 hash-scope roots (closures include `config.py`, `correction_pipeline.py`, `reference_pass_execution.py`, `reference_multipass.py`, `support_assembly.py`, `audit_plan.py`, `observation_audit.py`, `candidate_coordinator.py`, new `edit_batching.py`): FLUX.2 private evaluation (`flux2_private_http`), Gemini reference smoke, served Images Edit evidence (`images_edit_served_evidence`), Qwen-Image-2.1 qualification; plus the decision-257 R3 requalification that hashes `config.py`.
 - Not staled by schema: legacy multipass results and summaries (`chained_support` omitted when None; no digest key in legacy pass reports; test asserts).
+- Attempt 2 delta: 9 profile configuration digests re-pinned again (`max_passes` removed; old digests in comments); `edit_batch_partition_sha256` values change with digest v2 (attempt-1 chain evidence is stale); the stored candidate report and its integrity check share one canonical encoding (`_summary_bytes`); under attempt 1 no `reference_pass` result ever bound automatically (session 14 defect, fail-closed), so no attempt-1 automatic acceptance of such a result exists to relabel; request digests of plans with several counted removals are new (single-removal plan bytes unchanged); the same source-hash families as above through `candidate_coordinator.py`, `count_removal.py`, `audit_plan.py`, `observation_audit.py`, `support_assembly.py`, `correction_review_operator.py`, `edit_batching.py`, `reference_pass_execution.py`, `config.py`.
 
 ## Documents to update at acceptance
 
-`docs/editors.md` (batching behaviour, reason codes), `contracts/DATA_MODEL.md` (`chained_support`, pass-report digest key), the correction configuration reference, `docs/note/N067`, `N068`, `N075`, `N084` (rounds within batched passes), a docs/note entry with index, `implementation-notes.md` (PM decisions 1-10), `tasks/REQUIREMENTS.md` R-252 status (PM-owned). Already consistent now: `contracts/AUDIT_PLAN.md`, N087, `docs/note/README.md` N087 entry, `R3-auto-add.md` sequential sentence.
+`docs/editors.md` (batching behaviour, reason codes), `contracts/DATA_MODEL.md` (`chained_support`, pass-report digest key), the correction configuration reference, `docs/note/N067`, `N068`, `N075`, `N084` (rounds within batched passes), a docs/note entry with index, `implementation-notes.md` (PM decisions 1-10), `tasks/REQUIREMENTS.md` R-252 status (PM-owned). Attempt 2 adds: `docs/note/R3-auto-add.md` (edit-batch reason codes; `max_passes` gone, `edit_batch_deadline_exceeded`), `docs/note/N087-count-surplus-deficit-support.md` l.67 (stale after 303b: "At most one counted removal per plan: two go to review at the audit" -> several, refused by name on one target, cross kept-instance check), `contracts/AUDIT_PLAN.md` (count-selection rules: several COUNT regions, `count_removal_same_entity`), `docs/note/README.md` N087 entry, the correction configuration reference (`max_passes` removed; rounds reserve no window, F5), docs for 303a (a whole-verified batched chain may pass a count edit; legacy and partial chains stay G17). Sibling for the PM (R-248, decision 278): the legacy `references.multipass.max_passes` is still a pass cap.
 
 ## not_run
 
@@ -256,10 +274,108 @@ Retained literals in the changed path: `MAX_EDITS_PER_EDITOR_REQUEST = 64` proto
 - Hypothesis `explore` profile: not run (reviewer hunt).
 - Full T1 count-verification inside a batched `execute()` chain: not run (fixture too heavy); covered at round-scope, partition and support-assembly level, with the real mixed count plan.
 - mypy on the test tree: outside the configured scope.
+- Attempt 2: Hypothesis `explore` profile not run (F6 makes it raise counts; reviewer hunt); the mint's consistent two-removal success path is not run end to end (the mint test swaps the stored bundle; the consistent pair is covered at assembly and unit level); a real T1 count inside a batched `execute()` chain is still covered by doubles only (303a forgeries rewrite the whole report); the full suite and CI (PM).
 
 ## Handoff
 
-- **Current status:** implementation, tests, mutants and lint complete in the worktree; not committed (PM commits); awaiting Opus + Gemini review.
-- **What was already done:** config block + 12 profiles; `edit_batching.py` (coupling, balanced minimal partition, digest, round narrowing); batched chain in `run_reference_passes` (own support against C(k-1), whole check vs S0 over the union, digest in every pass report, deadline, rounds); coordinator chained branch; 302b count relaxation; stale-double sweep; tests, mutants and lint above; R3-auto-add sentence fixed.
-- **What the next agent must do:** review (high risk: authorization across passes, pixel integrity, evidence binding); decide PM decisions 1-10; update the acceptance documents; requalify the stale families on GPU; calibrate pass timeouts (decision 6 risk).
-- **What must not be repeated:** the focused runs, lint and mutants above on unchanged bytes; the base-failure triage (3 failures pre-exist on `115ffb0e`).
+Attempt 2 (supersedes the attempt-1 handoff, verbatim in Git at `c3249f66`):
+- **Current status:** attempt 2 complete in the worktree (F1, F2, F4, F5, F6, Gemini 1, decision 303a/303b); tests, mutants and lint above; not committed (PM commits); awaiting delta re-review (decision 112).
+- **What was already done:** F1 tests and sweep (69 mutants; two real defects found and fixed: the canonical-bytes summary compare and the stored chain's origin binding); F2 order tie-break (`max_mixed=1`, digest v2, oracle property); F4 `max_passes` removed, runtime `edit_batch_deadline_exceeded` with `edit-batch-deadline-v1` evidence, load check on the shortest chain; F5 documented (no round window reserved); F6 `examples()` scales with the profile; 303a `_whole_verified_chain` + must-keep in `_count_attested`; 303b several counted removals, same-target refusal, cross kept-instance check at mint and assembly; minimal doc contradiction fixes (N087 l.67, R3-auto-add).
+- **PM decisions pending user review (conservative, reversible):** 303b two removals of one target are refused by name (`count_removal_same_entity`), not coupled; near-synonyms rely on the cross kept-instance check. 303a: legacy chains (`chained_support` None) stay G17; must-keep requires every stored requirement SATISFIED and every preservation check PASSED in the whole report. F5: no round reservation (it would cut dev to one pass). F4: the runtime check uses the real remaining deadline, not a static capacity.
+- **What the next agent must do:** re-review the delta (high risk: evidence binding, count authorization); update the acceptance documents listed above once; flag the legacy `references.multipass.max_passes` pass cap (R-248 sibling); requalify the stale families on GPU.
+- **What must not be repeated:** the runs, lint, mypy and the 69 + 10 mutants above on unchanged bytes; the base-failure triage (3 failures pre-exist on `115ffb0e`).
+
+## Attempt 2 (fix round, decision 112; reviews `R3_EDIT_BATCHING_REVIEW_CLAUDE.md` RETURN, `..._GEMINI.md` ACCEPT; base HEAD `c126f080`)
+
+Unchanged by brief (pending user review): PM decision 4 (chained count result ends G17), PM decision 9 (one counted removal per plan). Superseded by decision 303 (session 15 note).
+
+Plan (session 13 note):
+- F1: tracked coordinator tests on a real `execute()` composite chain persisted through a store double: positive (bound, automatic evidence, durable integrity, `verify_stored_composite`), negatives killing X1 (pass composite outside mismatch), X2 (stored pass source not the previous final), X3 (`"whole"` technical source not S0). Sibling sweep: mutate every chained acceptance/binding branch added in attempt 1 (pipeline validators l.468-481, 550-558, 564-576, 608-615; coordinator 2088-2095, 2112, 2195-2210, 2477-2485, `_chain_support_pixels`, `_stored_chain_origin`, `verify_stored_composite` 2641-2645, `_result_summary` 2850) and add a test per survivor.
+- F2: keep the balance optimum; tie-break inside each balanced level: first search with at most one pass mixing a removal and an addition (own node budget; exhausted means not found), else the unconstrained search; order passes no-addition, then mixed, then addition-only; digest version v2; Hypothesis oracle property.
+- F4: remove `max_passes`; the pass capacity is derived as floor((candidate - support - cleanup) / (2 x pass_timeout)), at least 1 at load; the partition runs without a count cap; more passes than the capacity refuse `edit_batch_deadline_exceeded` with needed and available seconds in the evidence. Profiles keep their timings; golden re-pinned.
+- F5: document the truth (round inside a pass on dev usually stops `multipass_deadline_budget_unavailable`); no round reservation (it would cut dev to one pass).
+- F6: example counts scale with the loaded profile (`ci` keeps today's counts).
+
+Progress (session 14 note):
+- F1 tests: new `tests/unit/test_edit_batching_evidence.py`. It covers a real 3-pass `BoxEditor` composite chain through the real `CandidateCoordinator` and SQLite store: one positive test plus inexact-pass, whole-label, original-missing, stored-link-tamper and whole-source cases.
+- **Defect found by the F1 positive test (attempt-1 path, fail-closed):** a valid chain never reached automatic acceptance (`composite_evidence_unbound`).
+  - Cause: `_has_durable_composite_integrity` compared the parsed stored summary with the in-memory `_result_summary`, whose `asdict(reference_pass)` holds tuples, so every result carrying `reference_pass` compared unequal.
+  - Fix: the check now compares the canonical bytes; new `_summary_bytes` is shared with `_persist_candidate`.
+- **Binding sibling found:** `verify_stored_composite` did not require a chain's origin to be the job's one stored SOURCE_IMAGE (a consistently forged chain from a foreign origin re-verified). Fixed; tested as `foreign_origin`.
+- Next: rerun the evidence tests, then the X1/X2/X3 and sibling mutant sweep on scratch, then F4, F2, F6, F5.
+
+Progress (session 15 note):
+- The coordinator regression run after the `_summary_bytes` fix passed: every `tests/unit` file naming `CandidateCoordinator|_result_summary|verify_stored_composite`, plus `test_edit_batching_execution`, `-m "not serial_lifecycle"`, gave 2106 passed and 14 skipped (missing Qwen processor) in 742 s.
+- **PM addendum (decision 303, user answer 2026-10-13 "1. b nha 2. b nha") replaces "Unchanged by brief" above; build both in this attempt:**
+  - 303a: a whole-verified batched chain may pass a count edit automatically, through the F4 attestation path (`_count_attested`, `_requires_final_count`). It needs the whole check's typed, entity-bound count to equal the requirement, every must-keep item held, and every pass passed. A `pass` result, a partial chain or an untyped count stays G17. No T2 M - k.
+  - 303b: several counted removals per plan. Each has its own selection, approved k-set union mask, and count/keep verification. Each must-keep includes the other removals' kept instances. Drop the audit's "two go to REVIEW" rule, and batch them like other edits. Two removals on the same entity: couple them or refuse by name; choose and record.
+  - The tests listed in the addendum are required, with mutants on the new gates.
+- F4 decision (session 15): the runtime check uses the real remaining deadline, not a static capacity, because the coordinator's work deadline is `min(candidate, job remaining) - cleanup` and support time is already spent. `edit_batch_deadline_exceeded` fires before any editor call when `2 x passes x pass_timeout` exceeds the remaining seconds. Its evidence is an `edit-batch-deadline-v1` FINAL_REPORT document holding the needed and available seconds. The config validator requires the shortest batched chain (2 passes) to fit, and every profile already does.
+
+Map for 303 (session 15, ctx-nudge):
+- 303a hook: `_count_attested` (candidate_coordinator ~l.1428) returns False on any `result.multipass`.
+  - Plan: allow only when all of these hold: `chained_support == "whole"`, `multipass_whole_verified`, top-level `visual_report` equals the last `multipass_final_verifications` item's report, that report's source is S0 and its candidate is the retained final, every final verification is `"whole"` and passed, and every pass passed or was re-edited (as in the pipeline validator).
+  - Legacy chains (`chained_support None`) stay G17. This is the conservative choice, recorded.
+  - The `_chain` top-level result is the last identity-checked `whole` result (reference_pass_execution l.497-524).
+- 303b one-removal points:
+  - `observation_audit.py` ~l.729 (`len(counted) > 1` leads to REVIEW);
+  - `audit_plan._validate_count_regions` l.861 (`len(count_regions) != 1`).
+- 303b already per region:
+  - the mint `register_automatic_plan` loop (correction_review_operator l.1651-1676 calls `_count_selection_approval` per COUNT region);
+  - `support_assembly._count_selection_problem` and l.1028-1037;
+  - `count_removal.removal_task` (its keep list already includes the other COUNT items and the other entities).
+- 303b plan:
+  - Allow N counted regions with pairwise distinct targets. Two on the same entity (shared target entity id, or equal NFKC-casefolded SAM text) refuse by name at plan validation, and the audit sends them to REVIEW with a named question.
+  - Add a cross-removal kept-instance check: one removal's union must not touch another removal's kept (unselected) instance mask. Run it at the mint and again at support assembly.
+- Next: 303a, then 303b, then F4 code (design above), F2, F6, mutants, checks.
+
+Progress (session 16 note, ctx-nudge):
+- Done F2+F4 code:
+  - `edit_batching.partition_passes` has no `max_passes`. The order tie-break `_search(max_mixed=1)` has its own node budget (once spent, balance alone decides). `_pass_order`/`_numbered` order passes by phase: no addition, then the mixed pass, then additions only. Digest v2. `EditGroup.operations`.
+  - `reference_pass_execution`: `edit_batch_deadline_exceeded` plus an `edit-batch-deadline-v1` FINAL_REPORT, before any editor call.
+  - `config`: `max_passes` removed; the validator requires `SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2` to fit.
+  - The 12 profiles no longer have `max_passes`; comments in dev, services/correction and h200 updated.
+- Tests: `test_edit_batching.py` is updated and green (29). It covers: no cap (40 passes), the F2 order tests (`MIXED` groups from a probe), the spent order bound, the oracle property with operation kinds plus `examples()` (F6).
+- In progress: `test_edit_batching_execution.py`. `max_passes` is gone; still to replace the pass-limit param case (l.336-340) with a deadline test (`execute(deadline_seconds=5.5)`, 3 passes x 2 x 1 s = 6 s), and to import `examples` from `test_edit_batching`. Then `test_edit_batching_config.py`, the golden, then 303a, 303b.
+
+Progress (session 17 note, ctx-nudge):
+- Done: the execution, config and golden tests. The golden has 9 profile digests re-pinned, each with a provenance comment. The focused suites are green: `test_edit_batching*.py` plus the golden, 135 passed.
+- Sibling recorded, out of scope: the legacy `references.multipass.max_passes` (config.py ~l.5903, 12 profiles) is still a pass cap. Flag it to the PM under R-248 / decision 278.
+- F5 decision: document the truth. There is no round reservation, because reserving would cut dev to one pass. A round can still stop at `multipass_deadline_budget_unavailable`.
+- 303a code is in `candidate_coordinator`:
+  - new module-level `_whole_verified_chain`;
+  - `_count_attested` calls it when the result is chained;
+  - for a chain, every stored requirement must be SATISFIED in the whole report, and every preservation check PASSED (the must-keep check).
+  - `_re_edited` is imported from correction_pipeline.
+- Next:
+  - 303a tests in the new file `tests/unit/test_edit_batching_counts.py`. Base: the real `chain(monkeypatch)`. Stored stand-in plan: q2 entity "apples", q1 count "2 apples" bound to q2, q3 keep item, one ADD naming q1. The count reading and the V04 provenance go on the top-level report and every final report. Route and settings: `composite_route` + `replace(settings("sdxl", review_mode=AUTOMATIC), automatic_count_pass="count_verified")`. Forgeries: wrong count, untyped, keep violated or unchecked, preservation failed, failed pass, pass-level result, legacy chain, partial chain, short finals, failed final entry, top report not the final's, report source not S0, count only on pass reports. Positive cases: the plain chain, and a re-edited pass (`execute(... edit_rounds=2, BoxEditor(skip_first={"ed2"}))`).
+  - Then 303b, then mutants and checks.
+
+Progress (session 18 note, ctx-nudge):
+- 303a tests done: `tests/unit/test_edit_batching_counts.py`, 20 passed (2 positive, 18 forgeries). Legacy chains (`chained_support` None) stay G17.
+- 303b code done, tests pending:
+  - `audit_plan`: `COUNT_REMOVAL_SAME_ENTITY`, `count_removal_names`, and `_validate_count_regions` loops over N count regions with a pairwise same-target refusal.
+  - `observation_audit`: the two-removals REVIEW is replaced by a named same-target REVIEW question.
+  - `count_removal`: the keep list includes every other counted removal's item; new `check_removals_disjoint`.
+  - The `check_removals_disjoint` call is wired into the mint (`correction_review_operator`, after the region loop) and into support assembly (after the region loop).
+- Choice (PM decision pending user review): same-target removals are refused by name, not coupled. Near-synonym targets ("cup"/"cups") are not caught by name. They rely on the cross kept-instance check, which refuses any inconsistent pair.
+- Next:
+  - 303b tests: audit_plan N regions and the same-target refusal; observation_audit; keep list; `check_removals_disjoint`; support assembly with two removals READY and a cross overlap refused; the two-removal batched pass; one failed removal re-edited.
+  - Then mutants, checks and the write-up.
+
+Progress (session 19 note, ctx-nudge):
+- 303b tests done and green:
+  - `test_count_removal.py`: `pair_ledger`, `pair_plan`, the keep lists (including a GLOBAL removal), the same-target REVIEW cases (text, shared entity), only the conflicting ones named, `check_removals_disjoint` cases and a property. 125 passed together with `test_audit_plan_count.py`.
+  - `test_audit_plan_count.py`: "twice" updated, the pair validates, four same-target refusals (text, dependency, requirement, entity) and a names property.
+  - New `test_count_removal_pairs.py` (8 passed): assembly READY with both unions; cross overlap NEEDS_REVIEW both ways; a consistent shared instance READY; the mint refusal G29 `automatic_count_removal_kept_instance_overlap` (two-removal bundle swap, `UniqueSam`); one pass; only the failed removal re-edited.
+- Next: the mutant sweep (F1 X1-X3 and siblings, F2, F4, 303a, 303b), the lint and type checks, the Attempt 2 write-up, cleanup.
+
+Progress (session 20 note, ctx-nudge):
+- Lint: first run found RUF001 (fullwidth literals, now `\uff..` escapes as in the repo), B905 (`zip(strict=True)`), 3 E501 and 8 unformatted files (`ruff format` applied). Rerun: ruff "All checks passed!", format "18 files already formatted", flake8 exit 0; mypy win32 and linux "Success: no issues found in 276 source files". Focused suites after formatting: 341 passed.
+- F5 truth now in the `CorrectionEditBatchingSettings` docstring (no round window reserved; dev rounds run only when support plus the first pass take at most 30 s: 1380 - s - t1 >= 5 x 270).
+- Sweep runner `.tmp/r3-edit-batching/mutants.py` (64 mutants, results in `mutants.txt`; rc 2 with "N failed" = killed under `-x`). So far survivors: X2b, X2c (`_stored_chain_origin` final links) -> new tamper cases `composite_source`, `composite_final`; X3d, X3e (validator `"whole"` labels; tests used `model_copy`) -> new `test_a_passed_chain_is_labelled_whole_at_every_final_check`; C4 (`expected_result` summary compare in `_has_durable_composite_integrity`) -> test pending. Rerun survivors on a fresh scratch after the sweep ends.
+
+Progress (session 21 note, ctx-nudge):
+- Sweep done; Mutants section above holds the attempt-2 table: 69 mutants, 57 killed, 12 survived; 10 got tests and are killed on a fresh scratch copy (`A11` via forgery `finals_without_passes`, `B2d`/`B2e` in `test_edit_batching.py`, `D3` via the exact-deadline test); R13 and R14 are equivalent (reasons in the table). The four changed test files pass on final bytes (101); lint for them is clean.
+- Pre-mortem rows 6.3 and 7.3 updated for 303a and F4.
+- Next: the literal classification, the stale-evidence delta, not_run and the Handoff for attempt 2; then delete scratch (`mut/`, `pt/`, `pt2/`, probe and repin scripts, `mutants.py`), keeping `mutants.txt`.

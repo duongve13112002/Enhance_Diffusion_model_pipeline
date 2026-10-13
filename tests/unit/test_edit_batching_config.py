@@ -75,7 +75,7 @@ def test_every_correction_profile_batches_five_edits_per_verified_route(path: st
     service = correction.service
     assert (
         service.support_timeout_seconds
-        + 2 * batching.max_passes * batching.pass_timeout_seconds
+        + 2 * 2 * batching.pass_timeout_seconds
         + service.cleanup_timeout_seconds
         <= service.candidate_timeout_seconds
     )
@@ -98,7 +98,6 @@ def test_a_non_default_override_reaches_the_settings(mode: str) -> None:
             "max_edits_per_request_by_route": {
                 route: index + 1 for index, route in enumerate(DEV_ROUTES)
             },
-            "max_passes": 3,
             "pass_timeout_seconds": 180.0,
         }
     )
@@ -108,11 +107,7 @@ def test_a_non_default_override_reaches_the_settings(mode: str) -> None:
     correction = RuntimeSettings.model_validate(payload).correction
     assert correction is not None and correction.edit_batching is not None
     batching = correction.edit_batching
-    assert (batching.mode, batching.max_passes, batching.pass_timeout_seconds) == (
-        mode,
-        3,
-        180.0,
-    )
+    assert (batching.mode, batching.pass_timeout_seconds) == (mode, 180.0)
     assert [batching.max_edits_for(route) for route in DEV_ROUTES] == [1, 2, 3, 4]
 
 
@@ -126,7 +121,7 @@ def test_the_protocol_bound_is_accepted_and_one_above_it_refused() -> None:
     refuse(payload, "max_edits_per_request_by_route")
 
 
-@pytest.mark.parametrize("field", ["mode", "max_edits_per_request_by_route", "max_passes"])
+@pytest.mark.parametrize("field", ["mode", "max_edits_per_request_by_route"])
 def test_a_missing_setting_is_refused_never_defaulted(field: str) -> None:
     payload = dumped()
     del block(payload)[field]
@@ -144,10 +139,6 @@ def test_a_missing_timeout_is_refused_never_defaulted() -> None:
     [
         ("mode", "parallel", "mode"),
         ("mode", None, "mode"),
-        ("max_passes", 0, "max_passes"),
-        ("max_passes", 65, "max_passes"),
-        ("max_passes", True, "max_passes"),
-        ("max_passes", 2.0, "max_passes"),
         ("pass_timeout_seconds", 0.0, "pass_timeout_seconds"),
         ("pass_timeout_seconds", -1.0, "pass_timeout_seconds"),
         ("pass_timeout_seconds", 7_200.5, "pass_timeout_seconds"),
@@ -155,6 +146,8 @@ def test_a_missing_timeout_is_refused_never_defaulted() -> None:
         ("pass_timeout_seconds", math.nan, "pass_timeout_seconds"),
         ("pass_timeout_seconds", "270", "pass_timeout_seconds"),
         ("unknown_setting", 1, "unknown_setting"),
+        # R-248: the pass count has no product cap; a stale key is refused, never ignored.
+        ("max_passes", 2, "max_passes"),
     ],
 )
 def test_invalid_block_values_are_refused(field: str, value: object, match: str) -> None:
@@ -191,22 +184,22 @@ def test_the_route_map_must_name_exactly_the_verified_routes(
     refuse(payload, match)
 
 
-def test_the_chain_must_fit_the_candidate_deadline_at_the_exact_bound() -> None:
-    # dev: support 300 + 2 x 2 passes x 270 + cleanup 20 = 1400 = the candidate timeout.
+def test_the_shortest_chain_must_fit_the_candidate_deadline_at_the_exact_bound() -> None:
+    # dev: support 300 + 2 x 2 passes (the shortest chain) x 270 + cleanup 20 = 1400 =
+    # the candidate timeout; a longer chain is refused at run time by its real deadline.
     payload = dumped()
     service = payload["correction"]["service"]
     batching = block(payload)
     assert (
         service["support_timeout_seconds"]
-        + 2 * batching["max_passes"] * batching["pass_timeout_seconds"]
+        + 2 * 2 * batching["pass_timeout_seconds"]
         + service["cleanup_timeout_seconds"]
         == service["candidate_timeout_seconds"]
     )
     RuntimeSettings.model_validate(payload)
-    for change in ({"pass_timeout_seconds": 270.001}, {"max_passes": 3}):
-        changed = copy.deepcopy(payload)
-        block(changed).update(change)
-        refuse(changed, "cannot fit candidate deadline")
+    changed = copy.deepcopy(payload)
+    block(changed)["pass_timeout_seconds"] = 270.001
+    refuse(changed, "shortest chain and final verification cannot fit candidate deadline")
 
 
 @pytest.mark.parametrize(
@@ -233,7 +226,6 @@ def test_a_route_without_a_maximum_gets_no_default() -> None:
         {
             "mode": "batched",
             "max_edits_per_request_by_route": {"route-a": 2},
-            "max_passes": 2,
             "pass_timeout_seconds": 10.0,
         }
     )
