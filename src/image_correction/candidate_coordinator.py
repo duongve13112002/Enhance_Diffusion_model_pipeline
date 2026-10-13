@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
@@ -78,6 +78,9 @@ from image_correction.technical_verifier import (
     TechnicalOutcome,
     is_editor_placed_shape,
 )
+
+if TYPE_CHECKING:
+    from image_correction.count_qualification import QualifiedCountRoute
 
 # Job reason for an empty reviewed support mask on a composite route (verified no-op).
 COMPOSITE_EMPTY_MASK_JOB_REASON = "candidate_support_mask_empty"
@@ -312,10 +315,22 @@ class CandidateCoordinatorSettings:
     # Safety-bound: absent means a relative COUNT is never attested (decision 304, method A);
     # the runtime mapping always passes the configured method.
     relative_count_method: str = "unverified"
+    # R-073: the verified, passing qualification report of the verifier route in use; it is
+    # required by, and only allowed with, ``count_verified`` (R3-COUNT-VERIFIER-QUAL).
+    count_qualification: QualifiedCountRoute | None = None
 
     def __post_init__(self) -> None:
         if type(self.allow_global_edit) is not bool:
             raise ValueError("deployment global permission must be boolean")
+        if self.count_qualification is not None:
+            from image_correction.count_qualification import QualifiedCountRoute
+
+            if not isinstance(self.count_qualification, QualifiedCountRoute):
+                raise TypeError("count qualification is invalid")
+        if (self.automatic_count_pass == "count_verified") != (
+            self.count_qualification is not None
+        ):
+            raise ValueError("count_verified requires a verified count qualification, and only it")
         if self.relative_count_method not in ("sam_cross_check", "unverified"):
             raise ValueError("relative count method is invalid")
         if self.placement_fallback not in ("primary_only", "replan"):
@@ -1466,7 +1481,10 @@ class CandidateCoordinator:
         """Decision 295 F4 (R-073): the final count is attested by the verifier itself.
 
         Fail-closed allowlist: the deployment declares the verifier route qualified
-        (``count_verified``); the result passed with trusted, live, count-revision evidence
+        (``count_verified``) and holds the verified, passing qualification report of that
+        route, which admits every attested reading (``QualifiedCountRoute.admits``: provider,
+        model, kind revision, qualified maximum; R-073); the result passed with trusted, live,
+        count-revision evidence
         bound to the retained candidate; the stored plan is not global (the G19/G20
         structure checks skip final-count jobs); every edit that introduces content names
         a COUNT requirement; and every COUNT check attests the exact total the application
@@ -1518,7 +1536,8 @@ class CandidateCoordinator:
             VerificationEvidenceSource,
         )
 
-        if self._settings.automatic_count_pass != "count_verified":
+        qualification = self._settings.count_qualification
+        if self._settings.automatic_count_pass != "count_verified" or qualification is None:
             return False
         decision, visual = result.final_decision, result.visual_report
         # EDIT-BATCHING N1: a pass-level result of a chain is a chain too, so it never
@@ -1676,6 +1695,19 @@ class CandidateCoordinator:
             required = count_ids | removals
             # Every COUNT and T2 requirement is checked and matched; at least one exists.
             if not required or not required <= checked or matched != required:
+                return False
+            # R-073: every attested reading lies inside the bound, passing qualification of
+            # the route in use: its provider and model, the kind's prompt revision (a total
+            # at V04, a relative COUNT or T2 removal at V06) and qualified maximum.
+            readings = [
+                (
+                    "total" if check.requirement_id in texts else "relative",
+                    None if check.count is None else check.count.observed,
+                )
+                for check in visual.payload.checks
+                if check.requirement_id in matched
+            ]
+            if not qualification.admits(provenance, readings):
                 return False
             if chained:
                 # Decision 303a: the must-keep items hold in the same whole verification.
@@ -2464,6 +2496,15 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         raise ValueError("correction runtime is not configured")
     service = correction.service
     cloud = correction.cloud_budget
+    qualification = None
+    if correction.review.automatic_count_pass == "count_verified":
+        # Verified again at composition: the report may have changed since load (R-073).
+        from image_correction.count_qualification import CountQualificationError, verified_route
+
+        try:
+            qualification = verified_route(resolved.settings, resolved.project_paths)
+        except CountQualificationError as error:
+            raise ValueError(f"count_verified qualification is refused: {error}") from error
     return CandidateCoordinatorSettings(
         policy_mode=CandidatePolicyMode(correction.candidate_policy.mode),
         ordered_service_ids=correction.candidate_policy.route_chain,
@@ -2487,6 +2528,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
             else correction.review.automatic_add.placement_fallback
         ),
         relative_count_method=correction.review.relative_count_method,
+        count_qualification=qualification,
     )
 
 

@@ -5479,6 +5479,47 @@ class AutomaticCountRemovalSettings(FrozenConfigModel):
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
 
 
+# Protocol-bound parser limit: the labelled cases one count-verifier set may hold.
+MAX_COUNT_QUALIFICATION_CASES: Final = 10_000
+
+
+class CountVerifierQualificationSettings(FrozenConfigModel):
+    """R-073 qualification of the configured count-verifier route (R3-COUNT-VERIFIER-QUAL).
+
+    ``set_sha256`` pins the user-registered labelled count set before any run (all zeros:
+    not registered, so the runner refuses). Pass rule (decisions 308b, 309), run-wide over
+    all tested totals: at least ``min_cases`` distinct labelled CANDIDATE images (one per
+    case), at most ``max_false_attestations`` false attestations over all the probes (N,
+    N-1, N+1), an absolute count with no rounding, no failed call and at least one negative
+    probe. The per-kind breakdown and the one-sided Clopper-Pearson bound at ``confidence``
+    are reported beside it, not gated. ``count_verified`` also needs ``report_path`` and
+    ``report_sha256``, which load verifies (``count_qualification.verified_route``).
+    """
+
+    set_sha256: Sha256Digest
+    min_cases: StrictInt = Field(ge=1, le=MAX_COUNT_QUALIFICATION_CASES)
+    max_false_attestations: StrictInt = Field(ge=0, le=MAX_COUNT_QUALIFICATION_CASES)
+    confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
+    # Omitted from dumps while absent, so a threshold-only block keeps its digest stable.
+    # POSIX project-relative under runs/ (no backslash, drive, dot segment or hidden name),
+    # so one profile resolves alike on Windows and Linux.
+    report_path: StrictStr | None = Field(
+        default=None,
+        max_length=512,
+        pattern=r"^runs(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$",
+        exclude_if=lambda value: value is None,
+    )
+    report_sha256: Sha256Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def validate_report_binding(self) -> CountVerifierQualificationSettings:
+        if (self.report_path is None) != (self.report_sha256 is None):
+            raise ValueError(
+                "count_verifier_qualification report_path and report_sha256 go together"
+            )
+        return self
+
+
 class CorrectionReviewSettings(FrozenConfigModel):
     mode: Literal["always_review", "policy_selectable", "automatic"]
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
@@ -5497,11 +5538,16 @@ class CorrectionReviewSettings(FrozenConfigModel):
     automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
     )
-    # Decision 295 F4 (R-073): ``count_verified`` declares the configured verifier route
-    # qualified to attest a final count, so a passed result whose every COUNT check is a
-    # typed match no longer needs the human final count (G17). Optional in automatic mode;
-    # absent behaves as ``completed_unverified_only`` (G17 unchanged).
+    # Decision 295 F4 (R-073): ``count_verified`` lets a passed result whose every COUNT check
+    # is a typed match skip the human final count (G17), only with a bound, passing
+    # qualification report of the configured verifier route (``count_verifier_qualification``).
+    # Optional in automatic mode; absent behaves as ``completed_unverified_only``.
     automatic_count_pass: Literal["completed_unverified_only", "count_verified"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # R-073 (R3-COUNT-VERIFIER-QUAL): the registered set, thresholds and, for
+    # ``count_verified``, the report binding. Absent leaves the dump and digest unchanged.
+    count_verifier_qualification: CountVerifierQualificationSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # Decision 304 (R-253): how a relative COUNT ("add two more mugs") is verified; every
@@ -5537,6 +5583,18 @@ class CorrectionReviewSettings(FrozenConfigModel):
                 )
         elif any(value is not None for value in (*automatic_keys, self.automatic_count_pass)):
             raise ValueError("automatic_* review settings require review mode automatic")
+        qualification = self.count_verifier_qualification
+        bound = qualification is not None and qualification.report_path is not None
+        if self.automatic_count_pass == "count_verified" and not bound:
+            raise ValueError(
+                "automatic_count_pass count_verified requires "
+                "count_verifier_qualification.report_path and report_sha256"
+            )
+        if bound and self.automatic_count_pass != "count_verified":
+            raise ValueError(
+                "count_verifier_qualification report binding requires "
+                "automatic_count_pass count_verified"
+            )
         return self
 
 
@@ -9078,6 +9136,30 @@ def _verify_preservation_metrics(settings: RuntimeSettings, project_paths: Proje
             raise ConfigurationError(f"{label}: gate requires calibration; {error}") from error
 
 
+def _verify_count_qualification(settings: RuntimeSettings, project_paths: ProjectPaths) -> None:
+    """Fail at load unless ``count_verified`` presents a bound, passing report (R-073).
+
+    Checked here as well as in the validator: ``model_copy`` and ``model_construct`` bypass
+    validators, so the gate never trusts the literal alone.
+    """
+
+    correction = settings.correction
+    if correction is None or correction.review.automatic_count_pass != "count_verified":
+        return
+    label = "correction.review.count_verifier_qualification"
+    qualification = correction.review.count_verifier_qualification
+    if qualification is None or qualification.report_path is None:
+        raise ConfigurationError(
+            f"{label}: automatic_count_pass count_verified requires a bound qualification report"
+        )
+    from image_correction.count_qualification import CountQualificationError, verified_route
+
+    try:
+        verified_route(settings, project_paths)
+    except CountQualificationError as error:
+        raise ConfigurationError(f"{label}: {error}") from error
+
+
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
@@ -9086,6 +9168,7 @@ def resolve_runtime_settings(
 
     project_paths = ProjectPaths(Path(project_root))
     _verify_preservation_metrics(settings, project_paths)
+    _verify_count_qualification(settings, project_paths)
     _require_enhancement_generation_support(settings, project_paths)
     if settings.vlm is not None:
 

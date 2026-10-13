@@ -4,6 +4,8 @@ R3 adds a standalone [DINO image embedding service](docs/note/N065-dino-service.
 
 [Semantic preservation profiles and global approval](docs/note/R3-semantic-default.md) now require explicit policy and route-diagnostic settings. Dev/H200 enable global edits behind the untargeted GL allowlist and request/deployment gates. Evidence is Windows CPU/source only; automatic plan admission remains a separate task.
 
+[Count-verifier qualification](docs/verification.md#count-verifier-qualification-r-073-decisions-304-308-task) (R-073, decision 308): `automatic_count_pass: count_verified` now needs a bound, passing report of the configured verifier route on a user-confirmed labelled count set ([runner](scripts/README.md#count-verifier-qualification-r-073-decision-308)); no tracked profile sets it and no live report exists (CPU evidence with labelled doubles only).
+
 [Automatic ADD placement](docs/note/R3-auto-add.md): in `review.mode: automatic` an ADD case is placed by a bounded VLM proposal (configured count cap, area/aspect ranges, zero protected overlap) and ends `completed_unverified` with a static offline review page; CPU/source evidence only.
 
 FLUX.2 shared Generations and unmasked semantic/reference Edit are implemented as a CPU-tested candidate. Committed profiles explicitly disable both new operations pending GPU qualification. See [setup, protocol and ownership](docs/note/flux2-image-operations.md).

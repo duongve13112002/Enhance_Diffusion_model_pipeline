@@ -70,6 +70,12 @@ AUTOMATIC_ENDS = frozenset(
 
 
 def automatic_settings(*service_ids: str, **changes: Any):
+    if changes.get("automatic_count_pass") == "count_verified":
+        # R-073: count_verified requires a verified qualification; a labelled double of the
+        # suite's verifier route unless the test passes its own.
+        from count_qualification_doubles import suite_route
+
+        changes.setdefault("count_qualification", suite_route())
     return replace(settings(*service_ids, review_mode=CandidateReviewMode.AUTOMATIC), **changes)
 
 

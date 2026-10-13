@@ -10,7 +10,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self, cast
+from typing import Annotated, Any, Literal, NamedTuple, Self, cast
 
 from pydantic import (
     Field,
@@ -971,69 +971,35 @@ class VisualVerifier:
         if not isinstance(request, VisualVerificationRequest):
             raise TypeError("request must be a VisualVerificationRequest")
         images = self._checked_attachments(request)
-        manifest = [_manifest_value(item) for item in images]
-        manifest_json = _canonical_json(manifest)
-        requirements = tuple(
-            (item.text, item.applicable, item.kind) for item in request.requirements
-        )
-        sources = frozenset(
-            index for index, item in enumerate(request.requirements) if item.count_source
-        )
-        preservation = tuple(item.text for item in request.preservation_goals)
         try:
-            response_schema = verification_schema(
-                requirements,
-                preservation,
-                require_global_structure=request.requires_global_structure,
-                sources=sources,
-            )
-            user_text = render_verification_user_text(
-                original_prompt=request.original_prompt,
-                requirements=requirements,
-                preservation_goals=preservation,
-                change_scope=deep_thaw(request.region_scope_summary),
-                image_manifest=manifest,
-                schema=response_schema,
-                require_global_structure=request.requires_global_structure,
-                sources=sources,
-            )
+            prompt = observation_prompt(request, images)
         except (ObservationVerifyError, TypeError, ValueError) as error:
             raise VisualVerifierError(
                 "visual_json_invalid",
                 "Visual verification data is not finite canonical JSON.",
             ) from error
-        system_text = VERIFY_SYSTEM_TEXT
-        if request.requires_global_structure:
-            system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
-        if asks_count(requirements, sources):
-            system_text += "\n\n" + COUNT_SYSTEM_TEXT
-        if asks_source(requirements, sources):
-            system_text += "\n\n" + SOURCE_COUNT_SYSTEM_TEXT
-        prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
+        prompt_bytes = len(prompt.system_text.encode("utf-8")) + len(
+            prompt.user_text.encode("utf-8")
+        )
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
                 "visual_prompt_too_large",
                 "Visual verification prompt exceeds its byte budget.",
             )
-        prompt_sha256 = hashlib.sha256(
-            system_text.encode("utf-8") + b"\x00" + user_text.encode("utf-8")
-        ).hexdigest()
         return VisualVerifierCall(
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
-            prompt_revision=edit_revision(
-                requirements, structural=request.requires_global_structure, sources=sources
-            ),
+            prompt_revision=prompt.prompt_revision,
             evidence_source="claude_live"
             if self._settings.verifier_provider_id == "claude-api"
             else "qwen_live",
             model_id=self._settings.verifier_model_id,
-            system_text=system_text,
-            user_text=user_text,
-            prompt_sha256=prompt_sha256,
-            image_manifest_sha256=hashlib.sha256(manifest_json.encode("utf-8")).hexdigest(),
+            system_text=prompt.system_text,
+            user_text=prompt.user_text,
+            prompt_sha256=prompt.prompt_sha256,
+            image_manifest_sha256=prompt.image_manifest_sha256,
             images=images,
-            response_schema=deep_freeze(response_schema),
+            response_schema=deep_freeze(prompt.response_schema),
         )
 
     def build_generation_call(self, request: GenerationVerificationRequest) -> VisualVerifierCall:
@@ -1380,6 +1346,73 @@ def _generation_attachments(
             )
         )
     return tuple(values)
+
+
+class ObservationPrompt(NamedTuple):
+    """The texts, grammar and digests of one observation-first edit verification call."""
+
+    system_text: str
+    user_text: str
+    response_schema: dict[str, Any]
+    prompt_sha256: str
+    image_manifest_sha256: str
+    prompt_revision: EditRevision
+
+
+def observation_prompt(
+    request: VisualVerificationRequest,
+    images: tuple[VisualImageAttachment, ...] | None = None,
+) -> ObservationPrompt:
+    """Render the observation-first prompt of ``request`` (no budget check, no call).
+
+    ``images`` are the request's checked attachments; ``None`` reads them from the request.
+    The live call and the count-verifier qualification fingerprint (R-073) share this one
+    rendering, so any prompt change stales the qualified route.
+    """
+
+    if images is None:
+        images = _attachments(request)
+    manifest = [_manifest_value(item) for item in images]
+    requirements = tuple((item.text, item.applicable, item.kind) for item in request.requirements)
+    sources = frozenset(
+        index for index, item in enumerate(request.requirements) if item.count_source
+    )
+    preservation = tuple(item.text for item in request.preservation_goals)
+    response_schema = verification_schema(
+        requirements,
+        preservation,
+        require_global_structure=request.requires_global_structure,
+        sources=sources,
+    )
+    user_text = render_verification_user_text(
+        original_prompt=request.original_prompt,
+        requirements=requirements,
+        preservation_goals=preservation,
+        change_scope=deep_thaw(request.region_scope_summary),
+        image_manifest=manifest,
+        schema=response_schema,
+        require_global_structure=request.requires_global_structure,
+        sources=sources,
+    )
+    system_text = VERIFY_SYSTEM_TEXT
+    if request.requires_global_structure:
+        system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
+    if asks_count(requirements, sources):
+        system_text += "\n\n" + COUNT_SYSTEM_TEXT
+    if asks_source(requirements, sources):
+        system_text += "\n\n" + SOURCE_COUNT_SYSTEM_TEXT
+    return ObservationPrompt(
+        system_text=system_text,
+        user_text=user_text,
+        response_schema=response_schema,
+        prompt_sha256=hashlib.sha256(
+            system_text.encode("utf-8") + b"\x00" + user_text.encode("utf-8")
+        ).hexdigest(),
+        image_manifest_sha256=hashlib.sha256(_canonical_json(manifest).encode("utf-8")).hexdigest(),
+        prompt_revision=edit_revision(
+            requirements, structural=request.requires_global_structure, sources=sources
+        ),
+    )
 
 
 def _attachments(request: VisualVerificationRequest) -> tuple[VisualImageAttachment, ...]:

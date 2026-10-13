@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from count_qualification_doubles import bound_settings
 from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image
@@ -1145,12 +1146,14 @@ async def planned_b(project_tmp: Path, project_root: Path, monkeypatch: pytest.M
 
     automatic_fixture(monkeypatch)
     inner = fork_module._resolved
+    bound: dict[Path, RuntimeSettings] = {}
 
     def resolved(root: Path) -> Any:
-        base = inner(root)
-        payload = base.settings.model_dump(mode="python")
-        payload["correction"]["review"]["automatic_count_pass"] = "count_verified"
-        return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
+        # R-073: count_verified with a bound report of a labelled double run (no live
+        # verifier), written once per root so every resolution shares one config digest.
+        if root not in bound:
+            bound[root] = bound_settings(inner(root).settings, root)
+        return resolve_runtime_settings(bound[root], root)
 
     monkeypatch.setitem(fork_module._planned_parent.__globals__, "_resolved", resolved)
     h = await _planned_parent(project_tmp, project_root, monkeypatch)

@@ -437,6 +437,19 @@ correction:
     # check is a typed match then passes. No route is qualified yet; set it only after
     # the count-verifier qualification run.
     # automatic_count_pass: count_verified
+    # R-073 (R3-COUNT-VERIFIER-QUAL, decisions 308, 309): set_sha256 pins the
+    # user-confirmed labelled count set (all zeros = not registered: the runner refuses).
+    # Pass rule, run-wide: at least min_cases distinct CANDIDATE images, at most
+    # max_false_attestations false attestations over all N, N-1 and N+1 probes, no failed
+    # call and a negative probe; per-kind values are reported, not gated. confidence only
+    # sets the reported Clopper-Pearson bound. count_verified also
+    # needs report_path (under runs/) and report_sha256 of a passing report of this exact
+    # verifier route, written by scripts/count_verifier_qualification.py.
+    count_verifier_qualification:
+      set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      min_cases: 60
+      max_false_attestations: 1
+      confidence: 0.95
     # Required (decision 304, R-253): how a relative COUNT ("add two more mugs") is
     # verified. sam_cross_check (method B, production): under count_verified, automatic
     # authorization spends one SAM call counting the source entity (or reuses an equal

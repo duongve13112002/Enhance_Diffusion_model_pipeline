@@ -21,9 +21,9 @@ method comparison report. Task file: [R3_METHOD_METRICS_TASK.md](../../tasks/R3_
 ## Usage
 
 - Method B is active only with `automatic_count_pass: count_verified`, which no committed profile
-  sets (PM decision pending user review); until then a relative COUNT ends unverified under both
-  methods. Rechecked in attempt 2: the gate is `candidate_coordinator.py:1493`, and the only
-  committed occurrence is commented out (`configs/services/correction.example.yaml:436`).
+  sets (PM decision pending user review) and which needs a bound, passing count-verifier
+  qualification report of the route (R3-COUNT-VERIFIER-QUAL, [verification](../verification.md));
+  until then a relative COUNT ends unverified under both methods.
 - Edit-flow comparison: run the same edit plan under an A and a B variant profile (generation
   pipeline off, automatic review); the example plan's prompts are illustrative and its digests are
   zero until the user pre-registers the set.
