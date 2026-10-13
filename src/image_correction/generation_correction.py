@@ -343,8 +343,8 @@ class InProcessGenerationCorrector:
                 stored.bundle_sha256,
                 stored.ledger_sha256,
             )
-        caps = self._cap_reasons(artifacts)
-        delivered, cause = self._verified_pass(job, job_id, artifacts, finals)
+        caps = automatic_cap_reasons(self._store, artifacts)
+        delivered, cause = verified_automatic_pass(self._store, job, job_id, artifacts, finals)
         if delivered is not None and caps:
             cause = "capped"
         return CorrectionOutcome(
@@ -363,83 +363,86 @@ class InProcessGenerationCorrector:
             unverified_reason=cause,
         )
 
-    def _verified_pass(
-        self,
-        job: DurableCorrectionJob,
-        job_id: str,
-        artifacts: Sequence[Any],
-        finals: Sequence[Any],
-    ) -> tuple[str | None, str | None]:
-        """``(delivered image digest, None)`` for a correction job whose stored disposition
-        says it passed its automatic checks, else ``(None, cause)`` (fail closed on anything
-        else; the cause is a fixed code, ``None`` when the job is not ``completed`` at all).
 
-        The record must name this job, the automatic review mode, the ``completed`` terminal,
-        a pass without a mandatory violation, unverifiable check or failed preservation, and
-        its delivered image digest (``candidate_sha256``, the composite final when one exists)
-        must be one of the job's own stored final images.
-        """
+def verified_automatic_pass(
+    store: CorrectionJobStore,
+    job: DurableCorrectionJob,
+    job_id: str,
+    artifacts: Sequence[Any],
+    finals: Sequence[Any],
+) -> tuple[str | None, str | None]:
+    """``(delivered image digest, None)`` for a correction job whose stored disposition
+    says it passed its automatic checks, else ``(None, cause)`` (fail closed on anything
+    else; the cause is a fixed code, ``None`` when the job is not ``completed`` at all).
 
-        if job.state is not CorrectionJobState.COMPLETED:
-            return None, None
-        records = [
-            item for item in artifacts if item.kind is CorrectionArtifactKind.AUTOMATIC_DISPOSITION
-        ]
-        if not records:
-            return None, "disposition_missing"
+    The record must name this job, the automatic review mode, the ``completed`` terminal,
+    a pass without a mandatory violation, unverifiable check or failed preservation, and
+    its delivered image digest (``candidate_sha256``, the composite final when one exists)
+    must be one of the job's own stored final images. Shared by this adapter and the R3-E2E
+    edit driver (``edit_e2e_service``), so both read a pass the same way.
+    """
+
+    if job.state is not CorrectionJobState.COMPLETED:
+        return None, None
+    records = [
+        item for item in artifacts if item.kind is CorrectionArtifactKind.AUTOMATIC_DISPOSITION
+    ]
+    if not records:
+        return None, "disposition_missing"
+    try:
+        document = loads_bounded(
+            store.read_artifact(records[-1].artifact_id),
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
+    except (ValueError, OSError):
+        return None, "disposition_unreadable"
+    if not isinstance(document, Mapping):
+        return None, "disposition_unreadable"
+    delivered = document.get("delivered_candidate")
+    if (
+        document.get("schema") != AUTOMATIC_DISPOSITION_SCHEMA
+        or document.get("job_id") != job_id
+        or document.get("review_mode") != "automatic"
+        or document.get("gate_id") != "automatic_pass"
+        or document.get("outcome") != "passed_automated_checks"
+        or document.get("terminal_state") != "completed"
+        or document.get("passed_automated_checks") is not True
+        or document.get("defect_reasons") != []
+        or not isinstance(delivered, Mapping)
+        or delivered.get("mandatory_violated") != 0
+        or delivered.get("mandatory_unverifiable") != 0
+        or delivered.get("mandatory_preservation_failed") != 0
+    ):
+        return None, "not_an_automatic_pass"
+    # ``result_sha256`` of the ranking record is the final report's digest, not an image.
+    digest = delivered.get("candidate_sha256")
+    if not isinstance(digest, str):
+        return None, "delivered_digest_missing"
+    if digest not in {item.sha256 for item in finals}:
+        return None, "delivered_digest_not_stored"
+    return digest, None
+
+
+def automatic_cap_reasons(store: CorrectionJobStore, artifacts: Any) -> tuple[str, ...]:
+    """The automatic-reference cap reasons of the stored planning evidence; a record that
+    exists but cannot be read counts as capped."""
+
+    for item in reversed(list(artifacts)):
+        if item.kind not in {
+            CorrectionArtifactKind.PLANNING_EVIDENCE,
+            CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+        }:
+            continue
         try:
             document = loads_bounded(
-                self._store.read_artifact(records[-1].artifact_id),
-                max_depth=MAX_STORED_JSON_DEPTH,
+                store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
             )
-        except (ValueError, OSError):
-            return None, "disposition_unreadable"
-        if not isinstance(document, Mapping):
-            return None, "disposition_unreadable"
-        delivered = document.get("delivered_candidate")
-        if (
-            document.get("schema") != AUTOMATIC_DISPOSITION_SCHEMA
-            or document.get("job_id") != job_id
-            or document.get("review_mode") != "automatic"
-            or document.get("gate_id") != "automatic_pass"
-            or document.get("outcome") != "passed_automated_checks"
-            or document.get("terminal_state") != "completed"
-            or document.get("passed_automated_checks") is not True
-            or document.get("defect_reasons") != []
-            or not isinstance(delivered, Mapping)
-            or delivered.get("mandatory_violated") != 0
-            or delivered.get("mandatory_unverifiable") != 0
-            or delivered.get("mandatory_preservation_failed") != 0
-        ):
-            return None, "not_an_automatic_pass"
-        # ``result_sha256`` of the ranking record is the final report's digest, not an image.
-        digest = delivered.get("candidate_sha256")
-        if not isinstance(digest, str):
-            return None, "delivered_digest_missing"
-        if digest not in {item.sha256 for item in finals}:
-            return None, "delivered_digest_not_stored"
-        return digest, None
-
-    def _cap_reasons(self, artifacts: Any) -> tuple[str, ...]:
-        """The automatic-reference cap reasons of the stored planning evidence; a record that
-        exists but cannot be read counts as capped."""
-
-        for item in reversed(list(artifacts)):
-            if item.kind not in {
-                CorrectionArtifactKind.PLANNING_EVIDENCE,
-                CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
-            }:
-                continue
-            try:
-                document = loads_bounded(
-                    self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
-                )
-            except Exception:
-                return (_CAP_RECORD_UNREADABLE,)
-            found = _find_cap_reasons(document)
-            if found is not None:
-                return found
-        return ()
+        except Exception:
+            return (_CAP_RECORD_UNREADABLE,)
+        found = _find_cap_reasons(document)
+        if found is not None:
+            return found
+    return ()
 
 
 def _find_cap_reasons(document: object) -> tuple[str, ...] | None:
@@ -457,4 +460,10 @@ def _find_cap_reasons(document: object) -> tuple[str, ...] | None:
     return None
 
 
-__all__ = ["GenerationCorrectionError", "InProcessGenerationCorrector", "correction_job_id"]
+__all__ = [
+    "GenerationCorrectionError",
+    "InProcessGenerationCorrector",
+    "automatic_cap_reasons",
+    "correction_job_id",
+    "verified_automatic_pass",
+]

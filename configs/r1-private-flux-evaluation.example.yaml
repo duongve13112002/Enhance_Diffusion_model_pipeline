@@ -964,6 +964,8 @@ correction:
     recovery_policy: pause_incomplete
   review:
     mode: policy_selectable
+    # Decision 304: production method B; see configs/services/correction.example.yaml.
+    relative_count_method: sam_cross_check
   # WP12-A2 (user decision 9): correction reaches an editor only through an Images
   # Edit (openai_images_edit) or Gemini route and refuses a project_editor_v1 route at
   # composition. R2 WP12-B2c: the order names the three-reference FLUX listener's served

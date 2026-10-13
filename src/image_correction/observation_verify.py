@@ -31,6 +31,7 @@ from image_correction.count_observation import (
     UNKNOWN_COUNT,
     CountObservation,
     count_check_status,
+    cross_check_attests,
     observe_count,
 )
 from image_correction.observation_audit import EVIDENCE_PATTERN, MAX_EVIDENCE_CHARACTERS
@@ -532,6 +533,7 @@ def assemble_verification_payload(
     count_entities: Mapping[str, tuple[str, ...]] | None = None,
     count_sources: frozenset[str] = frozenset(),
     count_merged_changes: Mapping[str, int] | None = None,
+    count_source_references: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Map one reply to the ``VerificationPayload`` wire shape.
 
@@ -545,6 +547,10 @@ def assemble_verification_payload(
     names the requirement ids whose count item also reads the SOURCE count (decision 302c);
     a COUNT item among them is at most unverifiable (F-A4-1). ``count_merged_changes``
     names, per member of a merged removal (decision 306a), the plan's summed change.
+    ``count_source_references`` (decision 304 method B, out of band, never in the prompt)
+    names, per such relative COUNT item, the independent SAM count M of its entity; the
+    item stays satisfied only when the reading already passed M + k and its SOURCE count
+    equals that M, at least one (``cross_check_attests``).
     """
 
     sources = frozenset(index for index, row in enumerate(requirements) if row[0] in count_sources)
@@ -553,6 +559,14 @@ def assemble_verification_payload(
     merged_changes = dict(count_merged_changes or {})
     if not merged_changes.keys() <= count_sources:
         raise ObservationVerifyError("a merged change names a requirement without SOURCE count")
+    references = dict(count_source_references or {})
+    relative_ids = {
+        row[0]
+        for index, row in enumerate(requirements)
+        if index in sources and row[4] is RequirementKind.COUNT
+    }
+    if not references.keys() <= relative_ids - merged_changes.keys():
+        raise ObservationVerifyError("a SAM source count names no relative COUNT requirement")
     schema = verification_schema(
         tuple((text, applicable, kind) for _, text, _, applicable, kind in requirements),
         tuple(text for _, text, _ in preservation_goals),
@@ -595,13 +609,19 @@ def assemble_verification_payload(
                 source=index in sources,
                 merged_change=merged_changes.get(requirement_id),
             )
-            # F-A4-1: a relative COUNT row ("add two more mugs") has no stored SOURCE count
-            # independent of this reply, so the reply's own M never passes it. A T2 row
-            # keeps its reading: the final count holds it until F4 matches the stored M.
+            # F-A4-1: the reply's own M never passes a relative COUNT row ("add two more
+            # mugs"); only method B's independent SAM M equal to it does (decision 304). A
+            # T2 row keeps its reading: the final count holds it until F4 matches the stored M.
             if (
                 kind is RequirementKind.COUNT
                 and index in sources
                 and status is RequirementStatus.SATISFIED
+                and not cross_check_attests(
+                    references.get(requirement_id),
+                    observation.source,
+                    observation.observed,
+                    observation.change,
+                )
             ):
                 status = RequirementStatus.UNVERIFIABLE
             check["count"] = observation.model_dump(mode="json")

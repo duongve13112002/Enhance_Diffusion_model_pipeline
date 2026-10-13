@@ -437,6 +437,13 @@ correction:
     # check is a typed match then passes. No route is qualified yet; set it only after
     # the count-verifier qualification run.
     # automatic_count_pass: count_verified
+    # Required (decision 304, R-253): how a relative COUNT ("add two more mugs") is
+    # verified. sam_cross_check (method B, production): under count_verified, automatic
+    # authorization spends one SAM call counting the source entity (or reuses an equal
+    # count of this job); the candidate passes only if the verifier's SOURCE count equals
+    # that SAM count (at least one) and the candidate count equals it plus k. unverified
+    # (method A, evaluation baseline only): no extra call; the form ends unverified.
+    relative_count_method: sam_cross_check
     # R-193..R-195 (decision 264): automatic ADD placement; selections are recorded as
     # automatic, never as a human attestation; candidates end completed_unverified.
     automatic_add:

@@ -539,6 +539,16 @@
   },
   {
     "file": "correction_review_operator.py",
+    "function": "_relative_count_sources",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(granted.payload_artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision 304: the job's own stored grant payload (prior method B count records for exact-key reuse), read at the stored-artifact ceiling MAX_STORED_JSON_DEPTH like every other stored authorization read."
+  },
+  {
+    "file": "correction_review_operator.py",
     "function": "parse_relation_proposal_request",
     "parser": "validate_json_bounded",
     "ordinal": 1,
@@ -616,6 +626,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Re-encoded subtree of the F4 stored authorization artifact, itself read by loads_bounded at MAX_STORED_JSON_DEPTH; the same ceiling bounds the revalidating PluralCandidateApproval parse (F-A4-1)."
+  },
+  {
+    "file": "count_source.py",
+    "function": "stored_records",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(CountSourceRecord, json.dumps(item, allow_nan=False), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Re-encoded subtree of a stored authorization artifact, itself read by loads_bounded at MAX_STORED_JSON_DEPTH; the same ceiling bounds the revalidating CountSourceRecord parse (decision 304, mirrors count_removal.stored_removal_source)."
   },
   {
     "file": "dino_artifacts.py",
@@ -697,6 +717,16 @@
     "class": "LIBRARY-INTERNAL",
     "reason": "Accepted DINO 6a246ac smoke-only committed catalog reader; read_metadata caps bytes before json.loads. No request decoder or library allowance. Explicit inherited residual: this reader has no JSON depth guard; byte-bound inventory classification does not claim depth safety.",
     "byte_cap": "dino_artifacts.read_metadata / MAX_DINO_METADATA_BYTES=1048576"
+  },
+  {
+    "file": "edit_e2e_service.py",
+    "function": "_read_outputs",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Final-report artifacts of the correction job store, read by the R3-E2E edit driver adapter: bytes re-hashed and size-capped by the store's read_artifact; only the stage_timings list is copied (finite seconds only) and a read or parse error records the report as unreadable, never a pass input."
   },
   {
     "file": "editor_client.py",
@@ -1114,23 +1144,23 @@
   },
   {
     "file": "generation_correction.py",
-    "function": "_verified_pass",
+    "function": "verified_automatic_pass",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(self._store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Automatic-disposition artifact of the correction job store: written by the store's own add_artifact, bytes re-hashed and size-capped by read_artifact; a parse error or any wrong field is a non-pass."
   },
   {
     "file": "generation_correction.py",
-    "function": "_cap_reasons",
+    "function": "automatic_cap_reasons",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Planning-evidence and plan-review artifacts of the correction job store: bytes re-hashed and size-capped by the store's read_artifact; read only to copy the closed cap-reason list and any parse error skips the artifact."
+    "reason": "Planning-evidence and plan-review artifacts of the correction job store: bytes re-hashed and size-capped by the store's read_artifact; read only to copy the closed cap-reason list, and a record that cannot be read or parsed counts as capped (cap_record_unreadable)."
   },
   {
     "file": "generation_http_client.py",
@@ -1538,6 +1568,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "method_comparison.py",
+    "function": "_read_document",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision 305: run evidence written by the R3-E2E driver and the operator's comparison spec and label files, each read with a protocol byte cap (MAX_SPEC_BYTES, MAX_LABELS_BYTES, MAX_RUN_DOCUMENT_BYTES) at the stored-artifact ceiling MAX_STORED_JSON_DEPTH; duplicate keys and non-finite constants refused."
   },
   {
     "file": "model_artifacts.py",

@@ -1527,7 +1527,8 @@ def test_v2_and_v3_authorization_codec(tmp_path: Path) -> None:
     assert set(wire["support_request"]["evidence"]) == {
         name
         for name in SupportAssemblyEvidence.__dataclass_fields__
-        if name != "relation_envelopes"
+        # Both are omitted when empty so the v2 bytes stay unchanged (decision 304).
+        if name not in {"relation_envelopes", "count_sources"}
     }
     assert decode_reviewed_execution_authorization(encoded) == plain
 

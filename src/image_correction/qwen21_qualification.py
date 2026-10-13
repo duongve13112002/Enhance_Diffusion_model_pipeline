@@ -373,6 +373,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "count_observation.py",
     # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
     "count_removal.py",
+    # R3-METHOD-METRICS: the relative COUNT SAM source count and cross-check (decision 304).
+    "count_source.py",
     "automatic_placement.py",
     # R3-AUTO-MODE: the automatic-mode gate allowlist, ranking and disposition record.
     "automatic_review.py",

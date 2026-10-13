@@ -149,6 +149,25 @@ def expected_total(source: int | None, change: int | None) -> int | None:
     return total if 0 <= source <= COUNT_VALUE_MAX and 1 <= total <= COUNT_VALUE_MAX else None
 
 
+def cross_check_attests(
+    reference: int | None, source: int | None, observed: int | None, change: int | None
+) -> bool:
+    """Decision 304 method B: the independent SAM count M equals the verifier's SOURCE
+    count, M is at least one, the change is a nonzero number and the candidate count is
+    exactly M + change (in range). A missing or untyped value never attests."""
+
+    total = expected_total(source, change)
+    return (
+        type(reference) is int
+        and type(source) is int
+        and type(observed) is int
+        and reference >= 1
+        and reference == source
+        and total is not None
+        and observed == total
+    )
+
+
 def effective_change(change: int | None, merged_change: int | None) -> int | None:
     """The change the candidate must show: ``change``, or a merged removal's summed change.
 
@@ -577,6 +596,7 @@ __all__ = [
     "compare_observation",
     "contradicts_claim",
     "count_check_status",
+    "cross_check_attests",
     "effective_change",
     "expected_total",
     "is_typed",

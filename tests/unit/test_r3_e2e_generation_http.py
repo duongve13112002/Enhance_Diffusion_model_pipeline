@@ -196,8 +196,11 @@ def test_http_mode_runs_through_the_real_routes_and_binds_the_evidence(
     assert wiring.all_closed() and len(wiring.clients) == 1
     assert not runtime.closed  # no model runtime was opened in this process
     run = tmp_path / RUN_DIR
-    mode = _read(run / "environment.json")["generation_service"]
+    environment = _read(run / "environment.json")
+    mode = environment["generation_service"]
     assert mode["mode"] == "http" and mode["base_url"] == "http://127.0.0.1:8070"
+    # Decision 305: HTTP mode names the methods of the profile the server's digest matched.
+    assert environment["methods"]["relative_count_method"] == "double-method"
     assert mode["authenticated"] is False and mode["profile_digest_match"] is True
     assert mode["server_runtime_config_sha256"] == RUNTIME_SHA
     assert mode["local_runtime_config_sha256"] == RUNTIME_SHA

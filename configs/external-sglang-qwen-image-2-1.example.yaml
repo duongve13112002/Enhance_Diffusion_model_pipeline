@@ -602,6 +602,8 @@ correction:
     recovery_policy: pause_incomplete
   review:
     mode: policy_selectable
+    # Decision 304: production method B; see configs/services/correction.example.yaml.
+    relative_count_method: sam_cross_check
   candidate_policy:
     mode: ordered
     ordered_service_ids: [sglang-qwen-image-2-1]

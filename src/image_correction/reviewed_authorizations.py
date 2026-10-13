@@ -79,6 +79,7 @@ from image_correction.correction_jobs import (
     _validate_authorization,
 )
 from image_correction.correction_pipeline import SupportStatus
+from image_correction.count_source import CountSourceRecord
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
     ReviewedPlanProvenance,
@@ -266,6 +267,7 @@ _EvidenceWire = _dataclass_wire(
     preview_sha256=Sha256Digest | None,
     reference_images=dict[RegistryId, _ReferenceImageWire],
     relation_envelopes=tuple[RelationEnvelopeApproval, ...],
+    count_sources=tuple[CountSourceRecord, ...],
 )
 _SupportWire = _dataclass_wire(
     SupportAssemblyRequest,
@@ -2674,6 +2676,9 @@ def _encode_authorization(
     if isinstance(evidence, dict) and not relation:
         # Without relation approvals the payload stays byte-identical to v2.
         evidence.pop("relation_envelopes", None)
+    if isinstance(evidence, dict) and not evidence.get("count_sources"):
+        # Decision 304: without SAM source counts the payload bytes are unchanged.
+        evidence.pop("count_sources", None)
     # R3-A3: the route-attempt field is never stored, so authorization bytes are
     # unchanged by it.
     support.pop("auto_references", None)
@@ -2750,6 +2755,13 @@ def _decode_authorization(
         elif has_relation_field:
             # Older versions never carried the field, not even empty or null.
             raise ValueError("relation envelope approvals require the v3 authorization")
+        if (
+            isinstance(raw_evidence, dict)
+            and "count_sources" in raw_evidence
+            and (legacy or not raw_evidence["count_sources"])
+        ):
+            # Written only when non-empty, and never by a v1 grant.
+            raise ValueError("count source records are invalid")
         audit_context = validate_json_bounded(
             AuditPlanValidationContext,
             _canonical_json(wire.audit_context),

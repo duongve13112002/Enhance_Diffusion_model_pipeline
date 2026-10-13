@@ -3258,3 +3258,21 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
 - **Threshold:** required, no source default (as `relation_envelope_mode`); profiles declare 0.5, provisional and uncalibrated on live SAM masks.
 - **Decision 307:** the within-removal kept-instance refusal is removed; verification decides.
 - **MASKFREE N2 (PM decision pending user review for the human path):** a `CandidateRouteRefusalError` with an allowlisted route-eligibility code raised by `execute` settles under its name (automatic G34; human `needs_review`) instead of `candidate_outcome_ambiguous`; any other code stays ambiguous. Details: [task](tasks/R3_COUNT_SAME_TARGET_TASK.md).
+## 2026-10-13 R3-METHOD-METRICS attempt 1 (decisions 304, 305; R-253; pending PM acceptance)
+
+- **Relative COUNT method:** required `correction.review.relative_count_method`; every tracked profile `sam_cross_check` (B). B stores one SAM source count per relative COUNT (`count_source.CountSourceRecord`) in the hash-bound automatic grant; F1 and F4 pass only when SAM M == verifier M >= 1 and candidate == M + k (`count_observation.cross_check_attests`). `unverified` (A) never passes. Closes attempt 5's relative residual. Coordinator default without the runtime mapping: `unverified` (safety-bound).
+- **PM decision pending user review:** B runs only with `automatic_count_pass: count_verified`, which no committed profile sets; until a route is qualified, relative COUNT stays unverified under both methods.
+- **Deviation (pre-mortem 4.2):** no runtime refusal of A (decision 304: both runnable on VastAI/server); a tracked-profile test pins B instead.
+- **Reuse (305.3):** only from stored records of the same job with an equal key (job, source sha, requirement, NFKC-casefolded entity, full SAM provenance), answered counts only; `reused: true` recorded. Rejected: reuse from support-preview regions (selector boxes change the query semantics).
+- **Timings (305.1):** `StageTiming` per editor/verifier call (`timing_clock`, default `time.monotonic`, separate from the deadline clock) in the attempt's `FINAL_REPORT` summary (`stage_timings`, bound by `result_sha256`); never a gate input. Windows 3.12 resolution 15.6 ms ([note](docs/note/R3-method-metrics.md)).
+- **Report (305.2):** `method_comparison.py` + `scripts/r3_e2e/method_comparison_report.py`; methods from each run's `environment.json`. **Deviation (pre-mortem 5.4):** per-stage attribution is not in the e2e report (the generation record holds only the correction job id); follow-up.
+- **Frame (305.4):** `METHOD_SETTINGS` inventories 12 existing keys; whole-only batching verification is listed in `GATE_RELAXING_CANDIDATES` for a user decision, not implemented. **PM decision pending:** no tracked variant profiles; variants are ignored `configs/evaluation/*.local.yaml` copies.
+- Details, audit and mutants: [task](tasks/R3_METHOD_METRICS_TASK.md).
+
+## 2026-10-13 R3-METHOD-METRICS attempt 2 (review F1-F4; pending PM acceptance)
+
+- **Verdict (F1):** two populations, `normal_path` (R-249: passed plus timed-out jobs; a fast failure never lowers it; no pass = `undetermined`) and `all_jobs`; the verdict is their conjunction. Rejected: the all-jobs p95 alone (fast failures dilute it).
+- **Identity judge (F3):** one summed `identity_verify` stage per finalization.
+- **Edit flow (F4, user: "làm chung", both flows measured together):** `r3-e2e-edit-plan/1` in `run_generation_e2e.py` drives the in-process durable correction composition through `edit_e2e_service.py` (dispatcher, store, lifespan). It uses the same evidence folders, deadlines and cancel, and reads the pass with the shared `generation_correction.verified_automatic_pass`. The prompt-set digest binds the source SHA-256, never its path. Rejected: an HTTP edit client (the generation-jobs client has no edit route; a new client adds a protocol surface for an evaluation tool). The driver writes `deliverable.<ext>` only for a stored pass.
+- **PM decision pending user review:** no pre-registered edit prompt set exists. The example plan's two relative-count prompts are illustrative, and its digests are zero (the plan is refused until they are replaced).
+- **Item 5:** the `count_verified` operator notes are truthful (gate `candidate_coordinator.py:1493`; no committed profile sets it); the gate is unchanged.

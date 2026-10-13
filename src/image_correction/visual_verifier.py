@@ -198,6 +198,13 @@ class VerificationReference(VerificationModel):
         return self
 
 
+class VerificationCountSource(VerificationModel):
+    """Decision 304 method B: the independent SAM count M of one relative COUNT's entity."""
+
+    requirement_id: RegistryId
+    count: StrictInt = Field(ge=1, le=COUNT_VALUE_MAX)
+
+
 class VisualVerificationRequest(VerificationModel):
     """Trusted frozen inputs for one candidate visual verification call."""
 
@@ -217,6 +224,12 @@ class VisualVerificationRequest(VerificationModel):
     references: Annotated[tuple[VerificationReference, ...], Field(max_length=64)] = ()
     planner_provider_id: RegistryId
     planner_model_id: RegistryId
+    # Decision 304 method B: per relative COUNT row (COUNT with ``count_source``), the SAM
+    # count M held by the hash-bound authorization evidence. Out of band: never in the
+    # prompt; empty (method A, or no counted record) is left off the wire.
+    count_source_references: tuple[VerificationCountSource, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
 
     @field_validator("planner_provider_id")
     @classmethod
@@ -235,6 +248,16 @@ class VisualVerificationRequest(VerificationModel):
 
     @model_validator(mode="after")
     def validate_frozen_bindings(self) -> Self:
+        relative = {
+            item.requirement_id
+            for item in self.requirements
+            if item.kind is RequirementKind.COUNT
+            and item.count_source
+            and item.count_merged_change is None
+        }
+        referenced = [item.requirement_id for item in self.count_source_references]
+        if len(referenced) != len(set(referenced)) or not set(referenced) <= relative:
+            raise ValueError("a SAM source count must name one relative COUNT requirement")
         if self.source.descriptor.role is not ImageRole.SOURCE:
             raise ValueError("visual verification requires source-role image bytes")
         if self.candidate.descriptor.role is not ImageRole.CANDIDATE:
@@ -1259,6 +1282,9 @@ def _validate_observation_output(
                 item.requirement_id: item.count_merged_change
                 for item in request.requirements
                 if item.count_merged_change is not None
+            },
+            count_source_references={
+                item.requirement_id: item.count for item in request.count_source_references
             },
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())

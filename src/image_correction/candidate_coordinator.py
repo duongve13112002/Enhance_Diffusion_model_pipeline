@@ -40,6 +40,7 @@ from image_correction.correction_pipeline import (
     PipelineStage,
     PipelineStatus,
     _re_edited,
+    attempt_stage_timings,
     editor_placed_settled,
 )
 from image_correction.deterministic_composite import (
@@ -308,10 +309,15 @@ class CandidateCoordinatorSettings:
     automatic_count_pass: str | None = None
     # Decision 287a: ``primary_only`` keeps an ADD placement job on the first route.
     placement_fallback: str = "primary_only"
+    # Safety-bound: absent means a relative COUNT is never attested (decision 304, method A);
+    # the runtime mapping always passes the configured method.
+    relative_count_method: str = "unverified"
 
     def __post_init__(self) -> None:
         if type(self.allow_global_edit) is not bool:
             raise ValueError("deployment global permission must be boolean")
+        if self.relative_count_method not in ("sam_cross_check", "unverified"):
+            raise ValueError("relative count method is invalid")
         if self.placement_fallback not in ("primary_only", "replan"):
             raise ValueError("automatic ADD placement fallback policy is invalid")
         if self.automatic_global_pass not in (
@@ -1472,8 +1478,12 @@ class CandidateCoordinator:
         left, where M must equal the SAM candidate count its stored selection holds
         (``removal_attested``, ``stored_removal_source``, F-A4-1); every edit
         on a ``count`` region that names no COUNT item must be such a bound T2 removal. A
-        COUNT item whose text reads as a change ("add two more mugs") has no such stored
-        M, so it never attests. Bindings come from plan ids
+        COUNT item whose text reads as a change ("add two more mugs") attests only under
+        ``relative_count_method: sam_cross_check`` (decision 304): the typed SOURCE count M
+        of the same call must equal the SAM count the automatic grant stored for its one
+        entity, this job and the verified source (``stored_count_source``), at least one,
+        and the candidate count must be M plus the change (``relative_attested``); method
+        A never attests it. Bindings come from plan ids
         (``stored_count_bindings``). Anything unread, untyped, unbound, lenient,
         comparative, negated or doubtful keeps G17. The ADD record stores no
         per-requirement total (a count-reading group keeps ``required_total`` at its
@@ -1486,11 +1496,17 @@ class CandidateCoordinator:
         """
 
         from image_correction.audit_plan import RequirementKind, RequirementStatus
+        from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID
         from image_correction.count_observation import attested_match, attested_total
         from image_correction.count_removal import (
             removal_attested,
             stored_count_bindings,
             stored_removal_source,
+        )
+        from image_correction.count_source import (
+            SAM_CROSS_CHECK,
+            relative_attested,
+            stored_count_source,
         )
         from image_correction.observation_verify import COUNT_REVISIONS, SOURCE_REVISIONS
         from image_correction.placement_authority import (
@@ -1578,13 +1594,14 @@ class CandidateCoordinator:
                     entity_texts[item["id"]] = item["text"]
             entities = tuple(entity_texts.values())
             texts: dict[str, str] = {}
+            relatives: dict[str, str] = {}
             bound: dict[str, tuple[str, ...]] = {}
             for item in requirements:
                 if item["kind"] == RequirementKind.COUNT.value:
                     targets = item["depends_on"]
                     if not isinstance(item["id"], str) or not isinstance(item["text"], str):
                         return False
-                    if item["id"] in texts or not isinstance(targets, list) or not targets:
+                    if item["id"] in bound or not isinstance(targets, list) or not targets:
                         return False
                     if not all(isinstance(t, str) and t in entity_texts for t in targets):
                         return False
@@ -1592,14 +1609,29 @@ class CandidateCoordinator:
                     binding = bindings.get(item["id"])
                     if binding is None or binding.entities != bound[item["id"]]:
                         return False
-                    # F-A4-1: a relative COUNT ("add two more mugs") has no stored SOURCE
-                    # count bound to its ids, so its M is the verifier's own; never attested.
+                    # F-A4-1: a relative COUNT ("add two more mugs") reads the verifier's
+                    # own M; only method B's stored SAM M of its one entity can attest it
+                    # (decision 304). Method A never attests it.
                     if binding.source:
-                        return False
+                        if self._settings.relative_count_method != SAM_CROSS_CHECK:
+                            return False
+                        relatives[item["id"]] = item["text"]
+                        continue
                     if attested_total(item["text"], bound[item["id"]], entities) is None:
                         return False
                     texts[item["id"]] = item["text"]
-            count_ids = set(texts)
+            source_sha256 = ""
+            if relatives:
+                # The SAM records must name the reviewed source the verifier compared.
+                source_sha256 = raw["support_request"]["reviewed_plan"]["provenance"][
+                    "source_sha256"
+                ]
+                if (
+                    not isinstance(source_sha256, str)
+                    or visual.provenance.source_sha256 != source_sha256
+                ):
+                    return False
+            count_ids = set(texts) | set(relatives)
             removal_texts = {
                 item["id"]: item["text"] for item in requirements if item["id"] in removals
             }
@@ -1617,12 +1649,28 @@ class CandidateCoordinator:
                     stored = stored_removal_source(evidence, key, binding)
                     if removal_attested(removal_texts[key], check.count, binding, stored):
                         matched.add(key)
-                elif key in count_ids and attested_match(
-                    texts[key], check.count, bound[key], entities
-                ):
+                elif key in relatives:
+                    # Decision 304: the verifier's M must be the stored SAM M of the entity.
+                    reference = stored_count_source(
+                        evidence,
+                        key,
+                        bindings[key],
+                        job_id=job_id,
+                        source_sha256=source_sha256,
+                        automatic_reviewer_id=AUTOMATIC_REVIEWER_ID,
+                    )
+                    if relative_attested(
+                        self._settings.relative_count_method,
+                        relatives[key],
+                        check.count,
+                        bindings[key],
+                        reference,
+                    ):
+                        matched.add(key)
+                elif key in texts and attested_match(texts[key], check.count, bound[key], entities):
                     matched.add(key)
             # Only a call that asked the SOURCE count can carry a relative reading.
-            if removals and provenance.prompt_revision not in SOURCE_REVISIONS:
+            if (removals or relatives) and provenance.prompt_revision not in SOURCE_REVISIONS:
                 return False
             checked = {check.requirement_id for check in visual.payload.checks}
             required = count_ids | removals
@@ -2438,6 +2486,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
             if correction.review.automatic_add is None
             else correction.review.automatic_add.placement_fallback
         ),
+        relative_count_method=correction.review.relative_count_method,
     )
 
 
@@ -2893,6 +2942,7 @@ def _result_summary(
     composite_artifact_id: str | None,
     support_mask_artifact_id: str | None = None,
     reviewed_support_mask_artifact_id: str | None = None,
+    nested: bool = False,
 ) -> dict[str, object]:
     editor = result.editor_result
     candidate = None if editor is None else editor.candidate
@@ -2992,10 +3042,11 @@ def _result_summary(
         )
     if result.multipass:
         summary["multipass"] = [
-            _result_summary(item, composite_artifact_id=None) for item in result.multipass
+            _result_summary(item, composite_artifact_id=None, nested=True)
+            for item in result.multipass
         ]
         summary["multipass_final_verifications"] = [
-            _result_summary(item, composite_artifact_id=None)
+            _result_summary(item, composite_artifact_id=None, nested=True)
             for item in result.multipass_final_verifications
         ]
         summary["multipass_whole_verified"] = result.multipass_whole_verified
@@ -3005,7 +3056,15 @@ def _result_summary(
     if result.edit_rounds:
         # Decision 282c: every same-editor round, the full first round first.
         summary["edit_rounds"] = [
-            _result_summary(item, composite_artifact_id=None) for item in result.edit_rounds
+            _result_summary(item, composite_artifact_id=None, nested=True)
+            for item in result.edit_rounds
+        ]
+    timings = () if nested else attempt_stage_timings(result)
+    if timings:
+        # Decision 305.1: the attempt's stage calls once each, scoped; observations for the
+        # method comparison report, never a gate input. Present only when timed.
+        summary["stage_timings"] = [
+            {"scope": scope, **item.model_dump(mode="json")} for scope, item in timings
         ]
     if result.multipass_verification_reference_inputs:
         summary["multipass_verification_reference_inputs"] = [

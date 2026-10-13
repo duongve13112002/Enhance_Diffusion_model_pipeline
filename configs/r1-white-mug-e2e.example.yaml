@@ -658,6 +658,8 @@ correction:
     mode: automatic
     automatic_protected_evidence: deployment_attests_no_masks
     automatic_global_pass: completed_unverified_only
+    # Decision 304: production method B; see configs/services/correction.example.yaml.
+    relative_count_method: sam_cross_check
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
     # configs/services/correction.example.yaml.
     automatic_count_removal:

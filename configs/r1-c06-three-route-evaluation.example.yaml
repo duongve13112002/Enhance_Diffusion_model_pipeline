@@ -885,6 +885,8 @@ correction:
     recovery_policy: pause_incomplete
   review:
     mode: always_review
+    # Decision 304: production method B; see configs/services/correction.example.yaml.
+    relative_count_method: sam_cross_check
   # WP12-A2 (user decision 9): this order names project_editor_v1 routes, so the
   # profile loads but durable correction refuses to compose it; correction reaches an
   # editor only through an Images Edit (openai_images_edit) or Gemini route. WP8 uses
