@@ -33,7 +33,7 @@ from tests.unit.test_claude_escalation import (
     plain,
     record_window,
 )
-from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
+from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 
 def capped_service(
@@ -143,6 +143,68 @@ async def test_cap_of_two_still_lets_the_local_path_follow_a_window_failure(
     assert qwen.calls == [PlannerAttemptKind.NORMAL]
     assert is_trusted_generation_ledger(result.ledger)
     assert len(result.ledger.planner_attempts) == 2
+
+
+def fallback_service(
+    qwen: ScriptedProvider, fallback: ScriptedProvider, max_attempts: int
+) -> RequirementPlannerService:
+    return RequirementPlannerService(
+        qwen=qwen,
+        fallback=fallback,
+        fallback_enabled=True,
+        timeout_seconds=180.0,
+        cleanup_timeout_seconds=25.0,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=2,
+        max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
+        max_attempts=max_attempts,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cap_of_two_blocks_the_gemini_fallback_after_the_local_retry() -> None:
+    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    gemini = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
+    result = await fallback_service(qwen, gemini, 2).plan(invocation(allow_cloud=True))
+    assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    # A paid cloud call over the cap never happens, and none is recorded.
+    assert gemini.calls == [] and not result.fallback_used
+    assert_review_without_success(result, 2)
+
+
+@pytest.mark.asyncio
+async def test_cap_of_three_runs_the_gemini_fallback_once() -> None:
+    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    gemini = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
+    result = await fallback_service(qwen, gemini, 3).plan(invocation(allow_cloud=True))
+    assert gemini.calls == [PlannerAttemptKind.FALLBACK] and result.fallback_used
+    assert len(result.ledger.planner_attempts) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("cap", "repairs"), [(1, 0), (2, 1)])
+async def test_cap_gates_the_claude_primary_repair(cap: int, repairs: int) -> None:
+    claude = ScriptedProvider(PlannerProviderKind.CLAUDE, ["{", valid_payload()])
+    service = RequirementPlannerService(
+        qwen=claude,
+        timeout_seconds=180.0,
+        cleanup_timeout_seconds=25.0,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=2,
+        max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=1,
+        max_attempts=cap,
+    )
+    result = await service.plan(invocation(allow_cloud=True))
+    assert claude.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR][: 1 + repairs]
+    assert len(result.ledger.planner_attempts) == 1 + repairs
+    if repairs == 0:
+        assert_review_without_success(result, 1)
+    else:
+        assert is_trusted_generation_ledger(result.ledger)
 
 
 @pytest.mark.parametrize("bad", [0, -1, PLANNER_ATTEMPT_PROTOCOL_LIMIT + 1, True, 4.0, "4", None])
