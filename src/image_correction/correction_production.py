@@ -658,6 +658,7 @@ def _count_selector(
 ) -> CountSelector:
     """F2 (decision 295): the configured Qwen auditor picks k instances on the job SOURCE."""
     from image_correction.audit_service import AuditExecutionError, QwenAuditService
+    from image_correction.correction_jobs import CorrectionJobStoreError
     from image_correction.count_removal import (
         CountRemovalTask,
         CountSelectionOutcome,
@@ -665,6 +666,16 @@ def _count_selector(
     from image_correction.requirement_ledger import RequirementLedger
 
     def select(
+        task: CountRemovalTask, ledger: RequirementLedger, deadline_seconds: float
+    ) -> tuple[CountSelectionOutcome, str | None]:
+        # Review F6: an unreadable job store or SOURCE is a named selection failure (G29),
+        # never an unmapped exception out of the mint.
+        try:
+            return _select(task, ledger, deadline_seconds)
+        except (AuditExecutionError, CorrectionJobStoreError, CorrectionRuntimeError, OSError):
+            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+
+    def _select(
         task: CountRemovalTask, ledger: RequirementLedger, deadline_seconds: float
     ) -> tuple[CountSelectionOutcome, str | None]:
         auditor = requirement_runtime.auditor
@@ -694,10 +705,7 @@ def _count_selector(
             ),
             trusted_requirement_ledger=ledger,
         )
-        try:
-            return auditor.select_count_removal(invocation, task, deadline_seconds=deadline_seconds)
-        except AuditExecutionError:
-            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+        return auditor.select_count_removal(invocation, task, deadline_seconds=deadline_seconds)
 
     return select
 

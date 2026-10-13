@@ -66,14 +66,17 @@ COUNT_REMOVAL_SELECT_REVISION: Final = "COUNT_REMOVAL_SELECT_V01"
 MAX_SCHEMA_REPAIRS: Final = 1
 # Safety-bound ceiling of one selection call; the profile value and the job deadline lower it.
 MAX_REQUEST_TIMEOUT_SECONDS: Final = 600.0
-# Requirement kinds whose text names an instance that must stay (pre-mortem 2.1): the
-# selection call is told to keep the instances they describe.
+# Requirement kinds whose text names an instance that must stay (pre-mortem 2.1, review
+# F1): the selection call is told to keep the instances they describe. ``removal_task``
+# drops the counted item and the ENTITY items that only name the removal target.
 KEEP_REQUIREMENT_KINDS: Final = frozenset(
     {
+        RequirementKind.ENTITY,
         RequirementKind.ATTRIBUTE,
         RequirementKind.RELATION,
         RequirementKind.IDENTITY,
         RequirementKind.EVENT,
+        RequirementKind.COUNT,
     }
 )
 
@@ -181,6 +184,12 @@ def _scaled(value: int, size: int, *, ceiling: bool) -> int:
     return max(0, min(PLACEMENT_COORDINATE_SCALE, number))
 
 
+def _folded(text: str) -> tuple[str, ...]:
+    """NFKC, casefolded words: the one comparison form of requirement and target text."""
+
+    return tuple(unicodedata.normalize("NFKC", text).casefold().split())
+
+
 def _removal_phrase(text: str, target: str) -> bool:
     """T2 grammar: ``<removal verb> <numeral> [of [the]] <target>``, nothing else.
 
@@ -190,7 +199,7 @@ def _removal_phrase(text: str, target: str) -> bool:
     """
 
     words = unicodedata.normalize("NFKC", text).casefold().rstrip(".!").split()
-    target_words = tuple(unicodedata.normalize("NFKC", target).casefold().split())
+    target_words = _folded(target)
     for verb in _REMOVAL_VERBS:
         if tuple(words[: len(verb)]) != verb or len(words) <= len(verb):
             continue
@@ -297,10 +306,19 @@ def removal_task(
     region = next(item for item in plan.regions if item.id == region_id)
     requirement = next(item for item in plan.requirements if item.id == requirement_id)
     labels = tuple(f"c{number}" for number in range(1, len(candidates) + 1))
+    # Every instance another mandatory requirement needs stays (pre-mortem 2.1, review F1):
+    # each other item of a keep kind, except the counted item itself and the ENTITY items
+    # that only name the removal target (bound to the counted item, or its exact SAM text).
+    target = _folded(region.sam_text or "")
     keep = [
         item.text
         for item in plan.requirements
-        if item.kind in KEEP_REQUIREMENT_KINDS and item.id != requirement_id
+        if item.kind in KEEP_REQUIREMENT_KINDS
+        and item.id != requirement_id
+        and not (
+            item.kind is RequirementKind.ENTITY
+            and (item.id in requirement.depends_on or _folded(item.text) == target)
+        )
     ]
     payload = {
         "protocol_revision": COUNT_REMOVAL_SELECT_REVISION,

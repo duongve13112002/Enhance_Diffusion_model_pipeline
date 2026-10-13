@@ -121,6 +121,47 @@ Everything else (ALL regions, other plural cases) keeps G29.
 - Session 8: profiles + configs/README done (all 7 load); ruff check/format + mypy clean on src. Wrote `tests/unit/test_count_removal.py` (trigger T1/T2, parse, bind, limits, service selection, 2 Hypothesis properties; fixtures via `make_ledger` + `assemble_audit_plan`, 8x8 column masks). Next: run it, then `test_count_removal_support.py` (assembly/operator/authorization/config), required suites, mutants, docs, write-up, cleanup.
 - Session 11: docs (AUDIT_PLAN 0.7, prompts/README rows, N075 G29 exception, N087 F2 section + summary pointer, note index); write-up below; scratch removed.
 
+## Attempt 2 (fix list: Gemini F-01/F-03, Opus F1/F2/F4-F7; F3/F-02 planned)
+
+- Progress (session A2-1): reviews read; recall searched (no 301d entry indexed).
+- **F-01 design: (a) refuse a mixed plan.** Reason: the only pass machinery (`reference_multipass.py`, `reference_pass_execution.py`) partitions reference-bound ADD objects and retargets the pass source; reusing it for a removal pass is not bounded by existing code. A count plan is a pass-shaped unit (exactly one REMOVE edit, one `count` region, nothing else) that 301d can schedule later. Before F2 the same mixed plan already failed (the plain remove edit is an ALL region: G29), so (a) is no regression.
+  - Planned changes: `observation_audit` (counted + any other violated item -> review), `audit_plan._validate_count_regions` (count plan has exactly one edit and one region), `support_assembly._preflight` defense (`count_removal_mixed_edit`).
+- F1 plan: keep list adds ENTITY and other COUNT items, excluding the counted item, its bound ENTITY items and ENTITY items equal to the SAM target.
+
+### A2 fixes and class sweeps
+
+| Finding | Fix | Bug class and sibling sweep | Tracked tests |
+|---|---|---|---|
+| Gemini F-01 (P1) mixed plan shares the native mask | design (a), three layers: `observation_audit` (counted + any other violated item -> review), `audit_plan._validate_count_regions` (count plan = exactly one edit + one region), `support_assembly._preflight` (`count_removal_mixed_edit`, before references and every union) | class: a count region's mask unioned with another region. Swept: native-mask union and the two other region unions in `support_assembly` (all after `_preflight`, so they reduce to the one count region); `reference_pass` (selects ADD edits with references; the count edit has none); relation envelopes (a relation item is another violated item -> review); placement (counted + accepted ADD has >= 2 violated items -> review; placement job -> G29) | `test_count_removal.py::test_a_counted_removal_beside_another_edit_goes_to_review` (x3), `test_audit_plan_count.py::test_a_count_removal_runs_alone`, `test_count_removal_support.py::test_a_mixed_count_plan_never_reaches_the_editor` (x2), property `test_assembly_edits_only_the_approved_k_property` now draws mixed plans (never READY) and checks every pixel outside the union is unedited |
+| Opus F1 (P2) keep list misses ENTITY/COUNT | `KEEP_REQUIREMENT_KINDS` adds ENTITY, COUNT; `removal_task` drops only the counted item and ENTITY items naming the target (`depends_on` of the counted item, or NFKC-casefold equal to the SAM text) | class: an instance another mandatory item needs is not kept. All 8 `RequirementKind` values reviewed: 6 instance kinds kept; GLOBAL (scene-wide) and NEGATIVE (absence) name no instance | `test_count_removal.py::test_every_other_mandatory_requirement_is_kept` (x6), `::test_target_entities_are_not_kept_but_a_casefold_twin_is_the_target` |
+| Opus F2 (P2) T2 has no final re-check | `reviewed_placement.stored_plan_has_uncounted_removal` (counted region whose edit names no COUNT item); `authorization_requires_final_count` -> True and `candidate_coordinator._count_attested` -> False for it: a T2 candidate ends `completed_unverified` at G17 and never passes. A typed M - k F1 check comes with multilingual T2 (planned, below) | class: a removal passing without its count verified. Swept: both final-count predicates (authorization bytes, coordinator attestation incl. an unrelated matched COUNT item); unreadable plans fail closed (`AttributeError` added to both except tuples); plans without a count region skip the requirement read (stand-in plans of the coordinator tests carry none) | `test_count_attestation.py::test_a_t2_counted_removal_never_passes_automatically` (x2), `::test_a_t1_counted_removal_keeps_its_ordinary_pass`, `::test_an_unreadable_removal_plan_needs_the_final_count` (x3) |
+| Opus F4 (P3) resume re-spends SAM/VLM | route grant ids are computed before SAM; if every route's stored grant has this exact id the mint reuses them (no SAM preview, global approval or selection); a grant vanishing after that check -> G36 | sibling: G29 gates (switch, selector, placement job) still run before the short-circuit | `test_count_removal_support.py::test_a_resume_holding_every_route_grant_spends_no_sam_or_selection` (x2) |
+| Opus F5 (P3) selection call budget | documented, not debited: no per-job primary-call budget exists; `max_extra_vlm_calls` counts repairs only (per call). The selection is one primary call like each placement call, repairs capped by `max_schema_repairs`, time by the configured timeout and the job deadline | n/a | docstring of `QwenAuditService.select_count_removal`; N087 |
+| Opus F6 (P3) selector I/O escapes | `_count_selector.select` maps `AuditExecutionError`, `CorrectionJobStoreError`, `CorrectionRuntimeError`, `OSError` to `count_removal_selection_failed` | sibling: store listing, SOURCE path, request assets, auditor call all inside the mapped body | `test_count_removal_support.py::test_an_unreadable_store_or_source_is_a_named_selection_failure` (x4) |
+| Opus F7 (P3) evidence artifact not checked | `select_count_removal` resolves the persisted raw reply and returns the digest only if record sha and re-hashed bytes equal it; else `count_removal_selection_failed`. Checked at the mint because support assembly is pure (no run-directory access) | sibling: missing record, missing file, changed bytes, wrong record sha | `test_count_removal.py::test_selection_evidence_must_resolve_to_the_hashed_reply` (x4) |
+| Gemini F-03 (P3) untested gates | tests only | n/a | `test_audit_plan_count.py::test_a_count_removal_addresses_one_non_negative_requirement`, `test_count_removal_support.py::test_a_placement_job_never_carries_a_counted_removal` |
+| Opus F3 / Gemini F-02 English-only T2 | **planned, not residual**: multilingual T2 through the R3-COUNT-READING readers after both merge; PM schedules it with COUNT-READING attempt 3, before the GPU round | n/a | n/a |
+
+### A2 checks
+
+- Focused (`-n 2`, test_slot, worktree root): 14 files incl. `test_evidence_hash_scopes.py`, `test_auto_reference_off_golden.py`, `test_json_depth.py`, all count suites, `test_automatic_mint.py`, `test_correction_production.py`, `test_support_assembly.py`, `test_reviewed_authorizations.py`, `test_observation_audit.py`, `test_r3_content_predicate.py`: 955 passed. `test_candidate_coordinator.py` + `test_reviewed_authorization_bindings.py` + `test_count_attestation.py`: 390 passed, 1 failed (the inventory test, `editor_placed_permitted`; also fails on HEAD `3ff95171` and base `65e41963`, re-checked on `git archive` copies).
+- First run from `tests/unit` cwd gave 98 failures: 96 were the coordinator stand-in plans (no `requirements`) hitting the new helper -> fixed (skip the read without a count region); the rest were cwd artefacts, gone from the root.
+- Properties once with `--hypothesis-profile=explore` (4 properties of `test_count_removal*.py`): 15 passed.
+- `ruff format --check` (13 changed .py): "13 files already formatted" (after `ruff format` reformatted the 2 test files); `ruff check`: one I001 in `correction_production.py`, fixed, then "All checks passed!"; flake8: rc 0; mypy `src/image_correction`: "Success: no issues found in 274 source files".
+- Mutants (scratch copy, focused tests): A0 baseline 236 passed; killed all 11: A1 helper never sees T2, A2 unrelated COUNT attests T2, A3 authorization predicate ignores T2, A4 audit lets one more edit ride, A5 validator admits mixed, A6 preflight admits mixed, A7 ENTITY/COUNT not kept, A8 bound target entity kept, A9 resume spends SAM, A10 F6 except narrowed, A11 F7 bytes not re-hashed. M0-M10 not replayed (their target lines unchanged).
+- not_run: live SAM/VLM/editor/GPU and paid calls (out of brief; all doubles labelled); full suite (Ubuntu CI is canonical); the pre-existing inventory failure (out of scope).
+
+### A2 stale evidence (adds to the list below)
+
+Plan validation (mixed count plans now refused); G17 behaviour for T2 candidates; selection request payload (keep list adds ENTITY/COUNT texts) so `request_sha256` changes for plans with such items; contract AUDIT_PLAN count paragraph; N087 F2 section.
+
+### A2 handoff
+
+- **Current status:** attempt 2 done, uncommitted in the worktree (PM commits); awaiting delta re-review.
+- **What was already done:** every listed finding fixed with its class sweep and tracked tests (table above); docs that would contradict code updated (N087 F2 section, AUDIT_PLAN count paragraph); checks above.
+- **What the next agent must do:** reviewers: delta only (13 .py, N087, AUDIT_PLAN, this file). PM: implementation-notes entry, schedule multilingual T2 + typed M - k check with COUNT-READING a3, refreeze stale evidence.
+- **What must not be repeated:** mutants A0-A11 and the explore run on these bytes; the base-failure check of the inventory test; F-01 design choice (a) is settled (pass machinery is reference-specific).
+
 ## Research evidence
 
 | Question | Source | Read | Finding | Class |
@@ -143,8 +184,9 @@ Everything else (ALL regions, other plural cases) keeps G29.
 | SAM instance bound | `correction.support_preview.max_plural_candidates` (reused) | existing | existing | existing tests | configurable (unchanged) |
 | Count value range 1..999 | `COUNT_VALUE_MAX` (F1, reused) | strict int | n/a | `test_audit_plan_count.py::test_the_count_value_is_a_strict_bounded_integer` | protocol-bound |
 | Plan schema `0.7`, `COUNT_REMOVAL_SELECT_V01`, `OBSERVATION_AUDIT_EDIT_V02`, labels `c1..cM`, 0..1000 boxes | code constants | wire | n/a | `test_audit_plan_count.py`, `test_count_removal.py::test_service_audit_without_f2_keeps_the_v01_edit_call` | protocol-bound |
-| T2 grammar `_REMOVAL_VERBS`, `_PARTITIVES` | code constants | closed allowlist | n/a | `test_count_removal.py::test_t2_*` | safety-bound (fail-closed removal authorization; English-only is PM decision pending review) |
-| `KEEP_REQUIREMENT_KINDS` (attribute/relation/identity/event sent as keep list) | code constant | closed set | n/a | `::test_selection_prompt_lists_keep_requirements` | safety-bound |
+| T2 grammar `_REMOVAL_VERBS`, `_PARTITIVES` | code constants | closed allowlist | n/a | `test_count_removal.py::test_t2_*` | safety-bound (fail-closed removal authorization; English-only now, multilingual planned with COUNT-READING a3) |
+| `KEEP_REQUIREMENT_KINDS` (entity/attribute/relation/identity/event/count sent as keep list, minus the counted item and target entities; A2 F1) | code constant | closed set | n/a | `::test_selection_prompt_lists_keep_requirements`, `::test_every_other_mandatory_requirement_is_kept`, `::test_target_entities_are_not_kept_but_a_casefold_twin_is_the_target` | safety-bound |
+| Count plan = one edit + one region (A2 F-01) | code refusals | audit review, plan `ValueError`, preflight `count_removal_mixed_edit` | n/a | `test_audit_plan_count.py::test_a_count_removal_runs_alone`, `test_count_removal_support.py::test_a_mixed_count_plan_never_reaches_the_editor` | safety-bound |
 | Native mask required; dilation forbidden | code refusals | `count_removal_mask_unsupported`, `count_removal_dilation_forbidden` | n/a | `test_count_removal_support.py::test_a_route_without_a_native_mask_refuses_by_name`, `::test_a_dilated_composite_mask_refuses` | safety-bound |
 | Model, device, workers, paths, lifecycle | unchanged (auditor VLM client, existing services) | n/a | n/a | n/a | n/a (no new value) |
 
@@ -167,11 +209,11 @@ Edit prompt family (`OBSERVATION_AUDIT_EDIT_V02` when F2 on and a numeral item e
 - Live SAM/VLM/editor/GPU runs: out of brief (CPU only); every result above uses labelled doubles.
 - Full suite: worktrees never run it; Ubuntu CI of the push is canonical.
 - Dropped mint test for an untyped plan reaching the selector (mutated bundle fails the replay plan hash first; covered by unit tests).
-- Negative-requirement plan rule and the placement-job G29 gate: no tracked test (code reading).
+- (A1 only) Negative-requirement plan rule and the placement-job G29 gate: tracked in A2 (F-03).
 
 ## Implementation-notes draft (for the PM at integration)
 
-R3-COUNT-REMOVE (a1): F2 REMOVE-k (295, 298d; R-050, R-073, R-195, R-218, R-246, R-248). Plan schema 0.7 `count` region; `OBSERVATION_AUDIT_EDIT_V02` `remove_count`; `COUNT_REMOVAL_SELECT_V01` VLM pick of k; minted `count_selection` approval bound to ids, mask/union/request/requirement digests; native-mask union edit; F1 re-verify. Default on in automatic profiles. Pending user review: T2 English-only closed grammar; no context permission flag (permission enforced at authorization and assembly). Residuals: each route re-selects its own subset (resume); a mask-hint primary route refuses at G34 instead of being skipped; dilation refused for count regions.
+R3-COUNT-REMOVE (a1): F2 REMOVE-k (295, 298d; R-050, R-073, R-195, R-218, R-246, R-248). Plan schema 0.7 `count` region; `OBSERVATION_AUDIT_EDIT_V02` `remove_count`; `COUNT_REMOVAL_SELECT_V01` VLM pick of k; minted `count_selection` approval bound to ids, mask/union/request/requirement digests; native-mask union edit; F1 re-verify. Default on in automatic profiles. Pending user review: T2 English-only closed grammar; no context permission flag (permission enforced at authorization and assembly). Residuals: a mint missing a route grant re-selects (a full resume reuses the grants, A2 F4); a mask-hint primary route refuses at G34 instead of being skipped; dilation refused for count regions. A2: a count plan runs alone (mixed plan -> review); T2 ends `completed_unverified` at G17 until the planned multilingual T2 with a typed M - k check; selection call is one primary VLM call outside `max_extra_vlm_calls`.
 
 ## Handoff
 

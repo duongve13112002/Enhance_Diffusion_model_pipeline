@@ -103,6 +103,57 @@ def test_a_count_selection_is_the_only_region_of_its_own_remove_edit() -> None:
         validate_plan(twice, T1_PROMPT)
 
 
+def test_a_count_removal_addresses_one_non_negative_requirement() -> None:
+    # Review F-03: the negative-requirement refusal is tracked.
+    negative = payload()
+    negative["requirements"][0]["kind"] = "negative"
+    refuse(negative, "a count removal addresses exactly one non-negative requirement")
+    two = payload()
+    two["requirements"][2]["status"] = "violated"
+    edit(two)["requirement_ids"].append(two["requirements"][2]["id"])
+    refuse(two, "a count removal addresses exactly one non-negative requirement")
+
+
+def mixed_payload() -> dict[str, Any]:
+    """The count plan plus a whole-image edit of another violated requirement."""
+
+    data = payload()
+    other = data["requirements"][2]
+    other["status"] = "violated"
+    data["regions"].append(
+        {
+            "id": "region_whole_image",
+            "kind": "global",
+            "target_entity_ids": [],
+            "sam_text": None,
+            "selection": None,
+            "selector_box_xyxy_norm": None,
+            "parent_region_id": None,
+            "box_xyxy_norm": None,
+            "purpose": "Whole-image change requested by the prompt.",
+        }
+    )
+    data["edits"].append(
+        {
+            "id": "edit_whole_image",
+            "requirement_ids": [other["id"]],
+            "operation": "global",
+            "target_entity_ids": [],
+            "region_ids": ["region_whole_image"],
+            "reference_ids": [],
+            "change_instruction": "Warm the light.",
+            "preserve_content": list(edit(data)["preserve_content"]),
+        }
+    )
+    return data
+
+
+def test_a_count_removal_runs_alone() -> None:
+    # Review F-01: a counted removal never shares its native mask or its pass with
+    # another edit or region.
+    refuse(mixed_payload(), "a count removal plan carries exactly one edit and one region")
+
+
 def test_a_count_selection_belongs_only_to_an_executable_plan() -> None:
     with pytest.raises(ValidationError, match="belongs only to an executable AuditPlan"):
         PlacementPlanData.validate_payload(

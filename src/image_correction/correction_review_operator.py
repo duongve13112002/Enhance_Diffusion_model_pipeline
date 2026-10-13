@@ -1596,12 +1596,27 @@ def register_automatic_plan(
     if protected_evidence is None:
         raise AutomaticRefusal("G28", AUTOMATIC_PROTECTED_EVIDENCE_UNATTESTED)
     config_sha256 = runtime_config_sha256(resolved)
+    mints: list[tuple[int, str, str, str]] = []
+    for index in eligible:
+        service_id = routes[index]
+        capability_id = composition.route_capability_ids[service_id]
+        digest = hashlib.sha256(
+            f"{job_id}\0{service_id}\0{capability_id}\0{record.sha256}\0{config_sha256}".encode()
+        ).hexdigest()
+        mints.append((index, service_id, capability_id, digest))
+    # Review F4: a resume whose every route grant of this exact plan already exists reuses
+    # them with no SAM preview or VLM selection spend; a partial set derives its evidence.
+    resumed = all(
+        (found := store.authorization_for_job_route(job_id, service_id)) is not None
+        and found.authorization_id == f"auto-{digest[:48]}"
+        for _, service_id, _, digest in mints
+    )
     accepted: dict[str, CandidateApproval] = {}
     plural: dict[str, PluralCandidateApproval] = {}
     preview_artifact_id: str | None = None
     preview_sha256: str | None = None
     expected_sam: SamProvenance | None = None
-    if existing:
+    if existing and not resumed:
         try:
             expected_sam = _preview_sam_provenance(
                 settings.require_segmentation(), correction.support_preview
@@ -1674,7 +1689,7 @@ def register_automatic_plan(
                 sam_response_sha256=preview.sam_response_sha256,
             )
     approved_global: frozenset[str] = frozenset()
-    if any(item.kind is RegionKind.GLOBAL for item in plan_regions):
+    if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
         try:
             approved_global = frozenset(
                 composition.registry.automatic_global_region_approval(
@@ -1730,12 +1745,7 @@ def register_automatic_plan(
     service_ids: list[str] = []
     capability_ids: list[str] = []
     expiries: list[datetime] = [job.deadline_at]
-    for index in eligible:
-        service_id = routes[index]
-        capability_id = composition.route_capability_ids[service_id]
-        digest = hashlib.sha256(
-            f"{job_id}\0{service_id}\0{capability_id}\0{record.sha256}\0{config_sha256}".encode()
-        ).hexdigest()
+    for index, service_id, capability_id, digest in mints:
         authorization_id = f"auto-{digest[:48]}"
         existing_record = store.authorization_for_job_route(job_id, service_id)
         if existing_record is not None:
@@ -1743,6 +1753,9 @@ def register_automatic_plan(
             if existing_record.authorization_id != authorization_id:
                 raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)
             registered_id = existing_record.authorization_id
+        elif resumed:
+            # A grant seen moments ago is gone: never mint from evidence never derived.
+            raise AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)
         else:
             review = HumanPlanReview(
                 job_id=job_id,

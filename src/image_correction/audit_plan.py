@@ -843,7 +843,8 @@ def _validate_count_regions(plan: _PlanData) -> None:
 
     Admitted only on schema 0.7, only in an executable AuditPlan, at most one per plan,
     owned by exactly one REMOVE edit whose only region it is and which addresses one
-    non-negative requirement. The plan grants no instance: the automatic authorization
+    non-negative requirement, and that edit and region are the plan's only ones (the
+    removal runs alone). The plan grants no instance: the automatic authorization
     selects and binds them, and every other path refuses the selection.
     """
 
@@ -875,6 +876,10 @@ def _validate_count_regions(plan: _PlanData) -> None:
         requirement_by_id[edit.requirement_ids[0]].kind is RequirementKind.NEGATIVE
     ):
         raise ValueError("a count removal addresses exactly one non-negative requirement")
+    # A counted removal runs alone: its native mask is exactly the approved k-set union,
+    # never a union with another edit's or region's pixels.
+    if len(plan.edits) != 1 or len(plan.regions) != 1:
+        raise ValueError("a count removal plan carries exactly one edit and one region")
 
 
 class AuditPlan(_PlanData):

@@ -1440,6 +1440,7 @@ class CandidateCoordinator:
             edit_introduces_content,
             payload_edit_facts,
         )
+        from image_correction.reviewed_placement import stored_plan_has_uncounted_removal
         from image_correction.verification_contracts import VerificationEvidenceSource
 
         if self._settings.automatic_count_pass != "count_verified":
@@ -1476,6 +1477,10 @@ class CandidateCoordinator:
             )
             plan = raw["support_request"]["reviewed_plan"]["plan"]
             facts = payload_edit_facts(plan)
+            # Decision 295 F2: a T2 counted removal names no total for F1 to read; an
+            # unrelated matched COUNT item never attests it.
+            if stored_plan_has_uncounted_removal(plan):
+                return False
             # I1: the exact total each COUNT requirement states, read by the application from
             # the stored plan's text; the reply's own form and number never decide a pass.
             # Ledger entities are the only places a count's location tail may name.
@@ -1534,7 +1539,7 @@ class CandidateCoordinator:
                     return False
                 if edit_introduces_content(fact) and not count_ids.intersection(named):
                     return False
-        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError, AttributeError):
             return False
         return True
 

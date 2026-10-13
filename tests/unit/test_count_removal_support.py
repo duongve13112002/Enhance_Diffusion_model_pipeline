@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import io
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,9 +18,10 @@ from typing import Any, cast
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from PIL import Image
 
 import image_correction.correction_review_operator as operator_module
-from image_correction.audit_plan import AuditPlan, RegionSelection
+from image_correction.audit_plan import AuditPlan, EditOperationKind, RegionKind, RegionSelection
 from image_correction.automatic_review import (
     AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE,
     AUTOMATIC_REVIEWER_ID,
@@ -273,14 +275,79 @@ def test_the_approval_is_a_proper_subset_without_an_envelope() -> None:
     assert "count_selection" not in plain.model_dump(mode="json")
 
 
+def mixed(request: Any, kind: str = "global") -> Any:
+    """The same bound request whose plan also carries another edit (validator bypassed).
+
+    ``model_copy`` skips validation on purpose: it stands for a plan that reached assembly
+    without the schema-0.7 rule, so the assembly defense is tested on its own.
+    """
+
+    plan = request.reviewed_plan.plan
+    (counted,) = plan.edits
+    other_id = next(item.id for item in plan.requirements if item.id not in counted.requirement_ids)
+    region = plan.regions[0].model_copy(
+        update={
+            "id": "region_other",
+            "kind": RegionKind(kind),
+            "selection": None if kind == "global" else RegionSelection.ALL,
+            "selection_count": None,
+            "target_entity_ids": () if kind == "global" else plan.regions[0].target_entity_ids,
+            "sam_text": None if kind == "global" else "red cup",
+        }
+    )
+    edit = counted.model_copy(
+        update={
+            "id": "edit_other",
+            "requirement_ids": (other_id,),
+            "operation": EditOperationKind.GLOBAL
+            if kind == "global"
+            else EditOperationKind.ATTRIBUTE,
+            "target_entity_ids": region.target_entity_ids,
+            "region_ids": (region.id,),
+        }
+    )
+    altered = plan.model_copy(
+        update={"regions": (*plan.regions, region), "edits": (*plan.edits, edit)}
+    )
+    digest = canonical_plan_sha256(altered)
+    replay = request.reviewed_plan.model_copy(
+        update={
+            "plan": altered,
+            "provenance": request.reviewed_plan.provenance.model_copy(
+                update={"plan_sha256": digest}
+            ),
+        }
+    )
+    return replace(
+        request, reviewed_plan=replay, evidence=replace(request.evidence, plan_sha256=digest)
+    )
+
+
+@pytest.mark.parametrize("kind", ["global", "existing"])
+def test_a_mixed_count_plan_never_reaches_the_editor(kind: str) -> None:
+    # Review F-01, defense in depth: even past the plan validator, a counted removal
+    # never shares its native mask union with another edit's region.
+    request, _, _ = count_request()
+    work = assemble(mixed(request, kind))
+    assert (work.support_status, work.support_reason_code) == (
+        SupportStatus.UNSUPPORTED,
+        "count_removal_mixed_edit",
+    )
+    assert work.edit_request is None
+
+
 @settings(max_examples=40, deadline=None)
 @given(
     total=st.integers(min_value=1, max_value=3),
     surplus=st.integers(min_value=1, max_value=3),
+    mixed_kind=st.sampled_from((None, "global", "existing")),
     data=st.data(),
 )
-def test_assembly_edits_only_the_approved_k_property(total: int, surplus: int, data: Any) -> None:
-    # Decision 130 invariant: the edit mask is exactly the union of the approved k instances.
+def test_assembly_edits_only_the_approved_k_property(
+    total: int, surplus: int, mixed_kind: str | None, data: Any
+) -> None:
+    # Decision 130 invariant: the edit mask is exactly the union of the approved k
+    # instances; a plan that mixes the removal with another edit edits nothing.
     words = {1: "one", 2: "two", 3: "three"}
     prompt = f"{words[total]} cups, the red cup on the table"
     observed = total + surplus
@@ -297,6 +364,10 @@ def test_assembly_edits_only_the_approved_k_property(total: int, surplus: int, d
         masks=column_masks(observed),
         selected=selected,
     )
+    if mixed_kind is not None:
+        work = assemble(mixed(request, mixed_kind))
+        assert work.support_status is not SupportStatus.READY and work.edit_request is None
+        return
     work = assemble(request)
     assert work.support_status is SupportStatus.READY
     assert preview.response is not None
@@ -305,8 +376,17 @@ def test_assembly_edits_only_the_approved_k_property(total: int, surplus: int, d
         for item in preview.response.results[0].candidates
         if item.candidate_id in selected
     )
-    expected = combine_masks(chosen, width=SIDE, height=SIDE).sha256
-    assert work.edit_request.native_mask.image.descriptor.sha256 == expected
+    union = combine_masks(chosen, width=SIDE, height=SIDE)
+    native = work.edit_request.native_mask.image
+    assert native.descriptor.sha256 == union.sha256
+    # Pixel form of the same invariant: no edited pixel lies outside the approved union.
+    edited = Image.open(io.BytesIO(native.data)).convert("L")
+    allowed = Image.open(io.BytesIO(union.png)).convert("L")
+    assert all(
+        not edited.getpixel((x, y)) or allowed.getpixel((x, y))
+        for y in range(SIDE)
+        for x in range(SIDE)
+    )
 
 
 def _preview_double(candidates: Any, region_id: str = COUNT_REGION) -> Any:
@@ -606,3 +686,159 @@ async def test_the_mint_refuses_a_count_region_unless_switched_on_with_a_selecto
         assert sam.calls == 0 and mint_tests.routes_of(h) == []
     finally:
         await h.runtime.close()
+
+
+def _never(*_args: Any) -> Any:
+    raise AssertionError("the VLM must not be asked")
+
+
+@pytest.mark.asyncio
+async def test_a_placement_job_never_carries_a_counted_removal(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review F-03: the placement-job half of the G29 gate, with the switch on and a selector.
+    from tests.unit import test_automatic_mint as mint_tests
+
+    h = await mint_tests.planned(project_tmp, project_root, monkeypatch)
+    _with_count_settings(h, ON)
+    # Labelled double: the registry reports an automatic placement job.
+    facts = SimpleNamespace(derived=SimpleNamespace(host_region_ids=frozenset()))
+    monkeypatch.setattr(
+        ReviewedExecutionRegistry, "automatic_placement_facts", lambda *_a, **_k: facts
+    )
+    monkeypatch.setattr(
+        operator_module,
+        "_durable_review_bundle",
+        mint_tests._mutated_bundle(operator_module._durable_review_bundle, _counted),
+    )
+    sam = mint_tests.SamDouble(count=3)
+    try:
+        with pytest.raises(AutomaticRefusal) as caught:
+            operator_module.register_automatic_plan(
+                h.composition,
+                h.parent_id,
+                evaluated_at=datetime.now(UTC),
+                sam_executor=sam,
+                count_selector=_never,
+            )
+        assert (caught.value.gate_id, caught.value.reason_code) == (
+            "G29",
+            AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE,
+        )
+        assert sam.calls == 0 and mint_tests.routes_of(h) == []
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.parametrize("lost_grant", [False, True])
+@pytest.mark.asyncio
+async def test_a_resume_holding_every_route_grant_spends_no_sam_or_selection(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, lost_grant: bool
+) -> None:
+    # Review F4: the grants of this exact bundle and config already exist, so the resume
+    # reuses them; a grant that vanishes after that check is refused, never re-derived.
+    from tests.unit import test_automatic_mint as mint_tests
+
+    h = await mint_tests.planned(project_tmp, project_root, monkeypatch)
+    _with_count_settings(h, ON)
+    # The registry binds the config hash of the switched-on settings (as `planned` does).
+    resolved = h.composition.resolved
+    h.composition = replace(
+        h.composition,
+        registry=ReviewedExecutionRegistry(
+            h.runtime.store,
+            config_sha256=mint_tests.runtime_config_sha256(resolved),
+            resolved=resolved,
+        ),
+    )
+    try:
+        first = operator_module.register_automatic_plan(
+            h.composition,
+            h.parent_id,
+            evaluated_at=datetime.now(UTC),
+            sam_executor=mint_tests.SamDouble(count=1),
+        )
+        # Labelled setup: the same stored bundle now reads as a counted removal.
+        monkeypatch.setattr(
+            operator_module,
+            "_durable_review_bundle",
+            mint_tests._mutated_bundle(operator_module._durable_review_bundle, _counted),
+        )
+        store_type = type(h.runtime.store)
+        if lost_grant:
+            real = store_type.authorization_for_job_route
+            seen: list[int] = []
+
+            def vanishing(self: Any, job_id: str, service_id: str) -> Any:
+                seen.append(1)
+                return real(self, job_id, service_id) if len(seen) == 1 else None
+
+            monkeypatch.setattr(store_type, "authorization_for_job_route", vanishing)
+        sam = mint_tests.SamDouble(fail=True)
+        if lost_grant:
+            with pytest.raises(AutomaticRefusal) as caught:
+                operator_module.register_automatic_plan(
+                    h.composition,
+                    h.parent_id,
+                    evaluated_at=datetime.now(UTC),
+                    sam_executor=sam,
+                    count_selector=_never,
+                )
+            assert (caught.value.gate_id, caught.value.reason_code) == (
+                "G36",
+                "automatic_authorization_refused",
+            )
+        else:
+            again = operator_module.register_automatic_plan(
+                h.composition,
+                h.parent_id,
+                evaluated_at=datetime.now(UTC),
+                sam_executor=sam,
+                count_selector=_never,
+            )
+            assert again.authorization_ids == first.authorization_ids
+        assert sam.calls == 0 and len(mint_tests.routes_of(h)) == 1
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.parametrize(
+    ("where", "error"),
+    [
+        ("store", OSError("labelled disk failure")),
+        ("store", "store_error"),
+        ("assets", "runtime_error"),
+        ("assets", OSError("labelled source read failure")),
+    ],
+)
+def test_an_unreadable_store_or_source_is_a_named_selection_failure(where: str, error: Any) -> None:
+    # Review F6: an I/O or store failure inside the production selector is a named
+    # selection failure (G29 at the mint), never an unmapped exception.
+    from image_correction.audit_service import QwenAuditService
+    from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobStoreError
+    from image_correction.correction_production import _count_selector
+    from image_correction.correction_runtime import CorrectionRuntimeError
+
+    failure = {
+        "store_error": CorrectionJobStoreError("labelled store failure"),
+        "runtime_error": CorrectionRuntimeError("labelled runtime failure"),
+    }.get(error, error)
+
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise failure
+
+    source = SimpleNamespace(kind=CorrectionArtifactKind.SOURCE_IMAGE, artifact_id="source-1")
+    store = SimpleNamespace(
+        artifacts_for_job=broken if where == "store" else (lambda _job_id: [source]),
+        artifact_path=broken,
+    )
+    # Labelled doubles: an uninitialised auditor of the exact type; it is never called.
+    runtime = SimpleNamespace(store=store, load_request_assets=broken)
+    requirement_runtime = SimpleNamespace(auditor=object.__new__(QwenAuditService))
+    select = _count_selector(cast(Any, runtime), cast(Any, requirement_runtime), "job-1")
+    outcome, evidence = select(cast(Any, None), cast(Any, None), 40.0)
+    assert (outcome.selected_candidate_ids, outcome.refusal, evidence) == (
+        None,
+        "count_removal_selection_failed",
+        None,
+    )

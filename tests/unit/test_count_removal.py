@@ -147,15 +147,84 @@ def test_t1_exact_surplus_derives_k_labels_and_a_stable_request_digest() -> None
     assert other.request_sha256 != task.request_sha256
 
 
+@pytest.mark.parametrize(
+    "other",
+    [
+        EditProposal("whole_image", "scene", None, "Change the lighting to twilight."),
+        EditProposal("existing_object", "cup", None, "Make the cup red."),
+        EditProposal("existing_object", "cup", EditOperationKind.REMOVE, "Remove a cup.", 1),
+    ],
+)
+def test_a_counted_removal_beside_another_edit_goes_to_review(other: EditProposal) -> None:
+    # Review F-01: a counted removal runs alone; beside a global, a local or a second
+    # counted edit the audit asks for review instead of sharing one editor mask.
+    ledger = t1_ledger()
+    counted = EditProposal(
+        "existing_object", "cups", EditOperationKind.REMOVE, "Remove the extra cup.", 1
+    )
+    payload = assemble_audit_plan(
+        ledger=ledger,
+        verdicts=verdicts(WRONG, SAT, WRONG),
+        proposals={0: counted, 2: other},
+    )
+    assert payload["recommendation"] == "review"
+    assert payload["edits"] == []
+    counted_ids = [ledger.requirements[0].id] + (
+        [ledger.requirements[2].id] * (other.remove_count is not None)
+    )
+    assert payload["open_questions"] == [
+        f"Requirement {item} asks for a counted removal; "
+        "a counted removal runs alone, without any other edit."
+        for item in counted_ids
+    ]
+
+
 def test_t1_digit_total_and_a_larger_surplus_are_typed() -> None:
     prompt = "3 cups, the red cup on the table"
     plan = count_plan(t1_ledger(prompt, "3 cups"), prompt, k=2)
     assert task_for(plan, 5).selection_count == 2
 
 
+@pytest.mark.parametrize(
+    "kind,text",
+    [
+        ("entity", "red cup"),
+        ("count", "one red cup"),
+        ("attribute", "red cup"),
+        ("relation", "the red cup on the table"),
+        ("identity", "my own cup"),
+        ("event", "a cup falling"),
+    ],
+)
+def test_every_other_mandatory_requirement_is_kept(kind: str, text: str) -> None:
+    # Review F1: an instance another mandatory requirement needs (entity, count,
+    # attribute, relation, identity, event) is a keep requirement; the counted item and
+    # the ENTITY item that names the removal target ("cups") are not.
+    prompt = f"two cups, {text}"
+    ledger = make_ledger(
+        prompt, [("count", "two cups"), ("entity", "cups"), (kind, text)], max_excerpt_units=8
+    )
+    assert task_for(count_plan(ledger, prompt)).payload["keep_requirements"] == [text]
+
+
+def test_target_entities_are_not_kept_but_a_casefold_twin_is_the_target() -> None:
+    # T2: the ENTITY bound to the removal item ("the cups") and an unbound ENTITY whose
+    # NFKC-casefold text is the SAM target ("CUPS") only name what goes.
+    prompt = "Remove one of the cups, CUPS, the red cup on the table"
+    ledger = make_ledger(
+        prompt,
+        [("attribute", "Remove one of the cups"), ("entity", "the cups"), ("entity", "CUPS"), KEEP],
+        max_excerpt_units=8,
+    )
+    plan = count_plan(ledger, prompt)
+    removal = plan.requirements[0]
+    assert [plan.requirements[1].id] == list(removal.depends_on)
+    assert task_for(plan).payload["keep_requirements"] == ["the red cup on the table"]
+
+
 def test_selection_prompt_lists_keep_requirements() -> None:
-    # Pre-mortem 2.1 / risk 2: every attribute, relation, identity and event requirement
-    # other than the removal's own is a keep requirement of the selection call.
+    # Pre-mortem 2.1 / risk 2: every other mandatory requirement is a keep requirement
+    # of the selection call.
     task = task_for(count_plan(t1_ledger(), T1_PROMPT))
     assert task.payload["keep_requirements"] == ["the red cup on the table"]
     prompt, schema = render_selection_prompt(task, SOURCE)
@@ -651,6 +720,41 @@ def test_service_selection_spends_one_bounded_call_and_keeps_the_reply(project_t
     assert transport.calls[0]["timeout_seconds"] == 20.0
     stored = list((project_tmp / "runs" / "f2-select" / "vlm").glob("count-removal-*/*"))
     assert stored, "the raw selection reply is kept as audit evidence"
+
+
+@pytest.mark.parametrize("damage", ["record_sha", "file_bytes", "file_missing", "no_record"])
+def test_selection_evidence_must_resolve_to_the_hashed_reply(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    # Review F7: the evidence digest is minted only from a persisted reply that re-hashes.
+    import dataclasses
+
+    original = QwenAuditService._persist_raw_responses_redacted
+
+    def persist(self: QwenAuditService, *args: object, **kwargs: object) -> object:
+        records = original(self, *args, **kwargs)  # type: ignore[arg-type]
+        path = project_tmp / records[-1].relative_path
+        if damage == "record_sha":
+            return [*records[:-1], dataclasses.replace(records[-1], sha256="0" * 64)]
+        if damage == "file_bytes":
+            path.write_bytes(path.read_bytes() + b" ")
+        elif damage == "file_missing":
+            path.unlink()
+        else:
+            return []
+        return records
+
+    monkeypatch.setattr(QwenAuditService, "_persist_raw_responses_redacted", persist)
+    task = task_for(count_plan(t1_ledger(), T1_PROMPT))
+    transport = ScriptedTransport([json.dumps(reply(3, ("c3",)))])
+    outcome, evidence = _service(project_tmp, transport, LIMITS).select_count_removal(
+        _invocation(project_tmp, f"f7-{damage}"), task, deadline_seconds=40.0
+    )
+    assert (outcome.refusal, outcome.selected_candidate_ids, evidence) == (
+        "count_removal_selection_failed",
+        None,
+        None,
+    )
 
 
 def test_selection_deadline_refuses(project_tmp: Path) -> None:

@@ -606,6 +606,11 @@ class QwenAuditService:
         client cannot validate is a refusal (``count_removal_reply_invalid``), never a
         retry beyond the configured repair. Every reply is kept as audit evidence in a
         per-call namespace (a resumed authorization may repeat the same bytes).
+
+        Budget (review F5): like each placement call, this is one primary call (a count
+        plan has one count region) outside ``max_extra_vlm_calls``, which counts repairs
+        only; its repairs are capped by that policy value, and the call by the configured
+        timeout and the job deadline. A resume holding every route grant skips it.
         """
 
         ledger = invocation.trusted_requirement_ledger
@@ -666,8 +671,19 @@ class QwenAuditService:
                 else "count_removal_selection_failed"
             )
             return CountSelectionOutcome(None, code), None
-        self._persist_raw_responses_redacted(request, selected.raw_responses, namespace=namespace)
-        return selected.value, selected.raw_responses[-1].sha256
+        records = self._persist_raw_responses_redacted(
+            request, selected.raw_responses, namespace=namespace
+        )
+        # Review F7: the bound evidence digest names the persisted reply the selection was
+        # read from, resolved and re-hashed here, the only stage with the run directory.
+        try:
+            stored = (self._paths.root / records[-1].relative_path).read_bytes()
+        except (IndexError, OSError):
+            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+        digest = selected.raw_responses[-1].sha256
+        if records[-1].sha256 != digest or hashlib.sha256(stored).hexdigest() != digest:
+            return CountSelectionOutcome(None, "count_removal_selection_failed"), None
+        return selected.value, digest
 
     def _place_missing_objects(
         self,
