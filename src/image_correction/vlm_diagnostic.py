@@ -46,6 +46,7 @@ from image_correction.config import (
     VLM_DIAGNOSTIC_STAGES,
     VlmDiagnosticSettings,
 )
+from image_correction.count_observation import application_change
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
@@ -63,8 +64,10 @@ from image_correction.observation_audit import (
 )
 from image_correction.observation_verify import (
     COUNT_SYSTEM_TEXT,
+    SOURCE_COUNT_SYSTEM_TEXT,
     VERIFY_SYSTEM_TEXT,
     asks_count,
+    asks_source,
     assemble_verification_payload,
     edit_revision,
     render_verification_user_text,
@@ -1662,9 +1665,30 @@ def verification_stage(
         raise ValueError("verification images must be labelled SOURCE and CANDIDATE")
     requirements = verification_requirements(ledger)
     kinds = {item.id: item.kind for item in ledger.requirements}
+    entity_texts = {
+        item.id: item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
+    }
+    # A COUNT item is bound by id to the ENTITY items it depends on (I3), never by its text,
+    # and also reads the SOURCE count when its text names a change against SOURCE (302c).
+    count_entities = {
+        item.id: tuple(entity_texts[target] for target in item.depends_on)
+        for item in ledger.requirements
+        if item.kind is RequirementKind.COUNT
+        and item.depends_on
+        and all(target in entity_texts for target in item.depends_on)
+    }
+    count_sources = frozenset(
+        item.id
+        for item in ledger.requirements
+        if item.id in count_entities
+        and application_change(item.text, count_entities[item.id]) is not None
+    )
     goals = tuple(preservation_goals)
     rows = tuple((text, True, kinds[identifier]) for identifier, text in requirements)
-    schema = verification_schema(rows, goals)
+    sources = frozenset(
+        index for index, (identifier, _) in enumerate(requirements) if identifier in count_sources
+    )
+    schema = verification_schema(rows, goals, sources=sources)
     manifest = [
         {
             "order": order,
@@ -1683,12 +1707,15 @@ def verification_stage(
         change_scope=dict(change_scope),
         image_manifest=manifest,
         schema=schema,
+        sources=sources,
     )
     request = VlmStageRequest.build(
         stage_role="verification",
         stage_name="verify",
-        prompt_revision=edit_revision(rows, structural=False),
-        system_text=VERIFY_SYSTEM_TEXT + ("\n\n" + COUNT_SYSTEM_TEXT if asks_count(rows) else ""),
+        prompt_revision=edit_revision(rows, structural=False, sources=sources),
+        system_text=VERIFY_SYSTEM_TEXT
+        + ("\n\n" + COUNT_SYSTEM_TEXT if asks_count(rows, sources) else "")
+        + ("\n\n" + SOURCE_COUNT_SYSTEM_TEXT if asks_source(rows, sources) else ""),
         user_text=user_text,
         images=(source, candidate),
         response_schema=schema,
@@ -1713,6 +1740,8 @@ def verification_stage(
                 for identifier, text in requirements
             ),
             preservation_goals=tuple((identifier, text, True) for identifier, text in preservation),
+            count_entities=count_entities,
+            count_sources=count_sources,
         )
         return VerificationPayload.validate_payload(assembled, context=context)
 

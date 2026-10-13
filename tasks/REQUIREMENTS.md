@@ -61,7 +61,7 @@ Built 2026-10-09 by an independent requirements audit; decisions through 278. Pr
 
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
-| R-050 | Objects, attributes, counts, identity, relations, events, global context and negation; no clothing-slot or keyword core. | R01-R03, s10 | met in design; quality unmeasured; optional VLM negation judgement `negation_judgement` (R3-ADD-OPTIONS, CPU); live `not_run`; R3-COUNT-FIX (CPU): typed count observation, unknown never passes; R3-COUNT-REMOVE (CPU): automatic surplus removal of k VLM-selected instances (T1 typed final count; T2 "remove one of" never passes automatically until a typed final count; mixed plans go to review); live `not_run` | R3-E2E |
+| R-050 | Objects, attributes, counts, identity, relations, events, global context and negation; no clothing-slot or keyword core. | R01-R03, s10 | met in design; quality unmeasured; optional VLM negation judgement `negation_judgement` (R3-ADD-OPTIONS, CPU); live `not_run`; R3-COUNT-FIX (CPU): typed count observation, unknown never passes; R3-COUNT-REMOVE (CPU): automatic surplus removal of k VLM-selected instances; R3-COUNT-READING (CPU): 13-language count-claim grammar, T2 passes only on a typed M - k equal to the stored SAM count; live `not_run` | R3-E2E |
 | R-051 | Missing objects use host-region or placement logic; placement grants insertion only with permission. | s10, 123, 137, 138 | met (F4, C2) | - |
 | R-052 | A valid image yields a no-op without an editor call. | R10 | met | - |
 | R-053 | An unresolved mandatory requirement prevents acceptance; unknown never becomes pass. | R09, original acceptance 13 | met | - |

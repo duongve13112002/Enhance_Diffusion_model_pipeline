@@ -1756,8 +1756,9 @@ def stored_plan_has_uncounted_removal(plan: Any) -> bool:
     """Whether a stored plan removes a counted subset its own COUNT item does not verify.
 
     Decision 295 F2: a T2 removal ("remove one of the cups") names how many go, never the
-    total that must remain, so F1 reads no final count for it; only a T1 removal, whose
-    edit names a COUNT requirement, is verified by F1. Raises on structural doubt.
+    total that must remain, so it needs the final count unless F4 attests its typed M - k
+    reading (decision 302c); a T1 removal names a COUNT requirement F1 verifies. Raises on
+    structural doubt.
     """
 
     counted = {item["id"] for item in plan["regions"] if item.get("selection") == "count"}
@@ -1777,8 +1778,9 @@ def authorization_requires_final_count(payload: bytes) -> bool:
     R3 invariant I1 (decision 148): the same shared predicate the support and registry
     gates use. Any plan that introduces content (a declared ADD, or an edit touching an
     entity SOURCE does not show) or that the gates would forbid needs the human final
-    count before ACCEPT. Decision 295 F2: so does a T2 counted removal, which F1 cannot
-    verify (``stored_plan_has_uncounted_removal``); it never passes automatically. Read-only
+    count before ACCEPT. Decision 295 F2: so does a T2 counted removal
+    (``stored_plan_has_uncounted_removal``); only F4's typed M - k reading (decision 302c)
+    attests it automatically. Read-only
     and fail-closed: unreadable bytes, duplicate keys, an empty edit list or any
     structural doubt answer ``True``.
     """

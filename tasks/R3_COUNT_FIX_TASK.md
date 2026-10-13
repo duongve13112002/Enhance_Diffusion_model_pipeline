@@ -324,7 +324,7 @@ Configuration impact: none; no setting added or changed. Retained literals: `_UN
 ### Residuals; PM decision pending user review
 
 - **G3 (residual):** the pronoun "one" stays a numeral: "three cats, one of them black" is always unverifiable (pass-rate cost, no false pass). Dropping it would lose the demotion of "exactly one of the cats is black" counted 2.
-- **I2 pass-rate cost (PM decision pending user review):** per the brief's literal I2, a lenient or relative form of a text with a numeral stands only at that exact number ("at least 3 mugs" counted 5, relative "2" counted 6: unverifiable). Fail-closed; lowers the R-073 pass rate.
+- **I2 pass-rate cost (PM decision pending user review):** a relative form of a text with a numeral ("add two more" counted 6) stays unverifiable (R-REL, [R3_COUNT_READING_TASK.md](R3_COUNT_READING_TASK.md)); the lenient forms were fixed there for generation entities. Fail-closed; lowers the R-073 pass rate.
 - `add_counts.py` (imported by `observation_audit` before this task) is also absent from WP9 `IMPLEMENTATION_SOURCES`: pre-existing gap, not fixed here.
 - Stale evidence: WP9 manifests (the scope gained a file) and count-bearing verifier evidence; PM refreeze.
 
@@ -402,11 +402,10 @@ Configuration impact: none; no setting, default, profile or prompt changed. Reta
 
 ### Residuals; PM decision pending user review (attempt 4)
 
-- **I1/I2 pass-rate cost (broader, reviewer point 4):** these forms are now `unverifiable` and never attest:
-  - "at most N" ("at most 3 mugs" counted 2);
-  - every relative edit with a numeral ("add two more cats" counted 5, "remove one cat" counted 2), since the RELATIVE exemption was removed;
-  - any text with two different numerals.
-  - Fixing this needs the application to read lenient and relative forms itself (planned for R3-COUNT-REMOVE). Under I1, the reply's form cannot lift a demotion.
+- **I1/I2 pass-rate cost (broader, reviewer point 4):** these forms are `unverifiable` and never attest:
+  - every relative edit with a numeral ("add two more cats" counted 5, "remove one cat" counted 2), since the RELATIVE exemption was removed (R-REL: the verifier wire has no source count);
+  - the lenient forms ("at most N", "N to M") on the edit path, whose request carries no `depends_on` binding (fixed for bound generation entities by R3-COUNT-READING).
+  - Under I1, the reply's form cannot lift a demotion.
 - **I3 pass-rate cost:** these keep G17 (fail-closed):
   - a COUNT item without a `depends_on` ENTITY binding;
   - a counted noun that differs from the entity's recorded text in any modifier ("2 red apples" bound to "apples").

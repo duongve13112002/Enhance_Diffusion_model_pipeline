@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -22,6 +22,7 @@ from image_correction.audit_plan import RequirementStatus
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.count_observation import (
     COMPARABLE_BOUNDS,
+    CountBound,
     CountDirection,
     CountObservation,
 )
@@ -40,6 +41,11 @@ class VerificationModel(BaseModel):
 
 BoundedEvidence = Annotated[str, Field(min_length=1, max_length=MAX_EVIDENCE_TEXT)]
 BoundedUncertainty = Annotated[str, Field(min_length=1, max_length=MAX_UNCERTAINTY_TEXT)]
+# Protocol-bound: the wire value of the `prompts/` template set revision (vlm_prompts
+# PROMPT_REVISION) that stored provenance carries; older than, and unrelated to, the
+# OBSERVATION_VERIFY_V06 call protocol.
+LegacyVisualRevision = Literal["V06"]
+LEGACY_VISUAL_REVISION: Final[LegacyVisualRevision] = "V06"
 
 
 def _require_nonblank(value: str) -> str:
@@ -81,7 +87,8 @@ class RequirementCheck(VerificationModel):
     @model_validator(mode="after")
     def require_consistent_count(self) -> Self:
         # A satisfied count needs an observed integer and, for a comparable bound, a match
-        # (a comparable bound with no number compares as unknown and is never satisfied).
+        # (a comparable bound with no number compares as unknown and is never satisfied); a
+        # relative one needs a typed match against SOURCE plus the change (decision 302c).
         count = self.count
         if (
             count is not None
@@ -89,6 +96,10 @@ class RequirementCheck(VerificationModel):
             and (
                 count.observed is None
                 or (count.form in COMPARABLE_BOUNDS and count.direction is not CountDirection.MATCH)
+                or (
+                    count.form is CountBound.RELATIVE
+                    and (not count.typed or count.direction is not CountDirection.MATCH)
+                )
             )
         ):
             raise ValueError("a satisfied count check must have a matching observed count")
@@ -449,14 +460,17 @@ class VerificationProvenance(VerificationModel):
     verifier_runtime_revision: RegistryId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # V04/V05 (decision 295 F1): V02/V03 with count fields on COUNT items.
+    # V04/V05 (decision 295 F1): V02/V03 with count fields on COUNT items; V06/V07 (decision
+    # 302c): V04/V05 with the SOURCE count on the rows whose change the application reads.
     prompt_revision: Literal[
-        "V06",
+        LegacyVisualRevision,
         "OBSERVATION_VERIFY_V01",
         "OBSERVATION_VERIFY_V02",
         "OBSERVATION_VERIFY_V03",
         "OBSERVATION_VERIFY_V04",
         "OBSERVATION_VERIFY_V05",
+        "OBSERVATION_VERIFY_V06",
+        "OBSERVATION_VERIFY_V07",
     ]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest

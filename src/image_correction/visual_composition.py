@@ -27,6 +27,7 @@ from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.auto_reference_audit import inline_judgement
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
+from image_correction.count_removal import CountBinding, count_bindings
 from image_correction.editor_contracts import (
     EditorReferenceBinding,
     EditorResult,
@@ -712,6 +713,10 @@ def build_visual_verification_request(
             "visual_requirement_kind_mismatch",
             "Reviewed requirement kinds do not match editor bindings.",
         )
+    # I3 and decision 302c: the count binding comes from the bound plan's ids, never from the
+    # requirement text; a requirement whose text differs from the plan's stays unbound.
+    plan_texts = {item.id: item.text for item in reviewed_plan.plan.requirements}
+    bindings = count_bindings(reviewed_plan.plan)
     return VisualVerificationRequest(
         request_id=request.request_id,
         original_prompt=context.original_prompt,
@@ -723,6 +728,7 @@ def build_visual_verification_request(
                 text=item.text,
                 mandatory=item.mandatory,
                 applicable=item.requirement_id not in context.inapplicable_requirement_ids,
+                **_count_fields(bindings, plan_texts, item.requirement_id, item.text),
             )
             for item in request.requirements
         ),
@@ -742,6 +748,24 @@ def build_visual_verification_request(
         planner_provider_id=context.planner_provider_id,
         planner_model_id=context.planner_model_id,
     )
+
+
+def _count_fields(
+    bindings: Mapping[str, CountBinding],
+    plan_texts: Mapping[str, str],
+    requirement_id: str,
+    text: str,
+) -> dict[str, Any]:
+    """The count fields of one verification row: bound only through the plan (I3)."""
+
+    binding = bindings.get(requirement_id)
+    if binding is None or plan_texts.get(requirement_id) != text:
+        return {}
+    return {
+        "count_text": text,
+        "count_entities": binding.entities,
+        "count_source": binding.source,
+    }
 
 
 def visual_verifier_settings_from_runtime(

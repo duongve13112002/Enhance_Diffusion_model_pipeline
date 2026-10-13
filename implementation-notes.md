@@ -3235,3 +3235,18 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
 - **Design (PM decision pending user review):** no new setting and no schema bump; `ClaudeCallLedger.reserve` takes the USD budget and call bound (the unpriced form is removed); `claude_escalation_spend` also holds evaluation admissions; `claude.model_id` needs a price row whenever Claude is enabled.
 - **Migration:** old rows keep their meaning. A pre-guard evaluation row is priced from its `succeeded` receipt (priced model and usage) at the US multiplier upper bound; every other one costs 0 and is counted in `unpriced_history_rows`. Nothing is rewritten. Pre-guard escalation rows still cost the current worst case.
 - **Open:** `tools/agent-workflow/cli_worker.py` (Claude Code CLI sessions) is outside the product ledger; the credit is per ledger (per host). Hash-scope evidence families that list the four Claude modules are stale until regenerated.
+
+## 2026-10-13 R3-COUNT-READING attempt 4 (decisions 298d, 302b, 302c; pending PM acceptance)
+
+- **Binding (I3):** every count reading is bound by plan or ledger id, never by free text: `count_removal.count_bindings` (verifier request) and `stored_count_bindings` (F4) share one core; `vlm_diagnostic.verification_stage` binds from the ledger. The request carries `count_entities` and `count_source`. Details and sweep table: [task](tasks/R3_COUNT_READING_TASK.md) (Attempt 4).
+- **SOURCE count (PM decision pending user review):** read in the existing edit verification call (`OBSERVATION_VERIFY_V06/_V07`, `source_counted`), not a second VLM call; the pass scheduler and `support_assembly` are untouched. A change passes only with a typed integer M and CANDIDATE = M + change in 0..999.
+- **G17:** `stored_plan_has_uncounted_removal` still requires the final count for a T2 removal; only F4's typed M - k reading (M > k, V06/V07) lifts it. Rejected: removing the blanket exit (it would pass manual-review and non-attested jobs without a count).
+- **Change grammar:** closed per-language templates for 13 languages (`count_claims.CHANGE_FORMS`, article "one" in `_ONES`); not reviewed by native speakers (residual).
+- **Residuals:** the verifier's M is not cross-checked against the SAM/selection M (closed in attempt 5); Russian oblique comparatives, French "d'entre les", Italian elision, fullwidth word numerals and planner excerpts with a leading connector ("with exactly two tails") read as unverifiable (fail-closed).
+
+## 2026-10-13 R3-COUNT-READING attempt 5 (F-A4-1; pending PM acceptance)
+
+- **Cross-check (F-A4-1, bug class "a single reader is trusted for M"):** a T2 pass needs verifier M == the SAM candidate count of the stored `plural_candidates[region]` selection for the same region, requirement and k (`count_removal.removal_attested`, `stored_removal_source`); missing, malformed or different evidence keeps G17. Replaces attempt 4's reply-only M.
+- **Relative COUNT (PM decision pending user review):** no id-bound independent SOURCE count is stored (a placement `visible_count` names group text, not plan ids), so F1 demotes it to `unverifiable` and F4 refuses it; no new VLM or SAM call. Residual: such a stored count.
+- **Grammar (PM decision, fail-closed):** Vietnamese bare "bỏ" ("put") no longer reads a removal; in ru de es pt it fr a written "one" reads only before a partitive, so "ein Tassen mehr" and also the grammatical "eine Tasse mehr" are `unverifiable` (coverage loss, residual). English "remove one cups" still reads (open question).
+- **Remove-every-item:** `expected_total` requires at least one left, matching the T2 M > k gate (stricter rule). `LegacyVisualRevision` names the `prompts/` template "V06" wire value. Details: [task](tasks/R3_COUNT_READING_TASK.md) (Attempt 5).
