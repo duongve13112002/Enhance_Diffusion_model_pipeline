@@ -822,9 +822,15 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
     assert edit_revision(counted, structural=False) == "OBSERVATION_VERIFY_V04"
     assert edit_revision(counted, structural=True) == "OBSERVATION_VERIFY_V05"
     assert generation_revision(counted) == "GEN_OBSERVATION_VERIFY_V02"
+    # Decision 302c: only a call that also asks a SOURCE count takes V06/V07.
+    sourced = frozenset({1})
+    assert edit_revision(counted, structural=False, sources=sourced) == "OBSERVATION_VERIFY_V06"
+    assert edit_revision(counted, structural=True, sources=sourced) == "OBSERVATION_VERIFY_V07"
     assert {
         "OBSERVATION_VERIFY_V04",
         "OBSERVATION_VERIFY_V05",
+        "OBSERVATION_VERIFY_V06",
+        "OBSERVATION_VERIFY_V07",
         "GEN_OBSERVATION_VERIFY_V02",
     } == COUNT_REVISIONS
 

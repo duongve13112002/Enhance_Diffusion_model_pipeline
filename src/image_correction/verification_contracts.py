@@ -22,6 +22,7 @@ from image_correction.audit_plan import RequirementStatus
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.count_observation import (
     COMPARABLE_BOUNDS,
+    CountBound,
     CountDirection,
     CountObservation,
 )
@@ -81,7 +82,8 @@ class RequirementCheck(VerificationModel):
     @model_validator(mode="after")
     def require_consistent_count(self) -> Self:
         # A satisfied count needs an observed integer and, for a comparable bound, a match
-        # (a comparable bound with no number compares as unknown and is never satisfied).
+        # (a comparable bound with no number compares as unknown and is never satisfied); a
+        # relative one needs a typed match against SOURCE plus the change (decision 302c).
         count = self.count
         if (
             count is not None
@@ -89,6 +91,10 @@ class RequirementCheck(VerificationModel):
             and (
                 count.observed is None
                 or (count.form in COMPARABLE_BOUNDS and count.direction is not CountDirection.MATCH)
+                or (
+                    count.form is CountBound.RELATIVE
+                    and (not count.typed or count.direction is not CountDirection.MATCH)
+                )
             )
         ):
             raise ValueError("a satisfied count check must have a matching observed count")
@@ -449,7 +455,8 @@ class VerificationProvenance(VerificationModel):
     verifier_runtime_revision: RegistryId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    # V04/V05 (decision 295 F1): V02/V03 with count fields on COUNT items.
+    # V04/V05 (decision 295 F1): V02/V03 with count fields on COUNT items; V06/V07 (decision
+    # 302c): V04/V05 with the SOURCE count on the rows whose change the application reads.
     prompt_revision: Literal[
         "V06",
         "OBSERVATION_VERIFY_V01",
@@ -457,6 +464,8 @@ class VerificationProvenance(VerificationModel):
         "OBSERVATION_VERIFY_V03",
         "OBSERVATION_VERIFY_V04",
         "OBSERVATION_VERIFY_V05",
+        "OBSERVATION_VERIFY_V06",
+        "OBSERVATION_VERIFY_V07",
     ]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest

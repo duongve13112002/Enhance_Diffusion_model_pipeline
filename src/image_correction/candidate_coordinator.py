@@ -1436,20 +1436,30 @@ class CandidateCoordinator:
         a COUNT requirement; and every COUNT check attests the exact total the application
         reads from the requirement's stored text with the decision-278 grammar
         (``attested_match``, I1: the reply's form and number can only refuse), counting
-        the recorded text of an ENTITY the requirement is bound to (I3). Anything unread,
-        untyped, unbound, lenient, comparative, negated or doubtful keeps G17. The ADD record
-        stores no per-requirement total (a count-reading group keeps ``required_total`` at
-        its default), so the application-read total is the one an ADD must reach.
+        the recorded text of an ENTITY the requirement is bound to (I3). Decision 302c: a
+        COUNT item whose text reads as a change ("add two more mugs") and every T2 counted
+        removal ("remove one of the cups") instead attest the typed SOURCE count M of the
+        same call plus the application's change (``attested_change``), a T2 removal
+        exactly its ``selection_count`` k with M > k; every edit on a ``count`` region that
+        names no COUNT item must be such a bound T2 removal. Bindings come from plan ids
+        (``stored_count_bindings``). Anything unread, untyped, unbound, lenient,
+        comparative, negated or doubtful keeps G17. The ADD record stores no
+        per-requirement total (a count-reading group keeps ``required_total`` at its
+        default), so the application-read total is the one an ADD must reach.
         """
 
         from image_correction.audit_plan import RequirementKind, RequirementStatus
-        from image_correction.count_observation import attested_match, attested_total
-        from image_correction.observation_verify import COUNT_REVISIONS
+        from image_correction.count_observation import (
+            attested_change,
+            attested_match,
+            attested_total,
+        )
+        from image_correction.count_removal import stored_count_bindings
+        from image_correction.observation_verify import COUNT_REVISIONS, SOURCE_REVISIONS
         from image_correction.placement_authority import (
             edit_introduces_content,
             payload_edit_facts,
         )
-        from image_correction.reviewed_placement import stored_plan_has_uncounted_removal
         from image_correction.verification_contracts import VerificationEvidenceSource
 
         if self._settings.automatic_count_pass != "count_verified":
@@ -1486,10 +1496,23 @@ class CandidateCoordinator:
             )
             plan = raw["support_request"]["reviewed_plan"]["plan"]
             facts = payload_edit_facts(plan)
-            # Decision 295 F2: a T2 counted removal names no total for F1 to read; an
-            # unrelated matched COUNT item never attests it.
-            if stored_plan_has_uncounted_removal(plan):
-                return False
+            bindings = stored_count_bindings(plan)
+            # Decision 295 F2 and 302c: a T2 counted removal names no total, so only its own
+            # bound M - k reading attests it; an unrelated matched COUNT item never does.
+            counted = {item["id"] for item in plan["regions"] if item.get("selection") == "count"}
+            kinds = {item["id"]: item["kind"] for item in plan["requirements"]}
+            removals: set[str] = set()
+            for edit in plan["edits"]:
+                named = edit["requirement_ids"]
+                if not counted.intersection(edit["region_ids"]) or any(
+                    kinds[item] == RequirementKind.COUNT.value for item in named
+                ):
+                    continue
+                if not named or any(
+                    item not in bindings or bindings[item].removed is None for item in named
+                ):
+                    return False
+                removals.update(named)
             # I1: the exact total each COUNT requirement states, read by the application from
             # the stored plan's text; the reply's own form and number never decide a pass.
             # Ledger entities are the only places a count's location tail may name.
@@ -1509,6 +1532,7 @@ class CandidateCoordinator:
             entities = tuple(entity_texts.values())
             texts: dict[str, str] = {}
             bound: dict[str, tuple[str, ...]] = {}
+            relative: set[str] = set()
             for item in requirements:
                 if item["kind"] == RequirementKind.COUNT.value:
                     targets = item["depends_on"]
@@ -1519,28 +1543,54 @@ class CandidateCoordinator:
                     if not all(isinstance(t, str) and t in entity_texts for t in targets):
                         return False
                     bound[item["id"]] = tuple(entity_texts[t] for t in targets)
-                    if attested_total(item["text"], bound[item["id"]], entities) is None:
+                    binding = bindings.get(item["id"])
+                    if binding is None or binding.entities != bound[item["id"]]:
+                        return False
+                    if binding.source:
+                        relative.add(item["id"])
+                    elif attested_total(item["text"], bound[item["id"]], entities) is None:
                         return False
                     texts[item["id"]] = item["text"]
             count_ids = set(texts)
+            removal_texts = {
+                item["id"]: item["text"] for item in requirements if item["id"] in removals
+            }
             edits = plan["edits"]
             if not isinstance(edits, list) or len(edits) != len(facts):
                 return False
-            matched = {
-                check.requirement_id
-                for check in visual.payload.checks
-                if check.requirement_id in count_ids
-                and check.status is RequirementStatus.SATISFIED
-                and attested_match(
-                    texts[check.requirement_id],
-                    check.count,
-                    bound[check.requirement_id],
-                    entities,
-                )
-            }
+            matched: set[str] = set()
+            for check in visual.payload.checks:
+                key = check.requirement_id
+                if check.status is not RequirementStatus.SATISFIED:
+                    continue
+                if key in removals:
+                    k = bindings[key].removed
+                    change = attested_change(
+                        removal_texts[key], check.count, bindings[key].entities
+                    )
+                    # M > k: the counted removal keeps at least one, as T2 selection demands.
+                    if (
+                        k is not None
+                        and change == -k
+                        and check.count is not None
+                        and check.count.source is not None
+                        and check.count.source > k
+                    ):
+                        matched.add(key)
+                elif key in relative:
+                    if attested_change(texts[key], check.count, bound[key]) is not None:
+                        matched.add(key)
+                elif key in count_ids and attested_match(
+                    texts[key], check.count, bound[key], entities
+                ):
+                    matched.add(key)
+            # Only a call that asked the SOURCE count can carry a relative reading.
+            if (removals or relative) and provenance.prompt_revision not in SOURCE_REVISIONS:
+                return False
             checked = {check.requirement_id for check in visual.payload.checks}
-            # Every COUNT requirement is checked and matched; at least one exists.
-            if not count_ids or not count_ids <= checked or matched != count_ids:
+            required = count_ids | removals
+            # Every COUNT and T2 requirement is checked and matched; at least one exists.
+            if not required or not required <= checked or matched != required:
                 return False
             for edit, fact in zip(edits, facts, strict=True):
                 named = edit["requirement_ids"]

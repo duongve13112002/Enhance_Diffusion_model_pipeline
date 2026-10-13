@@ -26,6 +26,13 @@ count reading can only demote a ``satisfied`` answer; it never raises a status.
   when every numeral is read and equals it, so a range is never typed.
 - I3: the counted noun is the subject that the ledger entities the COUNT item is bound to
   (``depends_on``) name; without a bound entity nothing is compared.
+
+A relative edit requirement (decision 302c, R-REL: "add two more mugs", "remove one of the
+cups") is never a total. The application reads its signed change itself
+(``application_change``: the closed ``count_claims.read_change`` forms plus I2), the reply
+reads the SOURCE count M and the candidate count, and the candidate must show exactly M +
+change (``expected_total``). An unread change, a disagreeing reply, an unknown SOURCE count
+or a target outside ``0..COUNT_VALUE_MAX`` is ``unverifiable``.
 """
 
 from __future__ import annotations
@@ -42,7 +49,7 @@ from image_correction.add_counts import (
     numeral_values,
 )
 from image_correction.audit_plan import RequirementStatus
-from image_correction.count_claims import ClaimKind, CountClaim, read_claim
+from image_correction.count_claims import ClaimKind, CountClaim, read_change, read_claim
 from image_correction.count_numerals import mask_foreign_numeral_runs, read_word_numerals
 from image_correction.observation_audit import (
     english_numeral_reading,
@@ -61,7 +68,8 @@ class CountBound(StrEnum):
     EXACT = "exact"
     AT_LEAST = "at_least"
     AT_MOST = "at_most"
-    # Edit only: a change against SOURCE ("two more", "one fewer"); never compared here.
+    # Edit only: a change against SOURCE ("two more", "one fewer"); the candidate is compared
+    # with the SOURCE count plus the application's change (decision 302c).
     RELATIVE = "relative"
     UNQUANTIFIED = "unquantified"
 
@@ -122,6 +130,29 @@ def _bounded(value: object) -> bool:
     return value is None or (type(value) is int and 0 <= value <= COUNT_VALUE_MAX)
 
 
+def expected_total(source: int | None, change: int | None) -> int | None:
+    """M + change, the total a relative edit asks for, when both are known and in range."""
+
+    if type(source) is not int or type(change) is not int or change == 0:
+        return None
+    total = source + change
+    return total if 0 <= source <= COUNT_VALUE_MAX and 0 <= total <= COUNT_VALUE_MAX else None
+
+
+def compare_observation(
+    bound: CountBound,
+    requested: int | None,
+    observed: int | None,
+    source: int | None = None,
+    change: int | None = None,
+) -> tuple[CountDirection, int | None]:
+    """``compare_count``, or for a relative form the observed count against M + change."""
+
+    if bound is CountBound.RELATIVE:
+        return compare_count(CountBound.EXACT, expected_total(source, change), observed)
+    return compare_count(bound, requested, observed)
+
+
 class NumeralReading(NamedTuple):
     """The numerals the application read in a text (I2)."""
 
@@ -169,6 +200,24 @@ def application_count(text: str) -> int | None:
     if not values or any(value != values[0] for value in values) or not _bounded(values[0]):
         return None
     return values[0]
+
+
+def application_change(text: str, bound_entities: tuple[str, ...]) -> int | None:
+    """The signed change of the bound entity the application reads from ``text``, else ``None``.
+
+    The closed change grammar (``count_claims.read_change``) reads the form, the number and
+    the bound subject from the whole text (I1, I3). Every numeral the readers read must be
+    that number and all of them must be read (I2; none only for an article "one" such as
+    "eine"), and a text that also reads as a total refuses.
+    """
+
+    change = read_change(text, bound_entities)
+    if change is None or read_claim(text, bound_entities) is not None:
+        return None
+    reading = read_numerals(text)
+    if not reading.complete or any(value != abs(change) for value in reading.values):
+        return None
+    return change
 
 
 def claim_agrees(claim: CountClaim, form: CountBound, requested: int | None) -> bool:
@@ -246,15 +295,47 @@ class CountObservation(BaseModel):
     typed: StrictBool
     direction: CountDirection
     delta: StrictInt | None
+    # Relative edits only (decision 302c): the reply's SOURCE count M and the application's
+    # signed change. Left off when absent, so a total's record and its hash are unchanged.
+    source: StrictInt | None = Field(
+        default=None, ge=0, le=COUNT_VALUE_MAX, exclude_if=lambda value: value is None
+    )
+    change: StrictInt | None = Field(
+        default=None,
+        ge=-COUNT_VALUE_MAX,
+        le=COUNT_VALUE_MAX,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def require_application_comparison(self) -> Self:
         # The direction and delta are the application's, never a reply's own claim.
-        if (self.direction, self.delta) != compare_count(self.form, self.requested, self.observed):
+        comparison = compare_observation(
+            self.form, self.requested, self.observed, self.source, self.change
+        )
+        if (self.direction, self.delta) != comparison:
             raise ValueError("count direction must be the application comparison")
-        if self.typed and (self.form not in COMPARABLE_BOUNDS or self.requested is None):
+        relative = self.form is CountBound.RELATIVE
+        if not relative and (self.source is not None or self.change is not None):
+            raise ValueError("a SOURCE count and a change belong to a relative form only")
+        if self.typed and not (
+            _typed_relative(self.requested, self.source, self.change)
+            if relative
+            else self.form in COMPARABLE_BOUNDS and self.requested is not None
+        ):
             raise ValueError("a typed count needs a comparable form and a number")
         return self
+
+
+def _typed_relative(requested: int | None, source: int | None, change: int | None) -> bool:
+    """A relative reading types only with the application's change, the reply's matching
+    number and a SOURCE count whose target M + change is in range."""
+
+    return (
+        change is not None
+        and requested == abs(change)
+        and expected_total(source, change) is not None
+    )
 
 
 def observe_count(
@@ -263,17 +344,36 @@ def observe_count(
     requested: int | None,
     observed: int | None,
     bound_entities: tuple[str, ...] = (),
+    source: int | None = None,
 ) -> CountObservation:
-    """Build the record of one reading; the caller has validated the wire values."""
+    """Build the record of one reading; the caller has validated the wire values.
 
-    direction, delta = compare_count(bound, requested, observed)
+    ``source`` is the reply's SOURCE count, kept for a relative form only; the change is
+    then the application's own reading of ``text`` (``application_change``), never the
+    reply's.
+    """
+
+    if bound is not CountBound.RELATIVE:
+        direction, delta = compare_count(bound, requested, observed)
+        return CountObservation(
+            form=bound,
+            requested=requested,
+            observed=observed,
+            typed=is_typed(text, bound, requested, bound_entities),
+            direction=direction,
+            delta=delta,
+        )
+    change = application_change(text, bound_entities)
+    direction, delta = compare_observation(bound, requested, observed, source, change)
     return CountObservation(
         form=bound,
         requested=requested,
         observed=observed,
-        typed=is_typed(text, bound, requested, bound_entities),
+        typed=_typed_relative(requested, source, change),
         direction=direction,
         delta=delta,
+        source=source,
+        change=change,
     )
 
 
@@ -295,6 +395,19 @@ def count_check_status(
     if answer is not RequirementStatus.SATISFIED:
         return answer
     observed = observation.observed
+    if observation.form is CountBound.RELATIVE:
+        # Decision 302c: the typed M + change, re-read here so a forged record cannot lift.
+        change = application_change(text, bound_entities)
+        if (
+            change is None
+            or change != observation.change
+            or not observation.typed
+            or observation.direction is not CountDirection.MATCH
+            or type(observed) is not int
+            or observed != expected_total(observation.source, change)
+        ):
+            return RequirementStatus.UNVERIFIABLE
+        return answer
     claim = _agreeing_claim(text, observation.form, observation.requested, bound_entities)
     if (
         observed is None
@@ -344,6 +457,31 @@ def attested_match(
     )
 
 
+def attested_change(
+    text: str, observation: CountObservation | None, bound_entities: tuple[str, ...]
+) -> int | None:
+    """The F4 input of a relative edit (decision 302c): the change the image attests, else ``None``.
+
+    The change is the application's reading of ``text`` (``application_change``); the
+    record must be a typed relative reading of that change whose candidate count is the
+    SOURCE count plus it. The reply can only refuse.
+    """
+
+    change = application_change(text, bound_entities)
+    if (
+        change is None
+        or observation is None
+        or not observation.typed
+        or observation.form is not CountBound.RELATIVE
+        or observation.change != change
+        or observation.direction is not CountDirection.MATCH
+        or type(observation.observed) is not int
+        or observation.observed != expected_total(observation.source, change)
+    ):
+        return None
+    return change
+
+
 __all__ = [
     "COMPARABLE_BOUNDS",
     "EDIT_FORMS",
@@ -354,13 +492,17 @@ __all__ = [
     "CountDirection",
     "CountObservation",
     "NumeralReading",
+    "application_change",
     "application_count",
+    "attested_change",
     "attested_match",
     "attested_total",
     "claim_agrees",
     "compare_count",
+    "compare_observation",
     "contradicts_claim",
     "count_check_status",
+    "expected_total",
     "is_typed",
     "observe_count",
     "read_numerals",

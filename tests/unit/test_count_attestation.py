@@ -113,9 +113,9 @@ def counted_result(
     """The suite's passed result whose q1 check carries a count reading (test-only).
 
     ``count=True`` records ``observe_count`` of the arguments with the bound ``entities``,
-    standing for a verifier request that carried the COUNT item's ledger binding (the edit
-    wire carries none yet; R3-COUNT-READING attempt 3 residual). Any other value is copied
-    unvalidated (``model_copy``), standing for a forged or corrupted in-memory result.
+    standing for a verifier request that carried the item's plan binding
+    (``count_bindings``). Any other value is copied unvalidated (``model_copy``), standing
+    for a forged or corrupted in-memory result.
     ``extra_checks`` adds satisfied copies of the q1 check for other requirement ids.
     """
 
@@ -527,9 +527,9 @@ def removal_plan(*, named: str, unrelated_count: bool = False) -> dict[str, Any]
 async def test_a_t2_counted_removal_never_passes_automatically(
     project_tmp: Path, unrelated_count: bool
 ) -> None:
-    # Review F2: a T2 removal names how many go, not the total F1 must read, so a
-    # candidate that still shows every instance cannot pass; an unrelated matched COUNT
-    # item (apples) never attests it.
+    # Review F2: a T2 removal names how many go, not a total; this plan records no SAM
+    # target, so the removal is unbound and has no M - k reading (decision 302c). An
+    # unrelated matched COUNT item (apples) never attests it.
     store, final = await run(
         project_tmp,
         f"f2-t2-{unrelated_count}",
@@ -548,6 +548,123 @@ async def test_a_t1_counted_removal_keeps_its_ordinary_pass(project_tmp: Path) -
     )
     assert final.state is CorrectionJobState.COMPLETED
     assert disposition(store, final.job_id)["passed_automated_checks"] is True
+
+
+REMOVE_ONE = "Remove one of the cups"
+V06 = {"prompt_revision": "OBSERVATION_VERIFY_V06"}
+
+
+def t2_plan(*, sam_text: str | None = "cups", selection_count: Any = 1) -> dict[str, Any]:
+    """A test-only stored T2 plan: the REMOVE on a ``count`` region names the ATTRIBUTE q1.
+
+    q1 is the fixture's frozen requirement, so its check carries the M - k reading; the
+    region records the SAM target the removal is bound to (decision 302c).
+    """
+
+    plan = removal_plan(named="q1")
+    plan["requirements"] = [
+        {"id": "q3", "kind": "entity", "text": "cups", "depends_on": []},
+        {"id": "q1", "kind": "attribute", "text": REMOVE_ONE, "depends_on": ["q3"]},
+    ]
+    region = plan["regions"][0]
+    region["selection_count"] = selection_count
+    if sam_text is not None:
+        region["sam_text"] = sam_text
+    return plan
+
+
+def removal_result(
+    *,
+    source: int | None = 3,
+    observed: int | None = 2,
+    provenance: dict[str, Any] | None = None,
+) -> CorrectionPipelineResult:
+    reading = observe_count(REMOVE_ONE, CountBound.RELATIVE, 1, observed, ("cups",), source)
+    return counted_result("j", count=reading, provenance=V06 if provenance is None else provenance)
+
+
+@pytest.mark.asyncio
+async def test_a_typed_t2_reading_of_source_minus_k_attests(project_tmp: Path) -> None:
+    store, final = await run(project_tmp, "f4-t2-pass", removal_result(), plan=t2_plan())
+    assert final.state is CorrectionJobState.COMPLETED
+    record = disposition(store, final.job_id)
+    assert record["passed_automated_checks"] is True
+    assert FINAL_COUNT_VERIFIER_ATTESTED in record["reason_codes"]
+
+
+T2_DOUBTS = {
+    # Only a call that asked the SOURCE count (V06/V07) carries a relative reading.
+    "count_revision_without_source": lambda: (removal_result(provenance={}), t2_plan()),
+    "candidate_is_not_m_minus_k": lambda: (removal_result(observed=3), t2_plan()),
+    # M > k: the removal keeps at least one instance, as the T2 selection demands.
+    "source_not_above_k": lambda: (removal_result(source=1, observed=0), t2_plan()),
+    "untyped_source": lambda: (removal_result(source=None), t2_plan()),
+    "k_differs_from_the_text": lambda: (removal_result(), t2_plan(selection_count=2)),
+    "no_sam_target": lambda: (removal_result(), t2_plan(sam_text=None)),
+    "another_sam_target": lambda: (removal_result(), t2_plan(sam_text="mugs")),
+    # A record forged in memory: the application re-reads the change (-1) from the text.
+    "forged_change": lambda: (
+        counted_result(
+            "j",
+            count=observe_count(REMOVE_ONE, CountBound.RELATIVE, 1, 2, ("cups",), 3).model_copy(
+                update={"change": -2}
+            ),
+            provenance=V06,
+        ),
+        t2_plan(),
+    ),
+    "total_form": lambda: (
+        counted_result("j", text=REMOVE_ONE, observed=2, entities=("cups",), provenance=V06),
+        t2_plan(),
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(T2_DOUBTS))
+async def test_a_t2_reading_short_of_typed_m_minus_k_keeps_g17(
+    project_tmp: Path, name: str
+) -> None:
+    result, plan = T2_DOUBTS[name]()
+    store, final = await run(project_tmp, f"f4-t2-{name}", result, plan=plan)
+    assert_g17(store, final)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("observed", "revision", "passes"),
+    [
+        (5, "OBSERVATION_VERIFY_V06", True),
+        (4, "OBSERVATION_VERIFY_V06", False),
+        (5, "OBSERVATION_VERIFY_V04", False),
+    ],
+)
+async def test_a_relative_count_attests_source_plus_its_change(
+    project_tmp: Path, observed: int, revision: str, passes: bool
+) -> None:
+    # Decision 302c: "add two more apples" with M = 3 SOURCE apples needs 5 in CANDIDATE.
+    text = "add two more apples"
+    reading = observe_count(text, CountBound.RELATIVE, 2, observed, ("apples",), 3)
+    result = counted_result("j", count=reading, provenance={"prompt_revision": revision})
+    store, final = await run(
+        project_tmp, f"f4-rel-{observed}-{revision}", result, plan=count_plan(text=text)
+    )
+    if not passes:
+        assert_g17(store, final)
+        return
+    assert final.state is CorrectionJobState.COMPLETED
+    assert FINAL_COUNT_VERIFIER_ATTESTED in disposition(store, final.job_id)["reason_codes"]
+
+
+@pytest.mark.asyncio
+async def test_an_exact_record_never_attests_a_relative_count(project_tmp: Path) -> None:
+    forged = observe_count("5 apples", CountBound.EXACT, 5, 5, ("apples",))
+    assert forged.typed
+    result = counted_result("j", count=forged, provenance=V06)
+    store, final = await run(
+        project_tmp, "f4-rel-exact", result, plan=count_plan(text="add two more apples")
+    )
+    assert_g17(store, final)
 
 
 @pytest.mark.parametrize("damage", ["none", "kind_missing", "unknown_requirement"])

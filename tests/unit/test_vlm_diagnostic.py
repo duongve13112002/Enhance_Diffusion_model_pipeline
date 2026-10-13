@@ -38,7 +38,11 @@ from image_correction.gemini_call_ledger import (
     GeminiCallRole,
 )
 from image_correction.observation_audit import observation_schema
-from image_correction.observation_verify import COUNT_SYSTEM_TEXT, verification_schema
+from image_correction.observation_verify import (
+    COUNT_SYSTEM_TEXT,
+    SOURCE_COUNT_SYSTEM_TEXT,
+    verification_schema,
+)
 from image_correction.qwen_client import InlineImageAttachment, QwenClient
 from image_correction.requirement_ledger import LedgerStatus
 from image_correction.secrets import LoadedSecret
@@ -1074,6 +1078,22 @@ def test_qwen_arm_records_failures_and_validation(tmp_path: Path) -> None:
     assert timed_out.outcome is DiagnosticOutcome.TIMEOUT and timed_out.raw_text is None
 
 
+def accepting_verify_reply(schema: dict[str, Any]) -> dict[str, Any]:
+    """A reply passing every item; "with exactly two tails" is read as exactly 2, counted 2."""
+
+    reply_payload: dict[str, Any] = {}
+    for key, item in schema["properties"].items():
+        answer = item["properties"]["answer"]["enum"][0]
+        entry = {"evidence": "Looks right.", "answer": answer}
+        if "requirement" in item["properties"]:
+            entry["requirement"] = item["properties"]["requirement"]["const"]
+        if "counted" in item["properties"]:
+            entry.update(requested_form="exactly", requested_number=2, counted=2)
+        reply_payload[key] = entry
+    reply_payload["other"]["answer"] = "no other damage"
+    return reply_payload
+
+
 def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     _request, validator_for = planner_request()
     parsed = json.loads(valid_payload())
@@ -1128,19 +1148,25 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     )
     assert verify.images == (source, candidate)
     schema = verify.response_schema()
-    reply_payload: dict[str, Any] = {}
-    for key, item in schema["properties"].items():
-        answer = item["properties"]["answer"]["enum"][0]
-        entry = {"evidence": "Looks right.", "answer": answer}
-        if "requirement" in item["properties"]:
-            entry["requirement"] = item["properties"]["requirement"]["const"]
-        if "counted" in item["properties"]:
-            # "with exactly two tails": a word numeral, read as exactly 2 and counted 2.
-            entry.update(requested_form="exactly", requested_number=2, counted=2)
-        reply_payload[key] = entry
-    reply_payload["other"]["answer"] = "no other damage"
-    report = verify_validator(reply_payload)
-    assert report.recommendation.value == "accept"
+    # "with exactly two tails" names no ENTITY item by id, so its count is never typed (I3).
+    report = verify_validator(accepting_verify_reply(schema))
+    assert report.recommendation.value == "review"
+    assert [check.count.typed for check in report.checks if check.count is not None] == [False]
+    # Bound by id to an ENTITY item "tails", the same reply passes; the claim must be the
+    # whole text, so "with" moves to non_visual.
+    bound = json.loads(valid_payload())
+    bound["requirements"].append({"segment": 0, "kind": "entity", "excerpt": "tails"})
+    bound["requirements"][2].update(excerpt="exactly two tails", depends_on=[4])
+    bound_verify, bound_validator = verification_stage(
+        validator_for("qwen_thinking_off")(bound).ledger,
+        original_prompt="A red fox",
+        source=source,
+        candidate=candidate,
+        preservation_goals=("background",),
+        change_scope={"scope": "fox"},
+    )
+    bound_report = bound_validator(accepting_verify_reply(bound_verify.response_schema()))
+    assert bound_report.recommendation.value == "accept"
     # The ledger has a COUNT item, so the diagnostic call reads counts (decision 295 F1).
     assert verify.prompt_revision == "OBSERVATION_VERIFY_V04"
     assert verify.system_text.endswith(COUNT_SYSTEM_TEXT)
@@ -1154,6 +1180,48 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
             preservation_goals=(),
             change_scope={},
         )
+
+
+@pytest.mark.parametrize(("counted", "verdict"), [(5, "accept"), (4, "review")])
+def test_a_relative_diagnostic_count_reads_source_plus_its_change(
+    counted: int, verdict: str
+) -> None:
+    _request, validator_for = planner_stage(
+        invocation("diag-apples", raw="Add two more apples."),
+        include_source_image=True,
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+    )
+    plan = {
+        "contract_version": "3",
+        "stage": "requirement_planning",
+        "requirements": [
+            {"segment": 0, "kind": "entity", "excerpt": "apples"},
+            {"segment": 0, "kind": "count", "excerpt": "Add two more apples", "depends_on": [0]},
+        ],
+        "non_visual": [],
+    }
+    verify, validator = verification_stage(
+        validator_for("qwen_thinking_off")(plan).ledger,
+        original_prompt="Add two more apples.",
+        source=attachment("SOURCE", "apples-source", (200, 10, 10)),
+        candidate=attachment("CANDIDATE", "apples-candidate", (10, 200, 10)),
+        preservation_goals=(),
+        change_scope={},
+    )
+    # The change binds to "apples" by id, so the call also reads the SOURCE count (302c).
+    assert verify.prompt_revision == "OBSERVATION_VERIFY_V06"
+    assert verify.system_text.endswith(SOURCE_COUNT_SYSTEM_TEXT)
+    reply = accepting_verify_reply(verify.response_schema())
+    (count_key,) = [key for key, entry in reply.items() if "counted" in entry]
+    reply[count_key].update(
+        requested_form="more or fewer than in SOURCE",
+        requested_number=2,
+        source_counted=3,
+        counted=counted,
+    )
+    assert validator(reply).recommendation.value == verdict
 
 
 def test_stage_request_is_immutable_and_validated() -> None:

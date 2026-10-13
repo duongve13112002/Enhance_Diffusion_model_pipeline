@@ -53,12 +53,38 @@ GEN_OBSERVATION_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V01"] = (
 COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V04"] = "OBSERVATION_VERIFY_V04"
 COUNT_STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V05"] = "OBSERVATION_VERIFY_V05"
 GEN_COUNT_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V02"] = "GEN_OBSERVATION_VERIFY_V02"
+# Decision 302c: V04/V05 plus the SOURCE count on the rows whose change the application
+# reads (relative COUNT items and counted removals); only such calls change.
+SOURCE_COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V06"] = "OBSERVATION_VERIFY_V06"
+SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V07"] = (
+    "OBSERVATION_VERIFY_V07"
+)
 # The revisions whose COUNT checks carry an application-compared count reading.
 COUNT_REVISIONS: frozenset[str] = frozenset(
-    {COUNT_VERIFY_REVISION, COUNT_STRUCTURAL_VERIFY_REVISION, GEN_COUNT_VERIFY_REVISION}
+    {
+        COUNT_VERIFY_REVISION,
+        COUNT_STRUCTURAL_VERIFY_REVISION,
+        SOURCE_COUNT_VERIFY_REVISION,
+        SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION,
+        GEN_COUNT_VERIFY_REVISION,
+    }
+)
+# The revisions whose count items may carry a SOURCE count (relative readings, F4).
+SOURCE_REVISIONS: frozenset[str] = frozenset(
+    {SOURCE_COUNT_VERIFY_REVISION, SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION}
 )
 OTHER_KEY = "other"
 _COUNT_KEYS = ("requirement", "evidence", "requested_form", "requested_number", "counted", "answer")
+# SOURCE is counted before CANDIDATE, so the candidate count follows the source count.
+_SOURCE_COUNT_KEYS = (
+    "requirement",
+    "evidence",
+    "requested_form",
+    "requested_number",
+    "source_counted",
+    "counted",
+    "answer",
+)
 
 _REQUIREMENT_ANSWERS: dict[str, RequirementStatus] = {
     "yes - clearly shown": RequirementStatus.SATISFIED,
@@ -132,6 +158,11 @@ COUNT_SYSTEM_TEXT = (
     "states no number) and counted (how many of the counted things CANDIDATE shows, "
     'counted one by one, or "unknown" when you cannot count them). Then answer.'
 )
+SOURCE_COUNT_SYSTEM_TEXT = (
+    "Every rN item that has a source_counted field asks for a change against SOURCE. Before "
+    "counted, write source_counted (how many of the counted things SOURCE shows, counted one "
+    'by one, or "unknown" when you cannot count them).'
+)
 GEN_COUNT_SYSTEM_TEXT = (
     "Every rN item that has a counted field is a number requirement. Before answering it, "
     "write requested_form (how the requirement bounds the number: exactly, at least, at "
@@ -145,10 +176,30 @@ class ObservationVerifyError(ValueError):
     """A reply did not satisfy the observation-first verification contract."""
 
 
-def asks_count(requirements: tuple[tuple[str, bool, RequirementKind], ...]) -> bool:
-    """Whether a call asks at least one COUNT item (and so reads counts)."""
+def asks_count(
+    requirements: tuple[tuple[str, bool, RequirementKind], ...],
+    sources: frozenset[int] = frozenset(),
+) -> bool:
+    """Whether a call asks at least one count item (and so reads counts).
 
-    return any(applicable and kind is RequirementKind.COUNT for _, applicable, kind in requirements)
+    ``sources`` holds the row indexes that also read the SOURCE count (``asks_source``); such
+    a row is a count item whatever its kind (a counted removal, decision 302c).
+    """
+
+    return any(
+        applicable and (kind is RequirementKind.COUNT or index in sources)
+        for index, (_, applicable, kind) in enumerate(requirements)
+    )
+
+
+def asks_source(
+    requirements: tuple[tuple[str, bool, RequirementKind], ...], sources: frozenset[int]
+) -> bool:
+    """Whether a call asks at least one SOURCE count (decision 302c)."""
+
+    return any(
+        applicable and index in sources for index, (_, applicable, _) in enumerate(requirements)
+    )
 
 
 EditRevision = Literal[
@@ -156,15 +207,24 @@ EditRevision = Literal[
     "OBSERVATION_VERIFY_V03",
     "OBSERVATION_VERIFY_V04",
     "OBSERVATION_VERIFY_V05",
+    "OBSERVATION_VERIFY_V06",
+    "OBSERVATION_VERIFY_V07",
 ]
 GenerationRevision = Literal["GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V02"]
 
 
 def edit_revision(
-    requirements: tuple[tuple[str, bool, RequirementKind], ...], *, structural: bool
+    requirements: tuple[tuple[str, bool, RequirementKind], ...],
+    *,
+    structural: bool,
+    sources: frozenset[int] = frozenset(),
 ) -> EditRevision:
     """The protocol revision of one edit verification call."""
 
+    if asks_source(requirements, sources):
+        return (
+            SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION if structural else SOURCE_COUNT_VERIFY_REVISION
+        )
     if asks_count(requirements):
         return COUNT_STRUCTURAL_VERIFY_REVISION if structural else COUNT_VERIFY_REVISION
     return STRUCTURAL_VERIFY_REVISION if structural else OBSERVATION_VERIFY_REVISION
@@ -210,23 +270,26 @@ def _bounded_integer() -> dict[str, Any]:
     return {"type": "integer", "minimum": 0, "maximum": COUNT_VALUE_MAX}
 
 
-def _count_item(label: str, *, generation: bool) -> dict[str, Any]:
+def _count_item(label: str, *, generation: bool, source: bool = False) -> dict[str, Any]:
     forms = GENERATION_FORMS if generation else EDIT_FORMS
+    counted = {"anyOf": [_bounded_integer(), {"type": "string", "enum": [UNKNOWN_COUNT]}]}
     # The count fields come before the answer, so the answer follows the count.
+    properties: dict[str, Any] = {
+        "requirement": {"type": "string", "const": label},
+        "evidence": {"type": "string", "pattern": EVIDENCE_PATTERN},
+        "requested_form": {"type": "string", "enum": list(forms)},
+        "requested_number": {
+            "anyOf": [_bounded_integer(), {"type": "string", "enum": [NO_NUMBER]}]
+        },
+        **({"source_counted": counted} if source else {}),
+        "counted": counted,
+        "answer": {"type": "string", "enum": list(_REQUIREMENT_ANSWERS)},
+    }
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": list(_COUNT_KEYS),
-        "properties": {
-            "requirement": {"type": "string", "const": label},
-            "evidence": {"type": "string", "pattern": EVIDENCE_PATTERN},
-            "requested_form": {"type": "string", "enum": list(forms)},
-            "requested_number": {
-                "anyOf": [_bounded_integer(), {"type": "string", "enum": [NO_NUMBER]}]
-            },
-            "counted": {"anyOf": [_bounded_integer(), {"type": "string", "enum": [UNKNOWN_COUNT]}]},
-            "answer": {"type": "string", "enum": list(_REQUIREMENT_ANSWERS)},
-        },
+        "required": list(_SOURCE_COUNT_KEYS if source else _COUNT_KEYS),
+        "properties": properties,
     }
 
 
@@ -236,19 +299,24 @@ def verification_schema(
     *,
     require_global_structure: bool = False,
     generation: bool = False,
+    sources: frozenset[int] = frozenset(),
 ) -> dict[str, Any]:
     """Return the grammar-ready schema.
 
     ``requirements`` holds ``(text, applicable, kind)`` rows in registry order;
     inapplicable requirements are not asked and are recorded as not applicable. An
-    applicable COUNT item also reads the count (``generation`` drops the SOURCE form).
+    applicable COUNT item also reads the count (``generation`` drops the SOURCE form). A
+    row index in ``sources`` (edit only) is a count item that also reads the SOURCE count.
     """
 
     if not requirements:
         raise ObservationVerifyError("verification requires at least one requirement")
+    _check_sources(requirements, sources, generation=generation)
     properties: dict[str, Any] = {}
     for index, (text, applicable, kind) in enumerate(requirements):
-        if applicable and kind is RequirementKind.COUNT:
+        if applicable and index in sources:
+            properties[_requirement_key(index)] = _count_item(text, generation=False, source=True)
+        elif applicable and kind is RequirementKind.COUNT:
             properties[_requirement_key(index)] = _count_item(text, generation=generation)
         elif applicable:
             properties[_requirement_key(index)] = _item(text, _answers_for(kind))
@@ -281,6 +349,26 @@ def verification_schema(
     return schema
 
 
+def _check_sources(
+    requirements: tuple[tuple[str, bool, RequirementKind], ...],
+    sources: frozenset[int],
+    *,
+    generation: bool,
+) -> None:
+    """A SOURCE count is an edit-only count item of a known, non-negative row."""
+
+    if sources and (
+        generation
+        or any(
+            type(index) is not int
+            or not 0 <= index < len(requirements)
+            or requirements[index][2] is RequirementKind.NEGATIVE
+            for index in sources
+        )
+    ):
+        raise ObservationVerifyError("a SOURCE count belongs to a non-negative edit row")
+
+
 def render_verification_user_text(
     *,
     original_prompt: str,
@@ -290,11 +378,14 @@ def render_verification_user_text(
     image_manifest: list[dict[str, Any]],
     schema: Mapping[str, Any],
     require_global_structure: bool = False,
+    sources: frozenset[int] = frozenset(),
 ) -> str:
     """Render the canonical user payload; the schema is also sent as the grammar."""
 
     payload = {
-        "protocol_revision": edit_revision(requirements, structural=require_global_structure),
+        "protocol_revision": edit_revision(
+            requirements, structural=require_global_structure, sources=sources
+        ),
         "original_prompt": original_prompt,
         "requirements": [
             {"key": _requirement_key(index), "requirement": text}
@@ -398,9 +489,11 @@ def _counted(
     *,
     generation: bool,
     canonical_restatement: bool,
+    source: bool = False,
 ) -> tuple[RequirementStatus, str, CountObservation]:
     item = payload.get(key)
-    if not isinstance(item, Mapping) or set(item) != set(_COUNT_KEYS):
+    keys = _SOURCE_COUNT_KEYS if source else _COUNT_KEYS
+    if not isinstance(item, Mapping) or set(item) != set(keys):
         raise ObservationVerifyError(f"verification item {key} is malformed")
     if not _restated(item["requirement"], label, canonical=canonical_restatement):
         raise ObservationVerifyError(f"verification item {key} did not restate its text")
@@ -417,6 +510,7 @@ def _counted(
         _wire_count(item["requested_number"], NO_NUMBER, key),
         _wire_count(item["counted"], UNKNOWN_COUNT, key),
         count_entities,
+        _wire_count(item["source_counted"], UNKNOWN_COUNT, key) if source else None,
     )
     status = count_check_status(
         _REQUIREMENT_ANSWERS[answer], count_text, observation, count_entities
@@ -434,6 +528,7 @@ def assemble_verification_payload(
     generation: bool = False,
     count_texts: Mapping[str, str] | None = None,
     count_entities: Mapping[str, tuple[str, ...]] | None = None,
+    count_sources: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Map one reply to the ``VerificationPayload`` wire shape.
 
@@ -443,13 +538,18 @@ def assemble_verification_payload(
     ``count_texts`` names, per COUNT requirement id, the text whose numerals type the
     requested number (default: the judged text). ``count_entities`` names, per COUNT
     requirement id, the recorded texts of the ledger entities the item is bound to (I3); a
-    count form is read only when its counted noun phrase is one of them.
+    count form is read only when its counted noun phrase is one of them. ``count_sources``
+    names the requirement ids whose count item also reads the SOURCE count (decision 302c).
     """
 
+    sources = frozenset(index for index, row in enumerate(requirements) if row[0] in count_sources)
+    if len(sources) != len(count_sources):
+        raise ObservationVerifyError("a SOURCE count names an unknown requirement")
     schema = verification_schema(
         tuple((text, applicable, kind) for _, text, _, applicable, kind in requirements),
         tuple(text for _, text, _ in preservation_goals),
         generation=generation,
+        sources=sources,
     )
     count_texts = count_texts or {}
     count_entities = count_entities or {}
@@ -475,7 +575,7 @@ def assemble_verification_payload(
             )
             continue
         check: dict[str, Any] = {"requirement_id": requirement_id}
-        if kind is RequirementKind.COUNT:
+        if kind is RequirementKind.COUNT or index in sources:
             status, evidence, observation = _counted(
                 payload,
                 _requirement_key(index),
@@ -484,6 +584,7 @@ def assemble_verification_payload(
                 count_entities.get(requirement_id, ()),
                 generation=generation,
                 canonical_restatement=canonical_restatement,
+                source=index in sources,
             )
             check["count"] = observation.model_dump(mode="json")
         else:

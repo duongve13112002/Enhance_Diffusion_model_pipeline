@@ -97,11 +97,14 @@ def _markers(grammar: Grammar) -> list[str]:
     return [marker for marker in found if marker and marker not in LEFT_OUT]
 
 
-def _agree(*kinds: ClaimKind) -> ClaimKind | None:
-    """The at-least and at-most markers of one text must agree; exact markers are neutral."""
+def _agree(*kinds: ClaimKind, explicit: bool = False) -> ClaimKind | None:
+    """The at-least and at-most markers of one text must agree; exact markers are neutral.
+
+    An explicit exact lead takes no other marker ("exactly two or more" reads as nothing).
+    """
 
     named = {kind for kind in kinds if kind is not E}
-    if len(named) > 1:
+    if len(named) > 1 or (explicit and named):
         return None
     return named.pop() if named else E
 
@@ -206,7 +209,9 @@ def _spaced_shapes(
             for (lead_kind, lead), (after_kind, after), (end_kind, at_end) in itertools.product(
                 leads, afters, at_ends
             ):
-                kind = _agree(lead_kind, after_kind, end_kind)
+                kind = _agree(
+                    lead_kind, after_kind, end_kind, explicit=lead_kind is E and bool(lead)
+                )
                 if kind is not None:
                     shape = (
                         *existential, *lead, *determiner, NUM, *after, *counter, *noun,
@@ -251,7 +256,7 @@ def _char_shapes(code: str) -> tuple[dict[str, set[ClaimKind]], list[tuple[str, 
         for (lead_kind, lead), counter, (after_kind, after) in itertools.product(
             leads, counters, afters
         ):
-            kind = _agree(lead_kind, after_kind)
+            kind = _agree(lead_kind, after_kind, explicit=lead_kind is E and bool(lead))
             if kind is not None:
                 counts.append(((lead, NUM, counter, after), kind))
         joins = {join for _, join in grammar.ranges if join and usable(join)}

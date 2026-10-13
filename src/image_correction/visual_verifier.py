@@ -44,11 +44,13 @@ from image_correction.observation_verify import (
     COUNT_SYSTEM_TEXT,
     GEN_COUNT_SYSTEM_TEXT,
     GEN_VERIFY_SYSTEM_TEXT,
+    SOURCE_COUNT_SYSTEM_TEXT,
     VERIFY_SYSTEM_TEXT,
     EditRevision,
     GenerationRevision,
     ObservationVerifyError,
     asks_count,
+    asks_source,
     assemble_generation_verification_payload,
     assemble_verification_payload,
     edit_revision,
@@ -97,17 +99,22 @@ class VerificationRequirementInput(VerificationModel):
     text: str = Field(min_length=1, max_length=4_096)
     mandatory: StrictBool
     applicable: StrictBool = True
-    # Decision 295 F1, COUNT only: the text whose numerals type the requested number when
+    # Decision 295 F1, a count row: the text whose numerals type the requested number when
     # ``text`` adds context (generation names the subject); absent means ``text``.
     count_text: str | None = Field(
         default=None, min_length=1, max_length=4_096, exclude_if=lambda value: value is None
     )
-    # COUNT only (generation): the recorded texts of the ledger entities the item is bound to
-    # (I3); a count form is read only when its counted noun phrase is one of them. Empty makes
-    # every count unverifiable and is left off the wire, so existing request hashes stay.
+    # A count row (generation and edit): the texts the item's count is bound to by id (I3),
+    # the ledger ENTITY items of a COUNT or the SAM target of a counted removal; a count form
+    # is read only when its counted noun phrase is one of them. Empty makes every count
+    # unverifiable and is left off the wire, so existing request hashes stay.
     count_entities: tuple[Annotated[str, Field(min_length=1, max_length=4_096)], ...] = Field(
         default=(), max_length=512, exclude_if=lambda value: not value
     )
+    # Edit only (decision 302c): the application reads a change from ``count_text``, so the
+    # item also reads the SOURCE count and must show SOURCE plus that change. A non-COUNT row
+    # (a counted removal) becomes a count row only through this flag. Off the wire when False.
+    count_source: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("text")
     @classmethod
@@ -118,14 +125,17 @@ class VerificationRequirementInput(VerificationModel):
 
     @model_validator(mode="after")
     def require_count_text_on_count(self) -> Self:
-        if self.count_text is not None and (
-            self.kind is not RequirementKind.COUNT or not self.count_text.strip()
+        counts = self.kind is RequirementKind.COUNT or self.count_source
+        if self.count_text is not None and (not counts or not self.count_text.strip()):
+            raise ValueError("count_text belongs to a non-blank count requirement only")
+        if self.count_entities and (not counts or self.count_text is None):
+            raise ValueError("count_entities belong to a count requirement with a count_text")
+        if self.count_source and (
+            self.kind is RequirementKind.NEGATIVE
+            or self.count_text is None
+            or not self.count_entities
         ):
-            raise ValueError("count_text belongs to a non-blank COUNT requirement only")
-        if self.count_entities and (
-            self.kind is not RequirementKind.COUNT or self.count_text is None
-        ):
-            raise ValueError("count_entities belong to a COUNT requirement with a count_text")
+            raise ValueError("count_source needs a non-negative row with a bound count_text")
         return self
 
 
@@ -312,6 +322,8 @@ class GenerationVerificationRequest(VerificationModel):
             raise ValueError("generation verification requires candidate-role image bytes")
         if any(not item.mandatory or not item.applicable for item in self.requirements):
             raise ValueError("generation verification checks only mandatory applicable items")
+        if any(item.count_source for item in self.requirements):
+            raise ValueError("generation verification has no SOURCE count")
         requirement_ids = [item.requirement_id for item in self.requirements]
         reference_ids = [item.reference_id for item in self.references]
         if len(requirement_ids) != len(set(requirement_ids)):
@@ -927,12 +939,16 @@ class VisualVerifier:
         requirements = tuple(
             (item.text, item.applicable, item.kind) for item in request.requirements
         )
+        sources = frozenset(
+            index for index, item in enumerate(request.requirements) if item.count_source
+        )
         preservation = tuple(item.text for item in request.preservation_goals)
         try:
             response_schema = verification_schema(
                 requirements,
                 preservation,
                 require_global_structure=request.requires_global_structure,
+                sources=sources,
             )
             user_text = render_verification_user_text(
                 original_prompt=request.original_prompt,
@@ -942,6 +958,7 @@ class VisualVerifier:
                 image_manifest=manifest,
                 schema=response_schema,
                 require_global_structure=request.requires_global_structure,
+                sources=sources,
             )
         except (ObservationVerifyError, TypeError, ValueError) as error:
             raise VisualVerifierError(
@@ -951,8 +968,10 @@ class VisualVerifier:
         system_text = VERIFY_SYSTEM_TEXT
         if request.requires_global_structure:
             system_text += "\n\n" + STRUCTURAL_SYSTEM_TEXT
-        if asks_count(requirements):
+        if asks_count(requirements, sources):
             system_text += "\n\n" + COUNT_SYSTEM_TEXT
+        if asks_source(requirements, sources):
+            system_text += "\n\n" + SOURCE_COUNT_SYSTEM_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
         if prompt_bytes > self._settings.max_prompt_bytes:
             raise VisualVerifierError(
@@ -966,7 +985,7 @@ class VisualVerifier:
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
             prompt_revision=edit_revision(
-                requirements, structural=request.requires_global_structure
+                requirements, structural=request.requires_global_structure, sources=sources
             ),
             evidence_source="claude_live"
             if self._settings.verifier_provider_id == "claude-api"
@@ -1218,6 +1237,10 @@ def _validate_observation_output(
             ),
             require_global_structure=request.requires_global_structure,
             count_texts=_count_texts(request.requirements),
+            count_entities=_count_entities(request.requirements),
+            count_sources=frozenset(
+                item.requirement_id for item in request.requirements if item.count_source
+            ),
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:
@@ -1252,7 +1275,7 @@ def _generation_prompt_revision(call: VisualVerifierCall) -> GenerationRevision:
 def _count_texts(
     requirements: Sequence[VerificationRequirementInput],
 ) -> dict[str, str]:
-    """Per COUNT requirement id, the text whose numerals type the requested number."""
+    """Per count requirement id, the text whose numerals type the requested number."""
 
     return {
         item.requirement_id: item.count_text for item in requirements if item.count_text is not None
@@ -1262,7 +1285,7 @@ def _count_texts(
 def _count_entities(
     requirements: Sequence[VerificationRequirementInput],
 ) -> dict[str, tuple[str, ...]]:
-    """Per COUNT requirement id, the bound ledger entity texts (I3)."""
+    """Per count requirement id, the texts its count is bound to by id (I3)."""
 
     return {
         item.requirement_id: item.count_entities for item in requirements if item.count_entities

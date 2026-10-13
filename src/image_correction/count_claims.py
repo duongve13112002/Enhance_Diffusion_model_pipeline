@@ -15,7 +15,8 @@ total-count statement of the closed per-language grammar of ``GRAMMARS``::
               | [opening] NUMERAL [counter] join NUMERAL [counter]
 
 - ``lead``, ``after`` and ``at_end`` are the allowlisted exact, at-least and at-most forms; a
-  range takes none of them, and the at-least and at-most forms of one text must agree;
+  range takes none of them, the at-least and at-most forms of one text must agree, and an
+  explicit exact lead takes neither ("exactly two or more" reads as nothing);
 - NUMERAL is one numeral of the per-language readers (I2): a digit run, the English 1..999
   grammar (``english_cardinal_phrase``), ``count_numerals.phrase_value`` or, written without
   spaces, ``count_numerals.numeral_prefix``; a numeral word is letters only (``_NUMERAL_WORD``).
@@ -32,9 +33,10 @@ total-count statement of the closed per-language grammar of ``GRAMMARS``::
 Any other token or shape reads as ``None``: a verb or participle ("added", "追加", "추가",
 "ลบ"), a relative or object marker, an unknown word, a range this grammar does not read and a
 second number. ``count_observation`` then makes the requirement ``unverifiable`` on every
-path. Every language is tried, and the text must read as exactly one claim. Relative amounts
-("two more mugs", "add two mugs") are not read at all; they need the source count (residual
-R-REL).
+path. Every language is tried, and the text must read as exactly one claim. A relative
+amount ("two more mugs", "remove one of the cups") is never a total; ``read_change`` reads
+it only from the closed change forms of ``CHANGE_FORMS``, and the edit path compares the
+candidate with the SOURCE count plus that change (decision 302c).
 
 The vocabulary is protocol-bound parser vocabulary from the author's grammar knowledge; it has
 not been reviewed by native speakers (task file, Research evidence).
@@ -610,21 +612,27 @@ def _skip(text: str, markers: Iterable[str]) -> list[str]:
 
 def _marked(
     table: Mapping[ClaimKind, tuple[str, ...]], words: Sequence[str]
-) -> list[tuple[ClaimKind, Sequence[str]]]:
-    """``(kind, rest)`` for no marker (exact) and each marker of ``table`` opening ``words``."""
+) -> list[tuple[ClaimKind, Sequence[str], bool]]:
+    """``(kind, rest, marked)`` for no marker (exact) and each marker of ``table`` opening
+    ``words``; ``marked`` tells an explicit marker ("exactly") from none."""
 
-    found: list[tuple[ClaimKind, Sequence[str]]] = [(ClaimKind.EXACT, words)]
+    found: list[tuple[ClaimKind, Sequence[str], bool]] = [(ClaimKind.EXACT, words, False)]
     for kind, markers in table.items():
-        found.extend((kind, rest) for rest in _after(words, (m for m in markers if m))[1:])
+        found.extend((kind, rest, True) for rest in _after(words, (m for m in markers if m))[1:])
     return found
 
 
-def _merge(kinds: Iterable[ClaimKind]) -> ClaimKind | None:
-    """The one kind a phrase's markers agree on (none, or the same non-exact kind repeated)."""
+def _merge(kinds: Iterable[ClaimKind], *, explicit_exact: bool = False) -> ClaimKind | None:
+    """The one kind a phrase's markers agree on (none, or the same non-exact kind repeated).
+
+    An explicit exact marker is a kind of its own: "exactly two or more" has none.
+    """
 
     named = {kind for kind in kinds if kind is not ClaimKind.EXACT}
     if not named:
         return ClaimKind.EXACT
+    if explicit_exact:
+        return None
     return next(iter(named)) if len(named) == 1 else None
 
 
@@ -674,14 +682,15 @@ def _spaced_numeral(
     code: str, grammar: Grammar, words: Sequence[str], end_kind: ClaimKind, subject: _Subject
 ) -> set[CountClaim]:
     claims: set[CountClaim] = set()
-    for lead_kind, led in _marked(grammar.leads, words):
+    for lead_kind, led, lead_marked in _marked(grammar.leads, words):
+        explicit = lead_marked and lead_kind is ClaimKind.EXACT
         for rest in _after(led, grammar.determiners):
             for size in range(1, min(_MAX_NUMERAL_WORDS, len(rest)) + 1):
                 value = _spaced_value(code, rest[:size])
                 if value is None:
                     continue
-                for after_kind, body in _marked(grammar.after_numeral, rest[size:]):
-                    merged = _merge((lead_kind, after_kind, end_kind))
+                for after_kind, body, _ in _marked(grammar.after_numeral, rest[size:]):
+                    merged = _merge((lead_kind, after_kind, end_kind), explicit_exact=explicit)
                     if merged is not None and _spaced_entity(code, grammar, body, subject):
                         claims.add(_claim(merged, value))
     return claims
@@ -766,7 +775,8 @@ def _chars_count(code: str, grammar: Grammar, text: str) -> list[tuple[CountClai
                     *grammar.after_numeral.items(),
                 ):
                     for after_marker in after_markers:
-                        merged = _merge((lead_kind, after_kind))
+                        explicit = bool(marker) and lead_kind is ClaimKind.EXACT
+                        merged = _merge((lead_kind, after_kind), explicit_exact=explicit)
                         if merged is not None and after.startswith(after_marker):
                             found.append((_claim(merged, value), after[len(after_marker) :]))
                 if not marker:
@@ -870,7 +880,321 @@ def read_claim(text: str, bound_entities: Sequence[str]) -> CountClaim | None:
     return claim
 
 
+# The numeral and entity slots of a change template.
+_NUM: Final = "NUM"
+_ENT: Final = "ENT"
+
+
+@dataclass(frozen=True, slots=True)
+class _ChangeForm:
+    """One closed change template: ``sign`` -1 removes, +1 adds.
+
+    Each slot is ``_NUM``, ``_ENT`` or a tuple of literal alternatives ("" makes it optional).
+    """
+
+    sign: int
+    slots: tuple[str | tuple[str, ...], ...]
+
+
+def _forms(sign: int, *templates: str) -> tuple[_ChangeForm, ...]:
+    """Templates written as slots joined by " / ", alternatives by "|"."""
+
+    return tuple(
+        _ChangeForm(
+            sign,
+            tuple(
+                part if part in (_NUM, _ENT) else tuple(fold_text(item) for item in part.split("|"))
+                for part in template.split(" / ")
+            ),
+        )
+        for template in templates
+    )
+
+
+_JA_REMOVE = (
+    "削除|削除して|削除してください|取り除いて|取り除いてください|消して|消してください"
+    "|除去して|除去してください|減らして|減らしてください"
+)
+_JA_ADD = "追加|追加して|追加してください|足して|足してください|増やして|増やしてください"
+_KO_REMOVE = (
+    "제거|제거해|제거해줘|제거해주세요|제거하세요|삭제|삭제해|삭제해줘|삭제해주세요|삭제하세요"
+    "|없애|없애줘|없애주세요|빼|빼줘|빼주세요|줄여|줄여줘|줄여주세요"
+)
+_KO_ADD = "추가|추가해|추가해줘|추가해주세요|추가하세요|늘려|늘려줘|늘려주세요"
+
+# Safety-bound closed allowlist of the change forms (decisions 298d, 302c; R-REL): a removal
+# ("remove one of the cups", T2) or an addition ("add two more mugs") of the ONE bound
+# subject, nothing else. Protocol-bound vocabulary from the author's grammar knowledge, not
+# reviewed by native speakers. Chinese, Japanese, Korean and Thai match without word spaces.
+CHANGE_FORMS: Final[Mapping[str, tuple[_ChangeForm, ...]]] = MappingProxyType(
+    {
+        "en": (
+            *_forms(
+                -1,
+                f"remove|delete|erase|take away|take out|get rid of / {_NUM} / of the|of| / {_ENT}",
+                f"{_NUM} / fewer|less / {_ENT}",
+            ),
+            *_forms(1, f"add / {_NUM} / more| / {_ENT}", f"{_NUM} / more / {_ENT}"),
+        ),
+        "vi": (
+            *_forms(
+                -1,
+                "xóa|xoá|xóa bỏ|xoá bỏ|xóa đi|xoá đi|bỏ|bỏ đi|loại bỏ|bớt|bớt đi"
+                f" / {_NUM} / trong số|trong những| / {_ENT}",
+            ),
+            *_forms(1, f"thêm / {_NUM} / {_ENT} / nữa|"),
+        ),
+        "id": (
+            *_forms(-1, f"hapus|hapuskan|hilangkan|buang|singkirkan / {_NUM} / {_ENT}"),
+            *_forms(1, f"tambahkan|tambah / {_NUM} / {_ENT} / lagi|", f"{_NUM} / {_ENT} / lagi"),
+        ),
+        "ru": (
+            *_forms(
+                -1,
+                f"удали|удалите|убери|уберите / {_NUM} / из| / {_ENT}",
+                f"на / {_NUM} / {_ENT} / меньше",
+            ),
+            *_forms(
+                1,
+                f"добавь|добавьте / ещё| / {_NUM} / {_ENT}",
+                f"ещё / {_NUM} / {_ENT}",
+                f"на / {_NUM} / {_ENT} / больше",
+            ),
+        ),
+        "de": (
+            *_forms(
+                -1,
+                f"entferne|entfernen sie|lösche|löschen sie / {_NUM} / der|von den| / {_ENT}",
+                f"{_NUM} / {_ENT} / weniger",
+            ),
+            *_forms(
+                1,
+                f"füge|fügen sie / {_NUM} / weitere| / {_ENT} / hinzu",
+                f"{_NUM} / weitere / {_ENT}",
+                f"{_NUM} / {_ENT} / mehr",
+            ),
+        ),
+        "es": (
+            *_forms(
+                -1,
+                f"quita|elimina|borra|saca|quite|elimine|borre|saque / {_NUM} / de las|de los|"
+                f" / {_ENT}",
+                f"{_NUM} / {_ENT} / menos",
+            ),
+            *_forms(
+                1,
+                f"añade|agrega|añada|agregue / {_NUM} / {_ENT} / más|",
+                f"{_NUM} / {_ENT} / más",
+            ),
+        ),
+        "pt": (
+            *_forms(
+                -1,
+                "remova|retire|tire|apague|elimine|remove|retira|tira|apaga|elimina"
+                f" / {_NUM} / das|dos|de| / {_ENT}",
+                f"{_NUM} / {_ENT} / a menos",
+            ),
+            *_forms(
+                1,
+                f"adicione|acrescente|adiciona|acrescenta / mais| / {_NUM} / {_ENT} / a mais|",
+                f"mais / {_NUM} / {_ENT}",
+                f"{_NUM} / {_ENT} / a mais",
+            ),
+        ),
+        "it": (
+            *_forms(
+                -1,
+                "rimuovi|togli|elimina|cancella|rimuova|tolga|elimini|cancelli"
+                f" / {_NUM} / delle|dei|degli| / {_ENT}",
+                f"{_NUM} / {_ENT} / in meno",
+            ),
+            *_forms(
+                1,
+                f"aggiungi|aggiunga / altre|altri| / {_NUM} / {_ENT} / in più|",
+                f"altre|altri / {_NUM} / {_ENT}",
+                f"{_NUM} / {_ENT} / in più",
+            ),
+        ),
+        "fr": (
+            *_forms(
+                -1,
+                "supprime|supprimez|retire|retirez|enlève|enlevez|efface|effacez"
+                f" / {_NUM} / des| / {_ENT}",
+                f"{_NUM} / {_ENT} / de moins|en moins",
+            ),
+            *_forms(
+                1,
+                f"ajoute|ajoutez / encore| / {_NUM} / {_ENT} / de plus|en plus|",
+                f"encore / {_NUM} / {_ENT}",
+                f"{_NUM} / {_ENT} / de plus|en plus",
+            ),
+        ),
+        "zh": (
+            *_forms(
+                -1,
+                "去掉|删除|删掉|删去|刪除|刪掉|刪去|移除|拿走|拿掉|去除|移走"
+                f" / 其中| / {_NUM} / {_ENT}",
+            ),
+            *_forms(1, f"再加|多加|添加|增加|加上|再添加|再增加|再添|加 / {_NUM} / {_ENT}"),
+        ),
+        "ja": (
+            *_forms(
+                -1,
+                f"{_ENT} / を / {_NUM} / {_JA_REMOVE}",
+                f"{_NUM} / の / {_ENT} / を / {_JA_REMOVE}",
+            ),
+            *_forms(
+                1,
+                f"{_ENT} / を / もう| / {_NUM} / {_JA_ADD}",
+                f"もう| / {_NUM} / の / {_ENT} / を / {_JA_ADD}",
+            ),
+        ),
+        "ko": (
+            *_forms(
+                -1,
+                f"{_ENT} / 을|를| / {_NUM} / 을|를| / {_KO_REMOVE}",
+                f"{_NUM} / 의| / {_ENT} / 을|를| / {_KO_REMOVE}",
+            ),
+            *_forms(1, f"{_ENT} / 을|를| / 더| / {_NUM} / 을|를| / 더| / {_KO_ADD}"),
+        ),
+        "th": (
+            *_forms(
+                -1,
+                f"ลบ / {_ENT} / ออก| / {_NUM} / ออก|",
+                f"เอา|นำ / {_ENT} / ออก / {_NUM}",
+                f"เอา|นำ / {_ENT} / {_NUM} / ออก",
+            ),
+            *_forms(1, f"เพิ่ม / {_ENT} / อีก| / {_NUM}", f"{_ENT} / อีก / {_NUM}"),
+        ),
+    }
+)
+# Safety-bound: the article forms of "one" a change form reads as 1 in its numeral slot only
+# ("Entferne eine der Tassen", "salah satu cangkir"); the numeral readers do not read them.
+_ONES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "id": _words("salah satu", "sebuah", "seekor", "seorang"),
+        "ru": _words("одну", "одна", "один", "одно"),
+        "de": _words("ein", "eine", "einen", "eines", "eins"),
+        "es": _words("un", "una", "uno"),
+        "pt": _words("um", "uma"),
+        "it": _words("un", "una", "uno"),
+        "fr": _words("un", "une"),
+    }
+)
+
+
+def _change_value(code: str, words: Sequence[str]) -> int | None:
+    value = _spaced_value(code, words)
+    if value is None and " ".join(words) in _ONES.get(code, ()):
+        value = 1
+    return value if value is not None and value >= 1 else None
+
+
+def _change_noun(code: str, grammar: Grammar, words: Sequence[str], subject: _Subject) -> bool:
+    """Whether ``words`` are "[counter] ENTITY": the subject noun itself, never nothing (I3)."""
+
+    for body in _after(words, grammar.counters):
+        if body and (
+            " ".join(body) == subject.noun
+            or (code == "en" and entity_phrase_matches(body, subject.noun))
+        ):
+            return True
+    return False
+
+
+def _spaced_change(
+    code: str,
+    grammar: Grammar,
+    slots: Sequence[str | tuple[str, ...]],
+    words: Sequence[str],
+    subject: _Subject,
+    value: int | None,
+) -> set[int]:
+    """The numbers of every reading of all of ``words`` by ``slots``."""
+
+    if not slots:
+        return {value} if value is not None and not words else set()
+    slot, rest = slots[0], slots[1:]
+    found: set[int] = set()
+    if slot == _NUM:
+        for size in range(1, min(_MAX_NUMERAL_WORDS, len(words)) + 1):
+            if (number := _change_value(code, words[:size])) is not None:
+                found |= _spaced_change(code, grammar, rest, words[size:], subject, number)
+    elif slot == _ENT:
+        for size in range(1, len(words) + 1):
+            if _change_noun(code, grammar, words[:size], subject):
+                found |= _spaced_change(code, grammar, rest, words[size:], subject, value)
+    else:
+        for alternative in slot:
+            if (opened := _opened(words, alternative)) is not None:
+                found |= _spaced_change(code, grammar, rest, opened, subject, value)
+    return found
+
+
+def _chars_change(
+    code: str,
+    grammar: Grammar,
+    slots: Sequence[str | tuple[str, ...]],
+    text: str,
+    noun: str,
+    value: int | None,
+) -> set[int]:
+    """The numbers of every reading of all of ``text`` (no word spaces) by ``slots``."""
+
+    if not slots:
+        return {value} if value is not None and not text else set()
+    slot, rest = slots[0], slots[1:]
+    found: set[int] = set()
+    if slot == _NUM:
+        numeral = _char_numeral(code, text)
+        if numeral is not None and numeral[1] >= 1:
+            for after in _skip(text[numeral[0] :], grammar.counters):
+                found |= _chars_change(code, grammar, rest, after, noun, numeral[1])
+    elif slot == _ENT:
+        if text.startswith(noun):
+            found |= _chars_change(code, grammar, rest, text[len(noun) :], noun, value)
+    else:
+        for alternative in slot:
+            if text.startswith(alternative):
+                found |= _chars_change(code, grammar, rest, text[len(alternative) :], noun, value)
+    return found
+
+
+def read_change(text: str, bound_entities: Sequence[str]) -> int | None:
+    """The signed change of the bound entity the whole ``text`` asks for, else ``None``.
+
+    -k for a removal ("remove one of the cups", "猫を1匹削除して"), +k for an addition ("add
+    two more mugs", "再加两个杯子"), read only from one closed form of ``CHANGE_FORMS``.
+    ``bound_entities`` must name exactly one subject, which may cite no number of its own
+    (I3); every language is tried and the text must read as exactly one change. The caller
+    checks the numerals (I2, ``count_observation.application_change``).
+    """
+
+    subject = _one_subject(bound_entities)
+    folded = _normal(text)
+    if subject is None or subject.value is not None or not folded or not _digits_agree(text):
+        return None
+    changes: set[int] = set()
+    for code, forms in CHANGE_FORMS.items():
+        grammar = GRAMMARS[code]
+        for form in forms:
+            if grammar.spaced:
+                values = _spaced_change(code, grammar, form.slots, folded.split(), subject, None)
+            elif _CHAR_SCRIPT.search(folded):
+                noun = subject.noun.replace(" ", "")
+                squeezed = folded.replace(" ", "")
+                values = _chars_change(code, grammar, form.slots, squeezed, noun, None)
+            else:
+                values = set()
+            changes.update(form.sign * value for value in values)
+    if len(changes) != 1:
+        return None
+    change = changes.pop()
+    return change if abs(change) <= COUNT_VALUE_MAX else None
+
+
 __all__ = [
+    "CHANGE_FORMS",
     "CLAIM_LANGUAGES",
     "GRAMMARS",
     "NON_TOTAL_MARKS",
@@ -878,5 +1202,6 @@ __all__ = [
     "ClaimKind",
     "CountClaim",
     "Grammar",
+    "read_change",
     "read_claim",
 ]

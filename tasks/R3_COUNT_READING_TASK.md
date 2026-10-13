@@ -495,3 +495,220 @@ No literal is classed `defect`.
   - re-adding a denylist, or a "strict rule" fallback for texts that are not read;
   - resolving homographs by language;
   - using `str.isnumeric` as the definition of a numeral.
+
+## Attempt 4 (edit-path count binding, source count and typed M − k, multilingual T2; decisions 298d, 302b, 302c)
+
+Implementer `opus-countread-a4` (Claude Opus 5.5, effort xhigh), worktree `.tmp/worktrees/r3-count-reading-a4`, base `180c7e91`.
+
+### Progress log (session 1)
+
+- Read: both a3 re-reviews (I-1, F-A3-REV-01..03, P3-1..3), decisions 298-302, `count_removal.py`, `count_observation.py`, `observation_verify.py`, `visual_verifier.py` (request input, `_validate_observation_output`), `visual_composition.build_visual_verification_request`.
+- Findings so far: `build_visual_verification_request` already receives the bound `reviewed_plan` (its `plan.requirements` carry `depends_on`), so the edit binding can be derived there from the plan, not from free text. `VerificationRequirementInput` refuses `count_entities` without `count_text` (tracked test), so edit COUNT rows with a binding set `count_text = text`; unbound rows stay off the wire (hash unchanged). G17 blanket exit: `reviewed_placement.stored_plan_has_uncounted_removal`, called from `candidate_coordinator.py:1491` and `reviewed_placement.py:1798`.
+- Next: read G17 and the source-count options; write the invariant; implement binding, `_requested_k` fix, M − k, T2 grammar, P3s; tests; lint; mutants.
+
+### Progress log (session 2)
+
+- Baseline (`test_count_removal*.py`, `-n 2`): 73 failed, 67 passed (all `count_removal_count_untyped`). After `observe_count(..., bound)` at `count_removal.py:261`: 1 failed, 139 passed; the remaining failure is `Remove zwei of the cups` (a3 reads "zwei" as 2, giving `count_mismatch` instead of `untyped`). The per-language T2 grammar (one language per reading) makes it `untyped` again without changing the test.
+- **Invariant (pre-mortem, fail-closed allowlist):** a count check is typed, and so can keep `satisfied`, set F2 k or attest F4, ONLY when (1) the application reads the WHOLE text with one closed per-language grammar (total: `read_claim`; change: new `read_change`); (2) the counted noun is bound by id: a COUNT row → its ledger ENTITY `depends_on`; a T2 row → the edit's own count region `sam_text`; (3) every numeral of the text equals the one read number (`application_count`); and (4) the reply's form and number agree. A change is typed only with an integer SOURCE count M from the same call, M ± k in 0..`COUNT_VALUE_MAX`, and the candidate count must equal M ± k. Anything else is `unverifiable`; the reply can only demote.
+- **Design (PM decision pending user review: source count inside the existing verification call):** the edit verification call that already sends SOURCE and CANDIDATE asks `source_counted` on the rows whose change the application reads (`count_source` on `VerificationRequirementInput`, which is off the wire when False, so hashes stay the same). This avoids a second VLM call and leaves the pass scheduler untouched. New revisions V06/V07 apply only to calls that ask a source count. `CountObservation` gains `source` and `change`, both left off the wire when `None`. F4 `_count_attested` replaces the blanket `stored_plan_has_uncounted_removal` refusal with a typed M − k match per T2 removal, where k must equal the plan's `selection_count` and M > k. `authorization_requires_final_count` keeps it, so G17 is still required and only a typed attestation lifts it. Not done: a cross-check of the verifier's M against the SAM or selection M (a residual).
+
+### Progress log (session 3)
+
+- Change grammar design (fixed): `count_claims.read_change(text, bound_entities) -> int | None` returns the signed change (−k removal, +k addition). It uses closed per-language templates (`CHANGE_FORMS`; slots: literal alternatives, with "" meaning optional, `NUM` and `ENT`). ENT is the one bound subject noun (`_one_subject`; a subject citing its own number refuses), with the optional counter before it for spaced scripts. NUM is a reader numeral or a closed per-language article "one" (`_ONES`: de ein/eine/einen/eines, es un/una/uno, pt um/uma, it un/una/uno, fr un/une, ru одну/одна/один/одно), and must be at least 1. The whole text must give exactly one distinct signed value across languages.
+- I2 and I1 live in `count_observation.application_change`: `read_numerals` must be complete and every value must equal |change| (empty only for an article "one"), and a text that also reads as a total (`read_claim`) refuses. T2 in `_requested_k` and `_removal_phrase` use it, with the bound entity `(region.sam_text,)`.
+- Observation: `CountObservation.source` and `change` are allowed only with form RELATIVE. Direction and delta come from `compare_count(EXACT, M + change, observed)` when the target is in 0..MAX, else UNKNOWN. A relative row is typed only when `requested == |change|` and source and observed are present.
+- F4 (`candidate_coordinator.py:1491`, `:1543`): T2 removals and relative COUNTs attest through a typed relative MATCH; `authorization_requires_final_count` stays unchanged.
+
+### Progress log (session 4)
+
+- Done, not yet linted:
+  - `count_claims.read_change` and `CHANGE_FORMS`/`_ONES`, plus the P3-1 explicit-exact rule (`_marked` triples, `_merge(explicit_exact=)`). The grammar oracle `_agree(explicit=)` is updated, and the 101 grammar tests pass.
+  - `count_observation`: `application_change`, `expected_total`, `compare_observation`, `CountObservation.source/change` (`exclude_if` None), a relative `observe_count(source=)`, a relative branch in `count_check_status`, and `attested_change` (F4).
+  - `count_removal` T2 now uses `application_change(text, (sam_text,))`; `_REMOVAL_VERBS`/`_PARTITIVES` are dropped. 140/140 pass, "zwei" included.
+  - `observation_verify`: `sources` (row indexes) on `asks_count`/`asks_source`/`edit_revision`/`verification_schema`/render; V06/V07 (`SOURCE_COUNT_*`); `_SOURCE_COUNT_KEYS`; `SOURCE_COUNT_SYSTEM_TEXT`; assembly `count_sources` (ids); `_check_sources` (edit only, not NEGATIVE).
+- Next:
+  1. `visual_verifier`: `count_source` on `VerificationRequirementInput` (validator: `count_text`/`count_entities` on a non-COUNT, non-NEGATIVE row only with `count_source`); `build_observation_call` sources and system text; `_validate_observation_output` passes `count_entities` and `count_sources`; docstring at :105; generation refuses `count_source`.
+  2. `verification_contracts`: the Literal gets V06/V07; `RequirementCheck` makes a satisfied RELATIVE need typed + MATCH.
+  3. `count_removal.count_bindings(plan)`: COUNT → `depends_on` ENTITY texts; T2 → `(sam_text,)`. `visual_composition` sets `count_text`/`count_entities`/`count_source`.
+  4. `reviewed_placement.stored_uncounted_removals`, then F4 `_count_attested`.
+  5. Tests, lint, mutants, report.
+
+### Progress log (session 5)
+
+- Done, not yet linted: next steps 1-4 of session 4. Step 4 changed: there is no `reviewed_placement` helper. Instead, `count_removal._bindings` is one core with two adapters: `count_bindings(AuditPlan)` for the verifier request and `stored_count_bindings(dict)` for F4. That way F1 and F4 bind the same way. A T2 binding needs `application_change == -selection_count`. F4 requires every edit on a count region that names no COUNT to be a bound T2, and requires `count_ids | removals` to be non-empty and all matched.
+- Focused run: 426 passed. The one failure is the `COUNT_REVISIONS` set test, which now has V06/V07 and is updated.
+- F4 also requires `prompt_revision` in `observation_verify.SOURCE_REVISIONS` (V06/V07) whenever a T2 or relative attestation is needed. Stored region `selection`/`sam_text` are read with `.get`; absent means not a count region or unbound, which is fail-closed.
+- Next: a new test file `tests/unit/test_count_relative.py` covering `read_change` in 13 languages with negation, mixing, the entity's own number and two numbers; `application_change` I2; the relative `CountObservation`/`count_check_status`/`attested_change`; V06/V07 schema, render and assembly; the `count_source` validators; `count_bindings`/`stored_count_bindings`; and Hypothesis properties. Then F4 T2 and relative cases in `test_count_attestation.py` (a T2 plan names `q1`, kind attribute, region `sam_text` "cups"; result provenance V06). After that: lint, mutants, report.
+
+### Progress log (session 6)
+
+- Source edits made:
+  - The stale comment on `CountBound.RELATIVE` is fixed.
+  - The relative branch of `count_check_status` and `attested_change` now also requires `type(observed) is int`. This is hardening: a bool forged in memory compared equal to 1.
+  - The `reviewed_placement` docstrings of `stored_plan_has_uncounted_removal` and `authorization_requires_final_count` now say that F4 attests T2 only through the typed M − k reading.
+- Design check: the blanket T2 exit (`stored_plan_has_uncounted_removal`) still makes the final count required. The typed M − k reading replaces it only through F4 `_count_attested`, which lifts G17 at `candidate_coordinator.py:900-906`. Manual review still counts by hand.
+- Next: write `tests/unit/test_count_relative.py`, including an end-to-end `verify_live` of an edit request with a `count_source` row via `RecordingTransport` (from `test_visual_verifier`). Then add the F4 T2 and relative cases in `test_count_attestation.py`, and update the stale `counted_result` docstring ("the edit wire carries none yet").
+
+### Progress log (session 7)
+
+- Done: `test_count_relative.py` and the F4 T2/relative block in `test_count_attestation.py` (200 passed). The wider focused run (16 files) gave 999 passed and 1 failed: `test_vlm_diagnostic::test_planner_audit_and_verification_validators_share_one_contract`. It also fails on base `180c7e91` (an archive copy, run once): the diagnostic `verification_stage` (an edit-path SOURCE+CANDIDATE call) passed no bound entities, so I3 left its COUNT untyped.
+- Fix (in the sweep): `vlm_diagnostic.verification_stage` now binds each COUNT to its ledger `depends_on` ENTITY texts and reads the SOURCE count for a change text (V06, `SOURCE_COUNT_SYSTEM_TEXT`).
+- Test: the stale `accept` assertion is split, not weakened. The unbound "with exactly two tails" now gives review, untyped; the same reply bound by id to an ENTITY "tails" gives accept. A new relative diagnostic test checks that 3 + 2 = 5 accepts and 4 goes to review. Diagnostic + hash scopes + WP12 + WP9: all pass.
+- Lint: ruff format, ruff check and flake8 are clean after fixes (format, import order, SIM300, RUF001 fullwidth written as `\uff..` escapes). mypy on `src` (the CI scope, `pyproject files`) is clean on win32 and linux. Test files are outside the mypy scope.
+- Residual found: `read_claim` refuses planner excerpts with a leading connector ("with exactly two tails"), which is fail-closed; a closed per-language connector list would need a separate task.
+- Running: 11 mutants (`.tmp/r3-count-reading-a4/mutants.py`). Docs started: `prompts/README.md` V06/V07 row; `docs/verification.md` binding/SOURCE-count bullet and F4 relative/T2 bullet. Next: the stale numerals bullet, the N087 note and `implementation-notes.md`, the Attempt-4 report, cleanup.
+
+### Attempt-4 report
+
+**Invariant (pre-mortem, session 2; fail-closed allowlist).** A count check is typed (it keeps `satisfied`, sets the F2 k or attests F4) only when four things hold:
+- I1: the application reads the WHOLE text with one closed per-language grammar, `read_claim` for a total or `read_change` for a change. The reply only demotes.
+- I2: every numeral in the text equals the one number read.
+- I3: the counted noun is bound by plan id.
+- The reply's form and number agree.
+
+A change is typed only with an integer SOURCE count M from the same call. It passes only when CANDIDATE shows M + change in 0..`COUNT_VALUE_MAX`. Anything else is `unverifiable`.
+
+**Scope delivered.**
+
+| Item | Result | Pinned by |
+|---|---|---|
+| 1 Edit binding (blocking) | `count_removal._bindings` is one core with two adapters: `count_bindings(AuditPlan)` for the F1 request (`visual_composition.py:719`) and `stored_count_bindings` for F4 (`candidate_coordinator.py:1499`). A COUNT binds to its `depends_on` ENTITY texts. A T2 binds to `(sam_text,)` only when the edit has exactly one REMOVE owner and one non-COUNT, non-NEGATIVE requirement with `application_change == -selection_count`, and no second region binds it. The 73 `count_removal_count_untyped` failures pass with no assertion changed | `test_the_audit_plan_binds_*`, `test_the_stored_plan_binds_*`, `test_property_every_binding_comes_from_plan_ids`, `test_count_removal*.py` |
+| 2 Source count and typed M − k (302c) | `count_source` row and V06/V07 revisions; `source_counted` comes before `counted`. `CountObservation.source/change` are relative-only. F4 attests a T2 only when `attested_change == -k` and M > k, and a relative COUNT only through `attested_change`, both on `SOURCE_REVISIONS`. G17 (`stored_plan_has_uncounted_removal`) still requires the final count; only the typed F4 reading lifts it | `test_count_relative.py`, the T2/relative block of `test_count_attestation.py`, `test_property_a_relative_pass_shows_typed_source_plus_the_read_change` |
+| 3 Multilingual T2 | `read_change` with `CHANGE_FORMS`/`_ONES` covers removals and additions in en vi id ru de es pt it fr zh ja ko th | `test_a_removal_reads_as_minus_one_in_every_language`, `test_an_addition_reads_as_plus_two_in_every_language`, `test_a_text_without_one_typed_change_is_refused` |
+| 4 P3s | "exactly two or more" reads no claim (`_marked`, `explicit_exact`). x1 and x2 are killed by tracked tests. The `count_entities` comment at `visual_verifier.py:107-110` is fixed. Russian oblique comparatives are a residual | `test_an_exact_marker_with_an_open_end_reads_no_claim`, `test_an_entity_that_states_a_number_binds_only_that_number`, `test_an_entity_carrying_a_comparison_mark_reads_no_claim` |
+| Hypothesis | Binding: no COUNT is typed without a ledger-bound entity. M − k: a pass needs a typed source and candidate with candidate == M + change. Plus: every binding comes from plan ids | `test_property_no_count_is_typed_without_a_bound_entity`, `test_property_a_relative_pass_*`, `test_property_every_binding_*` |
+
+**Sweep table** (every edit-path count call now passes bound entities):
+
+| Call site | Path | Binding source |
+|---|---|---|
+| `count_removal.py:191`, `:243`, `:253` (`_requested_k`, `_removal_phrase`) | F2 T1/T2 | `(region.sam_text,)` or the ledger ENTITY |
+| `count_removal.py:303`, `:322` (`_bindings`) | F1 request and F4 | plan `depends_on` / `sam_text` |
+| `observation_verify.py:507`, `:515` (`_counted`) ← `visual_verifier.py:1240` (edit: `_count_entities` + `count_sources`), `:1312` (generation) | F1 | request row `count_entities`/`count_source` |
+| `generation_acceptance.py:640` | generation | `bound_entities` (attempt 3) |
+| `vlm_diagnostic.py:1684`, `:1743-1744` (`verification_stage`) | diagnostic edit call | ledger `depends_on` (fixed this attempt; it failed on base `180c7e91`) |
+| `candidate_coordinator.py:1568`, `:1581` (`_count_attested`) | F4 | `stored_count_bindings` |
+
+**Runs** (all through `test_slot.py`, project `.venv`, `-n 2`, import origin asserted, scratch `.tmp/r3-count-reading-a4/`):
+
+| Run | Result |
+|---|---|
+| Base `count_removal*.py` | 73 failed, 67 passed |
+| Wide focused run (16 files, including hash scopes, golden and depth) | 999 passed, 1 failed (the base `vlm_diagnostic` failure, fixed afterwards) |
+| Diagnostic + hash scopes + WP12 + WP9, after the fix | 99 passed |
+| Final bytes: `test_count_relative`, `test_count_attestation`, `test_vlm_diagnostic`, `test_count_claim_grammar`, `test_count_removal`, `test_count_removal_support` | 540 passed |
+| Final bytes: `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_json_depth`, `test_r3_depth_attempt2`, `test_r3_depth_attempt3` | 301 passed, 1 warning (third-party starlette `BlockingPortal` deprecation) |
+| `test_count_relative.py` after the A7 test | 107 passed |
+
+**Lint** (ruff 0.16.7, mypy 2.3.1, Python 3.12.10):
+
+| Check | Exact output |
+|---|---|
+| `ruff format --check` (changed files) | `15 files already formatted`; A7 delta: `1 file already formatted` |
+| `ruff check` | `All checks passed!` (both runs) |
+| `flake8` | no output, exit 0 (both runs) |
+| `mypy` (CI scope `src`, `--platform win32` and `linux`) | `Success: no issues found in 277 source files` (twice) |
+
+**Mutants** (scratch copy `mut/`, focused files, `-x -n 2`; report `.tmp/r3-count-reading-a4/mutants.txt`): 12 mutants, 12 killed. "rc=2" is pytest's `-x` exit under xdist; each run lists the FAILED test.
+
+| Mutant | Result | Killed by |
+|---|---|---|
+| A1 F4 drops M > k | killed | `test_a_t2_reading_short_of_typed_m_minus_k_keeps_g17[source_not_above_k]` |
+| A2 F4 drops the SOURCE revision check | killed | `…[count_revision_without_source]` |
+| A3 T2 binding takes any change, not −k | killed | `test_the_audit_plan_binds_t1_to_its_entity_and_t2_to_the_sam_target` |
+| A4 `application_change` drops I2 | killed | `test_a_numeral_no_reader_reads_leaves_the_change_untyped` |
+| A5 relative status drops the change re-read | killed | `test_a_forged_record_cannot_lift_a_relative_check` |
+| A6 relative status drops candidate == M + change | killed | same |
+| A7 `attested_change` drops the int guard | survived; killed after the forged-bool case (M = 2, total 1) and the `source=None, observed=None` case were added | same |
+| A8 diagnostic drops the bound entities | killed | `test_planner_audit_and_verification_validators_share_one_contract` |
+| A9 diagnostic never reads a SOURCE count | killed | `test_a_relative_diagnostic_count_reads_source_plus_its_change[5-accept]` |
+| x1 entity's own number not checked | killed | `test_an_entity_that_states_a_number_binds_only_that_number[five red tulips-None]` |
+| x2 comparison marks dropped from `_noun_ok` | killed | `test_an_entity_carrying_a_comparison_mark_reads_no_claim[…]` |
+
+### Configuration impact and audit (attempt 4)
+
+Configuration impact: none. No model, provider, path, device, resource, concurrency, timeout or lifecycle value changed. F4 stays behind `correction.review.automatic_count_pass`, which is absent in every profile, so the default is off. The new wire fields (`count_source`, `source_counted`, `CountObservation.source/change`) are protocol fields, not settings. They are off the wire when unset, so existing request hashes stay the same.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| F4 T2/relative attestation | `correction.review.automatic_count_pass` (existing) | existing config validator | absent (off) in every profile | `test_count_attestation.py` T2/relative block (`count_verified` on; refusals in `T2_DOUBTS`) | n/a (existing setting) |
+| `CHANGE_FORMS`, `_ONES` (13-language change grammar) | n/a (closed parser grammar) | per-language and refusal tests, Hypothesis | n/a | `test_a_text_without_one_typed_change_is_refused` | protocol-bound |
+| `OBSERVATION_VERIFY_V06/_V07`, `SOURCE_REVISIONS`, `source_counted`, "more or fewer than in SOURCE", `SOURCE_COUNT_SYSTEM_TEXT` | n/a (wire and prompt contract) | schema, render and assembly tests | `prompts/README.md` | `test_a_source_count_needs_a_bound_non_negative_row`, `test_generation_has_no_source_count` | protocol-bound |
+| M + change bounds 0..`COUNT_VALUE_MAX` (unchanged) | n/a | `test_the_target_is_source_plus_change_in_range` | n/a | the same test | protocol-bound (parser limit) |
+| `type(observed) is int` guard, M > k | n/a | A1, A7 tests | n/a | the forged-record tests | safety-bound (false-pass invariant) |
+| Test vocabularies, fixtures, the diagnostic `accepting_verify_reply` double | n/a | n/a | n/a | n/a | test-only |
+
+No literal is classed `defect`.
+
+### Research evidence (attempt 4)
+
+| Question | Source (URL or file plus version, commit or tag) | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Can a field stay off the wire when unset, keeping hashes stable? | pydantic 2.13.5 `fields.py:65`, `:133` (project `.venv`) | raw | `Field(exclude_if=callable)` excludes the field at serialization by value | source-verified, pinned by `test_an_unasked_source_count_stays_off_the_wire` |
+| Does NFKC fold fullwidth Latin "ｏｎｅ"? | `unicodedata`, Python 3.12.10 | experiment | Yes: `read_change` folds it and reads −1. The numeral readers do not, so `application_change` refuses it (I2, fail-closed) | experiment, pinned by `test_a_numeral_no_reader_reads_leaves_the_change_untyped` (A4) |
+| Who reads a count on the edit path? | worktree source at the call sites above | raw | the sweep table above | source-verified |
+| Does a bool compare equal to an int count? | Python 3.12.10 | experiment | `True == 1`, which is why the int guard exists (A7) | experiment |
+| Hypothesis API (`given`, profiles) | hypothesis 6.168.3 (project `.venv`) | existing project usage | the `ci` profile is derandomized | source-verified |
+| Change vocabularies in 13 languages | project knowledge of standard orthography; no network, no primary document | n/a | not reviewed by native speakers | assumption |
+
+### Stale evidence
+
+- Hash-scoped bytes changed in:
+  - `candidate_coordinator.py`, `count_claims.py`, `count_observation.py`, `count_removal.py`, `observation_verify.py`, `reviewed_placement.py`, `verification_contracts.py`, `visual_composition.py`, `visual_verifier.py` and `vlm_diagnostic.py`;
+  - the scope lists of `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence` and `qwen21_qualification`;
+  - `wp9_gemini_diagnostic.py` and `wp10_vlm_live_requalification.py`;
+  - `config.py` (it lists `candidate_coordinator`).
+
+  `test_evidence_hash_scopes` passes. The PM refreezes WP9.
+- Edit-path count verdicts from attempts 1-3 are stale. Bound edit COUNTs and T2 removals can now be typed, but only through the typed readings above; unbound rows are unchanged (U).
+- Golden and depth fixtures are unchanged.
+
+### PM decisions pending user review (conservative, reversible)
+
+- (j) The SOURCE count is read in the existing edit verification call (V06/V07), not in a second VLM call. The pass scheduler is untouched.
+- (k) The verifier's M is not cross-checked against the SAM or selection M; F4 trusts the typed verifier M with M > k.
+- (i) is kept from attempt 3: structured-tags COUNTs stay unbound.
+
+### Residuals
+
+- No cross-check of M (see k).
+- No native-speaker review of `CHANGE_FORMS`.
+- These read as U (fail-closed):
+  - Russian oblique comparatives;
+  - French "d'entre les";
+  - Italian elision;
+  - fullwidth word numerals;
+  - planner excerpts with a leading connector ("with exactly two tails").
+- The full plan → `build_visual_verification_request` → F4 path for T2 is covered compositionally (bindings, request rows, assembly and F4 separately), not by one end-to-end test.
+
+### not_run
+
+| Item | Reason |
+|---|---|
+| Full suite and CI | PM-owned |
+| Live VLM, GPU and network | out of scope; no paid calls |
+| Hypothesis `explore` profile | reviewer's hunt (decision 130) |
+| Native-speaker review | not available |
+| mypy on `tests` | outside the CI mypy scope |
+| A second mypy run after the A7 test | only a test file changed |
+| Mutants A1-A6 and A8-x2 replayed after the A7 test | their targets did not change |
+
+### Handoff (attempt 4)
+
+- **Current status:**
+  - Items 1-4 are implemented and tested on CPU.
+  - Lint is clean.
+  - All 12 mutants are killed.
+  - The docs are updated: `docs/verification.md`, `prompts/README.md`, N087, the notes index and `implementation-notes.md`.
+  - Nothing is committed; the PM commits.
+- **What was already done:** binding, the SOURCE count and F4 M − k, the 13-language change grammar, the P3s, the diagnostic fix, the runs, lint and mutants above, and the docs. Scratch was removed. The kept cited reports are `.tmp/r3-count-reading-a4/mutants.py` and `mutants.txt`.
+- **What the next agent must do:**
+  - The PM commits and refreezes the WP9 manifests.
+  - The PM assigns the review: two reviewers (high-risk false-pass work), with the Hypothesis `explore` hunt.
+  - The PM answers (j) and (k).
+  - The residuals are separate tasks.
+- **What must not be repeated:**
+  - the focused, golden, depth and hash-scope runs and the mutants above on these bytes;
+  - binding a count by its free text;
+  - asking the reply for the change;
+  - lifting G17 without a typed M − k reading.
