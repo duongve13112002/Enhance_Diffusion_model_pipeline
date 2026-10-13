@@ -30,10 +30,7 @@ from pydantic import ValidationError
 
 from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError, ClaudeCallLedger
 from image_correction.claude_escalation import ClaudeEscalationController
-from image_correction.claude_settings import (
-    CLAUDE_ESCALATION_DAY_CEILING,
-    ClaudeSettings,
-)
+from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
@@ -549,7 +546,7 @@ async def test_trusted_ledger_has_no_untrusted_cause(tmp_path: Path) -> None:
 @given(
     jobs=st.lists(st.integers(min_value=0, max_value=3), min_size=1, max_size=12),
     per_job=st.integers(min_value=1, max_value=3),
-    per_day=st.integers(min_value=3, max_value=CLAUDE_ESCALATION_DAY_CEILING),
+    per_day=st.integers(min_value=3, max_value=25),
 )
 def test_property_reservations_never_exceed_the_job_or_day_cap(
     jobs: list[int], per_job: int, per_day: int
@@ -651,7 +648,12 @@ def test_per_key_day_shares_fit_the_user_limit_and_h200_is_unchanged() -> None:
         for name in ("evaluation/r3-gen-8gb.example", "linux-h200")
     }
     assert shares == {"evaluation/r3-gen-8gb.example": 15, "linux-h200": 10}
-    assert sum(shares.values()) <= CLAUDE_ESCALATION_DAY_CEILING == 25
+    ceilings = {
+        name: load(name).claude.escalation.budget.max_calls_per_key_per_day
+        for name in ("evaluation/r3-gen-8gb.example", "linux-h200")
+    }
+    assert ceilings == dict.fromkeys(shares, 25)
+    assert sum(shares.values()) <= 25
     h200 = load("linux-h200")
     assert not h200.claude.enabled and not h200.claude.escalation.enabled
     assert h200.claude.escalation.triggers.per_request.repair_attempts == 0

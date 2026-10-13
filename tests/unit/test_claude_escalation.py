@@ -49,7 +49,6 @@ from image_correction.claude_escalation import (
 )
 from image_correction.claude_requirement_provider import ClaudePlannerEscalation
 from image_correction.claude_settings import (
-    CLAUDE_ESCALATION_DAY_CEILING,
     CLAUDE_RUNTIME_REVISION,
     ClaudeEscalationSettings,
     ClaudeEscalationWindow,
@@ -285,8 +284,10 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "triggers.failure_rate_window.failure_threshold": (0.3, (0.0, 1.5, "0.5", True)),
     "triggers.failure_rate_window.cooldown_jobs": (5, (0, 101)),
     "budget.max_calls_per_job": (2, (0, 4, True)),
-    # Decision 296a: the ceiling is the per-key 25 per rolling 24 h.
+    # Decision 296a: the host share is bounded by the configured per-key ceiling (25 in the
+    # profile); decision 312c: the ceiling itself is required configuration, at least the share.
     "budget.max_calls_per_day": (12, (2, 26)),
+    "budget.max_calls_per_key_per_day": (60, (0, -1, 14, True, "25", 25.0)),
     # Decision 296b: 0 or 1 strict Claude repair; any other value is refused.
     "triggers.per_request.repair_attempts": (1, (2, -1, True, "1", 1.0)),
     "budget.max_api_errors": (5, (0, 21)),
@@ -456,22 +457,65 @@ def test_committed_profiles_keep_escalation_off(name: str) -> None:
 def test_host_day_shares_fit_the_per_key_cap() -> None:
     """Decision 296a: the 8 GB and H200 hosts share one key, so their shares sum to <= 25."""
 
-    shares, ledgers = {}, {}
+    shares, ceilings, ledgers = {}, {}, {}
     for name in ("dev", "linux-h200", "claude-vlm.example", *GENERATION_8GB_PROFILES):
         claude = load_runtime_settings(f"configs/{name}.yaml", ROOT).settings.claude
         assert claude is not None
         shares[name] = claude.escalation.budget.max_calls_per_day
+        ceilings[name] = claude.escalation.budget.max_calls_per_key_per_day
         ledgers[name] = claude.ledger.path
     # The overlay carries the 8 GB share; the H200 host sets its own 10 when it applies it.
     overlaid_claude = RuntimeSettings.model_validate(overlaid("dev")).claude
     assert overlaid_claude is not None
     assert overlaid_claude.escalation.budget.max_calls_per_day == shares["dev"]
     assert shares == {**EXPECTED_DAY_SHARE, **dict.fromkeys(GENERATION_8GB_PROFILES, 15)}
-    assert CLAUDE_ESCALATION_DAY_CEILING == 25
-    assert shares["dev"] + shares["linux-h200"] <= CLAUDE_ESCALATION_DAY_CEILING
+    assert ceilings == dict.fromkeys(shares, 25)
+    assert shares["dev"] + shares["linux-h200"] <= ceilings["dev"]
     assert shares["linux-h200"] + max(shares[name] for name in GENERATION_8GB_PROFILES) == 25
     # claude-vlm.example replaces dev on the 8 GB host and counts in the same ledger.
     assert ledgers["claude-vlm.example"] == ledgers["dev"]
+
+
+def test_per_key_day_ceiling_is_required_and_bounds_the_share() -> None:
+    """Decision 312c, R-254: no hidden default; the share cannot exceed the configured ceiling."""
+
+    raw = escalation_raw()
+    del raw["escalation"]["budget"]["max_calls_per_key_per_day"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        ClaudeSettings.model_validate(raw)
+    with pytest.raises(ValidationError, match="per-day share cannot exceed the per-key"):
+        escalation_settings(max_calls_per_key_per_day=14, max_calls_per_day=15)
+    with pytest.raises(ValidationError, match="per-day share cannot exceed the per-key"):
+        escalation_settings(max_calls_per_key_per_day=25, max_calls_per_day=26)
+    configured = escalation_settings(max_calls_per_key_per_day=60, max_calls_per_day=60)
+    assert configured.escalation.budget.max_calls_per_key_per_day == 60
+    assert configured.escalation.budget.max_calls_per_day == 60
+
+
+def test_ledger_admits_up_to_a_raised_per_key_ceiling_and_refuses_the_next(
+    tmp_path: Path,
+) -> None:
+    """A configured ceiling of 60 admits 60 calls in the rolling day and refuses call 61."""
+
+    raised = escalation_settings(
+        max_calls_per_job=3, max_calls_per_key_per_day=60, max_calls_per_day=60
+    ).escalation.budget
+    store = ledger_at(tmp_path)
+    for index in range(60):
+        slot = store.reserve_escalation(
+            f"c{index}", digest(f"c{index}"), "planner", f"job-{index}", raised, USD_CALL
+        )
+        settle(store, slot, "succeeded")  # In-flight rows would also count toward the error stop.
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        store.reserve_escalation("c60", digest("c60"), "planner", "job-60", raised, USD_CALL)
+    # The escalation budget is not part of the ledger budget hash: the same file reopens under
+    # the committed ceiling of 25 and its 60 rows keep refusing new calls.
+    default = escalation_settings().escalation.budget
+    assert default.max_calls_per_key_per_day == 25 and default.max_calls_per_day == 15
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        ledger_at(tmp_path).reserve_escalation(
+            "c61", digest("c61"), "planner", "job-61", default, USD_CALL
+        )
 
 
 def test_overlay_example_is_a_fragment_not_a_profile() -> None:
@@ -479,6 +523,7 @@ def test_overlay_example_is_a_fragment_not_a_profile() -> None:
     assert "schema_version" not in fragment and "profile" not in fragment
     assert fragment["claude"]["escalation"]["roles"]["audit"]["enabled"] is False
     assert fragment["claude"]["escalation"]["budget"]["max_calls_per_day"] == 15
+    assert fragment["claude"]["escalation"]["budget"]["max_calls_per_key_per_day"] == 25
     assert fragment["claude"]["escalation"]["triggers"]["per_request"]["repair_attempts"] == 1
     assert "at most 25" in OVERLAY.read_text(encoding="utf-8")
 

@@ -42,7 +42,8 @@ claude:
         window_jobs: 10
         failure_threshold: 0.5
         cooldown_jobs: 10
-    # User caps (decision 236): raising one needs the user's instruction.
+    # User caps (decision 236): raising one needs the user's instruction. The per-key ceiling
+    # max_calls_per_key_per_day is required configuration (decision 312c), not a source constant.
     # Calls with no response count toward nothing; API errors count toward
     # max_api_errors only; both caps and the error stop use a rolling 24 h window.
     # Decision 296a: 25 calls per rolling 24 h is per API key, not per host. Each host
@@ -50,6 +51,8 @@ claude:
     # the shares must sum to at most 25: the 8 GB host 15, the H200 host 10.
     budget:
       max_calls_per_job: 3
+      # Per-key rolling 24 h ceiling (decision 312c); this host share below must not exceed it.
+      max_calls_per_key_per_day: 25
       max_calls_per_day: 15
       max_api_errors: 20
       # Decision 297c: monthly USD guard. Credit and pacing are per ledger (per host).

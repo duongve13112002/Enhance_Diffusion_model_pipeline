@@ -33,13 +33,12 @@ CLAUDE_PROVIDER_ID = "claude-api"
 # Evaluation roles (decision 189): lifetime budgets bound into the ledger budget hash.
 ClaudeRole = Literal["planner", "audit", "verification"]
 CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
-# Escalation (decision 236). Safety-bound: the only admitted model and the user's caps;
-# raising a cap needs the user's instruction, never a profile edit alone.
+# Escalation (decision 236). Safety-bound: the only admitted model and the per-job cap;
+# raising the per-job cap needs the user's instruction, never a profile edit alone.
+# The per-key day ceiling is the user's configured value (decision 312c, R-254), not a source
+# constant: ``claude.escalation.budget.max_calls_per_key_per_day`` has no default.
 CLAUDE_ESCALATION_MODEL_ID = "claude-haiku-5-5"
 CLAUDE_ESCALATION_JOB_CEILING = 3
-# The user's per-key limit of 25 calls per rolling 24 h (decision 296a); the 8 GB host
-# (15) and the H200 host (10) share one key, so their profile shares must sum to <= 25.
-CLAUDE_ESCALATION_DAY_CEILING = 25
 # Safety-bound: "per day" is a rolling 24 h window (PM decision pending user review).
 CLAUDE_ESCALATION_DAY_SECONDS = 86_400
 ClaudeEscalationRole = Literal["planner", "prompt_enhancement", "verification", "audit"]
@@ -275,12 +274,21 @@ class ClaudeUsdBudget(ClaudeConfigModel):
 
 class ClaudeEscalationBudget(ClaudeConfigModel):
     max_calls_per_job: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_JOB_CEILING)
-    max_calls_per_day: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_DAY_CEILING)
+    # The user's limit of escalation calls per API key in a rolling 24 h (decision 296a, 312c).
+    # Hosts sharing one key (8 GB 15, H200 10) split it, so their shares must sum to at most
+    # this value; the ledger of one host counts only its own rows. The USD guard is separate.
+    max_calls_per_key_per_day: StrictInt = Field(ge=1)
+    # This host's share of the per-key ceiling.
+    max_calls_per_day: StrictInt = Field(ge=1)
     max_api_errors: StrictInt = Field(ge=1, le=CLAUDE_ERROR_CEILING)
     usd: ClaudeUsdBudget
 
     @model_validator(mode="after")
     def job_fits_day(self) -> Self:
+        if self.max_calls_per_day > self.max_calls_per_key_per_day:
+            raise ValueError(
+                "Claude escalation per-day share cannot exceed the per-key day ceiling"
+            )
         if self.max_calls_per_job > self.max_calls_per_day:
             raise ValueError("Claude escalation per-job cap cannot exceed the per-day cap")
         return self
