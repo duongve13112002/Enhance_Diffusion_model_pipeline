@@ -598,6 +598,9 @@ correction:
     # N055 / decision 148: reviewed relation support stays off until a profile
     # explicitly selects reviewed_hull; enabling grants nothing without v4 approval.
     relation_envelope_mode: disabled
+    # R3-COUNT-SAME-TARGET: two counted removals sharing a SAM instance (this fraction
+    # of the smaller mask) refuse; provisional, not yet calibrated on live masks.
+    same_instance_min_overlap: 0.5
     expected_external_sam_provenance: null
   service:
     enabled: true

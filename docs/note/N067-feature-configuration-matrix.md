@@ -118,6 +118,7 @@ Class meanings: `mandatory-config` = the loader rejects a profile that omits the
 | 4.10 | Support-preview envelope | mandatory-config | `correction.support_preview.{envelope_dilation_px,max_envelope_fraction,max_plural_candidates,preview_max_side}` | 8 / 0.4 / 128 / 256 (D5: plural bound is the SAM ceiling) | main | C:4342-4346 |
 | 4.11 | Reviewed relation envelope | choice | `correction.support_preview.relation_envelope_mode` disabled / reviewed_hull | disabled (I:dev.yaml:1482); no src default | r3-integration | I:config.py:4693 |
 | 4.12 | Preservation report mode `off` / `report` / `gate` | optional-default-off | per-route mode (key name not yet defined); `gate` refused until calibrated | default `off` (decision 184a) | planned (not implemented) | DI:200, ST:298 |
+| 4.13 | Same physical instance across counted removals | mandatory-config | `correction.support_preview.same_instance_min_overlap` (0 < v <= 1): intersection over the smaller mask at which two removals' selected SAM instances are one instance (`count_removal_shared_instance`) | 0.5 in every correction profile (provisional, uncalibrated); no src default | r3-count-same-target | `config.py` `SupportPreviewSettings` |
 
 ### 5. Reference and knowledge platform, embeddings, automatic retrieval
 

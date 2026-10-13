@@ -2539,6 +2539,7 @@ def _frozen_support_request(
             preview_max_side=6,
             expected_external_sam_provenance=None,
             relation_envelope_mode="disabled",
+            same_instance_min_overlap=0.5,
         ),
     )
     assert request.evidence is not None

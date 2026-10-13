@@ -5748,6 +5748,12 @@ class SupportPreviewSettings(FrozenConfigModel):
     # Required, no source default. ``disabled`` refuses every relation approval;
     # ``reviewed_hull`` only makes the v4 operator approval gate reachable.
     relation_envelope_mode: Literal["disabled", "reviewed_hull"]
+    # R3-COUNT-SAME-TARGET: two instances selected by different counted removals are one
+    # physical instance when their intersection covers at least this fraction of the
+    # smaller mask; such a pair of removals refuses (``count_removal_shared_instance``).
+    # Required, no source default; the profiles document 0.5 (provisional, not yet
+    # calibrated on live SAM masks).
+    same_instance_min_overlap: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def relation_cap_within_ceiling(self) -> SupportPreviewSettings:

@@ -312,6 +312,18 @@ FORGERIES: dict[str, tuple[Callable[[Any], Any], dict[str, Any]]] = {
         lambda result: counted_chain(result).model_copy(update={"multipass": ()}),
         {},
     ),
+    # EDIT-BATCHING N1: a lone pass-level result (no passes, no whole entries) is a chain.
+    "lone_pass_result": (
+        lambda result: counted_chain(result).model_copy(
+            update={
+                "multipass": (),
+                "multipass_final_verifications": (),
+                "multipass_whole_verified": False,
+                "chained_support": "pass",
+            }
+        ),
+        {},
+    ),
     "top_report_not_the_whole_check": (_top_only, {}),
     "last_pass_report": (_last_pass_report, {}),
     "pass_reports_only": (_pass_reports_only, {}),

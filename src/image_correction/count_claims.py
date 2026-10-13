@@ -1085,10 +1085,11 @@ _ONES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
 )
 
 
-# Safety-bound: where a noun shows number, a written "one" (an article or a numeral word)
-# reads as 1 only before "of the" ("eine der Tassen", "uno de los vasos"). Before the noun
-# itself its agreement is unchecked ("ein Tassen mehr", "un vasos menos"), so it reads no
-# number there; a digit still reads.
+# Safety-bound: in these languages the written "one" is also the indefinite article
+# ("eine Tasse mehr" may mean "a cup" or "one cup"), so a word "one" reads as 1 only
+# before "of the" ("eine der Tassen", "uno de los vasos"), where it can only be the
+# numeral. Anywhere else it reads no number, even before a grammatical singular, and an
+# agreement mismatch ("ein Tassen mehr") is refused alike; a digit still reads.
 _PARTITIVES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
     {
         "ru": _words("из"),

@@ -830,8 +830,8 @@ def _count_selection_problem(
 ) -> _SupportFailure | None:
     """F2: re-derive the bound counted removal from the plan and the frozen SAM response.
 
-    The task (trigger, k, labels, request digest) and the binding (mask and union digests,
-    kept-instance overlap) are recomputed here, so an approval minted for another plan,
+    The task (trigger, k, labels, request digest) and the binding (mask and union digests)
+    are recomputed here, so an approval minted for another plan,
     request, SAM set or selection never edits.
     """
 
@@ -961,6 +961,7 @@ def _resolve_regions(
         if request.deadline_monotonic is not None and monotonic() >= request.deadline_monotonic:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_deadline_expired")
         result_by_id = {item.query_id: item for item in response.results}
+        count_sets: dict[str, tuple[SamCandidate, ...]] = {}
         for region in existing:
             result = result_by_id[region.id]
             plural_approval = request.evidence.plural_candidates.get(region.id)
@@ -1035,6 +1036,9 @@ def _resolve_regions(
                 # Only the k approved masks are unioned; the kept instances stay unedited.
                 chosen = set(plural_approval.count_selection.selected_candidate_ids)
                 candidates = [item for item in candidates if item.candidate_id in chosen]
+                count_sets[region.id] = tuple(
+                    item for item in result.candidates if item.candidate_id in chosen
+                )
             selection: Literal["one", "all"] = (
                 "all" if region.selection in PLURAL_SELECTIONS else "one"
             )
@@ -1098,6 +1102,24 @@ def _resolve_regions(
                         )
             except ValueError:
                 return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
+        if len(count_sets) > 1:
+            # R3-COUNT-SAME-TARGET, re-checked here so a minted pair that breaks it never
+            # edits: no physical instance is selected by two removals (decision 306b: one
+            # removal's selection may still touch another's kept instance).
+            from .count_removal import CountRemovalError, check_removals_distinct
+
+            settings = request.support_preview_settings
+            if settings is None:
+                return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_preview_unconfigured")
+            try:
+                check_removals_distinct(
+                    count_sets,
+                    width=size.width,
+                    height=size.height,
+                    min_overlap=settings.same_instance_min_overlap,
+                )
+            except CountRemovalError as error:
+                return _SupportFailure(SupportStatus.NEEDS_REVIEW, error.code)
 
     resolved: dict[str, ValidatedMask] = {}
 

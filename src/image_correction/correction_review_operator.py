@@ -104,6 +104,7 @@ from image_correction.count_removal import (
     CountRemovalTask,
     CountSelectionOutcome,
     bind_selection,
+    check_removals_distinct,
     removal_task,
 )
 from image_correction.deterministic_composite import (
@@ -167,7 +168,7 @@ from image_correction.reviewed_plan_lineage import (
     lineage_sha256,
     semantic_content_sha256,
 )
-from image_correction.sam3_contracts import SamProvenance
+from image_correction.sam3_contracts import SamCandidate, SamProvenance
 from image_correction.support_assembly import (
     CandidateApproval,
     ReferenceImageEvidence,
@@ -1374,7 +1375,8 @@ def _count_selection_approval(
     """Select and bind the k instances of one counted region on the frozen SAM response.
 
     Every failure (untyped count, unread or mismatched visible count, wrong or ambiguous
-    selection, kept-instance overlap) refuses; nothing is approved by default.
+    selection) refuses; nothing is approved by default. Decision 307: a selection touching
+    a kept instance is bound, and the pass and whole verifications decide.
     """
 
     results = (
@@ -1411,6 +1413,35 @@ def _count_selection_approval(
         request_sha256=binding.request_sha256,
         selection_evidence_sha256=binding.selection_evidence_sha256,
     )
+
+
+def _check_selections_distinct(
+    preview: FrozenSupportPreview,
+    approvals: dict[str, PluralCandidateApproval],
+    *,
+    width: int,
+    height: int,
+    min_overlap: float,
+) -> None:
+    """Refuse at G29 when two counted removals selected one physical instance."""
+
+    found = (
+        {}
+        if preview.response is None
+        else {item.query_id: item.candidates for item in preview.response.results}
+    )
+    selections: dict[str, tuple[SamCandidate, ...]] = {}
+    for region_id, approval in approvals.items():
+        if approval.count_selection is None:
+            raise _count_refusal("count_removal_selection_failed")
+        chosen = set(approval.count_selection.selected_candidate_ids)
+        selections[region_id] = tuple(
+            item for item in found.get(region_id, ()) if item.candidate_id in chosen
+        )
+    try:
+        check_removals_distinct(selections, width=width, height=height, min_overlap=min_overlap)
+    except CountRemovalError as error:
+        raise _count_refusal(error.code) from None
 
 
 def _automatic_refusal(error: OperatorSupportRefusal) -> AutomaticRefusal:
@@ -1688,8 +1719,17 @@ def register_automatic_plan(
                 candidate_id=entry.candidate_ids[0],
                 sam_response_sha256=preview.sam_response_sha256,
             )
-        # Decision 306b: two removals whose selections overlap another's kept instances are not
-        # refused here; each removal's typed M - k check and every must-keep row decide the run.
+        # Decision 306b: a selection that touches another removal's kept instance is not
+        # refused; each removal's typed M - k check and every must-keep row decide. Two
+        # selections of one physical instance refuse (R3-COUNT-SAME-TARGET).
+        if len(counted) > 1:
+            _check_selections_distinct(
+                preview,
+                {item.id: plural[item.id] for item in counted},
+                width=request.source_size.width,
+                height=request.source_size.height,
+                min_overlap=correction.support_preview.same_instance_min_overlap,
+            )
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
         try:

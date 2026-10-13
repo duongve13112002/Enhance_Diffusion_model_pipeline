@@ -270,7 +270,10 @@ def route_ineligibility(
     remove, replace, attribute, count or reviewed job skips it for the next route in the
     order and is never serialized behind it. This is the only route eligibility predicate:
     the operator mint, the coordinator skip, the coordinator's authorization check and the
-    support preflight all call it, so they cannot disagree.
+    support preflight all call it, so they cannot disagree on the facts they pass. The
+    support preflight holds no route binding and passes ``editor_placed_only=False``: the
+    capacity-one rule is decided by the other three callers and by the route executor's
+    own plan check (MASKFREE N1).
     """
 
     if editor_placed and not mask_free:
