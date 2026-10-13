@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import io
 import json
-import math
 import sys
 import time
 from dataclasses import replace
@@ -46,6 +45,7 @@ from image_correction.editor_contracts import MaskTransport, ReferenceSupport
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.observation_audit import assemble_audit_plan
 from image_correction.support_assembly import ReferenceImageEvidence, effective_reference_ids
+from tests.support.frozen_clock import freeze_monotonic
 from tests.unit.test_count_removal_support import mixed_count_request
 from tests.unit.test_edit_batching import examples
 from tests.unit.test_editor_placed_plan import validate as validate_editor_placed
@@ -175,12 +175,17 @@ class BoxEditor(EditorDouble):
         skip_first: frozenset[str] = frozenset(),
         drift_at: tuple[int, tuple[int, int]] | None = None,
         repaint: dict[int, str] | None = None,
+        first_call_delay_seconds: float = 0.0,
     ) -> None:
         super().__init__()
         self.skip_first, self.drift_at, self.repaint = skip_first, drift_at, repaint or {}
+        self.first_call_delay_seconds = first_call_delay_seconds
 
     def paint(self, pixels: Any, request: Any) -> None:
         call = len(self.requests)
+        if call == 1 and self.first_call_delay_seconds:
+            # Simulated slow runner: real time passes while the frozen clock stands still.
+            time.sleep(self.first_call_delay_seconds)
         for edit in request.edits:
             if call == 1 and edit.edit_id in self.skip_first:
                 continue
@@ -358,15 +363,14 @@ def deadline_reports(editor: Any) -> list[dict[str, Any]]:
 def test_a_chain_its_deadline_cannot_hold_is_refused_with_its_seconds(monkeypatch: Any) -> None:
     # R-248: no pass cap; three passes need 3 x (pass + whole window) x 1 s = 6 s.
     support, settings_ = independent_request(objects=3), batching(maximum=1)
-    result, editor, *_ = execute(
+    result, editor, *_ = execute_frozen(
         monkeypatch, support_override=support, edit_batching=settings_, deadline_seconds=5.5
     )
     assert result.status is PipelineStatus.UNSUPPORTED
     assert result.reason_codes == ("edit_batch_deadline_exceeded",)
     assert not editor.requests and not reports(editor)
     (document,) = deadline_reports(editor)
-    available = document.pop("available_seconds")
-    assert 0 < available <= 5.5
+    assert document.pop("available_seconds") == 5.5
     assert document == {
         "schema_version": "edit-batch-deadline-v1",
         "reason_code": "edit_batch_deadline_exceeded",
@@ -376,7 +380,7 @@ def test_a_chain_its_deadline_cannot_hold_is_refused_with_its_seconds(monkeypatc
         "needed_seconds": 6.0,
     }
     # The same chain runs when its deadline holds it.
-    result, editor, *_ = execute(
+    result, editor, *_ = execute_frozen(
         monkeypatch,
         support_override=support,
         edit_batching=settings_,
@@ -388,14 +392,27 @@ def test_a_chain_its_deadline_cannot_hold_is_refused_with_its_seconds(monkeypatc
     assert len(editor.requests) == 3 and not deadline_reports(editor)
 
 
+# Test-only whole-second origin: every frozen deadline is exact in floating point.
+FROZEN_NOW = 1024.0
+
+
+def execute_frozen(monkeypatch: Any, **kwargs: Any) -> Any:
+    """Run `execute` with one frozen clock for every deadline reader on the chain path.
+
+    The pass runner derives each pass window from its own reading and hands the deadline to
+    the pipeline, support assembly and auto-reference steps, which hold their own clock
+    parameters. All of them must read the same frozen value or an exact-deadline outcome
+    depends on speed.
+    """
+
+    freeze_monotonic(monkeypatch, FROZEN_NOW, pass_execution, sys.modules[execute.__module__])
+    return execute(monkeypatch, **kwargs)
+
+
 def test_a_chain_its_deadline_holds_exactly_runs(monkeypatch: Any) -> None:
-    # The refusal is strict: needed == available runs. The harness and the pass runner read
-    # one frozen whole-second clock, so the 6 s are exact in floating point (test-only).
-    start = float(math.floor(time.monotonic()))
-    frozen = SimpleNamespace(monotonic=lambda: start)
-    for module in (pass_execution, sys.modules[execute.__module__]):
-        monkeypatch.setattr(module, "time", frozen)
-    result, editor, *_ = execute(
+    # The refusal is strict: needed == available runs. One frozen clock serves the whole
+    # path, so the 6 s are exact in floating point and independent of runner speed.
+    result, editor, *_ = execute_frozen(
         monkeypatch,
         support_override=independent_request(objects=3),
         edit_batching=batching(maximum=1),
@@ -405,6 +422,34 @@ def test_a_chain_its_deadline_holds_exactly_runs(monkeypatch: Any) -> None:
     )
     assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
     assert len(editor.requests) == 3 and not deadline_reports(editor)
+
+
+def test_an_exact_deadline_chain_does_not_depend_on_runner_speed(monkeypatch: Any) -> None:
+    # A first editor call that really takes longer than a pass window leaves the frozen
+    # clock still: any deadline reader left on the real clock would now read a spent window.
+    result, editor, *_ = execute_frozen(
+        monkeypatch,
+        support_override=independent_request(objects=3),
+        edit_batching=batching(maximum=1),
+        editor=BoxEditor(first_call_delay_seconds=1.1),
+        visual=BoxVisual(),
+        deadline_seconds=6.0,
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert len(editor.requests) == 3 and not deadline_reports(editor)
+
+
+def test_a_chain_one_second_short_is_refused_with_a_frozen_clock(monkeypatch: Any) -> None:
+    result, editor, *_ = execute_frozen(
+        monkeypatch,
+        support_override=independent_request(objects=3),
+        edit_batching=batching(maximum=1),
+        deadline_seconds=5.0,
+    )
+    assert result.reason_codes == ("edit_batch_deadline_exceeded",)
+    assert not editor.requests
+    (document,) = deadline_reports(editor)
+    assert document["available_seconds"] == 5.0 and document["needed_seconds"] == 6.0
 
 
 def test_an_editor_placed_plan_is_never_batched(monkeypatch: Any) -> None:
