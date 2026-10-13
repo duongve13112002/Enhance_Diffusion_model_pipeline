@@ -27,6 +27,12 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.audit_service import AuditInvocation, QwenAuditService
+from image_correction.count_observation import (
+    CountBound,
+    CountDirection,
+    count_check_status,
+    observe_count,
+)
 from image_correction.count_removal import (
     COUNT_REMOVAL_SELECT_REVISION,
     CountRemovalError,
@@ -740,16 +746,24 @@ def test_binding_refuses_an_unsorted_selection() -> None:
         bind(task, ("cand-01", "cand-01"), candidates)
 
 
-def test_overlap_with_kept_instance_refuses() -> None:
-    # Pre-mortem 2.4: a kept mask sharing a pixel with the union would be edited too.
+def test_overlap_with_kept_instance_binds_and_a_lost_kept_instance_fails() -> None:
+    # Decision 307: a union touching a kept instance of the same removal is bound, so the
+    # editor runs; only the selected mask is the union, and the final count decides.
     masks = (_mask((0, 0, 3, SIDE)), _mask((2, 0, 5, SIDE)), _mask((6, 0, 8, SIDE)))
     candidates = sam_candidates(masks)
     task = removal_task(
         count_plan(t1_ledger(), T1_PROMPT), COUNT_REGION, candidates, width=SIDE, height=SIDE
     )
-    with pytest.raises(CountRemovalError, match="count_removal_kept_instance_overlap"):
-        bind(task, ("cand-01",), candidates)
-    assert bind(task, ("cand-03",), candidates).selected_candidate_ids == ("cand-03",)
+    binding = bind(task, ("cand-01",), candidates)
+    assert binding.selected_candidate_ids == ("cand-01",)
+    assert binding.union_mask_sha256 == combine_masks((masks[0],), width=SIDE, height=SIDE).sha256
+    # The touched kept instance lost in the edit leaves 1 of the 2 cups: never a match.
+    lost = observe_count("two cups", CountBound.EXACT, 2, 1, ("cups",))
+    assert lost.typed and lost.direction is CountDirection.DEFICIT
+    satisfied = RequirementStatus.SATISFIED
+    assert count_check_status(satisfied, "two cups", lost, ("cups",)) is not satisfied
+    kept = observe_count("two cups", CountBound.EXACT, 2, 2, ("cups",))
+    assert count_check_status(satisfied, "two cups", kept, ("cups",)) is satisfied
 
 
 def _pixels(png: bytes) -> set[tuple[int, int]]:

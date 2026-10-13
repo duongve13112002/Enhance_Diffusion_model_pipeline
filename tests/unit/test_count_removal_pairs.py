@@ -50,11 +50,15 @@ def columns(*indices: int) -> tuple[bytes, ...]:
 
 
 def pair_request(
-    masks: dict[str, tuple[bytes, ...]], selected: dict[str, tuple[str, ...]]
+    masks: dict[str, tuple[bytes, ...]],
+    selected: dict[str, tuple[str, ...]],
+    *,
+    plan: Any = None,
+    settings: Any = None,
 ) -> tuple[Any, FrozenSupportPreview]:
     """Two counted removals, each with its own bound k-selection, from one frozen preview."""
 
-    plan = pair_plan()
+    plan = plan or pair_plan()
     base = _request(selection="all")
     digest = canonical_plan_sha256(plan)
     replay = base.reviewed_plan.model_copy(
@@ -66,7 +70,7 @@ def pair_request(
     request = replace(
         base,
         reviewed_plan=replay,
-        support_preview_settings=preview_settings(),
+        support_preview_settings=settings or preview_settings(),
         evidence=replace(base.evidence, plan_sha256=digest),
     )
     payload = create_support_preview(request, PerQuerySam(masks), max_bytes=1_000_000)
@@ -150,14 +154,19 @@ def test_a_removal_of_an_instance_the_other_keeps_still_edits(
     assert work.edit_request.native_mask.image.descriptor.sha256 == expected.sha256
 
 
-def test_two_removals_of_one_shared_instance_edit_it() -> None:
-    # Both remove column 0 and neither keeps what the other removes: consistent, so edited.
+def test_two_removals_of_one_shared_instance_refuse_by_name() -> None:
+    # R3-COUNT-SAME-TARGET (replaces the 306b "consistent, so edited" case): both select
+    # column 0, so one object would go while each removal attests its own M - k.
     request, _ = pair_request(
         {COUNT_REGION: column_masks(3), PLATES_REGION: columns(0, 4, 5)},
         {COUNT_REGION: ("cand-01",), PLATES_REGION: ("cand-11",)},
     )
     work = assemble(request)
-    assert work.support_status is SupportStatus.READY, work.support_reason_code
+    assert (work.support_status, work.support_reason_code) == (
+        SupportStatus.NEEDS_REVIEW,
+        "count_removal_shared_instance",
+    )
+    assert work.edit_request is None
 
 
 class UniqueSam(SamDouble):

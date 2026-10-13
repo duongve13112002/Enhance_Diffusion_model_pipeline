@@ -177,6 +177,16 @@ def _revalidated_attestation(value: object) -> RelationCandidateAttestation:
     return rebuilt
 
 
+class CandidateRouteRefusalError(Exception):
+    """A route refused the job before any provider call (MASKFREE N2).
+
+    ``code`` must be a route-eligibility refusal (``ROUTE_ELIGIBILITY_REFUSALS``); the
+    coordinator then settles the job under that name instead of an ambiguous outcome.
+    """
+
+    code: str
+
+
 @dataclass(frozen=True, slots=True)
 class CandidateExecutionContext:
     """Per-attempt control values; no provider choice is hidden in the context."""
@@ -709,6 +719,7 @@ class CandidateCoordinator:
             result: CorrectionPipelineResult | None = None
             execution_error = False
             authority_refused = False
+            route_refusal: str | None = None
             cleanup_ok = True
             domain_gate = self._domain_gates.setdefault(
                 route.resource_domain,
@@ -761,6 +772,11 @@ class CandidateCoordinator:
             except AutoReferenceRevokedError:
                 execution_error = True
                 authority_refused = True
+            except CandidateRouteRefusalError as error:
+                execution_error = True
+                # Only an allowlisted name is recorded; anything else stays ambiguous.
+                if getattr(error, "code", None) in ROUTE_ELIGIBILITY_REFUSALS:
+                    route_refusal = error.code
             except Exception:
                 execution_error = True
             finally:
@@ -812,6 +828,18 @@ class CandidateCoordinator:
                         CorrectionJobState.FAILED,
                         expected_etag=current.etag,
                         reason_code="auto_reference_authority_revoked",
+                    )
+                if route_refusal is not None:
+                    # The route refused before any provider call, so the outcome is known.
+                    if automatic_exits:
+                        return self._automatic_exit(
+                            job_id, "G34", route_refusal, expected_etag=current.etag
+                        )
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.NEEDS_REVIEW,
+                        expected_etag=current.etag,
+                        reason_code=route_refusal,
                     )
                 if automatic_exits:
                     # Never retried: the provider may have been reached (PM rule 6).
@@ -1477,7 +1505,13 @@ class CandidateCoordinator:
         if self._settings.automatic_count_pass != "count_verified":
             return False
         decision, visual = result.final_decision, result.visual_report
-        chained = bool(result.multipass or result.multipass_final_verifications)
+        # EDIT-BATCHING N1: a pass-level result of a chain is a chain too, so it never
+        # attests through the single-result path.
+        chained = bool(
+            result.multipass
+            or result.multipass_final_verifications
+            or result.chained_support is not None
+        )
         if (
             result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
             or decision is None

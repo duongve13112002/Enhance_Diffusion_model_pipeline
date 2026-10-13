@@ -235,6 +235,7 @@ def preview_settings(**values: Any) -> SupportPreviewSettings:
             "preview_max_side": 8,
             "expected_external_sam_provenance": None,
             "relation_envelope_mode": "reviewed_hull",
+            "same_instance_min_overlap": 0.5,
         }
         | values
     )

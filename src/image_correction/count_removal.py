@@ -27,6 +27,11 @@ are all T2 removals of it ("remove one cup" and "remove two of the cups"); the a
 reads each member's k_i and the region's k must be their sum, still 1 <= k < M. A COUNT
 total among them is never merged (the plan refuses it by name).
 
+R3-COUNT-SAME-TARGET: no physical instance is removed by two counted removals. Removals
+whose texts the grammar reads against each other's target merge or refuse at assembly;
+``check_removals_distinct`` refuses any two whose selections share an instance, at the
+mint and at support assembly.
+
 Every other form (at least, at most, relative, unquantified, negative, unreadable or
 other-language numerals) refuses. The selection reply must report the M visible instances
 and exactly k distinct labels of the SAM set; anything else refuses, nothing is guessed.
@@ -65,13 +70,15 @@ from image_correction.count_observation import (
     observe_count,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
-from image_correction.masking import combine_masks, masks_overlap, validate_mask_png
+from image_correction.masking import combine_masks, shares_instance, validate_mask_png
 from image_correction.observation_audit import PLACEMENT_COORDINATE_SCALE, trusted_count
 from image_correction.sam3_contracts import SamCandidate
 from image_correction.support_preview import PluralCandidateApproval
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
 COUNT_REMOVAL_SELECT_REVISION: Final = "COUNT_REMOVAL_SELECT_V01"
+# Protocol-bound refusal name: two counted removals whose SAM sets share an instance.
+COUNT_REMOVAL_SHARED_INSTANCE: Final = "count_removal_shared_instance"
 # Protocol-bound: the client spends at most one structural repair per call
 # (``QwenClient.request_validated``), as for the placement calls.
 MAX_SCHEMA_REPAIRS: Final = 1
@@ -703,8 +710,10 @@ def bind_selection(
 ) -> CountSelectionBinding:
     """Bind the chosen instances by id, mask digest and union digest.
 
-    Refuses when the union touches a kept instance: a kept mask that shares a pixel with
-    a removed one would be edited too (pre-mortem 2.4, merged or overlapping instances).
+    Decision 307: a union that touches or overlaps a kept instance of the same removal is
+    not refused; the editor runs, and the pass and whole verifications decide (the kept
+    count must read M - k and every keep requirement must hold), so a damaged or lost kept
+    instance fails closed.
     """
 
     candidates = tuple(candidates)
@@ -718,20 +727,12 @@ def bind_selection(
     ):
         raise CountRemovalError("count_removal_selection_invalid")
     masks = _decoded_masks(candidates, width=width, height=height)
-    selected = set(selected_candidate_ids)
     try:
         union = combine_masks(
             tuple(masks[item] for item in selected_candidate_ids), width=width, height=height
         )
-        overlap = any(
-            masks_overlap(union.png, masks[item], width=width, height=height)
-            for item in task.candidate_ids
-            if item not in selected
-        )
     except ValueError:
         raise CountRemovalError("count_removal_mask_invalid") from None
-    if overlap:
-        raise CountRemovalError("count_removal_kept_instance_overlap")
     digest_by_id = dict(zip(task.candidate_ids, task.mask_sha256s, strict=True))
     return CountSelectionBinding(
         requirement_id=task.requirement_id,
@@ -744,8 +745,53 @@ def bind_selection(
     )
 
 
+def check_removals_distinct(
+    selections: Mapping[str, Sequence[SamCandidate]],
+    *,
+    width: int,
+    height: int,
+    min_overlap: float,
+) -> None:
+    """No physical instance is removed by two counted removals (R3-COUNT-SAME-TARGET).
+
+    ``selections`` maps each count region of one plan to its k selected SAM instances.
+    Two selections that share an instance (masks meeting ``min_overlap`` of the smaller
+    one, ``masking.shares_instance``) remove one object while each removal attests its own
+    M - k. Spellings the change grammar cannot fold ("Tasse" and "Tassen", "cup" and "mug")
+    reach here as two removals, so they refuse by name (``count_removal_shared_instance``).
+    A selection that overlaps another removal's kept instance is not refused (decision
+    306b): that removal's typed M - k and keep checks then fail closed.
+    """
+
+    if (
+        isinstance(min_overlap, bool)
+        or not isinstance(min_overlap, (int, float))
+        or not math.isfinite(min_overlap)
+        or not 0 < min_overlap <= 1
+    ):
+        raise CountRemovalError("count_removal_overlap_unconfigured")
+    masks = {
+        region_id: tuple(_decoded_masks(candidates, width=width, height=height).values())
+        for region_id, candidates in selections.items()
+    }
+    regions = sorted(masks)
+    try:
+        shared = any(
+            shares_instance(
+                masks[first], masks[second], width=width, height=height, min_overlap=min_overlap
+            )
+            for number, first in enumerate(regions)
+            for second in regions[number + 1 :]
+        )
+    except ValueError:
+        raise CountRemovalError("count_removal_mask_invalid") from None
+    if shared:
+        raise CountRemovalError(COUNT_REMOVAL_SHARED_INSTANCE)
+
+
 __all__ = [
     "COUNT_REMOVAL_SELECT_REVISION",
+    "COUNT_REMOVAL_SHARED_INSTANCE",
     "KEEP_REQUIREMENT_KINDS",
     "MAX_REQUEST_TIMEOUT_SECONDS",
     "MAX_SCHEMA_REPAIRS",
@@ -756,6 +802,7 @@ __all__ = [
     "CountSelectionBinding",
     "CountSelectionOutcome",
     "bind_selection",
+    "check_removals_distinct",
     "count_bindings",
     "parse_selection",
     "removal_attested",

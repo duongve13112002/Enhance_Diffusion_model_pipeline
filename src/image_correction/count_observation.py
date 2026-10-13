@@ -244,6 +244,18 @@ def application_change(text: str, bound_entities: tuple[str, ...]) -> int | None
     return change
 
 
+def reads_target(text: str, target: str) -> bool:
+    """Whether the closed grammar reads ``text`` as a change or a total of ``target``.
+
+    R3-COUNT-SAME-TARGET: the readers match an English noun in either number ("cup" and
+    "cups", "person" and "people"), so two counted removals whose texts read against each
+    other's SAM target count one set of instances. The numerals are not checked here: any
+    reading names the target.
+    """
+
+    return read_change(text, (target,)) is not None or read_claim(text, (target,)) is not None
+
+
 def claim_agrees(claim: CountClaim, form: CountBound, requested: int | None) -> bool:
     """Whether the reply's form and number are the claim the application read (I1).
 
@@ -570,5 +582,6 @@ __all__ = [
     "is_typed",
     "observe_count",
     "read_numerals",
+    "reads_target",
     "text_numerals",
 ]

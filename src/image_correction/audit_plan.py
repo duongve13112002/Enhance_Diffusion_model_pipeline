@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Final, Literal, Self
 
@@ -118,7 +119,8 @@ def count_removal_names(
     """Decision 303b: the names one counted removal's target goes by.
 
     Two counted removals whose names meet remove from one target: the same requirement or
-    bound requirement item, the same plan entity, or the same NFKC-casefolded SAM text. Their
+    bound requirement item, the same plan entity, or the same NFKC-casefolded SAM text
+    (``count_removals_meet`` also joins texts the count grammar reads against each other). Their
     independent selections over one SAM set could double-count or contradict, so the
     application merges change-form removals of one target into one counted removal of the
     summed k (decision 306a) and otherwise refuses them by name (``count_removal_same_entity``),
@@ -134,6 +136,34 @@ def count_removal_names(
             *(("item", item) for item in depends_on),
             *(("entity", item) for item in entity_ids),
         }
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CountRemovalIdentity:
+    """What one counted removal's target goes by: its names, member texts and SAM text."""
+
+    names: frozenset[tuple[str, str]]
+    texts: tuple[str, ...]
+    sam_text: str
+
+
+def count_removals_meet(left: CountRemovalIdentity, right: CountRemovalIdentity) -> bool:
+    """R3-COUNT-SAME-TARGET: whether two counted removals name one target.
+
+    Their names meet (``count_removal_names``), or the closed count grammar reads a member
+    text of one as a change or total of the other's SAM text ("remove one cup" against
+    "cups"; ``count_observation.reads_target``). Spellings the grammar cannot fold and
+    synonyms are left to the SAM instance check (``count_removal.check_removals_distinct``).
+    """
+
+    # Deferred: the grammar module imports this one.
+    from image_correction.count_observation import reads_target
+
+    if left.names & right.names:
+        return True
+    return any(reads_target(text, right.sam_text) for text in left.texts) or any(
+        reads_target(text, left.sam_text) for text in right.texts
     )
 
 
@@ -877,7 +907,7 @@ def _validate_count_regions(plan: _PlanData) -> None:
     requirement, or (decision 306a) merges distinct non-COUNT, non-negative removals of one
     target. Decision 302b: that edit is one plan edit and may share the plan, and an editor
     request, with other edits. Decision 303b: a plan may carry several, each on its own
-    target; two of one target refuse by name (``count_removal_names``). The plan grants
+    target; two of one target refuse by name (``count_removals_meet``). The plan grants
     no instance: the automatic authorization selects and binds them, and every other path
     refuses the selection.
     """
@@ -892,7 +922,7 @@ def _validate_count_regions(plan: _PlanData) -> None:
     if type(plan) is not AuditPlan:
         raise ValueError("a count selection belongs only to an executable AuditPlan")
     requirement_by_id = {item.id: item for item in plan.requirements}
-    seen: list[frozenset[tuple[str, str]]] = []
+    seen: list[CountRemovalIdentity] = []
     for region in count_regions:
         owners = [edit for edit in plan.edits if region.id in edit.region_ids]
         if len(owners) != 1:
@@ -929,9 +959,12 @@ def _validate_count_regions(plan: _PlanData) -> None:
                 for item in members
             )
         )
-        if any(names & other for other in seen):
+        identity = CountRemovalIdentity(
+            names, tuple(item.text for item in members), region.sam_text or ""
+        )
+        if any(count_removals_meet(identity, other) for other in seen):
             raise ValueError(f"{COUNT_REMOVAL_SAME_ENTITY}: two counted removals of one target")
-        seen.append(names)
+        seen.append(identity)
 
 
 class AuditPlan(_PlanData):

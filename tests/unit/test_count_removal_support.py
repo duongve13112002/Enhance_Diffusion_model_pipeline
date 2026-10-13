@@ -21,7 +21,13 @@ from hypothesis import strategies as st
 from PIL import Image
 
 import image_correction.correction_review_operator as operator_module
-from image_correction.audit_plan import AuditPlan, EditOperationKind, RegionKind, RegionSelection
+from image_correction.audit_plan import (
+    AuditPlan,
+    EditOperationKind,
+    RegionKind,
+    RegionSelection,
+    RequirementStatus,
+)
 from image_correction.automatic_review import (
     AUTOMATIC_PLURAL_APPROVAL_UNAVAILABLE,
     AUTOMATIC_REVIEWER_ID,
@@ -35,6 +41,7 @@ from image_correction.config import (
 )
 from image_correction.correction_pipeline import SupportStatus
 from image_correction.correction_review_operator import _count_selection_approval
+from image_correction.count_observation import CountBound, count_check_status, observe_count
 from image_correction.count_removal import (
     CountSelectionOutcome,
     bind_selection,
@@ -590,19 +597,22 @@ def test_operator_refuses_every_unbound_selection_at_g29(reply: Any, reason: str
     assert (caught.value.gate_id, caught.value.reason_code) == ("G29", reason)
 
 
-def test_operator_refuses_overlap_untyped_trigger_and_a_missing_result() -> None:
+def test_operator_proceeds_on_kept_overlap_and_refuses_untyped_trigger_and_absence() -> None:
     def never(*_args: Any) -> Any:
         raise AssertionError("the VLM must not be asked")
 
-    # Two instances share a pixel: removing one would edit the kept one too.
-    merged = sam_candidates(
-        (_mask((0, 0, 2, SIDE)), _mask((1, 0, 3, SIDE)), _mask((5, 0, 6, SIDE)))
+    # Decision 307: two instances share a pixel; the removal is still approved and the
+    # editor runs, so a lost kept cup is caught by the count verification instead.
+    first = _mask((0, 0, 2, SIDE))
+    merged = sam_candidates((first, _mask((1, 0, 3, SIDE)), _mask((5, 0, 6, SIDE))))
+    approval = _approve(
+        lambda *_args: (CountSelectionOutcome(("cand-01",), None), EVIDENCE), candidates=merged
     )
-    with pytest.raises(AutomaticRefusal) as caught:
-        _approve(
-            lambda *_args: (CountSelectionOutcome(("cand-01",), None), EVIDENCE), candidates=merged
-        )
-    assert caught.value.reason_code == "automatic_count_removal_kept_instance_overlap"
+    assert approval.selected_candidate_ids == ("cand-01",)
+    assert approval.union_mask_sha256 == combine_masks((first,), width=SIDE, height=SIDE).sha256
+    lost = observe_count("two cups", CountBound.EXACT, 2, 1, ("cups",))
+    satisfied = RequirementStatus.SATISFIED
+    assert count_check_status(satisfied, "two cups", lost, ("cups",)) is not satisfied
     # Two visible for "two cups" is no surplus: no selection call is spent.
     with pytest.raises(AutomaticRefusal) as exact:
         _approve(never, candidates=sam_candidates(column_masks(2)))

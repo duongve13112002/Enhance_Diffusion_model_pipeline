@@ -21,7 +21,10 @@ from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
 )
-from image_correction.candidate_coordinator import CandidateExecutionContext
+from image_correction.candidate_coordinator import (
+    CandidateExecutionContext,
+    CandidateRouteRefusalError,
+)
 from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import (
     EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
@@ -90,10 +93,11 @@ class OpenAIImagesCorrectionRouteError(RuntimeError):
     """A reviewed Images Edit route lost an exact safety or lifecycle binding."""
 
 
-class CapacityOneRouteRefusalError(OpenAIImagesCorrectionRouteError):
+class CapacityOneRouteRefusalError(OpenAIImagesCorrectionRouteError, CandidateRouteRefusalError):
     """A capacity-one route refused a job other than an editor-placed ADD (decision 300).
 
-    ``code`` names the refusal in a pipeline result that swallows the error.
+    ``code`` names the refusal in a pipeline result that swallows the error, and in the
+    coordinator's settlement when ``execute`` raises it (MASKFREE N2).
     """
 
     code = CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY

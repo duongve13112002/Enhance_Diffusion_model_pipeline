@@ -49,6 +49,7 @@ from image_correction.audit_plan import (
     COUNT_SELECTION_SCHEMA_VERSION,
     EDITOR_PLACED_SCHEMA_VERSION,
     MAX_SHORT_TEXT,
+    CountRemovalIdentity,
     EditOperationKind,
     ObservationType,
     Recommendation,
@@ -56,6 +57,7 @@ from image_correction.audit_plan import (
     RequirementKind,
     RequirementStatus,
     count_removal_names,
+    count_removals_meet,
 )
 from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
@@ -728,10 +730,14 @@ def assemble_audit_plan(
             "Some requirements could not be verified from the image."
         ]
         return base
-    names = {
-        index: count_removal_names(
-            ledger.requirements[index].id,
-            ledger.requirements[index].depends_on,
+    identities = {
+        index: CountRemovalIdentity(
+            count_removal_names(
+                ledger.requirements[index].id,
+                ledger.requirements[index].depends_on,
+                proposals[index].target,
+            ),
+            (ledger.requirements[index].text,),
             proposals[index].target,
         )
         for index in violated
@@ -739,12 +745,12 @@ def assemble_audit_plan(
     }
     # Decision 303b: every counted removal is its own plan edit, but two of one target would
     # select over one SAM set independently. Decision 306a: removals of one target merge into
-    # one counted removal of the summed k when every member is a T2 removal of the same SAM
-    # text; any other cluster (a COUNT total among them, another spelling of the target)
-    # refuses by name, never coupled or picked.
+    # one counted removal of the summed k when every member is a T2 removal of the lead's
+    # SAM text; any other cluster (a COUNT total among them, a text the grammar does not
+    # read as a removal of that target) refuses by name, never coupled or picked.
     merged: dict[int, tuple[int, ...]] = {}
     same_target: list[int] = []
-    for cluster in _removal_clusters(names):
+    for cluster in _removal_clusters(identities):
         if len(cluster) == 1:
             continue
         if _mergeable(cluster, ledger=ledger, proposals=proposals):
@@ -875,12 +881,12 @@ def assemble_audit_plan(
 
 
 def _removal_clusters(
-    names: Mapping[int, frozenset[tuple[str, str]]],
+    identities: Mapping[int, CountRemovalIdentity],
 ) -> list[tuple[int, ...]]:
-    """The counted removals grouped by meeting names, transitively, each in ledger order."""
+    """The counted removals grouped by ``count_removals_meet``, transitively, in ledger order."""
 
     clusters: list[tuple[int, ...]] = []
-    pending = sorted(names)
+    pending = sorted(identities)
     while pending:
         cluster = {pending.pop(0)}
         grown = True
@@ -888,7 +894,9 @@ def _removal_clusters(
             joined = [
                 index
                 for index in pending
-                if any(names[index] & names[member] for member in cluster)
+                if any(
+                    count_removals_meet(identities[index], identities[member]) for member in cluster
+                )
             ]
             grown = bool(joined)
             cluster.update(joined)
@@ -904,15 +912,25 @@ def _mergeable(
     proposals: Mapping[int, EditProposal],
 ) -> bool:
     """Decision 306a: every member is a T2 removal (no COUNT total, no negative) of one
-    folded SAM text, and the summed k stays a valid ``selection_count``."""
+    target, and the summed k stays a valid ``selection_count``.
+
+    One target: every member has one folded SAM text, or (R3-COUNT-SAME-TARGET) the change
+    grammar reads every member text as a removal of the lead's SAM text ("remove one cup"
+    and "remove one of the cups"), which the merged region then queries.
+    """
+
+    # Deferred: the grammar module imports this one.
+    from image_correction.count_observation import application_change
 
     texts = {
         " ".join(unicodedata.normalize("NFKC", proposals[index].target).casefold().split())
         for index in cluster
     }
+    lead = proposals[cluster[0]].target
+    changes = [application_change(ledger.requirements[index].text, (lead,)) for index in cluster]
     counts = [proposals[index].remove_count or 0 for index in cluster]
     return (
-        len(texts) == 1
+        (len(texts) == 1 or all(change is not None and change < 0 for change in changes))
         and all(
             ledger.requirements[index].kind not in {RequirementKind.COUNT, RequirementKind.NEGATIVE}
             for index in cluster
