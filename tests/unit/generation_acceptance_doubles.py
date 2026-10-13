@@ -2,22 +2,26 @@
 
 The verifier transport, the identity judge and the DINO backend here are scripted test
 doubles; nothing in this module is live inference. Images are tiny synthetic PNGs, ledgers
-come from the real structured-tags ledger builder, and reports are assembled by the real
+come from the real structured-tags ledger builder or the real planner-payload binder (with a
+scripted planner reply), and reports are assembled by the real
 ``assemble_generation_verification_payload`` so they pass the same strict validation as a
 served reply.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from PIL import Image
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.config import RequirementPlannerSettings, load_runtime_settings
 from image_correction.contracts import ImageSize
 from image_correction.count_observation import text_numerals
 from image_correction.editor_contracts import (
@@ -35,6 +39,7 @@ from image_correction.generation_acceptance import (
     candidate_request_id,
     references_sha256,
 )
+from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.observation_verify import (
     assemble_generation_verification_payload,
     generation_revision,
@@ -42,8 +47,12 @@ from image_correction.observation_verify import (
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.requirement_ledger import (
+    ExtractionMethod,
     RequirementLedger,
+    RequirementPlannerPayload,
     build_structured_requirement_ledger,
+    ledger_from_planner_payload,
+    planner_segments,
 )
 from image_correction.verification_contracts import (
     VerificationEvidenceSource,
@@ -61,8 +70,12 @@ from image_correction.visual_verifier import (
     generation_requirements_sha256,
 )
 
+_ROOT = Path(__file__).resolve().parents[2]
 JOB_ID = "gen-job-1"
-PROMPT_TAGS = "entity:horse, count:two horses, negative:spoon, attribute:black fur"
+# No count tag: a structured-tags ledger never binds a COUNT item to an ENTITY, so its count
+# is unverifiable (R3-COUNT-READING invariant I3) and the default job could never pass. Count
+# behaviour runs on planner-bound ledgers (``COUNT_PROMPT``, ``count_ledger``).
+PROMPT_TAGS = "entity:horse, attribute:brown mane, negative:spoon, attribute:black fur"
 SATISFIED = "yes - clearly shown"
 NEGATIVE_SATISFIED = "yes - forbidden item absent"
 NEGATIVE_VIOLATED = "no - forbidden item present"
@@ -119,6 +132,66 @@ def tags_ledger(text: str = PROMPT_TAGS) -> tuple[str, RequirementLedger]:
         declared_format=PromptFormat.TAGS,
     )
     return text, build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+
+
+# A natural-language count job: the COUNT span holds the ENTITY span, so the planner ledger
+# binds them by span (``depends_on``) and the count is comparable.
+COUNT_PROMPT = "Two horses with black fur."
+COUNT_ITEMS = (
+    ("entity", "horses"),
+    ("count", "Two horses"),
+    ("attribute", "horses with black fur"),
+)
+
+
+@functools.cache
+def _planner() -> RequirementPlannerSettings:
+    planner = load_runtime_settings("configs/dev.yaml", _ROOT).settings.requirement_planner
+    assert planner is not None
+    return planner
+
+
+def count_ledger(
+    text: str = COUNT_PROMPT, items: Sequence[tuple[str, str]] = COUNT_ITEMS
+) -> tuple[str, RequirementLedger]:
+    """The raw original prompt and its trusted planner ledger (labelled double: the planner
+    reply is scripted as ``items``, each ``(kind, excerpt)``; binding and coverage are the real
+    ledger code with the dev profile's planner limits)."""
+
+    envelope = build_prompt_envelope(
+        prompt_id="original-prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=text,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    planner = _planner()
+    segments = planner_segments(envelope, max_atomic_excerpt_units=planner.max_atomic_excerpt_units)
+    payload = RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "2",
+            "requirements": [
+                {
+                    "segment": next(item.index for item in segments if excerpt in item.text),
+                    "kind": kind,
+                    "excerpt": excerpt,
+                }
+                for kind, excerpt in items
+            ],
+        }
+    )
+    ledger = ledger_from_planner_payload(
+        original=envelope,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.QWEN,
+        provider_id="planner-double",
+        attempts=(),
+        max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
+        min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
+        max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
+    )
+    assert is_trusted_generation_ledger(ledger)
+    return text, ledger
 
 
 INDEX_SEED: Any = object()

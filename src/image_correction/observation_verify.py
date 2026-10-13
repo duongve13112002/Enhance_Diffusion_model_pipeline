@@ -443,7 +443,7 @@ def assemble_verification_payload(
     ``count_texts`` names, per COUNT requirement id, the text whose numerals type the
     requested number (default: the judged text). ``count_entities`` names, per COUNT
     requirement id, the recorded texts of the ledger entities the item is bound to (I3); a
-    lenient count form is lifted only against one of them.
+    count form is read only when its counted noun phrase is one of them.
     """
 
     schema = verification_schema(

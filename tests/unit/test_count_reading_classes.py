@@ -1,9 +1,12 @@
-"""R3-COUNT-READING attempt 2: the bug classes the attempt-1 reviews found, one test per class.
+"""R3-COUNT-READING: the bug classes the reviews found, one test per class.
 
-Classes: a range with a relative or operator lead (F1), scale and multiplier words (F2), one
-digit definition (F3), cross-language homographs (F4), Korean determiner gating (F6, Gemini
-F-02, F-01), table misreads (F7), relative amounts on every path (F8), a spaced dash range
-(F-04) and the surviving reviewer mutants R1-R3 (F5). CPU only; no inference.
+Attempt 2 classes: a range with a relative or operator lead (F1), scale and multiplier words
+(F2), one digit definition (F3), cross-language homographs (F4), Korean determiner gating (F6,
+Gemini F-02, F-01), table misreads (F7), relative amounts on every path (F8), a spaced dash
+range (F-04) and the surviving reviewer mutants R1-R3 (F5). Attempt 3 classes (allowlist
+grammar): an unread range or dash (N1), a multiplier entity (N2), a verb or participle around
+the count (N3, in F8), the Korean ordinal mutant (M3), a Korean occasion counter (P3) and the
+real COUNT texts of the inventory. CPU only; no inference.
 """
 
 from __future__ import annotations
@@ -15,14 +18,7 @@ from hypothesis import strategies as st
 from image_correction import count_claims
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementStatus
-from image_correction.count_claims import (
-    ClaimKind,
-    CountClaim,
-    _kinds,
-    _Language,
-    read_claim,
-    reads_relative,
-)
+from image_correction.count_claims import ClaimKind, CountClaim, Grammar, _kinds, read_claim
 from image_correction.count_numerals import (
     ENGLISH_OWNED,
     SUPPORTED_LANGUAGES,
@@ -65,7 +61,7 @@ def spell(number: int, *, article: bool, conjunction: bool, hyphen: bool) -> str
 
 
 S, U = RequirementStatus.SATISFIED, RequirementStatus.UNVERIFIABLE
-RANGE, MORE, FEWER = ClaimKind.RANGE, ClaimKind.MORE, ClaimKind.FEWER
+RANGE = ClaimKind.RANGE
 
 
 def _status(
@@ -111,14 +107,20 @@ def test_a_range_with_a_relative_or_operator_lead_reads_no_claim(text: str, enti
 
 
 @pytest.mark.parametrize(
-    "text",
-    ["减少2到4个杯子", "加两到四个杯子", "再加2~4个杯子", "删除2-4个杯子", "追加で2~4匹の猫"],
+    ("text", "entity"),
+    [
+        ("减少2到4个杯子", "杯子"),
+        ("加两到四个杯子", "杯子"),
+        ("再加2~4个杯子", "杯子"),
+        ("删除2-4个杯子", "杯子"),
+        ("追加で2~4匹の猫", "猫"),
+    ],
 )
-def test_a_relative_lead_before_a_range_is_relative_even_with_the_amount_as_total(
-    text: str,
+def test_a_relative_lead_before_a_range_is_unverifiable_even_with_the_amount_as_total(
+    text: str, entity: str
 ) -> None:
-    assert reads_relative(text)
-    assert _status(text, CountBound.EXACT, 2, 2, ("杯子", "猫")) is U
+    assert read_claim(text, [entity]) is None
+    assert _status(text, CountBound.EXACT, 2, 2, (entity,)) is U
 
 
 @pytest.mark.parametrize(
@@ -327,13 +329,12 @@ def test_the_english_owned_words_are_the_shared_spaced_keys() -> None:
 
 @pytest.mark.parametrize("entity", ["apples", "mugs", "red cats"])
 @pytest.mark.parametrize("article", [False, True])
-def test_every_english_numeral_1_to_999_is_typed_and_attested_without_claim_entities(
+def test_every_english_numeral_1_to_999_is_typed_and_attested_with_its_bound_entity(
     entity: str, article: bool
 ) -> None:
-    noun = entity
     for number in range(1, COUNT_VALUE_MAX + 1):
-        text = f"{spell(number, article=article, conjunction=True, hyphen=True)} {noun}"
-        observation = observe_count(text, CountBound.EXACT, number, number)
+        text = f"{spell(number, article=article, conjunction=True, hyphen=True)} {entity}"
+        observation = observe_count(text, CountBound.EXACT, number, number, (entity,))
         assert observation.typed, text
         assert attested_match(text, observation, (entity,)), text
 
@@ -467,6 +468,34 @@ _RELATIVE_TEXTS = [
     ("ergänze zwei Tassen", "Tassen"),
     ("再加两个杯子", "杯子"),
     ("고양이 두 마리 더", "고양이"),
+    # N3 (attempt-2 re-review): verbs and participles after the count, and their siblings.
+    ("猫を2匹追加", "猫"),
+    ("猫を二匹削除", "猫"),
+    ("猫2匹追加", "猫"),
+    ("猫を2匹加える", "猫"),
+    ("고양이 2마리 추가", "고양이"),
+    ("고양이 2마리 제거", "고양이"),
+    ("고양이 2마리 삭제", "고양이"),
+    ("เพิ่มแมว 2 ตัว", "แมว"),
+    ("ลบแมว 2 ตัว", "แมว"),
+    ("แมว 2 ตัว เพิ่ม", "แมว"),
+    ("把2个杯子删除", "杯子"),
+    ("加2个杯子", "杯子"),
+    ("2个杯子被删除", "杯子"),
+    ("2 mugs added", "mugs"),
+    ("2 mugs removed", "mugs"),
+    ("2 mugs missing", "mugs"),
+    ("another two apples", "apples"),
+    ("2 Tassen hinzufügen", "Tassen"),
+    ("2 Tassen entfernen", "Tassen"),
+    ("2 кружки добавь", "кружки"),
+    ("2 кружки удалены", "кружки"),
+    ("thêm 2 cái cốc", "cốc"),
+    ("tambahkan 2 cangkir", "cangkir"),
+    ("2 tazas añadidas", "tazas"),
+    ("2 xícaras removidas", "xícaras"),
+    ("2 tazze aggiunte", "tazze"),
+    ("2 tasses ajoutées", "tasses"),
 ]
 
 
@@ -476,24 +505,28 @@ def test_a_relative_amount_is_unverifiable_with_and_without_entities(
     text: str, entity: str, bound: CountBound
 ) -> None:
     amount = 2
+    assert read_claim(text, [entity]) is None
+    assert not is_typed(text, bound, amount, (entity,))
     for entities in ((entity,), ()):
         assert _status(text, bound, amount, amount, entities) is U, (text, entities)
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "entity", "claim"),
     [
-        "at least two mugs",
-        "two or more mugs",
-        "no more than three mugs",
-        "three mugs",
-        "o más",
-        "dos tazas o más",
-        "ou plus",
+        ("at least two mugs", "mugs", CountClaim(ClaimKind.AT_LEAST, 2)),
+        ("two or more mugs", "mugs", CountClaim(ClaimKind.AT_LEAST, 2)),
+        ("no more than three mugs", "mugs", CountClaim(ClaimKind.AT_MOST, None, 3)),
+        ("three mugs", "mugs", CountClaim(ClaimKind.EXACT, 3, 3)),
+        ("dos tazas o más", "tazas", CountClaim(ClaimKind.AT_LEAST, 2)),
+        ("deux tasses ou plus", "tasses", CountClaim(ClaimKind.AT_LEAST, 2)),
+        ("2 mugs", "mugs", CountClaim(ClaimKind.EXACT, 2, 2)),
     ],
 )
-def test_a_lenient_or_exact_text_is_not_relative(text: str) -> None:
-    assert not reads_relative(text)
+def test_a_lenient_or_exact_text_with_its_entity_still_reads(
+    text: str, entity: str, claim: CountClaim
+) -> None:
+    assert read_claim(text, [entity]) == claim
 
 
 # --- F5: the reviewer mutants ---------------------------------------------------------------
@@ -520,23 +553,190 @@ def test_r3_two_languages_that_read_different_claims_make_the_text_ambiguous(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # R3: read_claim returned the first of several claims. The grammar has no natural
-    # cross-language conflict, so two labelled test-double languages read "3 foo bar" as
+    # cross-language conflict, so two labelled test-double grammars read "3 foo bar" as
     # "at least" and "at most".
-    def language(kind: str) -> _Language:
-        return _Language(
-            leads=_kinds(exact=""),
-            after_numeral=_kinds(**{kind: "foo"}),
-            at_end=_kinds(),
-        )
+    def grammar(kind: str) -> Grammar:
+        return Grammar(spaced=True, leads=_kinds(exact=""), after_numeral=_kinds(**{kind: "foo"}))
 
-    monkeypatch.setattr(count_claims, "_CHAR", {})
-    monkeypatch.setattr(count_claims, "_SPACED", {"xa": language("at_least")})
+    monkeypatch.setattr(count_claims, "GRAMMARS", {"xa": grammar("at_least")})
     assert read_claim("3 foo bar", ["bar"]) == CountClaim(ClaimKind.AT_LEAST, 3)
     monkeypatch.setattr(
-        count_claims, "_SPACED", {"xa": language("at_least"), "xb": language("at_most")}
+        count_claims, "GRAMMARS", {"xa": grammar("at_least"), "xb": grammar("at_most")}
     )
     assert read_claim("3 foo bar", ["bar"]) is None
     monkeypatch.setattr(
-        count_claims, "_SPACED", {"xa": language("at_least"), "xb": language("at_least")}
+        count_claims, "GRAMMARS", {"xa": grammar("at_least"), "xb": grammar("at_least")}
     )
     assert read_claim("3 foo bar", ["bar"]) == CountClaim(ClaimKind.AT_LEAST, 3)
+
+
+# --- N1 (attempt 3): every listed dash joins a range; an unread range is unverifiable --------
+
+# Each folds (NFKC) to a dash or tilde of count_claims._DASHES / _TILDES.
+_LISTED_DASHES = [
+    "-", "‐", "‑", "‒", "–", "—", "−", "﹘", "－",  # noqa: RUF001
+]  # fmt: skip
+_LISTED_TILDES = ["~", "〜", "～"]  # noqa: RUF001
+
+
+@pytest.mark.parametrize("dash", _LISTED_DASHES + _LISTED_TILDES)
+def test_n1_every_listed_dash_reads_the_range_and_the_application_compares(dash: str) -> None:
+    texts = [
+        (f"2{dash}4 mugs", "mugs"),
+        (f"2{dash}4个杯子", "杯子"),
+        (f"고양이 2{dash}4마리", "고양이"),
+    ]
+    if dash in _LISTED_DASHES:
+        texts.append((f"แมว 2{dash}4 ตัว", "แมว"))
+    for text, entity in texts:
+        assert read_claim(text, [entity]) == CountClaim(RANGE, 2, 4), text
+        assert _status(text, CountBound.AT_LEAST, 2, 3, (entity,)) is S, text
+        # The reply's form and number must be the range's own end, and the count inside it.
+        for bound, requested in (
+            (CountBound.EXACT, 5),
+            (CountBound.AT_MOST, 5),
+            (CountBound.AT_LEAST, 1),
+            (CountBound.EXACT, 3),
+        ):
+            assert _status(text, bound, requested, 5, (entity,)) is U, (text, bound)
+        assert _status(text, CountBound.AT_MOST, 4, 5, (entity,)) is U, text
+
+
+@pytest.mark.parametrize("dash", ["―", "⁃", "⸺", "/", "ー", "⁓"])  # noqa: RUF001
+@pytest.mark.parametrize("bound", [CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST])
+def test_n1_an_unlisted_dash_reads_no_range_and_no_reply_lifts_it(
+    dash: str, bound: CountBound
+) -> None:
+    for text, entity in ((f"2{dash}4 mugs", "mugs"), (f"2{dash}4个杯子", "杯子")):
+        assert read_claim(text, [entity]) is None, text
+        for requested, observed in ((2, 2), (4, 4), (5, 5), (2, 3)):
+            assert _status(text, bound, requested, observed, (entity,)) is U, (text, requested)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["2 mugs on the table", "2 mugs 2", "2 or 3 mugs", "2, 4 mugs", "2 mugs, 4 cups", "mugs 2"],
+)
+def test_n1_a_text_without_a_claim_is_unverifiable_even_when_reply_and_numeral_agree(
+    text: str,
+) -> None:
+    # The attempt-2 path "claim is None and the numerals equal the reply" no longer exists.
+    assert read_claim(text, ["mugs"]) is None
+    assert _status(text, CountBound.EXACT, 2, 2, ("mugs",)) is U
+    assert not is_typed(text, CountBound.EXACT, 2, ("mugs",))
+
+
+# --- N2 (attempt 3): a multiplier or scale entity is never a subject ------------------------
+
+# text, multiplier entity, bare noun (test-only phrasings of the review and their siblings)
+_MULTIPLIER_TEXTS = [
+    ("至少2打鸡蛋", "打鸡蛋", "鸡蛋"),
+    ("至少两双鞋", "双鞋", "鞋"),
+    ("至少2对耳环", "对耳环", "耳环"),
+    ("2到4打鸡蛋", "打鸡蛋", "鸡蛋"),
+    ("两副手套", "副手套", "手套"),
+    ("少なくとも2ダースの卵", "ダースの卵", "卵"),
+    ("少なくとも2組の靴", "組の靴", "靴"),
+    ("2足の靴", "足の靴", "靴"),
+    ("적어도 2쌍 고양이", "쌍 고양이", "고양이"),
+    ("적어도 2켤레 신발", "켤레 신발", "신발"),
+    ("신발 두 켤레", "켤레 신발", "신발"),
+    ("อย่างน้อย 2 คู่ รองเท้า", "คู่ รองเท้า", "รองเท้า"),
+    ("รองเท้า 2 คู่", "คู่ รองเท้า", "รองเท้า"),
+    ("at least 2 pairs of shoes", "pairs of shoes", "shoes"),
+    ("two dozen eggs", "dozen eggs", "eggs"),
+    ("hai đôi giày", "đôi giày", "giày"),
+    ("dua pasang sepatu", "pasang sepatu", "sepatu"),
+    ("две пары обуви", "пары обуви", "обуви"),
+    ("zwei Paar Schuhe", "Paar Schuhe", "Schuhe"),
+    ("dos pares de zapatos", "pares de zapatos", "zapatos"),
+    ("dois pares de sapatos", "pares de sapatos", "sapatos"),
+    ("due paia di scarpe", "paia di scarpe", "scarpe"),
+    ("deux paires de chaussures", "paires de chaussures", "chaussures"),
+]
+
+
+@pytest.mark.parametrize(("text", "entity", "noun"), _MULTIPLIER_TEXTS)
+def test_n2_a_multiplier_entity_or_body_reads_no_claim(text: str, entity: str, noun: str) -> None:
+    for entities in ((entity,), (noun,)):
+        assert read_claim(text, entities) is None, entities
+        assert _status(text, CountBound.EXACT, 2, 2, entities) is U, entities
+        assert not is_typed(text, CountBound.EXACT, 2, entities)
+    # A bare numeral bound to the multiplier entity is refused as well.
+    assert read_claim("2", [entity]) is None
+
+
+# --- M3 and P3 (attempt 3): Korean ordinals, multiples and the occasion counter --------------
+
+
+@pytest.mark.parametrize(
+    "text", ["둘째 고양이", "둘째", "두번째", "셋째 고양이", "세다스", "두켤레"]
+)
+def test_m3_a_korean_ordinal_or_multiple_is_no_numeral_prefix(text: str) -> None:
+    # Kills the mutant that drops ``not found[2]`` in ``numeral_prefix`` (count_numerals.py).
+    assert numeral_prefix("ko", text) is None
+    assert read_claim(text, ["고양이"]) is None
+
+
+def test_m3_the_korean_counter_control_still_reads() -> None:
+    assert numeral_prefix("ko", "두마리") == (1, 2)
+    assert read_claim("고양이 두 마리", ["고양이"]) == CountClaim(ClaimKind.EXACT, 2, 2)
+
+
+@pytest.mark.parametrize(
+    "text", ["고양이 두번", "고양이 두 번", "두 번 고양이", "고양이 세 번 이상"]
+)
+def test_p3_the_korean_occasion_counter_is_not_a_count(text: str) -> None:
+    assert read_claim(text, ["고양이"]) is None
+    assert _status(text, CountBound.EXACT, 2, 2, ("고양이",)) is U
+
+
+# --- The real COUNT texts of the inventory (task file, attempt 3) ----------------------------
+
+_E = ClaimKind.EXACT
+# text, bound entity texts, claim; the source in the comment (test-only copies)
+_INVENTORY = [
+    ("Ba chiếc đèn lồng", ("đèn lồng",), CountClaim(_E, 3, 3)),  # planner_heldout_wp13.json:85
+    ("两只", ("猫",), CountClaim(_E, 2, 2)),  # planner_heldout_wp13.json:173
+    ("two", ("fox",), CountClaim(_E, 2, 2)),  # planner_heldout_wp13.json:473
+    ("2", ("blue fox",), CountClaim(_E, 2, 2)),  # planner_heldout_wp13.json:543
+    ("2", ("kites",), CountClaim(_E, 2, 2)),  # planner_heldout_wp13.json:564
+    ("Two cups", ("cups",), CountClaim(_E, 2, 2)),  # planner_heldout_wp13.json:627
+    ("three", ("three red tulips",), CountClaim(_E, 3, 3)),  # requirement_planner.py:1250
+    ("two", ("two potted ferns",), CountClaim(_E, 2, 2)),  # requirement_planner.py:1266
+    # r3-e2e-generation-plan.example.json:22: the planner chooses the excerpt.
+    ("exactly three", ("green apples",), CountClaim(_E, 3, 3)),
+    ("exactly three green apples", ("green apples",), CountClaim(_E, 3, 3)),
+    ("2 horses", ("horse",), CountClaim(_E, 2, 2)),  # test_generation_count_reseed.py:52
+    ("Exactly three children are present.", ("children",), CountClaim(_E, 3, 3)),
+]
+# Forms outside the grammar: a verb, a relative clause or a coordination (sprint4-cases.yaml).
+_INVENTORY_UNREAD = [
+    ("The lakeside house remains two stories tall.", ("lakeside house",)),  # :103
+    (
+        "Exactly eight adults remain present and the six middle people's clothing is preserved.",
+        ("adults",),
+    ),  # :438
+    ("Exactly three children are present.", ()),  # :226, the edit wire binds no entity
+    ("не менее трёх кружек", ("кружек",)),  # coverage limit: Russian genitive numerals
+]
+
+
+@pytest.mark.parametrize(("text", "entities", "claim"), _INVENTORY)
+def test_the_inventory_texts_read_their_claim_and_stand_on_the_comparison(
+    text: str, entities: tuple[str, ...], claim: CountClaim
+) -> None:
+    assert read_claim(text, entities) == claim
+    number = claim.low
+    assert number is not None
+    assert _status(text, CountBound.EXACT, number, number, entities) is S
+    assert _status(text, CountBound.EXACT, number, number + 1, entities) is U
+
+
+@pytest.mark.parametrize(("text", "entities"), _INVENTORY_UNREAD)
+def test_the_inventory_forms_outside_the_grammar_are_unverifiable(
+    text: str, entities: tuple[str, ...]
+) -> None:
+    assert read_claim(text, entities) is None
+    for number in (2, 3, 8):
+        assert _status(text, CountBound.EXACT, number, number, entities) is U

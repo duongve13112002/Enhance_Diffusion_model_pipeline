@@ -68,6 +68,7 @@ from tests.unit.generation_acceptance_doubles import (
     UNCLEAR,
     ScriptedJudge,
     ScriptedTransport,
+    count_ledger,
     generation_candidate,
     identity_evidence,
     image_payload,
@@ -192,11 +193,20 @@ def test_mixed_unverifiable_and_violated_is_not_completed() -> None:
 
 
 def test_neg02_count_requirement_is_judged_with_its_count_text() -> None:
-    # NEG-02: "two horses" is its own count requirement, so a wrong number violates it.
-    kinds = {item.id: item.kind.value for item in LEDGER.requirements}
-    assert kinds[IDS[1]] == "count"
-    verdict = _verdict(statuses={"r1": DIFFERENT})
-    assert verdict.violated_count == 1 and not verdict.passed
+    # NEG-02: "Two horses" is its own count requirement (bound to "horses"), so a wrong number
+    # violates it and the shown number passes.
+    prompt, ledger = count_ledger()
+    (key,) = (
+        f"r{index}"
+        for index, item in enumerate(ledger.requirements)
+        if item.kind is RequirementKind.COUNT
+    )
+    candidate = generation_candidate()
+    for statuses, passed in (({key: DIFFERENT}, False), ({}, True)):
+        report = make_report(ledger, candidate, original_prompt=prompt, statuses=statuses)
+        verdict = judge_candidate(job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report)
+        assert verdict.passed is passed
+        assert verdict.violated_count == (0 if passed else 1)
 
 
 @pytest.mark.parametrize("cap", ["time_budget_exhausted", "retrieval_incomplete"])
@@ -1107,8 +1117,9 @@ def _rewritten_report(candidate: GenerationCandidate, how: str) -> GenerationVer
     rows = list(request.requirements)
     prompt = request.original_prompt
     if how == "negation_and_count_rewritten":
-        # The reproduced instance: "no spoon" became the entity "a table" and "two horses"
-        # became the entity "horses", under the same ids and the same ledger digest.
+        # The reproduced instance: "no spoon" became the entity "a table" and another row (a
+        # count there, an attribute in this fixture) became the entity "horses", under the
+        # same ids and the same ledger digest.
         rows[2] = VerificationRequirementInput(
             requirement_id=rows[2].requirement_id,
             kind=RequirementKind.ENTITY,

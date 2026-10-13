@@ -1,8 +1,9 @@
 """R3-COUNT-READING: the bound ledger entities reach the count check (invariant I3).
 
-A lenient count form ("at least N") lifts the strict rule only against the recorded text of a
-ledger ENTITY the COUNT item is bound to by id. These tests follow the entities from the
-trusted ledger through the verification request and the wire to the application's comparison.
+A COUNT text is read only when its counted noun phrase is the recorded text of the one ledger
+ENTITY the COUNT item is bound to by id; without a bound entity every form is unverifiable.
+These tests follow the entities from the trusted ledger through the verification request and
+the wire to the application's comparison.
 """
 
 from __future__ import annotations

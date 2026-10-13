@@ -1,8 +1,8 @@
 """R3-COUNT-READING: the count claims the application reads (decisions 298e, 299d).
 
 The application reads the form and the number(s) of a COUNT requirement itself, only for the
-whole text, only in a supported language and only for the recorded text of a bound ledger
-entity (I3). Every other text reads as ``None`` and keeps the strict equality rule.
+whole text, only in the closed grammar of a supported language and only for the recorded text
+of a bound ledger entity (I3). Every other text reads as ``None`` and is unverifiable.
 """
 
 from __future__ import annotations
@@ -22,79 +22,66 @@ from image_correction.count_observation import (
 )
 from tests.unit.spelling_oracles import RANGES, SPELLERS
 
-E, L, M, R, F = (
-    ClaimKind.EXACT,
-    ClaimKind.AT_LEAST,
-    ClaimKind.AT_MOST,
-    ClaimKind.RANGE,
-    ClaimKind.MORE,
-)
+E, L, M, R = ClaimKind.EXACT, ClaimKind.AT_LEAST, ClaimKind.AT_MOST, ClaimKind.RANGE
 
-# language, entity, text, kind, low, high, amount (test-only recorded phrasings)
+# language, entity, text, kind, low, high (test-only recorded phrasings)
 _CLAIMS = [
-    ("en", "mugs", "three mugs", E, 3, 3, None),
-    ("en", "mugs", "exactly three mugs", E, 3, 3, None),
-    ("en", "mugs", "at least three mugs", L, 3, None, None),
-    ("en", "mugs", "three or more mugs", L, 3, None, None),
-    ("en", "mugs", "at most 4 mugs", M, None, 4, None),
-    ("en", "mugs", "no more than three mugs", M, None, 3, None),
-    ("en", "mugs", "three or fewer mugs", M, None, 3, None),
-    ("en", "mugs", "between two and four mugs", R, 2, 4, None),
-    ("en", "mugs", "from 2 to 4 mugs", R, 2, 4, None),
-    ("en", "mugs", "2-4 mugs", R, 2, 4, None),
-    ("en", "mugs", "add two more mugs", F, None, None, 2),
-    ("en", "mugs", "remove two mugs", ClaimKind.FEWER, None, None, 2),
-    ("vi", "cốc", "ba cái cốc", E, 3, 3, None),
-    ("vi", "cốc", "ít nhất ba cái cốc", L, 3, None, None),
-    ("vi", "cốc", "ba cái cốc trở lên", L, 3, None, None),
-    ("vi", "cốc", "tối đa 4 chiếc cốc", M, None, 4, None),
-    ("vi", "cốc", "từ hai đến bốn cái cốc", R, 2, 4, None),
-    ("vi", "cốc", "thêm hai cái cốc", F, None, None, 2),
-    ("id", "cangkir", "minimal tiga cangkir", L, 3, None, None),
-    ("id", "cangkir", "paling banyak tiga cangkir", M, None, 3, None),
-    ("id", "cangkir", "dua sampai empat cangkir", R, 2, 4, None),
-    ("id", "cangkir", "kurangi dua cangkir", ClaimKind.FEWER, None, None, 2),
-    ("ru", "кружки", "три кружки", E, 3, 3, None),
-    ("ru", "кружки", "минимум три кружки", L, 3, None, None),
-    ("ru", "кружки", "максимум три кружки", M, None, 3, None),
-    ("ru", "кружки", "добавь две кружки", F, None, None, 2),
-    ("de", "Tassen", "mindestens drei Tassen", L, 3, None, None),
-    ("de", "Tassen", "höchstens drei Tassen", M, None, 3, None),
-    ("de", "Tassen", "zwischen zwei und vier Tassen", R, 2, 4, None),
-    ("de", "Tassen", "zwei bis vier Tassen", R, 2, 4, None),
-    ("de", "Tassen", "drei oder mehr Tassen", L, 3, None, None),
-    ("es", "tazas", "al menos tres tazas", L, 3, None, None),
-    ("es", "tazas", "como máximo tres tazas", M, None, 3, None),
-    ("es", "tazas", "de dos a cuatro tazas", R, 2, 4, None),
-    ("es", "tazas", "quita dos tazas", ClaimKind.FEWER, None, None, 2),
-    ("pt", "xícaras", "pelo menos três xícaras", L, 3, None, None),
-    ("pt", "xícaras", "no máximo três xícaras", M, None, 3, None),
-    ("pt", "xícaras", "entre duas e quatro xícaras", R, 2, 4, None),
-    ("it", "tazze", "almeno tre tazze", L, 3, None, None),
-    ("it", "tazze", "al massimo tre tazze", M, None, 3, None),
-    ("it", "tazze", "da due a quattro tazze", R, 2, 4, None),
-    ("fr", "tasses", "au moins trois tasses", L, 3, None, None),
-    ("fr", "tasses", "au plus trois tasses", M, None, 3, None),
-    ("fr", "tasses", "trois tasses ou plus", L, 3, None, None),
-    ("fr", "tasses", "entre deux et quatre tasses", R, 2, 4, None),
-    ("zh", "杯子", "三个杯子", E, 3, 3, None),
-    ("zh", "杯子", "至少三个杯子", L, 3, None, None),
-    ("zh", "杯子", "最多3个杯子", M, None, 3, None),
-    ("zh", "杯子", "两到四个杯子", R, 2, 4, None),
-    ("zh", "杯子", "减少两个杯子", ClaimKind.FEWER, None, None, 2),
-    ("ja", "カップ", "カップを三つ", E, 3, 3, None),
-    ("ja", "カップ", "カップを3つ以上", L, 3, None, None),
-    ("ja", "カップ", "カップは最大三つ", M, None, 3, None),
-    ("ja", "カップ", "カップを二つから四つ", R, 2, 4, None),
-    ("ja", "カップ", "カップをふたつ", E, 2, 2, None),
-    ("ko", "컵", "컵 세 개", E, 3, 3, None),
-    ("ko", "컵", "컵 세 개 이상", L, 3, None, None),
-    ("ko", "컵", "컵 세 개 이하", M, None, 3, None),
-    ("ko", "컵", "컵 두 개에서 네 개", R, 2, 4, None),
-    ("th", "แก้ว", "แก้วสามใบ", E, 3, 3, None),
-    ("th", "แก้ว", "แก้วอย่างน้อยสามใบ", L, 3, None, None),
-    ("th", "แก้ว", "แก้วไม่เกินสามใบ", M, None, 3, None),
-    ("th", "แก้ว", "แก้วสองถึงสี่ใบ", R, 2, 4, None),
+    ("en", "mugs", "three mugs", E, 3, 3),
+    ("en", "mugs", "exactly three mugs", E, 3, 3),
+    ("en", "mugs", "at least three mugs", L, 3, None),
+    ("en", "mugs", "three or more mugs", L, 3, None),
+    ("en", "mugs", "at most 4 mugs", M, None, 4),
+    ("en", "mugs", "no more than three mugs", M, None, 3),
+    ("en", "mugs", "three or fewer mugs", M, None, 3),
+    ("en", "mugs", "between two and four mugs", R, 2, 4),
+    ("en", "mugs", "from 2 to 4 mugs", R, 2, 4),
+    ("en", "mugs", "2-4 mugs", R, 2, 4),
+    ("vi", "cốc", "ba cái cốc", E, 3, 3),
+    ("vi", "cốc", "ít nhất ba cái cốc", L, 3, None),
+    ("vi", "cốc", "ba cái cốc trở lên", L, 3, None),
+    ("vi", "cốc", "tối đa 4 chiếc cốc", M, None, 4),
+    ("vi", "cốc", "từ hai đến bốn cái cốc", R, 2, 4),
+    ("id", "cangkir", "minimal tiga cangkir", L, 3, None),
+    ("id", "cangkir", "paling banyak tiga cangkir", M, None, 3),
+    ("id", "cangkir", "dua sampai empat cangkir", R, 2, 4),
+    ("ru", "кружки", "три кружки", E, 3, 3),
+    ("ru", "кружки", "минимум три кружки", L, 3, None),
+    ("ru", "кружки", "максимум три кружки", M, None, 3),
+    ("de", "Tassen", "mindestens drei Tassen", L, 3, None),
+    ("de", "Tassen", "höchstens drei Tassen", M, None, 3),
+    ("de", "Tassen", "zwischen zwei und vier Tassen", R, 2, 4),
+    ("de", "Tassen", "zwei bis vier Tassen", R, 2, 4),
+    ("de", "Tassen", "drei oder mehr Tassen", L, 3, None),
+    ("es", "tazas", "al menos tres tazas", L, 3, None),
+    ("es", "tazas", "como máximo tres tazas", M, None, 3),
+    ("es", "tazas", "de dos a cuatro tazas", R, 2, 4),
+    ("pt", "xícaras", "pelo menos três xícaras", L, 3, None),
+    ("pt", "xícaras", "no máximo três xícaras", M, None, 3),
+    ("pt", "xícaras", "entre duas e quatro xícaras", R, 2, 4),
+    ("it", "tazze", "almeno tre tazze", L, 3, None),
+    ("it", "tazze", "al massimo tre tazze", M, None, 3),
+    ("it", "tazze", "da due a quattro tazze", R, 2, 4),
+    ("fr", "tasses", "au moins trois tasses", L, 3, None),
+    ("fr", "tasses", "au plus trois tasses", M, None, 3),
+    ("fr", "tasses", "trois tasses ou plus", L, 3, None),
+    ("fr", "tasses", "entre deux et quatre tasses", R, 2, 4),
+    ("zh", "杯子", "三个杯子", E, 3, 3),
+    ("zh", "杯子", "至少三个杯子", L, 3, None),
+    ("zh", "杯子", "最多3个杯子", M, None, 3),
+    ("zh", "杯子", "两到四个杯子", R, 2, 4),
+    ("ja", "カップ", "カップが三つ", E, 3, 3),
+    ("ja", "カップ", "カップが3つ以上", L, 3, None),
+    ("ja", "カップ", "カップは最大三つ", M, None, 3),
+    ("ja", "カップ", "カップが二つから四つ", R, 2, 4),
+    ("ja", "カップ", "カップはふたつ", E, 2, 2),
+    ("ko", "컵", "컵 세 개", E, 3, 3),
+    ("ko", "컵", "컵 세 개 이상", L, 3, None),
+    ("ko", "컵", "컵 세 개 이하", M, None, 3),
+    ("ko", "컵", "컵 두 개에서 네 개", R, 2, 4),
+    ("th", "แก้ว", "แก้วสามใบ", E, 3, 3),
+    ("th", "แก้ว", "แก้วอย่างน้อยสามใบ", L, 3, None),
+    ("th", "แก้ว", "แก้วไม่เกินสามใบ", M, None, 3),
+    ("th", "แก้ว", "แก้วสองถึงสี่ใบ", R, 2, 4),
 ]
 
 
@@ -105,7 +92,7 @@ def test_the_claim_languages_cover_the_brief() -> None:
     assert {row[0] for row in _CLAIMS} == set(CLAIM_LANGUAGES)
 
 
-@pytest.mark.parametrize(("code", "entity", "text", "kind", "low", "high", "amount"), _CLAIMS)
+@pytest.mark.parametrize(("code", "entity", "text", "kind", "low", "high"), _CLAIMS)
 def test_a_closed_phrase_reads_as_its_form_and_numbers(
     code: str,
     entity: str,
@@ -113,12 +100,11 @@ def test_a_closed_phrase_reads_as_its_form_and_numbers(
     kind: ClaimKind,
     low: int | None,
     high: int | None,
-    amount: int | None,
 ) -> None:
-    assert read_claim(text, [entity]) == CountClaim(kind, low, high, amount), code
+    assert read_claim(text, [entity]) == CountClaim(kind, low, high), code
 
 
-@pytest.mark.parametrize(("code", "entity", "text", "kind", "low", "high", "amount"), _CLAIMS)
+@pytest.mark.parametrize(("code", "entity", "text", "kind", "low", "high"), _CLAIMS)
 def test_a_claim_needs_the_bound_entity_and_nothing_else(
     code: str,
     entity: str,
@@ -126,7 +112,6 @@ def test_a_claim_needs_the_bound_entity_and_nothing_else(
     kind: ClaimKind,
     low: int | None,
     high: int | None,
-    amount: int | None,
 ) -> None:
     # I3: unbound, bound to another entity, an extra word or a second numeral never read.
     assert read_claim(text, []) is None, code
@@ -151,9 +136,20 @@ def test_a_claim_needs_the_bound_entity_and_nothing_else(
         ("mindestens Tassen", ["Tassen"]),
         ("at least", ["mugs"]),
         ("", ["mugs"]),
-        # An entity that cites a number is never a bound noun.
+        # A number the entity text cites must be the claim's exact total.
         ("at least three 3 mugs", ["3 mugs"]),
         ("at least three mugs", ["three mugs"]),
+        ("two mugs", ["three mugs"]),
+        # Relative amounts and verbs are outside every grammar (R-REL).
+        ("add two more mugs", ["mugs"]),
+        ("remove two mugs", ["mugs"]),
+        ("thêm hai cái cốc", ["cốc"]),
+        ("kurangi dua cangkir", ["cangkir"]),
+        ("добавь две кружки", ["кружки"]),
+        ("quita dos tazas", ["tazas"]),
+        ("减少两个杯子", ["杯子"]),
+        # The Japanese object particle implies a verb outside the excerpt.
+        ("カップを三つ", ["カップ"]),
         # Unsupported language: stays unread.
         ("minstens drie bekers", ["bekers"]),
         ("co najmniej trzy kubki", ["kubki"]),
@@ -212,12 +208,12 @@ def test_claim_apis() -> None:
     assert CountClaim(ClaimKind.EXACT, 3, 3).admits(4) is False
     assert CountClaim(ClaimKind.RANGE, 2, 4).admits(1) is False
     assert CountClaim(ClaimKind.RANGE, 2, 4).admits(4) is True
-    assert CountClaim(ClaimKind.MORE, amount=2).admits(2) is None
-    assert CountClaim(ClaimKind.MORE, amount=2).target(3) == 5
-    assert CountClaim(ClaimKind.FEWER, amount=2).target(3) == 1
-    assert CountClaim(ClaimKind.FEWER, amount=4).target(3) is None
-    assert CountClaim(ClaimKind.MORE, amount=COUNT_VALUE_MAX).target(1) is None
-    assert CountClaim(ClaimKind.AT_LEAST, 3).target(3) is None
+    assert CountClaim(ClaimKind.AT_LEAST, 3).admits(COUNT_VALUE_MAX) is True
+    assert CountClaim(ClaimKind.AT_MOST, None, 3).admits(0) is True
+    assert CountClaim(ClaimKind.EXACT).admits(0) is False
+    assert CountClaim(ClaimKind.RANGE, 2, 4).numbers() == {2, 4}
+    assert CountClaim(ClaimKind.AT_MOST, None, 3).numbers() == {3}
+    assert CountClaim(ClaimKind.EXACT).numbers() == frozenset()
 
 
 # --- the status: the application compares, the reply can only refuse ------------------------
@@ -298,11 +294,11 @@ def test_lenient_forms_stand_only_on_the_application_comparison(
         ("mindestens drei Becher", CountBound.AT_LEAST, 3, 5, ("mugs",)),
     ],
 )
-def test_an_unbound_or_mismatched_entity_keeps_the_strict_rule(
+def test_an_unbound_or_mismatched_entity_is_unverifiable(
     text: str, bound: CountBound, requested: int, observed: int, entities: tuple[str, ...]
 ) -> None:
-    # I3: only the recorded text of a bound entity lifts the strict rule, so the numeral 3
-    # must equal the observed 5 and the status demotes.
+    # I3: only the recorded text of one bound entity reads a claim; without it the
+    # requirement is unverifiable, whatever the reply.
     assert _status(text, bound, requested, observed, entities) is U
 
 
@@ -324,9 +320,12 @@ def test_the_reply_never_raises_a_status() -> None:
         ("al menos dos gatos", CountBound.AT_LEAST, 2, ("gatos",), True),
         ("al menos dos gatos", CountBound.EXACT, 2, ("gatos",), False),
         ("drei Katzen", CountBound.EXACT, 3, ("Katzen",), True),
-        # English and digits keep typing from the existing readers.
-        ("three mugs", CountBound.EXACT, 3, (), True),
-        ("3 mugs", CountBound.EXACT, 3, (), True),
+        # English and digits type the same way: only with the bound entity's claim.
+        ("three mugs", CountBound.EXACT, 3, ("mugs",), True),
+        ("3 mugs", CountBound.EXACT, 3, ("mugs",), True),
+        ("three mugs", CountBound.EXACT, 3, (), False),
+        ("3 mugs", CountBound.EXACT, 3, (), False),
+        ("3 mugs added", CountBound.EXACT, 3, ("mugs",), False),
     ],
 )
 def test_typing_of_a_foreign_numeral_needs_the_application_claim(

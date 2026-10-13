@@ -103,8 +103,8 @@ class VerificationRequirementInput(VerificationModel):
         default=None, min_length=1, max_length=4_096, exclude_if=lambda value: value is None
     )
     # COUNT only (generation): the recorded texts of the ledger entities the item is bound to
-    # (I3); a lenient count form is lifted only against one of them. Empty keeps the strict
-    # rule and is left off the wire, so existing request hashes stay.
+    # (I3); a count form is read only when its counted noun phrase is one of them. Empty makes
+    # every count unverifiable and is left off the wire, so existing request hashes stay.
     count_entities: tuple[Annotated[str, Field(min_length=1, max_length=4_096)], ...] = Field(
         default=(), max_length=512, exclude_if=lambda value: not value
     )

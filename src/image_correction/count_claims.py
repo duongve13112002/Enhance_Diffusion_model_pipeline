@@ -1,40 +1,49 @@
-"""The count claim the application reads from a requirement text (decisions 298e, 299d).
+"""The count claim the application reads from a requirement text (decisions 298e, 299d, 130).
 
-``read_claim`` reads the *form* and the number(s) of a COUNT requirement itself, so the reply
-of the verifier VLM can only refuse (I1). A claim is one closed phrase, in a supported language
-(``CLAIM_LANGUAGES``), that is the whole text:
+Invariant (fail-closed allowlist): a COUNT requirement can be compared with an observed
+count, and so pass, ONLY when the application reads the WHOLE requirement text as one
+total-count statement of the closed per-language grammar of ``GRAMMARS``::
 
-    [lead] NUMERAL [classifier] [relation marker] ENTITY      (English, Vietnamese, Indonesian,
-                                                               Russian, German, Spanish, Portuguese,
-                                                               Italian, French, Chinese)
-    ENTITY [particle] [lead] NUMERAL [counter] [marker]       (Japanese, Korean, Thai)
+    spaced scripts (en vi id ru de es pt it fr):
+        [existential] [lead] [determiner] NUMERAL [after] [counter] [ENTITY] [at_end] [ending]
+        [existential] [determiner] RANGE [counter] [ENTITY] [ending]
+    character scripts (zh ja ko th; spaces are ignored):
+        [existential] [demonstrative] COUNT [ending]
+        [existential] [demonstrative] COUNT [linker] ENTITY [[subject marker] ending]
+        [existential] ENTITY [subject marker] COUNT [ending]
+        COUNT = [lead] NUMERAL [counter] [after]
+              | [opening] NUMERAL [counter] join NUMERAL [counter]
 
-with the kinds ``EXACT`` ("two mugs"), ``AT_LEAST`` ("at least two mugs", "two or more mugs"),
-``AT_MOST``, ``RANGE`` ("between two and four mugs", "2-4 mugs") and the relative ``MORE`` and
-``FEWER`` ("two more mugs", "add two mugs", "remove two mugs").
+- ``lead``, ``after`` and ``at_end`` are the allowlisted exact, at-least and at-most forms; a
+  range takes none of them, and the at-least and at-most forms of one text must agree;
+- NUMERAL is one numeral of the per-language readers (I2): a digit run, the English 1..999
+  grammar (``english_cardinal_phrase``), ``count_numerals.phrase_value`` or, written without
+  spaces, ``count_numerals.numeral_prefix``; a numeral word is letters only (``_NUMERAL_WORD``).
+  RANGE joins two numerals, low before high, with an allowlisted word pair or one dash of
+  ``_DASHES`` / ``_TILDES``;
+- ENTITY is empty or the noun of the ONE subject that the bound ledger entities name (I3). A
+  subject is an entity text that cites no number and no multiplier, scale, quantity,
+  relative or comparison word in any script (N2), or such a noun after one leading
+  "[determiner] NUMERAL [counter] [linker]", whose number must then be the claim's exact
+  total ("three" bound to "three red tulips");
+- every other token must be an allowlisted neutral token: an existential or copula form, an
+  article or demonstrative, a subject marker or a linking particle.
 
-Fail-closed allowlist (I3): the counted noun phrase must be the whole recorded text of a ledger
-entity the COUNT item is bound to; an unbound item, an entity that itself cites a number, an
-extra word, a second number, a comparison this grammar does not list ("more than two"), a
-negation or an unsupported language reads as ``None`` and keeps the strict equality rule of
-``count_observation``. A claim is read only from folded text of the closed alphabets below; a
-marker that is also a common word elsewhere is listed only where the fail-closed outcome is a
-demotion.
+Any other token or shape reads as ``None``: a verb or participle ("added", "追加", "추가",
+"ลบ"), a relative or object marker, an unknown word, a range this grammar does not read and a
+second number. ``count_observation`` then makes the requirement ``unverifiable`` on every
+path. Every language is tried, and the text must read as exactly one claim. Relative amounts
+("two more mugs", "add two mugs") are not read at all; they need the source count (residual
+R-REL).
 
-A relative or operator lead never joins a range or a neutral reading ("remove 2-4 mugs",
-"至少2到4个杯子" read nothing); ``reads_relative`` and ``reads_digit_range`` let
-``count_check_status`` demote the forms this grammar does not read.
-
-The relative kinds say nothing about the image without the source count, which the verifier
-wire does not carry (residual R-REL); ``CountClaim.target`` computes the final count when a
-caller has it.
+The vocabulary is protocol-bound parser vocabulary from the author's grammar knowledge; it has
+not been reviewed by native speakers (task file, Research evidence).
 """
 
 from __future__ import annotations
 
 import re
-import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
@@ -64,61 +73,56 @@ class ClaimKind(StrEnum):
     AT_LEAST = "at_least"
     AT_MOST = "at_most"
     RANGE = "range"
-    MORE = "more"
-    FEWER = "fewer"
 
 
 @dataclass(frozen=True, slots=True)
 class CountClaim:
-    """What the requirement text asks for, read by the application."""
+    """The total a requirement text asks for, read by the application."""
 
     kind: ClaimKind
     low: int | None = None
     high: int | None = None
-    # The amount of a relative claim.
-    amount: int | None = None
 
-    def admits(self, observed: int) -> bool | None:
-        """Whether ``observed`` instances satisfy the claim; ``None`` for a relative claim."""
+    def admits(self, observed: int) -> bool:
+        """Whether ``observed`` instances satisfy the claim."""
 
-        if self.kind is ClaimKind.EXACT:
-            return observed == self.low
-        if self.kind is ClaimKind.AT_LEAST:
-            return self.low is not None and observed >= self.low
-        if self.kind is ClaimKind.AT_MOST:
-            return self.high is not None and observed <= self.high
-        if self.kind is ClaimKind.RANGE:
-            return (
-                self.low is not None and self.high is not None and self.low <= observed <= self.high
-            )
-        return None
+        if self.low is not None and observed < self.low:
+            return False
+        if self.high is not None and observed > self.high:
+            return False
+        return self.low is not None or self.high is not None
 
-    def target(self, source_count: int) -> int | None:
-        """The final count a relative claim asks for, given the source count; else ``None``."""
+    def numbers(self) -> frozenset[int]:
+        """The numbers the claim cites."""
 
-        if self.amount is None or self.kind not in (ClaimKind.MORE, ClaimKind.FEWER):
-            return None
-        total = (
-            source_count + self.amount
-            if self.kind is ClaimKind.MORE
-            else source_count - self.amount
-        )
-        return total if 0 <= total <= COUNT_VALUE_MAX else None
+        return frozenset(value for value in (self.low, self.high) if value is not None)
 
 
 @dataclass(frozen=True, slots=True)
-class _Language:
-    """The closed marker vocabulary of one language (protocol-bound parser vocabulary)."""
+class Grammar:
+    """The closed vocabulary of one language (protocol-bound parser vocabulary)."""
 
+    # Written with word spaces (markers match whole words) or without (character strings).
+    spaced: bool
+    # Before the numeral; the empty marker is the bare numeral (exact).
     leads: Mapping[ClaimKind, tuple[str, ...]]
-    # Right after the numeral: "two or more mugs", "two more mugs".
-    after_numeral: Mapping[ClaimKind, tuple[str, ...]]
-    # After the whole phrase: Vietnamese "hai con mèo trở lên".
-    at_end: Mapping[ClaimKind, tuple[str, ...]]
-    # (opening words, joining words) of "between 2 and 4", "from 2 to 4", "2 to 4".
+    # Right after the numeral (and counter): "two or more mugs", "3匹以上".
+    after_numeral: Mapping[ClaimKind, tuple[str, ...]] = MappingProxyType({})
+    # After the entity: "three mugs or more", Vietnamese "hai con mèo trở lên".
+    at_end: Mapping[ClaimKind, tuple[str, ...]] = MappingProxyType({})
+    # (opening words, joining words) of "between 2 and 4", "2 to 4", "2から4".
     ranges: tuple[tuple[str, str], ...] = ()
-    classifiers: tuple[str, ...] = ()
-    particles: tuple[str, ...] = ()
+    counters: tuple[str, ...] = ()
+    # Neutral tokens. An opening existential ("there are", "có", "有", "มี").
+    existentials: tuple[str, ...] = ()
+    # Articles and demonstratives before the numeral ("the", "この", "这").
+    determiners: tuple[str, ...] = ()
+    # Between the counter and a following entity ("の", "的", "의").
+    linkers: tuple[str, ...] = ()
+    # After an entity that opens the text or precedes an ending ("が", "가", "有").
+    subject_markers: tuple[str, ...] = ()
+    # Closing existential, copula or demonstrative ("are present", "いる", "있다", "này").
+    endings: tuple[str, ...] = ()
 
 
 def _kinds(**markers: str) -> Mapping[ClaimKind, tuple[str, ...]]:
@@ -130,179 +134,150 @@ def _kinds(**markers: str) -> Mapping[ClaimKind, tuple[str, ...]]:
     )
 
 
-_EXACT_LEADS = "|exactly|only|just|there is|there are"
+def _words(*markers: str) -> tuple[str, ...]:
+    return tuple(fold_text(marker) for marker in markers)
 
-_SPACED: Final[Mapping[str, _Language]] = MappingProxyType(
+
+def _vocabulary(words: str) -> tuple[str, ...]:
+    """The space-separated ``words``, folded like the text."""
+
+    return _words(*words.split())
+
+
+GRAMMARS: Final[Mapping[str, Grammar]] = MappingProxyType(
     {
-        "en": _Language(
+        "en": Grammar(
+            spaced=True,
             leads=_kinds(
-                exact=_EXACT_LEADS,
+                exact="|exactly|only|just",
                 at_least="at least|no fewer than|not fewer than|no less than|not less than"
                 "|a minimum of|minimum of|minimum",
                 at_most="at most|no more than|not more than|a maximum of|maximum of|maximum|up to",
-                more="add|plus",
-                fewer="remove|delete",
             ),
             after_numeral=_kinds(
-                at_least="or more|or greater|or above",
-                at_most="or fewer|or less|or under",
-                more="more|additional|extra",
-                fewer="fewer",
+                at_least="or more|or greater|or above", at_most="or fewer|or less|or under"
             ),
-            at_end=_kinds(),
+            at_end=_kinds(at_least="or more", at_most="or fewer|or less"),
             ranges=(("between", "and"), ("from", "to"), ("", "to")),
+            existentials=_words("there are", "there is"),
+            determiners=_words("the", "these", "those"),
+            endings=_words("are present", "is present"),
         ),
-        "vi": _Language(
+        "vi": Grammar(
+            spaced=True,
             leads=_kinds(
-                exact="|chính xác|đúng|có",
-                at_least="ít nhất|tối thiểu",
-                at_most="nhiều nhất|tối đa",
-                more="thêm",
-                fewer="bớt|bỏ",
+                exact="|chính xác|đúng", at_least="ít nhất|tối thiểu", at_most="nhiều nhất|tối đa"
             ),
-            after_numeral=_kinds(more="nữa", fewer="ít hơn"),
             at_end=_kinds(at_least="trở lên|hoặc nhiều hơn", at_most="trở xuống|hoặc ít hơn"),
             ranges=(("từ", "đến"), ("từ", "tới"), ("giữa", "và")),
-            classifiers=("con", "cái", "chiếc", "người", "quả", "trái", "cây", "bông", "đứa"),
+            counters=_words("con", "cái", "chiếc", "người", "quả", "trái", "cây", "bông", "đứa"),
+            existentials=_words("có"),
+            endings=_words("này", "đó", "kia"),
         ),
-        "id": _Language(
+        "id": Grammar(
+            spaced=True,
             leads=_kinds(
-                exact="|tepat|persis|ada",
+                exact="|tepat|persis",
                 at_least="setidaknya|paling sedikit|minimal|sekurang-kurangnya",
                 at_most="paling banyak|maksimal|maksimum|sebanyak-banyaknya",
-                more="tambahkan|tambah",
-                fewer="hapus|kurangi",
             ),
-            after_numeral=_kinds(
-                at_least="atau lebih",
-                at_most="atau kurang",
-                more="lagi|tambahan",
-                fewer="lebih sedikit",
-            ),
-            at_end=_kinds(),
+            after_numeral=_kinds(at_least="atau lebih", at_most="atau kurang"),
+            at_end=_kinds(at_least="atau lebih", at_most="atau kurang"),
             ranges=(("antara", "dan"), ("dari", "sampai"), ("dari", "hingga"), ("", "sampai")),
-            classifiers=("ekor", "buah", "orang", "biji", "batang", "lembar"),
+            counters=_words("ekor", "buah", "orang", "biji", "batang", "lembar"),
+            existentials=_words("ada"),
+            endings=_words("ini", "itu"),
         ),
-        "ru": _Language(
+        "ru": Grammar(
+            spaced=True,
             leads=_kinds(
                 exact="|ровно|только|всего",
                 at_least="не менее|по крайней мере|минимум|как минимум",
                 at_most="не более|самое большее|максимум|как максимум",
-                more="добавь|добавьте",
-                fewer="убери|уберите|удали|удалите",
             ),
-            after_numeral=_kinds(
-                at_least="или больше|или более",
-                at_most="или меньше|или менее",
-                more="больше|дополнительных|дополнительные",
-            ),
-            at_end=_kinds(),
+            after_numeral=_kinds(at_least="или больше|или более", at_most="или меньше|или менее"),
+            at_end=_kinds(at_least="или больше|или более", at_most="или меньше|или менее"),
             ranges=(("от", "до"), ("между", "и")),
+            existentials=_words("есть"),
+            determiners=_words("эти", "те"),
         ),
-        "de": _Language(
+        "de": Grammar(
+            spaced=True,
             leads=_kinds(
-                exact="|genau|nur|es gibt|es sind",
+                exact="|genau|nur",
                 at_least="mindestens|wenigstens|zumindest",
                 at_most="höchstens|maximal|bis zu|nicht mehr als",
-                more="füge hinzu|füge|ergänze",
-                fewer="entferne|lösche",
             ),
-            after_numeral=_kinds(
-                at_least="oder mehr",
-                at_most="oder weniger",
-                more="weitere|zusätzliche|mehr",
-                fewer="weniger",
-            ),
-            at_end=_kinds(),
+            after_numeral=_kinds(at_least="oder mehr", at_most="oder weniger"),
+            at_end=_kinds(at_least="oder mehr", at_most="oder weniger"),
             ranges=(("zwischen", "und"), ("von", "bis"), ("", "bis")),
+            existentials=_words("es gibt", "es sind"),
+            determiners=_words("die", "diese"),
         ),
-        "es": _Language(
+        "es": Grammar(
+            spaced=True,
             leads=_kinds(
-                exact="|exactamente|solo|sólo|hay",
+                exact="|exactamente|solo|sólo",
                 at_least="al menos|como mínimo|mínimo|por lo menos|mínimo de",
                 at_most="como máximo|a lo sumo|máximo|máximo de|no más de",
-                more="añade|agrega|añadir",
-                fewer="quita|elimina|retira",
             ),
-            after_numeral=_kinds(
-                at_least="o más",
-                at_most="o menos",
-                more="más|adicionales|extra",
-                fewer="menos",
-            ),
-            at_end=_kinds(),
+            after_numeral=_kinds(at_least="o más", at_most="o menos"),
+            at_end=_kinds(at_least="o más", at_most="o menos"),
             ranges=(("entre", "y"), ("de", "a")),
+            existentials=_words("hay"),
+            determiners=_words("los", "las", "estos", "estas"),
         ),
-        "pt": _Language(
+        "pt": Grammar(
+            spaced=True,
             leads=_kinds(
-                exact="|exatamente|exactamente|apenas|só|há",
+                exact="|exatamente|exactamente|apenas|só",
                 at_least="pelo menos|no mínimo|mínimo de|mínimo",
                 at_most="no máximo|máximo de|máximo|não mais de",
-                more="adicione|acrescente",
-                fewer="remova|retire|apague",
             ),
-            after_numeral=_kinds(
-                at_least="ou mais",
-                at_most="ou menos",
-                more="mais|adicionais|extra",
-                fewer="menos",
-            ),
-            at_end=_kinds(),
+            after_numeral=_kinds(at_least="ou mais", at_most="ou menos"),
+            at_end=_kinds(at_least="ou mais", at_most="ou menos"),
             ranges=(("entre", "e"), ("de", "a")),
+            existentials=_words("há"),
+            determiners=_words("os", "as", "estes", "estas"),
         ),
-        "it": _Language(
+        "it": Grammar(
+            spaced=True,
             leads=_kinds(
-                exact="|esattamente|solo|solamente|ci sono",
+                exact="|esattamente|solo|solamente",
                 at_least="almeno|come minimo|minimo",
                 at_most="al massimo|massimo|al più|non più di",
-                more="aggiungi",
-                fewer="rimuovi|togli|elimina",
             ),
-            after_numeral=_kinds(
-                at_least="o più",
-                at_most="o meno",
-                more="in più|altri|altre|extra",
-                fewer="in meno",
-            ),
-            at_end=_kinds(),
+            after_numeral=_kinds(at_least="o più", at_most="o meno"),
+            at_end=_kinds(at_least="o più", at_most="o meno"),
             ranges=(("tra", "e"), ("fra", "e"), ("da", "a")),
+            existentials=_words("ci sono"),
+            determiners=_words("i", "gli", "le", "questi", "queste"),
         ),
-        "fr": _Language(
+        "fr": Grammar(
+            spaced=True,
             leads=_kinds(
-                exact="|exactement|seulement|seulement|il y a",
+                exact="|exactement|seulement",
                 at_least="au moins|au minimum|minimum",
                 at_most="au plus|au maximum|maximum|pas plus de",
-                more="ajoute|ajoutez",
-                fewer="retire|retirez|supprime|supprimez|enlève",
             ),
-            after_numeral=_kinds(
-                at_least="ou plus",
-                at_most="ou moins",
-                more="de plus|supplémentaires|en plus",
-                fewer="de moins",
-            ),
+            after_numeral=_kinds(at_least="ou plus", at_most="ou moins"),
             at_end=_kinds(at_least="ou plus", at_most="ou moins"),
             ranges=(("entre", "et"), ("de", "à")),
+            existentials=_words("il y a"),
+            determiners=_words("les", "ces"),
         ),
-    }
-)
-
-# Chinese, Japanese, Korean and Thai are written without word spaces: their markers match as
-# character strings.
-_CHAR: Final[Mapping[str, _Language]] = MappingProxyType(
-    {
-        "zh": _Language(
+        # Chinese, Japanese, Korean and Thai are written without word spaces: their markers
+        # match as character strings.
+        "zh": Grammar(
+            spaced=False,
             leads=_kinds(
-                exact="|恰好|正好|只有|共有",
+                exact="|恰好|正好|只有",
                 at_least="至少|最少|不少于|不低于",
                 at_most="最多|至多|不多于|不超过|不高于",
-                more="再加|增加|添加|加",
-                fewer="去掉|删除|减少|移除",
             ),
-            after_numeral=_kinds(at_least="以上|或更多", at_most="以下|或更少", more="更多"),
-            at_end=_kinds(),
+            after_numeral=_kinds(at_least="以上|或更多", at_most="以下|或更少"),
             ranges=(("", "到"), ("", "至"), ("", "~"), ("", "-")),
-            classifiers=(
+            counters=_words(
                 "个",
                 "只",
                 "条",
@@ -319,48 +294,37 @@ _CHAR: Final[Mapping[str, _Language]] = MappingProxyType(
                 "台",
                 "名",
             ),
-            particles=("的",),
+            existentials=_words("有", "共有"),
+            determiners=_words("这些", "那些", "这", "那"),
+            linkers=_words("的"),
+            subject_markers=_words("有", "共有"),
         ),
-        "ja": _Language(
+        "ja": Grammar(
+            spaced=False,
             leads=_kinds(
                 exact="|ちょうど|ぴったり",
                 at_least="少なくとも|最低でも|最低",
                 at_most="多くても|最大で|最大",
-                more="さらに|追加で|追加",
-                fewer="減らして|削除",
             ),
-            after_numeral=_kinds(at_least="以上", at_most="以下", more="多く", fewer="少なく"),
-            at_end=_kinds(),
-            ranges=(("", "から"), ("", "~"), ("", "〜"), ("", "-")),
-            classifiers=(
-                "匹",
-                "頭",
-                "羽",
-                "個",
-                "人",
-                "本",
-                "枚",
-                "台",
-                "杯",
-                "冊",
-                "輪",
-                "つ",
-                "名",
+            after_numeral=_kinds(at_least="以上", at_most="以下"),
+            ranges=(("", "から"), ("", "~"), ("", "-")),
+            counters=_words(
+                "匹", "頭", "羽", "個", "人", "本", "枚", "台", "杯", "冊", "輪", "つ", "名"
             ),
-            particles=("の", "を", "が", "は", "に", "も"),
+            determiners=_words("この", "その", "あの"),
+            linkers=_words("の"),
+            # The subject and topic particles only; the object particle を implies a verb
+            # outside the excerpt ("猫を2匹追加").
+            subject_markers=_words("が", "は"),
+            endings=_words("います", "いる", "あります", "ある", "です", "だ"),
         ),
-        "ko": _Language(
-            leads=_kinds(
-                exact="|정확히|딱",
-                at_least="적어도|최소|최소한",
-                at_most="많아야|최대",
-                more="추가로|더|추가",
-                fewer="삭제|제거",
-            ),
-            after_numeral=_kinds(at_least="이상", at_most="이하", more="더", fewer="적게"),
-            at_end=_kinds(),
+        "ko": Grammar(
+            spaced=False,
+            leads=_kinds(exact="|정확히|딱", at_least="적어도|최소한|최소", at_most="많아야|최대"),
+            after_numeral=_kinds(at_least="이상", at_most="이하"),
             ranges=(("", "에서"), ("", "~"), ("", "-")),
-            classifiers=(
+            # No 번 ("times"): it counts occasions, not objects.
+            counters=_words(
                 "마리",
                 "개",
                 "명",
@@ -377,22 +341,24 @@ _CHAR: Final[Mapping[str, _Language]] = MappingProxyType(
                 "벌",
                 "자루",
                 "곳",
-                "번",
             ),
-            particles=("이", "가", "을", "를", "은", "는", "의", "만", "도", "과", "와"),
+            linkers=_words("의"),
+            # Subject and topic particles only: no object (을, 를), "only" (만), "also" (도),
+            # "each" (씩) or "and" (과, 와) particle.
+            subject_markers=_words("이", "가", "은", "는"),
+            endings=_words("있습니다", "있어요", "있다", "있음", "입니다", "이다"),
         ),
-        "th": _Language(
+        "th": Grammar(
+            spaced=False,
             leads=_kinds(
-                exact="|พอดี|ตรง|มี",
+                exact="|พอดี|ตรง",
                 at_least="อย่างน้อย|ขั้นต่ำ",
                 at_most="ไม่เกิน|อย่างมาก|สูงสุด",
-                more="เพิ่ม",
-                fewer="ลบ|เอาออก",
             ),
             after_numeral=_kinds(at_least="ขึ้นไป|หรือมากกว่า", at_most="ลงมา|หรือน้อยกว่า"),
-            at_end=_kinds(),
             ranges=(("", "ถึง"), ("", "-"), ("ระหว่าง", "ถึง")),
-            classifiers=(
+            # No ชุด ("set"): it multiplies the count.
+            counters=_words(
                 "ตัว",
                 "คน",
                 "ใบ",
@@ -404,25 +370,96 @@ _CHAR: Final[Mapping[str, _Language]] = MappingProxyType(
                 "ลูก",
                 "ดอก",
                 "คัน",
-                "ชุด",
                 "ผืน",
             ),
+            existentials=_words("มี"),
+            subject_markers=_words("มี"),
         ),
     }
 )
 
-CLAIM_LANGUAGES: Final[tuple[str, ...]] = (*_SPACED, *_CHAR)
+CLAIM_LANGUAGES: Final[tuple[str, ...]] = tuple(GRAMMARS)
 
+# Words that make a noun phrase something other than a plain count of instances: multiplier
+# and scale words ("dozen", "Dutzend", "đôi", "coppia"), quantity words, and relative,
+# absence or distribution words ("more", "added", "missing", "each"). Protocol-bound
+# vocabulary, folded like the text; a noun holding one is refused (N2), never stripped.
+NON_TOTAL_WORDS: Final = frozenset(
+    _vocabulary(
+        # en
+        "pair pairs couple couples dozen dozens score scores set sets half halves double"
+        " triple twice thrice times both each every another other others more fewer less"
+        " extra additional added removed deleted missing absent remaining several many"
+        " multiple few some all none no hundreds thousands gross trio trios"
+        # vi
+        " đôi cặp chục tá trăm nghìn ngàn triệu tỷ tỉ bộ nửa mỗi thêm nữa bớt vài nhiều"
+        # id
+        " pasang lusin kodi puluh ratus ribu juta setengah separuh beberapa banyak lagi"
+        " tambahan setiap tiap masing-masing"
+        # ru
+        " пара пары пар дюжина дюжины дюжин десяток десятка десятков сотня сотни сотен"
+        " тысяча тысячи тысяч половина несколько много ещё еще каждый каждая каждое"
+        " комплект"
+        # de
+        " paar paare dutzend dutzende hundert tausend hälfte halb mehrere viele einige"
+        " weitere zusätzliche mehr jede jeder jedes satz doppelt"
+        # es
+        " par pares docena docenas decena decenas centenar centenares cien mil mitad"
+        " varios varias muchos muchas más cada juego"
+        # pt
+        " dúzia dúzias dezena dezenas centena centenas metade vários várias muitos muitas"
+        " mais conjunto"
+        # it
+        " paio paia coppia coppie dozzina dozzine decina decine centinaio centinaia mille"
+        " mila metà vari varie molti molte più ogni ciascun ciascuno"
+        # fr
+        " paire paires douzaine douzaines dizaine dizaines centaine centaines moitié"
+        " plusieurs beaucoup plus chaque lot"
+    )
+)
+# The same classes in scripts written without spaces, matched as substrings.
+NON_TOTAL_MARKS: Final = _vocabulary(
+    # zh
+    "打 双 雙 对 對 副 套 群 些 每 各 再 更 另 又 余 餘 多 几 幾 半"
+    " 加 减 減 删 刪 增 添 去掉 移除"
+    # ja
+    " ダース 組 対 足 ペア セット 追加 削除 ずつ"
+    # ko
+    " 다스 쌍 켤레 추가 제거 삭제 여러 몇"
+    # th
+    " โหล คู่ ชุด แพ็ค ครึ่ง หลาย อีก เพิ่ม ลบ"
+)
+
+# Thai, Hangul Jamo, kana, Hangul compatibility Jamo, CJK ideographs (extension A and the
+# basic block), Hangul syllables and CJK compatibility ideographs.
+_CHAR_SCRIPT: Final = re.compile("[฀-๿ᄀ-ᇿ぀-ヿ㄰-㆏㐀-䶿一-鿿가-힯豈-﫿]")
 _PUNCTUATION: Final = " \t\r\n.!。！"  # noqa: RUF001 (CJK full stop and fullwidth mark)
-_DIGIT_RANGE: Final = re.compile(r"(\d+)[-–—~〜](\d+)")  # noqa: RUF001 (dash forms)
+# After NFKC: hyphen-minus, hyphen, figure dash, en dash, em dash and minus join a range,
+# and so do the tilde and the wave dash (the fullwidth forms fold to these).
+_DASHES: Final = "-‐‒–—−"  # noqa: RUF001 (the dashes named above)
+_TILDES: Final = "~〜"
+_DASH_FOLD: Final = str.maketrans({**dict.fromkeys(_DASHES, "-"), **dict.fromkeys(_TILDES, "~")})
+_DIGIT_RANGE: Final = re.compile(r"(\d+)[-~](\d+)")
 # "2 - 4 mugs": a dash between two digit runs joins them whatever the spaces around it.
-_SPACED_DASH: Final = re.compile(r"(?<=\d)\s*([-–—~〜])\s*(?=\d)")  # noqa: RUF001 (dash forms)
+_SPACED_DASH: Final = re.compile(r"(?<=\d)\s*([-~])\s*(?=\d)")
+# Bounded parser limit: the longest numeral phrase read ("a hundred and twenty one").
 _MAX_NUMERAL_WORDS: Final = 6
+# A numeral word is letters, or letter runs joined by hyphens ("vingt-deux"): the word readers
+# read letter runs only, so a glued sign ("<deux", "hai+", "deux:") would vanish unread.
+_NUMERAL_WORD: Final = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+
+
+@dataclass(frozen=True, slots=True)
+class _Subject:
+    """The counted noun the bound entities name, and the number the entity text cites."""
+
+    noun: str
+    value: int | None
 
 
 def _normal(text: str) -> str:
-    joined = _SPACED_DASH.sub(r"\1", " ".join(fold_text(text).split()))
-    return joined.strip(_PUNCTUATION)
+    folded = fold_text(text).translate(_DASH_FOLD)
+    return _SPACED_DASH.sub(r"\1", " ".join(folded.split())).strip(_PUNCTUATION)
 
 
 def _digits(token: str) -> int | None:
@@ -457,25 +494,49 @@ def _digits_agree(text: str) -> bool:
     return True
 
 
-def _entity_ok(entity: str) -> bool:
-    """An entity text is a noun phrase: it cites no numeral or scale word any reader sees.
+def _contains(words: Sequence[str], marker: Sequence[str]) -> bool:
+    size = len(marker)
+    return any(tuple(words[start : start + size]) == tuple(marker) for start in range(len(words)))
 
-    A reading that is not complete (a scale or multiplier word such as "mil", "Dutzend",
-    "docenas", "chuc") refuses the entity too: "al menos dos mil tazas" must not be the claim
-    "at least 2" of the entity "mil tazas".
+
+def _comparison_markers() -> tuple[tuple[tuple[str, ...], ...], tuple[str, ...]]:
+    spaced: set[tuple[str, ...]] = set()
+    marks: set[str] = set()
+    for grammar in GRAMMARS.values():
+        for table in (grammar.leads, grammar.after_numeral, grammar.at_end):
+            for markers in table.values():
+                for marker in markers:
+                    if marker and grammar.spaced:
+                        spaced.add(tuple(marker.split()))
+                    elif marker:
+                        marks.add(marker)
+    return tuple(sorted(spaced)), tuple(sorted(marks))
+
+
+_COMPARISON_WORDS, _COMPARISON_MARKS = _comparison_markers()
+
+
+def _noun_ok(noun: str) -> bool:
+    """A folded noun phrase that cites no numeral, multiplier, scale or comparison (N2).
+
+    Every reader must read it as numeral-free and complete; no word of ``NON_TOTAL_WORDS``,
+    no mark of ``NON_TOTAL_MARKS`` and no comparison marker of any grammar may occur, with
+    or without a numeral before it ("打鸡蛋", "켤레 신발", "คู่ รองเท้า").
     """
 
-    if any(character.isnumeric() for character in unicodedata.normalize("NFKC", entity)):
+    if not noun or any(character.isnumeric() for character in noun) or numeral_tokens(noun):
         return False
-    if numeral_tokens(entity):
+    values, complete = english_numeral_reading(noun)
+    foreign = read_word_numerals(noun)
+    if values or not complete or foreign.values or not foreign.complete:
         return False
-    values, complete = english_numeral_reading(entity)
-    foreign = read_word_numerals(entity)
-    return not values and complete and not foreign.values and foreign.complete
-
-
-def _entities(bound: Sequence[str]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(_normal(entity) for entity in bound if _entity_ok(entity)))
+    words = noun.split()
+    squeezed = noun.replace(" ", "")
+    return (
+        not any(word in NON_TOTAL_WORDS for word in words)
+        and not any(mark in squeezed for mark in (*NON_TOTAL_MARKS, *_COMPARISON_MARKS))
+        and not any(_contains(words, marker) for marker in _COMPARISON_WORDS)
+    )
 
 
 def _spaced_value(code: str, words: Sequence[str]) -> int | None:
@@ -484,154 +545,9 @@ def _spaced_value(code: str, words: Sequence[str]) -> int | None:
     if code == "en":
         value = english_cardinal_phrase(words)
         return value if value is not None and 0 < value <= COUNT_VALUE_MAX else None
+    if not all(_NUMERAL_WORD.fullmatch(word) for word in words):
+        return None
     return phrase_value(code, words)
-
-
-def _merge(kinds: Sequence[ClaimKind]) -> ClaimKind | None:
-    """The one kind a phrase's markers agree on (bare, or the same non-exact kind repeated)."""
-
-    named = {kind for kind in kinds if kind is not ClaimKind.EXACT}
-    if not named:
-        return ClaimKind.EXACT
-    return next(iter(named)) if len(named) == 1 else None
-
-
-def _claim(kind: ClaimKind, value: int) -> CountClaim:
-    if kind is ClaimKind.EXACT:
-        return CountClaim(kind, low=value, high=value)
-    if kind is ClaimKind.AT_LEAST:
-        return CountClaim(kind, low=value)
-    if kind is ClaimKind.AT_MOST:
-        return CountClaim(kind, high=value)
-    return CountClaim(kind, amount=value)
-
-
-def _starts(words: Sequence[str], marker: str) -> int:
-    """How many words of ``words`` the space-separated ``marker`` covers there, else 0."""
-
-    parts = marker.split()
-    return len(parts) if parts and list(words[: len(parts)]) == parts else 0
-
-
-def _entity_words(code: str, body: Sequence[str], entities: Sequence[str]) -> bool:
-    """Whether ``body`` is the whole text of a bound entity (English: head number tolerant)."""
-
-    if not body:
-        return False
-    if code == "en":
-        return any(entity_phrase_matches(body, entity) for entity in entities)
-    return " ".join(body) in entities
-
-
-def _read_spaced(
-    code: str, language: _Language, text: str, entities: Sequence[str]
-) -> CountClaim | None:
-    words = text.split()
-    found: list[CountClaim] = []
-    # Range: [open] X [classifier] join Y [classifier] ENTITY, or "X-Y ENTITY".
-    for opening, join in language.ranges:
-        found.extend(_range_spaced(code, language, words, opening, join, entities))
-    if words and (matched := _DIGIT_RANGE.fullmatch(words[0])) is not None:
-        low, high = (_digits(matched.group(1)), _digits(matched.group(2)))
-        if low is not None and high is not None:
-            found.extend(_tail_spaced(code, language, words[1:], entities, (low, high)))
-    for lead_kind, markers in language.leads.items():
-        for marker in markers:
-            used = _starts(words, marker) if marker else 0
-            if marker and not used:
-                continue
-            rest = words[used:]
-            for count in range(1, min(_MAX_NUMERAL_WORDS, len(rest)) + 1):
-                value = _spaced_value(code, rest[:count])
-                if value is None:
-                    continue
-                found.extend(
-                    _after_spaced(code, language, rest[count:], entities, lead_kind, value)
-                )
-    unique = list(dict.fromkeys(found))
-    return unique[0] if len(unique) == 1 else None
-
-
-def _after_spaced(
-    code: str,
-    language: _Language,
-    after: Sequence[str],
-    entities: Sequence[str],
-    lead_kind: ClaimKind,
-    value: int,
-) -> list[CountClaim]:
-    claims: list[CountClaim] = []
-    options: list[tuple[ClaimKind, Sequence[str]]] = [(ClaimKind.EXACT, after)]
-    for kind, markers in language.after_numeral.items():
-        for marker in markers:
-            if used := _starts(after, marker):
-                options.append((kind, after[used:]))
-    for numeral_kind, tail in options:
-        ends: list[tuple[ClaimKind, Sequence[str]]] = [(ClaimKind.EXACT, tail)]
-        for kind, markers in language.at_end.items():
-            for marker in markers:
-                size = len(marker.split())
-                if size and list(tail[-size:]) == marker.split():
-                    ends.append((kind, tail[:-size]))
-        for end_kind, body in ends:
-            merged = _merge([lead_kind, numeral_kind, end_kind])
-            if merged is None:
-                continue
-            for candidate in _bodies(language, body):
-                if _entity_words(code, candidate, entities):
-                    claims.append(_claim(merged, value))
-    return claims
-
-
-def _bodies(language: _Language, body: Sequence[str]) -> list[Sequence[str]]:
-    """The entity words with and without a leading classifier."""
-
-    bodies: list[Sequence[str]] = [body]
-    if body and body[0] in language.classifiers:
-        bodies.append(body[1:])
-    return bodies
-
-
-def _tail_spaced(
-    code: str,
-    language: _Language,
-    after: Sequence[str],
-    entities: Sequence[str],
-    bounds: tuple[int, int],
-) -> list[CountClaim]:
-    return [
-        CountClaim(ClaimKind.RANGE, low=bounds[0], high=bounds[1])
-        for candidate in _bodies(language, after)
-        if _entity_words(code, candidate, entities) and bounds[0] <= bounds[1]
-    ]
-
-
-def _range_spaced(
-    code: str,
-    language: _Language,
-    words: Sequence[str],
-    opening: str,
-    join: str,
-    entities: Sequence[str],
-) -> list[CountClaim]:
-    used = _starts(words, opening) if opening else 0
-    if opening and not used:
-        return []
-    rest = words[used:]
-    claims: list[CountClaim] = []
-    for first in range(1, min(_MAX_NUMERAL_WORDS, len(rest)) + 1):
-        low = _spaced_value(code, rest[:first])
-        joined = _starts(rest[first:], join)
-        if low is None or not joined:
-            continue
-        after_join = rest[first + joined :]
-        for second in range(1, min(_MAX_NUMERAL_WORDS, len(after_join)) + 1):
-            high = _spaced_value(code, after_join[:second])
-            if high is not None and low <= high:
-                claims.extend(
-                    _tail_spaced(code, language, after_join[second:], entities, (low, high))
-                )
-    return claims
 
 
 def _char_numeral(code: str, text: str) -> tuple[int, int] | None:
@@ -655,278 +571,312 @@ def _char_numeral(code: str, text: str) -> tuple[int, int] | None:
     return numeral_prefix(code, text)
 
 
-def _skip(text: str, options: Sequence[str]) -> list[str]:
-    """``text`` with each listed prefix removed, plus ``text`` itself."""
+def _opened(words: Sequence[str], marker: str) -> Sequence[str] | None:
+    """``words`` after the space-separated ``marker`` that opens them (all of them for "")."""
 
-    return [text, *(text[len(item) :] for item in options if item and text.startswith(item))]
-
-
-def _read_chars(
-    code: str, language: _Language, text: str, entities: Sequence[str]
-) -> CountClaim | None:
-    squeezed = text.replace(" ", "")
-    # Both orders are read for every language: the numeral before the entity ("至少三个杯子",
-    # "少なくとも2匹の猫") and after it ("猫を3匹以上", "고양이 세 마리").
-    found = _parse_chars(code, language, squeezed, entities, entity_first=False)
-    for entity in entities:
-        compact = entity.replace(" ", "")
-        if not compact or not squeezed.startswith(compact):
-            continue
-        for rest in _skip(squeezed[len(compact) :], language.particles):
-            found.extend(_parse_chars(code, language, rest, (), entity_first=True))
-    unique = list(dict.fromkeys(found))
-    return unique[0] if len(unique) == 1 else None
+    parts = marker.split()
+    return words[len(parts) :] if list(words[: len(parts)]) == parts else None
 
 
-def _parse_chars(
-    code: str,
-    language: _Language,
-    text: str,
-    entities: Sequence[str],
-    *,
-    entity_first: bool,
-) -> list[CountClaim]:
-    claims: list[CountClaim] = []
-    joins = tuple(join for _, join in language.ranges)
-    for lead_kind, markers in language.leads.items():
-        for marker in markers:
-            if marker and not text.startswith(marker):
-                continue
-            claims.extend(
-                _chars_from(
-                    code, language, text[len(marker) :], entities, entity_first, lead_kind, joins
-                )
-            )
-    for opening, join in language.ranges:
-        if opening and text.startswith(opening):
-            claims.extend(
-                _chars_from(
-                    code,
-                    language,
-                    text[len(opening) :],
-                    entities,
-                    entity_first,
-                    ClaimKind.EXACT,
-                    (join,),
-                    ranged_only=True,
-                )
-            )
-    return claims
+def _after(words: Sequence[str], markers: Iterable[str]) -> list[Sequence[str]]:
+    """``words`` itself, plus ``words`` after each non-empty marker that opens it."""
+
+    found: list[Sequence[str]] = [words]
+    for marker in markers:
+        if marker and (rest := _opened(words, marker)) is not None:
+            found.append(rest)
+    return found
 
 
-def _chars_from(
-    code: str,
-    language: _Language,
-    rest: str,
-    entities: Sequence[str],
-    entity_first: bool,
-    lead_kind: ClaimKind,
-    joins: Sequence[str],
-    *,
-    ranged_only: bool = False,
-) -> list[CountClaim]:
-    first = _char_numeral(code, rest)
-    if first is None:
-        return []
-    end, value = first
-    claims: list[CountClaim] = []
-    for after in _skip(rest[end:], language.classifiers):
-        if not ranged_only:
-            claims.extend(
-                _chars_after(code, language, after, entities, entity_first, lead_kind, value)
-            )
-        # A range has no lead of its own: "at least 2 to 4" and "remove 2-4" are not ranges
-        # (the lead would be dropped), so only a neutral lead reads one.
-        if lead_kind is ClaimKind.EXACT:
-            claims.extend(_chars_range(code, language, after, entities, entity_first, value, joins))
-    return claims
+def _before(words: Sequence[str], markers: Iterable[str]) -> list[Sequence[str]]:
+    """``words`` itself, plus ``words`` before each space-separated marker that closes it."""
+
+    found: list[Sequence[str]] = [words]
+    for marker in markers:
+        parts = marker.split()
+        if parts and len(words) >= len(parts) and list(words[-len(parts) :]) == parts:
+            found.append(words[: -len(parts)])
+    return found
 
 
-def _chars_after(
-    code: str,
-    language: _Language,
-    after: str,
-    entities: Sequence[str],
-    entity_first: bool,
-    lead_kind: ClaimKind,
-    value: int,
-) -> list[CountClaim]:
-    claims: list[CountClaim] = []
-    options: list[tuple[ClaimKind, str]] = [(ClaimKind.EXACT, after)]
-    for kind, markers in language.after_numeral.items():
-        options.extend(
-            (kind, after[len(marker) :]) for marker in markers if after.startswith(marker)
-        )
-    for numeral_kind, tail in options:
-        merged = _merge([lead_kind, numeral_kind])
-        if merged is None:
-            continue
-        if entity_first:
-            if not tail:
-                claims.append(_claim(merged, value))
-            continue
-        for body in _skip(tail, language.particles):
-            if body.replace(" ", "") in {entity.replace(" ", "") for entity in entities}:
-                claims.append(_claim(merged, value))
-    return claims
-
-
-def _chars_range(
-    code: str,
-    language: _Language,
-    after: str,
-    entities: Sequence[str],
-    entity_first: bool,
-    low: int,
-    joins: Sequence[str],
-) -> list[CountClaim]:
-    claims: list[CountClaim] = []
-    for join in joins:
-        if not after.startswith(join):
-            continue
-        second = _char_numeral(code, after[len(join) :])
-        if second is None or second[1] < low:
-            continue
-        end, high = second
-        for tail in _skip(after[len(join) + end :], language.classifiers):
-            if entity_first:
-                ok = not tail
-            else:
-                ok = any(
-                    body.replace(" ", "") in {entity.replace(" ", "") for entity in entities}
-                    for body in _skip(tail, language.particles)
-                )
-            if ok:
-                claims.append(CountClaim(ClaimKind.RANGE, low=low, high=high))
-    return claims
-
-
-def read_claim(text: str, bound_entities: Sequence[str]) -> CountClaim | None:
-    """The claim the whole of ``text`` states of a bound entity, else ``None`` (I1, I3).
-
-    ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
-    to. Every supported language is tried; the text must read as exactly one claim. Ambiguity
-    between languages or between two parses of one language reads as ``None``.
-    """
-
-    entities = _entities(bound_entities)
-    folded = _normal(text)
-    if not entities or not folded or not _digits_agree(text):
-        return None
-    claims: list[CountClaim] = []
-    for code, language in _SPACED.items():
-        claim = _read_spaced(code, language, folded, entities)
-        if claim is not None:
-            claims.append(claim)
-    for code, language in _CHAR.items():
-        claim = _read_chars(code, language, folded, entities)
-        if claim is not None:
-            claims.append(claim)
-    unique = list(dict.fromkeys(claims))
-    return unique[0] if len(unique) == 1 else None
-
-
-_RELATIVE: Final = (ClaimKind.MORE, ClaimKind.FEWER)
-
-
-def _spaced_numerals(code: str, words: Sequence[str]) -> list[tuple[int, int]]:
-    """The ``(start, end)`` word spans of every numeral phrase of ``words``."""
+def _skip(text: str, markers: Iterable[str]) -> list[str]:
+    """``text`` itself, plus ``text`` after each marker that opens it (no word spaces)."""
 
     return [
-        (start, start + size)
-        for start in range(len(words))
-        for size in range(1, min(_MAX_NUMERAL_WORDS, len(words) - start) + 1)
-        if _spaced_value(code, words[start : start + size]) is not None
+        text,
+        *(text[len(marker) :] for marker in markers if marker and text.startswith(marker)),
     ]
 
 
-def _ends_with(words: Sequence[str], marker: str) -> bool:
-    parts = marker.split()
-    return bool(parts) and list(words[-len(parts) :]) == parts
+def _marked(
+    table: Mapping[ClaimKind, tuple[str, ...]], words: Sequence[str]
+) -> list[tuple[ClaimKind, Sequence[str]]]:
+    """``(kind, rest)`` for no marker (exact) and each marker of ``table`` opening ``words``."""
+
+    found: list[tuple[ClaimKind, Sequence[str]]] = [(ClaimKind.EXACT, words)]
+    for kind, markers in table.items():
+        found.extend((kind, rest) for rest in _after(words, (m for m in markers if m))[1:])
+    return found
 
 
-def _relative_spaced(code: str, language: _Language, words: Sequence[str]) -> bool:
-    leads = [m for kind in _RELATIVE for m in language.leads.get(kind, ()) if m]
-    afters = [m for kind in _RELATIVE for m in language.after_numeral.get(kind, ())]
-    ends = [m for kind in _RELATIVE for m in language.at_end.get(kind, ())]
-    # "dos tazas mas": a trailing "more" after the entity, unless a longer lenient marker owns
-    # it ("o mas", "ou plus", "or more").
-    trailing = [*afters, *ends]
-    lenient = [
-        m
-        for kind in (ClaimKind.AT_LEAST, ClaimKind.AT_MOST)
-        for source in (language.after_numeral, language.at_end)
-        for m in source.get(kind, ())
-    ]
-    spans = _spaced_numerals(code, words)
-    for start, end in spans:
-        if any(_ends_with(words[:start], marker) for marker in leads):
+def _merge(kinds: Iterable[ClaimKind]) -> ClaimKind | None:
+    """The one kind a phrase's markers agree on (none, or the same non-exact kind repeated)."""
+
+    named = {kind for kind in kinds if kind is not ClaimKind.EXACT}
+    if not named:
+        return ClaimKind.EXACT
+    return next(iter(named)) if len(named) == 1 else None
+
+
+def _claim(kind: ClaimKind, value: int) -> CountClaim:
+    if kind is ClaimKind.AT_LEAST:
+        return CountClaim(kind, low=value)
+    if kind is ClaimKind.AT_MOST:
+        return CountClaim(kind, high=value)
+    return CountClaim(ClaimKind.EXACT, low=value, high=value)
+
+
+def _spaced_entity(code: str, grammar: Grammar, body: Sequence[str], subject: _Subject) -> bool:
+    """Whether ``body`` is "[counter] [ENTITY]": nothing, or the subject noun (I3)."""
+
+    for words in _after(body, grammar.counters):
+        if not words:
             return True
-        if any(_starts(words[end:], marker) for marker in afters):
-            return True
-    return any(
-        _ends_with(words, marker)
-        and not any(_ends_with(words, other) and len(other) > len(marker) for other in lenient)
-        and any(end <= len(words) - len(marker.split()) for _, end in spans)
-        for marker in trailing
-    )
-
-
-def _relative_chars(code: str, language: _Language, text: str) -> bool:
-    leads = [m for kind in _RELATIVE for m in language.leads.get(kind, ()) if m]
-    afters = [m for kind in _RELATIVE for m in language.after_numeral.get(kind, ())]
-    for position in range(len(text)):
-        if any(
-            text.startswith(marker, position)
-            and _char_numeral(code, text[position + len(marker) :]) is not None
-            for marker in leads
-        ):
-            return True
-        first = _char_numeral(code, text[position:])
-        if first is not None and any(
-            after.startswith(marker)
-            for after in _skip(text[position + first[0] :], language.classifiers)
-            for marker in afters
+        if " ".join(words) == subject.noun or (
+            code == "en" and entity_phrase_matches(words, subject.noun)
         ):
             return True
     return False
 
 
-def reads_digit_range(text: str) -> bool:
-    """Whether ``text`` holds digits joined by a range dash or tilde ("2-4", "2 ~ 4").
+def _read_spaced(code: str, grammar: Grammar, text: str, subject: _Subject) -> set[CountClaim]:
+    claims: set[CountClaim] = set()
+    for opened in _after(text.split(), grammar.existentials):
+        for body, end_kind in _closings(grammar, opened):
+            claims.update(_spaced_numeral(code, grammar, body, end_kind, subject))
+        for body in _before(opened, grammar.endings):
+            claims.update(_spaced_range(code, grammar, body, subject))
+    return claims
 
-    The 282d reader refuses such a token, so the strict contradiction rule cannot see its
-    numerals; a range the application did not read as a claim ("at least 2-4 mugs",
-    "remove 2-4 cups") therefore never stands on the reply alone.
+
+def _closings(grammar: Grammar, words: Sequence[str]) -> list[tuple[Sequence[str], ClaimKind]]:
+    """``words`` without an optional ending and before it an optional at-end marker."""
+
+    found: list[tuple[Sequence[str], ClaimKind]] = []
+    for body in _before(words, grammar.endings):
+        found.append((body, ClaimKind.EXACT))
+        for kind, markers in grammar.at_end.items():
+            found.extend((rest, kind) for rest in _before(body, markers)[1:])
+    return found
+
+
+def _spaced_numeral(
+    code: str, grammar: Grammar, words: Sequence[str], end_kind: ClaimKind, subject: _Subject
+) -> set[CountClaim]:
+    claims: set[CountClaim] = set()
+    for lead_kind, led in _marked(grammar.leads, words):
+        for rest in _after(led, grammar.determiners):
+            for size in range(1, min(_MAX_NUMERAL_WORDS, len(rest)) + 1):
+                value = _spaced_value(code, rest[:size])
+                if value is None:
+                    continue
+                for after_kind, body in _marked(grammar.after_numeral, rest[size:]):
+                    merged = _merge((lead_kind, after_kind, end_kind))
+                    if merged is not None and _spaced_entity(code, grammar, body, subject):
+                        claims.add(_claim(merged, value))
+    return claims
+
+
+def _spaced_range(
+    code: str, grammar: Grammar, words: Sequence[str], subject: _Subject
+) -> set[CountClaim]:
+    claims: set[CountClaim] = set()
+    for rest in _after(words, grammar.determiners):
+        bounds: list[tuple[int, int, Sequence[str]]] = []
+        if rest and (matched := _DIGIT_RANGE.fullmatch(rest[0])) is not None:
+            low, high = _digits(matched.group(1)), _digits(matched.group(2))
+            if low is not None and high is not None:
+                bounds.append((low, high, rest[1:]))
+        for opening, join in grammar.ranges:
+            if (opened := _opened(rest, opening)) is not None:
+                bounds.extend(_word_range(code, opened, join))
+        for low, high, body in bounds:
+            if low <= high and _spaced_entity(code, grammar, body, subject):
+                claims.add(CountClaim(ClaimKind.RANGE, low=low, high=high))
+    return claims
+
+
+def _word_range(code: str, words: Sequence[str], join: str) -> list[tuple[int, int, Sequence[str]]]:
+    found: list[tuple[int, int, Sequence[str]]] = []
+    for first in range(1, min(_MAX_NUMERAL_WORDS, len(words)) + 1):
+        low = _spaced_value(code, words[:first])
+        rest = _opened(words[first:], join)
+        if low is None or rest is None:
+            continue
+        for second in range(1, min(_MAX_NUMERAL_WORDS, len(rest)) + 1):
+            high = _spaced_value(code, rest[:second])
+            if high is not None:
+                found.append((low, high, rest[second:]))
+    return found
+
+
+def _read_chars(code: str, grammar: Grammar, text: str, subject: _Subject) -> set[CountClaim]:
+    squeezed = text.replace(" ", "")
+    noun = subject.noun.replace(" ", "")
+    closing = {"", *grammar.endings}
+    entity_closing = {
+        *closing,
+        *(marker + ending for marker in grammar.subject_markers for ending in grammar.endings),
+    }
+    claims: set[CountClaim] = set()
+    for opened in _skip(squeezed, grammar.existentials):
+        # Numeral first: "三只猫", "少なくとも3匹の猫がいる", "세 마리의 고양이", "两只".
+        for rest in _skip(opened, grammar.determiners):
+            for claim, tail in _chars_count(code, grammar, rest):
+                if tail in closing or any(
+                    body.startswith(noun) and body[len(noun) :] in entity_closing
+                    for body in _skip(tail, grammar.linkers)
+                ):
+                    claims.add(claim)
+        # Entity first: "猫が3匹いる", "고양이 세 마리 이상", "แมว 3 ตัว", "杯子有三个".
+        if opened.startswith(noun):
+            for rest in _skip(opened[len(noun) :], grammar.subject_markers):
+                claims.update(
+                    claim for claim, tail in _chars_count(code, grammar, rest) if tail in closing
+                )
+    return claims
+
+
+def _chars_count(code: str, grammar: Grammar, text: str) -> list[tuple[CountClaim, str]]:
+    """``(claim, rest)`` of each "[lead] NUMERAL [counter] [after]" or range opening ``text``."""
+
+    found: list[tuple[CountClaim, str]] = []
+    joins = tuple(join for _, join in grammar.ranges)
+    for lead_kind, markers in grammar.leads.items():
+        for marker in markers:
+            if not text.startswith(marker):
+                continue
+            first = _char_numeral(code, text[len(marker) :])
+            if first is None:
+                continue
+            end, value = first
+            for after in _skip(text[len(marker) + end :], grammar.counters):
+                for after_kind, after_markers in (
+                    (ClaimKind.EXACT, ("",)),
+                    *grammar.after_numeral.items(),
+                ):
+                    for after_marker in after_markers:
+                        merged = _merge((lead_kind, after_kind))
+                        if merged is not None and after.startswith(after_marker):
+                            found.append((_claim(merged, value), after[len(after_marker) :]))
+                if not marker:
+                    # A range has no lead: "at least 2 to 4" is not a range.
+                    found.extend(_chars_range(code, grammar, after, value, joins))
+    for opening, join in grammar.ranges:
+        if opening and text.startswith(opening):
+            first = _char_numeral(code, text[len(opening) :])
+            if first is not None:
+                after_low = text[len(opening) + first[0] :]
+                for after in _skip(after_low, grammar.counters):
+                    found.extend(_chars_range(code, grammar, after, first[1], (join,)))
+    return found
+
+
+def _chars_range(
+    code: str, grammar: Grammar, text: str, low: int, joins: Sequence[str]
+) -> list[tuple[CountClaim, str]]:
+    found: list[tuple[CountClaim, str]] = []
+    for join in joins:
+        if not join or not text.startswith(join):
+            continue
+        second = _char_numeral(code, text[len(join) :])
+        if second is None or second[1] < low:
+            continue
+        rest = text[len(join) + second[0] :]
+        claim = CountClaim(ClaimKind.RANGE, low=low, high=second[1])
+        found.extend((claim, tail) for tail in _skip(rest, grammar.counters))
+    return found
+
+
+def _subject(entity: str) -> _Subject | None:
+    """The noun of one bound entity text, with the number it cites, else ``None`` (I3, N2)."""
+
+    text = _normal(entity)
+    if _noun_ok(text):
+        return _Subject(text, None)
+    found: set[_Subject] = set()
+    words = text.split()
+    for code, grammar in GRAMMARS.items():
+        if grammar.spaced:
+            for rest in _after(words, grammar.determiners):
+                for size in range(1, min(_MAX_NUMERAL_WORDS, len(rest)) + 1):
+                    value = _spaced_value(code, rest[:size])
+                    if value is None:
+                        continue
+                    for body in _after(rest[size:], grammar.counters):
+                        if _noun_ok(noun := " ".join(body)):
+                            found.add(_Subject(noun, value))
+        elif _CHAR_SCRIPT.search(text):
+            for rest in _skip(text.replace(" ", ""), grammar.determiners):
+                first = _char_numeral(code, rest)
+                if first is None:
+                    continue
+                for after in _skip(rest[first[0] :], grammar.counters):
+                    found.update(
+                        _Subject(noun, first[1])
+                        for noun in _skip(after, grammar.linkers)
+                        if _noun_ok(noun)
+                    )
+    values = {subject.value for subject in found}
+    nouns = sorted({subject.noun for subject in found}, key=len)
+    # The readings may differ only by a counter or linker left before the same noun ("只猫",
+    # "猫"); the bare noun is the subject, and the claim text's own counter is optional.
+    if len(values) != 1 or not all(noun.endswith(nouns[0]) for noun in nouns):
+        return None
+    return _Subject(nouns[0], values.pop())
+
+
+def _one_subject(bound_entities: Sequence[str]) -> _Subject | None:
+    subjects = {_subject(entity) for entity in bound_entities}
+    if len(subjects) != 1:
+        return None
+    return subjects.pop()
+
+
+def read_claim(text: str, bound_entities: Sequence[str]) -> CountClaim | None:
+    """The total the whole of ``text`` states of the bound entity, else ``None`` (I1, I3).
+
+    ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
+    to; they must name exactly one subject. Every language is tried; the text must read as
+    exactly one claim, and a number the entity text cites must be the claim's own.
     """
 
-    return _DIGIT_RANGE.search(_normal(text)) is not None
-
-
-def reads_relative(text: str) -> bool:
-    """Whether ``text`` states a relative amount ("add two", "two more", "remove 2-4").
-
-    A marker of the relative vocabulary next to a numeral, in any supported language, makes
-    the amount relative whatever the entity: the verifier wire carries no source count, so
-    a count check on such a text is never a verified total (R-REL). It is a detector, not a
-    claim: it needs no bound entity and it also fires on forms ``read_claim`` rejects.
-    """
-
+    subject = _one_subject(bound_entities)
     folded = _normal(text)
-    if not folded:
-        return False
-    words = folded.split()
-    squeezed = folded.replace(" ", "")
-    return any(
-        _relative_spaced(code, language, words) for code, language in _SPACED.items()
-    ) or any(_relative_chars(code, language, squeezed) for code, language in _CHAR.items())
+    if subject is None or not folded or not _digits_agree(text):
+        return None
+    claims: set[CountClaim] = set()
+    for code, grammar in GRAMMARS.items():
+        if grammar.spaced:
+            claims.update(_read_spaced(code, grammar, folded, subject))
+        elif _CHAR_SCRIPT.search(folded):
+            claims.update(_read_chars(code, grammar, folded, subject))
+    if len(claims) != 1:
+        return None
+    claim = claims.pop()
+    if subject.value is not None and claim != _claim(ClaimKind.EXACT, subject.value):
+        # "three" bound to "three red tulips": the entity's own number must be the total.
+        return None
+    return claim
 
 
 __all__ = [
     "CLAIM_LANGUAGES",
+    "GRAMMARS",
+    "NON_TOTAL_MARKS",
+    "NON_TOTAL_WORDS",
     "ClaimKind",
     "CountClaim",
+    "Grammar",
     "read_claim",
-    "reads_digit_range",
-    "reads_relative",
 ]

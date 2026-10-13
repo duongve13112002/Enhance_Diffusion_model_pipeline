@@ -13,6 +13,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction.add_counts import COUNT_VALUE_MAX
+from image_correction.count_claims import ClaimKind, CountClaim
 from image_correction.count_numerals import (
     SUPPORTED_LANGUAGES,
     WORD_READERS,
@@ -20,7 +21,7 @@ from image_correction.count_numerals import (
 )
 from image_correction.count_observation import (
     application_count,
-    contradicts_text,
+    contradicts_claim,
     read_numerals,
     text_numerals,
 )
@@ -36,6 +37,10 @@ _SKIPPED = {
 }
 _COUNTER = {"th": " ตัว", "ko": " 마리"}
 _NOUNS = ("", " cats", " gatos on the table", ", each with a hat")
+
+
+def _exact(number: int) -> CountClaim:
+    return CountClaim(ClaimKind.EXACT, number, number)
 
 
 def test_the_supported_set_lists_every_reader_and_nothing_else() -> None:
@@ -67,9 +72,9 @@ def test_property_every_number_reads_back_as_itself_and_any_other_contradicts(
     assert set(reading.values) == {number}
     assert reading.complete
     assert text_numerals(text) is not None
-    assert not contradicts_text(text, number, number)
+    assert not contradicts_claim(text, _exact(number))
     if other != number:
-        assert contradicts_text(text, other, other)
+        assert contradicts_claim(text, _exact(other))
         assert application_count(text) in (number, None)
 
 
@@ -183,15 +188,15 @@ def test_readers_are_independent_each_numeral_counts_on_its_own() -> None:
     # stands where the image shows exactly that number.
     text = "drei Katzen und deux chats"
     assert read_word_numerals(text).values == (3, 2)
-    assert contradicts_text(text, 3, 3)
-    assert contradicts_text(text, 2, 2)
+    assert contradicts_claim(text, _exact(3))
+    assert contradicts_claim(text, _exact(2))
     assert application_count(text) is None
 
 
 def test_a_digit_and_a_foreign_word_numeral_must_agree() -> None:
     assert application_count("3 gatos y tres perros") == 3
     assert application_count("3 gatos y dos perros") is None
-    assert contradicts_text("3 gatos y dos perros", 3, 3)
+    assert contradicts_claim("3 gatos y dos perros", _exact(3))
 
 
 @pytest.mark.parametrize("code", sorted(SPELLERS))
