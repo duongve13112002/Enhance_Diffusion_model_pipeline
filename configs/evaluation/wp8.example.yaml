@@ -204,7 +204,7 @@ thinking:
   max_regressions: 0
   # The one stage an arm enables gets {thinking: true, these two caps}; others stay off.
   thinking_budget_tokens: 2048
-  max_output_tokens: 4096
+  max_output_tokens: 8192
 cancel_probe:
   native_case_id: C03
   reference_case_id: C01

@@ -41,6 +41,7 @@ def service(primary, fallback=None, *, fallback_enabled=False):
         min_blocking_uncovered_run_units=2,
         max_uncovered_unit_fraction=0.1,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
 

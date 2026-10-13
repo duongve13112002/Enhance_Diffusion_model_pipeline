@@ -656,7 +656,7 @@ def test_remote_artifact_expectation_cannot_reuse_another_model_pin() -> None:
 
 def test_enhancer_context_output_budget_is_refused_before_pool_start() -> None:
     raw = payload()
-    raw["vlm"]["enhancement"]["max_output_tokens"] = 8192
+    raw["vlm"]["enhancement"]["max_output_tokens"] = 14_336
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
     with pytest.raises(UnsupportedVlmSetupError, match="output_context_overflow"):
         role_settings(resolved, "prompt_enhancer")

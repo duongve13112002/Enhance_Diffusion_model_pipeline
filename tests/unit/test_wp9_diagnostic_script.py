@@ -370,7 +370,7 @@ def test_run_refuses_a_bad_budget_profile_location_and_thinking_setting(
     arguments = run_args(profile, "--dry-run")
     arguments[arguments.index("1024")] = "0"
     assert wp9.main(arguments, root=project) == 2
-    arguments[arguments.index("0")] = "4096"
+    arguments[arguments.index("0")] = "8192"
     assert wp9.main(arguments, root=project) == 2
     assert "thinking-on arm is invalid" in capsys.readouterr().err
     assert wp9.main(run_args("configs/dev.yaml", "--dry-run"), root=project) == 2
@@ -959,7 +959,7 @@ def test_plan_states_the_parity_caveats(project: Path, capsys: pytest.CaptureFix
     assert wp9.main(run_args(profile, "--dry-run"), root=project) == 0
     caveats = json.loads(capsys.readouterr().out)["parity_caveats"]
     assert caveats["max_output_tokens"]["gemini"] == 8192
-    assert caveats["max_output_tokens"]["qwen"]["qwen_thinking_on"]["audit"] == 4096
+    assert caveats["max_output_tokens"]["qwen"]["qwen_thinking_on"]["audit"] == 8192
     assert caveats["max_response_bytes"] == {"gemini": 1_048_576, "qwen": 1_048_576}
     assert any("thinking tokens" in note for note in caveats["notes"])
 

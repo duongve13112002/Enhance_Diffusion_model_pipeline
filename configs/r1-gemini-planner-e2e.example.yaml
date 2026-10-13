@@ -62,8 +62,8 @@ vision:
   thinking: false
   thinking_budget_tokens: null
   structured_output: json_schema
-  context_size: 16384
-  max_output_tokens: 4096
+  context_size: 28672
+  max_output_tokens: 8192
   sampling_temperature: 0.0
   sampling_top_p: 0.95
   sampling_top_k: 40
@@ -352,12 +352,14 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
   gemini_planner_logical_call_limit: 12
+  max_attempts: 4
   gemini_fallback:
     enabled: true
     model: gemini-3.1-flash-lite
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: prompt_only
+    max_output_tokens: 8192
 knowledge:
   enabled: true
   store:
@@ -781,4 +783,4 @@ vlm:
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0
     timeout_seconds: 60.0
-    max_output_tokens: 2048
+    max_output_tokens: 8192

@@ -146,6 +146,50 @@ def test_non_default_planner_cleanup_timeout_reaches_runtime(project_tmp: Path) 
     runtime.close()
 
 
+def test_non_default_planner_attempt_cap_reaches_runtime(project_tmp: Path) -> None:
+    resolved = _resolved(project_tmp)
+    planner = resolved.settings.requirement_planner
+    assert planner is not None and planner.max_attempts == 4
+    changed = planner.model_copy(update={"max_attempts": 2})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(update={"requirement_planner": changed}),
+    )
+
+    runtime = requirement_audit_runtime_from_settings(
+        resolved,
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+    )
+
+    assert runtime.planner.max_attempts == 2
+    runtime.close()
+
+
+def test_non_default_gemini_fallback_output_limit_reaches_the_provider(project_tmp: Path) -> None:
+    resolved = _resolved(project_tmp, fallback=True)
+    planner = resolved.settings.requirement_planner
+    assert planner is not None and planner.gemini_fallback.max_output_tokens == 8_192
+    fallback = planner.gemini_fallback.model_copy(update={"max_output_tokens": 3_072})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"requirement_planner": planner.model_copy(update={"gemini_fallback": fallback})}
+        ),
+    )
+
+    runtime = requirement_audit_runtime_from_settings(
+        resolved,
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+    )
+
+    ledgered = runtime.planner._fallback
+    assert ledgered is not None
+    assert ledgered._provider._settings.max_output_tokens == 3_072  # type: ignore[attr-defined]
+    runtime.close()
+
+
 def test_lower_gemini_image_call_limit_reaches_shared_ledger(project_tmp: Path) -> None:
     ledger = gemini_call_ledger_from_runtime(_resolved(project_tmp, gemini_image_calls=4))
 

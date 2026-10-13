@@ -95,6 +95,7 @@ class GeminiFlashLitePlannerSettings(BaseModel):
     )
     sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
+    max_output_tokens: StrictInt = Field(ge=1, le=65_536)
 
 
 class _AsyncModels(Protocol):
@@ -217,6 +218,7 @@ class GeminiFlashLitePlannerProvider:
                             else None
                         ),
                         temperature=self._settings.sampling_temperature,
+                        max_output_tokens=self._settings.max_output_tokens,
                         automatic_function_calling=types.AutomaticFunctionCallingConfig(
                             disable=True
                         ),

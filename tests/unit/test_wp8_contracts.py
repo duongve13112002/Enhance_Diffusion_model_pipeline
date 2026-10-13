@@ -486,7 +486,7 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("missing-supplement-seed", _drop("generation.supplement_seeds.tags-mug")),
     ("defect-order-other", _set("dilation.defect_order", "case_variant_asc")),
     ("thinking-ratio-2.5", _set("thinking.max_time_ratio", 2.5)),
-    ("thinking-budget-not-below-output", _set("thinking.thinking_budget_tokens", 4096)),
+    ("thinking-budget-not-below-output", _set("thinking.thinking_budget_tokens", 8192)),
     ("thinking-regressions-1", _set("thinking.max_regressions", 1)),
     ("qwen-profile-in-defer", _set("routes.2.runtime_profile", "configs/evaluation/q.local.yaml")),
     ("route-id-mismatch", _set("routes.0.route_id", "flux2-klein-images-edit")),

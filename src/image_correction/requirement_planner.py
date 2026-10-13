@@ -25,7 +25,7 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import RequirementKind
-from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
 from image_correction.planner_schema_diagnostics import classify_failed_planner_text
 from image_correction.planner_wire_schema import (
     PLANNER_WIRE_SCHEMA_REVISION,
@@ -392,7 +392,12 @@ class RequirementPlannerService:
         max_uncovered_unit_fraction: float,
         escalation: PlannerEscalation | None = None,
         primary_repair_attempts: int,
+        max_attempts: int,
     ) -> None:
+        if type(max_attempts) is not int or not 1 <= max_attempts <= PLANNER_ATTEMPT_PROTOCOL_LIMIT:
+            raise ValueError(
+                f"planner attempt cap must be in [1, {PLANNER_ATTEMPT_PROTOCOL_LIMIT}]"
+            )
         if type(primary_repair_attempts) is not int or primary_repair_attempts not in {0, 1}:
             raise ValueError("planner primary repair attempts must be 0 or 1")
         if (
@@ -469,6 +474,7 @@ class RequirementPlannerService:
         self._max_uncovered_unit_fraction = max_uncovered_unit_fraction
         self._qwen = qwen
         self._primary_repair_attempts = primary_repair_attempts
+        self._max_attempts = max_attempts
         self._fallback = fallback
         self._fallback_enabled = fallback_enabled
         self._escalation = escalation
@@ -502,6 +508,12 @@ class RequirementPlannerService:
         """Return the reserved portion of each admitted absolute deadline."""
 
         return self._cleanup_timeout_seconds
+
+    @property
+    def max_attempts(self) -> int:
+        """Return the configured cap on provider attempts for one planning request."""
+
+        return self._max_attempts
 
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
         """Build one ledger without allowing fallback on undeclared failure classes."""
@@ -600,11 +612,21 @@ class RequirementPlannerService:
                 max_active=self._max_active,
             )
 
+    def _attempt_allowed(self, attempts: list[PlannerAttemptEvidence]) -> bool:
+        """Return whether the configured attempt cap leaves room for one more provider call.
+
+        A blocked attempt records nothing: the sequence ends in the review ledger built from
+        the attempts already made, so the cap never invents evidence.
+        """
+
+        return len(attempts) < self._max_attempts
+
     def _primary_repair_due(
         self,
         outcome: PlannerAttemptOutcome,
         ledger: RequirementLedger | None,
         previous_content: str | None,
+        attempts: list[PlannerAttemptEvidence],
     ) -> bool:
         """Return whether the configured repair of a Claude primary should run.
 
@@ -616,6 +638,7 @@ class RequirementPlannerService:
 
         return (
             self._primary_repair_attempts >= 1
+            and self._attempt_allowed(attempts)
             and self._qwen.descriptor.provider_kind is PlannerProviderKind.CLAUDE
             and previous_content is not None
             and (
@@ -676,6 +699,18 @@ class RequirementPlannerService:
                     decision=PlannerServiceDecision.COMPLETE,
                     fallback_used=True,
                 )
+            if not self._attempt_allowed(attempts):
+                # The attempt cap is spent on the window-routed Claude call alone.
+                return RequirementPlanningResult(
+                    ledger=_review_ledger(
+                        structured if escalated is None else escalated,
+                        attempts=tuple(attempts),
+                        code="trusted_ledger_incomplete",
+                        message="The bounded planner sequence did not establish complete coverage.",
+                    ),
+                    decision=PlannerServiceDecision.NEEDS_REVIEW,
+                    fallback_used=False,
+                )
             # Claude could not settle a window-routed job: run the normal local path.
         # Trigger (a) replaces an untrusted complete local ledger, so keep looking.
         per_request = escalation is not None and window_trigger is None and escalation.per_request
@@ -698,7 +733,7 @@ class RequirementPlannerService:
             deadline=deadline,
             work_deadline=work_deadline,
         )
-        if self._primary_repair_due(outcome, ledger, previous_content):
+        if self._primary_repair_due(outcome, ledger, previous_content, attempts):
             # One configured repair of a Claude primary. The new reply replays the full
             # contract; `_attempt` trusts it only if every non-entity obligation of the
             # first reply survives it. A refused call (budget, deadline) leaves the first
@@ -742,6 +777,7 @@ class RequirementPlannerService:
         if (
             self._qwen.descriptor.provider_kind is PlannerProviderKind.QWEN
             and outcome in _QWEN_RETRY_OUTCOMES
+            and self._attempt_allowed(attempts)
         ):
             outcome, retry_ledger, previous_content, feedback = await self._attempt(
                 provider=self._qwen,
@@ -775,7 +811,11 @@ class RequirementPlannerService:
         model_failure = outcome in _ESCALATION_TRIGGER_OUTCOMES or ledger is not None
         if escalation is not None and window_trigger is None and model_failure:
             await escalation.record_local(job_id, failed=True)
-            if per_request and asyncio.get_running_loop().time() < work_deadline:
+            if (
+                per_request
+                and asyncio.get_running_loop().time() < work_deadline
+                and self._attempt_allowed(attempts)
+            ):
                 fallback_used = True
                 provider = escalation.provider("per_request")
                 _, escalated, escalated_content, escalated_feedback = await self._attempt(
@@ -795,6 +835,7 @@ class RequirementPlannerService:
                     and not _trusted(escalated)
                     and escalation.repair_attempts >= 1
                     and asyncio.get_running_loop().time() < work_deadline
+                    and self._attempt_allowed(attempts)
                 ):
                     # Decision 296b: one strict repair of a readable but untrusted Claude
                     # reply, a distinct ledger call under the same job and day caps. `_attempt`
@@ -852,6 +893,7 @@ class RequirementPlannerService:
             and self._fallback_enabled
             and self._fallback is not None
             and asyncio.get_running_loop().time() < work_deadline
+            and self._attempt_allowed(attempts)
         ):
             fallback_used = True
             _, fallback_ledger, _, _ = await self._attempt(

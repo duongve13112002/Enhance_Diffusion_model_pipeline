@@ -207,7 +207,10 @@ def provider(
     factory = FakeClientFactory(models)
     return (
         GeminiFlashLitePlannerProvider(
-            settings or GeminiFlashLitePlannerSettings(response_format_mode="provider_json_schema"),
+            settings
+            or GeminiFlashLitePlannerSettings(
+                response_format_mode="provider_json_schema", max_output_tokens=8192
+            ),
             actual_loader,  # type: ignore[arg-type]
             provider_descriptor or descriptor(),
             client_factory=factory,
@@ -268,11 +271,41 @@ async def test_async_generate_content_uses_inline_source_schema_system_text_and_
     assert config.automatic_function_calling is not None
     assert config.automatic_function_calling.disable is True
     assert config.candidate_count is None and config.temperature is None
+    assert config.max_output_tokens == 8192
     assert config.tools is None and config.cached_content is None
     assert config.http_options is not None
     assert config.http_options.retry_options is not None
     assert config.http_options.retry_options.attempts == 1
     assert config.http_options.timeout == 120_000
+
+
+@pytest.mark.asyncio
+async def test_configured_max_output_tokens_reaches_generate_content_config() -> None:
+    work, prompt = fallback_prompt()
+    models = FakeModels(response())
+    transport, _, _ = provider(
+        models,
+        settings=GeminiFlashLitePlannerSettings(
+            response_format_mode="provider_json_schema", max_output_tokens=3072
+        ),
+    )
+
+    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+
+    assert models.calls[0]["config"].max_output_tokens == 3072
+
+
+@pytest.mark.parametrize("bad", [0, -1, 65_537, True, 8192.0, "8192", None])
+def test_max_output_tokens_is_a_bounded_strict_integer(bad: object) -> None:
+    with pytest.raises(ValueError):
+        GeminiFlashLitePlannerSettings(
+            response_format_mode="provider_json_schema",
+            max_output_tokens=bad,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        GeminiFlashLitePlannerSettings(  # type: ignore[call-arg]
+            response_format_mode="provider_json_schema"
+        )
 
 
 @pytest.mark.asyncio
@@ -284,7 +317,7 @@ async def test_gemini_modes_keep_local_wire_prompt_and_separate_provider_project
     models = FakeModels(response())
     transport, _, _ = provider(
         models,
-        settings=GeminiFlashLitePlannerSettings(response_format_mode=mode),
+        settings=GeminiFlashLitePlannerSettings(response_format_mode=mode, max_output_tokens=8192),
     )
 
     await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
@@ -329,7 +362,9 @@ async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
         return client
 
     transport = GeminiFlashLitePlannerProvider(
-        GeminiFlashLitePlannerSettings(response_format_mode=response_format_mode),
+        GeminiFlashLitePlannerSettings(
+            response_format_mode=response_format_mode, max_output_tokens=8192
+        ),
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
         client_factory=factory,
@@ -435,6 +470,7 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
         GeminiFlashLitePlannerSettings(
             sampling_temperature=sampling_temperature,
             response_format_mode=response_format_mode,
+            max_output_tokens=8192,
         ),
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
@@ -460,9 +496,12 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
     )
     if response_format_mode == "prompt_only":
         if sampling_temperature is None:
-            assert body["generationConfig"] == {}
+            assert body["generationConfig"] == {"maxOutputTokens": 8192}
         else:
-            assert body["generationConfig"] == {"temperature": sampling_temperature}
+            assert body["generationConfig"] == {
+                "maxOutputTokens": 8192,
+                "temperature": sampling_temperature,
+            }
         return
     schema = body["generationConfig"]["responseJsonSchema"]
     assert schema["properties"]["contract_version"]["enum"] == ["3"]
@@ -481,6 +520,7 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
     assert "depends_on" in branches[1]["properties"]
     assert "responseSchema" not in body["generationConfig"]
     assert "candidateCount" not in body["generationConfig"]
+    assert body["generationConfig"]["maxOutputTokens"] == 8192
     if sampling_temperature is None:
         assert "temperature" not in body["generationConfig"]
     else:
@@ -597,7 +637,9 @@ async def test_http_failures_are_bounded_and_redacted(
     error = genai_errors.APIError(status_code, {"message": DUMMY_KEY, "status": "SECRET"})
     transport, factory, _ = provider(
         FakeModels(response(), failure=error),
-        settings=GeminiFlashLitePlannerSettings(response_format_mode=response_format_mode),
+        settings=GeminiFlashLitePlannerSettings(
+            response_format_mode=response_format_mode, max_output_tokens=8192
+        ),
     )
 
     with pytest.raises(PlannerProviderError) as captured:
@@ -774,7 +816,9 @@ async def test_timeout_and_connection_failures_are_redacted(
     work, prompt = fallback_prompt()
     transport, factory, _ = provider(
         FakeModels(response(), failure=failure),
-        settings=GeminiFlashLitePlannerSettings(response_format_mode=response_format_mode),
+        settings=GeminiFlashLitePlannerSettings(
+            response_format_mode=response_format_mode, max_output_tokens=8192
+        ),
     )
 
     with pytest.raises(PlannerProviderError) as captured:
@@ -815,7 +859,9 @@ async def test_invalid_response_is_provider_failure_and_client_is_closed(
     work, prompt = fallback_prompt()
     transport, factory, _ = provider(
         FakeModels(bad_response),
-        settings=GeminiFlashLitePlannerSettings(response_format_mode=response_format_mode),
+        settings=GeminiFlashLitePlannerSettings(
+            response_format_mode=response_format_mode, max_output_tokens=8192
+        ),
     )
 
     with pytest.raises(PlannerProviderError) as captured:
@@ -880,18 +926,23 @@ def test_provider_model_and_fallback_binding_are_strict() -> None:
         GeminiFlashLitePlannerSettings()  # type: ignore[call-arg]  # Required-field refusal.
     with pytest.raises(ValueError):
         GeminiFlashLitePlannerSettings(
-            response_format_mode="unrecognized"  # type: ignore[arg-type]
+            response_format_mode="unrecognized",  # type: ignore[arg-type]
+            max_output_tokens=8192,
         )
     with pytest.raises(ValueError, match="model binding"):
         GeminiFlashLitePlannerProvider(
-            GeminiFlashLitePlannerSettings(response_format_mode="provider_json_schema"),
+            GeminiFlashLitePlannerSettings(
+                response_format_mode="provider_json_schema", max_output_tokens=8192
+            ),
             FakeSecretLoader(),  # type: ignore[arg-type]
             descriptor(model_id="other-model"),
         )
     wrong_descriptor = descriptor().model_copy(update={"provider_kind": PlannerProviderKind.QWEN})
     with pytest.raises(ValueError, match="provider kind"):
         GeminiFlashLitePlannerProvider(
-            GeminiFlashLitePlannerSettings(response_format_mode="provider_json_schema"),
+            GeminiFlashLitePlannerSettings(
+                response_format_mode="provider_json_schema", max_output_tokens=8192
+            ),
             FakeSecretLoader(),  # type: ignore[arg-type]
             wrong_descriptor,
         )
@@ -945,7 +996,9 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
     qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["not-json", "not-json"])
     raw, factory, _ = provider(
         FakeModels(response(bad_content)),
-        settings=GeminiFlashLitePlannerSettings(response_format_mode="prompt_only"),
+        settings=GeminiFlashLitePlannerSettings(
+            response_format_mode="prompt_only", max_output_tokens=8192
+        ),
     )
     ledger = GeminiCallLedger(
         project_tmp, ".tmp/gemini-prompt-only-review.sqlite3", sqlite_policy=TEST_SQLITE_POLICY
@@ -959,6 +1012,7 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
         fallback=GeminiLedgerPlannerProvider(provider=raw, call_ledger=ledger),
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation("prompt-only-review", allow_cloud=True))

@@ -77,7 +77,7 @@ def vlm_request_parameters(**overrides: object) -> VlmRequestParameters:
     values: dict[str, object] = {
         "thinking": False,
         "thinking_budget_tokens": None,
-        "max_output_tokens": 4_096,
+        "max_output_tokens": 8_192,
         "temperature": 0.0,
         "top_p": 0.95,
         "top_k": 40,

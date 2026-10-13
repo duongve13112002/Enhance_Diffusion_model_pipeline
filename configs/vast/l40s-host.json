@@ -71,7 +71,7 @@
   },
   "vlm": {
     "model_id": "qwen38-27b",
-    "context_size": 16384,
+    "context_size": 28672,
     "parallel_slots": 2,
     "gpu_layers": 99,
     "kv_bytes_per_element": 2,

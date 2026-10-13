@@ -185,6 +185,7 @@ async def test_incomplete_v3_rebuild_preserves_binding_provenance(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
     result = await service.plan(invocation(raw=f"red cup plate. {distant}.", allow_cloud=True))
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
@@ -248,6 +249,7 @@ async def test_qwen_is_first_and_success_skips_repair_and_fallback() -> None:
         fallback=fallback,
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation())
@@ -270,6 +272,7 @@ async def test_successful_qwen_plan_writes_no_diagnostic_artifact(project_tmp: P
         max_atomic_excerpt_units=4,
         qwen=qwen,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation("classifier-success"))
 
     assert result.decision is PlannerServiceDecision.COMPLETE
@@ -286,6 +289,7 @@ async def test_schema_failure_spends_exactly_one_qwen_repair() -> None:
         max_atomic_excerpt_units=4,
         qwen=qwen,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation())
@@ -311,6 +315,7 @@ async def test_qwen_schema_classifier_keeps_public_evidence_redacted_and_writes_
         max_atomic_excerpt_units=4,
         qwen=qwen,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
     before = tuple(project_tmp.iterdir())
 
@@ -342,6 +347,7 @@ async def test_classifier_only_parallel_failures_and_fallback_write_no_artifact(
         fallback=fallback,
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
     before = tuple(project_tmp.iterdir())
 
@@ -382,6 +388,7 @@ async def test_cancelled_qwen_attempt_does_not_create_diagnostic_artifact(
         max_atomic_excerpt_units=4,
         qwen=qwen,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
     before = tuple(project_tmp.iterdir())
     task = asyncio.create_task(service.plan(invocation("cancel-capture")))
@@ -423,6 +430,7 @@ async def test_outer_timeout_preserves_every_already_recorded_attempt() -> None:
         timeout_seconds=0.5,
         cleanup_timeout_seconds=0.1,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation("timeout-after-first"))
@@ -445,6 +453,7 @@ async def test_non_default_response_limit_rejects_oversized_qwen_content() -> No
         qwen=qwen,
         max_response_bytes=len(output.encode("utf-8")) - 1,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation())
@@ -477,6 +486,7 @@ async def test_unbound_replies_repair_once_then_use_one_enabled_fallback() -> No
         fallback=fallback,
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation(allow_cloud=True))
@@ -519,6 +529,7 @@ async def test_fallback_content_with_extra_field_fails_at_local_ledger_boundary(
         fallback=fallback,
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation(allow_cloud=True))
@@ -549,6 +560,7 @@ async def test_request_without_cloud_consent_never_dispatches_enabled_fallback()
         fallback=fallback,
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation(allow_cloud=False))
@@ -588,6 +600,7 @@ async def test_request_consent_controls_durable_gemini_reservation(
         fallback=fallback,
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation("durable-consent", allow_cloud=allow_cloud))
@@ -614,6 +627,7 @@ async def test_concurrent_requests_keep_cloud_consent_isolated() -> None:
         fallback=fallback,
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     denied, allowed = await asyncio.gather(
@@ -659,6 +673,7 @@ async def test_fallback_is_conditional_and_failure_stops_at_review() -> None:
         fallback=unused_fallback,
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation())
     assert deadline_result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert unused_fallback.calls == []
@@ -683,6 +698,7 @@ async def test_fallback_is_conditional_and_failure_stops_at_review() -> None:
         fallback=failed_fallback,
         fallback_enabled=True,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation("planner-2", allow_cloud=True))
     assert failed_result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert failed_qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REEVALUATION]
@@ -749,6 +765,7 @@ async def test_distinct_planner_requests_execute_non_sequentially() -> None:
         max_concurrency=2,
         max_queue_size=0,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     results = await asyncio.gather(service.plan(invocation("one")), service.plan(invocation("two")))
@@ -796,6 +813,7 @@ async def test_absolute_deadline_starts_before_planner_queue_wait() -> None:
         timeout_seconds=planner_timeout,
         cleanup_timeout_seconds=0.05,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
     first = asyncio.create_task(service.plan(invocation("queue-first")))
     await asyncio.wait_for(qwen.entered.wait(), timeout=1.0)
@@ -845,6 +863,7 @@ async def test_queue_wait_expires_at_work_cutoff_without_provider_dispatch() -> 
         timeout_seconds=0.1,
         cleanup_timeout_seconds=0.04,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
     first = asyncio.create_task(service.plan(invocation("queue-owner")))
     await asyncio.wait_for(qwen.entered.wait(), timeout=1.0)
@@ -881,6 +900,7 @@ async def test_work_cutoff_prevents_retry_and_fallback_dispatch() -> None:
         timeout_seconds=0.2,
         cleanup_timeout_seconds=0.1,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
     result = await service.plan(invocation("work-cutoff"))
@@ -1028,6 +1048,7 @@ async def test_repair_after_a_catch_all_receives_feedback_and_completes() -> Non
         include_source_image=False,
         max_atomic_excerpt_units=4,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation())
 
     assert result.decision is PlannerServiceDecision.COMPLETE
@@ -1054,6 +1075,7 @@ async def test_advisory_findings_are_counted_without_blocking_or_retrying() -> N
         include_source_image=False,
         max_atomic_excerpt_units=4,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation())
 
     assert result.decision is PlannerServiceDecision.COMPLETE
@@ -1081,6 +1103,7 @@ async def test_non_default_atomic_unit_limit_changes_the_blocking_decision() -> 
         include_source_image=False,
         max_atomic_excerpt_units=4,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation())
     strict = await RequirementPlannerService(
         min_blocking_uncovered_run_units=1,
@@ -1089,6 +1112,7 @@ async def test_non_default_atomic_unit_limit_changes_the_blocking_decision() -> 
         include_source_image=False,
         max_atomic_excerpt_units=2,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation())
 
     assert lenient.decision is PlannerServiceDecision.COMPLETE
@@ -1116,6 +1140,7 @@ def test_planner_service_rejects_invalid_profile_values(
             include_source_image=include_source_image,
             max_atomic_excerpt_units=units,
             primary_repair_attempts=0,
+            max_attempts=4,
         )
 
 
@@ -1146,6 +1171,7 @@ async def test_c06_tags_complete_from_one_segment_indexed_reply() -> None:
         include_source_image=False,
         max_atomic_excerpt_units=4,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(work)
 
     assert result.decision is PlannerServiceDecision.COMPLETE

@@ -131,7 +131,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # generation_pipeline.admission.default_allow_cloud and the 8 GB day share 15 (41adbd8d... is
     # the pre-change digest).
     # R3-HAIKU-USD-BUDGET: the usd_budget block (3b69b255... is the pre-change digest).
-    "configs/dev.yaml": "d4ab34dc6135cd4a751c394eae351be2bdb5820b89849f97d6b848779324de9d",
+    # R3-TOKEN-CONFIG (decisions 298a, 299a): every output-token limit 8192, planner
+    # max_attempts and Gemini fallback max_output_tokens declared, context_size 28672
+    # (d4ab34dc... is the pre-change digest); the other eight pins change for the same keys.
+    "configs/dev.yaml": "251ca295c9fbf8d3bf38cc8c9d497b9a343b6c6a575641878dbc877b385b5c0f",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -139,34 +142,34 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-HAIKU-ESCALATION: the same two new keys (repair_attempts 0, default_allow_cloud false);
     # the H200 escalation stays off with a day share of 10 (acde656d... is the pre-change digest).
     # R3-HAIKU-USD-BUDGET: the usd_budget block (a86d59a9... is the pre-change digest).
-    "configs/linux-h200.yaml": "d17627096431478431f41428dbcf964d547acc1852d3ae8da27969cfe9b41852",
+    "configs/linux-h200.yaml": "1ac4a6ddf7e606f70eb4aa4a55e99a1feca516a04c26a0341c375f4e040a34c3",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     "configs/services/correction.example.yaml": (
-        "65e824dc557daa42b5425d7baec37f9c996c6437aa0a4c3de204eb6a7b26aacd"
+        "69dab9a9a2c41ba93116e67e6b7997fe6cc6c31a6eb4173c52cc01d2493a4c88"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "e32e8c247b1c8d5a4434aa76b70e9085e3e75fdd4484cd71c6383bb516720796"
+        "d303fecaf1d171eb114e1da8fa96c4d6d9d824057b3480ca5466bd765fd9ee86"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "02085a9b53aa7b4f7f77e6f65e0ac86afa069fd8f8ad0af717a0cd6c7fabe2f5"
+        "6e9767456b765af0f6092bb596394541c5fb49f82163a6765738ddd503261622"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "a49432a964f01eeabf2c5817d9eacdf30a8f57edaa8bc56895e8b59e03288899"
+        "e3bcf5c6b2b592a2439ec9b33f9af92d0f6bb341d9724963652d2ab2975ed67e"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "a50fd07a8aeaa6cf5275b7f9484ecf3edb86ecce5d54c2a66c4aca65d2051b2b"
+        "e2318599180bf0b2539450ff049f3846f9ab3bd7b471fbf81008c17d892dec72"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "2445e276380bf4efaa345588c8eeb9e149282978518e60a29f4a6c401a3518a0"
+        "209e4582aefb402624340df5865369412750b22eb1d9d3c13513e5d5136fca98"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     "configs/r1-white-mug-e2e.example.yaml": (
-        "c72463162ac90d834c5c176eb02f8442c868756bcc8c2bff0ffae380e25e1175"
+        "9c16a3885af87ad5b7e5611ca2bf2d3bd5b6328dc59e7e5c69b980d925b47cf6"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

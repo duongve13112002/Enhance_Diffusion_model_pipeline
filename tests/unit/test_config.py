@@ -753,7 +753,7 @@ def test_qwen_inference_profiles_explicitly_select_effective_settings(
             "audit": None,
             "verification": None,
         }
-        assert vision["max_output_tokens"] == 4_096
+        assert vision["max_output_tokens"] == 8_192
         assert vision["sampling_temperature"] == 0.0
         assert vision["sampling_top_p"] == 0.95
         assert vision["sampling_top_k"] == 40
@@ -829,14 +829,14 @@ def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
 
     for invalid in (
         {"server_reasoning": True, "server_reasoning_budget_tokens": 0},
-        {"server_reasoning": True, "server_reasoning_budget_tokens": 4_096},
+        {"server_reasoning": True, "server_reasoning_budget_tokens": 8_192},
         {"server_reasoning": False, "server_reasoning_budget_tokens": 1},
         {"server_reasoning": None},
         {"server_reasoning_budget_tokens": True},
         {"thinking": None},
         {"thinking": "false"},
         {"thinking": True, "thinking_budget_tokens": None},
-        {"thinking": True, "thinking_budget_tokens": 4_096},
+        {"thinking": True, "thinking_budget_tokens": 8_192},
         {"thinking": False, "thinking_budget_tokens": 1},
         {"thinking_budget_tokens": 0},
         {"sampling_temperature": True},
@@ -856,7 +856,7 @@ def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
         {"sampling_stop": [""]},
         {"sampling_stop": ["a", "b", "c", "d", "e"]},
         {"sampling_stop": ["x" * 65]},
-        {"max_output_tokens": 7_168},
+        {"max_output_tokens": 14_336},
         {"structured_output": "capability_checked"},
         {"structured_output": "raw_text"},
         {"structured_output": None},

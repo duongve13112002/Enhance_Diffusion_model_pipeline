@@ -739,7 +739,7 @@ def test_sends_ordered_project_local_images_as_data_urls(
     call = transport.calls[0]
     assert call["model"] == "qwen-local"
     assert call["timeout_seconds"] == 60.0
-    assert call["max_output_tokens"] == 4096
+    assert call["max_output_tokens"] == 8192
     user_content = call["messages"][1]["content"]
     assert user_content[0] == {"type": "text", "text": "IMAGE_LABEL: SOURCE"}
     url = user_content[1]["image_url"]["url"]

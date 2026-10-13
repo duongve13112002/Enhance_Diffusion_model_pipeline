@@ -26,6 +26,11 @@ from image_correction.immutables import deep_freeze, deep_thaw
 
 WIRE_SCHEMA_VERSION: Literal["0.5"] = "0.5"
 WIRE_SCHEMA_VERSION_V06: Literal["0.6"] = "0.6"
+# Protocol-bound: the longest planner attempt sequence the ledger evidence can carry (local
+# normal and retry, one Claude escalation and its one repair). A service with escalation
+# allows no other fallback, so no sequence is longer. ``requirement_planner.max_attempts``
+# may lower it, never raise it.
+PLANNER_ATTEMPT_PROTOCOL_LIMIT = 4
 _SAFE_RUN_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _WINDOWS_RESERVED_NAMES = {
     "CON",
