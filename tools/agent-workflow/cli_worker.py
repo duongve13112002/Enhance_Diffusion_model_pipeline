@@ -19,6 +19,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -32,6 +33,8 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / ".tmp" / "pm-state" / "cli-workers.json"
 LOCK = REGISTRY.with_suffix(".lock")
 JOBS = ROOT / ".tmp" / "cli-jobs"
+# Same directory as hooks/ctx_nudge.py DEFAULT_INBOX (the hook's state root is <ROOT>/.tmp/pm-state).
+INBOX = ROOT / ".tmp" / "pm-state" / "inbox"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Registry critical sections last milliseconds: a lock file older than this belongs to a launcher that died.
 STALE_LOCK_SECONDS = 30
@@ -696,6 +699,41 @@ def run_turn(
     return 0 if rc == 0 else 1
 
 
+def notify(name: str, message: str) -> int:
+    """Queue a message in the inbox that hooks/ctx_nudge.py reads; a later message is appended to an undelivered
+    one. Only a busy worker with the PostToolUse hook can receive it; an idle worker takes `send` instead."""
+    if not message.strip():
+        raise SystemExit("the message is empty")
+    with RegistryLock():
+        w = load().get(name)
+        if not isinstance(w, dict) or w.get("status") == "retired":
+            raise SystemExit(f"worker {name} is not registered")
+        if w.get("status") != "busy":
+            raise SystemExit(f"worker {name} is {w.get('status')}; use send for an idle worker")
+        hooks = w.get("hooks") or {}
+        if hooks.get("ctx_nudge", "off") == "off" and not hooks.get("loop_window"):
+            raise SystemExit(
+                f"worker {name} runs without the PostToolUse hook, so nothing can deliver it"
+            )
+        INBOX.mkdir(parents=True, exist_ok=True)
+        target = INBOX / f"{re.sub(r'[^A-Za-z0-9_-]', '_', str(w['session_id']))[:80]}.md"
+        try:
+            earlier = target.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            earlier = ""
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        tmp.write_text(
+            f"{earlier.rstrip()}\n\n---\n\n{message.strip()}\n"
+            if earlier.strip()
+            else f"{message.strip()}\n",
+            encoding="utf-8",
+        )
+        # Atomic: the hook claims the file by rename, so it never reads a half-written message.
+        os.replace(tmp, target)
+    print(f"queued for {name}; delivered at its next tool call: {target}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -754,6 +792,12 @@ def main() -> int:
     m.add_argument("--effort", choices=EFFORTS)
     m.add_argument("--label", default="")
     m.add_argument("--timeout-minutes", type=int, default=300)
+    n = sub.add_parser(
+        "notify",
+        help="queue a PM message for a busy worker; its PostToolUse hook delivers it at the next tool call",
+    )
+    n.add_argument("--name", required=True)
+    n.add_argument("--message-file", required=True)
     st = sub.add_parser("status")
     st.add_argument(
         "--all", action="store_true", help="include retired workers (hidden by default)"
@@ -806,6 +850,9 @@ def main() -> int:
                 entry.pop(key, None)
             save(data)
         return 0
+
+    if a.cmd == "notify":
+        return notify(a.name, Path(a.message_file).read_text(encoding="utf-8-sig"))
 
     message = Path(a.message_file).read_text(encoding="utf-8-sig")
     with RegistryLock():

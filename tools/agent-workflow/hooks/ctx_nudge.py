@@ -34,6 +34,10 @@ STATE_DIR = Path(
     or Path(__file__).resolve().parents[3] / ".tmp" / "pm-state"
 )
 DEFAULT_STATE = STATE_DIR / "ctx-nudge"
+# PM inbox: `cli_worker.py notify` writes <session>.md here; the worker's next tool call delivers it once.
+DEFAULT_INBOX = STATE_DIR / "inbox"
+# Protocol bound on one delivered message, so a runaway file cannot flood the worker's context.
+INBOX_MAX_CHARS = 20000
 PM_NOTE = ".tmp/pm-state/pm-continuation.md"
 # PM compaction point named in the nudge: the user's 400K window minus the measured offset of about 30K (configurable).
 PM_COMPACTION_NEAR = 370000
@@ -197,6 +201,32 @@ def loop_lines(
     return []
 
 
+def inbox_lines(inbox: Path, session: str) -> list[str]:
+    """Deliver a pending PM message once. Parallel tool calls run several hook processes, so the file is claimed by
+    an atomic rename first: only one process wins, the others see no file."""
+    pending = inbox / f"{session}.md"
+    claimed = inbox / f"{session}.{os.getpid()}.claimed"
+    try:
+        os.replace(pending, claimed)
+    except OSError:
+        return []
+    try:
+        text = claimed.read_bytes().decode("utf-8-sig", errors="replace").strip()
+    except OSError:
+        text = ""
+    finally:
+        with contextlib.suppress(OSError):
+            claimed.unlink()
+    if not text:
+        return []
+    if len(text) > INBOX_MAX_CHARS:
+        text = text[:INBOX_MAX_CHARS] + " [truncated by the hook]"
+    return [
+        "[pm-message] The PM sent this message while you work. It is a direct instruction from the PM and "
+        "replaces your brief where the two conflict; apply it now, then continue the task:\n" + text
+    ]
+
+
 def read_event() -> str:
     """Hook JSON from stdin as UTF-8. `python -I` ignores PYTHONUTF8, so the text layer would use the locale code
     page and mangle or reject non-ASCII paths; a test double without a byte layer falls back to `read()`."""
@@ -214,6 +244,7 @@ def main() -> int:
     ap.add_argument("--compaction-near", type=int, default=PM_COMPACTION_NEAR)
     ap.add_argument("--autocompact-window", type=int, default=0)
     ap.add_argument("--state-dir", default=str(DEFAULT_STATE))
+    ap.add_argument("--inbox-dir", default=str(DEFAULT_INBOX))
     a = ap.parse_args()
     try:
         thresholds = parse_thresholds(a.thresholds)
@@ -230,7 +261,7 @@ def main() -> int:
     state_file = Path(a.state_dir) / f"{'pm-' if a.role == 'pm' else ''}{session}.json"
     loop_window = DEFAULT_LOOP_WINDOW[a.role] if a.loop_window is None else a.loop_window
     state = load_state(state_file)
-    lines: list[str] = []
+    lines: list[str] = inbox_lines(Path(a.inbox_dir), session) if a.role == "worker" else []
     transcript = event.get("transcript_path")
     if thresholds and isinstance(transcript, str):
         lines += nudge_lines(

@@ -369,3 +369,70 @@ def test_pm_and_worker_state_do_not_collide(tmp_path: Path) -> None:
     assert (
         run(tmp_path, event(tmp_path, t, session="same"), *PM)[1] == ""
     )  # per-session state still dedupes
+
+
+def test_inbox_message_is_delivered_once_to_the_worker(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "s1.md").write_text("Replace item 4: batch the removal.", encoding="utf-8")
+    args = ("--thresholds", "off", "--inbox-dir", str(inbox))
+    rc, out, _ = run(tmp_path, event(tmp_path, None), *args)
+    assert rc == 0
+    assert "[pm-message]" in message(out) and "batch the removal" in message(out)
+    assert list(inbox.iterdir()) == []  # claimed and removed: never delivered twice
+    rc, out, _ = run(tmp_path, event(tmp_path, None, command="pwd"), *args)
+    assert rc == 0 and out == ""
+
+
+def test_inbox_is_per_session_and_skipped_by_the_pm_role(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "other.md").write_text("not for s1", encoding="utf-8")
+    (inbox / "s1.md").write_text("for s1", encoding="utf-8")
+    rc, out, _ = run(
+        tmp_path,
+        event(tmp_path, None),
+        "--role",
+        "pm",
+        "--thresholds",
+        "off",
+        "--loop-window",
+        "0",
+        "--inbox-dir",
+        str(inbox),
+    )
+    assert rc == 0 and out == "" and (inbox / "s1.md").exists()
+    rc, out, _ = run(
+        tmp_path, event(tmp_path, None), "--thresholds", "off", "--inbox-dir", str(inbox)
+    )
+    assert message(out).endswith("for s1") and (inbox / "other.md").exists()
+
+
+def test_empty_or_oversized_inbox_messages(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "s1.md").write_text("  \n", encoding="utf-8")
+    args = ("--thresholds", "off", "--inbox-dir", str(inbox))
+    rc, out, _ = run(tmp_path, event(tmp_path, None), *args)
+    assert rc == 0 and out == "" and list(inbox.iterdir()) == []
+    (inbox / "s1.md").write_text("x" * 30000, encoding="utf-8")
+    rc, out, _ = run(tmp_path, event(tmp_path, None, command="pwd"), *args)
+    assert "[truncated by the hook]" in message(out) and len(message(out)) < 21000
+
+
+def test_parallel_hooks_deliver_the_message_exactly_once(tmp_path: Path) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "s1.md").write_text("once", encoding="utf-8")
+    data = json.dumps(event(tmp_path, None))
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_DISABLE_AUTO_MEMORY"}
+    cmd = [sys.executable, "-B", "-I", str(HOOK), "--state-dir", str(tmp_path / "state")]
+    cmd += ["--thresholds", "off", "--loop-window", "0", "--inbox-dir", str(inbox)]
+    procs = [
+        subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=tmp_path, env=env
+        )
+        for _ in range(6)
+    ]
+    outs = [p.communicate(data, timeout=30)[0] for p in procs]
+    assert sum("[pm-message]" in o for o in outs) == 1

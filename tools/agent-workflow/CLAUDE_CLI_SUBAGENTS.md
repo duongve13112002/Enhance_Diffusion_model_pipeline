@@ -26,6 +26,7 @@ Commands run from the canonical checkout (the scripts derive the project root fr
 python -B tools/agent-workflow/cli_worker.py start --name <w> --model <alias> --effort <level> --cwd <dir> --message-file <file> --cache-ttl 1h|5m [options]
 python -B tools/agent-workflow/cli_worker.py send --name <w> --message-file <file> [--effort <level>] [--label <text>] [--timeout-minutes N]
 python -B tools/agent-workflow/cli_worker.py status
+python -B tools/agent-workflow/cli_worker.py notify --name <w> --message-file <file>
 python -B tools/agent-workflow/cli_worker.py retire --name <w>
 ```
 
@@ -47,7 +48,7 @@ Run `start` and `send` in the background (the call blocks until the turn ends; d
 
 - **Message = brief + footer:** the file contains the task brief with its Configuration impact, then [tasks/AGENT_BRIEF_FOOTER.md](../../tasks/AGENT_BRIEF_FOOTER.md) verbatim. Write it as UTF-8 without BOM (a BOM is tolerated but pollutes the prompt). Put long evidence in files and reference them.
 - **Results:** `.tmp/cli-jobs/<w>/NNN.result.md` (final reply, or the exit code if there was none) and the full `NNN.jsonl` stream log. `start` prints the result path and `context=<tokens> cost=<usd>`.
-- **Continue, do not restart:** send fix rounds, delta re-reviews and follow-ups in the same area to the same worker. `status` shows state, idle minutes, context size and turns. A state of `busy` cannot receive a message.
+- **Continue, do not restart:** send fix rounds, delta re-reviews and follow-ups in the same area to the same worker. `status` shows state, idle minutes, context size and turns. A `busy` worker cannot take `send`; use `notify`. It queues the message in `.tmp/pm-state/inbox/<session>.md`, and the PostToolUse hook delivers it once as `[pm-message]` at the next tool call. A later message is appended to an undelivered one. Workers without the PostToolUse hook are refused.
 - **Retire** when the next task is unrelated or the worker was idle for 60 minutes (the cache is gone). A fresh worker with a short handoff is cheaper than a stale resume. Do not retire a worker mid-task for context size: re-reading costs 2.5-5 times more than letting it compact near 200K (`.tmp/context-policy/data-report.md`). Never delete a reusable session, log or workspace before the task chain is accepted.
 - The hook appends `[ctx-nudge]` at 170K: write progress, decisions, open findings and the next step into the task file then; auto-compaction follows near 200K and keeps only a summary.
 

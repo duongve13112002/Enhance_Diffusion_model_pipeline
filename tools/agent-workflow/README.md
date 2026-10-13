@@ -74,6 +74,7 @@ User decision 2026-10-10: workers compact near 200K tokens, and a nudge at 170K 
 |---|---|---|---|
 | A. Process guard | PreToolUse `Bash\|PowerShell` | Blocks stopping processes by name, image, filter, wildcard, pipeline or command-line match; allows literal numeric PIDs only (`Stop-Process -Id 123`, `taskkill /PID 123`, `kill 123`). Exit 2 with a reason citing footer rule 12 | `.tmp/pm-state/process-guard.log` (JSON lines) |
 | B. Context nudge | PostToolUse `*` | One `[ctx-nudge]` line per threshold per session (asks for a task-file checkpoint); never compacts | `.tmp/pm-state/ctx-nudge/<session>.json` |
+| B2. PM inbox | PostToolUse `*` (worker role) | Delivers a `cli_worker.py notify` message once as `[pm-message]` (claimed by atomic rename; at most 20,000 characters) | `.tmp/pm-state/inbox/<session>.md` |
 | D. Loop warning | PostToolUse `*` | `[loop-warning]` after N identical consecutive tool calls (name and input, ignoring `description`), repeated at each multiple of N; warns only | same state file |
 
 - The hooks run as `python -B -I <script>` (project `.venv`, stdlib only) through `--settings`; `-I` ignores `PYTHONUTF8`, so each hook reads stdin as UTF-8 bytes (BOM tolerated) and a non-object event or `tool_input` passes instead of raising; set `AGENT_WORKFLOW_STATE_DIR` to move their state (used by the tests).

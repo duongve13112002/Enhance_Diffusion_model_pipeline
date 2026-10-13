@@ -259,3 +259,59 @@ def test_send_keeps_the_stored_window_and_legacy_workers_stay_unset(
     assert cw.main() == 0
     assert "autocompact_window" not in stored(tmp_path) and "autocompact_window" not in turns[-1]
     assert cw.AUTOCOMPACT_ENV not in cw.child_env("1h", turns[-1].get("autocompact_window"))
+
+
+def write_registry(tmp_path: Path, **entry: object) -> None:
+    base = {
+        "session_id": "sid-9",
+        "status": "busy",
+        "hooks": {"ctx_nudge": "120000", "loop_window": 5},
+    }
+    (tmp_path / "cli-workers.json").write_text(
+        json.dumps({"w": {**base, **entry}}), encoding="utf-8"
+    )
+
+
+def notify(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> int:
+    msg = tmp_path / "note.md"
+    msg.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(
+        "sys.argv", ["cli_worker.py", "notify", "--name", "w", "--message-file", str(msg)]
+    )
+    return cw.main()
+
+
+def test_notify_queues_and_appends_for_a_busy_worker(
+    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cw, "INBOX", tmp_path / "inbox")
+    write_registry(tmp_path)
+    assert notify(monkeypatch, tmp_path, "first") == 0
+    assert notify(monkeypatch, tmp_path, "second") == 0
+    text = (tmp_path / "inbox" / "sid-9.md").read_text(encoding="utf-8")
+    assert text.index("first") < text.index("second") and "---" in text
+    assert [p.name for p in (tmp_path / "inbox").iterdir()] == ["sid-9.md"]  # no temp file left
+
+
+@pytest.mark.parametrize(
+    ("entry", "text", "error"),
+    [
+        ({"status": "idle"}, "m", "use send"),
+        ({"status": "retired"}, "m", "not registered"),
+        ({"hooks": {"ctx_nudge": "off", "loop_window": 0}}, "m", "without the PostToolUse hook"),
+        ({}, "  ", "empty"),
+    ],
+)
+def test_notify_refuses_what_cannot_be_delivered(
+    registry: tuple[Path, list[dict]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: dict,
+    text: str,
+    error: str,
+) -> None:
+    monkeypatch.setattr(cw, "INBOX", tmp_path / "inbox")
+    write_registry(tmp_path, **entry)
+    with pytest.raises(SystemExit, match=error):
+        notify(monkeypatch, tmp_path, text)
+    assert not (tmp_path / "inbox").exists() or not any((tmp_path / "inbox").iterdir())
