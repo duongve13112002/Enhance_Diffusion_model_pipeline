@@ -311,6 +311,11 @@ def report_for_request(
             for item in request.requirements
             if item.kind is RequirementKind.COUNT and item.count_text is not None
         },
+        count_entities={
+            item.requirement_id: item.count_entities
+            for item in request.requirements
+            if item.count_entities
+        },
     )
     payload = VerificationPayload.validate_payload(assembled, context=request.validation_context())
     return GenerationVerificationReport(

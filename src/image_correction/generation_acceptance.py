@@ -619,6 +619,16 @@ def build_generation_verification_request(
     # Decision 295 F1: a COUNT label appends its subject, whose numerals must not type the
     # requested number, so the count is typed against the ledger text alone.
     raw_texts = {item.id: item.text for item in ledger.requirements}
+    # I3: the counted noun phrase of a lenient count form must be the recorded text of an ENTITY
+    # the COUNT item is bound to by id; any other target never lifts the strict rule.
+    entity_texts = {
+        item.id: item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
+    }
+    bound_entities = {
+        item.id: tuple(entity_texts[target] for target in item.depends_on if target in entity_texts)
+        for item in ledger.requirements
+        if item.kind is RequirementKind.COUNT
+    }
     requirements = tuple(
         VerificationRequirementInput(
             requirement_id=requirement_id,
@@ -627,6 +637,7 @@ def build_generation_verification_request(
             mandatory=True,
             applicable=True,
             count_text=raw_texts[requirement_id] if kind is RequirementKind.COUNT else None,
+            count_entities=bound_entities.get(requirement_id, ()),
         )
         for requirement_id, kind, text in _ledger_rows(ledger)
     )

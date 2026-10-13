@@ -24,7 +24,7 @@ import json
 import math
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import combinations, pairwise
@@ -2510,6 +2510,49 @@ def exact_count_total(
         if total is not None:
             return total
     return None
+
+
+def entity_phrase_matches(words: Sequence[str], entity: str) -> bool:
+    """Whether ``words`` are the whole certified noun phrase of ``entity`` (number tolerant)."""
+
+    nominal = _certified_nominal(entity)
+    return nominal is not None and _same_phrase(tuple(words), " ".join(nominal))
+
+
+def english_cardinal_phrase(tokens: Sequence[str]) -> int | None:
+    """The one English cardinal that is the whole of ``tokens``, else ``None``.
+
+    Digits 1 to 999 or number words ("two", "twenty one", "a hundred and one") through the
+    same closed grammar as ``_count_phrase``; any other word, an ordinal, a second number or
+    a hyphenated word outside the closed hyphen numerals reads as ``None``.
+    """
+
+    expanded = _expand_hyphens([token.casefold() for token in tokens])
+    return _numeral_value(expanded, ordinal=False) if expanded else None
+
+
+_ENGLISH_NUMERAL_WORD = "|".join(
+    sorted(_NUMERAL_WORDS | _BEYOND_WORDS | {"and"}, key=len, reverse=True)
+)
+# A run of two or more English numeral words ("five hundred and fifty-six"), words joined by
+# spaces or hyphens; "and" only between numerals.
+_ENGLISH_NUMERAL_RUN = re.compile(
+    rf"(?<![^\W_])(?!and(?![^\W_]))(?:{_ENGLISH_NUMERAL_WORD})"
+    rf"(?:[\s-]+(?:{_ENGLISH_NUMERAL_WORD}))+(?![^\W_])",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def mask_english_numeral_runs(text: str) -> str:
+    """``text`` with every multi-word English numeral run blanked, for the other readers.
+
+    A word of another language that spells an English numeral part ("six" in "fifty-six")
+    must not read as a numeral of its own inside an English compound; the English grammar
+    reads the whole run (or marks it unread). A single word is left, since both readers then
+    agree on it.
+    """
+
+    return _ENGLISH_NUMERAL_RUN.sub(lambda match: " " * len(match.group()), text)
 
 
 def english_numeral_reading(text: str) -> tuple[tuple[int, ...], bool]:

@@ -89,7 +89,7 @@ texts = st.sampled_from(
         "0",
         "1000",
         "apples",
-        "drei",
+        "drie",
         "two dozen",
     ]
 )
@@ -195,8 +195,10 @@ def test_property_comparison_is_the_bound_and_never_matches_without_two_numbers(
         ("5 cats, half of them black", CountBound.EXACT, 7, False, True),
         ("five cats on the first shelf", CountBound.EXACT, 7, False, True),
         ("1,200 grains and 3 cups", CountBound.EXACT, 7, False, True),
-        # No reader for other languages: a truthful limit.
+        # A language without a reader (Dutch) stays untyped; German and Vietnamese are read, but a
+        # foreign numeral types only with an application-read claim (rule 4).
         ("drei Äpfel", CountBound.EXACT, 3, False, False),
+        ("drie appels", CountBound.EXACT, 3, False, False),
         ("ba quả táo", CountBound.EXACT, 3, False, False),
         ("1,200", CountBound.EXACT, 200, False, False),
         ("3-4", CountBound.EXACT, 3, False, False),
@@ -386,10 +388,10 @@ def test_property_a_comparable_form_without_a_number_never_stands(
         # F-03: a comparable form without a number never stands.
         ("three", CountBound.EXACT, None, 3, RequirementStatus.UNVERIFIABLE),
         # F-01: no readable numeral to contradict; the missing number alone demotes.
-        ("drei", CountBound.EXACT, None, 3, RequirementStatus.UNVERIFIABLE),
+        ("drie", CountBound.EXACT, None, 3, RequirementStatus.UNVERIFIABLE),
         ("apples", CountBound.AT_LEAST, None, 3, RequirementStatus.UNVERIFIABLE),
         ("apples", CountBound.AT_MOST, None, 0, RequirementStatus.UNVERIFIABLE),
-        ("drei", CountBound.UNQUANTIFIED, None, 3, RequirementStatus.SATISFIED),
+        ("drie", CountBound.UNQUANTIFIED, None, 3, RequirementStatus.SATISFIED),
         # Finding A: a misread English word numeral is contradicted.
         ("five", CountBound.EXACT, 7, 7, RequirementStatus.UNVERIFIABLE),
         # I2: no form lifts a demotion; a numeral the image does not show demotes.

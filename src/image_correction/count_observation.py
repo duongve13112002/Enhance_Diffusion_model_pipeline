@@ -6,10 +6,13 @@ application compares them. The requested number is *typed* only when the require
 text cites at least one numeral the application reads itself, every numeral of the text
 is readable, and every cited numeral equals it: digit and Han numerals through the 282d
 reader (``add_counts.numeral_values``), English word numerals 1..999 through the
-decision-278 grammar (``observation_audit.english_numeral_reading``). Word numerals of
-other languages ("ba", "drei", "пять") have no reader: they stay untyped, the status
-keeps today's answer mapping, and an untyped reading never drives a surplus removal (F2)
-or a final-count attestation (F4).
+decision-278 grammar (``observation_audit.english_numeral_reading``), and the word numerals
+of the languages of ``count_numerals.SUPPORTED_LANGUAGES`` ("ba", "drei", "пять", "สาม").
+A language outside that set has no reader: its numerals stay untyped, the status keeps
+today's answer mapping, and an untyped reading never drives a surplus removal (F2) or a
+final-count attestation (F4). A text whose numerals come from the foreign readers is typed
+only when the application also reads its form and number (``count_claims.read_claim``) and
+the reply's form and number agree with that claim: the form is never the reply's alone.
 
 Fail-closed allowlist (``count_check_status``): the count reading can only demote a
 ``satisfied`` answer to ``unverifiable``; it never raises a status. A satisfied count
@@ -31,6 +34,12 @@ Invariants (attempt 3):
   app-read exact phrase is the recorded text of a ledger entity the COUNT item is bound to
   (``depends_on``). Any other noun, including words of absence, shortfall or distribution
   ("removed", "missing", "short", "apiece"), never attests.
+- I1 for the lenient forms (attempt 5): "at least N", "at most N" and "between N and M" in the
+  supported languages lift the strict equality rule only when the application reads that
+  claim from the whole text (``count_claims.read_claim``), the counted noun phrase is a bound
+  ledger entity (I3), and the reply's form and number agree with the claim; the application
+  then compares the observed count itself. The reply can only demote. A relative form needs
+  the source count, which the verifier wire does not carry: it stays unverifiable.
 """
 
 from __future__ import annotations
@@ -47,7 +56,13 @@ from image_correction.add_counts import (
     numeral_values,
 )
 from image_correction.audit_plan import RequirementStatus
-from image_correction.observation_audit import english_numeral_reading, exact_count_total
+from image_correction.count_claims import ClaimKind, CountClaim, read_claim
+from image_correction.count_numerals import mask_foreign_numeral_runs, read_word_numerals
+from image_correction.observation_audit import (
+    english_numeral_reading,
+    exact_count_total,
+    mask_english_numeral_runs,
+)
 
 # Protocol-bound wire tokens for "the requirement states no number" and "I cannot count".
 NO_NUMBER: Final = "none"
@@ -85,6 +100,10 @@ EDIT_FORMS: Final[dict[str, CountBound]] = {
     "more or fewer than in SOURCE": CountBound.RELATIVE,
 }
 COMPARABLE_BOUNDS: Final = frozenset({CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST})
+# Claim kinds that lift the strict equality rule: the application compares the bound itself.
+_LENIENT_CLAIMS: Final = frozenset({ClaimKind.AT_LEAST, ClaimKind.AT_MOST, ClaimKind.RANGE})
+# Relative claims: an amount against a source count the verifier does not have.
+_RELATIVE_CLAIMS: Final = frozenset({ClaimKind.MORE, ClaimKind.FEWER})
 
 
 def compare_count(
@@ -124,7 +143,7 @@ def _bounded(value: object) -> bool:
 class NumeralReading(NamedTuple):
     """The numerals the application read in a text (I2)."""
 
-    # Every numeral some reader read, digit and Han values first, then English words.
+    # Every numeral some reader read: digit and Han values, English words, other languages.
     values: tuple[int, ...]
     # Every numeral of the text was read; only a complete reading can type a number.
     complete: bool
@@ -134,9 +153,10 @@ def read_numerals(text: str) -> NumeralReading:
     """Read every numeral of ``text``, each reader and each numeral independently (I2).
 
     Digit and Han tokens go one by one through the 282d reader, English word spans through
-    the decision-278 grammar (``english_numeral_reading``). A token or span either reader
-    cannot read is skipped and marks the reading incomplete; it never drops the values of
-    the other numerals.
+    the decision-278 grammar (``english_numeral_reading``), and every other supported
+    language through its own reader (``count_numerals.read_word_numerals``). A token or span
+    a reader cannot read is skipped and marks the reading incomplete; it never drops the
+    values of the other numerals.
     """
 
     values: list[int] = []
@@ -146,8 +166,11 @@ def read_numerals(text: str) -> NumeralReading:
             values.extend(numeral_values(text[start:end]))
         except CountUnreadableError:
             complete = False
-    words, words_complete = english_numeral_reading(text)
-    return NumeralReading((*values, *words), complete and words_complete)
+    words, words_complete = english_numeral_reading(mask_foreign_numeral_runs(text))
+    foreign = read_word_numerals(mask_english_numeral_runs(text))
+    return NumeralReading(
+        (*values, *words, *foreign.values), complete and words_complete and foreign.complete
+    )
 
 
 def text_numerals(text: str) -> tuple[int, ...] | None:
@@ -166,12 +189,48 @@ def application_count(text: str) -> int | None:
     return values[0]
 
 
-def is_typed(text: str, bound: CountBound, requested: int | None) -> bool:
-    """Whether the reading's number is backed by every numeral the requirement cites."""
+def claim_agrees(claim: CountClaim, form: CountBound, requested: int | None) -> bool:
+    """Whether the reply's form and number are the claim the application read (I1).
+
+    A range is reported by one of its ends: "at least" with the low end or "at most" with the
+    high end. A relative claim has no comparable reply form here.
+    """
+
+    if requested is None:
+        return False
+    if claim.kind is ClaimKind.EXACT:
+        return form is CountBound.EXACT and requested == claim.low
+    if claim.kind is ClaimKind.AT_LEAST:
+        return form is CountBound.AT_LEAST and requested == claim.low
+    if claim.kind is ClaimKind.AT_MOST:
+        return form is CountBound.AT_MOST and requested == claim.high
+    if claim.kind is ClaimKind.RANGE:
+        return (form is CountBound.AT_LEAST and requested == claim.low) or (
+            form is CountBound.AT_MOST and requested == claim.high
+        )
+    return False
+
+
+def is_typed(
+    text: str,
+    bound: CountBound,
+    requested: int | None,
+    bound_entities: tuple[str, ...] = (),
+) -> bool:
+    """Whether the reading's number is backed by every numeral the requirement cites.
+
+    Numerals of the foreign readers type only with an application-read claim that the
+    reply's form and number agree with (the form is never the reply's alone).
+    """
 
     if bound not in COMPARABLE_BOUNDS or requested is None or not _bounded(requested):
         return False
-    return application_count(text) == requested
+    if application_count(text) != requested:
+        return False
+    if read_word_numerals(mask_english_numeral_runs(text)).values:
+        claim = read_claim(text, bound_entities)
+        return claim is not None and claim_agrees(claim, bound, requested)
+    return True
 
 
 def contradicts_text(text: str, requested: int | None, observed: int | None) -> bool:
@@ -213,7 +272,11 @@ class CountObservation(BaseModel):
 
 
 def observe_count(
-    text: str, bound: CountBound, requested: int | None, observed: int | None
+    text: str,
+    bound: CountBound,
+    requested: int | None,
+    observed: int | None,
+    bound_entities: tuple[str, ...] = (),
 ) -> CountObservation:
     """Build the record of one reading; the caller has validated the wire values."""
 
@@ -222,22 +285,45 @@ def observe_count(
         form=bound,
         requested=requested,
         observed=observed,
-        typed=is_typed(text, bound, requested),
+        typed=is_typed(text, bound, requested, bound_entities),
         direction=direction,
         delta=delta,
     )
 
 
 def count_check_status(
-    answer: RequirementStatus, text: str, observation: CountObservation
+    answer: RequirementStatus,
+    text: str,
+    observation: CountObservation,
+    bound_entities: tuple[str, ...] = (),
 ) -> RequirementStatus:
-    """Combine the answer with the count reading; only ever demotes ``satisfied``."""
+    """Combine the answer with the count reading; only ever demotes ``satisfied``.
+
+    ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
+    to (I3). Without them the strict rule holds for every form.
+    """
 
     if answer is not RequirementStatus.SATISFIED:
         return answer
-    if observation.observed is None or contradicts_text(
-        text, observation.requested, observation.observed
+    if observation.observed is None:
+        return RequirementStatus.UNVERIFIABLE
+    claim = read_claim(text, bound_entities)
+    if claim is not None and claim.kind in _RELATIVE_CLAIMS:
+        # "add two more mugs" names an amount, not the total in the image; the verifier wire
+        # carries no source count to compare it with (residual R-REL), so it never stands.
+        return RequirementStatus.UNVERIFIABLE
+    if (
+        claim is not None
+        and claim.kind in _LENIENT_CLAIMS
+        and claim_agrees(claim, observation.form, observation.requested)
     ):
+        # The application read the bound, the number(s) and the entity, so it compares the
+        # observed count itself; the strict "every numeral equals the observed count" rule
+        # does not apply to the claim's own numerals.
+        if observation.direction is CountDirection.MATCH and claim.admits(observation.observed):
+            return answer
+        return RequirementStatus.UNVERIFIABLE
+    if contradicts_text(text, observation.requested, observation.observed):
         return RequirementStatus.UNVERIFIABLE
     # A comparable form stands only on an application match: a missing number compares as
     # unknown and demotes too (a bound the reply cannot fill is not a verified count).
@@ -297,6 +383,7 @@ __all__ = [
     "application_count",
     "attested_match",
     "attested_total",
+    "claim_agrees",
     "compare_count",
     "contradicts_text",
     "count_check_status",
