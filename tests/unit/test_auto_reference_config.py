@@ -421,12 +421,12 @@ def test_auto_mode_needs_the_planner_and_vision_profile() -> None:
 
 
 def test_auto_audit_images_must_fit_one_managed_qwen_slot() -> None:
-    # dev: a 16384-token context over 2 slots, 1024 tokens per image.
+    # dev: a 28672-token context over 2 slots, 8192 output tokens, 1024 tokens per image.
     with pytest.raises(ValueError, match="per-slot context"):
-        RuntimeSettings.model_validate(_with_references(_references(max_audit_reference_images=3)))
+        RuntimeSettings.model_validate(_with_references(_references(max_audit_reference_images=5)))
     with pytest.raises(ValueError, match="per-slot context"):
         RuntimeSettings.model_validate(
-            _with_references(_references(max_identity_reference_images=3))
+            _with_references(_references(max_identity_reference_images=5))
         )
 
 

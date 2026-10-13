@@ -631,6 +631,7 @@ def planner_service(provider: Any, *, repair: int = 0) -> RequirementPlannerServ
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=repair,
+        max_attempts=4,
         timeout_seconds=30.0,
     )
 
@@ -737,8 +738,8 @@ def test_rep_nothing_to_replay_is_never_repaired(tmp_path: Path) -> None:
     transport, _, _ = client(tmp_path, configured=claude_settings(1), fake=SequenceClient([]))
     service = planner_service(ClaudeRequirementPlannerProvider(transport), repair=1)
     outcome = next(iter(_QWEN_REPAIR_OUTCOMES))
-    assert service._primary_repair_due(outcome, None, "{")
-    assert not service._primary_repair_due(outcome, None, None)
+    assert service._primary_repair_due(outcome, None, "{", [])
+    assert not service._primary_repair_due(outcome, None, None, [])
 
 
 def test_rep_one_repair_settles_an_untrusted_first_reply(tmp_path: Path) -> None:

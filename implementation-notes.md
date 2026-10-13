@@ -3219,3 +3219,10 @@ Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R
   - Non-English word numerals ("drei", "ba", "пять") stay untyped.
   - J1: the planner's ENTITY text is trusted as the bound noun.
   - F2 REMOVE-k is split into R3-COUNT-REMOVE (pending user review).
+
+## R3-TOKEN-CONFIG: output-token limits and planner attempt cap (decisions 298a, 299a)
+
+- **Change:** every text or VLM call limit is configuration at 8192 in each committed profile (`vision` and its stage overrides, `vlm.enhancement`, `claude`, `requirement_planner.gemini_fallback` new, WP8 thinking); `requirement_planner.max_attempts` (default 4, at most the protocol limit `PLANNER_ATTEMPT_PROTOCOL_LIMIT`) caps the planner sequence ([task](tasks/R3_TOKEN_CONFIG_TASK.md)).
+- **Decision (pending user review):** managed profiles raise `vision.context_size` 16384 -> 28672 so the existing per-slot fit rule accepts 8192 and keeps the prior reference room (14336 per slot: 8192 output + up to 5 enhancer references of 1024 tokens, the same five-reference boundary as the former 2048 + 5 x 1024 in 8192; 24576 was tried first and made the shipped `max_reference_images: 4` enhancer fail its fit check); the extra VRAM of the larger KV cache is `not_run` on the 8 GB card. External profiles with `context_size: null` cannot be checked in configuration.
+- **Rejected:** a new attempt-cap outcome or wire field (no evidence-contract change); silently clamping the output to the context.
+- **Unchanged:** the Gemini editor and generator (image output, no text-token limit) and the FLUX/Qwen-Image encoder `max_sequence_length` (input limit, artifact-bound).

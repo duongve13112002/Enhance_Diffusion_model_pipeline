@@ -335,7 +335,7 @@ def test_host_profile_non_json_input_is_refused(tmp_path: Path) -> None:
 def test_host_profile_override_changes_the_derived_numbers() -> None:
     raw = _raw()
     raw["vram"]["budget_bytes"] = 30_000_000_000
-    raw["vlm"]["context_size"] = 32768
+    raw["vlm"]["context_size"] = 57344
     raw["vlm"]["parallel_slots"] = 4
     profile = parse_host_profile(raw)
     base = estimate_vlm_vram(_profile().vlm, QWEN38_WEIGHTS, QWEN38_PROJECTOR)
@@ -376,14 +376,14 @@ def test_property_cap_never_exceeds_budget_or_usable_card(
 
 def test_vlm_estimate_matches_the_documented_arithmetic() -> None:
     parts = estimate_vlm_vram(_profile().vlm, QWEN38_WEIGHTS, QWEN38_PROJECTOR)
-    # KV: 16384 ctx * 16 full-attention layers * 2 (K,V) * 4 heads * 256 dim * 2 bytes (f16).
-    assert parts["kv_cache"] == 16384 * 16 * 2 * 4 * 256 * 2 == 1_073_741_824
+    # KV: 28672 ctx * 16 full-attention layers * 2 (K,V) * 4 heads * 256 dim * 2 bytes (f16).
+    assert parts["kv_cache"] == 28672 * 16 * 2 * 4 * 256 * 2 == 1_879_048_192
     # Recurrent state: 2 slots * 48 linear layers * ((4-1) * 10240 conv channels
     # + 48 value heads * 128 * 128) * 4 bytes (f32).
     assert parts["recurrent_state"] == 2 * 48 * ((3 * 10240) + 48 * 128 * 128) * 4
     assert parts["compute_buffers"] == 2048 * MIB
     assert parts["cuda_context"] == 600 * MIB
-    assert parts["total"] == 14_920_746_592
+    assert parts["total"] == 15_726_052_960
     assert parts["total"] == sum(value for key, value in parts.items() if key != "total")
 
 
@@ -562,7 +562,7 @@ def test_vast_profile_loads_with_the_27b_identity_and_a_linux_source_build(
     assert vision.runtime_artifact_manifest_path is not None
     assert "linux-x86_64-cuda-b10883" in vision.runtime_artifact_manifest_path
     assert (vision.context_size, vision.server_parallel_slots, vision.server_gpu_layers) == (
-        16384,
+        28672,
         2,
         99,
     )
@@ -1363,7 +1363,7 @@ def test_cli_steps_get_and_vram_plan_use_the_tracked_profile(
         == 0
     )
     plan = json.loads(capsys.readouterr().out)
-    assert plan["cap_bytes"] == 45_000_000_000 and plan["vlm"]["total"] == 14_920_746_592
+    assert plan["cap_bytes"] == 45_000_000_000 and plan["vlm"]["total"] == 15_726_052_960
 
 
 def test_cli_returns_two_for_a_bad_profile_or_unknown_key(

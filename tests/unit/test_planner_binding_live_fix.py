@@ -253,6 +253,7 @@ async def test_each_binding_failure_reaches_bounded_repair_without_rewriting(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation(raw="red cup table"))
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
@@ -280,6 +281,7 @@ async def test_precise_schema_repair_can_return_a_complete_legacy_payload() -> N
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation())
     assert result.decision is PlannerServiceDecision.COMPLETE
     assert json.loads(qwen.prompts[1].user_text)["schema_validation_codes"] == [
@@ -302,6 +304,7 @@ async def test_precise_schema_repair_can_return_a_complete_v3_payload() -> None:
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
+        max_attempts=4,
     ).plan(invocation(raw="red cup table"))
     assert result.decision is PlannerServiceDecision.COMPLETE
     assert result.ledger.planner_payload_version == "3"

@@ -73,17 +73,17 @@ The dev default stays Qwen3.5-2B in `configs/dev.yaml`. The Vast profile `config
 
 Cap rule: `effective_cap = min(budget_bytes, (physical_MiB - headroom_MiB) * 1 MiB)`. The 45 GB budget is decimal bytes (45,000,000,000), which is below the L40S physical minus 1024 MiB headroom (about 47.2 GB), so the cap is 45e9. On an RTX 5090 the cap becomes 33,117,175,808 B.
 
-VLM estimate at context 16384, 2 slots, 99 GPU layers, f16 KV, f32 recurrent state (`estimate_vlm_vram`, geometry from the pinned `config.json`):
+VLM estimate at context 28672 (raised from 16384 so the per-slot context holds the 8192-token output limit, R3-TOKEN-CONFIG), 2 slots, 99 GPU layers, f16 KV, f32 recurrent state (`estimate_vlm_vram`, geometry from the pinned `config.json`):
 
 | Component | Bytes |
 | --- | --- |
 | Weights (UD-Q2_K_XL) | 9,828,981,664 |
 | Projector (F16) | 927,607,488 |
-| KV cache: 16384 x 16 full-attention layers x 2 x 4 heads x 256 x 2 B | 1,073,741,824 |
+| KV cache: 28672 x 16 full-attention layers x 2 x 4 heads x 256 x 2 B | 1,879,048,192 |
 | Recurrent state: 2 slots x 48 linear layers x ((4-1) x 10240 + 48 x 128 x 128) x 4 B | 313,786,368 |
 | Compute buffers (profile allowance, 2048 MiB) | 2,147,483,648 |
 | CUDA context (profile allowance, 600 MiB) | 629,145,600 |
-| Total (estimate, to be compared with the measured peak) | 14,920,746,592 |
+| Total (estimate, to be compared with the measured peak) | 15,726,052,960 |
 
 Which service may stay resident beside the VLM (weights from manifests plus an activation allowance; estimates, `plan_residency`):
 

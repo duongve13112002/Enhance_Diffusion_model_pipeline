@@ -282,6 +282,7 @@ def requirement_audit_runtime_from_settings(
                     max_response_bytes=planner_settings.max_response_bytes,
                     sampling_temperature=planner_settings.gemini_fallback.sampling_temperature,
                     response_format_mode=planner_settings.gemini_fallback.response_format_mode,
+                    max_output_tokens=planner_settings.gemini_fallback.max_output_tokens,
                 ),
                 secret_loader or SecretLoader(resolved.project_paths),
                 _gemini_descriptor(planner_settings.gemini_fallback.model),
@@ -337,6 +338,7 @@ def requirement_audit_runtime_from_settings(
         max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
         escalation=planner_escalation,
         primary_repair_attempts=primary_repair_attempts,
+        max_attempts=planner_settings.max_attempts,
     )
     editor_placed = _editor_placed_enabled(resolved)
     auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(

@@ -610,6 +610,7 @@ def end_to_end(root: Path, clock_now: Any = NOW) -> tuple[Any, ...]:
         max_atomic_excerpt_units=4,
         qwen=base._planner._qwen,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
     coordinator = RequirementAuditCoordinator(
         planner=planner, auditor=ScriptedAuditor(mode="no_op"), auto_references=stage

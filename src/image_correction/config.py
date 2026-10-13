@@ -34,7 +34,7 @@ from pydantic import (
 
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import ClaudeSettings
-from .contracts import Sha256Digest
+from .contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, Sha256Digest
 from .deterministic_composite import (
     MAX_INNER_FEATHER_PX,
     MAX_MASK_DILATION_PX,
@@ -3894,6 +3894,8 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     transport_retries: Literal[0] = 0
     sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
+    # Sent as ``max_output_tokens`` (thinking included); a cut reply is a response failure.
+    max_output_tokens: StrictInt = Field(ge=1, le=65_536)
 
     @model_validator(mode="before")
     @classmethod
@@ -3984,6 +3986,9 @@ class RequirementPlannerSettings(SqliteSettings):
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
     gemini_ledger_busy_timeout_ms: StrictInt = Field(default=5_000, ge=1, le=60_000)
     gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=12)
+    # Most provider calls one planning request may make (normal, retry, escalation, repair).
+    # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it.
+    max_attempts: StrictInt = Field(ge=1, le=PLANNER_ATTEMPT_PROTOCOL_LIMIT)
     gemini_fallback: GeminiPlannerFallbackSettings
 
     @model_validator(mode="before")

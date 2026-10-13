@@ -232,6 +232,7 @@ async def v08_planning_evidence(
             max_atomic_excerpt_units=4,
             qwen=placement_tests.gate_tests.UnusedQwenProvider(),
             primary_repair_attempts=0,
+            max_attempts=4,
         ),
         auditor=placement_tests._service(root, transport, limits),
     )

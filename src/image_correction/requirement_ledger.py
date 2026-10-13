@@ -21,7 +21,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from image_correction.audit_plan import RequirementKind
-from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
 from image_correction.prompt_segments import (
     PromptSegment,
     excerpt_is_ambiguous,
@@ -35,9 +35,8 @@ from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, 
 LEDGER_CONTRACT_VERSION: Literal["3"] = "3"
 MAX_LEDGER_REQUIREMENTS = 512
 MAX_LEDGER_TEXT = 4_096
-# Protocol-bound: local normal and retry, one Claude escalation and its one repair. A
-# service with escalation allows no other fallback, so no sequence is longer.
-MAX_PLANNER_ATTEMPTS = 4
+# Protocol-bound evidence schema bound; the configured cap is ``requirement_planner.max_attempts``.
+MAX_PLANNER_ATTEMPTS = PLANNER_ATTEMPT_PROTOCOL_LIMIT
 # Protocol identity of the provider selected by requirement_planner.provider.
 QWEN_PLANNER_PROVIDER_ID = "qwen-requirement-planner"
 # Fixed schema-failure labels. The wire-v1 labels remain valid so that durable

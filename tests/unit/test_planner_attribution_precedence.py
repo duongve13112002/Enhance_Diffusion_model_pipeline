@@ -141,6 +141,7 @@ def _queue_service(qwen: ScriptedProvider) -> RequirementPlannerService:
         timeout_seconds=0.1,
         cleanup_timeout_seconds=0.04,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
 
@@ -178,6 +179,7 @@ async def test_a_planner_timeout_is_a_system_failure() -> None:
         timeout_seconds=0.3,
         cleanup_timeout_seconds=0.1,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
     result = await service.plan(invocation("deadline"))
     record = attribution_of(result)
@@ -214,6 +216,7 @@ def _short_service(
         timeout_seconds=0.5,
         cleanup_timeout_seconds=0.2,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
 
 

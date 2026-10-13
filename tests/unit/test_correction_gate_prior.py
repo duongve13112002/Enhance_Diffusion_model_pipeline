@@ -73,6 +73,7 @@ def coordinator(auditor: ScriptedAuditor, stage: Any = None) -> RequirementAudit
         max_atomic_excerpt_units=4,
         qwen=base._planner._qwen,
         primary_repair_attempts=0,
+        max_attempts=4,
     )
     return RequirementAuditCoordinator(planner=planner, auditor=auditor, auto_references=stage)
 
